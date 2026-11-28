@@ -1,7 +1,7 @@
 import { Database } from "@ofsdk/sql";
 import { type StoreIdentity, type SyncClientOptions } from "@ofsdk/storage-sync-client";
 import { type Observable } from "rxjs";
-import type { DatabaseHandle, FilesystemHandle, KvStoreHandle, SyncConfig, SyncSDK, SyncState } from "./core";
+import type { DatabaseHandle, SyncConfig, SyncSDK, SyncState } from "./core";
 export { SyncError } from "@ofsdk/storage-sync-client";
 export { BindingSaveError, createSqlFirstUpload, encodeSqlSyncBinding, InvalidSqlSyncBindingError, readSqlSyncBinding, sqlSyncNamespace, type VerifiedSqlSyncContext, } from "./sql-first-upload";
 export { createSqlResourceSync, type SqlResourceSync, type SqlResourceSyncOptions, type SqlResourceSyncStatus, startSqlResourceSync, } from "./sql-sync-lifecycle";
@@ -10,8 +10,6 @@ export declare class BrowserSyncSDK implements SyncSDK {
     private storageClient;
     private config;
     private databases;
-    private kvStores;
-    private filesystems;
     private _globalState$;
     readonly state$: Observable<SyncState>;
     constructor(config: SyncConfig);
@@ -25,19 +23,16 @@ export declare class BrowserSyncSDK implements SyncSDK {
         }[]>;
     };
     private openOwnedSqlHandle;
-    /** KV store sync */
+    /** Remote KV stores are not supported. */
     kv: {
-        open: (storeId: string) => Promise<KvStoreHandle>;
-        create: (name: string) => Promise<KvStoreHandle>;
-        list: () => Promise<{
-            id: string;
-            name: string | null;
-        }[]>;
+        open: (storeId: string) => Promise<never>;
+        create: (name: string) => Promise<never>;
+        list: () => Promise<never>;
     };
-    /** Filesystem sync */
+    /** Remote filesystem catalog access only. */
     fs: {
-        open: (fsId: string) => Promise<FilesystemHandle>;
-        create: (name: string) => Promise<FilesystemHandle>;
+        open: (_fsId: string) => Promise<never>;
+        create: (_name: string) => Promise<never>;
         list: () => Promise<{
             id: string;
             name: string | null;

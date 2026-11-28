@@ -84,17 +84,7 @@ export declare class SqlDatabaseHandle {
         replicaId: string;
     };
 }
-/** KV Store handle with built-in sync transport */
-export declare class KvStoreHandle {
-    private readonly storeId;
-    constructor(_storageClient: StorageClient, storeId: string, _storeIdentity: {
-        storeId: string;
-        replicaId: string;
-    });
-    /** Get the store ID */
-    get id(): string;
-}
-/** Filesystem handle with built-in sync transport */
+/** Filesystem handle for remote file operations, not local replication. */
 export declare class FilesystemHandle {
     private readonly storageClient;
     private readonly filesystemId;
@@ -135,12 +125,12 @@ export declare class StorageClient {
     openSqlDatabase(databaseId: string): Promise<SqlDatabaseHandle>;
     listSqlDatabases(signal?: AbortSignal): Promise<DatabaseResource[]>;
     findSqlDatabaseByCreationKey(creationKey: string, signal?: AbortSignal): Promise<DatabaseResource | undefined>;
-    createKvStore(_name?: string): Promise<KvStoreHandle>;
-    openKvStore(storeId: string): Promise<KvStoreHandle>;
-    listKvStores(_signal?: AbortSignal): Promise<{
-        id: string;
-        name: string | null;
-    }[]>;
+    /** Remote KV stores are not supported. */
+    createKvStore(_name?: string): Promise<never>;
+    /** Remote KV stores are not supported. */
+    openKvStore(_storeId: string): Promise<never>;
+    /** Remote KV stores are not supported. */
+    listKvStores(_signal?: AbortSignal): Promise<never>;
     createFilesystem(name?: string): Promise<FilesystemHandle>;
     openFilesystem(filesystemId: string): Promise<FilesystemHandle>;
     ensureDatabase(request: EnsureDatabaseRequest, signal?: AbortSignal): Promise<DatabaseResource>;

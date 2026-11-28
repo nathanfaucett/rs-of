@@ -7,9 +7,6 @@ import { BehaviorSubject, type Observable, Subject } from "rxjs";
 import type {
   ChangeEvent,
   DatabaseHandle,
-  FileEntry,
-  FilesystemHandle,
-  KvStoreHandle,
   QueryResult,
   SyncConfig,
   SyncOptions,
@@ -45,8 +42,6 @@ export class BrowserSyncSDK implements SyncSDK {
   private storageClient: StorageClient;
   private config: SyncConfig;
   private databases = new Map<string, BrowserDatabaseHandle<unknown>>();
-  private kvStores = new Map<string, BrowserKvStoreHandle<unknown>>();
-  private filesystems = new Map<string, BrowserFilesystemHandle>();
   private _globalState$ = new BehaviorSubject<SyncState>({
     status: "disconnected",
     version: 0,
@@ -110,47 +105,21 @@ export class BrowserSyncSDK implements SyncSDK {
     return dbHandle;
   }
 
-  /** KV store sync */
+  /** Remote KV stores are not supported. */
   kv = {
-    open: async (storeId: string): Promise<KvStoreHandle> => {
-      const existing = this.kvStores.get(storeId);
-      if (existing) return existing;
-
-      await this.storageClient.openKvStore(storeId);
-      const kvHandle = new BrowserKvStoreHandle();
-      this.kvStores.set(storeId, kvHandle);
-      return kvHandle;
-    },
-
-    create: async (name: string): Promise<KvStoreHandle> => {
-      const handle = await this.storageClient.createKvStore(name);
-      const kvHandle = new BrowserKvStoreHandle();
-      this.kvStores.set(handle.id, kvHandle);
-      return kvHandle;
-    },
-
-    list: async () => {
-      return this.storageClient.listKvStores();
-    },
+    open: (storeId: string) => this.storageClient.openKvStore(storeId),
+    create: (name: string) => this.storageClient.createKvStore(name),
+    list: () => this.storageClient.listKvStores(),
   };
 
-  /** Filesystem sync */
+  /** Remote filesystem catalog access only. */
   fs = {
-    open: async (fsId: string): Promise<FilesystemHandle> => {
-      const existing = this.filesystems.get(fsId);
-      if (existing) return existing;
-
-      await this.storageClient.openFilesystem(fsId);
-      const fsHandle = new BrowserFilesystemHandle();
-      this.filesystems.set(fsId, fsHandle);
-      return fsHandle;
+    open: async (_fsId: string): Promise<never> => {
+      throw new Error("Filesystem replication is not supported");
     },
 
-    create: async (name: string): Promise<FilesystemHandle> => {
-      const handle = await this.storageClient.createFilesystem(name);
-      const fsHandle = new BrowserFilesystemHandle();
-      this.filesystems.set(handle.id, fsHandle);
-      return fsHandle;
+    create: async (_name: string): Promise<never> => {
+      throw new Error("Filesystem replication is not supported");
     },
 
     list: async () => {
@@ -163,15 +132,7 @@ export class BrowserSyncSDK implements SyncSDK {
     for (const db of this.databases.values()) {
       await db.close();
     }
-    for (const kv of this.kvStores.values()) {
-      await kv.close();
-    }
-    for (const fs of this.filesystems.values()) {
-      await fs.close();
-    }
     this.databases.clear();
-    this.kvStores.clear();
-    this.filesystems.clear();
     this._globalState$.complete();
   }
 }
@@ -293,94 +254,6 @@ class BrowserDatabaseHandle<T = unknown> implements DatabaseHandle<T> {
       }
     );
     return this.lifecycle;
-  }
-}
-
-/** Browser KV store handle */
-class BrowserKvStoreHandle<T = unknown> implements KvStoreHandle<T> {
-  private _changes$ = new Subject<ChangeEvent<T>>();
-  private _state$ = new BehaviorSubject<SyncState>({
-    status: "disconnected",
-    version: 0,
-    vectorClock: {},
-  });
-
-  async get(_key: string): Promise<T | undefined> {
-    return undefined;
-  }
-
-  async set(_key: string, value: T): Promise<void> {
-    this._changes$.next({
-      type: "local-upsert",
-      doc: value,
-      version: Date.now(),
-    });
-  }
-
-  async delete(key: string): Promise<void> {
-    this._changes$.next({ type: "local-delete", id: key, version: Date.now() });
-  }
-
-  get changes$(): Observable<ChangeEvent<T>> {
-    return this._changes$.asObservable();
-  }
-
-  get state$(): Observable<SyncState> {
-    return this._state$.asObservable();
-  }
-
-  async sync(_options?: SyncOptions): Promise<void> {
-    this._state$.next({ ...this._state$.value, status: "connecting" });
-    this._state$.next({ ...this._state$.value, status: "synced" });
-  }
-
-  async close(): Promise<void> {
-    this._changes$.complete();
-    this._state$.complete();
-  }
-}
-
-/** Browser filesystem handle */
-class BrowserFilesystemHandle implements FilesystemHandle {
-  private _changes$ = new Subject<ChangeEvent<FileEntry>>();
-  private _state$ = new BehaviorSubject<SyncState>({
-    status: "disconnected",
-    version: 0,
-    vectorClock: {},
-  });
-
-  async read(_path: string): Promise<Uint8Array> {
-    throw new Error("Filesystem not initialized");
-  }
-
-  async write(_path: string, _data: Uint8Array): Promise<void> {
-    throw new Error("Filesystem not initialized");
-  }
-
-  async delete(_path: string): Promise<void> {
-    throw new Error("Filesystem not initialized");
-  }
-
-  async list(_path: string): Promise<FileEntry[]> {
-    throw new Error("Filesystem not initialized");
-  }
-
-  get changes$(): Observable<ChangeEvent<FileEntry>> {
-    return this._changes$.asObservable();
-  }
-
-  get state$(): Observable<SyncState> {
-    return this._state$.asObservable();
-  }
-
-  async sync(_options?: SyncOptions): Promise<void> {
-    this._state$.next({ ...this._state$.value, status: "connecting" });
-    this._state$.next({ ...this._state$.value, status: "synced" });
-  }
-
-  async close(): Promise<void> {
-    this._changes$.complete();
-    this._state$.complete();
   }
 }
 

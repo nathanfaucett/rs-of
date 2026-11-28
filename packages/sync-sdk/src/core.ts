@@ -90,52 +90,6 @@ export interface QueryResult {
   rows: unknown[][];
 }
 
-/** KV store handle interface */
-export interface KvStoreHandle<T = unknown> {
-  /** Get a value */
-  get(key: string): Promise<T | undefined>;
-  /** Set a value */
-  set(key: string, value: T): Promise<void>;
-  /** Delete a value */
-  delete(key: string): Promise<void>;
-  /** Observable stream of changes */
-  readonly changes$: import("rxjs").Observable<ChangeEvent<T>>;
-  /** Get current sync state */
-  readonly state$: import("rxjs").Observable<SyncState>;
-  /** Start sync */
-  sync(options?: SyncOptions): Promise<void>;
-  /** Close the store */
-  close(): Promise<void>;
-}
-
-/** Filesystem handle interface */
-export interface FilesystemHandle {
-  /** Read a file */
-  read(path: string): Promise<Uint8Array>;
-  /** Write a file */
-  write(path: string, data: Uint8Array): Promise<void>;
-  /** Delete a file */
-  delete(path: string): Promise<void>;
-  /** List directory */
-  list(path: string): Promise<FileEntry[]>;
-  /** Observable stream of changes */
-  readonly changes$: import("rxjs").Observable<ChangeEvent<FileEntry>>;
-  /** Get current sync state */
-  readonly state$: import("rxjs").Observable<SyncState>;
-  /** Start sync */
-  sync(options?: SyncOptions): Promise<void>;
-  /** Close the filesystem */
-  close(): Promise<void>;
-}
-
-/** File entry */
-export interface FileEntry {
-  path: string;
-  isDirectory: boolean;
-  size: number;
-  modified: number;
-}
-
 /** Main sync SDK interface */
 export interface SyncSDK {
   /** SQL database sync */
@@ -147,22 +101,19 @@ export interface SyncSDK {
     /** List databases */
     list(): Promise<{ id: string; name: string | null }[]>;
   };
-  /** KV store sync */
+  /** Remote KV stores are not supported. These methods always reject. */
   kv: {
-    /** Open a KV store by ID */
-    open(storeId: string): Promise<KvStoreHandle>;
-    /** Create a new KV store */
-    create(name: string): Promise<KvStoreHandle>;
-    /** List KV stores */
-    list(): Promise<{ id: string; name: string | null }[]>;
+    open(storeId: string): Promise<never>;
+    create(name: string): Promise<never>;
+    list(): Promise<never>;
   };
-  /** Filesystem sync */
+  /** Remote filesystem catalog access only. */
   fs: {
-    /** Open a filesystem by ID */
-    open(fsId: string): Promise<FilesystemHandle>;
-    /** Create a new filesystem */
-    create(name: string): Promise<FilesystemHandle>;
-    /** List filesystems */
+    /** Rejects because filesystem replication is not supported. */
+    open(fsId: string): Promise<never>;
+    /** Rejects because filesystem replication is not supported. */
+    create(name: string): Promise<never>;
+    /** List remote filesystems. This does not replicate them. */
     list(): Promise<{ id: string; name: string | null }[]>;
   };
   /** Close all connections */
