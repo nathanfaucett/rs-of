@@ -1041,28 +1041,60 @@ where
     K: Kernel,
     R: SyncRowCodec<K::Transaction>,
 {
+    replace_initial_restore_tag_checked_for(engine, expected, tag, || Ok(())).await
+}
+
+/// Replaces a matching local-only replica tag after a final caller check.
+///
+/// # Errors
+/// Returns an error if the check denies the commit, storage fails, or conflicts exhaust retries.
+pub async fn replace_initial_restore_tag_checked_for<K, R, Q>(
+    engine: &Engine<K, R>,
+    expected: Option<Vec<u8>>,
+    tag: Vec<u8>,
+    check: Q,
+) -> Result<bool, EngineError>
+where
+    K: Kernel,
+    R: SyncRowCodec<K::Transaction>,
+    Q: Fn() -> Result<(), String> + MaybeSend,
+{
     let mut retries = 7;
     loop {
         let expected = expected.clone();
         let tag = tag.clone();
         let result = engine
-            .mutate_tables(&[], move |_, transaction| {
-                Box::pin(async move {
-                    let current = transaction
-                        .get_bytes(ENGINE_INITIAL_RESTORE_STORAGE, &[])
-                        .await?;
-                    if current != expected {
-                        return Ok((false, MutationSummary::default()));
+            .mutate_tables_with_commit(
+                &[],
+                move |_, transaction| {
+                    Box::pin(async move {
+                        let current = transaction
+                            .get_bytes(ENGINE_INITIAL_RESTORE_STORAGE, &[])
+                            .await?;
+                        if current != expected {
+                            return Ok((false, MutationSummary::default()));
+                        }
+                        transaction
+                            .ensure_table(ENGINE_INITIAL_RESTORE_STORAGE)
+                            .await?;
+                        transaction
+                            .put_bytes(ENGINE_INITIAL_RESTORE_STORAGE, Vec::new(), tag)
+                            .await?;
+                        Ok((true, MutationSummary::default()))
+                    })
+                },
+                |_| Ok(()),
+                |transaction| {
+                    let active = check().map_err(EngineError::Custom);
+                    async move {
+                        if let Err(error) = active {
+                            transaction.rollback().await?;
+                            return Err(error);
+                        }
+                        transaction.commit().await
                     }
-                    transaction
-                        .ensure_table(ENGINE_INITIAL_RESTORE_STORAGE)
-                        .await?;
-                    transaction
-                        .put_bytes(ENGINE_INITIAL_RESTORE_STORAGE, Vec::new(), tag)
-                        .await?;
-                    Ok((true, MutationSummary::default()))
-                })
-            })
+                },
+            )
             .await;
         // The rejected commit wrote nothing. Retry against a fresh snapshot with the same expected tag.
         if !matches!(result, Err(EngineError::TransactionConflict)) || retries == 0 {

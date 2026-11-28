@@ -1,11 +1,11 @@
 <script lang="ts">
 import { Eye, EyeOff } from "@lucide/svelte";
-import { SyncError } from "@ofsdk/sync-sdk/browser";
+import { BindingSaveError, SyncError } from "@ofsdk/sync-sdk/browser";
 import { isRedirect } from "@sveltejs/kit";
 import { onMount } from "svelte";
 import { resolve } from "$app/paths";
 import { authState } from "$lib/auth/auth.svelte";
-import { BindingSaveError, syncStateModule } from "$lib/shared/state/sync.svelte";
+import { syncStateModule } from "$lib/shared/state/sync.svelte";
 import { type VaultChoice, vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 import RestoreBackup from "$lib/vault/RestoreBackup.svelte";
@@ -19,8 +19,8 @@ let vaultName = $state("");
 let error = $state("");
 let busy = $state(false);
 let notice = $state("");
-let confirmedSession = $state.raw<typeof authState.session>(null);
-let resourceId = $state("");
+let review = $state.raw<{ session: Session; destination: ReturnType<typeof syncStateModule.reviewFirstUpload> }>();
+const currentReview = $derived(review?.session === authState.session ? review : undefined);
 let uploadError = $state("");
 type Session = NonNullable<typeof authState.session>;
 type RestoreInspection = NonNullable<Awaited<ReturnType<typeof syncStateModule.inspectRestore>>>;
@@ -38,33 +38,34 @@ let recoveryId = $state("");
 let uploadBlocked = $state(false);
 
 function showDestination() {
-    confirmedSession = authState.session;
-    resourceId = "";
+    const session = authState.session;
+    if (!session) return;
+    review = { session, destination: syncStateModule.reviewFirstUpload(session) };
     uploadError = "";
     uploadBlocked = false;
 }
 
 async function upload() {
-    const session = confirmedSession;
-    if (!session || session !== authState.session || busy || uploadBlocked) return;
+    if (!currentReview || busy || uploadBlocked) return;
+    const { session, destination } = currentReview;
     uploadError = "";
-    resourceId = "";
     busy = true;
     try {
-        await syncStateModule.uploadLocalDatabase(session, (id) => { resourceId = id; });
+        await syncStateModule.uploadLocalDatabase(session, destination);
         await readBinding(session);
-        notice = "First upload complete. Your vaults stay on this browser.";
+        if (session === authState.session) notice = "First upload complete. Sync is detached. Your vaults stay on this browser.";
     } catch (cause) {
+        if (session !== authState.session) return;
         if (cause instanceof SyncError && cause.code === "destination-has-history") {
             uploadBlocked = true;
-            uploadError = "This Resource already has history. The app cannot verify an earlier upload. No merge was attempted. Keep using your local vaults.";
-        } else if (cause instanceof SyncError && cause.code === "auth" && resourceId) {
+            uploadError = "This destination already has history. The app cannot verify an earlier upload. No merge was attempted. Keep using your local vaults.";
+        } else if (cause instanceof SyncError && cause.code === "auth") {
             uploadError = "Storage did not authorize the upload. Check Selection with the serving Device owner. Only that owner can set Selection, with read access to this Resource and the devices.select permission for this Application. Once authorized, retry the first upload. It stops if the Resource has history.";
         } else if (cause instanceof BindingSaveError) {
             error = cause.message;
             await readBinding(session);
-        } else if (resourceId) {
-            uploadError = "Storage did not confirm publication. It may have saved the upload. You can keep using your local vaults. A retry uses the same Resource and stops if it has history.";
+        } else if (cause instanceof SyncError && cause.code === "transport") {
+            uploadError = "Storage did not confirm publication. It may have saved the upload. You can keep using your local vaults. A retry uses the same destination and stops if it has history.";
         } else {
             uploadError = cause instanceof Error ? cause.message : "First upload failed. Try again.";
         }
@@ -193,7 +194,7 @@ async function merge(retry = false) {
     error = "";
     notice = "";
     restoreCandidate = undefined;
-    confirmedSession = null;
+    review = undefined;
     try {
         await syncStateModule.mergeDatabases(session, retry ? undefined : destination);
         await vaultStateModule.showVaultSelector();
@@ -352,19 +353,17 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                         <a class="btn btn-secondary btn-md" href={resolve("/login")}>Sign in to sync</a>
                     {:else}
                         {#if currentBinding?.status === "unbound" && !currentCandidate && vaultStateModule.state.vaults.some((vault) => !vault.recoveryResource && !vault.localSource)}
-                            {#if confirmedSession && confirmedSession === authState.session}
+                            {#if currentReview}
                                 <section class="flex flex-col gap-2" aria-labelledby="sync-destination">
                                     <h2 id="sync-destination" class="font-medium">Confirm sync destination</h2>
                                     <p>Upload all local vaults to this destination. Secret records are encrypted. Vault names and other metadata are not.</p>
                                     <dl class="break-all">
-                                        <dt class="font-medium">Installation (issuer)</dt><dd>{confirmedSession.issuer}</dd>
+                                        <dt class="font-medium">Installation (issuer)</dt><dd>{currentReview.destination.issuer}</dd>
                                         <dt class="font-medium">User</dt>
-                                        <dd>{confirmedSession.userEmail ? `${confirmedSession.userEmail} (${confirmedSession.user.sub})` : confirmedSession.user.sub}</dd>
-                                        <dt class="font-medium">Application</dt><dd>{confirmedSession.applicationUri}</dd>
-                                        <dt class="font-medium">Storage</dt><dd>{confirmedSession.storage}</dd>
-                                        {#if resourceId}
-                                            <dt class="font-medium">Storage Resource ID</dt><dd>{resourceId}</dd>
-                                        {/if}
+                                        <dd>{currentReview.session.userEmail ? `${currentReview.session.userEmail} (${currentReview.destination.subject})` : currentReview.destination.subject}</dd>
+                                        <dt class="font-medium">Application</dt><dd>{currentReview.destination.application}</dd>
+                                        <dt class="font-medium">Storage</dt><dd>{currentReview.destination.storage}</dd>
+                                        <dt class="font-medium">Destination</dt><dd>{currentReview.destination.name}</dd>
                                     </dl>
                                     {#if uploadError}<Alert tone="danger">{uploadError}</Alert>{/if}
                                     {#if !uploadBlocked}
@@ -372,7 +371,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                                             {busy ? "Uploading…" : uploadError ? "Retry first upload" : "Confirm and upload"}
                                         </button>
                                     {/if}
-                                    <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => confirmedSession = null}>
+                                    <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => review = undefined}>
                                         Cancel
                                     </button>
                                 </section>
@@ -398,7 +397,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                                 {/if}
                             {/if}
                         {:else if currentBinding?.status === "pending-save"}
-                            <p class="break-all">Storage confirmed upload to Resource ID: {currentBinding.id}</p>
+                            <p>Storage confirmed publication. Save the local binding to finish connecting.</p>
                             <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={retryLocalSave}>Retry local save</button>
                         {:else if currentBinding?.status === "pending-merge"}
                             <p class="break-all">Storage Resource ID: {currentBinding.id}</p>

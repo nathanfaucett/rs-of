@@ -30,9 +30,11 @@ export interface HistoryRecord {
 /** Embedded SQL database handle. Opens the store and creates query handles. */
 export class Database {
   private readonly handle: Handle<WasmSqlDatabase>;
+  private readonly name: string | undefined;
 
-  private constructor(wasm: WasmSqlDatabase) {
+  private constructor(wasm: WasmSqlDatabase, name?: string) {
     this.handle = new Handle(wasm);
+    this.name = name;
   }
 
   /** Open a persistent SQL database backed by IndexedDB. */
@@ -40,7 +42,7 @@ export class Database {
     try {
       const { SqlDatabase: WasmSqlDatabase } = await loadWasm();
       const wasm = await WasmSqlDatabase.open(name);
-      return new Database(wasm);
+      return new Database(wasm, name);
     } catch (error) {
       throw wrapError(error, SqlError);
     }
@@ -50,6 +52,11 @@ export class Database {
   static async inMemory(): Promise<Database> {
     const { SqlDatabase: WasmSqlDatabase } = await loadWasm();
     return new Database(WasmSqlDatabase.in_memory());
+  }
+
+  /** The local storage name, or undefined for a disposable database. */
+  get storageName(): string | undefined {
+    return this.name;
   }
 
   /** Release this handle. Independently owned clients remain usable. */
@@ -174,13 +181,16 @@ export class Database {
     }
   }
 
-  /** Replace the local-only replica tag if its current bytes match `expected`. */
+  /** Replace a matching local-only tag. `canApply`, if supplied, must allow the commit. */
   async replaceInitialRestoreTag(
     expected: Uint8Array | undefined,
-    tag: Uint8Array
+    tag: Uint8Array,
+    canApply?: () => boolean
   ): Promise<boolean> {
     try {
-      return await this.handle.run((wasm) => wasm.replace_initial_restore_tag(expected, tag));
+      return await this.handle.run((wasm) =>
+        wasm.replace_initial_restore_tag(expected, tag, canApply)
+      );
     } catch (error) {
       throw wrapError(error, SqlError);
     }

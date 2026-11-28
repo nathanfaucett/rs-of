@@ -60,17 +60,35 @@ impl Database {
         expected: Option<Vec<u8>>,
         tag: Vec<u8>,
     ) -> Result<bool, crate::Error> {
+        self.replace_initial_restore_tag_checked(expected, tag, || Ok(()))
+            .await
+    }
+
+    /// Replaces a matching local-only replica tag if `check` allows the commit.
+    /// An IndexedDB commit already issued can finish.
+    ///
+    /// # Errors
+    /// Returns an error if the check denies the commit, storage fails, or conflicts exhaust retries.
+    pub async fn replace_initial_restore_tag_checked<Q>(
+        &self,
+        expected: Option<Vec<u8>>,
+        tag: Vec<u8>,
+        check: Q,
+    ) -> Result<bool, crate::Error>
+    where
+        Q: Fn() -> Result<(), alloc::string::String> + MaybeSend,
+    {
         match &self.backend {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             DatabaseBackend::IndexedDb(engine) => {
-                Box::pin(history::replace_initial_restore_tag_for(
-                    engine, expected, tag,
+                Box::pin(history::replace_initial_restore_tag_checked_for(
+                    engine, expected, tag, check,
                 ))
                 .await
             }
             DatabaseBackend::InMemory(engine) => {
-                Box::pin(history::replace_initial_restore_tag_for(
-                    engine, expected, tag,
+                Box::pin(history::replace_initial_restore_tag_checked_for(
+                    engine, expected, tag, check,
                 ))
                 .await
             }

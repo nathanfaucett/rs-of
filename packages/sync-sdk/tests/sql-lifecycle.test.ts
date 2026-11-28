@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { Database, JsSqlSyncTransport, SqlHistoryRole } from "@ofsdk/sql";
-import { indexedDB } from "fake-indexeddb";
+import { IDBObjectStore, indexedDB } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initSync } from "../../sql/pkg/ofdb_wasm.js";
 import {
+  attach,
   frame,
   MAX_FRAME_BYTES,
   owner,
@@ -14,7 +15,9 @@ import fixtures from "../../storage-sync-client/src/wire-fixtures.json";
 import {
   BrowserSyncSDK,
   createEstablishedSqlHandle,
+  createSqlFirstUpload,
   createSqlResourceSync,
+  readSqlSyncBinding,
   startSqlResourceSync,
 } from "../src/browser";
 import type { SyncConfig, SyncSDK } from "../src/core";
@@ -209,6 +212,65 @@ it("cancels a scheduled exchange waiting for the owner's lock without requesting
   }
 });
 
+it("reviews without network and refuses a denied lookup or unrelated Resource with the same name", async () => {
+  vi.stubGlobal("indexedDB", indexedDB);
+  const catalog = {
+    findSqlDatabaseByCreationKey: vi.fn().mockRejectedValueOnce(new Error("Catalog denied")),
+    listSqlDatabases: vi
+      .fn()
+      .mockResolvedValue([
+        { id: "11111111-1111-1111-1111-111111111111", name: "Reviewed destination" },
+      ]),
+    ensureDatabase: vi.fn(),
+    getStorageToken: vi.fn(),
+  };
+  vi.stubGlobal("navigator", {
+    locks: { request: async (_key: string, _options: unknown, run: () => unknown) => run() },
+  });
+  vi.stubGlobal("localStorage", { getItem: () => null });
+  const database = await Database.open("guarded-upload-review");
+  const client = database.client();
+  try {
+    await client.executeRaw("CREATE TABLE items (id UUID PRIMARY KEY)");
+    const context = {
+      issuer: "https://node.test/idp",
+      storage: "https://node.test/prefix/storage",
+      subject: "user",
+      application: "application",
+      clientId: "oauth-client",
+      loginState: "login",
+      checkActive: () => true,
+    };
+    const upload = createSqlFirstUpload(context, catalog, {
+      creationKey: "exact-key",
+      name: "Reviewed destination",
+      databaseName: "guarded-upload-review",
+    });
+    context.storage = "https://other.test/storage";
+    expect(upload.destination).toEqual({
+      issuer: "https://node.test/idp",
+      storage: "https://node.test/prefix/storage",
+      subject: "user",
+      application: "application",
+      name: "Reviewed destination",
+    });
+    expect(catalog.findSqlDatabaseByCreationKey).not.toHaveBeenCalled();
+    await expect(upload.approve(database)).rejects.toThrow("Catalog denied");
+    expect(catalog.findSqlDatabaseByCreationKey).toHaveBeenCalledWith(
+      "exact-key",
+      expect.any(AbortSignal)
+    );
+    await expect(upload.approve(database)).rejects.toThrow("another SQL Resource");
+    expect(catalog.ensureDatabase).not.toHaveBeenCalled();
+    expect(catalog.getStorageToken).not.toHaveBeenCalled();
+    await expect(database.initialRestoreTag()).resolves.toBeUndefined();
+  } finally {
+    client.close();
+    database.close();
+    vi.unstubAllGlobals();
+  }
+});
+
 const config = (): SyncConfig => ({
   apiUrl: "https://node.test/storage",
   clientId: "01a22309-c40d-7a69-be00-aafa0eda997c",
@@ -349,135 +411,270 @@ describe.each(["browser", "node"] as const)("%s SQL sync lifecycle", (kind) => {
   });
 });
 
-it.each(["published", "published then closed", "lost receipt", "destination has history"] as const)(
-  "first upload on the already-open database: %s",
-  async (result) => {
-    vi.stubGlobal("indexedDB", indexedDB);
-    const source = await Database.open(`sdk-first-upload-source-${result}`);
-    const stage = await Database.open(`sdk-first-upload-stage-${result}`);
-    const local = source.client();
-    const staged = stage.client();
-    const open = vi.spyOn(indexedDB, "open");
-    let finishExchange!: () => void;
-    let failExchange!: (reason: unknown) => void;
-    const stagedExchange = new Promise<void>((resolve, reject) => {
-      finishExchange = resolve;
-      failExchange = reject;
+it.each([
+  "published",
+  "published then closed",
+  "lost receipt",
+  "destination has history",
+  "failed local save",
+  "cancelled",
+  "cancelled at local save",
+] as const)("first upload on the already-open database: %s", async (result) => {
+  vi.stubGlobal("indexedDB", indexedDB);
+  const source = await Database.open(`sdk-first-upload-source-${result}`);
+  const stage = await Database.open(`sdk-first-upload-stage-${result}`);
+  const local = source.client();
+  const staged = stage.client();
+  const open = vi.spyOn(indexedDB, "open");
+  let failBindingWrite = result === "failed local save";
+  const put = IDBObjectStore.prototype.put;
+  const bindingWrite = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+    this: IDBObjectStore,
+    value,
+    key
+  ) {
+    if (Array.isArray(key) && key[0] === "ofdb:local:initial-restore") {
+      if (failBindingWrite) {
+        failBindingWrite = false;
+        throw new DOMException("Injected write failure", "QuotaExceededError");
+      }
+      // fake-indexeddb accepts an empty ArrayBuffer but misclassifies an empty view as detached.
+      return put.call(this, value, [key[0], new ArrayBuffer(0)]);
+    }
+    return put.call(this, value, key);
+  });
+  let finishExchange!: () => void;
+  let failExchange!: (reason: unknown) => void;
+  const stagedExchange = new Promise<void>((resolve, reject) => {
+    finishExchange = resolve;
+    failExchange = reject;
+  });
+  let attempts = 0;
+  vi.stubGlobal(
+    "WebSocket",
+    class extends StalledSocket {
+      private readonly attempt = ++attempts;
+      private readonly inbox = new TransformStream<Uint8Array, Uint8Array>();
+      private readonly writer = this.inbox.writable.getWriter();
+
+      override send(data: Uint8Array) {
+        if (this.attempt > 1 && this.sent.length === 1) {
+          this.sent.push(data);
+          this.receive(fixtures.destinationHasHistory);
+          return;
+        }
+        super.send(data);
+        if (this.sent.length === 2) {
+          const reader = this.inbox.readable.getReader();
+          void stage
+            .synchronizeHistory(
+              new JsSqlSyncTransport({
+                send: async (payload: Uint8Array) => this.receiveBytes(frame(owner(payload))),
+                receive: async () => {
+                  const { value } = await reader.read();
+                  if (!value) throw new Error("Test socket closed");
+                  return value;
+                },
+              }),
+              SqlHistoryRole.Responder
+            )
+            .then(finishExchange, failExchange);
+        } else if (this.sent.length > 2) {
+          const message = response(unframe(data.slice().buffer, MAX_FRAME_BYTES));
+          if (message.type !== "owner") throw new Error("Expected SQL owner data");
+          void this.writer.write(message.data).catch(() => {});
+        }
+      }
+
+      override close() {
+        super.close();
+        void this.writer.abort().catch(() => {});
+      }
+    }
+  );
+  try {
+    await local.executeRaw("CREATE TABLE items (id UUID PRIMARY KEY, value TEXT)");
+    await local.executeRaw("INSERT INTO items (value) VALUES ('local data')");
+    const identity = {
+      storeId: "11111111-1111-1111-1111-111111111111",
+      replicaId: "22222222-2222-2222-2222-222222222222",
+      creationEpoch: 300n,
+      schemaFingerprint: new Uint8Array(32).fill(0x33),
+    };
+    const options = {
+      storageApiUrl: "https://node.test/storage",
+      tokenProvider: () => "idp-token-é",
+      mode: "first-upload" as const,
+    };
+    const controller = new AbortController();
+    const lowLevel = result === "published then closed";
+    const sync = lowLevel ? createSqlResourceSync(source, identity, options) : undefined;
+    const metadata = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => metadata.get(key) ?? null,
+      setItem: (key: string, value: string) => metadata.set(key, value),
+      removeItem: (key: string) => metadata.delete(key),
     });
-    let attempts = 0;
-    vi.stubGlobal(
-      "WebSocket",
-      class extends StalledSocket {
-        private readonly attempt = ++attempts;
-        private readonly inbox = new TransformStream<Uint8Array, Uint8Array>();
-        private readonly writer = this.inbox.writable.getWriter();
-
-        override send(data: Uint8Array) {
-          if (this.attempt > 1 && this.sent.length === 1) {
-            this.sent.push(data);
-            this.receive(fixtures.destinationHasHistory);
-            return;
-          }
-          super.send(data);
-          if (this.sent.length === 2) {
-            const reader = this.inbox.readable.getReader();
-            void stage
-              .synchronizeHistory(
-                new JsSqlSyncTransport({
-                  send: async (payload: Uint8Array) => this.receiveBytes(frame(owner(payload))),
-                  receive: async () => {
-                    const { value } = await reader.read();
-                    if (!value) throw new Error("Test socket closed");
-                    return value;
-                  },
-                }),
-                SqlHistoryRole.Responder
-              )
-              .then(finishExchange, failExchange);
-          } else if (this.sent.length > 2) {
-            const message = response(unframe(data.slice().buffer, MAX_FRAME_BYTES));
-            if (message.type !== "owner") throw new Error("Expected SQL owner data");
-            void this.writer.write(message.data).catch(() => {});
-          }
-        }
-
-        override close() {
-          super.close();
-          void this.writer.abort().catch(() => {});
-        }
-      }
-    );
+    let tail = Promise.resolve<unknown>(undefined);
+    vi.stubGlobal("navigator", {
+      locks: {
+        request(_key: string, { signal }: { signal: AbortSignal }, run: () => unknown) {
+          const result = tail.then(() => {
+            signal.throwIfAborted();
+            return run();
+          });
+          tail = result.catch(() => {});
+          return result;
+        },
+      },
+    });
+    const resource = { id: identity.storeId, name: "owner label" };
+    let registered = false;
+    const catalog = {
+      findSqlDatabaseByCreationKey: vi.fn(async () => (registered ? resource : undefined)),
+      listSqlDatabases: vi.fn(async () => (registered ? [resource] : [])),
+      ensureDatabase: vi.fn(async () => {
+        registered = true;
+        return resource;
+      }),
+      getStorageToken: vi.fn(async () => "idp-token-é"),
+    };
+    const context = {
+      issuer: "https://node.test/idp",
+      storage: options.storageApiUrl,
+      application: "app",
+      subject: "user",
+      clientId: "oauth-client",
+      loginState: "original-login",
+      checkActive: () => !controller.signal.aborted,
+    };
+    const settings = {
+      creationKey: "key",
+      name: "label",
+      databaseName: `sdk-first-upload-source-${result}`,
+    };
+    const upload = createSqlFirstUpload(context, catalog, settings);
+    const uuid = vi
+      .spyOn(crypto, "randomUUID")
+      .mockReturnValue("22222222-2222-2222-2222-222222222222");
+    const guardedAttach = lowLevel
+      ? bytes(fixtures.firstUpload)
+      : frame(
+          attach(
+            {
+              ...identity,
+              creationEpoch: 0n,
+              schemaFingerprint: new Uint8Array(32),
+            },
+            "idp-token-é",
+            "Bidirectional",
+            7
+          )
+        );
     try {
-      await local.executeRaw("CREATE TABLE items (id UUID PRIMARY KEY, value TEXT)");
-      await local.executeRaw("INSERT INTO items (value) VALUES ('local data')");
-      const identity = {
-        storeId: "11111111-1111-1111-1111-111111111111",
-        replicaId: "22222222-2222-2222-2222-222222222222",
-        creationEpoch: 300n,
-        schemaFingerprint: new Uint8Array(32).fill(0x33),
-      };
-      const options = {
-        storageApiUrl: "https://node.test/storage",
-        tokenProvider: () => "idp-token-é",
-        mode: "first-upload" as const,
-      };
-      const sync = createSqlResourceSync(source, identity, options);
-      identity.storeId = "44444444-4444-4444-4444-444444444444";
-      identity.schemaFingerprint.fill(0xff);
-      options.storageApiUrl = "https://other.test/storage";
-      options.tokenProvider = () => "different-token";
-      try {
-        const pending = sync.sync();
-        const onSuccess = vi.fn();
-        void pending.then(onSuccess, () => {});
-        await stagedExchange;
-        const socket = StalledSocket.latest;
-        expect(socket.url).toBe("wss://node.test/storage/sync/ws");
-        expect(socket.sent.slice(0, 2)).toEqual([
-          bytes(fixtures.hello),
-          bytes(fixtures.firstUpload),
-        ]);
-        await expect(staged.executeRaw("SELECT value FROM items")).resolves.toMatchObject([
-          { rows: [[{ type: "text", value: "local data" }]] },
-        ]);
-        expect(onSuccess).not.toHaveBeenCalled();
-        if (result === "published" || result === "published then closed") {
-          socket.receive(fixtures.firstUploadPublished);
-          if (result === "published then closed") {
-            await Promise.resolve(); // Deliver the receipt before cancelling the exchange.
-            expect(socket.readyState).toBe(3);
-            await sync.close();
-          }
-          await expect(pending).resolves.toBeUndefined();
-        } else if (result === "lost receipt") {
-          socket.close();
-          await expect(pending).rejects.toMatchObject({ code: "transport" });
-          await expect(sync.sync()).rejects.toMatchObject({ code: "destination-has-history" });
-          expect(attempts).toBe(2);
-          expect(StalledSocket.latest.url).toBe(socket.url);
-          expect(StalledSocket.latest.sent).toEqual([
-            bytes(fixtures.hello),
-            bytes(fixtures.firstUpload),
-          ]);
-        } else {
-          socket.receive(fixtures.destinationHasHistory);
-          await expect(pending).rejects.toMatchObject({ code: "destination-has-history" });
-          expect(attempts).toBe(1);
-        }
-      } finally {
-        await sync.close();
-      }
-      await expect(local.executeRaw("SELECT value FROM items")).resolves.toMatchObject([
+      const pending = sync ? sync.sync() : upload.approve(source, controller.signal);
+      const competing = result === "published" ? upload.approve(source) : undefined;
+      const onSuccess = vi.fn();
+      void competing?.catch(() => {});
+      void pending.then(onSuccess, () => {});
+      await stagedExchange;
+      const socket = StalledSocket.latest;
+      expect(socket.url).toBe("wss://node.test/storage/sync/ws");
+      expect(socket.sent[1]).toEqual(guardedAttach);
+      await expect(staged.executeRaw("SELECT value FROM items")).resolves.toMatchObject([
         { rows: [[{ type: "text", value: "local data" }]] },
       ]);
-      expect(open).not.toHaveBeenCalled();
+      expect(onSuccess).not.toHaveBeenCalled();
+      await expect(readSqlSyncBinding(source)).resolves.toBeUndefined();
+      if (result === "failed local save") {
+        socket.receive(fixtures.firstUploadPublished);
+        await expect(pending).rejects.toThrow("Retry the local save");
+        await expect(readSqlSyncBinding(source)).resolves.toBeUndefined();
+        const newLogin = createSqlFirstUpload(
+          { ...context, loginState: "new-login" },
+          catalog,
+          settings
+        );
+        await expect(newLogin.retrySave(source)).rejects.toThrow("no verified upload");
+        const originalLogin = createSqlFirstUpload(context, catalog, settings);
+        expect(originalLogin.hasPendingSave()).toBe(true);
+        await expect(originalLogin.retrySave(stage)).rejects.toThrow("different local database");
+        await originalLogin.retrySave(source);
+        expect(originalLogin.hasPendingSave()).toBe(false);
+      } else if (result === "published" || result === "published then closed") {
+        socket.receive(fixtures.firstUploadPublished);
+        if (sync) {
+          await Promise.resolve(); // Deliver the receipt before cancelling the exchange.
+          expect(socket.readyState).toBe(3);
+          await sync.close();
+        }
+        await expect(pending).resolves.toBeUndefined();
+        if (competing !== undefined)
+          await expect(competing).rejects.toThrow("already has a Storage destination");
+      } else if (result === "cancelled at local save") {
+        const set = localStorage.setItem;
+        vi.spyOn(localStorage, "setItem").mockImplementationOnce((key, value) => {
+          set(key, value);
+          queueMicrotask(() => controller.abort());
+        });
+        socket.receive(fixtures.firstUploadPublished);
+        await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      } else if (result === "cancelled") {
+        controller.abort();
+        socket.receive(fixtures.firstUploadPublished);
+        await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      } else if (result === "lost receipt") {
+        socket.close();
+        await expect(pending).rejects.toMatchObject({ code: "transport" });
+        expect(upload.hasPendingSave()).toBe(false);
+        await expect(upload.approve(source)).rejects.toMatchObject({
+          code: "destination-has-history",
+        });
+        expect(StalledSocket.latest.url).toBe(socket.url);
+        expect(StalledSocket.latest.sent).toEqual([socket.sent[0], guardedAttach]);
+      } else {
+        socket.receive(fixtures.destinationHasHistory);
+        await expect(pending).rejects.toMatchObject({ code: "destination-has-history" });
+      }
+      expect(attempts).toBe(result === "lost receipt" ? 2 : 1);
+      if (!lowLevel)
+        expect(catalog.ensureDatabase).toHaveBeenCalledExactlyOnceWith(
+          { creationKey: "key", name: "label" },
+          expect.any(AbortSignal)
+        );
+      if (result === "published" || result === "failed local save") {
+        await expect(readSqlSyncBinding(source)).resolves.toMatchObject({
+          namespace: '["https://node.test/idp","https://node.test/storage","app","user"]',
+          id: resource.id,
+        });
+        await local.executeRaw("INSERT INTO items (value) VALUES ('still detached')");
+        expect(attempts).toBe(1);
+        await local.executeRaw("DELETE FROM items WHERE value = 'still detached'");
+        if (result === "published") {
+          const binding = await readSqlSyncBinding(source);
+          await source.replaceInitialRestoreTag(
+            binding?.tag,
+            new TextEncoder().encode('["old-format","id"]')
+          );
+          await expect(upload.approve(source)).rejects.toThrow("Invalid local Storage binding");
+          expect(catalog.findSqlDatabaseByCreationKey).toHaveBeenCalledTimes(1);
+        }
+      } else await expect(readSqlSyncBinding(source)).resolves.toBeUndefined();
     } finally {
-      open.mockRestore();
-      local.close();
-      staged.close();
-      source.close();
-      stage.close();
-      vi.unstubAllGlobals();
+      uuid.mockRestore();
+      await sync?.close();
     }
+    await expect(local.executeRaw("SELECT value FROM items")).resolves.toMatchObject([
+      { rows: [[{ type: "text", value: "local data" }]] },
+    ]);
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    bindingWrite.mockRestore();
+    open.mockRestore();
+    local.close();
+    staged.close();
+    source.close();
+    stage.close();
+    vi.unstubAllGlobals();
   }
-);
+});

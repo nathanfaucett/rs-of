@@ -122,12 +122,8 @@ test("password-manager redirects to IdP, requests consent, and establishes a ses
 });
 
 test("first upload stays guarded after a lost publish receipt", async ({ page, request }) => {
-  await signInToSync(page);
-  const allow = page.getByRole("button", { name: "Allow", exact: true });
+  await page.goto(passwordManagerURL);
   const create = page.getByRole("button", { name: "Create new vault", exact: true });
-  await expect(allow.or(create)).toBeVisible();
-  if (await allow.isVisible()) await allow.click();
-  await expect(page).toHaveURL(`${passwordManagerURL}/`);
   await create.click();
   await page.getByLabel("Vault name", { exact: true }).fill("Local vault");
   const masterPassword = "synthetic-sync-password";
@@ -143,6 +139,22 @@ test("first upload stays guarded after a lost publish receipt", async ({ page, r
   await expect(page.getByRole("button", { name: "Local note", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Lock vault" }).click();
   await expect(page.getByRole("button", { name: "Create synced vault" })).toHaveCount(0);
+  const clientId = "01a22309-c40d-7c9e-a4a2-8780536ed7ae";
+  const session = await frontendSession(request, clientId, passwordManagerURL);
+  const storage = storageClient(clientId, session.access_token);
+  const before = await storage.listDatabases();
+  const syncUrl = `${backendURL.replace(/^http/, "ws")}/storage/sync/ws`;
+  const sockets: string[] = [];
+  page.on("websocket", (socket) => {
+    if (socket.url() === syncUrl) sockets.push(socket.url());
+  });
+  await signInToSync(page);
+  const allow = page.getByRole("button", { name: "Allow", exact: true });
+  const connect = page.getByRole("button", { name: "Connect local database" });
+  await expect(allow.or(connect)).toBeVisible();
+  if (await allow.isVisible()) await allow.click();
+  await expect(page).toHaveURL(`${passwordManagerURL}/`);
+  await expect(connect).toBeVisible();
   const tokenEndpoint = `${backendURL}/idp/oauth2/token`;
   await page.route(tokenEndpoint, async (route) => {
     const grant = new URLSearchParams(route.request().postData() ?? "").get("grant_type");
@@ -150,9 +162,13 @@ test("first upload stays guarded after a lost publish receipt", async ({ page, r
     else await route.continue();
   });
 
-  const connect = page.getByRole("button", { name: "Connect local database" });
   const destination = page.getByRole("region", { name: "Confirm sync destination" });
   await connect.click();
+  await expect(destination).toContainText("Password Manager local database");
+  await expect(destination.getByText(/Resource ID/)).toHaveCount(0);
+  await expect(destination.getByRole("textbox")).toHaveCount(0);
+  expect(await storage.listDatabases()).toEqual(before);
+  expect(sockets).toEqual([]);
   await destination.getByRole("button", { name: "Cancel" }).click();
   await expect(destination).toBeHidden();
   await connect.click();
@@ -166,19 +182,18 @@ test("first upload stays guarded after a lost publish receipt", async ({ page, r
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
 
-  const session = await frontendSession(
-    request,
-    "01a22309-c40d-7c9e-a4a2-8780536ed7ae",
-    passwordManagerURL
-  );
-  const storage = storageClient("01a22309-c40d-7c9e-a4a2-8780536ed7ae", session.access_token);
-  const before = await storage.listDatabases();
   await page.unroute(tokenEndpoint);
   // FirstUploadPublished has no body beyond its message tag.
   const publishReceipt = Buffer.from(frame(Uint8Array.of(8)));
   let receiptDropped = false;
-  await page.routeWebSocket(`${backendURL.replace(/^http/, "ws")}/storage/sync/ws`, (socket) => {
+  const attachTags: (number | undefined)[] = [];
+  await page.routeWebSocket(syncUrl, (socket) => {
     const server = socket.connectToServer();
+    let messages = 0;
+    socket.onMessage((message) => {
+      if (++messages === 2 && typeof message !== "string") attachTags.push(message[6]);
+      server.send(message);
+    });
     server.onMessage((message) => {
       if (!receiptDropped && typeof message !== "string" && message.equals(publishReceipt)) {
         receiptDropped = true;
@@ -199,7 +214,7 @@ test("first upload stays guarded after a lost publish receipt", async ({ page, r
   expect(created).toHaveLength(1);
   const resourceId = created[0]?.id;
   if (!resourceId) throw new Error("Missing uploaded Resource");
-  await expect(destination).toContainText(resourceId);
+  await expect(destination).not.toContainText(resourceId);
   const read = () =>
     storage.executeSql(
       resourceId,
@@ -223,11 +238,18 @@ test("first upload stays guarded after a lost publish receipt", async ({ page, r
   await destination.getByRole("button", { name: "Confirm and upload" }).click();
   await expect(destination.getByRole("alert")).toContainText("already has history");
   const retry = destination.getByRole("button", { name: "Retry first upload" });
-  await expect(destination).toContainText(resourceId);
+  await expect(destination).not.toContainText(resourceId);
   await expect(retry).toHaveCount(0);
+  expect(attachTags).toEqual([7, 7]);
   expect(await storage.listDatabases()).toEqual(after);
   expect(await read()).toEqual(encrypted);
-  await destination.getByRole("button", { name: "Cancel" }).click();
+  await page.evaluate(async () => {
+    const fixture = "/src/test/binding-browser-fixture.ts";
+    await (await import(fixture)).writeUnsupportedBinding();
+  });
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("Invalid local Storage binding");
+  await expect(connect).toHaveCount(0);
   await page.getByRole("button", { name: /Local vault/ }).click();
   await page.getByLabel("Master password", { exact: true }).fill(masterPassword);
   await page.getByRole("button", { name: "Unlock", exact: true }).click();

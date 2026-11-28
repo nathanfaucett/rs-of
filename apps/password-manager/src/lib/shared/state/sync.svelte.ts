@@ -1,8 +1,13 @@
 import { SyncClient, SyncError } from "@ofsdk/storage-sync-client";
 import {
+  createSqlFirstUpload,
   createSqlResourceSync,
+  encodeSqlSyncBinding,
+  InvalidSqlSyncBindingError,
+  readSqlSyncBinding,
   type SqlResourceSync,
   type SqlResourceSyncStatus,
+  sqlSyncNamespace,
   startSqlResourceSync,
 } from "@ofsdk/sync-sdk/browser";
 import { authState } from "$lib/auth/auth.svelte";
@@ -26,7 +31,11 @@ import {
   retainCandidate,
   retainMerge,
 } from "$lib/vault/merge-history";
-import { hasLegacyLocalVaults, openSharedDatabase } from "$lib/vault/storage/migrate-to-shared";
+import {
+  hasLegacyLocalVaults,
+  openSharedDatabase,
+  SHARED_DB_NAME,
+} from "$lib/vault/storage/migrate-to-shared";
 import { retiredRevision } from "$lib/vault/storage/retire-legacy-replica";
 import { StorageClient } from "../../../../../../packages/storage-client/src/index";
 
@@ -34,13 +43,8 @@ type Session = NonNullable<typeof authState.session>;
 
 type Exchange = { controller: AbortController; sync?: SqlResourceSync };
 let active: Exchange | undefined;
-const bindingLock = "password-manager-v1:storage-binding";
+const bindingLock = `${SHARED_DB_NAME}:storage-binding`;
 const bindingTimeout = 2_000;
-const receiptKey = `${bindingLock}:receipt`;
-let receiptInMemory: Receipt | null | undefined;
-
-type Binding = { namespace: string; id: string; confirmationId: string; legacyVaults?: string[] };
-type Receipt = Binding & { version: 1; loginState: string; expected: null };
 type Database = Awaited<ReturnType<typeof openSharedDatabase>>;
 let attachment = $state.raw<{
   session: Session;
@@ -92,60 +96,64 @@ function storageAccess(session = authState.session, checkActive?: () => boolean)
 const creationKey = "password-manager-local-v1";
 const resourceName = "Password Manager local database";
 
-function namespace(session: Session) {
-  return JSON.stringify([
-    session.issuer,
-    session.storage,
-    session.applicationUri,
-    session.user.sub,
-  ]);
+function syncDestination(session: Session) {
+  return {
+    issuer: session.issuer,
+    storage: session.storage,
+    application: session.applicationUri,
+    subject: session.user.sub,
+  };
 }
 
-function encodeBinding(binding: Binding) {
-  return new TextEncoder().encode(
-    JSON.stringify([
-      binding.namespace,
-      binding.id,
-      binding.confirmationId,
-      ...(binding.legacyVaults ? [binding.legacyVaults] : []),
-    ])
-  );
+function namespace(session: Session) {
+  return sqlSyncNamespace(syncDestination(session));
 }
 
 async function readBinding(database: Database) {
-  const tag = await database.initialRestoreTag();
-  if (!tag) return undefined;
-  const revision = new TextDecoder().decode(tag);
-  const value: unknown = JSON.parse(revision);
-  // Older bindings have no confirmation ID. Keep the destination, but require reattachment.
-  if (
-    !Array.isArray(value) ||
-    typeof value[0] !== "string" ||
-    typeof value[1] !== "string" ||
-    !value[1] ||
-    (value.length !== 2 &&
-      (value.length < 3 ||
-        value.length > 4 ||
-        (typeof value[2] !== "boolean" && (typeof value[2] !== "string" || !value[2])))) ||
-    (value.length === 4 &&
-      (typeof value[2] !== "string" ||
-        !Array.isArray(value[3]) ||
-        !value[3].every((id: unknown) => typeof id === "string" && resourceIdPattern.test(id))))
-  )
-    throw new Error("Invalid local Storage binding. Your vaults are still local.");
-  return {
-    namespace: value[0],
-    id: value[1],
-    revision: typeof value[2] === "string" ? value[2] : revision,
-    legacyVaults: value.length === 4 ? (value[3] as string[]) : [],
-    tag,
-  };
+  const record = await readSqlSyncBinding(database);
+  return (
+    record && { ...record, revision: record.confirmationId, legacyVaults: record.verification }
+  );
+}
+
+let reviewedUpload:
+  | { session: Session; upload: ReturnType<typeof createSqlFirstUpload> }
+  | undefined;
+
+function firstUpload(session: Session) {
+  if (reviewedUpload?.session === session) return reviewedUpload.upload;
+  const checkActive = () => authState.hasVerifiedToken(session);
+  const { client } = storageAccess(session, checkActive);
+  const upload = createSqlFirstUpload(
+    {
+      ...syncDestination(session),
+      clientId: session.clientId,
+      loginState: session.loginState,
+      checkActive,
+    },
+    client,
+    {
+      creationKey,
+      name: resourceName,
+      databaseName: SHARED_DB_NAME,
+      async checkLocal() {
+        if (readPendingMerge()) throw new Error("Resolve the pending merge first.");
+        if (await hasLegacyLocalVaults())
+          throw new Error("Unlock the older local vaults before uploading this database.");
+      },
+    }
+  );
+  reviewedUpload = { session, upload };
+  return upload;
 }
 
 async function verifyUpgradedVault(vault: VaultHandle) {
   const database = await openSharedDatabase();
   try {
-    const record = await readBinding(database);
+    const record = await readBinding(database).catch((cause: unknown) => {
+      if (cause instanceof InvalidSqlSyncBindingError) return undefined;
+      throw cause;
+    });
     if (!record) return;
     if (!record.legacyVaults.includes(vault.id)) return;
     await vault.readItems();
@@ -156,11 +164,11 @@ async function verifyUpgradedVault(vault: VaultHandle) {
       if (!current.legacyVaults.includes(vault.id)) return;
       const saved = await database.replaceInitialRestoreTag(
         current.tag,
-        encodeBinding({
+        encodeSqlSyncBinding({
           namespace: current.namespace,
           id: current.id,
           confirmationId: current.revision,
-          legacyVaults: current.legacyVaults.filter((id) => id !== vault.id),
+          verification: current.legacyVaults.filter((id) => id !== vault.id),
         })
       );
       if (!saved) throw new Error("Could not save upgrade verification. Unlock again to retry.");
@@ -186,9 +194,8 @@ async function getBinding(expected: Session) {
               canRetry: ownsMerge(expected, merge),
             } as const)
           : ({ status: "merge-different-account" } as const);
-      const receipt = readReceipt(expected);
-      return receipt
-        ? ({ status: "pending-save", id: receipt.id } as const)
+      return firstUpload(expected).hasPendingSave()
+        ? ({ status: "pending-save" } as const)
         : ({ status: "unbound" } as const);
     }
     if (record.namespace !== owner) return { status: "different-account" } as const;
@@ -382,7 +389,8 @@ async function mergeDatabases(expected: Session, destination?: MergeDestination)
       throw new Error("The remote Resource changed. No merge was applied.");
     if (!checkActive()) throw new Error("Sign-in session ended");
     if (destination) {
-      if (merge || readReceipt(expected)) throw new Error("Resolve the pending operation first.");
+      if (merge || firstUpload(expected).hasPendingSave())
+        throw new Error("Resolve the pending operation first.");
       await requireLocalRevision(database, destination, false, true);
       const { client, attach } = mergeConnection(expected, id, signal, checkActive, false);
       await pullMergeSnapshot(client, attach, async (snapshot, revision) => {
@@ -481,11 +489,11 @@ async function mergeDatabases(expected: Session, destination?: MergeDestination)
           stage,
           decodeRevision(merge.local),
           publication.candidate,
-          encodeBinding({
+          encodeSqlSyncBinding({
             namespace: merge.namespace,
             id,
             confirmationId: merge.operation,
-            ...(merge.legacyVaults && { legacyVaults: merge.legacyVaults }),
+            verification: merge.legacyVaults ?? [],
           }),
           checkActive
         );
@@ -533,40 +541,6 @@ async function requireLocalRevision(
     );
 }
 
-export class BindingSaveError extends Error {}
-
-function readReceipt(expected: Session): Receipt | undefined {
-  try {
-    const value =
-      receiptInMemory === undefined
-        ? JSON.parse(localStorage.getItem(receiptKey) ?? "null")
-        : receiptInMemory;
-    if (
-      value?.version === 1 &&
-      value.loginState === expected.loginState &&
-      value.namespace === namespace(expected) &&
-      typeof value.id === "string" &&
-      value.id &&
-      typeof value.confirmationId === "string" &&
-      value.confirmationId &&
-      value.expected === null
-    )
-      return value;
-  } catch {
-    // Without a readable receipt, remote history cannot authorize a local save.
-  }
-  return undefined;
-}
-
-function retainReceipt(receipt: Receipt) {
-  try {
-    localStorage.setItem(receiptKey, JSON.stringify(receipt));
-    receiptInMemory = undefined;
-  } catch {
-    receiptInMemory = receipt;
-  }
-}
-
 function clearLocal(key: string) {
   try {
     localStorage.removeItem(key);
@@ -580,58 +554,23 @@ function clearLocal(key: string) {
   return true;
 }
 
-function clearReceipt() {
-  receiptInMemory = clearLocal(receiptKey) ? undefined : null;
-}
-
 function clearPendingConfirmation(expected: Session) {
-  if (readReceipt(expected)) clearReceipt();
+  if (reviewedUpload?.session !== expected) return;
+  reviewedUpload.upload.clearReceipt();
+  reviewedUpload = undefined;
 }
 
-async function savePublishedBinding(database: Database, expected: Session) {
-  try {
-    const record = await readBinding(database);
-    const receipt = readReceipt(expected);
-    if (!authState.hasVerifiedToken(expected) || !receipt)
-      throw new BindingSaveError("There is no verified upload to save for this login session.");
-    if (record)
-      throw new BindingSaveError(
-        "Storage confirmed publication, but a competing local binding was kept."
-      );
-    if (
-      await database.replaceInitialRestoreTag(receipt.expected ?? undefined, encodeBinding(receipt))
-    ) {
-      if (readReceipt(expected)?.confirmationId === receipt.confirmationId) clearReceipt();
-      return;
-    }
-  } catch (cause) {
-    if (cause instanceof BindingSaveError) throw cause;
-    throw new BindingSaveError(
-      "Storage confirmed publication, but the local binding could not be saved. Retry the local save.",
-      { cause }
-    );
-  }
-  throw new BindingSaveError(
-    "Storage confirmed publication, but a competing local binding was kept."
+function retryBindingSave(expected: Session) {
+  return withExchange(
+    expected,
+    (database, signal) =>
+      firstUpload(expected).retrySave(
+        database,
+        AbortSignal.any([signal, AbortSignal.timeout(bindingTimeout)])
+      ),
+    false
   );
 }
-
-async function retryBindingSave(expected: Session) {
-  const signal = AbortSignal.timeout(bindingTimeout);
-  await navigator.locks.request(bindingLock, { signal }, async () => {
-    const database = await openSharedDatabase();
-    try {
-      signal.throwIfAborted();
-      await savePublishedBinding(database, expected);
-    } finally {
-      database.close();
-    }
-  });
-}
-
-type Intent =
-  | { mode: "first-upload"; onResource: (id: string) => void }
-  | { mode: "first-restore"; id: string };
 
 async function withExchange<T>(
   expected: Session,
@@ -640,7 +579,8 @@ async function withExchange<T>(
     signal: AbortSignal,
     checkActive: () => boolean,
     pending: Exchange
-  ) => Promise<T>
+  ) => Promise<T>,
+  lock = true
 ) {
   if (authState.session !== expected) throw new Error("Sign-in session ended");
   if (active || attachment)
@@ -651,7 +591,7 @@ async function withExchange<T>(
   const checkActive = () => !signal.aborted && authState.hasVerifiedToken(expected);
   try {
     await closingAttachment;
-    return await navigator.locks.request(bindingLock, { signal }, async () => {
+    const exchange = async () => {
       if (!checkActive()) throw new Error("Sign-in session ended");
       const database = await openSharedDatabase();
       try {
@@ -661,80 +601,53 @@ async function withExchange<T>(
         await pending.sync?.close();
         database.close();
       }
-    });
+    };
+    return await (lock ? navigator.locks.request(bindingLock, { signal }, exchange) : exchange());
   } finally {
     active = undefined;
   }
 }
 
-async function exchange(expected: Session, intent: Intent) {
-  await withExchange(expected, async (database, signal, checkActive, pending) => {
-    function requireSession() {
-      if (!checkActive()) throw new Error("Sign-in session ended");
-    }
+function restoreRemoteDatabase(expected: Session, id: string) {
+  return withExchange(expected, async (database, signal, checkActive, pending) => {
     const { client } = storageAccess(expected, checkActive);
-    const record = await readBinding(database);
-    const owner = namespace(expected);
-    const confirmationId = crypto.randomUUID();
-    let id: string;
-    requireUnbound(record);
-    if (readPendingMerge()) throw new Error("Resolve the pending merge first.");
-    if (intent.mode === "first-restore") {
-      if (!(await isPristineForRestore(database)))
-        throw new Error("Merge required: this browser has local history. No data was changed.");
-      requireSession();
-      if ((await findRestoreResource(expected, signal, checkActive)) !== intent.id)
-        throw new Error("The remote Resource changed. Find it again before restoring.");
-      id = intent.id;
-    } else {
-      if (await hasLegacyLocalVaults())
-        throw new Error("Unlock the older local vaults before uploading this database.");
-      if (await database.initialRestoreIsEligible())
-        throw new Error("There is no local database to upload.");
-      requireSession();
-      if (readReceipt(expected))
-        throw new BindingSaveError("Storage confirmed publication. Retry the local save.");
-      const current = await findRestoreResource(expected, signal, checkActive);
-      const databases = await client.listSqlDatabases(signal);
-      if (databases.some((entry) => entry.id !== current))
-        throw new Error(
-          "This account has another SQL Resource. First upload was not started. Find the remote database or enter its exact Resource ID to review the upgrade."
-        );
-      requireSession();
-      const resource = current
-        ? { id: current }
-        : await client.ensureDatabase({ creationKey, name: resourceName }, signal);
-      requireSession();
-      id = resource.id;
-      intent.onResource(id);
-    }
-    requireSession();
-    const binding = { namespace: owner, id, confirmationId };
+    requireUnbound(await readBinding(database));
+    if (readPendingMerge() || firstUpload(expected).hasPendingSave())
+      throw new Error("Resolve the pending operation first.");
+    if (!(await isPristineForRestore(database)))
+      throw new Error("Merge required: this browser has local history. No data was changed.");
+    if ((await findRestoreResource(expected, signal, checkActive)) !== id)
+      throw new Error("The remote Resource changed. Find it again before restoring.");
     pending.sync = createSqlResourceSync(database, resourceIdentity(id), {
-      ...(intent.mode === "first-restore"
-        ? { mode: intent.mode, localTag: encodeBinding(binding) }
-        : { mode: intent.mode }),
+      mode: "first-restore",
+      localTag: encodeSqlSyncBinding({
+        namespace: namespace(expected),
+        id,
+        confirmationId: crypto.randomUUID(),
+        verification: [],
+      }),
       storageApiUrl: expected.storage,
-      checkActive: () => !signal.aborted && authState.hasVerifiedToken(expected),
-      tokenProvider: (attempt) =>
-        client.getStorageToken(
-          "storage:sync",
-          intent.mode === "first-restore" ? ["read"] : ["read", "write"],
-          attempt
-        ),
+      checkActive,
+      tokenProvider: (attempt) => client.getStorageToken("storage:sync", ["read"], attempt),
     });
     await pending.sync.sync();
-    requireSession();
-    if (intent.mode === "first-upload") {
-      retainReceipt({
-        ...binding,
-        version: 1,
-        loginState: expected.loginState,
-        expected: null,
-      });
-      await savePublishedBinding(database, expected);
-    }
+    if (!checkActive()) throw new Error("Sign-in session ended");
   });
+}
+
+function uploadLocalDatabase(
+  expected: Session,
+  reviewed: ReturnType<typeof firstUpload>["destination"]
+) {
+  return withExchange(
+    expected,
+    async (database, signal) => {
+      const upload = firstUpload(expected);
+      if (upload.destination !== reviewed) throw new Error("Review the sync destination again.");
+      await upload.approve(database, signal);
+    },
+    false
+  );
 }
 
 function cancelExchange() {
@@ -892,8 +805,7 @@ export const syncStateModule = {
     if (attachment?.session !== session) throw new Error("Storage sync is detached.");
     return attachment.sync.sync();
   },
-  restoreRemoteDatabase: (session: Session, id: string) =>
-    exchange(session, { mode: "first-restore", id }),
-  uploadLocalDatabase: (session: Session, onResource: (id: string) => void) =>
-    exchange(session, { mode: "first-upload", onResource }),
+  restoreRemoteDatabase,
+  reviewFirstUpload: (session: Session) => firstUpload(session).destination,
+  uploadLocalDatabase,
 };

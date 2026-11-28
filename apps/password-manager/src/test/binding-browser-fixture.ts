@@ -1,9 +1,26 @@
+import { encodeSqlSyncBinding } from "@ofsdk/sync-sdk/browser";
 import { openSharedDatabase } from "$lib/vault/storage/migrate-to-shared";
 
 export async function writeCompetingBinding(owner: string) {
   const database = await openSharedDatabase();
   try {
-    const tag = new TextEncoder().encode(JSON.stringify([owner, "competing-resource", false]));
+    const tag = encodeSqlSyncBinding({
+      namespace: owner,
+      id: "competing-resource",
+      confirmationId: crypto.randomUUID(),
+      verification: [],
+    });
+    if (!(await database.replaceInitialRestoreTag(undefined, tag)))
+      throw new Error("Fixture write lost the race");
+  } finally {
+    database.close();
+  }
+}
+
+export async function writeUnsupportedBinding() {
+  const database = await openSharedDatabase();
+  try {
+    const tag = new TextEncoder().encode('["old-namespace","old-resource"]');
     if (!(await database.replaceInitialRestoreTag(undefined, tag)))
       throw new Error("Fixture write lost the race");
   } finally {

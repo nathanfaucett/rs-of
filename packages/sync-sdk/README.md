@@ -1,36 +1,34 @@
 # @ofsdk/sync-sdk
 
-For a caller-owned SQL `Database`, use `createSqlResourceSync` from
-`@ofsdk/sync-sdk/browser` (also exported at the package root). This lifecycle
-opens no local database and does not start until you call `sync()`.
+For first upload of a caller-owned persistent SQL `Database`, use
+`createSqlFirstUpload` from `@ofsdk/sync-sdk/browser`. Supply the verified sign-in
+context, a Storage client scoped to that login, the database's local storage name,
+and one stable creation key and display name. The SDK does no I/O at construction.
 
 ```ts
-import { createSqlResourceSync, SyncError } from "@ofsdk/sync-sdk/browser";
-
-const upload = createSqlResourceSync(database, identity, {
-  mode: "first-upload",
-  storageApiUrl,
-  tokenProvider: getSyncTokenForConfirmedAccount,
+const upload = createSqlFirstUpload(verifiedContext, storageClient, {
+  databaseName,
+  creationKey,
+  name,
 });
 
-try {
-  await upload.sync();
-  // Storage confirmed publication. The app can now record the established binding.
-} catch (error) {
-  if (error instanceof SyncError && error.code === "destination-has-history") {
-    // Stop. The Resource may have independent history or a prior unconfirmed upload.
-  }
-  throw error;
-} finally {
-  await upload.close(); // The app still owns and can use database.
-}
+// Show upload.destination and ask the User for approval before calling approve.
+await upload.approve(database, signInSignal);
 ```
 
-- Confirm the destination before first upload. `identity.storeId` is the remote
-  SQL Resource ID, not the local database name. Use the verified Storage URL
-  and a token provider scoped to the confirmed User and Application. The
-  lifecycle copies the identity, URL, provider reference, and mode. It obtains
-  one token per attempt; do not use a provider that follows account switches.
+The SDK looks up the exact key and registers only after approval. It keeps the
+same keyed destination on retry, stops when another SQL Resource makes first
+upload uncertain, and uses the existing Storage authorization and Selection
+checks. Pass an abort signal and a synchronous session fence so stale work stops
+on sign-out. On `BindingSaveError`, use `hasPendingSave()` and `retrySave()` in
+the original login. Retry only writes local metadata; it does not use Storage.
+The binding is local-only and unversioned. Older formats are not read as bindings.
+Upload never activates sync or closes the caller's database.
+
+`createSqlResourceSync` remains available as the lower-level exchange lifecycle
+for callers that already have a Resource identity. It opens no local database
+and does not start until `sync()`.
+
 - An attach response or completed SQL exchange is not proof of publication.
   If the receipt is lost, publication is unknown. A retry uses the same Resource
   and guarded mode. A history rejection is not proof that a previous upload
@@ -60,6 +58,6 @@ cancels the exchange and removes listeners without closing the database.
 
 Wakeups cover commits in the current WASM runtime, not writes in other tabs,
 workers, or remote-only changes. Use `sync()` for explicit reconciliation.
-There is no change to the persisted data or Storage wire format.
+The verified binding format changes. There is no Storage data or wire migration.
 
 The legacy `BrowserSyncSDK` and `createEstablishedSqlHandle` remain available.

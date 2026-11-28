@@ -31,7 +31,7 @@ interface LegacyVaultIdentity {
 
 type LegacySource = LegacyVaultIdentity & { registry: string; logicalName: string };
 
-const SHARED_DB_NAME = "password-manager-v1";
+export const SHARED_DB_NAME = "password-manager-v1";
 
 export function openSharedDatabase(): Promise<SqlDatabase> {
   return SqlDatabase.open(SHARED_DB_NAME);

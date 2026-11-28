@@ -595,7 +595,7 @@ nodeTest(
     expect(catalog).toHaveLength(1);
     const resourceId = catalog[0]?.id;
     if (!resourceId) throw new Error("Missing ensured Resource");
-    await expect(destination).toContainText(resourceId);
+    await expect(destination).not.toContainText(resourceId);
     const resource = `${storage}/databases/${resourceId}`;
     const query = (...statements: string[]) =>
       owner.call(`${resource}/sql`, read, "POST", {
@@ -659,19 +659,20 @@ nodeTest(
     });
     const blockedSockets: string[] = [];
     pmPage.on("websocket", (socket) => blockedSockets.push(socket.url()));
-    const receiptKey = "password-manager-v1:storage-binding:receipt";
+    const receiptKey = "password-manager-v1:storage-binding:upload-receipt";
     const receipt = await pmPage.evaluate((key) => localStorage.getItem(key), receiptKey);
     if (!receipt) throw new Error("Missing pending upload receipt");
     expect(JSON.parse(receipt)).toMatchObject({
-      version: 1,
       loginState: expect.any(String),
-      id: resourceId,
-      confirmationId: expect.any(String),
-      expected: null,
+      clientId: expect.any(String),
+      creationKey: "password-manager-local-v1",
+      binding: { id: resourceId, confirmationId: expect.any(String), verification: [] },
     });
     await pmPage.evaluate(async (key) => {
       const fixture = "/src/test/binding-browser-fixture.ts";
-      const { namespace } = JSON.parse(localStorage.getItem(key) ?? "null");
+      const {
+        binding: { namespace },
+      } = JSON.parse(localStorage.getItem(key) ?? "null");
       await (await import(fixture)).writeCompetingBinding(namespace);
     }, receiptKey);
     await retrySave.click();
@@ -940,7 +941,7 @@ nodeTest(
       if (!key) throw new Error("Missing signed-in session");
       return key;
     }, restoredSession.accessToken);
-    const attachmentKey = `password-manager-v1:storage-binding:attached:${JSON.parse(receipt).namespace}`;
+    const attachmentKey = `password-manager-v1:storage-binding:attached:${JSON.parse(receipt).binding.namespace}`;
     const editor = await restoredContext.newPage();
     await editor.goto(pm);
     await expect(editor.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
@@ -1227,9 +1228,9 @@ nodeTest(
       async ({ receiptKey, receipt }) => {
         const fixture = "/src/test/binding-browser-fixture.ts";
         await (await import(fixture)).removeCompetingBinding();
-        const unversioned = JSON.parse(receipt);
-        unversioned.version = undefined;
-        localStorage.setItem(receiptKey, JSON.stringify(unversioned));
+        const invalid = JSON.parse(receipt);
+        invalid.clientId = undefined;
+        localStorage.setItem(receiptKey, JSON.stringify(invalid));
       },
       { receiptKey, receipt }
     );

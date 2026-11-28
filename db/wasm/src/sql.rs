@@ -196,10 +196,13 @@ impl SqlDatabase {
         &self,
         expected: Option<Vec<u8>>,
         tag: Vec<u8>,
+        can_apply: Option<js_sys::Function>,
     ) -> Result<bool, JsError> {
         Ok(self
             .database
-            .replace_initial_restore_tag(expected, tag)
+            .replace_initial_restore_tag_checked(expected, tag, || {
+                check_history_apply(can_apply.as_ref())
+            })
             .await?)
     }
 

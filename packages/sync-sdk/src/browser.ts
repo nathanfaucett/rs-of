@@ -21,6 +21,15 @@ import { SqlSyncLifecycle } from "./sql-sync-lifecycle";
 
 export { SyncError } from "@ofsdk/storage-sync-client";
 export {
+  BindingSaveError,
+  createSqlFirstUpload,
+  encodeSqlSyncBinding,
+  InvalidSqlSyncBindingError,
+  readSqlSyncBinding,
+  sqlSyncNamespace,
+  type VerifiedSqlSyncContext,
+} from "./sql-first-upload";
+export {
   createSqlResourceSync,
   type SqlResourceSync,
   type SqlResourceSyncOptions,
