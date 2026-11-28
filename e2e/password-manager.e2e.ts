@@ -116,7 +116,9 @@ test("password-manager redirects to IdP, requests consent, and establishes a ses
   expect((await user.json()).email).toBe("admin@local.test");
   await page.reload();
   await expect(page).toHaveURL(`${passwordManagerURL}/`);
-  await expect(page.getByRole("button", { name: "Find remote database", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Find remote database", exact: true })
+  ).toBeVisible();
 });
 
 test("first upload stays guarded after a lost publish receipt", async ({ page, request }) => {
@@ -164,8 +166,12 @@ test("first upload stays guarded after a lost publish receipt", async ({ page, r
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
 
-  const session = await frontendSession(request, "password-manager", passwordManagerURL);
-  const storage = storageClient("password-manager", session.access_token);
+  const session = await frontendSession(
+    request,
+    "01a22309-c40d-7c9e-a4a2-8780536ed7ae",
+    passwordManagerURL
+  );
+  const storage = storageClient("01a22309-c40d-7c9e-a4a2-8780536ed7ae", session.access_token);
   const before = await storage.listDatabases();
   await page.unroute(tokenEndpoint);
   // FirstUploadPublished has no body beyond its message tag.

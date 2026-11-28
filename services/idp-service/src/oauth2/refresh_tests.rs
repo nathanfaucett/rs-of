@@ -138,7 +138,7 @@ async fn setup() -> (Arc<TestEngine>, TestService, Client, UserPrincipal) {
                 uri: "https://refresh.example".into(),
                 description: None,
             },
-            client_id: Some("refresh-client".into()),
+            client_id: Some("01a22309-c40d-7063-af4b-122c916579d2".into()),
             client_secret: Some("test-secret".into()),
             client_id_issued_at: None,
             client_secret_expires_at: None,
@@ -324,7 +324,7 @@ fn infrastructure_client_registration() -> ClientRegistration {
             uri: "https://storage.example/".into(),
             description: Some("Storage API service identity".into()),
         },
-        client_id: Some("storage-service".into()),
+        client_id: Some("01a22309-c40d-7a69-be00-aafa0eda997c".into()),
         client_secret: Some("stable-secret".into()),
         client_id_issued_at: None,
         client_secret_expires_at: None,
@@ -469,6 +469,20 @@ fn public_registration() -> ClientRegistration {
 }
 
 #[tokio::test]
+async fn client_registration_rejects_non_uuid_v7_ids() {
+    let (_, service, _, _) = setup().await;
+    for client_id in ["local-login", "dfc5d9d7-d0ee-489f-b13c-63f375b55ea8"] {
+        let mut request = infrastructure_client_registration();
+        request.client_id = Some(client_id.into());
+        let error = service
+            .register_infrastructure_client(request)
+            .await
+            .expect_err("semantic and non-v7 Client IDs are invalid");
+        assert_eq!(error.error, ErrorCode::InvalidRequest);
+    }
+}
+
+#[tokio::test]
 async fn public_onboarding_generates_ids_and_preserves_canonical_application() {
     let (_, service, _, _) = setup().await;
     let request = public_registration();
@@ -477,8 +491,9 @@ async fn public_onboarding_generates_ids_and_preserves_canonical_application() {
         .await
         .expect("authorized onboarding");
     let id = created.client_id.as_deref().expect("server-issued ID");
-    assert!(!id.is_empty());
-    assert_ne!(id, "password-manager-web");
+    let parsed: Id = id.parse().expect("canonical Client UUID");
+    assert_eq!(parsed.get_version_num(), 7);
+    assert_eq!(parsed.to_string(), id);
     assert!(created.client_secret.is_none());
     assert_eq!(created.application, request.application);
     assert_eq!(
@@ -512,7 +527,7 @@ async fn public_onboarding_generates_ids_and_preserves_canonical_application() {
     );
     assert_eq!(
         service
-            .get_client_consent_metadata("refresh-client")
+            .get_client_consent_metadata("01a22309-c40d-7063-af4b-122c916579d2")
             .await
             .expect_err("confidential metadata withheld")
             .error,

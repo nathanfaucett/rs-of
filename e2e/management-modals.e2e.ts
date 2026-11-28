@@ -64,6 +64,7 @@ test("Delete User and Reset Password Cancel dismiss their own dialogs and return
 
   await page.goto(`${appURL}/users/${user.sub}`);
   await signIn(page);
+  await checkDismissal(page, "Edit", "Edit Profile", "Cancel");
   await checkDismissal(page, "Delete", "Delete User", "Cancel");
   await checkDismissal(page, "Reset password", "Reset Password", "Cancel");
   await expectDistinctTitleIds(page, 3);
@@ -99,7 +100,7 @@ test("password reset reports a service failure, then confirms a local reset with
   const endpoint = `${idp}/users/${sub}/password`;
   const login = (password: string) =>
     request.post(`${idp}/oauth2/token`, {
-      form: { grant_type: "password", client_id: "local-login", username: email, password },
+      form: { grant_type: "password", client_id: "01a22309-c40d-7a69-be00-aafa0eda997c", username: email, password },
     });
   try {
     await page.goto(`${appURL}/users/${sub}`);

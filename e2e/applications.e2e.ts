@@ -46,13 +46,21 @@ test("Application creation rejects unsafe and malformed URIs and names open deta
   const uri = `urn:example:${randomUUID()}`;
   try {
     await openApplications(page);
-    const form = page.getByRole("textbox", { name: "URI", exact: true });
-    const create = page.getByRole("button", { name: "Create application", exact: true });
+    await page.getByRole("button", { name: "Add application", exact: true }).click();
+    const dialog = page.getByRole("dialog", {
+      name: "Create Application",
+      exact: true,
+    });
+    const form = dialog.getByRole("textbox", { name: "URI", exact: true });
+    const create = dialog.getByRole("button", {
+      name: "Create application",
+      exact: true,
+    });
     const posted: string[] = [];
     page.on("request", (request) => {
       if (request.url() === endpoint && request.method() === "POST") posted.push(request.url());
     });
-    await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+    await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(name);
     for (const invalid of ["not a URI", "https:///missing-authority", "javascript:void(0)"]) {
       await form.fill(invalid);
       await create.click();
@@ -75,18 +83,27 @@ test("Application creation rejects unsafe and malformed URIs and names open deta
     await expect(row.getByRole("link", { name: uri, exact: true })).toHaveCount(0);
     await nameLink.click();
     await expect(page).toHaveURL(`${appURL}/applications/${id}`);
-    await expect(page.getByRole("textbox", { name: "URI", exact: true })).not.toBeEditable();
-    await expect(
-      page.getByRole("textbox", { name: "Description", exact: true }).first()
-    ).toBeVisible();
+    const application = page.getByRole("region", {
+      name: "Application",
+      exact: true,
+    });
+    await expect(application).toContainText(uri);
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    const edit = page.getByRole("dialog", {
+      name: "Edit Application",
+      exact: true,
+    });
+    await expect(edit.getByRole("textbox", { name: "URI", exact: true })).not.toBeEditable();
     const updated = `${name} updated`;
-    await page.getByRole("textbox", { name: "Name", exact: true }).first().fill(updated);
-    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await edit.getByRole("textbox", { name: "Name", exact: true }).fill(updated);
+    await edit.getByRole("textbox", { name: "Description", exact: true }).fill("Policy test draft");
+    await edit.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(edit).toBeHidden();
     await expect
       .poll(async () => (await owner.list()).find((entry) => entry.id === id)?.name)
       .toBe(updated);
     await expect(page.getByText("Failed to save application", { exact: true })).toHaveCount(0);
-    await expect(page.getByRole("textbox", { name: "URI", exact: true })).toHaveValue(uri);
+    await expect(application).toContainText(uri);
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "Delete", exact: true }).click();
     await expect(page).toHaveURL(`${appURL}/applications`);
@@ -107,11 +124,16 @@ test("New Client IDs stay copyable without cross-Application detail access", asy
   if (!application) throw new Error("Missing password-manager test Application");
   await page.goto(`${appURL}/applications/${application.id}`);
   await signIn(page);
+  await page.getByRole("button", { name: "Add client", exact: true }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Create Client",
+    exact: true,
+  });
   // The seeded backend is isolated and removes the synthetic registration at teardown.
-  await page
+  await dialog
     .getByRole("textbox", { name: "Client name", exact: true })
     .fill("Cross-Application Client");
-  await page
+  await dialog
     .getByRole("textbox", { name: "Redirect URIs", exact: true })
     .fill(`${appURL}/callback`);
   const registration = page.waitForResponse(
@@ -119,13 +141,15 @@ test("New Client IDs stay copyable without cross-Application detail access", asy
       response.url() === `${backendURL}/idp/oauth2/register` &&
       response.request().method() === "POST"
   );
-  await page.getByRole("button", { name: "Create client", exact: true }).click();
+  await dialog.getByRole("button", { name: "Create client", exact: true }).click();
   const { client_id } = await (await registration).json();
   expect(client_id).toEqual(expect.any(String));
   const clientRow = page.getByRole("row", { name: /Cross-Application Client/ });
   await expect(clientRow).toContainText(client_id);
   await expect(clientRow.getByRole("link", { name: client_id, exact: true })).toHaveCount(0);
-  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: appURL });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: appURL,
+  });
   await clientRow.getByRole("button", { name: "Copy ID" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(client_id);
 });
@@ -151,7 +175,7 @@ test("Application pagination stops at exact and short boundaries and keeps the p
     const rows = page.getByRole("table").locator("tbody tr");
     const next = page.getByRole("button", { name: "Next", exact: true });
     const prev = page.getByRole("button", { name: "Prev", exact: true });
-    const offset = page.getByText("Offset: 0", { exact: true });
+    const pageNumber = page.getByText("Page 1", { exact: true });
     await expect(rows).toHaveCount(25);
     await expect(next).toBeDisabled();
 
@@ -177,7 +201,7 @@ test("Application pagination stops at exact and short boundaries and keeps the p
     );
     await next.click();
     await expect(page.getByRole("alert")).toContainText("Could not load applications");
-    await expect(offset).toBeVisible();
+    await expect(pageNumber).toBeVisible();
     await expect(page.getByText("No matches on this page.")).toBeVisible();
     await expect(next).toBeDisabled();
     await search.fill("");
@@ -186,14 +210,14 @@ test("Application pagination stops at exact and short boundaries and keeps the p
 
     await page.getByRole("button", { name: "Retry", exact: true }).click();
     await expect(page.getByRole("alert")).toHaveCount(0);
-    await expect(page.getByText("Offset: 25", { exact: true })).toBeVisible();
+    await expect(page.getByText("Page 2", { exact: true })).toBeVisible();
     await expect(search).toHaveValue("nothing matches this query");
     await expect(page.getByText("No matches on this page.")).toBeVisible();
     await search.fill("");
     await expect(rows).toHaveCount(1);
     await expect(next).toBeDisabled();
     await prev.click();
-    await expect(offset).toBeVisible();
+    await expect(pageNumber).toBeVisible();
     await expect(rows).toHaveCount(25);
     await expect(next).toBeEnabled();
   } finally {

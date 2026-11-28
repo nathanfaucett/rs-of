@@ -7,7 +7,7 @@ export const frontendEnv = {
   PUBLIC_DEVICE_BASE_URL: `${backendURL}/device`,
   PUBLIC_STORAGE_BASE_URL: `${backendURL}/storage`,
   PUBLIC_STORAGE_URL: `${backendURL}/storage`,
-  PUBLIC_OIDC_CLIENT_ID: "password-manager",
+  PUBLIC_OIDC_CLIENT_ID: "01a22309-c40d-7c9e-a4a2-8780536ed7ae",
   PUBLIC_OIDC_APPLICATION_URI: `${appURL}/password-manager`,
   PUBLIC_OIDC_SCOPES: "openid profile email storage",
   PUBLIC_OIDC_REDIRECT_URI: `${passwordManagerURL}/callback`,
@@ -16,7 +16,7 @@ export const frontendEnv = {
 
 export const appEnv = {
   ...frontendEnv,
-  PUBLIC_OIDC_CLIENT_ID: "local-login",
+  PUBLIC_OIDC_CLIENT_ID: "01a22309-c40d-7a69-be00-aafa0eda997c",
   PUBLIC_MANAGEMENT_BASE_URL: `${backendURL}/management`,
   PUBLIC_OIDC_APPLICATION_URI: `${appURL}/local-login`,
   PUBLIC_OIDC_SCOPES: "openid profile email",

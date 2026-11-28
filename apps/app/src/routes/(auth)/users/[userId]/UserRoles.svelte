@@ -4,6 +4,7 @@
         UserApplicationRoleResponse,
     } from "@ofsdk/management-client";
     import { onMount } from "svelte";
+    import Modal from "$lib/common/components/Modal.svelte";
     import {
         type Application,
         idpAdministration,
@@ -32,6 +33,8 @@
     let roles = $state.raw<RoleResponse[]>([]);
     let selectedRoleId = $state("");
     let assigning = $state(false);
+    let assignRoleModalRef: Modal;
+    let assignError = $state<string | null>(null);
     let revokingRoleId = $state<string | null>(null);
     let writeError = $state<string | null>(null);
     let availableRoles = $derived(
@@ -133,14 +136,20 @@
         }
     }
 
-    async function onAssignRole() {
+    function openAssignRole() {
+        assignError = null;
+        assignRoleModalRef.show();
+    }
+
+    async function onAssignRole(event: SubmitEvent) {
+        event.preventDefault();
         const applicationId = selectedApplicationId;
         const roleId = selectedRoleId;
         if (!applicationId || !roleId) {
             notifications.add("Select an application and role", "error");
             return;
         }
-        writeError = null;
+        assignError = null;
         assigning = true;
         try {
             await managementApi.assignRoleToUser({
@@ -150,8 +159,9 @@
             });
             notifications.add("Role assigned", "success");
             await load();
+            assignRoleModalRef.close();
         } catch (cause) {
-            writeError = managementPolicyError(cause, "assign a role");
+            assignError = managementPolicyError(cause, "assign a role");
         } finally {
             assigning = false;
         }
@@ -182,9 +192,24 @@
     });
 </script>
 
+{#snippet roleActions()}
+    {#if !applicationsError}
+        <button
+            class="btn btn-primary btn-sm"
+            type="button"
+            onclick={openAssignRole}
+            disabled={applicationsLoading ||
+                assigning ||
+                revokingRoleId !== null}
+        >
+            Assign role
+        </button>
+    {/if}
+{/snippet}
 <Card
     title="Assigned roles"
     description="View Installation and Application roles. Assign or revoke Application roles."
+    actions={roleActions}
 >
     {#if applicationsError}
         <Alert tone="danger">{applicationsError.text}</Alert>
@@ -196,71 +221,6 @@
             >
                 Retry
             </button>
-        {/if}
-    {:else}
-        <div class="grid gap-3 md:grid-cols-3 md:items-end">
-            <Field label="Application">
-                {#snippet children(control)}
-                    <select
-                        {...control}
-                        value={selectedApplicationId}
-                        disabled={applicationsLoading ||
-                            assigning ||
-                            revokingRoleId !== null}
-                        onchange={(event) => {
-                            selectedApplicationId = event.currentTarget.value;
-                            void loadRoles();
-                        }}
-                    >
-                        <option value="">Select application</option>
-                        {#each applications as application (application.id)}
-                            <option value={application.id}>
-                                {application.name}
-                            </option>
-                        {/each}
-                    </select>
-                {/snippet}
-            </Field>
-            <Field label="Role">
-                {#snippet children(control)}
-                    <select
-                        {...control}
-                        bind:value={selectedRoleId}
-                        disabled={rolesLoading ||
-                            assigning ||
-                            revokingRoleId !== null}
-                    >
-                        <option value="">Select role</option>
-                        {#each availableRoles as role (role.id)}
-                            <option value={role.id}>{role.name}</option>
-                        {/each}
-                    </select>
-                {/snippet}
-            </Field>
-            <button
-                class="btn btn-primary btn-md"
-                type="button"
-                onclick={onAssignRole}
-                disabled={!selectedApplicationId ||
-                    !selectedRoleId ||
-                    rolesLoading ||
-                    assigning ||
-                    revokingRoleId !== null}
-            >
-                {assigning ? "Assigning..." : "Assign role"}
-            </button>
-        </div>
-        {#if rolesError}
-            <Alert tone="danger">{rolesError.text}</Alert>
-            {#if rolesError.retry}
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={loadRoles}
-                >
-                    Retry
-                </button>
-            {/if}
         {/if}
     {/if}
     {#if writeError}<Alert tone="danger">{writeError}</Alert>{/if}
@@ -327,3 +287,75 @@
         </div>
     {/if}
 </Card>
+
+<Modal bind:this={assignRoleModalRef} title="Assign Role">
+    <form class="flex flex-col gap-4" onsubmit={onAssignRole}>
+        <Field label="Application" required>
+            {#snippet children(control)}
+                <select
+                    {...control}
+                    value={selectedApplicationId}
+                    disabled={applicationsLoading || assigning}
+                    onchange={(event) => {
+                        selectedApplicationId = event.currentTarget.value;
+                        void loadRoles();
+                    }}
+                >
+                    <option value="">Select application</option>
+                    {#each applications as application (application.id)}
+                        <option value={application.id}>
+                            {application.name}
+                        </option>
+                    {/each}
+                </select>
+            {/snippet}
+        </Field>
+        <Field label="Role" required>
+            {#snippet children(control)}
+                <select
+                    {...control}
+                    bind:value={selectedRoleId}
+                    disabled={rolesLoading || assigning}
+                >
+                    <option value="">Select role</option>
+                    {#each availableRoles as role (role.id)}
+                        <option value={role.id}>{role.name}</option>
+                    {/each}
+                </select>
+            {/snippet}
+        </Field>
+        {#if rolesError}
+            <Alert tone="danger">{rolesError.text}</Alert>
+            {#if rolesError.retry}
+                <button
+                    class="btn btn-secondary btn-md"
+                    type="button"
+                    onclick={loadRoles}
+                >
+                    Retry
+                </button>
+            {/if}
+        {/if}
+        {#if assignError}<Alert tone="danger">{assignError}</Alert>{/if}
+        <div class="flex justify-end gap-2">
+            <button
+                class="btn btn-secondary btn-md"
+                type="button"
+                onclick={() => assignRoleModalRef.close()}
+                disabled={assigning}
+            >
+                Cancel
+            </button>
+            <button
+                class="btn btn-primary btn-md"
+                type="submit"
+                disabled={!selectedApplicationId ||
+                    !selectedRoleId ||
+                    rolesLoading ||
+                    assigning}
+            >
+                {assigning ? "Assigning..." : "Assign"}
+            </button>
+        </div>
+    </form>
+</Modal>

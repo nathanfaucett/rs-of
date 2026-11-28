@@ -52,7 +52,7 @@ export class BrowserSyncSDK implements SyncSDK {
     this.storageClient = new StorageClient({
       idpBaseUrl: idp,
       storageBaseUrl: config.apiUrl,
-      clientId: config.appId,
+      clientId: config.clientId,
       bearerToken: config.getToken,
       fetch: (input, init) => fetch(input, { ...init, credentials: "omit", redirect: "error" }),
     });

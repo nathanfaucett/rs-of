@@ -19,7 +19,11 @@ pub async fn build_local_router(
     let client = local_client(data_dir, db).await?;
     let control = HostedControlPlane::new_with_services(idp_base, storage_base, idp_base)
         .and_then(|control| {
-            control.with_idp_service_client("local-management", "local-password", idp_base)
+            control.with_idp_service_client(
+                "01a22309-c40d-7249-b58f-a3d2c2ee94af",
+                "local-password",
+                idp_base,
+            )
         })
         .map_err(std::io::Error::other)?;
     let control = match http_client {

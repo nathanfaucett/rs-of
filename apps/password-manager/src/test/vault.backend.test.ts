@@ -16,12 +16,12 @@ test("encrypted vault CRUD reaches real Storage and reopens legacy SQL timestamp
   const storage = new StorageClient({
     idpBaseUrl: `${backendURL}/idp`,
     storageBaseUrl: `${backendURL}/storage`,
-    clientId: "local-login",
+    clientId: "01a22309-c40d-7a69-be00-aafa0eda997c",
     bearerToken: () => login.access_token,
   });
   const sdk = await createSync({
     apiUrl: `${backendURL}/storage`,
-    appId: "local-login",
+    clientId: "01a22309-c40d-7a69-be00-aafa0eda997c",
     userId: user.sub,
     getToken: async () => login.access_token,
     getStorageToken: (resource, actions) => storage.getStorageToken(resource, actions),

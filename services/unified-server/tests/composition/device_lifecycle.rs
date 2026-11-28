@@ -36,17 +36,33 @@ async fn signed_pairing_and_revocation_do_not_replace_replication_policy() {
     let storage = format!("{base}/storage");
     let admin = fixture.sign_in("admin@local.test", "password").await;
     let actor = fixture.subject(&admin).await;
-    let idp_token = exchange_token(client, base, "local-login", &admin, &idp, None).await;
+    let idp_token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &admin,
+        &idp,
+        None,
+    )
+    .await;
     let frontend = frontend_token(
         client,
         base,
         &admin,
-        "app",
+        "01a22309-c40d-7063-af4b-122c916579d2",
         "http://localhost:5173/callback",
     )
     .await;
     let frontend = text(&frontend, "access_token");
-    let actor_token = exchange_token(client, base, "app", frontend, &device, None).await;
+    let actor_token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7063-af4b-122c916579d2",
+        frontend,
+        &device,
+        None,
+    )
+    .await;
     grant(
         management,
         INSTALLATION_POLICY_ID,
@@ -82,7 +98,15 @@ async fn signed_pairing_and_revocation_do_not_replace_replication_policy() {
     );
 
     let other = fixture.sign_in("other-user", "other-password").await;
-    let other_token = exchange_token(client, base, "local-login", &other, &device, None).await;
+    let other_token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &other,
+        &device,
+        None,
+    )
+    .await;
     assert_status(approve(&other_token), StatusCode::FORBIDDEN).await;
     assert_eq!(response_json(pending_list()).await, before);
     let approved = response_json(approve(&actor_token)).await;
@@ -167,8 +191,24 @@ async fn blocked_user_with_an_existing_device_token_and_enroll_grant_cannot_appr
     let device = format!("{base}/device");
     let admin = fixture.sign_in("admin@local.test", "password").await;
     let actor = fixture.subject(&admin).await;
-    let idp_token = exchange_token(client, base, "local-login", &admin, &idp, None).await;
-    let actor_token = exchange_token(client, base, "local-login", &admin, &device, None).await;
+    let idp_token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &admin,
+        &idp,
+        None,
+    )
+    .await;
+    let actor_token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &admin,
+        &device,
+        None,
+    )
+    .await;
     grant(
         management,
         INSTALLATION_POLICY_ID,
@@ -189,7 +229,15 @@ async fn blocked_user_with_an_existing_device_token_and_enroll_grant_cannot_appr
     .await;
     let other = fixture.sign_in("other-user", "other-password").await;
     let other_id = fixture.subject(&other).await;
-    let other_token = exchange_token(client, base, "local-login", &other, &device, None).await;
+    let other_token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &other,
+        &device,
+        None,
+    )
+    .await;
     grant(
         management,
         INSTALLATION_POLICY_ID,
@@ -248,8 +296,24 @@ async fn assert_revocation_blocks_replication(
     } = fixture;
     let device = format!("{base}/device");
     let storage = format!("{base}/storage");
-    let write = exchange_storage(client, base, "app", frontend, "storage:databases", "write").await;
-    let read = exchange_storage(client, base, "app", frontend, "storage:databases", "read").await;
+    let write = exchange_storage(
+        client,
+        base,
+        "01a22309-c40d-7063-af4b-122c916579d2",
+        frontend,
+        "storage:databases",
+        "write",
+    )
+    .await;
+    let read = exchange_storage(
+        client,
+        base,
+        "01a22309-c40d-7063-af4b-122c916579d2",
+        frontend,
+        "storage:databases",
+        "read",
+    )
+    .await;
     let resource = response_json(
         client
             .post(format!("{storage}/databases"))

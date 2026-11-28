@@ -2,8 +2,8 @@
 export interface SyncConfig {
     /** Storage service API URL */
     apiUrl: string;
-    /** Application ID */
-    appId: string;
+    /** OAuth Client ID */
+    clientId: string;
     /** User ID */
     userId: string;
     /** Function to get sync access token (OIDC) */

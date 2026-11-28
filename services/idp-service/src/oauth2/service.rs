@@ -386,12 +386,22 @@ where
         request: ClientRegistration,
         allow_application_creation: bool,
     ) -> ErrorResponseResult<ClientRegistration> {
+        let client_id = match request.client_id {
+            Some(value) => {
+                let id: Id = value.parse().map_err(|_| {
+                    ErrorResponse::new(ErrorCode::InvalidRequest)
+                        .with_description("client_id must be a canonical UUIDv7")
+                })?;
+                if id.is_nil() || id.get_version_num() != 7 || id.to_string() != value {
+                    return Err(ErrorResponse::new(ErrorCode::InvalidRequest)
+                        .with_description("client_id must be a canonical UUIDv7"));
+                }
+                value
+            }
+            None => Id::now_v7().to_string(),
+        };
         let client = ClientRegistration {
-            client_id: Some(
-                request
-                    .client_id
-                    .unwrap_or_else(generate_random_string::<32>),
-            ),
+            client_id: Some(client_id),
             client_secret: (request.client_type == ClientType::Confidential
                 && request.token_endpoint_auth_method.uses_secret_verifier())
             .then(|| {

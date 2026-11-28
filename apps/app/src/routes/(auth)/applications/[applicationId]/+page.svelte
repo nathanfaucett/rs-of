@@ -10,6 +10,7 @@
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
+    import Modal from "$lib/common/components/Modal.svelte";
     import { createdClients } from "$lib/common/state/createdClients.svelte";
     import {
         type Application,
@@ -40,8 +41,10 @@
 
     let appName = $state("");
     let appDescription = $state("");
+    let editApplicationModalRef: Modal;
 
     let creatingClient = $state(false);
+    let createClientModalRef: Modal;
 
     let clientName = $state("");
     let clientUri = $state("");
@@ -71,7 +74,10 @@
             await navigator.clipboard.writeText(clientId);
             notifications.add("Client ID copied", "success");
         } catch {
-            notifications.add("Could not copy. Select and copy the ID.", "error");
+            notifications.add(
+                "Could not copy. Select and copy the ID.",
+                "error",
+            );
         }
     }
 
@@ -119,7 +125,15 @@
         }
     }
 
-    async function onSaveApplication() {
+    function openEditApplication() {
+        if (!application) return;
+        appName = application.name;
+        appDescription = application.description ?? "";
+        editApplicationModalRef.show();
+    }
+
+    async function onSaveApplication(event: SubmitEvent) {
+        event.preventDefault();
         if (!application) return;
 
         saving = true;
@@ -135,6 +149,7 @@
             notifications.add("Application saved", "success");
             appName = application.name;
             appDescription = application.description ?? "";
+            editApplicationModalRef.close();
         } catch (cause) {
             console.error(cause);
             notifications.add("Failed to save application", "error");
@@ -193,8 +208,10 @@
             if (generation !== createdClients.generation) return;
             createdClients.add(applicationId, created);
             resetClientForm();
+            createClientModalRef.close();
             notifications.add("Client created", "success");
-            if (created.clientId) void checkClientRead(created.clientId, generation);
+            if (created.clientId)
+                void checkClientRead(created.clientId, generation);
         } catch (cause) {
             if (generation !== createdClients.generation) return;
             console.error(cause);
@@ -203,7 +220,6 @@
             creatingClient = false;
         }
     }
-
 
     onMount(() => {
         void loadApplication().then(async () => {
@@ -217,10 +233,11 @@
 </script>
 
 <svelte:head>
-    <title>{
-        (application?.id === page.params.applicationId && application?.name) ||
-        page.params.applicationId
-    } — Application — of</title>
+    <title
+        >{(application?.id === page.params.applicationId &&
+            application?.name) ||
+            page.params.applicationId} — Application — of</title
+    >
 </svelte:head>
 
 <Page>
@@ -231,75 +248,41 @@
     {:else if loading}
         <Card tone="subtle">Loading application...</Card>
     {:else if application}
-        <Card title="Application" description="ID: {application.id}">
-            <div class="flex flex-col gap-4">
-                <Field label="Name">
-                    {#snippet children({
-                        id,
-                        "aria-describedby": describedby,
-                        "aria-invalid": invalid,
-                        required,
-                    })}
-                        <input
-                            {id}
-                            aria-describedby={describedby}
-                            aria-invalid={invalid}
-                            {required}
-                            bind:value={appName}
-                            type="text"
-                        />
-                    {/snippet}
-                </Field>
-                <Field label="URI">
-                    {#snippet children({
-                        id,
-                        "aria-describedby": describedby,
-                        "aria-invalid": invalid,
-                        required,
-                    })}
-                        <input
-                            {id}
-                            aria-describedby={describedby}
-                            aria-invalid={invalid}
-                            {required}
-                            value={application?.uri}
-                            readonly
-                            type="text"
-                        />
-                    {/snippet}
-                </Field>
-                <Field label="Description">
-                    {#snippet children({
-                        id,
-                        "aria-describedby": describedby,
-                        "aria-invalid": invalid,
-                        required,
-                    })}
-                        <textarea
-                            {id}
-                            aria-describedby={describedby}
-                            aria-invalid={invalid}
-                            {required}
-                            bind:value={appDescription}
-                            rows="3"></textarea>
-                    {/snippet}
-                </Field>
-                <div class="flex justify-end gap-2">
-                    <button
-                        class="btn btn-primary btn-md"
-                        type="button"
-                        onclick={onSaveApplication}
-                        disabled={saving || deleting}
-                        >{saving ? "Saving..." : "Save"}</button
-                    >
-                    <button
-                        class="btn btn-danger btn-md"
-                        type="button"
-                        onclick={onDeleteApplication}
-                        disabled={saving || deleting}
-                        >{deleting ? "Deleting..." : "Delete"}</button
-                    >
-                </div>
+        {#snippet applicationActions()}
+            <div class="flex flex-wrap gap-2">
+                <button
+                    class="btn btn-secondary btn-sm"
+                    type="button"
+                    onclick={openEditApplication}
+                    disabled={saving || deleting}
+                >
+                    Edit
+                </button>
+                <button
+                    class="btn btn-danger btn-sm"
+                    type="button"
+                    onclick={onDeleteApplication}
+                    disabled={saving || deleting}
+                >
+                    {deleting ? "Deleting..." : "Delete"}
+                </button>
+            </div>
+        {/snippet}
+        <Card
+            title="Application"
+            description="ID: {application.id}"
+            actions={applicationActions}
+        >
+            <div class="flex flex-col gap-2">
+                <p class="mb-0"><strong>Name:</strong> {application.name}</p>
+                <p class="mb-0 break-all">
+                    <strong>URI:</strong>
+                    {application.uri}
+                </p>
+                <p class="mb-0">
+                    <strong>Description:</strong>
+                    {application.description ?? "-"}
+                </p>
             </div>
         </Card>
 
@@ -307,111 +290,20 @@
             <ApplicationPolicy applicationId={application.id} />
         {/key}
 
+        {#snippet clientActions()}
+            <button
+                class="btn btn-primary btn-sm"
+                type="button"
+                onclick={() => createClientModalRef.show()}
+            >
+                Add client
+            </button>
+        {/snippet}
         <Card
             title="Clients"
             description="Register a public OAuth Client for this application."
+            actions={clientActions}
         >
-            <form class="flex flex-col gap-4" onsubmit={onCreateClient}>
-                <Field label="Client name" required>
-                    {#snippet children({
-                        id,
-                        "aria-describedby": describedby,
-                        "aria-invalid": invalid,
-                        required,
-                    })}
-                        <input
-                            {id}
-                            aria-describedby={describedby}
-                            aria-invalid={invalid}
-                            {required}
-                            bind:value={clientName}
-                            type="text"
-                        />
-                    {/snippet}
-                </Field>
-                <Field label="Client URI">
-                    {#snippet children({
-                        id,
-                        "aria-describedby": describedby,
-                        "aria-invalid": invalid,
-                        required,
-                    })}
-                        <input
-                            {id}
-                            aria-describedby={describedby}
-                            aria-invalid={invalid}
-                            {required}
-                            bind:value={clientUri}
-                            type="url"
-                        />
-                    {/snippet}
-                </Field>
-                <Field label="Redirect URIs">
-                    {#snippet children({
-                        id,
-                        "aria-describedby": describedby,
-                        "aria-invalid": invalid,
-                        required,
-                    })}
-                        <textarea
-                            {id}
-                            aria-describedby={describedby}
-                            aria-invalid={invalid}
-                            {required}
-                            bind:value={redirectUrisText}
-                            rows="3"></textarea>
-                    {/snippet}
-                </Field>
-                <Field label="Allowed scopes">
-                    {#snippet children({
-                        id,
-                        "aria-describedby": describedby,
-                        "aria-invalid": invalid,
-                        required,
-                    })}
-                        <textarea
-                            {id}
-                            aria-describedby={describedby}
-                            aria-invalid={invalid}
-                            {required}
-                            bind:value={allowedScopesText}
-                            rows="2"></textarea>
-                    {/snippet}
-                </Field>
-                <div class="grid gap-3 md:grid-cols-3">
-                    <Field label="Profile">
-                        {#snippet children({
-                            id,
-                            "aria-describedby": describedby,
-                            "aria-invalid": invalid,
-                            required,
-                        })}
-                            <select
-                                {id}
-                                aria-describedby={describedby}
-                                aria-invalid={invalid}
-                                {required}
-                                bind:value={profile}
-                            >
-                                {#each profileOptions as option (option)}
-                                    <option value={option}>{option}</option>
-                                {/each}
-                            </select>
-                        {/snippet}
-                    </Field>
-                </div>
-                <div class="flex justify-end">
-                    <button
-                        class="btn btn-primary btn-md"
-                        type="submit"
-                        disabled={creatingClient}
-                        >{creatingClient
-                            ? "Creating..."
-                            : "Create client"}</button
-                    >
-                </div>
-            </form>
-
             <p>
                 This list shows only clients created here during this session.
                 Reloading clears this list, not the registrations. Save the
@@ -438,19 +330,34 @@
                                 <tr>
                                     <td data-label="Client ID">
                                         {#if readableClientIds.has(client.clientId)}
-                                            <a href={resolve(`/clients/${encodeURIComponent(client.clientId)}?application=${applicationId}`)}>
+                                            <a
+                                                href={resolve(
+                                                    `/clients/${encodeURIComponent(client.clientId)}?application=${applicationId}`,
+                                                )}
+                                            >
                                                 {client.clientId}
                                             </a>
                                         {:else}
                                             <span>{client.clientId}</span>
                                         {/if}
-                                        <button class="btn btn-secondary btn-sm" type="button" onclick={() => copyClientId(client.clientId)}>
+                                        <button
+                                            class="btn btn-secondary btn-sm"
+                                            type="button"
+                                            onclick={() =>
+                                                copyClientId(client.clientId)}
+                                        >
                                             Copy ID
                                         </button>
                                     </td>
-                                    <td data-label="Name">{client.clientName}</td>
-                                    <td data-label="Profile">{client.profile}</td>
-                                    <td data-label="Auth Method">{client.tokenEndpointAuthMethod}</td>
+                                    <td data-label="Name">
+                                        {client.clientName}
+                                    </td>
+                                    <td data-label="Profile">
+                                        {client.profile}
+                                    </td>
+                                    <td data-label="Auth Method">
+                                        {client.tokenEndpointAuthMethod}
+                                    </td>
                                 </tr>
                             {/each}
                         </tbody>
@@ -459,4 +366,107 @@
             {/if}
         </Card>
     {/if}
+
+    <Modal bind:this={editApplicationModalRef} title="Edit Application">
+        <form class="flex flex-col gap-4" onsubmit={onSaveApplication}>
+            <Field label="Name">
+                {#snippet children(control)}
+                    <input bind:value={appName} type="text" {...control} />
+                {/snippet}
+            </Field>
+            <Field
+                label="URI"
+                description="The URI cannot change after creation."
+            >
+                {#snippet children(control)}
+                    <input
+                        value={application?.uri ?? ""}
+                        readonly
+                        type="text"
+                        {...control}
+                    />
+                {/snippet}
+            </Field>
+            <Field label="Description">
+                {#snippet children(control)}
+                    <textarea bind:value={appDescription} rows="3" {...control}
+                    ></textarea>
+                {/snippet}
+            </Field>
+            <div class="flex justify-end gap-2">
+                <button
+                    class="btn btn-secondary btn-md"
+                    type="button"
+                    onclick={() => editApplicationModalRef.close()}
+                    disabled={saving}
+                >
+                    Cancel
+                </button>
+                <button
+                    class="btn btn-primary btn-md"
+                    type="submit"
+                    disabled={saving || deleting}
+                >
+                    {saving ? "Saving..." : "Save"}
+                </button>
+            </div>
+        </form>
+    </Modal>
+
+    <Modal bind:this={createClientModalRef} title="Create Client">
+        <form class="flex flex-col gap-4" onsubmit={onCreateClient}>
+            <Field label="Client name" required>
+                {#snippet children(control)}
+                    <input bind:value={clientName} type="text" {...control} />
+                {/snippet}
+            </Field>
+            <Field label="Client URI">
+                {#snippet children(control)}
+                    <input bind:value={clientUri} type="url" {...control} />
+                {/snippet}
+            </Field>
+            <Field label="Redirect URIs">
+                {#snippet children(control)}
+                    <textarea
+                        bind:value={redirectUrisText}
+                        rows="3"
+                        {...control}></textarea>
+                {/snippet}
+            </Field>
+            <Field label="Allowed scopes">
+                {#snippet children(control)}
+                    <textarea
+                        bind:value={allowedScopesText}
+                        rows="2"
+                        {...control}></textarea>
+                {/snippet}
+            </Field>
+            <Field label="Profile">
+                {#snippet children(control)}
+                    <select bind:value={profile} {...control}>
+                        {#each profileOptions as option (option)}
+                            <option value={option}>{option}</option>
+                        {/each}
+                    </select>
+                {/snippet}
+            </Field>
+            <div class="flex justify-end gap-2">
+                <button
+                    class="btn btn-secondary btn-md"
+                    type="button"
+                    onclick={() => createClientModalRef.close()}
+                    disabled={creatingClient}
+                >
+                    Cancel
+                </button>
+                <button
+                    class="btn btn-primary btn-md"
+                    type="submit"
+                    disabled={creatingClient}
+                >
+                    {creatingClient ? "Creating..." : "Create client"}
+                </button>
+            </div>
+        </form>
+    </Modal>
 </Page>

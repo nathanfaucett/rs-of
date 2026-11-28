@@ -44,6 +44,7 @@
     let revealingSecret = $state(false);
     let rotatingSecret = $state(false);
 
+    let editModalRef: Modal;
     let clientName = $state("");
     let clientUri = $state("");
     let logoUri = $state("");
@@ -189,7 +190,14 @@
         }
     }
 
-    async function onSave() {
+    function openEdit() {
+        if (!client) return;
+        applyClient(client);
+        editModalRef.show();
+    }
+
+    async function onSave(event: SubmitEvent) {
+        event.preventDefault();
         if (!client) {
             return;
         }
@@ -208,6 +216,7 @@
                 },
             });
             notifications.add("Client saved", "success");
+            editModalRef.close();
             await loadClient();
         } catch (cause) {
             console.error(cause);
@@ -242,10 +251,10 @@
 </script>
 
 <svelte:head>
-    <title>{
-        (client?.clientId === page.params.clientId && client?.clientName) ||
-        page.params.clientId
-    } — Client — of</title>
+    <title
+        >{(client?.clientId === page.params.clientId && client?.clientName) ||
+            page.params.clientId} — Client — of</title
+    >
 </svelte:head>
 
 <Page>
@@ -282,7 +291,15 @@
     {:else if client}
         {@const currentClient = client}
         {#snippet cardActions()}
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+                <button
+                    class="btn btn-secondary btn-sm"
+                    type="button"
+                    onclick={openEdit}
+                    disabled={saving || deleting}
+                >
+                    Edit
+                </button>
                 <button
                     class="btn btn-secondary btn-sm"
                     type="button"
@@ -304,104 +321,31 @@
             </div>
         {/snippet}
         <Card
+            title="Client"
             description="Client ID: {client.clientId ?? '-'}"
             actions={cardActions}
         >
-            <div class="flex flex-col gap-4">
-                <Field label="Name">
-                    {#snippet children({
-                        id,
-                        "aria-describedby": describedby,
-                        "aria-invalid": invalid,
-                        required,
-                    })}
-                        <input
-                            {id}
-                            aria-describedby={describedby}
-                            aria-invalid={invalid}
-                            {required}
-                            bind:value={clientName}
-                            type="text"
-                        />
-                    {/snippet}
-                </Field>
-                <Field label="Client URI">
-                    {#snippet children({
-                        id,
-                        "aria-describedby": describedby,
-                        "aria-invalid": invalid,
-                        required,
-                    })}
-                        <input
-                            {id}
-                            aria-describedby={describedby}
-                            aria-invalid={invalid}
-                            {required}
-                            bind:value={clientUri}
-                            type="url"
-                        />
-                    {/snippet}
-                </Field>
-                <Field label="Logo URI">
-                    {#snippet children({
-                        id,
-                        "aria-describedby": describedby,
-                        "aria-invalid": invalid,
-                        required,
-                    })}
-                        <input
-                            {id}
-                            aria-describedby={describedby}
-                            aria-invalid={invalid}
-                            {required}
-                            bind:value={logoUri}
-                            type="url"
-                        />
-                    {/snippet}
-                </Field>
-                <Field label="Policy URI">
-                    {#snippet children({
-                        id,
-                        "aria-describedby": describedby,
-                        "aria-invalid": invalid,
-                        required,
-                    })}
-                        <input
-                            {id}
-                            aria-describedby={describedby}
-                            aria-invalid={invalid}
-                            {required}
-                            bind:value={policyUri}
-                            type="url"
-                        />
-                    {/snippet}
-                </Field>
-                <Field label="Terms of service URI">
-                    {#snippet children({
-                        id,
-                        "aria-describedby": describedby,
-                        "aria-invalid": invalid,
-                        required,
-                    })}
-                        <input
-                            {id}
-                            aria-describedby={describedby}
-                            aria-invalid={invalid}
-                            {required}
-                            bind:value={tosUri}
-                            type="url"
-                        />
-                    {/snippet}
-                </Field>
-                <div class="flex justify-end">
-                    <button
-                        class="btn btn-primary btn-md"
-                        type="button"
-                        onclick={onSave}
-                        disabled={saving || deleting}
-                        >{saving ? "Saving..." : "Save"}</button
-                    >
-                </div>
+            <div class="flex flex-col gap-2">
+                <p class="mb-0">
+                    <strong>Name:</strong>
+                    {client.clientName ?? "-"}
+                </p>
+                <p class="mb-0 break-all">
+                    <strong>Client URI:</strong>
+                    {client.clientUri ?? "-"}
+                </p>
+                <p class="mb-0 break-all">
+                    <strong>Logo URI:</strong>
+                    {client.logoUri ?? "-"}
+                </p>
+                <p class="mb-0 break-all">
+                    <strong>Policy URI:</strong>
+                    {client.policyUri ?? "-"}
+                </p>
+                <p class="mb-0 break-all">
+                    <strong>Terms of service URI:</strong>
+                    {client.tosUri ?? "-"}
+                </p>
             </div>
         </Card>
 
@@ -433,8 +377,12 @@
                                 <tr>
                                     <td data-label="ID">{key.id}</td>
                                     <td data-label="Name">{key.name}</td>
-                                    <td data-label="Derivation path">{key.derivation_path}</td>
-                                    <td data-label="Hardened">{key.hardened ? "Yes" : "No"}</td>
+                                    <td data-label="Derivation path">
+                                        {key.derivation_path}
+                                    </td>
+                                    <td data-label="Hardened">
+                                        {key.hardened ? "Yes" : "No"}
+                                    </td>
                                     <td data-label="Revoked">
                                         {key.revoked_at
                                             ? formatTimestamp(key.revoked_at)
@@ -451,10 +399,11 @@
                                             type="button"
                                             onclick={() => onLoadJwk(key)}
                                             disabled={jwkLoadingKeyId !== null}
-                                            >{jwkLoadingKeyId === key.id
-                                                ? "Loading..."
-                                                : "View JWK"}</button
                                         >
+                                            {jwkLoadingKeyId === key.id
+                                                ? "Loading..."
+                                                : "View JWK"}
+                                        </button>
                                     </td>
                                 </tr>
                             {/each}
@@ -512,11 +461,59 @@
                     type="button"
                     onclick={onDeleteClient}
                     disabled={deleting || saving}
-                    >{deleting ? "Deleting..." : "Delete client"}</button
                 >
+                    {deleting ? "Deleting..." : "Delete client"}
+                </button>
             </div>
         </Card>
     {/if}
+    <Modal bind:this={editModalRef} title="Edit Client">
+        <form class="flex flex-col gap-4" onsubmit={onSave}>
+            <Field label="Name">
+                {#snippet children(control)}
+                    <input bind:value={clientName} type="text" {...control} />
+                {/snippet}
+            </Field>
+            <Field label="Client URI">
+                {#snippet children(control)}
+                    <input bind:value={clientUri} type="url" {...control} />
+                {/snippet}
+            </Field>
+            <Field label="Logo URI">
+                {#snippet children(control)}
+                    <input bind:value={logoUri} type="url" {...control} />
+                {/snippet}
+            </Field>
+            <Field label="Policy URI">
+                {#snippet children(control)}
+                    <input bind:value={policyUri} type="url" {...control} />
+                {/snippet}
+            </Field>
+            <Field label="Terms of service URI">
+                {#snippet children(control)}
+                    <input bind:value={tosUri} type="url" {...control} />
+                {/snippet}
+            </Field>
+            <div class="flex justify-end gap-2">
+                <button
+                    class="btn btn-secondary btn-md"
+                    type="button"
+                    onclick={() => editModalRef.close()}
+                    disabled={saving}
+                >
+                    Cancel
+                </button>
+                <button
+                    class="btn btn-primary btn-md"
+                    type="submit"
+                    disabled={saving || deleting}
+                >
+                    {saving ? "Saving..." : "Save"}
+                </button>
+            </div>
+        </form>
+    </Modal>
+
     {#if secretModal}
         {@const currentSecret = secretModal}
         <Modal title="Client Credentials">
@@ -529,8 +526,10 @@
                     <div class="flex flex-col gap-2">
                         <label
                             for="secret-modal-client-id"
-                            class="text-sm font-medium">Client ID</label
+                            class="text-sm font-medium"
                         >
+                            Client ID
+                        </label>
                         <div class="flex gap-2">
                             <input
                                 readonly
@@ -558,8 +557,10 @@
                     <div class="flex flex-col gap-2">
                         <label
                             for="secret-modal-client-secret"
-                            class="text-sm font-medium">Client Secret</label
+                            class="text-sm font-medium"
                         >
+                            Client Secret
+                        </label>
                         <div class="flex gap-2">
                             <input
                                 readonly

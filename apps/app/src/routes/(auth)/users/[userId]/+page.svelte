@@ -1,5 +1,9 @@
 <script lang="ts">
-    import { ResponseError, type UpdateUserInfoRequest, type UserInfo } from "@ofsdk/idp-client";
+    import {
+        ResponseError,
+        type UpdateUserInfoRequest,
+        type UserInfo,
+    } from "@ofsdk/idp-client";
     import { onMount } from "svelte";
     import * as v from "valibot";
     import { goto } from "$app/navigation";
@@ -26,8 +30,7 @@
     let consents = $state<Consent[]>([]);
     let revokingConsentId = $state<string | null>(null);
 
-    // Edit mode
-    let editing = $state(false);
+    let editModalRef: Modal;
     let editName = $state("");
     let editGivenName = $state("");
     let editFamilyName = $state("");
@@ -109,13 +112,21 @@
     }
 
     function startEdit() {
-        editing = true;
         saveError = null;
+        if (user) {
+            editName = user.name ?? "";
+            editGivenName = user.givenName ?? "";
+            editFamilyName = user.familyName ?? "";
+            editEmail = user.email ?? "";
+            editPhoneNumber = user.phoneNumber ?? "";
+            editLocale = user.locale ?? "";
+        }
+        editModalRef.show();
     }
 
     function cancelEdit() {
-        editing = false;
         saveError = null;
+        editModalRef.close();
         if (user) {
             editName = user.name ?? "";
             editGivenName = user.givenName ?? "";
@@ -151,7 +162,7 @@
                 });
                 notifications.add("User updated", "success");
             }
-            editing = false;
+            editModalRef.close();
             await loadUser();
         } catch (cause) {
             console.error(cause);
@@ -214,10 +225,17 @@
 
     async function resetPassword(event: SubmitEvent) {
         event.preventDefault();
-        if (!parsedUserId || !resetDestination || resettingPassword || passwordReset) return;
+        if (
+            !parsedUserId ||
+            !resetDestination ||
+            resettingPassword ||
+            passwordReset
+        )
+            return;
         const password = resetPasswordDraft;
         if (password.length < 8 || !password.trim()) {
-            resetError = "Enter at least 8 characters. A password cannot contain only spaces.";
+            resetError =
+                "Enter at least 8 characters. A password cannot contain only spaces.";
             return;
         }
         resettingPassword = true;
@@ -267,17 +285,18 @@
 </script>
 
 <svelte:head>
-    <title>{
-        (user?.sub === page.params.userId && (user?.name || user?.email || user?.preferredUsername)) ||
-        page.params.userId
-    } — User — of</title>
+    <title
+        >{(user?.sub === page.params.userId &&
+            (user?.name || user?.email || user?.preferredUsername)) ||
+            page.params.userId} — User — of</title
+    >
 </svelte:head>
 
 <Page>
     <PageHeader title="User Detail">
         {#snippet actions()}
             <div class="flex flex-wrap items-center gap-2">
-                {#if user && !editing}
+                {#if user}
                     <button
                         class="btn btn-secondary btn-md"
                         type="button"
@@ -310,110 +329,22 @@
         <Card tone="subtle">Loading user...</Card>
     {:else if user}
         <Card title="Profile">
-            {#if editing}
-                <form
-                    class="flex flex-col gap-4"
-                    onsubmit={(e) => {
-                        e.preventDefault();
-                        void saveEdit();
-                    }}
-                >
-                    <Field label="Name">
-                        {#snippet children(control)}
-                            <input
-                                bind:value={editName}
-                                type="text"
-                                {...control}
-                            />
-                        {/snippet}
-                    </Field>
-                    <Field label="Given name">
-                        {#snippet children(control)}
-                            <input
-                                bind:value={editGivenName}
-                                type="text"
-                                {...control}
-                            />
-                        {/snippet}
-                    </Field>
-                    <Field label="Family name">
-                        {#snippet children(control)}
-                            <input
-                                bind:value={editFamilyName}
-                                type="text"
-                                {...control}
-                            />
-                        {/snippet}
-                    </Field>
-                    <Field label="Email">
-                        {#snippet children(control)}
-                            <input
-                                bind:value={editEmail}
-                                type="email"
-                                {...control}
-                            />
-                        {/snippet}
-                    </Field>
-                    <Field label="Phone number">
-                        {#snippet children(control)}
-                            <input
-                                bind:value={editPhoneNumber}
-                                type="tel"
-                                {...control}
-                            />
-                        {/snippet}
-                    </Field>
-                    <Field label="Locale">
-                        {#snippet children(control)}
-                            <input
-                                bind:value={editLocale}
-                                type="text"
-                                {...control}
-                            />
-                        {/snippet}
-                    </Field>
-                    {#if saveError}
-                        <Alert tone="danger">{saveError}</Alert>
-                    {/if}
-                    <div class="flex justify-end gap-2">
-                        <button
-                            class="btn btn-secondary btn-md"
-                            type="button"
-                            onclick={cancelEdit}
-                            disabled={saving}
-                        >
-                            Cancel
-                        </button>
-                        <button
-                            class="btn btn-primary btn-md"
-                            type="submit"
-                            disabled={saving}
-                        >
-                            {saving ? "Saving..." : "Save"}
-                        </button>
-                    </div>
-                </form>
-            {:else}
-                <p class="mb-0"><strong>Sub:</strong> {user.sub}</p>
-                <p class="mb-0"><strong>Name:</strong> {user.name ?? "-"}</p>
-                <p class="mb-0">
-                    <strong>Given name:</strong>
-                    {user.givenName ?? "-"}
-                </p>
-                <p class="mb-0">
-                    <strong>Family name:</strong>
-                    {user.familyName ?? "-"}
-                </p>
-                <p class="mb-0"><strong>Email:</strong> {user.email ?? "-"}</p>
-                <p class="mb-0">
-                    <strong>Phone:</strong>
-                    {user.phoneNumber ?? "-"}
-                </p>
-                <p class="mb-0">
-                    <strong>Locale:</strong>
-                    {user.locale ?? "-"}
-                </p>
-            {/if}
+            <p class="mb-0"><strong>Sub:</strong> {user.sub}</p>
+            <p class="mb-0"><strong>Name:</strong> {user.name ?? "-"}</p>
+            <p class="mb-0">
+                <strong>Given name:</strong>
+                {user.givenName ?? "-"}
+            </p>
+            <p class="mb-0">
+                <strong>Family name:</strong>
+                {user.familyName ?? "-"}
+            </p>
+            <p class="mb-0"><strong>Email:</strong> {user.email ?? "-"}</p>
+            <p class="mb-0">
+                <strong>Phone:</strong>
+                {user.phoneNumber ?? "-"}
+            </p>
+            <p class="mb-0"><strong>Locale:</strong> {user.locale ?? "-"}</p>
         </Card>
 
         <UserSecurity {user} />
@@ -445,11 +376,16 @@
                         <tbody>
                             {#each consents as consent (consent.id)}
                                 <tr>
-                                    <td data-label="Client ID">{consent.client_id}</td>
+                                    <td data-label="Client ID">
+                                        {consent.client_id}
+                                    </td>
                                     <td data-label="Scope">{consent.scope}</td>
-                                    <td data-label="Redirect URI" class="break-all"
-                                        >{consent.redirect_uri}</td
+                                    <td
+                                        data-label="Redirect URI"
+                                        class="break-all"
                                     >
+                                        {consent.redirect_uri}
+                                    </td>
                                     <td data-label="Actions">
                                         <button
                                             class="btn btn-danger btn-md"
@@ -458,10 +394,11 @@
                                                 onRevokeConsent(consent)}
                                             disabled={revokingConsentId !==
                                                 null}
-                                            >{revokingConsentId === consent.id
-                                                ? "Revoking..."
-                                                : "Revoke"}</button
                                         >
+                                            {revokingConsentId === consent.id
+                                                ? "Revoking..."
+                                                : "Revoke"}
+                                        </button>
                                     </td>
                                 </tr>
                             {/each}
@@ -472,11 +409,83 @@
         </Card>
     {/if}
 
+    <Modal bind:this={editModalRef} title="Edit Profile">
+        <form
+            class="flex flex-col gap-4"
+            onsubmit={(event) => {
+                event.preventDefault();
+                void saveEdit();
+            }}
+        >
+            <Field label="Name">
+                {#snippet children(control)}
+                    <input bind:value={editName} type="text" {...control} />
+                {/snippet}
+            </Field>
+            <Field label="Given name">
+                {#snippet children(control)}
+                    <input
+                        bind:value={editGivenName}
+                        type="text"
+                        {...control}
+                    />
+                {/snippet}
+            </Field>
+            <Field label="Family name">
+                {#snippet children(control)}
+                    <input
+                        bind:value={editFamilyName}
+                        type="text"
+                        {...control}
+                    />
+                {/snippet}
+            </Field>
+            <Field label="Email">
+                {#snippet children(control)}
+                    <input bind:value={editEmail} type="email" {...control} />
+                {/snippet}
+            </Field>
+            <Field label="Phone number">
+                {#snippet children(control)}
+                    <input
+                        bind:value={editPhoneNumber}
+                        type="tel"
+                        {...control}
+                    />
+                {/snippet}
+            </Field>
+            <Field label="Locale">
+                {#snippet children(control)}
+                    <input bind:value={editLocale} type="text" {...control} />
+                {/snippet}
+            </Field>
+            {#if saveError}<Alert tone="danger">{saveError}</Alert>{/if}
+            <div class="flex justify-end gap-2">
+                <button
+                    class="btn btn-secondary btn-md"
+                    type="button"
+                    onclick={cancelEdit}
+                    disabled={saving}
+                >
+                    Cancel
+                </button>
+                <button
+                    class="btn btn-primary btn-md"
+                    type="submit"
+                    disabled={saving}
+                >
+                    {saving ? "Saving..." : "Save"}
+                </button>
+            </div>
+        </form>
+    </Modal>
+
     <Modal bind:this={deleteModalRef} title="Delete User">
         <div class="flex flex-col gap-4">
             <p class="mb-0">
-                Are you sure you want to delete user <strong>{user?.sub}</strong
-                >? This action cannot be undone.
+                Are you sure you want to delete user <strong>
+                    {user?.sub}
+                </strong>? This action cannot be undone.
             </p>
             <form method="dialog" class="flex justify-end gap-2">
                 <button
@@ -506,11 +515,15 @@
         <form class="flex flex-col gap-4" onsubmit={resetPassword}>
             {#if resetDestination}
                 <p class="mb-0">
-                    Password handoff: <strong>{resetDestination}</strong>.
-                    No email is sent. Share the new password securely yourself.
+                    Password handoff: <strong>{resetDestination}</strong>. No
+                    email is sent. Share the new password securely yourself.
                 </p>
                 {#if !passwordReset}
-                    <Field label="New password" description="Use at least 8 characters." required>
+                    <Field
+                        label="New password"
+                        description="Use at least 8 characters."
+                        required
+                    >
                         {#snippet children(control)}
                             <input
                                 class="input"
@@ -525,10 +538,14 @@
                     </Field>
                 {/if}
             {:else}
-                <p class="mb-0">This User has no valid email address for password handoff.</p>
+                <p class="mb-0">
+                    This User has no valid email address for password handoff.
+                </p>
             {/if}
             {#if passwordReset}
-                <Alert tone="success">Password changed on this IdP. No email was sent.</Alert>
+                <Alert tone="success">
+                    Password changed on this IdP. No email was sent.
+                </Alert>
             {:else if resetError}
                 <Alert tone="danger">{resetError}</Alert>
             {/if}

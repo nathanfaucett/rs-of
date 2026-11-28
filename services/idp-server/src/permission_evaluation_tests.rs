@@ -44,7 +44,7 @@ use crate::{
 fn config(uri: &str) -> ManagementPermissionConfig {
     ManagementPermissionConfig {
         api_base_uri: uri.into(),
-        client_id: "idp-evaluator".into(),
+        client_id: "01a22309-c40d-76f8-9d1a-816e5b0fbeb6".into(),
         client_secret: "protected-test-secret".into(),
     }
 }
@@ -66,7 +66,7 @@ fn permission_evaluator_configuration_requires_https_and_credentials() {
     let mut invalid = config("https://management.test");
     invalid.client_id.clear();
     assert!(ManagementPermissionClient::new(&invalid).is_err());
-    invalid.client_id = "idp-evaluator".into();
+    invalid.client_id = "01a22309-c40d-76f8-9d1a-816e5b0fbeb6".into();
     invalid.client_secret.clear();
     assert!(ManagementPermissionClient::new(&invalid).is_err());
     assert!(AppConfig::default().management_permissions.is_none());
@@ -217,7 +217,7 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
                 uri: management_service::service::MANAGEMENT_APPLICATION_URI.into(),
                 description: None,
             },
-            client_id: Some("idp-evaluator".into()),
+            client_id: Some("01a22309-c40d-76f8-9d1a-816e5b0fbeb6".into()),
             client_secret: Some("protected-test-secret".into()),
             client_id_issued_at: None,
             client_secret_expires_at: None,

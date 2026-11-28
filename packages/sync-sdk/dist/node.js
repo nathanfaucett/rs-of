@@ -25,7 +25,7 @@ export class NodeSyncSDK extends EventEmitter {
         this.storageClient = new StorageClient({
             idpBaseUrl: config.apiUrl.replace("/storage", "/idp"),
             storageBaseUrl: config.apiUrl,
-            clientId: config.appId,
+            clientId: config.clientId,
             bearerToken: config.getToken,
         });
     }

@@ -23,7 +23,7 @@ test("fresh backend exposes four healthy owners and real OIDC metadata", async (
   const denied = await request.post(`${backendURL}/idp/oauth2/token`, {
     form: {
       grant_type: "password",
-      client_id: "local-login",
+      client_id: "01a22309-c40d-7a69-be00-aafa0eda997c",
       username: "admin@local.test",
       password: "wrong-password",
     },
@@ -32,8 +32,8 @@ test("fresh backend exposes four healthy owners and real OIDC metadata", async (
 });
 
 for (const [clientId, origin] of [
-  ["app", appURL],
-  ["password-manager", passwordManagerURL],
+  ["01a22309-c40d-7063-af4b-122c916579d2", appURL],
+  ["01a22309-c40d-7c9e-a4a2-8780536ed7ae", passwordManagerURL],
 ] as const) {
   test(`${clientId}: sign-in, consent and PKCE establish a real User session`, async ({
     request,
@@ -125,7 +125,7 @@ for (const [clientId, origin] of [
 }
 
 test("Device administration, signed approval, and list discovery", async ({ page, request }) => {
-  const session = await frontendSession(request, "app", appURL);
+  const session = await frontendSession(request, "01a22309-c40d-7063-af4b-122c916579d2", appURL);
   const token = await json<{ access_token: string }>(
     await request.post(`${backendURL}/idp/oauth2/token`, {
       form: {
@@ -133,7 +133,7 @@ test("Device administration, signed approval, and list discovery", async ({ page
         subject_token: session.access_token,
         subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
         resource: `${backendURL}/device`,
-        client_id: "app",
+        client_id: "01a22309-c40d-7063-af4b-122c916579d2",
       },
     })
   );
@@ -196,13 +196,18 @@ test("Device administration, signed approval, and list discovery", async ({ page
     expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(width);
   }
   await rename.click();
-  const draft = row.getByRole("textbox", { name: "Device name" });
+  const renameDialog = page.getByRole("dialog", {
+    name: "Rename Device",
+    exact: true,
+  });
+  const draft = renameDialog.getByRole("textbox", { name: "Device name" });
   await draft.fill("Unsaved name");
   const renameDenied = page.waitForResponse((res) => res.request().method() === "PATCH");
-  await row.getByRole("button", { name: "Save", exact: true }).click();
+  await renameDialog.getByRole("button", { name: "Save", exact: true }).click();
   expect((await renameDenied).status()).toBe(403);
-  await expect(row.getByRole("alert")).toContainText("Ask an administrator");
+  await expect(renameDialog.getByRole("alert")).toContainText("Ask an administrator");
   await expect(draft).toHaveValue("Unsaved name");
+  await renameDialog.getByRole("button", { name: "Cancel", exact: true }).click();
 
   await page.getByRole("combobox", { name: "Device", exact: true }).selectOption(enrollment.id);
   const readDenied = page.waitForResponse(
@@ -210,7 +215,9 @@ test("Device administration, signed approval, and list discovery", async ({ page
   );
   await page.getByRole("button", { name: "Read current restriction" }).click();
   expect((await readDenied).status()).toBe(403);
-  const policy = page.getByRole("region", { name: "Device selections and restrictions" });
+  const policy = page.getByRole("region", {
+    name: "Device selections and restrictions",
+  });
   await expect(policy.getByRole("alert")).toContainText("Ask an administrator");
   const restrict = page.getByRole("button", { name: "Restrict replication" });
   let updates = 0;
@@ -294,7 +301,9 @@ test("Device administration, signed approval, and list discovery", async ({ page
   const signature = sign(null, bytes, second.privateKey).toString("base64url");
   const pendingEnrollments = async () =>
     json<DeviceEnrollment[]>(
-      await request.get(`${backendURL}/device/devices/enrollments`, { headers })
+      await request.get(`${backendURL}/device/devices/enrollments`, {
+        headers,
+      })
     );
   const before = await pendingEnrollments();
   expect(before).toContainEqual(pending);
@@ -317,7 +326,11 @@ test("Device administration, signed approval, and list discovery", async ({ page
   const approved = await json<DeviceInfo>(
     await request.post(approve, { headers, data: { signature } })
   );
-  expect(approved).toMatchObject({ id: pending.id, publicKey: secondKey, state: "approved" });
+  expect(approved).toMatchObject({
+    id: pending.id,
+    publicKey: secondKey,
+    state: "approved",
+  });
   expect((await pendingEnrollments()).some(({ id }) => id === pending.id)).toBe(false);
   expect((await request.post(approve, { headers, data: { signature } })).status()).toBe(403);
   expect((await device.listDevices()).find(({ id }) => id === pending.id)).toEqual(approved);
@@ -343,7 +356,10 @@ test("Device administration, signed approval, and list discovery", async ({ page
 });
 
 test("IdP Client read requires a token from the granted Application", async ({ request }) => {
-  const sessions = [await passwordSession(request), await frontendSession(request, "app", appURL)];
+  const sessions = [
+    await passwordSession(request),
+    await frontendSession(request, "01a22309-c40d-7063-af4b-122c916579d2", appURL),
+  ];
   const statuses = [];
   for (const session of sessions) {
     const token = await json<{ access_token: string }>(
@@ -356,9 +372,12 @@ test("IdP Client read requires a token from the granted Application", async ({ r
         },
       })
     );
-    const response = await request.get(`${backendURL}/idp/oauth2/register/local-login`, {
-      headers: { Authorization: `Bearer ${token.access_token}` },
-    });
+    const response = await request.get(
+      `${backendURL}/idp/oauth2/register/01a22309-c40d-7a69-be00-aafa0eda997c`,
+      {
+        headers: { Authorization: `Bearer ${token.access_token}` },
+      }
+    );
     statuses.push(response.status());
   }
   expect(statuses).toEqual([200, 403]);

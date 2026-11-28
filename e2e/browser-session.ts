@@ -17,7 +17,7 @@ export async function session() {
       method: "POST",
       body: new URLSearchParams({
         grant_type: "password",
-        client_id: "local-login",
+        client_id: "01a22309-c40d-7a69-be00-aafa0eda997c",
         username: "admin@local.test",
         password: "password",
         scope: "openid profile email",

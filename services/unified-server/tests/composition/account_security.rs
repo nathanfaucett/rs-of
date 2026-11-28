@@ -14,7 +14,7 @@ async fn account_security_requires_each_installation_permission() {
     let token = exchange_token(
         &fixture.client,
         &fixture.base,
-        "local-login",
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
         &login,
         &idp,
         None,

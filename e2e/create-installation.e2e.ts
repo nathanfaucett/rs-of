@@ -516,19 +516,16 @@ nodeTest(
     ])
       await expect(page.getByRole("cell", { name: permission, exact: true })).toHaveCount(2);
     await page.goto(`${app}/users`);
-    await page
-      .getByRole("row")
-      .filter({ hasText: username })
-      .getByRole("link")
-      .first()
-      .click();
+    await page.getByRole("row").filter({ hasText: username }).getByRole("link").first().click();
     const assignedRoles = page.getByRole("table");
-    await expect(assignedRoles.getByRole("cell", { name: "Installation", exact: true })).toBeVisible();
+    await expect(
+      assignedRoles.getByRole("cell", { name: "Installation", exact: true })
+    ).toBeVisible();
     await expect(assignedRoles.getByRole("cell", { name: "idp", exact: true })).toBeVisible();
     await expect(assignedRoles.getByRole("cell", { name: "admin", exact: true })).toHaveCount(2);
     await expect(assignedRoles).not.toContainText("local-client-reader");
     await page.goto(`${app}/clients/${ready.login_client.client_id}`);
-    await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(
+    await expect(page.getByRole("region", { name: "Client", exact: true })).toContainText(
       "Local Node operator"
     );
     await node.restart();
@@ -1352,9 +1349,7 @@ nodeTest(
         );
         await independent.getByRole("button", { name: "Connect local database" }).click();
         await independent.getByRole("button", { name: "Confirm and upload" }).click();
-        await expect(independent.getByRole("alert")).toContainText(
-          "First upload was not started"
-        );
+        await expect(independent.getByRole("alert")).toContainText("First upload was not started");
 
         const compareAttempts: string[] = [];
         const receiptChecks: string[] = [];
@@ -1824,7 +1819,7 @@ async function remoteInstallation(node: Awaited<ReturnType<typeof launchNode>>) 
       PUBLIC_DEVICE_BASE_URL: device,
       PUBLIC_STORAGE_BASE_URL: storage,
       PUBLIC_MANAGEMENT_BASE_URL: `${remote}/management`,
-      PUBLIC_OIDC_CLIENT_ID: "local-login",
+      PUBLIC_OIDC_CLIENT_ID: "01a22309-c40d-7a69-be00-aafa0eda997c",
       PUBLIC_OIDC_APPLICATION_URI: `${ui}/local-login`,
     }
   );
@@ -1849,7 +1844,7 @@ async function remoteInstallation(node: Awaited<ReturnType<typeof launchNode>>) 
     post(`${idp}/oauth2/token`, new URLSearchParams(params));
   const session = await token({
     grant_type: "password",
-    client_id: "local-login",
+    client_id: "01a22309-c40d-7a69-be00-aafa0eda997c",
     username,
     password,
     scope: "openid profile email",

@@ -3,11 +3,15 @@
 
     import { resolve } from "$app/paths";
     import ListDiscovery from "$lib/common/components/ListDiscovery.svelte";
+    import Modal from "$lib/common/components/Modal.svelte";
     import {
         type Application,
         idpAdministration,
     } from "$lib/common/state/idpAdministration";
-    import { discoverRows, type ListOrder } from "$lib/common/state/listDiscovery";
+    import {
+        discoverRows,
+        type ListOrder,
+    } from "$lib/common/state/listDiscovery";
     import { notifications } from "$lib/common/state/notifications.svelte";
     import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 
@@ -17,6 +21,7 @@
 
     let loading = $state(false);
     let creating = $state(false);
+    let createModalRef: Modal;
     let failedOffset = $state<number | null>(null);
     let applications = $state.raw<Application[]>([]);
     let hasNext = $state(false);
@@ -28,15 +33,25 @@
     let uriSubmitted = $state(false);
     let uriIssues = $derived(
         uriSubmitted && !isApplicationUri(uri.trim())
-            ? [{ message: "Enter an HTTP or HTTPS URL without credentials, or a URN." }]
+            ? [
+                  {
+                      message:
+                          "Enter an HTTP or HTTPS URL without credentials, or a URN.",
+                  },
+              ]
             : [],
     );
 
     let search = $state("");
     let order = $state<ListOrder>("default");
     const visibleRows = $derived(
-        discoverRows(applications, search, order, (row) => [row.id, row.uri, row.description]),
+        discoverRows(applications, search, order, (row) => [
+            row.id,
+            row.uri,
+            row.description,
+        ]),
     );
+    const pageNumber = $derived(Math.floor(offset / limit) + 1);
 
     function formatTimestamp(value: number): string {
         return new Date(value * 1000).toLocaleString();
@@ -92,6 +107,7 @@
             uri = "";
             uriSubmitted = false;
             description = "";
+            createModalRef.close();
             notifications.add("Application created", "success");
             await loadApplications(0);
         } catch (cause) {
@@ -124,75 +140,17 @@
 </script>
 
 <Page>
-    <PageHeader title="Applications" description="Offset: {offset}" />
-
-    <Card title="Create application">
-        <form class="flex flex-col gap-4" onsubmit={onCreateApplication}>
-            <Field label="Name" required>
-                {#snippet children({
-                    id,
-                    "aria-describedby": describedby,
-                    "aria-invalid": invalid,
-                    required,
-                })}
-                    <input
-                        {id}
-                        aria-describedby={describedby}
-                        aria-invalid={invalid}
-                        {required}
-                        bind:value={name}
-                        type="text"
-                    />
-                {/snippet}
-            </Field>
-            <Field
-                label="URI"
-                description="Use an HTTP or HTTPS URL, or a URN. You cannot change it after creation."
-                required
-                issues={uriIssues}
+    <PageHeader title="Applications" description="Page {pageNumber}">
+        {#snippet actions()}
+            <button
+                class="btn btn-primary btn-md"
+                type="button"
+                onclick={() => createModalRef.show()}
             >
-                {#snippet children({
-                    id,
-                    "aria-describedby": describedby,
-                    "aria-invalid": invalid,
-                    required,
-                })}
-                    <input
-                        {id}
-                        aria-describedby={describedby}
-                        aria-invalid={invalid}
-                        {required}
-                        bind:value={uri}
-                        type="text"
-                    />
-                {/snippet}
-            </Field>
-            <Field label="Description">
-                {#snippet children({
-                    id,
-                    "aria-describedby": describedby,
-                    "aria-invalid": invalid,
-                    required,
-                })}
-                    <textarea
-                        {id}
-                        aria-describedby={describedby}
-                        aria-invalid={invalid}
-                        {required}
-                        bind:value={description}
-                        rows="3"></textarea>
-                {/snippet}
-            </Field>
-            <div class="flex justify-end">
-                <button
-                    class="btn btn-primary btn-md"
-                    type="submit"
-                    disabled={creating || loading}
-                    >{creating ? "Creating..." : "Create application"}</button
-                >
-            </div>
-        </form>
-    </Card>
+                Add application
+            </button>
+        {/snippet}
+    </PageHeader>
 
     <ListDiscovery
         listScope="current page"
@@ -208,9 +166,12 @@
                 type="button"
                 disabled={creating}
                 onclick={() => {
-                    if (failedOffset !== null) void loadApplications(failedOffset);
-                }}>Retry</button
+                    if (failedOffset !== null)
+                        void loadApplications(failedOffset);
+                }}
             >
+                Retry
+            </button>
         </Alert>
     {/if}
 
@@ -241,17 +202,27 @@
                                 <a
                                     href={resolve(
                                         `/applications/${application.id}`,
-                                    )}>{application.id}</a
-                                ></td
-                            >
-                            <td data-label="Name">
-                                <a href={resolve(`/applications/${application.id}`)}
-                                    >{application.name}</a
+                                    )}
                                 >
+                                    {application.id}
+                                </a>
+                            </td>
+                            <td data-label="Name">
+                                <a
+                                    href={resolve(
+                                        `/applications/${application.id}`,
+                                    )}
+                                >
+                                    {application.name}
+                                </a>
                             </td>
                             <td data-label="URI">{application.uri}</td>
-                            <td data-label="Description">{application.description ?? "-"}</td>
-                            <td data-label="Updated">{formatTimestamp(application.updated_at)}</td>
+                            <td data-label="Description">
+                                {application.description ?? "-"}
+                            </td>
+                            <td data-label="Updated">
+                                {formatTimestamp(application.updated_at)}
+                            </td>
                         </tr>
                     {/each}
                 </tbody>
@@ -264,13 +235,60 @@
             class="btn btn-secondary btn-md"
             type="button"
             onclick={onPrev}
-            disabled={loading || creating || offset === 0}>Prev</button
+            disabled={loading || creating || offset === 0}
         >
+            Prev
+        </button>
         <button
             class="btn btn-secondary btn-md"
             type="button"
             onclick={onNext}
-            disabled={loading || creating || failedOffset !== null || !hasNext}>Next</button
+            disabled={loading || creating || failedOffset !== null || !hasNext}
         >
+            Next
+        </button>
     </div>
+
+    <Modal bind:this={createModalRef} title="Create Application">
+        <form class="flex flex-col gap-4" onsubmit={onCreateApplication}>
+            <Field label="Name" required>
+                {#snippet children(control)}
+                    <input bind:value={name} type="text" {...control} />
+                {/snippet}
+            </Field>
+            <Field
+                label="URI"
+                description="Use an HTTP or HTTPS URL, or a URN. You cannot change it after creation."
+                required
+                issues={uriIssues}
+            >
+                {#snippet children(control)}
+                    <input bind:value={uri} type="text" {...control} />
+                {/snippet}
+            </Field>
+            <Field label="Description">
+                {#snippet children(control)}
+                    <textarea bind:value={description} rows="3" {...control}
+                    ></textarea>
+                {/snippet}
+            </Field>
+            <div class="flex justify-end gap-2">
+                <button
+                    class="btn btn-secondary btn-md"
+                    type="button"
+                    onclick={() => createModalRef.close()}
+                    disabled={creating}
+                >
+                    Cancel
+                </button>
+                <button
+                    class="btn btn-primary btn-md"
+                    type="submit"
+                    disabled={creating || loading}
+                >
+                    {creating ? "Creating..." : "Create application"}
+                </button>
+            </div>
+        </form>
+    </Modal>
 </Page>

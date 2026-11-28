@@ -112,7 +112,7 @@ pub async fn build_local_runtime(
     let peer = local_peer(client.clone())?;
     let idp = IdpClient::new(
         idp_base,
-        "local-storage",
+        "01a22309-c40d-76f8-9d1a-816e5b0fbeb6",
         "local-password",
         idp_base,
         idp_base,
@@ -121,7 +121,7 @@ pub async fn build_local_runtime(
     let device = DeviceClient::new(
         device_base,
         idp_base,
-        "local-storage",
+        "01a22309-c40d-76f8-9d1a-816e5b0fbeb6",
         "local-password",
         idp_base,
         MANAGEMENT_APPLICATION_URI,

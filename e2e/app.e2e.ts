@@ -14,7 +14,10 @@ test("invalid service selection opens configuration", async ({ page }) => {
 
 test("public configuration uses a floating action without a bottom bar", async ({ page }) => {
   await page.goto(`${appURL}/signin`);
-  const configuration = page.getByRole("button", { name: "Configuration", exact: true });
+  const configuration = page.getByRole("button", {
+    name: "Configuration",
+    exact: true,
+  });
   await expect(configuration).toBeVisible();
   await expect(configuration).toHaveCSS("position", "fixed");
   await configuration.click();
@@ -134,7 +137,10 @@ test.describe("session renewal", () => {
       await signIn(page);
       await expect(page).toHaveURL(`${appURL}${path}`);
       await expect(
-        page.getByRole("heading", { name: reload ? "Users" : "Dashboard", exact: true })
+        page.getByRole("heading", {
+          name: reload ? "Users" : "Dashboard",
+          exact: true,
+        })
       ).toBeVisible();
     });
   }
@@ -181,7 +187,7 @@ test("management routes identify their page and recover from a missing route", a
 
   await page.goto(`${appURL}/clients`);
   await expect(page).toHaveTitle("Clients — of");
-  await page.goto(`${appURL}/clients/local-login`);
+  await page.goto(`${appURL}/clients/01a22309-c40d-7a69-be00-aafa0eda997c`);
   await expect(page).toHaveTitle("local-login — Client — of");
 
   await page.getByRole("link", { name: "Users", exact: true }).click();
@@ -282,7 +288,7 @@ test("app signs in and uses its session for Device and Storage access", async ({
       subject_token: token.access_token,
       subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
       resource: `${backendURL}/device`,
-      client_id: "local-login",
+      client_id: "01a22309-c40d-7a69-be00-aafa0eda997c",
     },
   });
   expect(resourceToken.ok()).toBeTruthy();
@@ -292,7 +298,7 @@ test("app signs in and uses its session for Device and Storage access", async ({
     },
   });
   expect(await json(devices)).toEqual(expect.any(Array));
-  const storage = storageClient("local-login", token.access_token);
+  const storage = storageClient("01a22309-c40d-7a69-be00-aafa0eda997c", token.access_token);
   expect(await storage.listDatabases()).toEqual(expect.any(Array));
   await page.reload();
   await expect(page.getByRole("heading", { name: /devices/i }).first()).toBeVisible();
@@ -301,7 +307,11 @@ test("app signs in and uses its session for Device and Storage access", async ({
 test("Devices keeps administration without using legacy sync preferences", async ({ page }) => {
   const legacyEntries = {
     "sync-target-url": JSON.stringify("https://old-storage.example/storage"),
-    "sync-preferences:legacy": JSON.stringify({ direction: "Pull", deviceIds: [], results: {} }),
+    "sync-preferences:legacy": JSON.stringify({
+      direction: "Pull",
+      deviceIds: [],
+      results: {},
+    }),
   };
   await page.addInitScript(
     ({ origin, entries }) => {
@@ -329,7 +339,9 @@ test("Devices keeps administration without using legacy sync preferences", async
 
   await expect(page.getByRole("heading", { name: "Sync", exact: true })).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: /^(Sync|Configure sync|Check selected targets)$/ })
+    page.getByRole("button", {
+      name: /^(Sync|Configure sync|Check selected targets)$/,
+    })
   ).toHaveCount(0);
   await expect(
     page.getByText(/Sign in before checking sync|Blocked — no data transferred/)
@@ -369,8 +381,12 @@ test("Devices keeps administration without using legacy sync preferences", async
 test("OAuth Client lookup explains a cross-Application denial", async ({ page }) => {
   await page.goto(`${appURL}/clients`);
   await signIn(page);
-  await page.getByRole("textbox", { name: "Client ID", exact: true }).fill("password-manager");
-  const lookup = page.waitForResponse(`${backendURL}/idp/oauth2/register/password-manager`);
+  await page
+    .getByRole("textbox", { name: "Client ID", exact: true })
+    .fill("01a22309-c40d-7c9e-a4a2-8780536ed7ae");
+  const lookup = page.waitForResponse(
+    `${backendURL}/idp/oauth2/register/01a22309-c40d-7c9e-a4a2-8780536ed7ae`
+  );
   await page.getByRole("button", { name: "Open client", exact: true }).click();
   expect((await lookup).status()).toBe(403);
   await expect(page.getByRole("alert")).toContainText(
@@ -388,13 +404,17 @@ test("OAuth Client lookup distinguishes an unknown ID from a service failure", a
   await expect(page.getByRole("alert")).toContainText("Client not found.");
 
   // Fail only the transport. The retry loads a real registration from the IdP.
-  await page.route(`${backendURL}/idp/oauth2/register/local-management`, (route) => route.abort(), {
-    times: 1,
-  });
-  await page.goto(`${appURL}/clients/local-management`);
+  await page.route(
+    `${backendURL}/idp/oauth2/register/01a22309-c40d-7249-b58f-a3d2c2ee94af`,
+    (route) => route.abort(),
+    {
+      times: 1,
+    }
+  );
+  await page.goto(`${appURL}/clients/01a22309-c40d-7249-b58f-a3d2c2ee94af`);
   await expect(page.getByRole("alert")).toContainText("Could not load the client.");
-  await page.getByRole("button", { name: "Retry lookup" }).click();
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(
+  await page.getByRole("button", { name: "Retry lookup", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Client", exact: true })).toContainText(
     "local-management"
   );
 });
@@ -414,8 +434,13 @@ test("OAuth Client creation keeps only session metadata and reopens the owner re
 
   // The isolated backend removes the synthetic registrations at teardown.
   const createClient = async (name: string) => {
-    await page.getByRole("textbox", { name: "Client name", exact: true }).fill(name);
-    await page
+    await page.getByRole("button", { name: "Add client", exact: true }).click();
+    const dialog = page.getByRole("dialog", {
+      name: "Create Client",
+      exact: true,
+    });
+    await dialog.getByRole("textbox", { name: "Client name", exact: true }).fill(name);
+    await dialog
       .getByRole("textbox", { name: "Redirect URIs", exact: true })
       .fill(`${appURL}/callback`);
     const registered = page.waitForResponse(
@@ -423,7 +448,7 @@ test("OAuth Client creation keeps only session metadata and reopens the owner re
         response.url() === `${backendURL}/idp/oauth2/register` &&
         response.request().method() === "POST"
     );
-    await page.getByRole("button", { name: "Create client", exact: true }).click();
+    await dialog.getByRole("button", { name: "Create client", exact: true }).click();
     const response = await registered;
     expect(response.status()).toBe(200);
     const {
@@ -455,8 +480,19 @@ test("OAuth Client creation keeps only session metadata and reopens the owner re
   const lookup = page.waitForResponse(`${backendURL}/idp/oauth2/register/${id}`);
   await link.click();
   expect((await lookup).status()).toBe(200);
-  const clientName = page.getByRole("textbox", { name: "Name", exact: true });
-  await expect(clientName).toHaveValue(name);
+  const clientName = page
+    .getByRole("dialog", { name: "Edit Client", exact: true })
+    .getByRole("textbox", { name: "Name", exact: true });
+  const expectClientName = async (expected: string) => {
+    await expect(page.getByRole("region", { name: "Client", exact: true })).toContainText(expected);
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(clientName).toHaveValue(expected);
+    await page
+      .getByRole("dialog", { name: "Edit Client", exact: true })
+      .getByRole("button", { name: "Cancel", exact: true })
+      .click();
+  };
+  await expectClientName(name);
   await page.goBack();
   await expect(link).toBeVisible();
   await link.click();
@@ -486,9 +522,9 @@ test("OAuth Client creation keeps only session metadata and reopens the owner re
   await page.getByRole("link", { name: /look up a client by ID/i }).click();
   await page.getByRole("textbox", { name: "Client ID", exact: true }).fill(id);
   await page.getByRole("button", { name: "Open client", exact: true }).click();
-  await expect(clientName).toHaveValue(name);
+  await expectClientName(name);
   await page.reload();
-  await expect(clientName).toHaveValue(name);
+  await expectClientName(name);
 });
 
 test("management navigation works by keyboard and remembers both layouts", async ({ page }) => {
@@ -543,7 +579,10 @@ for (const width of [320, 390, 768, 1440]) {
     await expect(page).toHaveURL(`${appURL}/applications`);
 
     const main = page.getByRole("main");
-    const configuration = page.getByRole("button", { name: "Configuration", exact: true });
+    const configuration = page.getByRole("button", {
+      name: "Configuration",
+      exact: true,
+    });
 
     async function expectRecordToFit() {
       const record = main
@@ -554,7 +593,12 @@ for (const width of [320, 390, 768, 1440]) {
       const cells = await record.getByRole("cell").evaluateAll((elements) =>
         elements.map((cell) => {
           const { left, right } = cell.getBoundingClientRect();
-          return { left, right, scroll: cell.scrollWidth, width: cell.clientWidth };
+          return {
+            left,
+            right,
+            scroll: cell.scrollWidth,
+            width: cell.clientWidth,
+          };
         })
       );
       expect(cells.length).toBeGreaterThan(0);
@@ -579,9 +623,19 @@ for (const width of [320, 390, 768, 1440]) {
     }
 
     await expectDiscoveryToFit("current page");
-    await main.getByRole("textbox", { name: "Name" }).fill("Responsive draft");
-    await main.getByRole("textbox", { name: "URI" }).fill("https://responsive.example.test");
-    await main.getByRole("button", { name: "Create application" }).click({ trial: true });
+    await main.getByRole("button", { name: "Add application" }).click();
+    const createApplication = page.getByRole("dialog", {
+      name: "Create Application",
+    });
+    await createApplication.getByRole("textbox", { name: "Name" }).fill("Responsive draft");
+    await createApplication
+      .getByRole("textbox", { name: "URI" })
+      .fill("https://responsive.example.test");
+    await createApplication
+      .getByRole("button", { name: "Create application" })
+      .click({ trial: true });
+    await createApplication.getByRole("button", { name: "Cancel" }).click();
+    await expect(createApplication).toBeHidden();
     await expectRecordToFit();
 
     await page.goto(`${appURL}/users`);

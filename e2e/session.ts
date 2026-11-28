@@ -24,7 +24,7 @@ export async function passwordSession(request: APIRequestContext) {
     await request.post(`${backendURL}/idp/oauth2/token`, {
       form: {
         grant_type: "password",
-        client_id: "local-login",
+        client_id: "01a22309-c40d-7a69-be00-aafa0eda997c",
         username: "admin@local.test",
         password: "password",
         scope: "openid profile email",

@@ -1127,7 +1127,13 @@ mod tests {
                 uri: "https://app.example".into(),
                 description: None,
             },
-            client_id: Some(format!("{client_type}-client")),
+            client_id: Some(
+                match client_type {
+                    ClientType::Public => "01a22309-c40d-7c9e-a4a2-8780536ed7ae",
+                    ClientType::Confidential => "01a22309-c40d-71b5-b1b5-1f76efc88f46",
+                }
+                .into(),
+            ),
             client_secret: client_secret.map(str::to_owned),
             client_id_issued_at: None,
             client_secret_expires_at: None,
@@ -1396,36 +1402,34 @@ mod tests {
             (ClientType::Public, None),
             (ClientType::Confidential, Some("secret")),
         ] {
+            let registration = registration(client_type, secret);
+            let client_id = registration.client_id.clone().expect("fixture Client ID");
             let mut captured = None;
-            repo.create_client_with_capture(
-                registration(client_type, secret),
-                true,
-                |key, paths| {
-                    assert!(
-                        keys.private_key_repo()
-                            .0
-                            .lock()
-                            .expect("secret map")
-                            .is_empty()
-                    );
-                    assert_eq!(
-                        paths.first(),
-                        Some(&key.derivation_path().expect("actual key path"))
-                    );
-                    assert_eq!(paths.last(), Some(&bip32::DerivationPath::default()));
-                    assert!(
-                        paths
-                            .windows(2)
-                            .all(|pair| pair[0].parent().as_ref() == Some(&pair[1]))
-                    );
-                    captured = Some(key.entity_id);
-                    Err(RepoError::InvalidInput("durable capture denied".into()))
-                },
-            )
+            repo.create_client_with_capture(registration, true, |key, paths| {
+                assert!(
+                    keys.private_key_repo()
+                        .0
+                        .lock()
+                        .expect("secret map")
+                        .is_empty()
+                );
+                assert_eq!(
+                    paths.first(),
+                    Some(&key.derivation_path().expect("actual key path"))
+                );
+                assert_eq!(paths.last(), Some(&bip32::DerivationPath::default()));
+                assert!(
+                    paths
+                        .windows(2)
+                        .all(|pair| pair[0].parent().as_ref() == Some(&pair[1]))
+                );
+                captured = Some(key.entity_id);
+                Err(RepoError::InvalidInput("durable capture denied".into()))
+            })
             .await
             .expect_err("owner cannot bypass capture failure");
             let client = repo
-                .find_client_by_client_id(&format!("{client_type}-client"))
+                .find_client_by_client_id(&client_id)
                 .await
                 .expect("owner row")
                 .expect("committed actual Client");

@@ -211,7 +211,7 @@ it("cancels a scheduled exchange waiting for the owner's lock without requesting
 
 const config = (): SyncConfig => ({
   apiUrl: "https://node.test/storage",
-  appId: "local-login",
+  clientId: "01a22309-c40d-7a69-be00-aafa0eda997c",
   userId: "user",
   getToken: async () => "user-token",
   getStorageToken: async () => "storage-token",

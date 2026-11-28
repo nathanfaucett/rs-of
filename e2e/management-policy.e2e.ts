@@ -18,7 +18,7 @@ test("Management Roles and Permissions work outside the sign-in Application", as
     await request.post(`${backendURL}/idp/oauth2/token`, {
       form: {
         grant_type: "password",
-        client_id: "local-login",
+        client_id: "01a22309-c40d-7a69-be00-aafa0eda997c",
         username: "admin@local.test",
         password: "password",
         scope: `openid ${marker}`,
@@ -77,10 +77,15 @@ test("Management Roles and Permissions work outside the sign-in Application", as
     await expect(page.getByText("No roles found.")).toBeVisible();
     await expect(page.getByText("No permissions found.")).toBeVisible();
 
-    const roleForm = page.locator("form").filter({
-      has: page.getByRole("button", { name: "Create role", exact: true }),
+    await page.getByRole("button", { name: "Add role", exact: true }).click();
+    const roleForm = page.getByRole("dialog", {
+      name: "Create Role",
+      exact: true,
     });
-    const roleName = roleForm.getByRole("textbox", { name: "Name", exact: true });
+    const roleName = roleForm.getByRole("textbox", {
+      name: "Name",
+      exact: true,
+    });
     await roleName.fill("Vault reader");
     const policyLoads: string[] = [];
     page.on("request", (request) => {
@@ -88,13 +93,17 @@ test("Management Roles and Permissions work outside the sign-in Application", as
         policyLoads.push(request.url());
       }
     });
-    await page
-      .getByRole("region", { name: "Application", exact: true })
-      .getByLabel("Description")
-      .fill("Policy test draft");
-    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await roleForm.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    const editApplication = page.getByRole("dialog", {
+      name: "Edit Application",
+      exact: true,
+    });
+    await editApplication.getByLabel("Description").fill("Policy test draft");
+    await editApplication.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByText("Application saved", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+    await expect(editApplication).toBeHidden();
+    await page.getByRole("button", { name: "Add role", exact: true }).click();
     await expect(roleName).toHaveValue("Vault reader");
     expect(policyLoads).toEqual([]);
     const createdRole = page.waitForResponse(
@@ -107,8 +116,10 @@ test("Management Roles and Permissions work outside the sign-in Application", as
     roleId = (await roleResponse.json()).id;
     await expect(page.getByRole("cell", { name: "Vault reader", exact: true })).toBeVisible();
 
-    const permissionForm = page.locator("form").filter({
-      has: page.getByRole("button", { name: "Create permission", exact: true }),
+    await page.getByRole("button", { name: "Add permission", exact: true }).click();
+    const permissionForm = page.getByRole("dialog", {
+      name: "Create Permission",
+      exact: true,
     });
     await permissionForm
       .getByRole("textbox", { name: "Name", exact: true })
@@ -121,10 +132,15 @@ test("Management Roles and Permissions work outside the sign-in Application", as
     const permissionResponse = await createdPermission;
     expect(permissionResponse.ok(), await permissionResponse.text()).toBeTruthy();
     permissionId = (await permissionResponse.json()).id;
-    await page.getByRole("combobox", { name: "Permission", exact: true }).selectOption({
-      label: "vault.read.test",
-    });
     await page.getByRole("button", { name: "Assign permission", exact: true }).click();
+    const assignPermission = page.getByRole("dialog", {
+      name: "Assign Permission",
+      exact: true,
+    });
+    await assignPermission
+      .getByRole("combobox", { name: "Permission", exact: true })
+      .selectOption({ label: "vault.read.test" });
+    await assignPermission.getByRole("button", { name: "Assign", exact: true }).click();
     await expect(
       page
         .getByRole("row")
@@ -137,31 +153,39 @@ test("Management Roles and Permissions work outside the sign-in Application", as
     const revoke = page.getByRole("button", { name: "Revoke", exact: true });
     await page.route(
       `${appPolicy}/roles/${roleId}/permissions/${permissionId}`,
-      (route) => route.fulfill({ status: 403, headers: { "access-control-allow-origin": appURL } }),
+      (route) =>
+        route.fulfill({
+          status: 403,
+          headers: { "access-control-allow-origin": appURL },
+        }),
       { times: 1 }
     );
     await revoke.click();
     await expect(page.getByRole("alert").filter({ hasText: "revoke a permission" })).toBeVisible();
-    await expect(permissionForm.getByRole("button", { name: "Create permission" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Add permission" })).toBeEnabled();
 
+    await page.getByRole("button", { name: "Add role", exact: true }).click();
     await roleName.fill("Vault reader");
     const description = roleForm.getByLabel("Description", { exact: true });
     await description.fill("Keep this draft");
     await roleForm.getByRole("button", { name: "Create role" }).click();
-    await expect(
-      page.getByRole("region", { name: "Roles", exact: true }).getByRole("alert")
-    ).toContainText("Cannot create a role");
+    await expect(roleForm.getByRole("alert")).toContainText("Cannot create a role");
     await expect(roleName).toHaveValue("Vault reader");
     await expect(description).toHaveValue("Keep this draft");
 
     await page.goto(`${appURL}/users/${user.sub}`);
-    await page
+    await page.getByRole("button", { name: "Assign role", exact: true }).click();
+    const assignRole = page.getByRole("dialog", {
+      name: "Assign Role",
+      exact: true,
+    });
+    await assignRole
       .getByRole("combobox", { name: "Application", exact: true })
       .selectOption({ label: "Role test" });
-    await page
+    await assignRole
       .getByRole("combobox", { name: "Role", exact: true })
       .selectOption({ label: "Vault reader" });
-    await page.getByRole("button", { name: "Assign role", exact: true }).click();
+    await assignRole.getByRole("button", { name: "Assign", exact: true }).click();
     const assignedRole = page.getByRole("row").filter({
       has: page.getByRole("cell", { name: "Vault reader", exact: true }),
     });
@@ -171,7 +195,11 @@ test("Management Roles and Permissions work outside the sign-in Application", as
     await expect(assignedRole).toHaveCount(0);
 
     // Use a real session for the same User from a non-operator OAuth Client.
-    const restricted = await frontendSession(request, "app", appURL);
+    const restricted = await frontendSession(
+      request,
+      "01a22309-c40d-7063-af4b-122c916579d2",
+      appURL
+    );
     const storageState = await page.context().storageState();
     const oidcResponse = storageState.origins
       .find(({ origin }) => origin === appURL)
@@ -193,10 +221,13 @@ test("Management Roles and Permissions work outside the sign-in Application", as
         restrictedPage.getByRole("region", { name: "Permissions", exact: true }).getByRole("alert")
       ).toContainText("You do not have permission to list permissions.");
       await expect(
-        restrictedPage.getByRole("button", { name: "Create role", exact: true })
+        restrictedPage.getByRole("button", { name: "Add role", exact: true })
       ).toHaveCount(0);
       await expect(
-        restrictedPage.getByRole("button", { name: "Create permission", exact: true })
+        restrictedPage.getByRole("button", {
+          name: "Add permission",
+          exact: true,
+        })
       ).toHaveCount(0);
     } finally {
       await restrictedPage.context().close();
@@ -206,11 +237,17 @@ test("Management Roles and Permissions work outside the sign-in Application", as
       await request.delete(`${appPolicy}/users/${user.sub}/roles/${roleId}`, {
         headers: management,
       });
-      await request.delete(`${appPolicy}/roles/${roleId}`, { headers: management });
+      await request.delete(`${appPolicy}/roles/${roleId}`, {
+        headers: management,
+      });
     }
     if (permissionId) {
-      await request.delete(`${appPolicy}/permissions/${permissionId}`, { headers: management });
+      await request.delete(`${appPolicy}/permissions/${permissionId}`, {
+        headers: management,
+      });
     }
-    await request.delete(`${backendURL}/idp/applications/${app.id}`, { headers: idp });
+    await request.delete(`${backendURL}/idp/applications/${app.id}`, {
+      headers: idp,
+    });
   }
 });

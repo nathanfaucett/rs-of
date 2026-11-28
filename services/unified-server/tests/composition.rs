@@ -311,7 +311,7 @@ async fn exercise_retained_resources(
         .post(format!("{base}/idp/oauth2/token"))
         .form(&[
             ("grant_type", "password"),
-            ("client_id", "local-login"),
+            ("client_id", "01a22309-c40d-7a69-be00-aafa0eda997c"),
             ("username", "test-user"),
             ("password", "test-password"),
             ("scope", "openid"),
@@ -328,7 +328,7 @@ async fn exercise_retained_resources(
         let read = exchange_storage(
             client,
             base,
-            "local-login",
+            "01a22309-c40d-7a69-be00-aafa0eda997c",
             bearer,
             "storage:databases",
             "read",
@@ -336,7 +336,9 @@ async fn exercise_retained_resources(
         .await;
         assert_saved_resource(client, &format!("{base}/storage/databases/{id}/sql"), &read).await;
     } else {
-        *retained_resource = Some(storage_roundtrip(client, base, "local-login", bearer).await);
+        *retained_resource = Some(
+            storage_roundtrip(client, base, "01a22309-c40d-7a69-be00-aafa0eda997c", bearer).await,
+        );
     }
     assert_eq!(
         fs::read_dir(root)
@@ -352,7 +354,7 @@ async fn authenticate(client: &reqwest::Client, base: &str, first_start: bool) {
         .post(format!("{base}/idp/oauth2/token"))
         .form(&[
             ("grant_type", "password"),
-            ("client_id", "local-login"),
+            ("client_id", "01a22309-c40d-7a69-be00-aafa0eda997c"),
             ("username", "admin@local.test"),
             ("password", "password"),
             ("scope", "openid profile email"),
@@ -364,7 +366,11 @@ async fn authenticate(client: &reqwest::Client, base: &str, first_start: bool) {
     let login: Value = response.json().await.expect("token JSON");
     assert_eq!(login["iss"], format!("{base}/idp"));
     let bearer = login["access_token"].as_str().expect("access token");
-    for id in ["local-device", "local-storage", "local-management"] {
+    for id in [
+        "01a22309-c40d-71b5-b1b5-1f76efc88f46",
+        "01a22309-c40d-76f8-9d1a-816e5b0fbeb6",
+        "01a22309-c40d-7249-b58f-a3d2c2ee94af",
+    ] {
         let response = client
             .post(format!("{base}/idp/oauth2/token"))
             .form(&[
@@ -408,7 +414,7 @@ async fn exercise_device(client: &reqwest::Client, base: &str, bearer: &str, fir
                 "subject_token_type",
                 "urn:ietf:params:oauth:token-type:access_token",
             ),
-            ("client_id", "local-login"),
+            ("client_id", "01a22309-c40d-7a69-be00-aafa0eda997c"),
             ("resource", &format!("{base}/device")),
         ])
         .send()
@@ -479,8 +485,14 @@ async fn exercise_device(client: &reqwest::Client, base: &str, bearer: &str, fir
 
 async fn exercise_frontends(client: &reqwest::Client, base: &str, bearer: &str) {
     for (id, redirect) in [
-        ("app", "http://localhost:5173/callback"),
-        ("password-manager", "http://localhost:5174/callback"),
+        (
+            "01a22309-c40d-7063-af4b-122c916579d2",
+            "http://localhost:5173/callback",
+        ),
+        (
+            "01a22309-c40d-7c9e-a4a2-8780536ed7ae",
+            "http://localhost:5174/callback",
+        ),
     ] {
         let token = frontend_token(client, base, bearer, id, redirect).await;
         storage_roundtrip(
@@ -656,7 +668,7 @@ async fn filesystem_restart(
         let write = exchange_storage(
             client,
             base,
-            "local-login",
+            "01a22309-c40d-7a69-be00-aafa0eda997c",
             bearer,
             "storage:filesystems",
             "write",
@@ -685,7 +697,7 @@ async fn filesystem_restart(
     let read = exchange_storage(
         client,
         base,
-        "local-login",
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
         bearer,
         "storage:filesystems",
         "read",
@@ -850,7 +862,7 @@ impl OwnerFixture {
             .post(url)
             .form(&[
                 ("grant_type", "password"),
-                ("client_id", "local-login"),
+                ("client_id", "01a22309-c40d-7a69-be00-aafa0eda997c"),
                 ("username", username),
                 ("password", password),
                 ("scope", "openid"),
@@ -935,8 +947,15 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
     let bearer = fixture.sign_in("admin@local.test", "password").await;
     let owner = fixture.subject(&bearer).await;
     exercise_device(client, base, &bearer, true).await;
-    let device_token =
-        exchange_token(client, base, "local-login", &bearer, &device_base, None).await;
+    let device_token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &bearer,
+        &device_base,
+        None,
+    )
+    .await;
     let devices = || {
         client
             .get(format!("{device_base}/devices"))
@@ -964,7 +983,7 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
     let idp_token = exchange_token(
         client,
         base,
-        "local-login",
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
         &bearer,
         &format!("{base}/idp"),
         None,
@@ -989,7 +1008,15 @@ async fn device_administration_policy_read_and_update_require_separate_grants() 
     let device_base = format!("{base}/device");
     let login = fixture.sign_in("admin@local.test", "password").await;
     let admin = fixture.subject(&login).await;
-    let token = exchange_token(client, base, "local-login", &login, &device_base, None).await;
+    let token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &login,
+        &device_base,
+        None,
+    )
+    .await;
     exercise_device(client, base, &login, true).await;
     let list = response_json(
         client
@@ -1037,7 +1064,7 @@ async fn device_administration_policy_read_and_update_require_separate_grants() 
     let idp = exchange_token(
         client,
         base,
-        "local-login",
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
         &login,
         &format!("{base}/idp"),
         None,
@@ -1069,8 +1096,15 @@ async fn device_selection_is_scoped_and_deselection_preserves_the_resource() {
     let other_user = fixture.sign_in("other-user", "other-password").await;
     exercise_device(client, base, &bearer, true).await;
 
-    let device_token =
-        exchange_token(client, base, "local-login", &bearer, &device_base, None).await;
+    let device_token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &bearer,
+        &device_base,
+        None,
+    )
+    .await;
     let listed: Value = client
         .get(format!("{device_base}/devices"))
         .bearer_auth(&device_token)
@@ -1084,26 +1118,49 @@ async fn device_selection_is_scoped_and_deselection_preserves_the_resource() {
         .expect("Device list body");
     let device_id = listed[0]["id"].as_str().expect("approved Device ID");
     let selection = format!("{device_base}/devices/{device_id}/selection");
-    let other_token =
-        exchange_token(client, base, "local-login", &other_user, &device_base, None).await;
+    let other_token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &other_user,
+        &device_base,
+        None,
+    )
+    .await;
     let other_app = frontend_token(
         client,
         base,
         &bearer,
-        "app",
+        "01a22309-c40d-7063-af4b-122c916579d2",
         "http://localhost:5173/callback",
     )
     .await;
     let app_bearer = other_app["access_token"]
         .as_str()
         .expect("second Application token");
-    let app_token = exchange_token(client, base, "app", app_bearer, &device_base, None).await;
+    let app_token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7063-af4b-122c916579d2",
+        app_bearer,
+        &device_base,
+        None,
+    )
+    .await;
     let owner = fixture.subject(&bearer).await;
     let stranger = fixture.subject(&other_user).await;
     let mut selected = Vec::new();
     for (id, login, token) in [
-        ("local-login", bearer.as_str(), &device_token),
-        ("app", app_bearer, &app_token),
+        (
+            "01a22309-c40d-7a69-be00-aafa0eda997c",
+            bearer.as_str(),
+            &device_token,
+        ),
+        (
+            "01a22309-c40d-7063-af4b-122c916579d2",
+            app_bearer,
+            &app_token,
+        ),
     ] {
         let resource = storage_roundtrip(client, base, id, login).await;
         let read = exchange_storage(client, base, id, login, "storage:databases", "read").await;
@@ -1138,7 +1195,7 @@ async fn device_selection_is_scoped_and_deselection_preserves_the_resource() {
             .expect("grant permission");
         for subject in [owner]
             .into_iter()
-            .chain((id == "local-login").then_some(stranger))
+            .chain((id == "01a22309-c40d-7a69-be00-aafa0eda997c").then_some(stranger))
         {
             management
                 .add_role_to_user(app, subject, role.id)

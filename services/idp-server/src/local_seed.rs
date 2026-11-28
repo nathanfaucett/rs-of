@@ -99,17 +99,37 @@ pub async fn seed(
         "storage:filesystems".into(),
         "storage:sync".into(),
     ];
-    for (id, redirect) in [
-        ("app", Some(app_redirect.clone())),
-        ("local-login", Some(app_redirect)),
-        ("password-manager", Some(password_redirect)),
-        ("local-device", None),
-        ("local-management", None),
-        ("local-storage", None),
+    for (name, client_id, redirect) in [
+        (
+            "app",
+            "01a22309-c40d-7063-af4b-122c916579d2",
+            Some(app_redirect.clone()),
+        ),
+        (
+            "local-login",
+            "01a22309-c40d-7a69-be00-aafa0eda997c",
+            Some(app_redirect),
+        ),
+        (
+            "password-manager",
+            "01a22309-c40d-7c9e-a4a2-8780536ed7ae",
+            Some(password_redirect),
+        ),
+        ("local-device", "01a22309-c40d-71b5-b1b5-1f76efc88f46", None),
+        (
+            "local-management",
+            "01a22309-c40d-7249-b58f-a3d2c2ee94af",
+            None,
+        ),
+        (
+            "local-storage",
+            "01a22309-c40d-76f8-9d1a-816e5b0fbeb6",
+            None,
+        ),
     ] {
         if oauth
             .client_repo
-            .find_client_by_client_id(id)
+            .find_client_by_client_id(client_id)
             .await
             .map_err(io::Error::other)?
             .is_some()
@@ -119,19 +139,19 @@ pub async fn seed(
         let public = redirect.is_some();
         let mut registration = ClientRegistration {
             application: ApplicationRegistration {
-                name: Some(id.into()),
+                name: Some(name.into()),
                 uri: if public {
-                    format!("{}/{}", origin.trim_end_matches('/'), id)
+                    format!("{}/{}", origin.trim_end_matches('/'), name)
                 } else {
                     state.api_base_uri.clone()
                 },
                 description: None,
             },
-            client_id: Some(id.into()),
+            client_id: Some(client_id.into()),
             client_secret: (!public).then(|| "local-password".into()),
             client_id_issued_at: None,
             client_secret_expires_at: None,
-            client_name: id.into(),
+            client_name: name.into(),
             client_uri: None,
             logo_uri: None,
             contacts: vec![],
@@ -148,7 +168,7 @@ pub async fn seed(
                 ClientProfile::Web
             },
             redirect_uris: redirect.into_iter().collect(),
-            allowed_grant_types: if id == "local-login" {
+            allowed_grant_types: if name == "local-login" {
                 vec![
                     GrantType::Password,
                     GrantType::RefreshToken,
@@ -190,7 +210,7 @@ pub async fn seed(
             software_version: None,
         };
 
-        if id == "local-login" {
+        if name == "local-login" {
             registration
                 .allowed_scopes
                 .push(MANAGEMENT_POLICY_ADMINISTRATION_SCOPE.into());
@@ -200,7 +220,7 @@ pub async fn seed(
             .create_client(registration)
             .await
             .map_err(io::Error::other)?;
-        if id == "local-login" {
+        if name == "local-login" {
             provision_seeded_application_admin(&state.engine, client.application_id, user)
                 .await
                 .map_err(io::Error::other)?;

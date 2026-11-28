@@ -5,7 +5,7 @@ import { createSyncVault } from "./legacy-sync-vault";
 function legacySDK(session: NonNullable<typeof authState.session>) {
   return new BrowserSyncSDK({
     apiUrl: session.storage,
-    appId: session.clientId,
+    clientId: session.clientId,
     userId: session.user.sub,
     getToken: () => authState.getAccessToken(session),
     getStorageToken: async () => {

@@ -32,7 +32,7 @@ test("browser exchanges its session for Device access", async () => {
         subject_token: login.access_token,
         subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
         resource: `${backendURL}/device`,
-        client_id: "local-login",
+        client_id: "01a22309-c40d-7a69-be00-aafa0eda997c",
       }),
     })
   );
@@ -49,7 +49,7 @@ test("browser Storage SQL generates UUID primary keys and rejects supplied ones"
   const storage = new StorageClient({
     idpBaseUrl: `${backendURL}/idp`,
     storageBaseUrl: `${backendURL}/storage`,
-    clientId: "local-login",
+    clientId: "01a22309-c40d-7a69-be00-aafa0eda997c",
     bearerToken: () => login.access_token,
   });
   const resource = await storage.createDatabase(`browser-${crypto.randomUUID()}`);

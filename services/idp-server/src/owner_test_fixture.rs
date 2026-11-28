@@ -108,7 +108,7 @@ pub(crate) async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
                 uri: "https://approval.test".into(),
                 description: None,
             },
-            client_id: Some("human-client".into()),
+            client_id: Some("01a22309-c40d-7249-b58f-a3d2c2ee94af".into()),
             client_secret: Some("human-secret".into()),
             client_id_issued_at: None,
             client_secret_expires_at: None,
@@ -193,14 +193,14 @@ pub(crate) async fn user_token(fixture: &OwnerFixture, audience: &str) -> String
         .oauth2_service
         .token(
             TokenRequest::Password(PasswordGrantRequest {
-                client_id: "human-client".into(),
+                client_id: "01a22309-c40d-7249-b58f-a3d2c2ee94af".into(),
                 username: "admin".into(),
                 password: "valid-password".into(),
                 scope: Some("openid".into()),
                 resource: Some(audience.into()),
             }),
             Some(OAuth2ClientAuth {
-                client_id: "human-client".into(),
+                client_id: "01a22309-c40d-7249-b58f-a3d2c2ee94af".into(),
                 client_secret: Some("human-secret".into()),
                 method: TokenEndpointAuthMethod::ClientSecretBasic,
             }),
@@ -228,7 +228,7 @@ pub(crate) async fn user_token(fixture: &OwnerFixture, audience: &str) -> String
                 },
             ),
             Some(OAuth2ClientAuth {
-                client_id: "human-client".into(),
+                client_id: "01a22309-c40d-7249-b58f-a3d2c2ee94af".into(),
                 client_secret: Some("human-secret".into()),
                 method: TokenEndpointAuthMethod::ClientSecretBasic,
             }),

@@ -14,7 +14,10 @@
         renameDevice,
         revokeDevice,
     } from "$lib/common/state/devices.svelte";
-    import { discoverRows, type ListOrder } from "$lib/common/state/listDiscovery";
+    import {
+        discoverRows,
+        type ListOrder,
+    } from "$lib/common/state/listDiscovery";
     import {
         managementPolicyError,
         managementPolicyStatus,
@@ -27,7 +30,8 @@
     let loading = $state(false);
     let error = $state<string | null>(null);
     let deviceEndpointId = $state<string | null>(null);
-    let editingId = $state<string | null>(null);
+    let editingDevice = $state<DeviceInfo | null>(null);
+    let renameModalRef: Modal;
     let editingName = $state("");
     let renaming = $state(false);
     let renameError = $state<string | null>(null);
@@ -44,7 +48,11 @@
     let search = $state("");
     let order = $state<ListOrder>("default");
     const visibleRows = $derived(
-        discoverRows(devices, search, order, (row) => [row.id, row.state, row.publicKey]),
+        discoverRows(devices, search, order, (row) => [
+            row.id,
+            row.state,
+            row.publicKey,
+        ]),
     );
 
     function formatTimestamp(value: number | null | undefined): string {
@@ -86,13 +94,16 @@
     }
 
     function onStartRename(device: DeviceInfo) {
-        editingId = device.id;
+        editingDevice = device;
         editingName = device.name;
         renameError = null;
+        renameModalRef.show();
     }
 
-    async function onRename(device: DeviceInfo) {
-        if (renaming) return;
+    async function onRename(event: SubmitEvent) {
+        event.preventDefault();
+        const device = editingDevice;
+        if (!device || renaming) return;
         const name = editingName.trim();
         if (!name || new TextEncoder().encode(name).length > 512) {
             renameError = "Device name must be 1 to 512 bytes after trimming.";
@@ -102,14 +113,18 @@
         renaming = true;
         try {
             const renamed = await renameDevice(device.id, name);
-            devices = devices.map((record) => record.id === renamed.id ? renamed : record);
-            editingId = null;
+            devices = devices.map((record) =>
+                record.id === renamed.id ? renamed : record,
+            );
+            editingDevice = null;
+            renameModalRef.close();
             notifications.add("Device renamed", "success");
             await loadDevices();
         } catch (cause) {
-            renameError = managementPolicyStatus(cause) === 403
-                ? "Only the Device owner with rename permission can rename it. Ask an administrator for access."
-                : managementPolicyError(cause, "rename the Device");
+            renameError =
+                managementPolicyStatus(cause) === 403
+                    ? "Only the Device owner with rename permission can rename it. Ask an administrator for access."
+                    : managementPolicyError(cause, "rename the Device");
         } finally {
             renaming = false;
         }
@@ -153,7 +168,8 @@
             }
         }
         if (!/^[0-9a-f]{64}$/.test(publicKey)) {
-            enrollmentError = "Enter the Device's Iroh endpoint public key as 64 lowercase hexadecimal characters.";
+            enrollmentError =
+                "Enter the Device's Iroh endpoint public key as 64 lowercase hexadecimal characters.";
             return;
         }
         enrollmentError = null;
@@ -167,9 +183,10 @@
             notifications.add("Device enrolled", "success");
             await loadDevices();
         } catch (cause) {
-            enrollmentError = managementPolicyStatus(cause) === 403
-                ? "Only the first Device can enroll here. For another Device, use pairing. If this is the first Device, ask an administrator for enrollment access."
-                : managementPolicyError(cause, "enroll the Device");
+            enrollmentError =
+                managementPolicyStatus(cause) === 403
+                    ? "Only the first Device can enroll here. For another Device, use pairing. If this is the first Device, ask an administrator for enrollment access."
+                    : managementPolicyError(cause, "enroll the Device");
         } finally {
             enrolling = false;
         }
@@ -206,8 +223,10 @@
                 class="btn btn-secondary btn-md"
                 type="button"
                 onclick={() => void loadDevices()}
-                disabled={loading}>Refresh</button
+                disabled={loading}
             >
+                Refresh
+            </button>
         {/snippet}
     </PageHeader>
 
@@ -252,66 +271,37 @@
                 <tbody>
                     {#each visibleRows as device (device.id)}
                         <tr>
-                            <td data-label="Name">
-                                {#if editingId === device.id}
-                                    <form
-                                        class="flex gap-2"
-                                        onsubmit={(event) => {
-                                            event.preventDefault();
-                                            void onRename(device);
-                                        }}
-                                    >
-                                        <input
-                                            bind:value={editingName}
-                                            type="text"
-                                            aria-label="Device name"
-                                            disabled={renaming}
-                                            required
-                                        />
-                                        <button
-                                            class="btn btn-secondary btn-md"
-                                            type="submit"
-                                            disabled={renaming}>Save</button
-                                        >
-                                        <button
-                                            class="btn btn-secondary btn-md"
-                                            type="button"
-                                            disabled={renaming}
-                                            onclick={() => { editingId = null; }}
-                                            >Cancel</button
-                                        >
-                                    </form>
-                                    {#if renameError}<Alert tone="danger">{renameError}</Alert>{/if}
-                                {:else}
-                                    {device.name}
-                                {/if}
-                            </td>
+                            <td data-label="Name">{device.name}</td>
                             <td data-label="State">{device.state}</td>
                             <td data-label="Public key">
-                                <code title={device.publicKey}
-                                    >{shortValue(device.publicKey)}</code
-                                >
+                                <code title={device.publicKey}>
+                                    {shortValue(device.publicKey)}
+                                </code>
                             </td>
-                            <td data-label="Updated">{formatTimestamp(device.updatedAt)}</td>
+                            <td data-label="Updated">
+                                {formatTimestamp(device.updatedAt)}
+                            </td>
                             <td data-label="Actions">
                                 {#if device.state !== "revoked"}
                                     <div class="flex flex-wrap gap-2">
                                         <button
                                             class="btn btn-secondary btn-md"
                                             type="button"
-                                            disabled={renaming || editingId !== null}
+                                            disabled={renaming}
                                             onclick={() =>
                                                 onStartRename(device)}
-                                            >Rename</button
                                         >
+                                            Rename
+                                        </button>
                                         {#if deviceEndpointId !== null && device.publicKey !== deviceEndpointId}
                                             <button
                                                 class="btn btn-secondary btn-md"
                                                 type="button"
                                                 onclick={() =>
                                                     void onRevoke(device)}
-                                                >Revoke</button
                                             >
+                                                Revoke
+                                            </button>
                                         {/if}
                                     </div>
                                 {/if}
@@ -339,9 +329,9 @@
                         {#each pendingEnrollments as enrollment (enrollment.id)}
                             <tr>
                                 <td data-label="Device ID">
-                                    <code title={enrollment.id}
-                                        >{shortValue(enrollment.id)}</code
-                                    >
+                                    <code title={enrollment.id}>
+                                        {shortValue(enrollment.id)}
+                                    </code>
                                 </td>
                                 <td data-label="State">{enrollment.state}</td>
                                 <td data-label="Actions">
@@ -351,8 +341,10 @@
                                         onclick={() =>
                                             void onApproveEnrollment(
                                                 enrollment,
-                                            )}>Approve</button
+                                            )}
                                     >
+                                        Approve
+                                    </button>
                                 </td>
                             </tr>
                         {/each}
@@ -362,6 +354,39 @@
         </Card>
     {/if}
 
+    <Modal bind:this={renameModalRef} title="Rename Device">
+        <form class="flex flex-col gap-4" onsubmit={onRename}>
+            <Field label="Device name" required>
+                {#snippet children(control)}
+                    <input
+                        bind:value={editingName}
+                        type="text"
+                        disabled={renaming}
+                        {...control}
+                    />
+                {/snippet}
+            </Field>
+            {#if renameError}<Alert tone="danger">{renameError}</Alert>{/if}
+            <div class="flex justify-end gap-2">
+                <button
+                    class="btn btn-secondary btn-md"
+                    type="button"
+                    onclick={() => renameModalRef.close()}
+                    disabled={renaming}
+                >
+                    Cancel
+                </button>
+                <button
+                    class="btn btn-primary btn-md"
+                    type="submit"
+                    disabled={renaming}
+                >
+                    {renaming ? "Saving..." : "Save"}
+                </button>
+            </div>
+        </form>
+    </Modal>
+
     <Modal bind:this={enrollmentFormModalRef} title="Enroll New Device">
         <form
             class="flex flex-col gap-4"
@@ -370,10 +395,18 @@
                 void onEnrollDevice();
             }}
         >
-            <p>This form enrolls the first Device only. Use pairing to add another Device.</p>
+            <p>
+                This form enrolls the first Device only. Use pairing to add
+                another Device.
+            </p>
             <Field label="Device name" required>
                 {#snippet children(control)}
-                    <input bind:value={newDeviceName} type="text" disabled={enrolling} {...control} />
+                    <input
+                        bind:value={newDeviceName}
+                        type="text"
+                        disabled={enrolling}
+                        {...control}
+                    />
                 {/snippet}
             </Field>
             <Field
@@ -382,7 +415,12 @@
                 required
             >
                 {#snippet children(control)}
-                    <input bind:value={newDeviceAddress} type="text" disabled={enrolling} {...control} />
+                    <input
+                        bind:value={newDeviceAddress}
+                        type="text"
+                        disabled={enrolling}
+                        {...control}
+                    />
                 {/snippet}
             </Field>
             <Field
@@ -391,7 +429,13 @@
                 required
             >
                 {#snippet children(control)}
-                    <input bind:value={newDevicePublicKey} type="text" disabled={enrolling} spellcheck={false} {...control} />
+                    <input
+                        bind:value={newDevicePublicKey}
+                        type="text"
+                        disabled={enrolling}
+                        spellcheck={false}
+                        {...control}
+                    />
                 {/snippet}
             </Field>
             {#if enrollmentError}

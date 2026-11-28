@@ -66,7 +66,7 @@ mod tests {
                     uri: "https://management-user-lookup.test".into(),
                     description: None,
                 },
-                client_id: Some("user-lookup".into()),
+                client_id: Some("01a22309-c40d-7063-af4b-122c916579d2".into()),
                 client_secret: Some("lookup-secret".into()),
                 client_id_issued_at: None,
                 client_secret_expires_at: None,
@@ -121,14 +121,14 @@ mod tests {
                 .oauth2_service
                 .token(
                     TokenRequest::ClientCredentials(ClientCredentialsGrantRequest {
-                        client_id: "user-lookup".into(),
+                        client_id: "01a22309-c40d-7063-af4b-122c916579d2".into(),
                         client_secret: "lookup-secret".into(),
                         scope: Some(scope.into()),
                         audience: Some(audience.into()),
                         resource: None,
                     }),
                     Some(OAuth2ClientAuth {
-                        client_id: "user-lookup".into(),
+                        client_id: "01a22309-c40d-7063-af4b-122c916579d2".into(),
                         client_secret: Some("lookup-secret".into()),
                         method: TokenEndpointAuthMethod::ClientSecretPost,
                     }),
