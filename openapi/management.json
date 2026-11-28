@@ -1051,7 +1051,7 @@
                 }
               }
             },
-            "description": "List assigned Application roles visible to the caller"
+            "description": "List assigned Application and Installation roles visible to the caller"
           }
         },
         "security": [

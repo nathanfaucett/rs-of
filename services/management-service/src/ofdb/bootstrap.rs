@@ -9,7 +9,7 @@ use crate::service::APPLICATION_POLICY_ADMINISTRATION;
 
 use super::insert::{db_error, policy_insert, returned_id};
 
-const ADMINISTRATOR: &str = "installation-administrator";
+const ADMINISTRATOR: &str = "admin";
 
 /// Provision the original administrator on the Installation's identity owner.
 /// Setup retries do not change policy, including after a grant or policy is deleted.
@@ -25,7 +25,7 @@ pub async fn provision_initial_administrator(
     provision_administrator(client, user_id, actions, None).await
 }
 
-/// Provision the default operator with Client read access in the login Application only.
+/// Provision the default operator with Client administration in the login Application only.
 ///
 /// # Errors
 /// Returns an error for an invalid Application ID or failed administrator provisioning.
@@ -81,17 +81,17 @@ async fn provision_administrator(
     tx.commit().await.map_err(db_error)
 }
 
-/// Grant Client read access in the seeded login Application on a new dev fixture.
+/// Grant Client administration in the seeded login Application on a new dev fixture.
 ///
 /// # Errors
 /// Returns an error if the fixture policy cannot be created.
-pub async fn provision_seeded_client_reader(
+pub async fn provision_seeded_application_admin(
     client: &Client,
     application: Id,
     user: Id,
 ) -> ManagementResult<()> {
     let mut tx = client.transaction().await.map_err(db_error)?;
-    if let Err(error) = provision_client_reader(
+    if let Err(error) = provision_application_admin(
         &mut tx,
         application,
         &Value::Uuid(user),
@@ -157,7 +157,7 @@ async fn provision(
         QueryParams::Positional(vec![user.clone(), Value::Uuid(INSTALLATION_POLICY_ID), Value::Uuid(role), Value::Integer(now)]),
     ).await?;
     if let Some(application) = login_application {
-        provision_client_reader(tx, application, &user, now).await?;
+        provision_application_admin(tx, application, &user, now).await?;
     }
     execute(
         tx,
@@ -168,26 +168,28 @@ async fn provision(
     Ok(())
 }
 
-async fn provision_client_reader(
+async fn provision_application_admin(
     tx: &mut Transaction,
     application: Id,
     user: &Value,
     now: i64,
 ) -> ManagementResult<()> {
-    let (sql, params) = policy_insert("roles", application, "local-client-reader", None, now);
+    let (sql, params) = policy_insert("roles", application, ADMINISTRATOR, None, now);
     let role = returned_id(&execute(tx, &sql, params).await?)?;
-    let (sql, params) = policy_insert(
-        "permissions",
-        application,
-        IdentityAction::ClientsRead.permission(),
-        None,
-        now,
-    );
-    let permission = returned_id(&execute(tx, &sql, params).await?)?;
-    execute(tx,
-        "INSERT INTO role_permissions (role_id, permission_id, created_at, updated_at) VALUES ($1, $2, $3, $3)",
-        QueryParams::Positional(vec![Value::Uuid(role), Value::Uuid(permission), Value::Integer(now)]),
-    ).await?;
+    for action in [
+        IdentityAction::ClientsRead,
+        IdentityAction::ClientsCreate,
+        IdentityAction::ClientsUpdate,
+        IdentityAction::ClientsDelete,
+    ] {
+        let (sql, params) =
+            policy_insert("permissions", application, action.permission(), None, now);
+        let permission = returned_id(&execute(tx, &sql, params).await?)?;
+        execute(tx,
+            "INSERT INTO role_permissions (role_id, permission_id, created_at, updated_at) VALUES ($1, $2, $3, $3)",
+            QueryParams::Positional(vec![Value::Uuid(role), Value::Uuid(permission), Value::Integer(now)]),
+        ).await?;
+    }
     execute(tx,
         "INSERT INTO application_user_roles (user_id, application_id, role_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $4)",
         QueryParams::Positional(vec![user.clone(), Value::Uuid(application), Value::Uuid(role), Value::Integer(now)]),

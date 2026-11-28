@@ -404,6 +404,17 @@ async fn initial_administrator_manages_policy_outside_the_sign_in_application() 
     let user = Id::now_v7();
     let actor = || operator(administrator, sign_in_app);
 
+    let Json(assigned) = users::list_user_roles_across_applications(
+        State(state.clone()),
+        Path(administrator),
+        actor(),
+    )
+    .await
+    .expect("inspect Installation administrator");
+    assert_eq!(assigned.len(), 1);
+    assert_eq!(assigned[0].application_id, INSTALLATION_POLICY_ID);
+    assert_eq!(assigned[0].role_name, "admin");
+
     let Json(role) = roles::create_role(
         State(state.clone()),
         Path(target_app),

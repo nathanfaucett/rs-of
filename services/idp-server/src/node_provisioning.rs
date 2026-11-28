@@ -1513,7 +1513,7 @@ impl crate::config::app_config::AppConfig {
     ) -> ClientRegistration {
         ClientRegistration {
             application: ApplicationRegistration {
-                name: Some("Local Node operator".into()),
+                name: Some("idp".into()),
                 uri: self.api_public_uri.clone(),
                 description: None,
             },

@@ -31,7 +31,8 @@ pub const APPLICATION_POLICY_ADMINISTRATION: [&str; 4] = [
     PERMISSIONS_WRITE_PERMISSION,
 ];
 
-pub const INITIAL_ADMINISTRATOR_ACTIONS: [IdentityAction; 25] = [
+/// Every Installation-scoped action granted to the initial administrator.
+pub const INITIAL_ADMINISTRATOR_ACTIONS: [IdentityAction; 32] = [
     IdentityAction::InfrastructureClientsRead,
     IdentityAction::InfrastructureClientsCreate,
     IdentityAction::InfrastructureClientsUpdate,
@@ -45,6 +46,8 @@ pub const INITIAL_ADMINISTRATOR_ACTIONS: [IdentityAction; 25] = [
     IdentityAction::UsersUpdate,
     IdentityAction::UsersDelete,
     IdentityAction::UsersResetPassword,
+    IdentityAction::UsersMfa,
+    IdentityAction::UsersBlock,
     IdentityAction::ConsentsRead,
     IdentityAction::ConsentsRevoke,
     IdentityAction::KeysRead,
@@ -52,6 +55,11 @@ pub const INITIAL_ADMINISTRATOR_ACTIONS: [IdentityAction; 25] = [
     IdentityAction::KeysRevoke,
     IdentityAction::DevicesRead,
     IdentityAction::DevicesEnroll,
+    IdentityAction::DevicesRename,
+    IdentityAction::DevicesRevoke,
+    IdentityAction::DevicesTransfer,
+    IdentityAction::DeviceRestrictionsRead,
+    IdentityAction::DeviceRestrictionsUpdate,
     IdentityAction::DevicePairingRead,
     IdentityAction::DevicePairingUpdate,
     IdentityAction::IdpSecuritySync,
@@ -351,7 +359,7 @@ mod tests {
     use db::ofdb::up;
 
     #[tokio::test]
-    async fn initial_administrator_has_explicit_client_registration_permission() {
+    async fn initial_administrator_has_every_installation_permission() {
         use of_model::idp::contract::permission_evaluation::{
             IdentityAction, IdentityResource, PermissionEvaluationRequest, PermissionSubject,
             PermissionTarget,
@@ -369,6 +377,28 @@ mod tests {
         crate::provision_initial_administrator(&engine.client(), administrator, actions)
             .await
             .expect("provision explicit administrator grants");
+        let scope = of_model::idp::contract::permission_evaluation::INSTALLATION_POLICY_ID;
+        let roles = service
+            .list_user_roles(scope, administrator)
+            .await
+            .expect("list administrator roles");
+        assert_eq!(roles.len(), 1);
+        assert_eq!(roles[0].name, "admin");
+        let grants = service
+            .list_role_permissions(scope, roles[0].id)
+            .await
+            .expect("list administrator grants");
+        assert_eq!(
+            grants.len(),
+            actions.len() + crate::service::APPLICATION_POLICY_ADMINISTRATION.len()
+        );
+        for action in actions {
+            assert!(
+                grants.iter().any(|grant| grant.name == action.permission()),
+                "missing Installation grant: {}",
+                action.permission()
+            );
+        }
         let mut request = PermissionEvaluationRequest {
             request_id: Id::now_v7(),
             subject: PermissionSubject::User { id: administrator },
@@ -401,7 +431,6 @@ mod tests {
                 .await
                 .expect("registration is not Application-scoped")
         );
-        let scope = of_model::idp::contract::permission_evaluation::INSTALLATION_POLICY_ID;
         let permission = service
             .list_permissions(scope, 0, 100)
             .await
@@ -473,7 +502,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fresh_operator_client_read_is_application_scoped_and_not_backfilled() {
+    async fn fresh_operator_client_administration_is_application_scoped_and_not_backfilled() {
         use of_model::idp::contract::permission_evaluation::IdentityAction;
         for fresh in [true, false] {
             let engine = ofdb_sql::Database::in_memory();
@@ -497,19 +526,41 @@ mod tests {
                 DbPermissionRepo::new(client.clone()),
                 DbRoleRepo::new(client),
             );
-            for (application, allowed) in [(login_application, fresh), (Id::now_v7(), false)] {
-                assert_eq!(
-                    service
-                        .has_user_application_permission(
-                            administrator,
-                            application,
-                            IdentityAction::ClientsRead.permission(),
-                        )
-                        .await
-                        .expect("evaluate exact Client read grant"),
-                    allowed
-                );
+            for action in [
+                IdentityAction::ClientsRead,
+                IdentityAction::ClientsCreate,
+                IdentityAction::ClientsUpdate,
+                IdentityAction::ClientsDelete,
+            ] {
+                for (application, allowed) in [(login_application, fresh), (Id::now_v7(), false)] {
+                    assert_eq!(
+                        service
+                            .has_user_application_permission(
+                                administrator,
+                                application,
+                                action.permission(),
+                            )
+                            .await
+                            .expect("evaluate exact Client administration grant"),
+                        allowed
+                    );
+                }
             }
+            let roles = service
+                .list_user_roles_across_applications(administrator)
+                .await
+                .expect("list operator roles");
+            assert!(
+                roles
+                    .iter()
+                    .any(|role| role.application_id.is_nil() && role.name == "admin")
+            );
+            assert_eq!(
+                roles
+                    .iter()
+                    .any(|role| role.application_id == login_application && role.name == "admin"),
+                fresh
+            );
         }
     }
 

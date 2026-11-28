@@ -20,7 +20,7 @@ const USERS_READ_PERMISSION: &str = "users.read";
     params(
         ("user_id" = String, Path, description = "User ID")
     ),
-    responses((status = 200, description = "List assigned Application roles visible to the caller", body = [UserApplicationRoleResponse])),
+    responses((status = 200, description = "List assigned Application and Installation roles visible to the caller", body = [UserApplicationRoleResponse])),
     security(
         ("authorization" = [])
     )
@@ -42,13 +42,7 @@ pub(crate) async fn list_user_roles_across_applications(
             .list_user_roles_across_applications(user_id)
             .await
             .map_err(ErrorResponse::from)?;
-        return Ok(Json(
-            roles
-                .into_iter()
-                .filter(|role| !role.application_id.is_nil())
-                .map(Into::into)
-                .collect(),
-        ));
+        return Ok(Json(roles.into_iter().map(Into::into).collect()));
     }
 
     require_application_permission(

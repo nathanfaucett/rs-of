@@ -15,7 +15,7 @@ pub fn operator_login_registration(
 ) -> ClientRegistration {
     ClientRegistration {
         application: ApplicationRegistration {
-            name: Some("Local Node operator".into()),
+            name: Some("idp".into()),
             uri: idp.into(),
             description: None,
         },

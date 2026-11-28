@@ -17,6 +17,7 @@
     import { Alert, Card, Field } from "$lib/ui";
 
     let { userId }: { userId: string } = $props();
+    const installationPolicyId = "00000000-0000-0000-0000-000000000000";
     let userRolesLoading = $state(true);
     let userRolesError = $state<{ text: string; retry: boolean } | null>(null);
     let userRoles = $state.raw<UserApplicationRoleResponse[]>([]);
@@ -43,6 +44,14 @@
                 ),
         ),
     );
+
+    function applicationName(applicationId: string): string {
+        if (applicationId === installationPolicyId) return "Installation";
+        return (
+            applications.find((application) => application.id === applicationId)
+                ?.name ?? applicationId
+        );
+    }
 
     function syncRoleSelection() {
         if (!availableRoles.some((role) => role.id === selectedRoleId)) {
@@ -175,7 +184,7 @@
 
 <Card
     title="Assigned roles"
-    description="Assign or revoke Application roles for this User."
+    description="View Installation and Application roles. Assign or revoke Application roles."
 >
     {#if applicationsError}
         <Alert tone="danger">{applicationsError.text}</Alert>
@@ -287,7 +296,7 @@
                     {#each userRoles as userRole (`${userRole.applicationId}-${userRole.roleId}`)}
                         <tr>
                             <td data-label="Application">
-                                {userRole.applicationId}
+                                {applicationName(userRole.applicationId)}
                             </td>
                             <td data-label="Role ID">{userRole.roleId}</td>
                             <td data-label="Name">{userRole.roleName}</td>
@@ -295,17 +304,21 @@
                                 {userRole.roleDescription ?? "-"}
                             </td>
                             <td data-label="Actions">
-                                <button
-                                    class="btn btn-danger btn-md"
-                                    type="button"
-                                    onclick={() => onRevokeRole(userRole)}
-                                    disabled={assigning ||
-                                        revokingRoleId !== null}
-                                >
-                                    {revokingRoleId === userRole.roleId
-                                        ? "Revoking..."
-                                        : "Revoke"}
-                                </button>
+                                {#if userRole.applicationId !== installationPolicyId}
+                                    <button
+                                        class="btn btn-danger btn-md"
+                                        type="button"
+                                        onclick={() => onRevokeRole(userRole)}
+                                        disabled={assigning ||
+                                            revokingRoleId !== null}
+                                    >
+                                        {revokingRoleId === userRole.roleId
+                                            ? "Revoking..."
+                                            : "Revoke"}
+                                    </button>
+                                {:else}
+                                    -
+                                {/if}
                             </td>
                         </tr>
                     {/each}

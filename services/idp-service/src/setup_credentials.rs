@@ -75,8 +75,8 @@ impl SetupRelationship {
         };
         ClientRegistration {
             application: ApplicationRegistration {
-                name: Some(format!("Independent {}", self.owner())),
-                uri: format!("{consumer}/infrastructure"),
+                name: Some(self.owner().into()),
+                uri: consumer.into(),
                 description: None,
             },
             client_id: Some(id.to_string()),
@@ -84,7 +84,7 @@ impl SetupRelationship {
             client_id_issued_at: None,
             client_secret_expires_at: None,
             client_name: name.into(),
-            client_uri: Some(format!("{consumer}/infrastructure")),
+            client_uri: Some(consumer.into()),
             logo_uri: None,
             contacts: Vec::new(),
             terms_of_service_uri: None,
@@ -119,6 +119,48 @@ impl SetupRelationship {
             software_statement: None,
             software_id: None,
             software_version: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SetupRelationship;
+    use of_model::id::Id;
+
+    #[test]
+    fn applications_use_service_names_and_base_uris() {
+        for (relationship, name, uri) in [
+            (
+                SetupRelationship::IdpManagement,
+                "idp",
+                "https://node.test/idp",
+            ),
+            (
+                SetupRelationship::ManagementIdp,
+                "management",
+                "https://node.test/device",
+            ),
+            (
+                SetupRelationship::StorageIdp,
+                "storage",
+                "https://node.test/storage",
+            ),
+            (
+                SetupRelationship::StorageManagement,
+                "storage",
+                "https://node.test/storage",
+            ),
+        ] {
+            let registration = relationship.registration(
+                Id::nil(),
+                "https://node.test/idp",
+                "https://node.test/device",
+                "https://node.test/storage",
+            );
+            assert_eq!(registration.application.name.as_deref(), Some(name));
+            assert_eq!(registration.application.uri, uri);
+            assert_eq!(registration.client_uri.as_deref(), Some(uri));
         }
     }
 }

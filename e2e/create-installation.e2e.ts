@@ -496,6 +496,37 @@ nodeTest(
     expect(await signIn("admin@local.test", "password")).toBeNull();
     expect(await signIn(username, password)).toEqual(expect.any(String));
     await expect(page).not.toHaveURL(`${app}/signin`);
+    await page.goto(`${app}/applications`);
+    const applicationRows = page.locator("tbody tr");
+    await expect(applicationRows).toHaveCount(3);
+    const applicationList = page.locator("tbody");
+    for (const name of ["idp", "management", "storage"])
+      await expect(applicationList.getByRole("link", { name, exact: true })).toBeVisible();
+    for (const uri of [idp, `${base}/device`, storage])
+      await expect(applicationList.getByRole("cell", { name: uri, exact: true })).toBeVisible();
+    await expect(applicationList).not.toContainText("Independent");
+    await expect(applicationList).not.toContainText("/infrastructure");
+    await applicationList.getByRole("link", { name: "idp", exact: true }).click();
+    await expect(page.getByRole("cell", { name: "admin", exact: true })).toBeVisible();
+    for (const permission of [
+      "idp.clients.read",
+      "idp.clients.create",
+      "idp.clients.update",
+      "idp.clients.delete",
+    ])
+      await expect(page.getByRole("cell", { name: permission, exact: true })).toHaveCount(2);
+    await page.goto(`${app}/users`);
+    await page
+      .getByRole("row")
+      .filter({ hasText: username })
+      .getByRole("link")
+      .first()
+      .click();
+    const assignedRoles = page.getByRole("table");
+    await expect(assignedRoles.getByRole("cell", { name: "Installation", exact: true })).toBeVisible();
+    await expect(assignedRoles.getByRole("cell", { name: "idp", exact: true })).toBeVisible();
+    await expect(assignedRoles.getByRole("cell", { name: "admin", exact: true })).toHaveCount(2);
+    await expect(assignedRoles).not.toContainText("local-client-reader");
     await page.goto(`${app}/clients/${ready.login_client.client_id}`);
     await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(
       "Local Node operator"
