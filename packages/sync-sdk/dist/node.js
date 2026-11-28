@@ -11,8 +11,6 @@ export class NodeSyncSDK extends EventEmitter {
     storageClient;
     config;
     databases = new Map();
-    kvStores = new Map();
-    filesystems = new Map();
     _globalState$ = new BehaviorSubject({
         status: "disconnected",
         version: 0,
@@ -65,43 +63,19 @@ export class NodeSyncSDK extends EventEmitter {
             return resources.map((r) => ({ id: r.id, name: r.name ?? null }));
         },
     };
-    /** KV store sync */
+    /** Remote KV stores are not supported. */
     kv = {
-        open: async (storeId) => {
-            const existing = this.kvStores.get(storeId);
-            if (existing)
-                return existing;
-            await this.storageClient.openKvStore(storeId);
-            const kvHandle = new NodeKvStoreHandle();
-            this.kvStores.set(storeId, kvHandle);
-            return kvHandle;
-        },
-        create: async (name) => {
-            const handle = await this.storageClient.createKvStore(name);
-            const kvHandle = new NodeKvStoreHandle();
-            this.kvStores.set(handle.id, kvHandle);
-            return kvHandle;
-        },
-        list: async () => {
-            return this.storageClient.listKvStores();
-        },
+        open: (storeId) => this.storageClient.openKvStore(storeId),
+        create: (name) => this.storageClient.createKvStore(name),
+        list: () => this.storageClient.listKvStores(),
     };
-    /** Filesystem sync */
+    /** Remote filesystem catalog access only. */
     fs = {
-        open: async (fsId) => {
-            const existing = this.filesystems.get(fsId);
-            if (existing)
-                return existing;
-            await this.storageClient.openFilesystem(fsId);
-            const fsHandle = new NodeFilesystemHandle();
-            this.filesystems.set(fsId, fsHandle);
-            return fsHandle;
+        open: async (_fsId) => {
+            throw new Error("Filesystem replication is not supported");
         },
-        create: async (name) => {
-            const handle = await this.storageClient.createFilesystem(name);
-            const fsHandle = new NodeFilesystemHandle();
-            this.filesystems.set(handle.id, fsHandle);
-            return fsHandle;
+        create: async (_name) => {
+            throw new Error("Filesystem replication is not supported");
         },
         list: async () => {
             const resources = await this.storageClient.listFileSystems();
@@ -112,15 +86,7 @@ export class NodeSyncSDK extends EventEmitter {
         for (const db of this.databases.values()) {
             await db.close();
         }
-        for (const kv of this.kvStores.values()) {
-            await kv.close();
-        }
-        for (const fs of this.filesystems.values()) {
-            await fs.close();
-        }
         this.databases.clear();
-        this.kvStores.clear();
-        this.filesystems.clear();
         this._globalState$.complete();
     }
 }
@@ -206,77 +172,6 @@ class NodeDatabaseHandle {
             tokenProvider: () => this.config.getToken(),
         });
         return this.syncClient;
-    }
-}
-/** Node.js KV store handle */
-class NodeKvStoreHandle {
-    _changes$ = new Subject();
-    _state$ = new BehaviorSubject({
-        status: "disconnected",
-        version: 0,
-        vectorClock: {},
-    });
-    async get(_key) {
-        return undefined;
-    }
-    async set(_key, value) {
-        this._changes$.next({
-            type: "local-upsert",
-            doc: value,
-            version: Date.now(),
-        });
-    }
-    async delete(key) {
-        this._changes$.next({ type: "local-delete", id: key, version: Date.now() });
-    }
-    get changes$() {
-        return this._changes$.asObservable();
-    }
-    get state$() {
-        return this._state$.asObservable();
-    }
-    async sync(_options) {
-        this._state$.next({ ...this._state$.value, status: "connecting" });
-        this._state$.next({ ...this._state$.value, status: "synced" });
-    }
-    async close() {
-        this._changes$.complete();
-        this._state$.complete();
-    }
-}
-/** Node.js filesystem handle */
-class NodeFilesystemHandle {
-    _changes$ = new Subject();
-    _state$ = new BehaviorSubject({
-        status: "disconnected",
-        version: 0,
-        vectorClock: {},
-    });
-    async read(_path) {
-        throw new Error("Filesystem not initialized");
-    }
-    async write(_path, _data) {
-        throw new Error("Filesystem not initialized");
-    }
-    async delete(_path) {
-        throw new Error("Filesystem not initialized");
-    }
-    async list(_path) {
-        throw new Error("Filesystem not initialized");
-    }
-    get changes$() {
-        return this._changes$.asObservable();
-    }
-    get state$() {
-        return this._state$.asObservable();
-    }
-    async sync(_options) {
-        this._state$.next({ ...this._state$.value, status: "connecting" });
-        this._state$.next({ ...this._state$.value, status: "synced" });
-    }
-    async close() {
-        this._changes$.complete();
-        this._state$.complete();
     }
 }
 /** Create sync SDK instance for Node.js */

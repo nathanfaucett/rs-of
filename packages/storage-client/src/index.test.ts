@@ -36,6 +36,31 @@ class TestSocket extends EventTarget {
 }
 
 describe("StorageClient", () => {
+  it("rejects unsupported KV catalog operations without authorizing or sending requests", async () => {
+    const fetch = vi.fn();
+    const bearerToken = vi.fn();
+    const client = new StorageClient({
+      idpBaseUrl: "https://idp.example/idp",
+      storageBaseUrl: "https://storage.example/storage",
+      clientId: "example-client",
+      bearerToken,
+      fetch,
+    });
+    const results = await Promise.allSettled([
+      client.createKvStore("Example"),
+      client.openKvStore("store-id"),
+      client.listKvStores(),
+    ]);
+    expect(results.map((result) => result.status)).toEqual(["rejected", "rejected", "rejected"]);
+    for (const result of results) {
+      if (result.status === "rejected") {
+        expect(result.reason).toMatchObject({ message: "Remote KV stores are not supported" });
+      }
+    }
+    expect(bearerToken).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it.each(["list", "create"])(
     "%s cancellation while obtaining the bearer sends no exchange or resource request",
     async (operation) => {

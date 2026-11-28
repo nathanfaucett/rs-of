@@ -130,25 +130,7 @@ export class SqlDatabaseHandle {
   }
 }
 
-/** KV Store handle with built-in sync transport */
-export class KvStoreHandle {
-  private readonly storeId: string;
-
-  constructor(
-    _storageClient: StorageClient,
-    storeId: string,
-    _storeIdentity: { storeId: string; replicaId: string }
-  ) {
-    this.storeId = storeId;
-  }
-
-  /** Get the store ID */
-  get id(): string {
-    return this.storeId;
-  }
-}
-
-/** Filesystem handle with built-in sync transport */
+/** Filesystem handle for remote file operations, not local replication. */
 export class FilesystemHandle {
   private readonly storageClient: StorageClient;
   private readonly filesystemId: string;
@@ -272,25 +254,19 @@ export class StorageClient {
     }
   }
 
-  // KV Store methods
-  async createKvStore(_name?: string): Promise<KvStoreHandle> {
-    // TODO: Implement when KV REST API is available
-    return new KvStoreHandle(this, crypto.randomUUID(), {
-      storeId: crypto.randomUUID(),
-      replicaId: crypto.randomUUID(),
-    });
+  /** Remote KV stores are not supported. */
+  async createKvStore(_name?: string): Promise<never> {
+    throw new Error("Remote KV stores are not supported");
   }
 
-  async openKvStore(storeId: string): Promise<KvStoreHandle> {
-    return new KvStoreHandle(this, storeId, {
-      storeId,
-      replicaId: crypto.randomUUID(),
-    });
+  /** Remote KV stores are not supported. */
+  async openKvStore(_storeId: string): Promise<never> {
+    throw new Error("Remote KV stores are not supported");
   }
 
-  async listKvStores(_signal?: AbortSignal): Promise<{ id: string; name: string | null }[]> {
-    // TODO: Implement when KV REST API is available
-    return [];
+  /** Remote KV stores are not supported. */
+  async listKvStores(_signal?: AbortSignal): Promise<never> {
+    throw new Error("Remote KV stores are not supported");
   }
 
   // Filesystem methods

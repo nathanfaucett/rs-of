@@ -34,12 +34,13 @@ partial snapshot. Timeouts/cancellation after sending do not prove rollback.
 See the [exact server contract](../../services/storage-service/docs/api.md)
 and [SDK SQL usage](../sdk/README.md#explicit-sql-capability).
 
-## Synchronization
+## Remote file operations and replication
 
-Database synchronization (SQL mesh sync) uses a **separate WebSocket protocol** at `wss://<storage-base>/sync/ws`, distinct from this REST/WebSocket client. It requires:
+Use `StorageClient` to list, create, or open a remote filesystem. Its file
+WebSocket reads and writes files on Storage. It does not replicate a local
+`@ofsdk/file-system` filesystem. Remote KV catalog calls reject as unsupported;
+use `@ofsdk/kv` for local KV operations.
 
-- `@ofsdk/storage-sync-client` — raw byte transport for the sync WebSocket
-- `@ofsdk/sql` WASM — the owner sync engine (`Database::synchronize_checked`)
-- A `SyncTransport` adapter bridging the two (not yet implemented)
-
-See [Storage Sync Architecture](../../services/storage-service/docs/sync-architecture.md) for the complete integration picture.
+Browser SQL replication uses a separate WebSocket protocol and the
+[`@ofsdk/sync-sdk`](../sync-sdk/README.md) lifecycle. See the
+[Storage sync architecture](../../services/storage-service/docs/sync-architecture.md).

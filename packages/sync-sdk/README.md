@@ -63,3 +63,13 @@ workers, or remote-only changes. Use `sync()` for explicit reconciliation.
 There is no change to the persisted data or Storage wire format.
 
 The legacy `BrowserSyncSDK` and `createEstablishedSqlHandle` remain available.
+
+## KV and filesystem support
+
+The browser and Node sync SDKs do not replicate KV stores or filesystems. The
+`kv` methods and `fs.open` and `fs.create` reject without contacting Storage.
+`fs.list` still lists remote filesystems; it does not start replication.
+
+Use `@ofsdk/kv` and `@ofsdk/file-system` for local operations. Use
+[`@ofsdk/storage-client`](../storage-client/README.md) to create or open a remote
+filesystem and operate on its files. These operations do not create a local replica.

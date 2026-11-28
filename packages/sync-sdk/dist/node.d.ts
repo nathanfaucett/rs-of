@@ -1,13 +1,11 @@
 import { EventEmitter } from "node:events";
 import { type Observable } from "rxjs";
-import type { DatabaseHandle, FilesystemHandle, KvStoreHandle, SyncConfig, SyncSDK, SyncState } from "./core";
+import type { DatabaseHandle, SyncConfig, SyncSDK, SyncState } from "./core";
 /** Node.js sync SDK implementation */
 export declare class NodeSyncSDK extends EventEmitter implements SyncSDK {
     private storageClient;
     private config;
     private databases;
-    private kvStores;
-    private filesystems;
     private _globalState$;
     readonly state$: Observable<SyncState>;
     constructor(config: SyncConfig);
@@ -20,19 +18,16 @@ export declare class NodeSyncSDK extends EventEmitter implements SyncSDK {
             name: string | null;
         }[]>;
     };
-    /** KV store sync */
+    /** Remote KV stores are not supported. */
     kv: {
-        open: (storeId: string) => Promise<KvStoreHandle>;
-        create: (name: string) => Promise<KvStoreHandle>;
-        list: () => Promise<{
-            id: string;
-            name: string | null;
-        }[]>;
+        open: (storeId: string) => Promise<never>;
+        create: (name: string) => Promise<never>;
+        list: () => Promise<never>;
     };
-    /** Filesystem sync */
+    /** Remote filesystem catalog access only. */
     fs: {
-        open: (fsId: string) => Promise<FilesystemHandle>;
-        create: (name: string) => Promise<FilesystemHandle>;
+        open: (_fsId: string) => Promise<never>;
+        create: (_name: string) => Promise<never>;
         list: () => Promise<{
             id: string;
             name: string | null;
