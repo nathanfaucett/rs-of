@@ -10,7 +10,7 @@ pub mod canonical_openapi;
 pub mod http_client;
 
 // Re-export all setup types from setup crate
-#[cfg(all(unix, feature = "independent", feature = "test-support"))]
+#[cfg(all(unix, feature = "independent", feature = "testing"))]
 pub use setup::serve_setup_verified;
 #[cfg(all(unix, feature = "independent"))]
 pub use setup::{
@@ -24,7 +24,7 @@ pub use setup::{
     setup_origin, setup_origin_guard, setup_router, sync_ancestry, uninstall_local_ca,
 };
 
-#[cfg(all(unix, feature = "independent", feature = "test-support"))]
+#[cfg(all(unix, feature = "independent", feature = "testing"))]
 pub mod setup_https_fixture;
 
 #[cfg(all(unix, feature = "independent"))]

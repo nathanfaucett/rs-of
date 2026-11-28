@@ -112,7 +112,7 @@ impl Listener for GatedListener {
     }
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(feature = "testing")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_interrupts_pending_https_verification_before_owner_reopen() {
     tokio::time::timeout(Duration::from_secs(5), async {

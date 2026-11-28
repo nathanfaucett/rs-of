@@ -26,7 +26,6 @@ ofdb = [
 ]
 local-private-keys = ["ofdb"]
 redb = []
-test-support = []
 std = [
     "bip32/std",
     "key/std",

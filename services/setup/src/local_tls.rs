@@ -125,7 +125,7 @@ impl LocalTls {
     }
 
     /// Test command injection only; production startup always uses `install_os_ca`.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "testing"))]
     pub fn test_install_os_ca(&self, run: impl FnMut(&mut Command) -> bool) -> io::Result<()> {
         self.install_os_ca_with(run)
     }

@@ -100,7 +100,12 @@ test("password reset reports a service failure, then confirms a local reset with
   const endpoint = `${idp}/users/${sub}/password`;
   const login = (password: string) =>
     request.post(`${idp}/oauth2/token`, {
-      form: { grant_type: "password", client_id: "01a22309-c40d-7a69-be00-aafa0eda997c", username: email, password },
+      form: {
+        grant_type: "password",
+        client_id: "01a22309-c40d-7a69-be00-aafa0eda997c",
+        username: email,
+        password,
+      },
     });
   try {
     await page.goto(`${appURL}/users/${sub}`);

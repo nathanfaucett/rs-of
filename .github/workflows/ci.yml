@@ -159,6 +159,11 @@ jobs:
 
       - *install-frontend-dependencies
 
+      - name: Build frontend dependencies
+        run: |
+          pnpm e2e:prepare
+          pnpm --filter @ofsdk/kv --filter @ofsdk/net run build:wasm
+
       - name: Check TypeScript, Svelte, Biome, and formatting
         run: pnpm check && pnpm lint
 
@@ -176,6 +181,12 @@ jobs:
       - *cache-pnpm
 
       - *install-frontend-dependencies
+
+      - name: Build frontend dependencies
+        run: pnpm e2e:prepare
+
+      - name: Install browser
+        run: pnpm exec playwright install chromium
 
       - name: Test password manager
         run: pnpm --filter @ofsdk/password-manager test

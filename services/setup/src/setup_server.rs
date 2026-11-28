@@ -20,7 +20,7 @@ use crate::{
 
 /// Owns the caller's lifecycle guard until the listener and its connection services are destroyed.
 #[cfg_attr(
-    not(feature = "test-support"),
+    not(feature = "testing"),
     doc = "```compile_fail\nuse api::serve_setup_verified;\n```"
 )]
 pub async fn serve_setup<G: Send + 'static>(
@@ -78,7 +78,7 @@ pub async fn serve_setup<G: Send + 'static>(
     .await
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(feature = "testing")]
 #[allow(clippy::too_many_arguments)]
 pub async fn serve_setup_verified<G: Send + 'static>(
     guard: G,
