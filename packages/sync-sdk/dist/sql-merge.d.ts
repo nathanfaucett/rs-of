@@ -1,6 +1,6 @@
 import { Database, type HistoryRecord } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
-import { type SqlSyncDestination, type VerifiedSqlSyncContext } from "./sql-first-upload";
+import { type SqlSyncDestination, type VerifiedSqlSyncContext } from "./sql-binding";
 type MergeStorage = Pick<StorageClient, "findSqlDatabaseByCreationKey" | "getStorageToken">;
 export interface SqlMergeApproval {
     readonly destination: Readonly<SqlSyncDestination & {
@@ -11,16 +11,13 @@ export interface SqlMergeApproval {
     /** Release the private review without sending any local history. */
     decline(): void;
 }
-/** Blocks other initial operations, including when pending metadata is invalid. */
-export declare function hasPendingSqlMerge(databaseName: string): boolean;
 /** Capture one verified session and local database name without starting sync. */
-export declare function createSqlMerge(context: VerifiedSqlSyncContext, storageAccess: MergeStorage, { creationKey, databaseName, records, validate, checkLocal, }: {
+export declare function createSqlMerge(context: VerifiedSqlSyncContext, storageAccess: MergeStorage, { creationKey, databaseName, records, validate, }: {
     creationKey: string;
     databaseName: string;
     records: readonly HistoryRecord[];
     /** Inspect an isolated SQL snapshot. Do not modify it or keep its handle. */
     validate: (stage: Database) => Promise<unknown>;
-    checkLocal?: () => Promise<void>;
 }): {
     pending(): {
         readonly status: "pending-merge";

@@ -280,6 +280,26 @@ export function snapshot(db) {
   });
 }
 
+/** Inspect the commit revision while the readonly transaction excludes writers. */
+export function inspectRevision(db, inspect) {
+  return new Promise((resolve, reject) => {
+    ensureOpen(db);
+    const tx = db.transaction("meta", "readonly");
+    const [marker, revision, kind] = metadata(tx.objectStore("meta"));
+    observe(tx, resolve, reject, () => undefined);
+    revision.onsuccess = () => {
+      try {
+        valid(marker.result, revision.result, kind.result, connections.get(db).kind);
+        inspect(revision.result);
+      } catch (error) {
+        reject(error);
+      }
+    };
+  }).catch((error) => {
+    throw storageError(error, "inspect revision");
+  });
+}
+
 /**
  * Atomically applies Rust's staged delta if the stored revision matches expected,
  * then increments the revision. Metadata-dependent writes are queued synchronously

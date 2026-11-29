@@ -1,10 +1,10 @@
 import type { Database } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
 import { type StoreIdentity } from "@ofsdk/storage-sync-client";
-import { type VerifiedSqlSyncContext } from "./sql-first-upload";
+import { type VerifiedSqlSyncContext } from "./sql-binding";
 import { type SqlResourceSync, type SqlResourceSyncOptions } from "./sql-sync-lifecycle";
 /** Explicitly activate exchange for the current verified binding. The database stays caller-owned. */
-export declare function activateSqlSync(database: Database, context: VerifiedSqlSyncContext, storageAccess: Pick<StorageClient, "getStorageToken">, options?: {
+export declare function activateSqlSync(database: Database, context: VerifiedSqlSyncContext, storageAccess: Pick<StorageClient, "getStorageToken">, { signal, onStatus, }?: {
     signal?: AbortSignal;
     onStatus?: (state: SqlResourceSyncStatus) => void;
 }): Promise<SqlResourceSync>;

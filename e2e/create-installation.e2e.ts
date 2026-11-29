@@ -1205,6 +1205,60 @@ nodeTest(
     await sync.click();
     await expect(complete(restoredPage)).toBeVisible();
 
+    await test.step("fence the old activation before a delayed detach notification", async () => {
+      const fresh = await restoredContext.newPage();
+      try {
+        await fresh.goto(pm);
+        await expect(reattach(fresh)).toBeVisible();
+        const before = await fresh.evaluate((key) => localStorage.getItem(key), attachmentKey);
+        await fresh.evaluate(() => {
+          const post = BroadcastChannel.prototype.postMessage;
+          BroadcastChannel.prototype.postMessage = function (message) {
+            if (!this.name.endsWith(":storage-binding")) return post.call(this, message);
+            BroadcastChannel.prototype.postMessage = post;
+            const delayed = new BroadcastChannel(this.name);
+            const receiver = new BroadcastChannel(this.name);
+            receiver.onmessage = () => {
+              document.documentElement.setAttribute("data-detach-delivered", "yes");
+              receiver.close();
+            };
+            window.addEventListener(
+              "release-detach",
+              () => {
+                delayed.postMessage(message);
+                delayed.close();
+              },
+              { once: true }
+            );
+          };
+        });
+        // Withdraw the current tab's permission using another tab, with delivery delayed.
+        await fresh.evaluate(async () => {
+          const syncModule = "/src/lib/shared/state/sync.svelte.ts";
+          const authModule = "/src/lib/auth/auth.svelte.ts";
+          const { authState } = await import(authModule);
+          const { syncStateModule } = await import(syncModule);
+          await syncStateModule.setDetached(authState.session, true);
+        });
+        await reattach(fresh).click();
+        await expect(complete(fresh)).toBeVisible();
+        const after = await fresh.evaluate((key) => localStorage.getItem(key), attachmentKey);
+        expect(after).not.toBe(before);
+        const staleSockets = socketCount;
+        await sync.click();
+        await expect(syncError).toBeVisible();
+        expect(socketCount).toBe(staleSockets);
+        await fresh.evaluate(() => window.dispatchEvent(new Event("release-detach")));
+        await expect(reattach(restoredPage)).toBeVisible();
+        await expect(fresh.locator("html")).toHaveAttribute("data-detach-delivered", "yes");
+        await expect(complete(fresh)).toBeVisible();
+        await reattach(restoredPage).click();
+        await expect(complete(restoredPage)).toBeVisible();
+      } finally {
+        await fresh.close();
+      }
+    });
+
     // A sign-out in one tab must cancel its exchange and lock another tab's open vault.
     const unlocked = await restoredContext.newPage();
     await unlocked.goto(pm);
@@ -1364,8 +1418,10 @@ nodeTest(
       { receiptKey, receipt }
     );
     await pmPage.reload();
-    await expect(connect).toBeVisible();
+    await expect(pmPage.getByRole("alert")).toContainText("Invalid upload receipt");
+    await expect(connect).toHaveCount(0);
     await expect(retrySave).toHaveCount(0);
+    expect(await pmPage.evaluate((key) => localStorage.getItem(key), receiptKey)).not.toBeNull();
     await pmPage.evaluate(({ receiptKey, receipt }) => localStorage.setItem(receiptKey, receipt), {
       receiptKey,
       receipt,
@@ -1868,6 +1924,38 @@ nodeTest(
     } finally {
       await sdkPage.close();
     }
+
+    await test.step("reject incompatible history at the exact creation key", async () => {
+      const context = await browser.newContext();
+      try {
+        const fresh = await context.newPage();
+        await passwordManagerSignin(
+          fresh,
+          { origin: pm, idp, storage, username, password },
+          false,
+          false
+        );
+        expect(await owner.json<{ id: string }>(lookup, read)).toMatchObject({ id: resourceId });
+        const revision = () =>
+          fresh.evaluate(
+            async ({ fixture, storage, resourceId, remoteRead }) =>
+              (await import(fixture)).remoteRevision(storage, resourceId, remoteRead),
+            { fixture: restoreFixture, storage, resourceId, remoteRead }
+          );
+        const before = await revision();
+        await findRemote(fresh).click();
+        await confirmRestore(fresh).click();
+        // The SDK commit probe above left a table outside the Password Manager policy.
+        await expect(fresh.getByRole("alert")).toContainText(
+          "History tables do not match record policy"
+        );
+        expect(await restoreState(fresh)).toEqual({ pristine: true, bound: false });
+        expect(await revision()).toBe(before);
+        expect(await databases()).toEqual(catalogWithDuplicateName);
+      } finally {
+        await context.close();
+      }
+    });
 
     await pmPage.route(`${base}/**`, (route) => route.abort());
     await pmPage.reload();

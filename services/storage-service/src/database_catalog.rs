@@ -252,13 +252,21 @@ impl DatabaseCatalog {
 
     /// Finds a live keyed Resource in the exact namespace, without reserving it.
     /// # Errors
-    /// Returns an error for an invalid key, namespace, or catalog read failure.
+    /// Returns an error for an initializing Resource, invalid key, namespace, or read failure.
     pub fn get_by_creation_key<S: StorageNamespace>(
         &self,
         scope: &S,
         key: &str,
     ) -> io::Result<Option<DatabaseResource>> {
-        self.get(scope, creation_id(scope, key)?)
+        let id = creation_id(scope, key)?;
+        self.with_catalog(scope, false, |catalog| match catalog.records.get(&id) {
+            Some(record) if !record.deleted && record.initializing => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "database is initializing",
+            )),
+            Some(record) if !record.deleted => Ok(Some(record.resource.clone())),
+            _ => Ok(None),
+        })
     }
 
     /// Marks a database Resource as deleted.

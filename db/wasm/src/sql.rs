@@ -155,6 +155,23 @@ impl SqlDatabase {
         Ok(self.database.history_revision().await?.to_vec())
     }
 
+    /// Inspects the decimal IndexedDB commit revision in a synchronous callback.
+    #[cfg(feature = "sync")]
+    pub async fn inspect_commit_revision(
+        &self,
+        inspect: js_sys::Function,
+    ) -> Result<JsValue, JsValue> {
+        self.database
+            .inspect_commit_revision(move |revision| {
+                inspect.call1(
+                    &JsValue::UNDEFINED,
+                    &JsValue::from_str(&revision.to_string()),
+                )
+            })
+            .await
+            .map_err(|error| JsError::new(&error.to_string()))?
+    }
+
     /// Changes local history and saves the first replica tag together, after remote receipt confirmation.
     #[cfg(feature = "sync")]
     pub async fn publish_local_history(

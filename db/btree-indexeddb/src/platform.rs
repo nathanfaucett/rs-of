@@ -11,6 +11,11 @@ extern "C" {
     pub fn ensure_open(database: &JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(catch)]
     pub fn snapshot(database: &JsValue) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = inspectRevision)]
+    pub fn inspect_revision(
+        database: &JsValue,
+        inspect: &js_sys::Function,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(catch)]
     pub fn commit(
         database: &JsValue,

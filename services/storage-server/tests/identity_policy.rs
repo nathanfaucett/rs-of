@@ -434,3 +434,90 @@ async fn storage_response_rechecks_policy_before_returning_success() {
         fs::remove_dir_all(root).expect("remove isolated database catalog");
     }
 }
+
+#[tokio::test]
+async fn initializing_creation_key_is_unavailable_only_in_the_owner_namespace() {
+    let root = env::temp_dir().join(format!("storage-initializing-key-{}", Id::now_v7()));
+    let runtime = Arc::new(DatabaseRuntime::new(root.clone()).expect("isolated database catalog"));
+    let mut owner = identity("owner");
+    owner.claims.authorization_details = Some(vec![AuthorizationDetail::Storage(
+        StorageAuthorizationDetail {
+            actions: vec![
+                StorageAuthorizationAction::Read,
+                StorageAuthorizationAction::Write,
+            ],
+        },
+    )]);
+    let mut other = owner.clone();
+    other.claims.sub = "other".into();
+    let client = IdpClient::local(move |token| {
+        let claims = match token.as_str() {
+            "owner" => Ok(owner.clone()),
+            "other" => Ok(other.clone()),
+            _ => Err(IdpIntrospectionError::InvalidToken),
+        };
+        async move { claims }
+    });
+    let app = resource_router(
+        RouterState::new(
+            "http://storage.local",
+            iroh::SecretKey::generate().public().to_string(),
+        )
+        .with_idp_client(client),
+        Some(runtime),
+        None,
+    );
+    let lookup = |token| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri("/storage/databases/by-creation-key?creation_key=exact")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("keyed lookup request"),
+        )
+    };
+    let ensure = || {
+        app.clone().oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/storage/databases/ensure")
+                .header(AUTHORIZATION, "Bearer owner")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"creationKey":"exact"}"#))
+                .expect("ensure request"),
+        )
+    };
+    assert_eq!(
+        lookup("owner").await.expect("missing key").status(),
+        StatusCode::NOT_FOUND
+    );
+    let blocked = root.join("databases");
+    fs::write(&blocked, b"obstruct standalone copy creation").expect("block copy creation");
+    assert_eq!(
+        ensure().await.expect("failed initialization").status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        lookup("owner").await.expect("initializing key").status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        lookup("other").await.expect("another namespace").status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        lookup("denied").await.expect("denied lookup").status(),
+        StatusCode::UNAUTHORIZED
+    );
+    fs::remove_file(blocked).expect("allow initialization again");
+    assert_eq!(
+        ensure().await.expect("resume initialization").status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        lookup("owner").await.expect("initialized key").status(),
+        StatusCode::OK
+    );
+    drop(app);
+    fs::remove_dir_all(root).expect("remove isolated data");
+}

@@ -1,6 +1,7 @@
 import { Database } from "@ofsdk/sql";
 import { SyncError } from "@ofsdk/storage-sync-client";
-import { encodeSqlSyncBinding, readSqlSyncBinding, sqlSyncNamespace, } from "./sql-first-upload";
+import { encodeSqlSyncBinding, readSqlSyncBinding, sqlSyncNamespace, } from "./sql-binding";
+import { requireNoPendingSqlOperation } from "./sql-pending";
 import { createSqlResourceSync } from "./sql-sync-lifecycle";
 async function requirePristine(database) {
     if (await readSqlSyncBinding(database))
@@ -9,7 +10,7 @@ async function requirePristine(database) {
         throw new SyncError("destination-has-history", "Merge required: this browser has local history. No data was replaced.");
 }
 /** Capture one verified context and creation key. Review only reads the Catalog. */
-export function createSqlRestore(context, storageAccess, { creationKey, databaseName, checkLocal, validate, }) {
+export function createSqlRestore(context, storageAccess, { creationKey, databaseName, validate, }) {
     const { issuer, storage, application, subject, checkActive } = context;
     const source = { issuer, storage, application, subject };
     const namespace = sqlSyncNamespace(source);
@@ -26,7 +27,11 @@ export function createSqlRestore(context, storageAccess, { creationKey, database
     }
     return {
         async review(signal) {
-            const resource = await find(signal);
+            const resource = await navigator.locks.request(replicaLock, signal ? { signal } : {}, () => {
+                requireActive(signal);
+                requireNoPendingSqlOperation(databaseName);
+                return find(signal);
+            });
             if (!resource)
                 return;
             const { id, name } = resource;
@@ -38,7 +43,7 @@ export function createSqlRestore(context, storageAccess, { creationKey, database
                     await navigator.locks.request(replicaLock, { signal }, async () => {
                         requireActive(signal);
                         await requirePristine(database);
-                        await checkLocal?.();
+                        requireNoPendingSqlOperation(databaseName);
                         if ((await find(signal))?.id !== id)
                             throw new Error("The remote Resource changed. Find it again before restoring.");
                         const canApply = () => !signal.aborted && checkActive();
@@ -71,7 +76,6 @@ export function createSqlRestore(context, storageAccess, { creationKey, database
                             const restored = await stage.historyRevision();
                             requireActive(signal);
                             await validate?.(stage);
-                            await checkLocal?.();
                             requireActive(signal);
                             try {
                                 await database.publishLocalHistory(stage, empty, restored, binding, canApply);

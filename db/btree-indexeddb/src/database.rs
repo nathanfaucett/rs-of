@@ -1,13 +1,14 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
     sync::{Arc, Weak},
 };
 
 use btree::{BTreeError, BTreeResult, ChangeSignal, ChangeSubscription, StorageInvalidation};
 use futures::channel::oneshot;
 use js_sys::{Array, Uint8Array};
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 use crate::platform;
@@ -69,6 +70,31 @@ impl Database {
 
     pub fn subscribe_changes(&self) -> ChangeSubscription {
         self.changes.subscribe()
+    }
+
+    /// Calls `inspect` before writers can change the observed commit revision.
+    /// No write or asynchronous work can run inside this callback.
+    /// # Errors
+    /// Returns an error if the connection or the revision read fails.
+    pub async fn inspect_revision<T: 'static>(
+        &self,
+        inspect: impl FnOnce(u64) -> T + 'static,
+    ) -> BTreeResult<T> {
+        let result = Rc::new(Cell::new(None));
+        let output = Rc::clone(&result);
+        let callback = Closure::once_assert_unwind_safe(move |revision: String| {
+            output.set(Some(revision.parse().map(inspect)));
+        });
+        JsFuture::from(
+            platform::inspect_revision(&self.handle.0, callback.as_ref().unchecked_ref())
+                .map_err(error)?,
+        )
+        .await
+        .map_err(error)?;
+        result
+            .take()
+            .and_then(Result::ok)
+            .ok_or_else(|| BTreeError::custom("Invalid IndexedDB revision"))
     }
 
     /// Reads and copies the whole database, using O(database size) memory.

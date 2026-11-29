@@ -18,20 +18,20 @@ import { SqlSyncLifecycle } from "./sql-sync-lifecycle";
 
 export { SyncError } from "@ofsdk/storage-sync-client";
 export {
-  activateSqlSync,
-  type SqlResourceSyncStatus,
-  startSqlResourceSync,
-} from "./sql-established-sync";
-export {
-  BindingSaveError,
-  createSqlFirstUpload,
   encodeSqlSyncBinding,
   InvalidSqlSyncBindingError,
   readSqlSyncBinding,
   sqlSyncNamespace,
   type VerifiedSqlSyncContext,
-} from "./sql-first-upload";
-export { createSqlMerge, hasPendingSqlMerge, type SqlMergeApproval } from "./sql-merge";
+} from "./sql-binding";
+export {
+  activateSqlSync,
+  type SqlResourceSyncStatus,
+  startSqlResourceSync,
+} from "./sql-established-sync";
+export { BindingSaveError, createSqlFirstUpload } from "./sql-first-upload";
+export { createSqlMerge, type SqlMergeApproval } from "./sql-merge";
+export { hasPendingSqlMerge } from "./sql-pending";
 export { createSqlRestore, type SqlRestoreApproval } from "./sql-restore";
 export {
   createSqlResourceSync,

@@ -22,6 +22,9 @@ upload uncertain, and uses the existing Storage authorization and Selection
 checks. Pass an abort signal and a synchronous session fence so stale work stops
 on sign-out. On `BindingSaveError`, use `hasPendingSave()` and `retrySave()` in
 the original login. Retry only writes local metadata; it does not use Storage.
+The SDK checks pending operations under the replica lock. An unresolved operation
+blocks a competing upload, restore, merge, or established exchange. Invalid or
+unreadable active metadata fails closed and is not deleted.
 The binding is local-only and unversioned. Older formats are not read as bindings.
 Upload never activates sync or closes the caller's database.
 
@@ -29,7 +32,7 @@ For fresh restore, use `createSqlRestore` with the same verified context, scoped
 Storage client, local database name, and exact creation key. Call `review()` to
 look up the current keyed Resource without starting a transfer. Show the returned
 `destination` and call its review's `approve(database, signal)` only with consent.
-A missing Resource returns `undefined`; authorization and transport errors reject.
+A missing Resource returns `undefined`; initializing Resources and authorization or transport errors reject.
 
 Approval requires the same Resource and a pristine local database. The SDK pulls
 with read-only Storage access. An optional Application validator checks the private
@@ -47,6 +50,7 @@ or call `decline()` to release the review. Neither review nor decline sends loca
 history or changes the live databases.
 
 Approval checks the reviewed Resource and revisions before guarded compare-publish.
+Each candidate send is fenced against later local IndexedDB commits, including from another tab.
 Only the exact verified receipt permits atomic local publication of history and
 the binding. Use `pending()` to show the outcome and `retry()` to resume after
 reload in the original login. A fresh login to the same destination may use

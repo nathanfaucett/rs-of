@@ -1,12 +1,13 @@
 import { SyncError } from "@ofsdk/storage-sync-client";
-import { readSqlSyncBinding, sqlSyncNamespace, } from "./sql-first-upload";
+import { readSqlSyncBinding, sqlSyncNamespace } from "./sql-binding";
+import { requireNoPendingSqlOperation } from "./sql-pending";
 import { createSqlResourceSync, } from "./sql-sync-lifecycle";
 /** Explicitly activate exchange for the current verified binding. The database stays caller-owned. */
-export async function activateSqlSync(database, context, storageAccess, options = {}) {
+export async function activateSqlSync(database, context, storageAccess, { signal, onStatus, } = {}) {
     const { storage, checkActive } = context;
     const namespace = sqlSyncNamespace(context);
     const binding = await readSqlSyncBinding(database);
-    if (options.signal?.aborted || !checkActive())
+    if (signal?.aborted || !checkActive())
         throw new SyncError("cancelled", "Sign-in session ended");
     if (!binding)
         throw new Error("This database has no verified Storage binding.");
@@ -20,7 +21,8 @@ export async function activateSqlSync(database, context, storageAccess, options 
     }, {
         storageApiUrl: storage,
         checkActive,
-        ...options,
+        ...(signal && { signal }),
+        ...(onStatus && { onStatus }),
         tokenProvider: (signal) => storageAccess.getStorageToken("storage:sync", ["read", "write"], signal),
         async runExclusive(run, signal) {
             await navigator.locks.request(`${database.storageName}:storage-binding`, { signal }, async () => {
@@ -28,6 +30,8 @@ export async function activateSqlSync(database, context, storageAccess, options 
                 if (current?.tag.length !== binding.tag.length ||
                     !current.tag.every((byte, i) => byte === binding.tag[i]))
                     throw new Error("The Storage binding changed. Reattach before syncing.");
+                if (database.storageName !== undefined)
+                    requireNoPendingSqlOperation(database.storageName, binding);
                 await run();
             });
         },

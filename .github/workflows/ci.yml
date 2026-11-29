@@ -309,6 +309,12 @@ jobs:
           E2E_BACKEND_BIN: ./target/debug/unified-server
         run: pnpm test:e2e
 
+      - name: Fresh Installation and Password Manager sync over HTTPS (Playwright)
+        if: ${{ !cancelled() && steps.backend-build.outcome == 'success' }}
+        env:
+          E2E_BACKEND_BIN: ./target/debug/unified-server
+        run: pnpm exec playwright test --config e2e/create.playwright.config.ts
+
       - name: Join over HTTPS with request and response loss
         if: ${{ !cancelled() && steps.backend-build.outcome == 'success' }}
         env:
@@ -325,6 +331,7 @@ jobs:
           path: |
             apps/*/.vitest-attachments
             apps/**/__screenshots__
+            .tmp/create-e2e-results/
             .tmp/e2e-results/
             .tmp/e2e-report/
           include-hidden-files: true

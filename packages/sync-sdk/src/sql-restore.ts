@@ -7,7 +7,8 @@ import {
   type SqlSyncDestination,
   sqlSyncNamespace,
   type VerifiedSqlSyncContext,
-} from "./sql-first-upload";
+} from "./sql-binding";
+import { requireNoPendingSqlOperation } from "./sql-pending";
 import { createSqlResourceSync } from "./sql-sync-lifecycle";
 
 type RestoreStorage = Pick<StorageClient, "findSqlDatabaseByCreationKey" | "getStorageToken">;
@@ -34,12 +35,10 @@ export function createSqlRestore(
   {
     creationKey,
     databaseName,
-    checkLocal,
     validate,
   }: {
     creationKey: string;
     databaseName: string;
-    checkLocal?: () => Promise<void>;
     /** Inspect the private restored history before it can be saved locally. */
     validate?: (staged: Database) => Promise<unknown>;
   }
@@ -63,7 +62,11 @@ export function createSqlRestore(
 
   return {
     async review(signal?: AbortSignal): Promise<SqlRestoreApproval | undefined> {
-      const resource = await find(signal);
+      const resource = await navigator.locks.request(replicaLock, signal ? { signal } : {}, () => {
+        requireActive(signal);
+        requireNoPendingSqlOperation(databaseName);
+        return find(signal);
+      });
       if (!resource) return;
       const { id, name } = resource;
       return {
@@ -74,7 +77,7 @@ export function createSqlRestore(
           await navigator.locks.request(replicaLock, { signal }, async () => {
             requireActive(signal);
             await requirePristine(database);
-            await checkLocal?.();
+            requireNoPendingSqlOperation(databaseName);
             if ((await find(signal))?.id !== id)
               throw new Error("The remote Resource changed. Find it again before restoring.");
 
@@ -113,7 +116,6 @@ export function createSqlRestore(
               const restored = await stage.historyRevision();
               requireActive(signal);
               await validate?.(stage);
-              await checkLocal?.();
               requireActive(signal);
               try {
                 await database.publishLocalHistory(stage, empty, restored, binding, canApply);

@@ -1,87 +1,25 @@
 import type { Database } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
 import { SyncError } from "@ofsdk/storage-sync-client";
+import {
+  encodeSqlSyncBinding,
+  type Receipt,
+  readSqlSyncBinding,
+  sqlSyncNamespace,
+  type VerifiedSqlSyncContext,
+} from "./sql-binding";
+import {
+  memoryUploadReceipts,
+  readUploadReceipt,
+  requireNoPendingMerge,
+  uploadReceiptKey,
+} from "./sql-pending";
 import { createSqlResourceSync } from "./sql-sync-lifecycle";
-
-export type SqlSyncDestination = {
-  issuer: string;
-  storage: string;
-  application: string;
-  subject: string;
-};
-
-export type VerifiedSqlSyncContext = SqlSyncDestination & {
-  clientId: string;
-  loginState: string;
-  checkActive: () => boolean;
-};
 
 type UploadStorage = Pick<
   StorageClient,
   "findSqlDatabaseByCreationKey" | "listSqlDatabases" | "ensureDatabase" | "getStorageToken"
 >;
-
-type Binding = {
-  namespace: string;
-  id: string;
-  confirmationId: string;
-  // Retain the exact current tag format without accepting upgrade state.
-  verification: [];
-};
-
-type Receipt = { binding: Binding; loginState: string; clientId: string; creationKey: string };
-
-export function sqlSyncNamespace({ issuer, storage, application, subject }: SqlSyncDestination) {
-  return JSON.stringify([issuer, storage, application, subject]);
-}
-
-export function encodeSqlSyncBinding(binding: Binding): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(binding));
-}
-
-function nonempty(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
-}
-
-function isBinding(value: unknown): value is Binding {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const { namespace, id, confirmationId, verification } = value as Partial<Binding>;
-  if (
-    Object.keys(value).length !== 4 ||
-    !nonempty(namespace) ||
-    typeof id !== "string" ||
-    !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) ||
-    !nonempty(confirmationId) ||
-    !Array.isArray(verification) ||
-    verification.length !== 0
-  )
-    return false;
-  const parts: unknown = JSON.parse(namespace);
-  return (
-    Array.isArray(parts) &&
-    parts.length === 4 &&
-    parts.every(nonempty) &&
-    JSON.stringify(parts) === namespace
-  );
-}
-
-export class InvalidSqlSyncBindingError extends Error {
-  constructor(options?: ErrorOptions) {
-    super("Invalid local Storage binding. Your data is still local.", options);
-  }
-}
-
-export async function readSqlSyncBinding(database: Database) {
-  const tag = await database.initialRestoreTag();
-  if (!tag) return undefined;
-  try {
-    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(tag));
-    if (isBinding(value)) return { ...value, tag };
-  } catch (cause) {
-    throw new InvalidSqlSyncBindingError({ cause });
-  }
-  throw new InvalidSqlSyncBindingError();
-}
 
 export class BindingSaveError extends Error {}
 
@@ -93,51 +31,33 @@ export function createSqlFirstUpload(
     creationKey,
     name,
     databaseName,
-    checkLocal,
   }: {
     creationKey: string;
     name: string;
     databaseName: string;
-    checkLocal?: () => Promise<void>;
   }
 ) {
   const { issuer, storage, application, subject, loginState, clientId, checkActive } = context;
   const destination = Object.freeze({ issuer, storage, application, subject, name });
   const namespace = sqlSyncNamespace(destination);
   const replicaLock = `${databaseName}:storage-binding`;
-  const receiptKey = `${replicaLock}:upload-receipt`;
-  let memoryReceipt: Receipt | null | undefined;
+  const receiptKey = uploadReceiptKey(databaseName);
   let reviewedId: string | undefined;
 
-  function readReceipt(): Receipt | undefined {
-    try {
-      const value: Receipt | null =
-        memoryReceipt === undefined
-          ? JSON.parse(localStorage.getItem(receiptKey) ?? "null")
-          : memoryReceipt;
-      if (
-        value &&
-        Object.keys(value).length === 4 &&
-        value.loginState === loginState &&
-        value.clientId === clientId &&
-        value.creationKey === creationKey &&
-        isBinding(value.binding) &&
-        value.binding.namespace === namespace
-      )
-        return value;
-    } catch {
-      // Unreadable metadata cannot confirm publication.
-    }
-    return undefined;
-  }
+  const owns = (receipt: Receipt) =>
+    receipt.loginState === loginState &&
+    receipt.clientId === clientId &&
+    receipt.creationKey === creationKey &&
+    receipt.binding.namespace === namespace;
 
   function clearReceipt() {
-    if (!readReceipt()) return;
-    memoryReceipt = null;
     try {
+      const receipt = readUploadReceipt(receiptKey);
+      if (!receipt || !owns(receipt)) return;
+      memoryUploadReceipts.delete(receiptKey);
       localStorage.removeItem(receiptKey);
     } catch {
-      // The receipt cannot authorize another login, even if removal fails.
+      // Do not erase invalid metadata or let a storage failure prevent sign-out.
     }
   }
 
@@ -152,8 +72,9 @@ export function createSqlFirstUpload(
 
   async function save(database: Database, signal: AbortSignal) {
     requireActive(signal);
-    const receipt = readReceipt();
-    if (!receipt)
+    requireNoPendingMerge(databaseName);
+    const receipt = readUploadReceipt(receiptKey);
+    if (!receipt || !owns(receipt))
       throw new BindingSaveError("There is no verified upload to save for this login session.");
     const canSave = () => !signal.aborted && checkActive();
     try {
@@ -182,8 +103,14 @@ export function createSqlFirstUpload(
 
   return {
     destination,
-    hasPendingSave: () => checkActive() && readReceipt() !== undefined,
-    clearReceipt,
+    hasPendingSave() {
+      if (!checkActive()) return false;
+      const receipt = readUploadReceipt(receiptKey);
+      return receipt !== undefined && owns(receipt);
+    },
+    clearReceipt() {
+      return navigator.locks.request(replicaLock, {}, clearReceipt).catch(() => {});
+    },
     async retrySave(database: Database, signal = AbortSignal.timeout(2_000)): Promise<void> {
       await navigator.locks.request(replicaLock, { signal }, () => {
         requireDatabase(database);
@@ -196,11 +123,16 @@ export function createSqlFirstUpload(
         requireActive(signal);
         if (await readSqlSyncBinding(database))
           throw new Error("This database already has a Storage destination.");
-        if (readReceipt())
-          throw new BindingSaveError("Storage confirmed publication. Retry the local save.");
+        requireNoPendingMerge(databaseName);
+        const pending = readUploadReceipt(receiptKey);
+        if (pending)
+          throw new BindingSaveError(
+            owns(pending)
+              ? "Storage confirmed publication. Retry the pending local save."
+              : "A pending upload belongs to another sign-in. No upload was started."
+          );
         if (await database.initialRestoreIsEligible())
           throw new Error("There is no local database to upload.");
-        await checkLocal?.();
         requireActive(signal);
         const current = await storageAccess.findSqlDatabaseByCreationKey(creationKey, signal);
         requireActive(signal);
@@ -244,9 +176,9 @@ export function createSqlFirstUpload(
           };
           try {
             localStorage.setItem(receiptKey, JSON.stringify(receipt));
-            memoryReceipt = undefined;
+            memoryUploadReceipts.delete(receiptKey);
           } catch {
-            memoryReceipt = receipt;
+            memoryUploadReceipts.set(receiptKey, receipt);
           }
           await save(database, signal);
         } finally {

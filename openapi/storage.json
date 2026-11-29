@@ -637,7 +637,7 @@
             "description": "No live keyed database Resource"
           },
           "503": {
-            "description": "Storage runtime or authority unavailable"
+            "description": "Storage runtime, authority, or initializing Resource unavailable"
           }
         },
         "security": [

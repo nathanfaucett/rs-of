@@ -17,6 +17,19 @@ impl IndexedDbKernel {
             .map(|database| Self { database })
             .map_err(EngineError::custom)
     }
+
+    /// Calls `inspect` under the IndexedDB commit revision read fence.
+    /// # Errors
+    /// Returns an error if the revision read fails.
+    pub async fn inspect_revision<T: 'static>(
+        &self,
+        inspect: impl FnOnce(u64) -> T + 'static,
+    ) -> EngineResult<T> {
+        self.database
+            .inspect_revision(inspect)
+            .await
+            .map_err(EngineError::custom)
+    }
 }
 
 #[derive(Debug)]

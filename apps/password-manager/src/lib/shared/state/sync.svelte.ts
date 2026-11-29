@@ -19,7 +19,12 @@ import { StorageClient } from "../../../../../../packages/storage-client/src/ind
 
 type Session = NonNullable<typeof authState.session>;
 
-type Exchange = { controller: AbortController };
+type AttachmentPermission = { value: string; current: () => boolean };
+type Exchange = {
+  controller: AbortController;
+  attaching?: boolean;
+  permission?: AttachmentPermission;
+};
 let active: Exchange | undefined;
 const bindingLock = `${SHARED_DB_NAME}:storage-binding`;
 const bindingTimeout = 2_000;
@@ -28,6 +33,7 @@ let attachment = $state.raw<{
   session: Session;
   sync: SqlResourceSync;
   database: Database;
+  permission: AttachmentPermission;
 }>();
 let syncStatus = $state.raw<SqlResourceSyncStatus>();
 let closingAttachment: Promise<void> | undefined;
@@ -96,9 +102,6 @@ function firstUpload(session: Session) {
       creationKey,
       name: resourceName,
       databaseName: SHARED_DB_NAME,
-      async checkLocal() {
-        if (hasPendingSqlMerge(SHARED_DB_NAME)) throw new Error("Resolve the pending merge first.");
-      },
     }
   );
   reviewedUpload = { session, upload };
@@ -138,10 +141,6 @@ function freshRestore(expected: Session) {
     {
       creationKey,
       databaseName: SHARED_DB_NAME,
-      async checkLocal() {
-        if (hasPendingSqlMerge(SHARED_DB_NAME) || firstUpload(expected).hasPendingSave())
-          throw new Error("Resolve the pending operation first.");
-      },
       validate: validateVaultDatabase,
     }
   );
@@ -167,10 +166,6 @@ function currentMerge(expected: Session) {
       databaseName: SHARED_DB_NAME,
       records: vaultHistoryRecords,
       validate: validateVaultDatabase,
-      async checkLocal() {
-        if (firstUpload(expected).hasPendingSave())
-          throw new Error("Resolve the pending upload first.");
-      },
     }
   );
 }
@@ -216,7 +211,7 @@ function clearLocal(key: string) {
 
 function clearPendingConfirmation(expected: Session) {
   if (reviewedUpload?.session !== expected) return;
-  reviewedUpload.upload.clearReceipt();
+  void reviewedUpload.upload.clearReceipt();
   reviewedUpload = undefined;
 }
 
@@ -287,7 +282,12 @@ function cancelExchange() {
 
 function watchDetach() {
   const channel = new BroadcastChannel(bindingLock);
-  channel.onmessage = () => void cancelExchange();
+  channel.onmessage = ({ data }) => {
+    const permission = attachment?.permission ?? active?.permission;
+    if (permission && data !== permission.value && permission.current()) return;
+    if (!permission && active?.attaching) return;
+    void cancelExchange();
+  };
   return () => channel.close();
 }
 
@@ -295,32 +295,30 @@ function attachmentKey(owner: string) {
   return `${bindingLock}:attached:${owner}`;
 }
 
-function attachmentPermission(expected: Session, revision: string) {
-  return JSON.stringify([1, expected.loginState, revision]);
-}
-
-function isAttached(binding: { namespace: string; confirmationId: string }, expected: Session) {
-  const key = attachmentKey(binding.namespace);
+function storedPermission(key: string) {
   try {
-    return localStorage.getItem(key) === attachmentPermission(expected, binding.confirmationId);
+    return localStorage.getItem(key);
   } catch {
-    return false;
+    return null;
   }
 }
 
-function attach(expected: Session, revision: string) {
+function attach(expected: Session, revision: string): AttachmentPermission {
   const key = attachmentKey(namespace(expected));
-  localStorage.setItem(key, attachmentPermission(expected, revision));
+  const value = JSON.stringify([1, expected.loginState, revision, crypto.randomUUID()]);
+  localStorage.setItem(key, value);
+  return { value, current: () => storedPermission(key) === value };
 }
 
 function detach(expected: Session) {
   void cancelExchange();
   const key = attachmentKey(namespace(expected));
+  const revoked = storedPermission(key);
   const cleared = clearLocal(key);
   clearPendingConfirmation(expected);
   const channel = new BroadcastChannel(bindingLock);
   try {
-    channel.postMessage("detach");
+    channel.postMessage(revoked);
   } finally {
     channel.close();
   }
@@ -339,7 +337,7 @@ async function setDetached(expected: Session, detached: boolean) {
     throw new Error("Detach the active Storage sync before reattaching.");
   }
   if (active) throw new Error("A sync exchange is already in progress");
-  const pending: Exchange = { controller: new AbortController() };
+  const pending: Exchange = { controller: new AbortController(), attaching: true };
   active = pending;
   const signal = AbortSignal.any([pending.controller.signal, AbortSignal.timeout(bindingTimeout)]);
   try {
@@ -352,11 +350,11 @@ async function setDetached(expected: Session, detached: boolean) {
         if (!authState.hasVerifiedToken(expected)) throw new Error("Sign-in session changed.");
         if (!record || record.namespace !== namespace(expected))
           throw new Error("The Storage binding changed. Check the destination before reattaching.");
-        const checkActive = () =>
-          authState.hasVerifiedToken(expected) && isAttached(record, expected);
-        const client = storageAccess(expected, checkActive);
         // Saved permission alone is never authority to start in a new runtime.
-        attach(expected, record.confirmationId);
+        const permission = attach(expected, record.confirmationId);
+        pending.permission = permission;
+        const checkActive = () => authState.hasVerifiedToken(expected) && permission.current();
+        const client = storageAccess(expected, checkActive);
         let sync: SqlResourceSync | undefined;
         sync = await activateSqlSync(
           database,
@@ -379,7 +377,7 @@ async function setDetached(expected: Session, detached: boolean) {
           throw new Error("Storage attachment changed. Reattach before syncing.");
         }
         syncStatus = { status: "syncing" };
-        attachment = { session: expected, sync, database };
+        attachment = { session: expected, sync, database, permission };
       } finally {
         if (attachment?.database !== database) database.close();
       }

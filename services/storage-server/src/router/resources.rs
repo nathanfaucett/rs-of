@@ -329,7 +329,7 @@ pub struct DatabaseCreationLookup {
         (status = 401, description = "Invalid storage authorization"),
         (status = 403, description = "Token does not permit reads"),
         (status = 404, description = "No live keyed database Resource"),
-        (status = 503, description = "Storage runtime or authority unavailable")
+        (status = 503, description = "Storage runtime, authority, or initializing Resource unavailable")
     ),
     security(("authorization" = [])),
     tag = "resources"

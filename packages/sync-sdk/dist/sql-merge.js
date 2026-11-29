@@ -1,47 +1,17 @@
 import { Database, JsSqlSyncTransport } from "@ofsdk/sql";
 import { SyncClient, SyncError } from "@ofsdk/storage-sync-client";
-import { encodeSqlSyncBinding, readSqlSyncBinding, sqlSyncNamespace, } from "./sql-first-upload";
-const pendingKey = (databaseName) => `${databaseName}:storage-binding:pending-merge`;
+import { encodeSqlSyncBinding, readSqlSyncBinding, sqlSyncNamespace, } from "./sql-binding";
+import { pendingKey, readPending, requireNoPendingUpload } from "./sql-pending";
 const candidateName = (key, operation) => `${key}:${operation}`;
-const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
-const hash = /^[\da-f]{64}$/;
-const nonempty = (value) => typeof value === "string" && value.length > 0;
 const encode = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const decode = (value) => Uint8Array.from(value.match(/../g) ?? [], (byte) => Number.parseInt(byte, 16));
-function readPending(key) {
-    const raw = localStorage.getItem(key);
-    if (raw === null)
-        return;
-    try {
-        const value = JSON.parse(raw);
-        const parts = JSON.parse(value.namespace);
-        if (Object.keys(value).length === 10 &&
-            Array.isArray(parts) &&
-            parts.length === 4 &&
-            parts.every(nonempty) &&
-            JSON.stringify(parts) === value.namespace &&
-            [value.creationKey, value.clientId, value.loginState].every(nonempty) &&
-            [value.id, value.operation].every((id) => typeof id === "string" && uuid.test(id)) &&
-            [value.local, value.remote, value.candidate].every((rev) => typeof rev === "string" && hash.test(rev)) &&
-            typeof value.committed === "boolean")
-            return value;
-    }
-    catch {
-        // Invalid active metadata must never be treated as absence.
-    }
-    throw new Error("Invalid pending merge. Your data is still local.");
-}
-/** Blocks other initial operations, including when pending metadata is invalid. */
-export function hasPendingSqlMerge(databaseName) {
-    return readPending(pendingKey(databaseName)) !== undefined;
-}
-async function exchangeHistory(database, session, checkActive) {
+async function exchangeHistory(database, session, checkActive, send = (bytes) => session.send(bytes)) {
     try {
         await database.synchronizeHistory(new JsSqlSyncTransport({
             async send(bytes) {
                 if (!checkActive())
                     throw new SyncError("cancelled", "Sign-in session ended");
-                session.send(bytes);
+                await send(bytes);
             },
             receive: () => session.receive(),
         }), undefined, () => !session.failure && checkActive());
@@ -51,7 +21,7 @@ async function exchangeHistory(database, session, checkActive) {
     }
 }
 /** Capture one verified session and local database name without starting sync. */
-export function createSqlMerge(context, storageAccess, { creationKey, databaseName, records, validate, checkLocal, }) {
+export function createSqlMerge(context, storageAccess, { creationKey, databaseName, records, validate, }) {
     const { issuer, storage, application, subject, clientId, loginState, checkActive } = context;
     const destination = { issuer, storage, application, subject };
     const namespace = sqlSyncNamespace(destination);
@@ -202,8 +172,11 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
             const { client, attach } = connection(pending.id, true, signal);
             const session = await client.attachComparePublish({ ...attach, publication: tuple });
             try {
-                await requireLocal(database, pending.local);
-                await exchangeHistory(stage, session, attach.checkActive);
+                const sendReviewed = await database.fenceHistorySends(() => requireLocal(database, pending.local));
+                await exchangeHistory(stage, session, attach.checkActive, (bytes) => sendReviewed(() => {
+                    requireActive(attach.signal);
+                    session.send(bytes);
+                }));
                 await session.waitForPublish();
                 requireActive(attach.signal);
                 save({ ...pending, committed: true });
@@ -251,7 +224,7 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
             return run(database, signal, async () => {
                 if (readPending(key))
                     throw new Error("Resolve the pending merge first.");
-                await checkLocal?.();
+                requireNoPendingUpload(databaseName);
                 const resource = await find(signal);
                 if (!resource)
                     return;
@@ -282,7 +255,7 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
                                     await run(database, signal, async () => {
                                         if (readPending(key))
                                             throw new Error("Resolve the pending merge first.");
-                                        await checkLocal?.();
+                                        requireNoPendingUpload(databaseName);
                                         await requireLocal(database, local);
                                         await requireRemote(id, remote, signal);
                                         await requireLocal(database, local);
@@ -324,7 +297,7 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
                 const pending = readPending(key);
                 if (!pending || !owns(pending))
                     throw new Error("This sign-in cannot retry the pending merge.");
-                await checkLocal?.();
+                requireNoPendingUpload(databaseName);
                 let committed = await checkReceipt(pending, signal);
                 await requireLocal(database, pending.local, committed);
                 if (!committed) {

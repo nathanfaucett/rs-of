@@ -129,6 +129,12 @@ impl<K, R> Engine<K, R> {
         Self::from((kernel, reconciler))
     }
 
+    /// Accesses the underlying storage for backend-specific operations.
+    #[must_use]
+    pub fn kernel(&self) -> &K {
+        &self.kernel
+    }
+
     pub fn with_timestamp_provider(
         kernel: K,
         reconciler: R,

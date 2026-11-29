@@ -145,6 +145,23 @@ export class Database {
     }
   }
 
+  /** Check a history snapshot, then fence synchronous sends against later IndexedDB commits. */
+  async fenceHistorySends(checkHistory: () => Promise<void>) {
+    const revision = await this.handle.run((wasm) =>
+      wasm.inspect_commit_revision((current: string) => current)
+    );
+    await checkHistory();
+    return async (send: () => void): Promise<void> => {
+      await this.handle.run((wasm) =>
+        wasm.inspect_commit_revision((current: string) => {
+          if (current !== revision)
+            throw new SqlError("internal", "Local history changed before it could be sent.");
+          send();
+        })
+      );
+    };
+  }
+
   /** Apply the exact private candidate and save the first replica tag in one local commit. */
   async publishLocalHistory(
     staged: Database,

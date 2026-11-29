@@ -421,6 +421,31 @@ impl Database {
         }
     }
 
+    /// Calls `inspect` synchronously while the IndexedDB commit revision is fixed.
+    /// # Errors
+    /// Returns an error for another backend or on a failed revision read.
+    #[cfg(all(
+        feature = "wasm",
+        feature = "indexeddb",
+        target_arch = "wasm32",
+        target_os = "unknown"
+    ))]
+    pub async fn inspect_commit_revision<T: 'static>(
+        &self,
+        inspect: impl FnOnce(u64) -> T + 'static,
+    ) -> SqlResult<T> {
+        match &self.backend {
+            DatabaseBackend::IndexedDb(engine) => engine
+                .kernel()
+                .inspect_revision(inspect)
+                .await
+                .map_err(from_engine),
+            _ => Err(from_engine(engine::EngineError::Unsupported(
+                "Commit revision requires IndexedDB",
+            ))),
+        }
+    }
+
     /// Opens origin-scoped browser persistence. Never falls back to memory.
     /// Transactions materialize the whole database; stale writes fail without retry.
     #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]

@@ -420,3 +420,56 @@ test("local publication checks the candidate, source revision and tag before ato
     ["later", "local", "remote"].map((value) => ({ type: "text", value }))
   );
 });
+
+test("a commit from another Chromium tab invalidates a reviewed send", async ({
+  page,
+  context,
+}) => {
+  const outcome = page.evaluate(async () => {
+    const database = await window.sql.Database.open("reviewed-send");
+    const client = database.client();
+    try {
+      await client.executeRaw("CREATE TABLE items (id INTEGER PRIMARY KEY)");
+      const reviewed = Array.from(await database.historyRevision()).join();
+      const sendIfUnchanged = await database.fenceHistorySends(async () => {
+        if (Array.from(await database.historyRevision()).join() !== reviewed)
+          throw new Error("The review changed before the first send");
+      });
+      let sends = 0;
+      await sendIfUnchanged(() => sends++);
+      await new Promise<void>((resolve) => {
+        window.addEventListener("resume-reviewed-send", () => resolve(), { once: true });
+        document.body.dataset.reviewedSend = "paused";
+      });
+      const error = await sendIfUnchanged(() => sends++).catch((cause) => String(cause));
+      return { sends, error };
+    } finally {
+      client.close();
+      database.close();
+    }
+  });
+  void outcome.catch(() => {});
+  const second = await context.newPage();
+  try {
+    await expect(page.locator("body")).toHaveAttribute("data-reviewed-send", "paused");
+    await second.goto(process.env.SQL_TEST_PAGE ?? "/browser-tests/index.html");
+    await second.waitForFunction(() => "sql" in window);
+    await second.evaluate(async () => {
+      const database = await window.sql.Database.open("reviewed-send");
+      const client = database.client();
+      try {
+        await client.executeRaw("INSERT INTO items VALUES (1)");
+      } finally {
+        client.close();
+        database.close();
+      }
+    });
+  } finally {
+    await page.evaluate(() => window.dispatchEvent(new Event("resume-reviewed-send")));
+    await second.close();
+  }
+  await expect(outcome).resolves.toEqual({
+    sends: 1,
+    error: expect.stringContaining("Local history changed"),
+  });
+});

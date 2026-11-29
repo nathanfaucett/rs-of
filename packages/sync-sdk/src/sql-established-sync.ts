@@ -1,11 +1,8 @@
 import type { Database } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
 import { type StoreIdentity, SyncError } from "@ofsdk/storage-sync-client";
-import {
-  readSqlSyncBinding,
-  sqlSyncNamespace,
-  type VerifiedSqlSyncContext,
-} from "./sql-first-upload";
+import { readSqlSyncBinding, sqlSyncNamespace, type VerifiedSqlSyncContext } from "./sql-binding";
+import { requireNoPendingSqlOperation } from "./sql-pending";
 import {
   createSqlResourceSync,
   type SqlResourceSync,
@@ -17,13 +14,15 @@ export async function activateSqlSync(
   database: Database,
   context: VerifiedSqlSyncContext,
   storageAccess: Pick<StorageClient, "getStorageToken">,
-  options: { signal?: AbortSignal; onStatus?: (state: SqlResourceSyncStatus) => void } = {}
+  {
+    signal,
+    onStatus,
+  }: { signal?: AbortSignal; onStatus?: (state: SqlResourceSyncStatus) => void } = {}
 ): Promise<SqlResourceSync> {
   const { storage, checkActive } = context;
   const namespace = sqlSyncNamespace(context);
   const binding = await readSqlSyncBinding(database);
-  if (options.signal?.aborted || !checkActive())
-    throw new SyncError("cancelled", "Sign-in session ended");
+  if (signal?.aborted || !checkActive()) throw new SyncError("cancelled", "Sign-in session ended");
   if (!binding) throw new Error("This database has no verified Storage binding.");
   if (binding.namespace !== namespace)
     throw new Error("This database is linked to another account or Installation.");
@@ -39,7 +38,8 @@ export async function activateSqlSync(
     {
       storageApiUrl: storage,
       checkActive,
-      ...options,
+      ...(signal && { signal }),
+      ...(onStatus && { onStatus }),
       tokenProvider: (signal) =>
         storageAccess.getStorageToken("storage:sync", ["read", "write"], signal),
       async runExclusive(run, signal) {
@@ -53,6 +53,8 @@ export async function activateSqlSync(
               !current.tag.every((byte, i) => byte === binding.tag[i])
             )
               throw new Error("The Storage binding changed. Reattach before syncing.");
+            if (database.storageName !== undefined)
+              requireNoPendingSqlOperation(database.storageName, binding);
             await run();
           }
         );

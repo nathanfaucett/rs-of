@@ -312,7 +312,7 @@ impl DatabaseRuntime {
 
     /// Looks up an existing keyed Resource without opening or provisioning its copy.
     /// # Errors
-    /// Returns an error for an invalid key, namespace, or catalog read failure.
+    /// Returns an error for an initializing Resource, invalid key, namespace, or read failure.
     pub fn get_by_creation_key<S: StorageNamespace>(
         &self,
         scope: &S,
@@ -1153,9 +1153,22 @@ mod tests {
                 .is_none()
         );
         assert_eq!(runtime.list(&scope).expect("no registration"), [unrelated]);
+        let (reserved, initializing) = runtime
+            .catalog
+            .reserve(&scope, "first-upload", label.clone())
+            .expect("reserve without completing creation");
+        assert!(initializing);
+        assert_eq!(
+            runtime
+                .get_by_creation_key(&scope, "first-upload")
+                .expect_err("initializing key is unavailable")
+                .kind(),
+            io::ErrorKind::WouldBlock,
+        );
         let keyed = runtime
             .ensure(&scope, "first-upload", label)
             .expect("keyed Resource");
+        assert_eq!(keyed, reserved);
         assert_eq!(
             runtime
                 .get_by_creation_key(&scope, "first-upload")
