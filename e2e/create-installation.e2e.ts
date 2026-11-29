@@ -550,7 +550,7 @@ nodeTest(
     await expect(assignedRoles).not.toContainText("local-client-reader");
     await page.goto(`${app}/clients/${ready.login_client.client_id}`);
     await expect(page.getByRole("region", { name: "Client", exact: true })).toContainText(
-      "Local Node operator"
+      "Management UI - Operator login"
     );
     await node.restart();
     await expect

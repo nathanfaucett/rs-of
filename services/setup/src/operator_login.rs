@@ -23,7 +23,7 @@ pub fn operator_login_registration(
         client_secret: None,
         client_id_issued_at: None,
         client_secret_expires_at: None,
-        client_name: "Local Node operator".into(),
+        client_name: "Management UI - Operator login".into(),
         client_uri: None,
         logo_uri: None,
         contacts: Vec::new(),

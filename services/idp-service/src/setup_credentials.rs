@@ -17,6 +17,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::repo::RawKeyringRepo;
 
+const IDP_MANAGEMENT_CLIENT_NAME: &str = "IdP to Management - Permission evaluation";
+const DEVICE_MANAGEMENT_IDP_CLIENT_NAME: &str =
+    "Device and Management to IdP - Token validation and User lookup";
+const STORAGE_IDP_CLIENT_NAME: &str = "Storage to IdP - Token validation";
+const STORAGE_DEVICE_CLIENT_NAME: &str = "Storage to Device - Device and replication policy";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SetupRelationship {
@@ -46,25 +52,25 @@ impl SetupRelationship {
         let (consumer, name, scopes, audience): (&str, &str, &[&str], &str) = match self {
             Self::IdpManagement => (
                 idp,
-                "IdP permission evaluation",
+                IDP_MANAGEMENT_CLIENT_NAME,
                 &["management.permission.evaluate"],
                 "idp-management",
             ),
             Self::ManagementIdp => (
                 management,
-                "Management identity validation",
+                DEVICE_MANAGEMENT_IDP_CLIENT_NAME,
                 &["idp.token.validate", "idp.user.lookup"],
                 idp,
             ),
             Self::StorageIdp => (
                 storage,
-                "Storage identity validation",
+                STORAGE_IDP_CLIENT_NAME,
                 &["idp.token.validate"],
                 idp,
             ),
             Self::StorageManagement => (
                 storage,
-                "Storage current endpoint policy",
+                STORAGE_DEVICE_CLIENT_NAME,
                 &[
                     "management.device.list",
                     "management.replication.read",
@@ -130,26 +136,30 @@ mod tests {
 
     #[test]
     fn applications_use_service_names_and_base_uris() {
-        for (relationship, name, uri) in [
+        for (relationship, name, uri, client_name) in [
             (
                 SetupRelationship::IdpManagement,
                 "idp",
                 "https://node.test/idp",
+                "IdP to Management - Permission evaluation",
             ),
             (
                 SetupRelationship::ManagementIdp,
                 "management",
                 "https://node.test/device",
+                "Device and Management to IdP - Token validation and User lookup",
             ),
             (
                 SetupRelationship::StorageIdp,
                 "storage",
                 "https://node.test/storage",
+                "Storage to IdP - Token validation",
             ),
             (
                 SetupRelationship::StorageManagement,
                 "storage",
                 "https://node.test/storage",
+                "Storage to Device - Device and replication policy",
             ),
         ] {
             let registration = relationship.registration(
@@ -161,6 +171,7 @@ mod tests {
             assert_eq!(registration.application.name.as_deref(), Some(name));
             assert_eq!(registration.application.uri, uri);
             assert_eq!(registration.client_uri.as_deref(), Some(uri));
+            assert_eq!(registration.client_name, client_name);
         }
     }
 }
