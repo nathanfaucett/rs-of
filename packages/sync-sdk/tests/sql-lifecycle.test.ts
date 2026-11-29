@@ -18,6 +18,7 @@ import {
   createEstablishedSqlHandle,
   createSqlFirstUpload,
   createSqlResourceSync,
+  createSqlRestore,
   encodeSqlSyncBinding,
   readSqlSyncBinding,
   sqlSyncNamespace,
@@ -219,16 +220,19 @@ it("reviews without network and refuses a denied lookup or unrelated Resource wi
   vi.stubGlobal("indexedDB", indexedDB);
   const catalog = {
     findSqlDatabaseByCreationKey: vi.fn().mockRejectedValueOnce(new Error("Catalog denied")),
-    listSqlDatabases: vi
-      .fn()
-      .mockResolvedValue([
-        { id: "11111111-1111-1111-1111-111111111111", name: "Reviewed destination" },
-      ]),
+    listSqlDatabases: vi.fn().mockResolvedValue([
+      {
+        id: "11111111-1111-1111-1111-111111111111",
+        name: "Reviewed destination",
+      },
+    ]),
     ensureDatabase: vi.fn(),
     getStorageToken: vi.fn(),
   };
   vi.stubGlobal("navigator", {
-    locks: { request: async (_key: string, _options: unknown, run: () => unknown) => run() },
+    locks: {
+      request: async (_key: string, _options: unknown, run: () => unknown) => run(),
+    },
   });
   vi.stubGlobal("localStorage", { getItem: () => null });
   const database = await Database.open("guarded-upload-review");
@@ -295,7 +299,9 @@ function supportBindingWrites(failWrite = () => false) {
 it("resumes only a valid binding for the exact verified destination after reopening", async () => {
   vi.stubGlobal("indexedDB", indexedDB);
   vi.stubGlobal("navigator", {
-    locks: { request: async (_key: string, _options: unknown, run: () => unknown) => run() },
+    locks: {
+      request: async (_key: string, _options: unknown, run: () => unknown) => run(),
+    },
   });
   const bindingWrite = supportBindingWrites();
   const name = "established-binding-reopen";
@@ -314,7 +320,9 @@ it("resumes only a valid binding for the exact verified destination after reopen
     confirmationId: "confirmed-upload",
     verification: [],
   });
-  const storage = { getStorageToken: vi.fn().mockRejectedValue(new Error("Storage denied")) };
+  const storage = {
+    getStorageToken: vi.fn().mockRejectedValue(new Error("Storage denied")),
+  };
   const database = await Database.open(name);
   await database.replaceInitialRestoreTag(undefined, tag);
   database.close();
@@ -383,7 +391,9 @@ it("serializes activations and cancels a late token when the verified context en
     releaseToken = resolve;
   });
   const first = { getStorageToken: vi.fn(() => token) };
-  const second = { getStorageToken: vi.fn().mockRejectedValue(new Error("Storage denied")) };
+  const second = {
+    getStorageToken: vi.fn().mockRejectedValue(new Error("Storage denied")),
+  };
   let active: Awaited<ReturnType<typeof activateSqlSync>> | undefined;
   let queued: typeof active;
   try {
@@ -398,7 +408,9 @@ it("serializes activations and cancels a late token when the verified context en
       signal: ended.signal,
       onStatus: status,
     });
-    const interrupted = expect(active.sync()).rejects.toMatchObject({ code: "cancelled" });
+    const interrupted = expect(active.sync()).rejects.toMatchObject({
+      code: "cancelled",
+    });
     await vi.waitFor(() => expect(first.getStorageToken).toHaveBeenCalledOnce());
     queued = await activateSqlSync(database, context, second);
     const retry = expect(queued.sync()).rejects.toThrow("Could not obtain sync access token");
@@ -425,6 +437,123 @@ it("serializes activations and cancels a late token when the verified context en
     await Promise.all([active?.close(), queued?.close()]);
     database.close();
     bindingWrite.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reviews only the captured creation key and distinguishes errors from absence", async () => {
+  const catalog = {
+    findSqlDatabaseByCreationKey: vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Catalog denied"))
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValue({
+        id: "11111111-1111-1111-1111-111111111111",
+        name: "Owner label",
+      }),
+    getStorageToken: vi.fn(),
+  };
+  let active = true;
+  const context = {
+    issuer: "https://node.test/idp",
+    storage: "https://node.test/prefix/storage",
+    subject: "user",
+    application: "application",
+    clientId: "oauth-client",
+    loginState: "login",
+    checkActive: () => active,
+  };
+  const restore = createSqlRestore(context, catalog, {
+    creationKey: "exact-key",
+    databaseName: "restore",
+  });
+  context.storage = "https://other.test/storage";
+  expect(catalog.findSqlDatabaseByCreationKey).not.toHaveBeenCalled();
+  await expect(restore.review()).rejects.toThrow("Catalog denied");
+  await expect(restore.review()).resolves.toBeUndefined();
+  await expect(restore.review()).resolves.toMatchObject({
+    destination: {
+      issuer: "https://node.test/idp",
+      storage: "https://node.test/prefix/storage",
+      subject: "user",
+      application: "application",
+      name: "Owner label",
+    },
+  });
+  active = false;
+  await expect(restore.review()).rejects.toThrow("Sign-in session ended");
+  expect(catalog.findSqlDatabaseByCreationKey.mock.calls.map(([key]) => key)).toEqual([
+    "exact-key",
+    "exact-key",
+    "exact-key",
+  ]);
+  expect(catalog.getStorageToken).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["changed Resource", "The remote Resource changed"],
+  ["dropped schema", "this browser has local history"],
+  ["wrong grant", "Storage did not grant a read-only restore"],
+] as const)("restore refuses %s without saving history or a binding", async (scenario, error) => {
+  vi.stubGlobal("indexedDB", indexedDB);
+  vi.stubGlobal("navigator", {
+    locks: {
+      request: async (_key: string, _options: unknown, run: () => unknown) => run(),
+    },
+  });
+  StalledSocket.instances = [];
+  vi.stubGlobal("WebSocket", StalledSocket);
+  const databaseName = `sdk-restore-${scenario}`;
+  const database = await Database.open(databaseName);
+  const client = database.client();
+  try {
+    const catalog = {
+      findSqlDatabaseByCreationKey: vi.fn().mockResolvedValue({
+        id: "11111111-1111-1111-1111-111111111111",
+      }),
+      getStorageToken: vi.fn().mockResolvedValue("read-only-token"),
+    };
+    const restore = createSqlRestore(
+      {
+        issuer: "https://node.test/idp",
+        storage: "https://node.test/prefix/storage",
+        subject: "user",
+        application: "application",
+        clientId: "oauth-client",
+        loginState: "login",
+        checkActive: () => true,
+      },
+      catalog,
+      { creationKey: "exact-key", databaseName }
+    );
+    const review = await restore.review();
+    if (!review) throw new Error("Expected a keyed restore review");
+    if (scenario === "dropped schema") {
+      await client.executeRaw("CREATE TABLE items (id UUID PRIMARY KEY)");
+      await client.executeRaw("DROP TABLE items");
+    }
+    if (scenario === "changed Resource")
+      catalog.findSqlDatabaseByCreationKey.mockResolvedValueOnce({
+        id: "22222222-2222-2222-2222-222222222222",
+      });
+    const before = await database.historyRevision();
+    await expect(review.approve(database)).rejects.toThrow(error);
+    await expect(database.historyRevision()).resolves.toEqual(before);
+    await expect(readSqlSyncBinding(database)).resolves.toBeUndefined();
+    if (scenario === "wrong grant") {
+      expect(catalog.getStorageToken).toHaveBeenCalledExactlyOnceWith(
+        "storage:sync",
+        ["read"],
+        expect.any(AbortSignal)
+      );
+      expect(StalledSocket.instances.map((socket) => socket.sent.length)).toEqual([2]);
+    } else {
+      expect(catalog.getStorageToken).not.toHaveBeenCalled();
+      expect(StalledSocket.instances).toEqual([]);
+    }
+  } finally {
+    client.close();
+    database.close();
     vi.unstubAllGlobals();
   }
 });
@@ -781,7 +910,9 @@ it.each([
         expect(StalledSocket.latest.sent).toEqual([socket.sent[0], guardedAttach]);
       } else {
         socket.receive(fixtures.destinationHasHistory);
-        await expect(pending).rejects.toMatchObject({ code: "destination-has-history" });
+        await expect(pending).rejects.toMatchObject({
+          code: "destination-has-history",
+        });
       }
       expect(attempts).toBe(result === "lost receipt" ? 2 : 1);
       if (!lowLevel)

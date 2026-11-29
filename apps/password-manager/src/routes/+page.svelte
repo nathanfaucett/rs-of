@@ -172,13 +172,20 @@ async function restore() {
     busy = true;
     error = "";
     try {
-        await syncStateModule.restoreRemoteDatabase(candidate.session, candidate.id);
+        await syncStateModule.restoreRemoteDatabase(candidate.session, candidate.approval);
+        if (candidate.session !== authState.session) return;
         await vaultStateModule.showVaultSelector();
         await readBinding(candidate.session);
+        if (candidate.session !== authState.session) return;
         restoreCandidate = undefined;
-        notice = "Remote database restored. Unlock its vaults with their existing passwords.";
+        notice = "Remote database restored. Unlock its vaults with their existing passwords. Sync is detached.";
     } catch (cause) {
-        error = cause instanceof Error ? cause.message : "Remote restore failed. Try again.";
+        if (candidate.session !== authState.session) return;
+        if (cause instanceof SyncError && cause.code === "auth") {
+            error = "Storage did not authorize restore. Ask the serving Device owner to check access and Selection, then retry.";
+        } else {
+            error = cause instanceof Error ? cause.message : "Remote restore failed. Try again.";
+        }
     } finally {
         busy = false;
     }
@@ -429,9 +436,16 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                                     </dl>
                                     <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={() => merge()}>{currentCandidate.mode === "upgrade" ? "Approve and upgrade" : "Approve and merge"}</button>
                                 {:else}
-                                    <p class="break-all">Storage: {currentCandidate.session.storage}. Storage Resource ID: {currentCandidate.id}</p>
                                     {#if currentCandidate.mode === "restore"}
-                                        <p>The restore only downloads. It stops if this browser has local history.</p>
+                                        {@const source = currentCandidate.approval.destination}
+                                        <dl class="break-all">
+                                            <dt class="font-medium">Database</dt><dd>{source.name || "Password Manager local database"}</dd>
+                                            <dt class="font-medium">Installation (issuer)</dt><dd>{source.issuer}</dd>
+                                            <dt class="font-medium">Account</dt><dd>{currentCandidate.session.userEmail || source.subject}</dd>
+                                            <dt class="font-medium">Application</dt><dd>{source.application}</dd>
+                                            <dt class="font-medium">Storage</dt><dd>{source.storage}</dd>
+                                        </dl>
+                                        <p>Restore only downloads. Vault contents are encrypted. Restore stops if this browser has local history and leaves sync detached.</p>
                                         <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={restore}>Restore database</button>
                                     {:else}
                                         <p>Unlock the older local vaults from this selector, then find the remote database again. No database was changed.</p>

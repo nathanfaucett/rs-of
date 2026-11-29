@@ -20,3 +20,8 @@ it("exports the consent-based first upload from the dist browser entry point", a
   expect(browser.createSqlFirstUpload).toBeTypeOf("function");
   expect(browser.readSqlSyncBinding).toBeTypeOf("function");
 });
+
+it("exports consent-based SQL restore from the dist browser entry point", async () => {
+  const browser = await import("../dist/browser.js");
+  expect(browser.createSqlRestore).toBeTypeOf("function");
+});
