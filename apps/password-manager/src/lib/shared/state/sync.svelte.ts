@@ -1,5 +1,6 @@
 import { SyncClient, SyncError } from "@ofsdk/storage-sync-client";
 import {
+  activateSqlSync,
   createSqlFirstUpload,
   createSqlResourceSync,
   encodeSqlSyncBinding,
@@ -8,7 +9,6 @@ import {
   type SqlResourceSync,
   type SqlResourceSyncStatus,
   sqlSyncNamespace,
-  startSqlResourceSync,
 } from "@ofsdk/sync-sdk/browser";
 import { authState } from "$lib/auth/auth.svelte";
 import type { VaultHandle } from "$lib/vault/encrypted-vault";
@@ -48,15 +48,14 @@ const bindingTimeout = 2_000;
 type Database = Awaited<ReturnType<typeof openSharedDatabase>>;
 let attachment = $state.raw<{
   session: Session;
-  id: string;
   sync: SqlResourceSync;
   database: Database;
 }>();
 let syncStatus = $state.raw<SqlResourceSyncStatus>();
 let closingAttachment: Promise<void> | undefined;
 
-function getSyncStatus(session: Session | null, id: string | undefined) {
-  return attachment?.session === session && attachment?.id === id ? syncStatus : undefined;
+function getSyncStatus(session: Session | null) {
+  return attachment?.session === session ? syncStatus : undefined;
 }
 
 function resourceIdentity(id: string) {
@@ -201,7 +200,6 @@ async function getBinding(expected: Session) {
     if (record.namespace !== owner) return { status: "different-account" } as const;
     return {
       status: "bound",
-      id: record.id,
       unverified: record.legacyVaults.length,
     } as const;
   } finally {
@@ -707,7 +705,7 @@ function detach(expected: Session) {
   return cleared;
 }
 
-async function setDetached(expected: Session, id: string, detached: boolean) {
+async function setDetached(expected: Session, detached: boolean) {
   if (authState.session !== expected) throw new Error("Sign-in session changed.");
   if (detached) {
     if (!detach(expected))
@@ -715,7 +713,7 @@ async function setDetached(expected: Session, id: string, detached: boolean) {
     return;
   }
   if (attachment) {
-    if (attachment.session === expected && attachment.id === id) return;
+    if (attachment.session === expected) return;
     throw new Error("Detach the active Storage sync before reattaching.");
   }
   if (active) throw new Error("A sync exchange is already in progress");
@@ -730,42 +728,40 @@ async function setDetached(expected: Session, id: string, detached: boolean) {
         const record = await readBinding(database);
         signal.throwIfAborted();
         if (!authState.hasVerifiedToken(expected)) throw new Error("Sign-in session changed.");
-        if (!record || record.id !== id || record.namespace !== namespace(expected))
+        if (!record || record.namespace !== namespace(expected))
           throw new Error("The Storage binding changed. Check the destination before reattaching.");
         if (record.legacyVaults.length)
           throw new Error(
             "Unlock each upgraded vault to verify its contents before reattaching sync."
           );
-        const checkActive = (): boolean =>
-          attachment?.sync === sync &&
-          authState.hasVerifiedToken(expected) &&
-          isAttached(record, expected);
+        const checkActive = () =>
+          authState.hasVerifiedToken(expected) && isAttached(record, expected);
         const { client } = storageAccess(expected, checkActive);
         // Saved permission alone is never authority to start in a new runtime.
         attach(expected, record.revision);
-        const sync = startSqlResourceSync(database, resourceIdentity(record.id), {
-          storageApiUrl: expected.storage,
-          runExclusive: async (run, signal) => {
-            await navigator.locks.request(bindingLock, { signal }, async () => {
-              const current = await readBinding(database);
-              if (
-                current?.namespace !== record.namespace ||
-                current.id !== record.id ||
-                current.revision !== record.revision
-              )
-                throw new Error("The Storage binding changed. Reattach before syncing.");
-              await run();
-            });
+        let sync: SqlResourceSync | undefined;
+        sync = await activateSqlSync(
+          database,
+          {
+            ...syncDestination(expected),
+            clientId: expected.clientId,
+            loginState: expected.loginState,
+            checkActive,
           },
-          checkActive,
-          tokenProvider: (attempt) =>
-            client.getStorageToken("storage:sync", ["read", "write"], attempt),
-          onStatus(status) {
-            if (attachment?.sync === sync) syncStatus = status;
-          },
-        });
+          client,
+          {
+            signal: pending.controller.signal,
+            onStatus(status) {
+              if (sync && attachment?.sync === sync) syncStatus = status;
+            },
+          }
+        );
+        if (signal.aborted || !checkActive()) {
+          await sync.close();
+          throw new Error("Storage attachment changed. Reattach before syncing.");
+        }
         syncStatus = { status: "syncing" };
-        attachment = { session: expected, id: record.id, sync, database };
+        attachment = { session: expected, sync, database };
       } finally {
         if (attachment?.database !== database) database.close();
       }

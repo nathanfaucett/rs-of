@@ -18,6 +18,11 @@ import { SqlSyncLifecycle } from "./sql-sync-lifecycle";
 
 export { SyncError } from "@ofsdk/storage-sync-client";
 export {
+  activateSqlSync,
+  type SqlResourceSyncStatus,
+  startSqlResourceSync,
+} from "./sql-established-sync";
+export {
   BindingSaveError,
   createSqlFirstUpload,
   encodeSqlSyncBinding,
@@ -30,8 +35,6 @@ export {
   createSqlResourceSync,
   type SqlResourceSync,
   type SqlResourceSyncOptions,
-  type SqlResourceSyncStatus,
-  startSqlResourceSync,
 } from "./sql-sync-lifecycle";
 
 /** Document type that must have an id property for database operations. */

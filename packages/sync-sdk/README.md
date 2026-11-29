@@ -46,15 +46,18 @@ before handshake and SQL history sends, and before local history writes. Return
 `false` when authority is missing or cannot be read. Keep login and permission
 storage in the application; the SDK takes no login data through this hook.
 
-For a verified established binding, call `startSqlResourceSync` only after the
-User activates sync in this runtime. Do not infer activation from a restored
-login or saved permission. The SDK uses the supplied database and Resource
-identity. It reports status through `onStatus` and runs an initial exchange,
-then wakes on committed changes, browser `online` events, or `sync()`. Only one
-exchange runs per lifecycle. Changes during an exchange schedule a follow-up.
-Failure leaves local history available and waits for a trigger; there is no
-polling. Close the lifecycle on detach, sign-out, or account change. Closing
-cancels the exchange and removes listeners without closing the database.
+Call `activateSqlSync` only after the User explicitly activates sync. Supply the
+open database, verified sign-in context, and its Storage token capability. The
+SDK reads the saved binding and checks the exact issuer, Storage base, User, and
+Application. It does not ask for a Resource ID or activate on restored login.
+
+The SDK reports status through `onStatus`, serializes exchanges on the same local
+replica, and checks the binding before each exchange. It exchanges on activation,
+after local commits, and on browser `online` events or `sync()`. Commits during an
+exchange schedule a follow-up. Failure leaves local history available; there is
+no polling. On detach, sign-out, or context replacement, close the lifecycle or
+abort its signal. This stops sync and removes listeners without closing the
+database or deleting its binding or data.
 
 Wakeups cover commits in the current WASM runtime, not writes in other tabs,
 workers, or remote-only changes. Use `sync()` for explicit reconciliation.

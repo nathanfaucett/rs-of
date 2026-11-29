@@ -177,7 +177,7 @@ export async function passwordManagerRejectsWrongLegacySource(page: Page, id: st
     .getByRole("button", { name: "Approve and upgrade" })
     .click();
   await expect(page.getByRole("alert")).toContainText("Incompatible history table schemas");
-  await expect(page.getByText(`Linked Storage Resource ID: ${id}`)).toHaveCount(0);
+  await expect(page.getByText("Linked to Storage.", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Retry pending merge" })).toHaveCount(0);
   expect(await state()).toEqual(before);
   expect(await state(true)).not.toEqual(before);
@@ -203,7 +203,7 @@ export async function passwordManagerOpensLegacyVault(
   await page.getByLabel("Older Storage Resource ID").fill(resourceId);
   const find = page.getByRole("button", { name: "Find exact Resource" });
   const prompt = page.getByRole("region", { name: "Confirm older database upgrade" });
-  const linked = page.getByText(`Linked Storage Resource ID: ${resourceId}`);
+  const linked = page.getByText("Linked to Storage.", { exact: true });
   await find.click();
   await expect(prompt).toContainText(resourceId);
   await prompt.getByRole("button", { name: "Cancel upgrade" }).click();

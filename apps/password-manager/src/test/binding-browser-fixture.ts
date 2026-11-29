@@ -6,7 +6,7 @@ export async function writeCompetingBinding(owner: string) {
   try {
     const tag = encodeSqlSyncBinding({
       namespace: owner,
-      id: "competing-resource",
+      id: crypto.randomUUID(),
       confirmationId: crypto.randomUUID(),
       verification: [],
     });

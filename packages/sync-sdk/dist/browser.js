@@ -6,8 +6,9 @@ import { BehaviorSubject, Subject } from "rxjs";
 import { execute } from "./sql";
 import { SqlSyncLifecycle } from "./sql-sync-lifecycle";
 export { SyncError } from "@ofsdk/storage-sync-client";
+export { activateSqlSync, startSqlResourceSync, } from "./sql-established-sync";
 export { BindingSaveError, createSqlFirstUpload, encodeSqlSyncBinding, InvalidSqlSyncBindingError, readSqlSyncBinding, sqlSyncNamespace, } from "./sql-first-upload";
-export { createSqlResourceSync, startSqlResourceSync, } from "./sql-sync-lifecycle";
+export { createSqlResourceSync, } from "./sql-sync-lifecycle";
 /** Browser sync SDK implementation */
 export class BrowserSyncSDK {
     storageClient;

@@ -13,11 +13,14 @@ import {
 } from "../../storage-sync-client/src/protocol";
 import fixtures from "../../storage-sync-client/src/wire-fixtures.json";
 import {
+  activateSqlSync,
   BrowserSyncSDK,
   createEstablishedSqlHandle,
   createSqlFirstUpload,
   createSqlResourceSync,
+  encodeSqlSyncBinding,
   readSqlSyncBinding,
+  sqlSyncNamespace,
   startSqlResourceSync,
 } from "../src/browser";
 import type { SyncConfig, SyncSDK } from "../src/core";
@@ -271,6 +274,161 @@ it("reviews without network and refuses a denied lookup or unrelated Resource wi
   }
 });
 
+function supportBindingWrites(failWrite = () => false) {
+  const put = IDBObjectStore.prototype.put;
+  return vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+    this: IDBObjectStore,
+    value,
+    key
+  ) {
+    if (Array.isArray(key) && key[0] === "ofdb:local:initial-restore") {
+      if (failWrite()) {
+        throw new DOMException("Injected write failure", "QuotaExceededError");
+      }
+      // fake-indexeddb accepts an empty ArrayBuffer but misclassifies an empty view as detached.
+      return put.call(this, value, [key[0], new ArrayBuffer(0)]);
+    }
+    return put.call(this, value, key);
+  });
+}
+
+it("resumes only a valid binding for the exact verified destination after reopening", async () => {
+  vi.stubGlobal("indexedDB", indexedDB);
+  vi.stubGlobal("navigator", {
+    locks: { request: async (_key: string, _options: unknown, run: () => unknown) => run() },
+  });
+  const bindingWrite = supportBindingWrites();
+  const name = "established-binding-reopen";
+  const context = {
+    issuer: "https://node.test/idp",
+    storage: "https://node.test/prefix/storage",
+    application: "app",
+    subject: "user",
+    clientId: "new-oauth-client",
+    loginState: "new-login",
+    checkActive: () => true,
+  };
+  const tag = encodeSqlSyncBinding({
+    namespace: sqlSyncNamespace(context),
+    id: "11111111-1111-1111-1111-111111111111",
+    confirmationId: "confirmed-upload",
+    verification: [],
+  });
+  const storage = { getStorageToken: vi.fn().mockRejectedValue(new Error("Storage denied")) };
+  const database = await Database.open(name);
+  await database.replaceInitialRestoreTag(undefined, tag);
+  database.close();
+  const reopened = await Database.open(name);
+  try {
+    await readSqlSyncBinding(reopened);
+    expect(storage.getStorageToken).not.toHaveBeenCalled();
+    for (const key of ["issuer", "storage", "application", "subject"] as const) {
+      await expect(
+        activateSqlSync(reopened, { ...context, [key]: "other" }, storage)
+      ).rejects.toThrow("another account or Installation");
+    }
+    const malformed = new TextEncoder().encode('{"version":1}');
+    expect(await reopened.replaceInitialRestoreTag(tag, malformed)).toBe(true);
+    await expect(activateSqlSync(reopened, context, storage)).rejects.toThrow(
+      "Invalid local Storage binding"
+    );
+    expect(storage.getStorageToken).not.toHaveBeenCalled();
+    expect(await reopened.replaceInitialRestoreTag(malformed, tag)).toBe(true);
+    const sync = await activateSqlSync(reopened, context, storage);
+    try {
+      await expect(sync.sync()).rejects.toThrow("Could not obtain sync access token");
+      expect(storage.getStorageToken).toHaveBeenCalledExactlyOnceWith(
+        "storage:sync",
+        ["read", "write"],
+        expect.any(AbortSignal)
+      );
+      const replacement = encodeSqlSyncBinding({
+        namespace: sqlSyncNamespace(context),
+        id: "22222222-2222-2222-2222-222222222222",
+        confirmationId: "replaced-binding",
+        verification: [],
+      });
+      expect(await reopened.replaceInitialRestoreTag(tag, replacement)).toBe(true);
+      await expect(sync.sync()).rejects.toThrow("The Storage binding changed");
+      expect(storage.getStorageToken).toHaveBeenCalledOnce();
+    } finally {
+      await sync.close();
+    }
+  } finally {
+    bindingWrite.mockRestore();
+    reopened.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("serializes activations and cancels a late token when the verified context ends", async () => {
+  vi.stubGlobal("indexedDB", indexedDB);
+  const socket = vi.fn();
+  vi.stubGlobal("WebSocket", socket);
+  const bindingWrite = supportBindingWrites();
+  const database = await Database.open("established-binding-race");
+  const context = {
+    issuer: "https://node.test/idp",
+    storage: "https://node.test/storage",
+    application: "app",
+    subject: "user",
+    clientId: "client",
+    loginState: "login",
+    checkActive: () => true,
+  };
+  const ended = new AbortController();
+  const status = vi.fn();
+  let releaseToken!: (value: string) => void;
+  const token = new Promise<string>((resolve) => {
+    releaseToken = resolve;
+  });
+  const first = { getStorageToken: vi.fn(() => token) };
+  const second = { getStorageToken: vi.fn().mockRejectedValue(new Error("Storage denied")) };
+  let active: Awaited<ReturnType<typeof activateSqlSync>> | undefined;
+  let queued: typeof active;
+  try {
+    const tag = encodeSqlSyncBinding({
+      namespace: sqlSyncNamespace(context),
+      id: "11111111-1111-1111-1111-111111111111",
+      confirmationId: "confirmed-upload",
+      verification: [],
+    });
+    expect(await database.replaceInitialRestoreTag(undefined, tag)).toBe(true);
+    active = await activateSqlSync(database, context, first, {
+      signal: ended.signal,
+      onStatus: status,
+    });
+    const interrupted = expect(active.sync()).rejects.toMatchObject({ code: "cancelled" });
+    await vi.waitFor(() => expect(first.getStorageToken).toHaveBeenCalledOnce());
+    queued = await activateSqlSync(database, context, second);
+    const retry = expect(queued.sync()).rejects.toThrow("Could not obtain sync access token");
+    expect(second.getStorageToken).not.toHaveBeenCalled();
+    ended.abort();
+    await interrupted;
+    await retry;
+    expect(second.getStorageToken).toHaveBeenCalledOnce();
+    releaseToken("stale-token");
+    await active.close();
+    expect(socket).not.toHaveBeenCalled();
+    expect(status.mock.calls).toEqual([[{ status: "syncing" }]]);
+    const local = database.client();
+    try {
+      await local.executeRaw("CREATE TABLE detached (id UUID PRIMARY KEY)");
+    } finally {
+      local.close();
+    }
+    expect(first.getStorageToken).toHaveBeenCalledOnce();
+    await expect(readSqlSyncBinding(database)).resolves.toMatchObject({
+      confirmationId: "confirmed-upload",
+    });
+  } finally {
+    await Promise.all([active?.close(), queued?.close()]);
+    database.close();
+    bindingWrite.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 const config = (): SyncConfig => ({
   apiUrl: "https://node.test/storage",
   clientId: "01a22309-c40d-7a69-be00-aafa0eda997c",
@@ -427,21 +585,10 @@ it.each([
   const staged = stage.client();
   const open = vi.spyOn(indexedDB, "open");
   let failBindingWrite = result === "failed local save";
-  const put = IDBObjectStore.prototype.put;
-  const bindingWrite = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
-    this: IDBObjectStore,
-    value,
-    key
-  ) {
-    if (Array.isArray(key) && key[0] === "ofdb:local:initial-restore") {
-      if (failBindingWrite) {
-        failBindingWrite = false;
-        throw new DOMException("Injected write failure", "QuotaExceededError");
-      }
-      // fake-indexeddb accepts an empty ArrayBuffer but misclassifies an empty view as detached.
-      return put.call(this, value, [key[0], new ArrayBuffer(0)]);
-    }
-    return put.call(this, value, key);
+  const bindingWrite = supportBindingWrites(() => {
+    const fail = failBindingWrite;
+    failBindingWrite = false;
+    return fail;
   });
   let finishExchange!: () => void;
   let failExchange!: (reason: unknown) => void;
