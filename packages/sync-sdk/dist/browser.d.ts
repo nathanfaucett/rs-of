@@ -4,6 +4,7 @@ import { type Observable } from "rxjs";
 import type { DatabaseHandle, SyncConfig, SyncSDK, SyncState } from "./core";
 export { SyncError } from "@ofsdk/storage-sync-client";
 export { BindingSaveError, createSqlFirstUpload, encodeSqlSyncBinding, InvalidSqlSyncBindingError, readSqlSyncBinding, sqlSyncNamespace, type VerifiedSqlSyncContext, } from "./sql-first-upload";
+export { createSqlRestore, type SqlRestoreApproval } from "./sql-restore";
 export { createSqlResourceSync, type SqlResourceSync, type SqlResourceSyncOptions, type SqlResourceSyncStatus, startSqlResourceSync, } from "./sql-sync-lifecycle";
 /** Browser sync SDK implementation */
 export declare class BrowserSyncSDK implements SyncSDK {

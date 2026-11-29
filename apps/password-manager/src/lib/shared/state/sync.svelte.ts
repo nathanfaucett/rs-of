@@ -1,12 +1,13 @@
 import { SyncClient, SyncError } from "@ofsdk/storage-sync-client";
 import {
   createSqlFirstUpload,
-  createSqlResourceSync,
+  createSqlRestore,
   encodeSqlSyncBinding,
   InvalidSqlSyncBindingError,
   readSqlSyncBinding,
   type SqlResourceSync,
   type SqlResourceSyncStatus,
+  type SqlRestoreApproval,
   sqlSyncNamespace,
   startSqlResourceSync,
 } from "@ofsdk/sync-sdk/browser";
@@ -37,6 +38,7 @@ import {
   SHARED_DB_NAME,
 } from "$lib/vault/storage/migrate-to-shared";
 import { retiredRevision } from "$lib/vault/storage/retire-legacy-replica";
+import { validateVaultDatabase } from "$lib/vault/storage/validate-vault-database";
 import { StorageClient } from "../../../../../../packages/storage-client/src/index";
 
 type Session = NonNullable<typeof authState.session>;
@@ -223,12 +225,34 @@ async function findRestoreResource(
   return resource?.id;
 }
 
-async function isPristineForRestore(database: Database) {
-  return (await database.initialRestoreIsEligible()) && !(await hasLegacyLocalVaults());
+function freshRestore(expected: Session) {
+  const checkActive = () => authState.hasVerifiedToken(expected);
+  const { client } = storageAccess(expected, checkActive);
+  return createSqlRestore(
+    {
+      ...syncDestination(expected),
+      clientId: expected.clientId,
+      loginState: expected.loginState,
+      checkActive,
+    },
+    client,
+    {
+      creationKey,
+      databaseName: SHARED_DB_NAME,
+      async checkLocal() {
+        if (readPendingMerge() || firstUpload(expected).hasPendingSave())
+          throw new Error("Resolve the pending operation first.");
+        if (await hasLegacyLocalVaults())
+          throw new Error("Unlock the older local vaults before restoring this database.");
+      },
+      validate: (stage) => validateVaultDatabase(stage, true, false),
+    }
+  );
 }
 
 type RestoreInspection =
-  | { id: string; mode: "restore" | "legacy" }
+  | { mode: "restore"; approval: SqlRestoreApproval }
+  | { mode: "legacy" }
   | (MergeDestination & { mode: "merge" | "upgrade" });
 
 async function verifyRecoveryResource(expected: Session, id: string, signal?: AbortSignal) {
@@ -259,18 +283,19 @@ async function inspectRestore(
   return withExchange(expected, async (database, signal, checkActive) => {
     requireUnbound(await readBinding(database));
     if (readPendingMerge()) throw new Error("A merge is already pending.");
+    if (!explicitId && (await database.initialRestoreIsEligible())) {
+      if (await hasLegacyLocalVaults()) return { mode: "legacy" };
+      const approval = await freshRestore(expected).review(signal);
+      return approval && { mode: "restore", approval };
+    }
     const current = explicitId
       ? undefined
       : await findRestoreResource(expected, signal, checkActive);
-    const id =
-      current ??
-      explicitId ??
-      (await findRestoreResource(expected, signal, checkActive, legacyCreationKey));
+    const id = current ?? explicitId;
     if (!id) return;
     if (explicitId) await verifyRecoveryResource(expected, id, signal);
-    if (await hasLegacyLocalVaults()) return { id, mode: "legacy" };
+    if (await hasLegacyLocalVaults()) return { mode: "legacy" };
     if (!checkActive()) throw new Error("Sign-in session ended");
-    if (current && (await database.initialRestoreIsEligible())) return { id, mode: "restore" };
     const local = encodeRevision(await database.historyRevision());
     const legacy = current
       ? undefined
@@ -608,31 +633,8 @@ async function withExchange<T>(
   }
 }
 
-function restoreRemoteDatabase(expected: Session, id: string) {
-  return withExchange(expected, async (database, signal, checkActive, pending) => {
-    const { client } = storageAccess(expected, checkActive);
-    requireUnbound(await readBinding(database));
-    if (readPendingMerge() || firstUpload(expected).hasPendingSave())
-      throw new Error("Resolve the pending operation first.");
-    if (!(await isPristineForRestore(database)))
-      throw new Error("Merge required: this browser has local history. No data was changed.");
-    if ((await findRestoreResource(expected, signal, checkActive)) !== id)
-      throw new Error("The remote Resource changed. Find it again before restoring.");
-    pending.sync = createSqlResourceSync(database, resourceIdentity(id), {
-      mode: "first-restore",
-      localTag: encodeSqlSyncBinding({
-        namespace: namespace(expected),
-        id,
-        confirmationId: crypto.randomUUID(),
-        verification: [],
-      }),
-      storageApiUrl: expected.storage,
-      checkActive,
-      tokenProvider: (attempt) => client.getStorageToken("storage:sync", ["read"], attempt),
-    });
-    await pending.sync.sync();
-    if (!checkActive()) throw new Error("Sign-in session ended");
-  });
+function restoreRemoteDatabase(expected: Session, approval: SqlRestoreApproval) {
+  return withExchange(expected, (database, signal) => approval.approve(database, signal), false);
 }
 
 function uploadLocalDatabase(

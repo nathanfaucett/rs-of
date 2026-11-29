@@ -26,6 +26,7 @@ export {
   sqlSyncNamespace,
   type VerifiedSqlSyncContext,
 } from "./sql-first-upload";
+export { createSqlRestore, type SqlRestoreApproval } from "./sql-restore";
 export {
   createSqlResourceSync,
   type SqlResourceSync,

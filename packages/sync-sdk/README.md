@@ -25,6 +25,19 @@ the original login. Retry only writes local metadata; it does not use Storage.
 The binding is local-only and unversioned. Older formats are not read as bindings.
 Upload never activates sync or closes the caller's database.
 
+For fresh restore, use `createSqlRestore` with the same verified context, scoped
+Storage client, local database name, and exact creation key. Call `review()` to
+look up the current keyed Resource without starting a transfer. Show the returned
+`destination` and call its review's `approve(database, signal)` only with consent.
+A missing Resource returns `undefined`; authorization and transport errors reject.
+
+Approval requires the same Resource and a pristine local database. The SDK pulls
+with read-only Storage access. An optional Application validator checks the private
+SQL stage before publication. One local commit saves the restored history and the
+verified binding; retained schema, deletions, or a competing binding stop it.
+Restore does not activate sync or close the caller's database. It uses the same
+binding format as first upload and changes no Storage data or wire protocol.
+
 `createSqlResourceSync` remains available as the lower-level exchange lifecycle
 for callers that already have a Resource identity. It opens no local database
 and does not start until `sync()`.

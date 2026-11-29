@@ -795,10 +795,58 @@ nodeTest(
       false,
       false
     );
+    const restoreFixture = "/src/test/restore-browser-fixture.ts";
+    const restoreState = (page: Page) =>
+      page.evaluate(async (fixture) => (await import(fixture)).localRestoreState(), restoreFixture);
+    const remoteRead = await owner.exchange(pmSession, "storage:sync", "read");
+    const remoteRevision = () =>
+      restoredPage.evaluate(
+        async ({ fixture, storage, resourceId, remoteRead }) =>
+          (await import(fixture)).remoteRevision(storage, resourceId, remoteRead),
+        { fixture: restoreFixture, storage, resourceId, remoteRead }
+      );
+    const beforeRestore = await remoteRevision();
+    const restoreSocketUrl = `${storage.replace(/^https/, "wss")}/sync/ws`;
+    const restoreSockets: string[] = [];
+    restoredPage.on("websocket", (socket) => {
+      if (socket.url() === restoreSocketUrl) restoreSockets.push(socket.url());
+    });
+    const review = restoredPage.getByRole("region", { name: "Confirm remote database restore" });
     await findRemote(restoredPage).click();
-    await expect(
-      restoredPage.getByRole("region", { name: "Confirm remote database restore" })
-    ).toContainText(resourceId);
+    await expect(review).toContainText("Password Manager local database");
+    await expect(review).toContainText(storage);
+    await expect(review).not.toContainText(resourceId);
+    await expect(review.getByRole("textbox")).toHaveCount(0);
+    expect(restoreSockets).toEqual([]);
+    await review.getByRole("button", { name: "Cancel restore" }).click();
+    await expect(review).toHaveCount(0);
+    expect(restoreSockets).toEqual([]);
+
+    await restoredPage.route(lookup, (route) => route.abort(), { times: 1 });
+    await findRemote(restoredPage).click();
+    await expect(restoredPage.getByRole("alert")).toBeVisible();
+    await expect(review).toHaveCount(0);
+    expect(restoreSockets).toEqual([]);
+    expect(await restoreState(restoredPage)).toEqual({ pristine: true, bound: false });
+
+    const selectionUrl = `${device}/devices/${deviceId}/selection/${applicationId}/database/${resourceId}`;
+    const removed = await owner.call(selectionUrl, pmDevice, "DELETE");
+    expect(removed.status, removed.body).toBe(204);
+    await findRemote(restoredPage).click();
+    await confirmRestore(restoredPage).click();
+    await expect(restoredPage.getByRole("alert")).toContainText(
+      "Storage did not authorize restore"
+    );
+    expect(restoreSockets).toHaveLength(1);
+    expect(await restoreState(restoredPage)).toEqual({ pristine: true, bound: false });
+    expect((await select()).status).toBe(204);
+
+    await rejectNextBindingWrite(restoredPage);
+    await confirmRestore(restoredPage).click();
+    await expect(restoredPage.getByRole("alert")).toBeVisible();
+    expect(restoreSockets).toHaveLength(2);
+    expect(await restoreState(restoredPage)).toEqual({ pristine: true, bound: false });
+
     await confirmRestore(restoredPage).click();
     const restoredVault = restoredPage.getByRole("button", { name: new RegExp(localVault) });
     await expect(restoredVault).toContainText(`ID: ${vaultId}`);
@@ -806,9 +854,49 @@ nodeTest(
       exact: true,
     });
     await expect(binding).toBeVisible();
+    expect(restoreSockets).toHaveLength(3);
     await restoredPage.reload();
     await expect(binding).toBeVisible();
     await expect(restoredVault).toHaveCount(1);
+    expect(restoreSockets).toHaveLength(3);
+    expect(await remoteRevision()).toBe(beforeRestore);
+
+    await test.step("retain a schema deletion made after restore review", async () => {
+      const context = await browser.newContext({
+        storageState: await restoredContext.storageState(),
+      });
+      try {
+        const changed = await context.newPage();
+        await changed.goto(pm);
+        await findRemote(changed).click();
+        await expect(confirmRestore(changed)).toBeVisible();
+        let hold: (() => Promise<void>) | undefined;
+        await changed.route(`${idp}/oauth2/token`, (route) => {
+          if (route.request().postData()?.includes("storage%3Async")) {
+            hold = () => route.continue();
+            return;
+          }
+          return route.continue();
+        });
+        const sockets: string[] = [];
+        changed.on("websocket", (socket) => {
+          if (socket.url() === restoreSocketUrl) sockets.push(socket.url());
+        });
+        await confirmRestore(changed).click();
+        await expect.poll(() => !!hold).toBe(true);
+        await changed.evaluate(
+          async (fixture) => (await import(fixture)).retainDroppedSchema(),
+          restoreFixture
+        );
+        expect(await restoreState(changed)).toEqual({ pristine: false, bound: false });
+        await hold?.();
+        await expect(changed.getByRole("alert")).toContainText("this browser has local history");
+        expect(sockets).toHaveLength(1);
+        expect(await restoreState(changed)).toEqual({ pristine: false, bound: false });
+      } finally {
+        await context.close();
+      }
+    });
     const offline = `${base}/**`;
     await restoredPage.route(offline, (route) => route.abort());
     await restoredPage.reload();

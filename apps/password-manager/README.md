@@ -94,9 +94,11 @@ Backend tests start an isolated real local backend. They must not replace remote
 
 ### Restore a Storage database
 
-Sign in, select **Find remote database**, then confirm the displayed Storage Resource ID. Restore downloads the first-upload Resource into the regular local vault store. The app looks up the exact first-upload creation key in the signed-in namespace. It does not search by display name or create a Resource. If standalone Storage reports the copy unavailable after a restart, open it through an ordinary authorized Storage operation before retrying. Unified Storage does not require that step. Storage must authorize a read-only exchange and the serving Device must have a Selection when required. Unlock restored vaults with their existing passwords, with or without sign-in.
+On a fresh browser, sign in and select **Find remote database**. Check the database label, Installation, account, Application, and Storage URL. Select **Restore database** to download. You do not need a Resource ID. The sync SDK looks up only the current Password Manager creation key in that signed-in namespace. Review starts no exchange and does not create a Resource.
 
-Finding a Resource on a fresh browser does not start an exchange. If this browser has retained SQL history, the selector offers merge instead of restore. If it has older local vaults in the per-vault registry, unlock them from the selector before trying again. A provisioned schema or a deleted vault is not a fresh database. Restore checks both local sources again before exchange. Local publication also checks retained SQL history in the write transaction. It does not clear either store. It records the verified source and Resource ID locally with the restored data. Reopening does not repeat the restore or activate sync.
+Restore uses read-only Pull and never falls back to upload or bidirectional sync. Storage must authorize the read, and the serving Device must have a Selection when required. If standalone Storage reports a cold copy unavailable, an ordinary authorized Storage operation must open that copy before you retry. Unified Storage does not require this step.
+
+Password Manager checks the downloaded vault history before the SDK saves it. A provisioned schema or a deleted vault counts as local history and blocks restore. The SDK saves restored history and the verified binding in one local transaction, only if the database still has no retained SQL history. Sync stays detached after restore and after reload. Unlock the vaults with their existing passwords, with or without sign-in.
 
 ### Merge independent databases
 
@@ -112,7 +114,7 @@ For an ordinary merge, **Retry pending merge** checks the exact Storage receipt 
 
 ### Upgrade an older synced database
 
-Sign in to the original Installation and account, then select **Find remote database**. If no current Resource takes precedence, the app checks the old exact creation key. It does not use the display name, create a Resource, or open a second active synced database. If the old Resource has no creation key, or a current Resource is also present, use **Recover older data by Resource ID** and enter the exact ID from Storage. First upload blocks when the signed-in catalog lists any SQL Resource other than the exact first-upload Resource. The app does not use names to decide which Resource to enroll.
+Sign in to the original Installation and account. Use **Recover older data by Resource ID** and enter the exact ID from Storage. The normal **Find remote database** action does not search for older Resources. First upload blocks when the signed-in catalog lists any SQL Resource other than the exact first-upload Resource. The app does not use names to decide which Resource to enroll.
 
 Check the destination and select **Approve and upgrade**. A catalog match alone does not identify a vault. The app checks the Storage snapshot, any retained browser replica, and the final private candidate against the supported vault schema and row readers. Exact-ID recovery requires a recognizable vault on Storage. The app accepts the supported migration ledger or the original ledger-free synced schema; it does not fix incomplete or unknown schemas. This check cannot authenticate ciphertext without the vault password.
 
