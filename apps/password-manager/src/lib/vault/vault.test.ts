@@ -1,6 +1,6 @@
 // @vitest-environment playwright
 import { afterEach, assert, expect, it } from "vitest";
-import { clearStorage, getStorageClient } from "../../test/utils";
+import { clearStorage, getStorageClient, secureNote } from "../../test/utils";
 import { createVault, listVaults, unlockVault } from "./vault";
 
 afterEach(async () => {
@@ -145,11 +145,11 @@ it("persists encrypted logins across lock/unlock and permanently removes a delet
   }
 }, 15000);
 
-it("accepts older SQL timestamps without accepting malformed local metadata", async () => {
+it("rejects malformed local timestamps", async () => {
   const password = "test-only-master-password";
   const vault = await createVault(password, "Local timestamps");
   const folder = await vault.createFolder("Local folder");
-  const item = await vault.encryptAndStore("Local note");
+  const item = await vault.encryptAndStore(secureNote("Local note"));
   await vault.saveLockSettings({ timeoutMinutes: 1 });
   await vault.close();
 
@@ -167,7 +167,6 @@ it("accepts older SQL timestamps without accepting malformed local metadata", as
     }
   }
 
-  await setTimestamp("2026-11-26 12:00:00");
   const reopened = await unlockVault(password, vault.id);
   try {
     expect(await reopened.loadSecrets()).toEqual([expect.objectContaining({ id: item.id })]);

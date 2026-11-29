@@ -1460,7 +1460,7 @@ nodeTest(
           independent.getByRole("button", { name: deletedNote, exact: true })
         ).toBeVisible();
         const deletedId = await independent.evaluate(async () => {
-          const module = "/src/lib/vault/storage/migrate-to-shared.ts";
+          const module = "/src/lib/vault/storage/shared-database.ts";
           const db = await (await import(module)).openSharedDatabase();
           const client = db.client();
           try {
@@ -1493,7 +1493,7 @@ nodeTest(
         const original = await local.innerText();
         const localData = () =>
           independent.evaluate(async () => {
-            const module = "/src/lib/vault/storage/migrate-to-shared.ts";
+            const module = "/src/lib/vault/storage/shared-database.ts";
             const db = await (await import(module)).openSharedDatabase();
             const client = db.client();
             try {
@@ -1651,7 +1651,7 @@ nodeTest(
         const renameVault = (from: string, to: string) =>
           independent.evaluate(
             async ({ name, renamed }) => {
-              const module = "/src/lib/vault/storage/migrate-to-shared.ts";
+              const module = "/src/lib/vault/storage/shared-database.ts";
               const db = await (await import(module)).openSharedDatabase();
               const client = db.client();
               try {
@@ -2257,9 +2257,14 @@ nodeTest(
     await pmPage.getByRole("button", { name: "Lock vault" }).click();
     const owner = installationOwner(new URL(remote.storage).origin, node.ca);
     const write = await owner.exchange(pmSession, "storage:databases", "write");
-    const legacy = await owner.json<{ id: string }>(`${remote.storage}/databases`, write, "POST", {
-      name: "Renamed older database",
-    });
+    const unrelated = await owner.json<{ id: string }>(
+      `${remote.storage}/databases`,
+      write,
+      "POST",
+      {
+        name: "Unrelated database",
+      }
+    );
     const read = await owner.exchange(pmSession, "storage:databases", "read");
     const catalog = () => owner.json<{ id: string }[]>(`${remote.storage}/databases`, read);
     const keylessOnly = await catalog();
@@ -2272,11 +2277,11 @@ nodeTest(
       write,
       "POST",
       {
-        creationKey: "legacy-name-decoy",
-        name: "password-manager-main",
+        creationKey: "unrelated-key",
+        name: "Password Manager local database",
       }
     );
-    expect(decoy.id).not.toBe(legacy.id);
+    expect(decoy.id).not.toBe(unrelated.id);
     const before = await catalog();
     await pmPage.getByRole("button", { name: "Find remote database" }).click();
     await expect(

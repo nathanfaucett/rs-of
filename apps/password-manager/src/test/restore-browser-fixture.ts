@@ -1,6 +1,6 @@
 import { Database, JsSqlSyncTransport } from "@ofsdk/sql";
 import { SyncClient } from "@ofsdk/storage-sync-client";
-import { openSharedDatabase } from "$lib/vault/storage/migrate-to-shared";
+import { openSharedDatabase } from "$lib/vault/storage/shared-database";
 
 export async function localRestoreState() {
   const database = await openSharedDatabase();

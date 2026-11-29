@@ -12,8 +12,6 @@ export async function activateSqlSync(database, context, storageAccess, options 
         throw new Error("This database has no verified Storage binding.");
     if (binding.namespace !== namespace)
         throw new Error("This database is linked to another account or Installation.");
-    if (binding.verification.length)
-        throw new Error("Verify the local data before reattaching sync.");
     return startSqlResourceSync(database, {
         storeId: binding.id,
         replicaId: crypto.randomUUID(),

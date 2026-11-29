@@ -6,9 +6,10 @@ import { onMount } from "svelte";
 import { resolve } from "$app/paths";
 import { authState } from "$lib/auth/auth.svelte";
 import { syncStateModule } from "$lib/shared/state/sync.svelte";
-import { type VaultChoice, vaultStateModule } from "$lib/shared/state/vault.svelte";
+import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 import RestoreBackup from "$lib/vault/RestoreBackup.svelte";
+import type { VaultIdentity } from "$lib/vault/vault";
 
 const minimumPasswordLength = 8;
 
@@ -35,7 +36,6 @@ let binding = $state.raw<{ session: Session; value: Awaited<ReturnType<typeof sy
 const currentBinding = $derived(binding?.session === authState.session ? binding?.value : undefined);
 const syncStatus = $derived(syncStateModule.getSyncStatus(authState.session));
 let signingOut = $state(false);
-let recoveryId = $state("");
 
 let uploadBlocked = $state(false);
 
@@ -302,7 +302,7 @@ async function unlockVault() {
     }
 }
 
-function selectVault(identity: VaultChoice) {
+function selectVault(identity: VaultIdentity) {
     showPassword = false;
     notice = "";
     error = "";
@@ -317,22 +317,6 @@ function showCreateVault() {
     vaultName = "";
     vaultStateModule.state = { status: "create-vault" };
 }
-
-async function showRecoveryVaults() {
-    if (busy) return;
-    error = "";
-    notice = "";
-    busy = true;
-    try {
-        const id = recoveryId.trim();
-        if (await vaultStateModule.showRecoveryVaults(id) === 0) notice = "No vaults in the retained copy.";
-    } catch (cause) {
-        error = cause instanceof Error ? cause.message : "Failed to read the retained copy.";
-    } finally {
-        busy = false;
-    }
-}
-
 async function restored(identity: { id: string; name: string }) {
     await vaultStateModule.showVaultSelector();
     notice = `Restore verified: ${identity.name}. ID: ${identity.id}. Unlock it and check the data before discarding the backup.`;
@@ -366,7 +350,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                     {:else if !authState.isAuthenticated}
                         <a class="btn btn-secondary btn-md" href={resolve("/login")}>Sign in to sync</a>
                     {:else}
-                        {#if currentBinding?.status === "unbound" && !currentCandidate && vaultStateModule.state.vaults.some((vault) => !vault.recoveryResource && !vault.localSource)}
+                        {#if currentBinding?.status === "unbound" && !currentCandidate && vaultStateModule.state.vaults.length > 0}
                             {#if currentReview}
                                 <section class="flex flex-col gap-2" aria-labelledby="sync-destination">
                                     <h2 id="sync-destination" class="font-medium">Confirm sync destination</h2>
@@ -397,10 +381,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                             <p>Linked to Storage.</p>
                             {#if !syncStatus}
                                 <p>Sync is detached in this tab. Reattach to sync now and after local changes or reconnect.</p>
-                                {#if currentBinding.unverified}
-                                    <p>Unlock each upgraded vault to verify its contents before reattaching sync.</p>
-                                {/if}
-                                <button class="btn btn-secondary btn-md" type="button" disabled={busy || currentBinding.unverified > 0} onclick={() => changeDetachment(false)}>Reattach sync</button>
+                                <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => changeDetachment(false)}>Reattach sync</button>
                             {:else}
                                 <button class="btn btn-primary btn-md" type="button" disabled={busy || syncStatus.status === "syncing"} onclick={syncNow}>Sync now</button>
                                 <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => changeDetachment(true)}>Detach sync</button>
@@ -426,26 +407,22 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                         {:else if currentBinding?.status === "different-account"}
                             <p>This database is linked to another account or Installation. Sign in to that account to sync. You can still use your local vaults.</p>
                         {:else if currentBinding?.status === "unbound" && currentCandidate}
+                            {@const source = currentCandidate.approval.destination}
                             <section class="flex flex-col gap-2" aria-labelledby="restore-source">
-                                <h2 id="restore-source" class="font-medium">{currentCandidate.mode === "merge" ? "Confirm database merge" : currentCandidate.mode === "restore" ? "Confirm remote database restore" : "Remote database cannot be restored here"}</h2>
-                                {#if currentCandidate.mode === "legacy"}
-                                    <p>Unlock the older local vaults from this selector, then find the remote database again. No database was changed.</p>
+                                <h2 id="restore-source" class="font-medium">{currentCandidate.mode === "merge" ? "Confirm database merge" : "Confirm remote database restore"}</h2>
+                                <dl class="break-all">
+                                    <dt class="font-medium">Database</dt><dd>{source.name || "Password Manager local database"}</dd>
+                                    <dt class="font-medium">Installation (issuer)</dt><dd>{source.issuer}</dd>
+                                    <dt class="font-medium">Account</dt><dd>{currentCandidate.session.userEmail || source.subject}</dd>
+                                    <dt class="font-medium">Application</dt><dd>{source.application}</dd>
+                                    <dt class="font-medium">Storage</dt><dd>{source.storage}</dd>
+                                </dl>
+                                {#if currentCandidate.mode === "merge"}
+                                    <p>Merge the entire local and remote databases, including all vaults and deletion history. Secret records are encrypted. Vault names and other metadata are not. Approval sends the merged history to this destination.</p>
+                                    <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={() => merge()}>Approve and merge</button>
                                 {:else}
-                                    {@const source = currentCandidate.approval.destination}
-                                    <dl class="break-all">
-                                        <dt class="font-medium">Database</dt><dd>{source.name || "Password Manager local database"}</dd>
-                                        <dt class="font-medium">Installation (issuer)</dt><dd>{source.issuer}</dd>
-                                        <dt class="font-medium">Account</dt><dd>{currentCandidate.session.userEmail || source.subject}</dd>
-                                        <dt class="font-medium">Application</dt><dd>{source.application}</dd>
-                                        <dt class="font-medium">Storage</dt><dd>{source.storage}</dd>
-                                    </dl>
-                                    {#if currentCandidate.mode === "merge"}
-                                        <p>Merge the entire local and remote databases, including all vaults and deletion history. Secret records are encrypted. Vault names and other metadata are not. Approval sends the merged history to this destination.</p>
-                                        <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={() => merge()}>Approve and merge</button>
-                                    {:else}
-                                        <p>Restore only downloads. Vault contents are encrypted. Restore stops if this browser has local history and leaves sync detached.</p>
-                                        <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={restore}>Restore database</button>
-                                    {/if}
+                                    <p>Restore only downloads. Vault contents are encrypted. Restore stops if this browser has local history and leaves sync detached.</p>
+                                    <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={restore}>Restore database</button>
                                 {/if}
                                 <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => restoreCandidate = undefined}>{currentCandidate.mode === "merge" ? "Decline merge" : "Cancel restore"}</button>
                             </section>
@@ -454,30 +431,18 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                         {/if}
                         <button class="btn btn-secondary btn-md" type="button" disabled={signingOut} onclick={signOut}>Sign out</button>
                     {/if}
-                    <details>
-                        <summary>Recover older data by Resource ID</summary>
-                        <div class="flex flex-col gap-2 py-2">
-                            <p>Use the exact Resource ID. You can open and export a retained copy without signing in. This does not verify a Storage binding.</p>
-                            <Field id="recovery-resource" label="Older Storage Resource ID">
-                                {#snippet children(control)}
-                                    <input {...control} type="text" bind:value={recoveryId} disabled={busy} />
-                                {/snippet}
-                            </Field>
-                            <button class="btn btn-secondary btn-md" type="button" disabled={busy || !recoveryId.trim()} onclick={showRecoveryVaults}>Open retained copy</button>
-                        </div>
-                    </details>
                     <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => { notice = ""; vaultStateModule.state = { status: "restore-vault" }; }}>Restore encrypted backup</button>
                     {#if vaultStateModule.state.vaults.length > 0}
                         <div class="flex flex-col gap-2">
                             <p class="text-sm font-medium text-muted-foreground">Existing vaults</p>
-                            {#each vaultStateModule.state.vaults as identity (`${identity.recoveryResource ?? identity.localSource ?? "local"}:${identity.id}`)}
+                            {#each vaultStateModule.state.vaults as identity (identity.id)}
                                 <button
                                     class="btn btn-secondary btn-md text-left"
                                     type="button"
                                     disabled={busy}
                                     onclick={() => selectVault(identity)}
                                 >
-                                    <span class="vault-name">{identity.name}{identity.localSource === "upgrade" ? " (upgrade older vault)" : (identity.recoveryResource || identity.localSource === "recovery") ? " (recovery copy)" : ""}</span>
+                                    <span class="vault-name">{identity.name}</span>
                                     <span class="block break-all text-xs">ID: {identity.id}</span>
                                 </button>
                             {/each}

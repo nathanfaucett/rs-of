@@ -15,7 +15,7 @@ let session = 0;
 let vaultData = $derived(vaultStateModule.vaultData);
 
 
-async function downloadBackup(recovery = false) {
+async function downloadBackup() {
 	if (!vaultData || busy) return;
 	busy = true;
 	error = "";
@@ -28,13 +28,13 @@ async function downloadBackup(recovery = false) {
 		const url = URL.createObjectURL(new Blob([backup], { type: "application/json" }));
 		const link = document.createElement("a");
 		link.href = url;
-		link.download = `vault-${vault.id}-${recovery ? "pre-transition" : "encrypted"}-backup.json`;
+		link.download = `vault-${vault.id}-encrypted-backup.json`;
 		document.body.append(link);
 		try { link.click(); } finally {
 			link.remove();
 			setTimeout(() => URL.revokeObjectURL(url), 1000);
 		}
-		notice = recovery ? "Pre-transition download requested..." : "Download requested. Check that the file was saved.";
+		notice = "Download requested. Check that the file was saved.";
 	} catch (cause) {
 		if (request === session) error = cause instanceof Error ? cause.message : "Backup download failed.";
 	} finally {
@@ -55,7 +55,6 @@ async function downloadBackup(recovery = false) {
 		            <ImportJson vault={vaultData.vault} active={() => !vaultData.inactivity.check()} />
 		            <div class="flex gap-2">
 		                <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => void downloadBackup()}>{busy ? "Preparing backup…" : "Download encrypted backup"}</button>
-		                <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => void downloadBackup(true)}>Download pre-transition backup</button>
 		            </div>
 		            <div class="pt-4 border-t border-line">
 		                <button

@@ -1,27 +1,13 @@
-import { getSharedClient } from "$lib/vault/storage/migrate-to-shared";
-
-const SHARED_DB_NAME = "password-manager-v1";
+import { getSharedClient, SHARED_DB_NAME } from "$lib/vault/storage/shared-database";
 
 export async function clearStorage(): Promise<void> {
   // Delete the shared DB to free up quota
   await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(SHARED_DB_NAME);
+    const request = indexedDB.deleteDatabase(`ofdb:sql:${SHARED_DB_NAME}`);
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
     request.onblocked = () => reject(new Error("Shared database still open"));
   });
-
-  // Delete any legacy per-vault databases
-  for (const { name } of await indexedDB.databases()) {
-    if (!name) continue;
-    if (name === SHARED_DB_NAME) continue;
-    await new Promise<void>((resolve, reject) => {
-      const request = indexedDB.deleteDatabase(name);
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
-      request.onblocked = () => reject(new Error("Test database still open"));
-    });
-  }
 }
 
 export async function getStorageClient(): Promise<{
@@ -35,4 +21,16 @@ export async function getStorageClient(): Promise<{
       client.close();
     },
   };
+}
+
+export function secureNote(notes: string) {
+  const date = new Date().toISOString();
+  return JSON.stringify({
+    id: crypto.randomUUID(),
+    kind: "secureNote",
+    name: notes,
+    notes,
+    createdAt: date,
+    updatedAt: date,
+  });
 }

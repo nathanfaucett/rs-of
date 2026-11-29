@@ -25,7 +25,8 @@ type Binding = {
   namespace: string;
   id: string;
   confirmationId: string;
-  verification: string[];
+  // Retain the exact current tag format without accepting upgrade state.
+  verification: [];
 };
 
 type Receipt = { binding: Binding; loginState: string; clientId: string; creationKey: string };
@@ -52,7 +53,7 @@ function isBinding(value: unknown): value is Binding {
     !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) ||
     !nonempty(confirmationId) ||
     !Array.isArray(verification) ||
-    !verification.every(nonempty)
+    verification.length !== 0
   )
     return false;
   const parts: unknown = JSON.parse(namespace);
@@ -121,8 +122,7 @@ export function createSqlFirstUpload(
         value.clientId === clientId &&
         value.creationKey === creationKey &&
         isBinding(value.binding) &&
-        value.binding.namespace === namespace &&
-        value.binding.verification.length === 0
+        value.binding.namespace === namespace
       )
         return value;
     } catch {
@@ -236,7 +236,7 @@ export function createSqlFirstUpload(
         try {
           await sync.sync();
           requireActive(signal);
-          const receipt = {
+          const receipt: Receipt = {
             binding: { namespace, id, confirmationId: crypto.randomUUID(), verification: [] },
             loginState,
             clientId,

@@ -103,8 +103,7 @@ export class BrowserSyncSDK implements SyncSDK {
       {
         storageApiUrl: apiUrl,
         tokenProvider: () => getStorageToken("storage:sync", ["read", "write"]),
-      },
-      true
+      }
     );
     this.databases.set(cacheKey, dbHandle);
     return dbHandle;
@@ -142,20 +141,6 @@ export class BrowserSyncSDK implements SyncSDK {
   }
 }
 
-/**
- * Wrap a caller-owned database for an established replica of the given Storage Resource.
- * This does not open storage, authorize, or start sync. Explicit `sync()` is bidirectional
- * and must not be used for first upload or to join independent histories. `close()`
- * stops this handle's sync without closing the original database.
- */
-export function createEstablishedSqlHandle(
-  database: Database,
-  identity: StoreIdentity,
-  options: SyncClientOptions
-): DatabaseHandle {
-  return new BrowserDatabaseHandle(database, identity, options, false);
-}
-
 /** Browser SQL database handle */
 class BrowserDatabaseHandle<T = unknown> implements DatabaseHandle<T> {
   private _changes$ = new Subject<ChangeEvent<T>>();
@@ -170,14 +155,8 @@ class BrowserDatabaseHandle<T = unknown> implements DatabaseHandle<T> {
   private readonly database: Database;
   private readonly identity: StoreIdentity;
   private readonly options: SyncClientOptions;
-  private readonly ownsDatabase: boolean;
 
-  constructor(
-    database: Database,
-    identity: StoreIdentity,
-    options: SyncClientOptions,
-    ownsDatabase: boolean
-  ) {
+  constructor(database: Database, identity: StoreIdentity, options: SyncClientOptions) {
     this.database = database;
     this.identity = {
       storeId: identity.storeId,
@@ -186,7 +165,6 @@ class BrowserDatabaseHandle<T = unknown> implements DatabaseHandle<T> {
       schemaFingerprint: new Uint8Array(identity.schemaFingerprint),
     };
     this.options = { storageApiUrl: options.storageApiUrl, tokenProvider: options.tokenProvider };
-    this.ownsDatabase = ownsDatabase;
   }
 
   get id(): string {
@@ -236,7 +214,7 @@ class BrowserDatabaseHandle<T = unknown> implements DatabaseHandle<T> {
     if (this.closed) return;
     this.closed = true;
     await this.lifecycle?.close();
-    if (this.ownsDatabase) this.database.close();
+    this.database.close();
     this._changes$.complete();
     this._state$.complete();
   }

@@ -19,7 +19,7 @@ function isBinding(value) {
         !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) ||
         !nonempty(confirmationId) ||
         !Array.isArray(verification) ||
-        !verification.every(nonempty))
+        verification.length !== 0)
         return false;
     const parts = JSON.parse(namespace);
     return (Array.isArray(parts) &&
@@ -68,8 +68,7 @@ export function createSqlFirstUpload(context, storageAccess, { creationKey, name
                 value.clientId === clientId &&
                 value.creationKey === creationKey &&
                 isBinding(value.binding) &&
-                value.binding.namespace === namespace &&
-                value.binding.verification.length === 0)
+                value.binding.namespace === namespace)
                 return value;
         }
         catch {

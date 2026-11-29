@@ -44,7 +44,6 @@ export class VaultHandle implements VaultHandleLike {
   private readonly database: VaultDatabase;
   private unlockedKey: CryptoKey | undefined;
   private readonly meta: VaultMeta;
-  private transitionBackup: string | null = null;
 
   constructor(database: VaultDatabase, key: CryptoKey, meta: VaultMeta) {
     this.database = database;
@@ -66,10 +65,6 @@ export class VaultHandle implements VaultHandleLike {
   }
 
   loadSecrets(): Promise<Secret[]> {
-    return this.readSecrets(false);
-  }
-
-  private async readSecrets(strict: boolean): Promise<Secret[]> {
     return this.withItemLock(async () => {
       await this.database.verifyExists?.(this.id);
       const rows = await this.database.read(
@@ -80,30 +75,13 @@ export class VaultHandle implements VaultHandleLike {
       return Promise.all(
         rows.map(async (secret) => {
           const plaintext = await decrypt(this.key, secret.ciphertext, secret.nonce);
-          try {
-            const parsed = v.parse(SecretSchema, JSON.parse(plaintext));
-            if (parsed.id !== secret.id) {
-              throw new Error(
-                "Malformed vault snapshot. No partial records or folders were loaded. Check the complete backup; do not clear browser data."
-              );
-            }
-            return parsed;
-          } catch (e) {
-            if (strict || (e instanceof Error && e.message.includes("Malformed vault snapshot")))
-              throw e;
-            return {
-              id: secret.id,
-              kind: "secureNote",
-              type: 0,
-              name: "Legacy secure note",
-              notes: plaintext,
-              favorite: false,
-              fields: [],
-              history: [],
-              createdAt: secret.createdAt,
-              updatedAt: secret.updatedAt,
-            } as Secret;
+          const parsed = v.parse(SecretSchema, JSON.parse(plaintext));
+          if (parsed.id !== secret.id) {
+            throw new Error(
+              "Malformed vault snapshot. No partial records or folders were loaded. Check the complete backup; do not clear browser data."
+            );
           }
+          return parsed;
         })
       );
     });
@@ -130,24 +108,6 @@ export class VaultHandle implements VaultHandleLike {
         })
       );
     });
-  }
-
-  async verifyFormat2(authentication: string, transitionBackup: string | null): Promise<void> {
-    try {
-      const [items, folders] = await Promise.all([this.readSecrets(true), this.loadFolders()]);
-      validateItemSnapshot({ items, folders });
-    } catch {
-      throw new Error("Malformed older vault snapshot. No records were copied. Keep browser data.");
-    }
-    if (transitionBackup !== null) {
-      const { validateTransitionBackup } = await import("./backup");
-      await validateTransitionBackup(
-        this.key,
-        { meta: this.meta, authentication },
-        transitionBackup
-      );
-      this.transitionBackup = transitionBackup;
-    }
   }
 
   private async itemSnapshot(): Promise<ItemSnapshot> {
@@ -256,23 +216,7 @@ export class VaultHandle implements VaultHandleLike {
   }
 
   async encryptAndStore(plaintext: string): Promise<Secret> {
-    let item: Secret;
-    try {
-      item = v.parse(SecretSchema, JSON.parse(plaintext));
-    } catch {
-      item = {
-        id: crypto.randomUUID(),
-        kind: "secureNote",
-        type: 0,
-        name: plaintext.slice(0, 50),
-        notes: plaintext,
-        favorite: false,
-        fields: [],
-        history: [],
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      } as Secret;
-    }
+    const item = v.parse(SecretSchema, JSON.parse(plaintext));
     const { sql, params } = await this.encryptedWrite(
       "secrets",
       item.id,
@@ -303,6 +247,8 @@ export class VaultHandle implements VaultHandleLike {
       ),
     ]);
 
+    const metadata = metaResult[0];
+    if (!metadata?.authentication) throw new Error("Missing vault authentication.");
     const { encodeBackup } = await import("./backup");
     const secretsPayload = await Promise.all(
       items.map(async (item) => {
@@ -329,13 +275,12 @@ export class VaultHandle implements VaultHandleLike {
 
     return encodeBackup(this.key, {
       meta: this.meta,
-      authentication:
-        metaResult[0]?.authentication ?? (await createAuthentication(this.key, this.meta)),
-      name: metaResult[0]?.name ?? "vault",
+      authentication: metadata.authentication,
+      name: metadata.name,
       secrets: secretsPayload,
       folders: foldersPayload,
       itemFormat: 2,
-      transitionBackup: this.transitionBackup,
+      transitionBackup: null,
       lockSettings: await encryptLockSettings(this.key, this.id, lockSettings),
     });
   }
@@ -415,24 +360,8 @@ export async function unlockEncryptedVault(
 
   const { id: vaultId, salt, iv, createdAt, authentication } = row;
   const meta = { id: vaultId, salt, iv, createdAt };
+  if (!authentication) throw new Error("Unsupported vault: missing vault authentication.");
   const key = await deriveKey(password, fromBase64(salt));
-  if (authentication) {
-    await verifyAuthentication(key, meta, authentication);
-  } else {
-    // A legacy vault without authentication proof must decrypt every record.
-    const secrets = await database.read(
-      `SELECT ciphertext, nonce FROM secrets WHERE vault_id = ?`,
-      (row) => ({ ciphertext: parseText(row, "ciphertext"), nonce: parseText(row, "nonce") }),
-      [id]
-    );
-    if (secrets.length === 0) throw new Error("original password cannot be verified");
-    for (const { ciphertext, nonce } of secrets) {
-      try {
-        await decrypt(key, ciphertext, nonce);
-      } catch {
-        throw new Error("Wrong password or damaged legacy records");
-      }
-    }
-  }
+  await verifyAuthentication(key, meta, authentication);
   return new VaultHandle(database, key, meta);
 }

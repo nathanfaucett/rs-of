@@ -91,9 +91,7 @@ database or deleting its binding or data.
 
 Wakeups cover commits in the current WASM runtime, not writes in other tabs,
 workers, or remote-only changes. Use `sync()` for explicit reconciliation.
-The verified binding format changes. There is no Storage data or wire migration.
-
-The legacy `BrowserSyncSDK` and `createEstablishedSqlHandle` remain available.
+The current binding requires no Storage data or wire migration. Use `activateSqlSync` for verified bindings and `createSqlResourceSync` for explicit lower-level exchanges.
 
 ## KV and filesystem support
 

@@ -112,6 +112,9 @@ test("password-manager redirects to IdP, requests consent, and establishes a ses
   await expect(page).toHaveURL(`${passwordManagerURL}/`);
   await expect(page.getByRole("button", { name: "Create new vault", exact: true })).toBeVisible();
 
+  await expect(page.getByText(/recover older data by resource id/i)).toHaveCount(0);
+  await expect(page.getByLabel(/resource id/i)).toHaveCount(0);
+
   expect(user.ok()).toBeTruthy();
   expect((await user.json()).email).toBe("admin@local.test");
   await page.reload();
@@ -121,7 +124,11 @@ test("password-manager redirects to IdP, requests consent, and establishes a ses
   ).toBeVisible();
 });
 
-test("first upload stays guarded after a lost publish receipt", async ({ page, request }) => {
+test("first upload stays guarded after a lost publish receipt", async ({
+  browser,
+  page,
+  request,
+}) => {
   await page.goto(passwordManagerURL);
   const create = page.getByRole("button", { name: "Create new vault", exact: true });
   await create.click();
@@ -254,4 +261,35 @@ test("first upload stays guarded after a lost publish receipt", async ({ page, r
   await page.getByLabel("Master password", { exact: true }).fill(masterPassword);
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(page.getByRole("button", { name: "Local note", exact: true })).toBeVisible();
+
+  // An exact-key Resource can still contain an unsupported layout.
+  await storage.executeSql(
+    resourceId,
+    { statements: [{ sql: "CREATE TABLE unrelated (id UUID PRIMARY KEY)", params: [] }] },
+    ["read", "write"]
+  );
+  const fresh = await browser.newContext();
+  try {
+    const restore = await fresh.newPage();
+    await signInToSync(restore);
+    const find = restore.getByRole("button", { name: "Find remote database" });
+    const allowRestore = restore.getByRole("button", { name: "Allow", exact: true });
+    await expect(allowRestore.or(find)).toBeVisible();
+    if (await allowRestore.isVisible()) await allowRestore.click();
+    await find.click();
+    const review = restore.getByRole("region", { name: "Confirm remote database restore" });
+    await expect(review).not.toContainText(resourceId);
+    await expect(review.getByRole("textbox")).toHaveCount(0);
+    await review.getByRole("button", { name: "Restore database" }).click();
+    await expect(restore.getByRole("alert")).toBeVisible();
+    expect(
+      await restore.evaluate(async () => {
+        const fixture = "/src/test/restore-browser-fixture.ts";
+        return (await import(fixture)).localRestoreState();
+      })
+    ).toEqual({ pristine: true, bound: false });
+    expect(await read()).toEqual(encrypted);
+  } finally {
+    await fresh.close();
+  }
 });

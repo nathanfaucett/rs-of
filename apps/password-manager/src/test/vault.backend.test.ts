@@ -1,134 +1,104 @@
 import "../../../../e2e/owners.browser";
-import { createSync } from "@ofsdk/sync-sdk/browser";
+import { activateSqlSync, createSqlFirstUpload, readSqlSyncBinding } from "@ofsdk/sync-sdk/browser";
 import { expect, test } from "vitest";
 import { backendURL, json, session } from "../../../../e2e/browser-session";
 import { StorageClient } from "../../../../packages/storage-client/src/index";
-import { MIGRATIONS } from "../lib/vault/storage/schema";
-import { createSyncVault, unlockSyncVault } from "./legacy-sync-vault";
+import { openSharedDatabase, SHARED_DB_NAME } from "../lib/vault/storage/shared-database";
+import { createVault, unlockVault } from "../lib/vault/vault";
+import { secureNote } from "./utils";
 
-test("encrypted vault CRUD reaches real Storage and reopens legacy SQL timestamps", async () => {
+test("guarded vault upload and established CRUD reach real Storage", async () => {
   const login = await session();
-  const user: { sub: string } = await json(
+  const { sub } = await json<{ sub: string }>(
     await fetch(`${backendURL}/idp/userinfo`, {
       headers: { Authorization: `Bearer ${login.access_token}` },
     })
   );
-  const storage = new StorageClient({
-    idpBaseUrl: `${backendURL}/idp`,
-    storageBaseUrl: `${backendURL}/storage`,
+  const { VITE_E2E_APPLICATION_URI: application } = import.meta.env;
+  const context = {
+    issuer: `${backendURL}/idp`,
+    storage: `${backendURL}/storage`,
+    application,
+    subject: sub,
     clientId: "01a22309-c40d-7a69-be00-aafa0eda997c",
+    loginState: crypto.randomUUID(),
+    checkActive: () => true,
+  };
+  const storage = new StorageClient({
+    idpBaseUrl: context.issuer,
+    storageBaseUrl: context.storage,
+    clientId: context.clientId,
     bearerToken: () => login.access_token,
   });
-  const sdk = await createSync({
-    apiUrl: `${backendURL}/storage`,
-    clientId: "01a22309-c40d-7a69-be00-aafa0eda997c",
-    userId: user.sub,
-    getToken: async () => login.access_token,
-    getStorageToken: (resource, actions) => storage.getStorageToken(resource, actions),
+  const database = await openSharedDatabase();
+  const password = "synthetic-browser-vault-password";
+  const notes = "Synthetic private note";
+  const changedNotes = "Changed synthetic private note";
+  const vault = await createVault(password, "Browser vault");
+  const upload = createSqlFirstUpload(context, storage, {
+    databaseName: SHARED_DB_NAME,
+    creationKey: `browser-vault-${crypto.randomUUID()}`,
+    name: "Browser vault database",
   });
-  let handle = await sdk.sql.create(`vault-e2e-${crypto.randomUUID()}`);
-  const resourceId = handle.id;
   try {
-    for (const migration of MIGRATIONS) await handle.execute(migration.sql);
-    const password = "e2e-master-password";
-    const vault = await createSyncVault(password, "E2E vault", handle);
-    const now = new Date().toISOString();
-    const plaintext = JSON.stringify({
-      id: crypto.randomUUID(),
-      kind: "secureNote",
-      name: "Test note",
-      notes: "E2E private note",
-      createdAt: now,
-      updatedAt: now,
-    });
-    const item = await vault.encryptAndStore(plaintext);
-    expect((await vault.loadSecrets()).map((entry) => entry.id)).toContain(item.id);
+    const item = await vault.encryptAndStore(secureNote(notes));
     const folder = await vault.createFolder("Private notes");
     await vault.saveLockSettings({ timeoutMinutes: 1 });
-    // Legacy SQL permitted timestamp text that current writes do not produce.
-    const legacyTimestamp = "2026-11-26 12:00:00";
-    for (const table of ["secrets", "folders"]) {
-      await handle.execute(`UPDATE ${table} SET created_at = ?, updated_at = ?`, [
-        legacyTimestamp,
-        legacyTimestamp,
-      ]);
+    await upload.approve(database);
+    const binding = await readSqlSyncBinding(database);
+    if (!binding) throw new Error("Expected a verified binding");
+    async function remoteSecrets(id: string) {
+      const remote = await storage.executeSql(
+        id,
+        { statements: [{ sql: "SELECT ciphertext, nonce FROM secrets", params: [] }] },
+        ["read"]
+      );
+      const encoded = JSON.stringify(remote);
+      for (const plaintext of [password, notes, changedNotes])
+        expect(encoded).not.toContain(plaintext);
+      return remote.results[0]?.rows;
     }
-    await handle.execute("UPDATE lock_settings SET updated_at = ?", [legacyTimestamp]);
-    await handle.sync({ direction: "push" });
-    const remote = await storage.executeSql(
-      handle.id,
-      { statements: [{ sql: "SELECT ciphertext, nonce FROM secrets", params: [] }] },
-      ["read"]
-    );
-    expect(remote.results[0]?.rows).toEqual([
-      [
-        { type: "text", value: expect.stringMatching(/^[A-Za-z0-9+/]+=*$/) },
-        { type: "text", value: expect.stringMatching(/^[A-Za-z0-9+/]{16}$/) },
-      ],
-    ]);
-    expect(JSON.stringify(remote)).not.toContain("E2E private note");
-    expect(JSON.stringify(remote)).not.toContain(password);
-    await handle.sync({ direction: "push" });
-    const repeated = await storage.executeSql(
-      handle.id,
-      { statements: [{ sql: "SELECT ciphertext, nonce FROM secrets", params: [] }] },
-      ["read"]
-    );
-    expect(repeated.results[0]?.rows).toEqual(remote.results[0]?.rows);
-    expect(JSON.stringify(repeated)).not.toContain("E2E private note");
-    expect(JSON.stringify(repeated)).not.toContain(password);
-    await vault.close();
-    handle = await sdk.sql.open(resourceId);
-    expect(handle.id).toBe(resourceId);
-    await expect(unlockSyncVault("wrong-password", vault.id, handle)).rejects.toThrow();
-    const reopened = await unlockSyncVault(password, vault.id, handle);
-    expect(reopened).not.toBeNull();
-    if (!reopened) throw new Error("Expected vault to reopen");
-    expect(reopened.id).toBe(vault.id);
-    expect(await reopened.loadLockSettings()).toEqual({ timeoutMinutes: 1 });
-    expect(await reopened.readItems()).toEqual({ folders: [folder], items: [item] });
-    expect(await reopened.decryptSecret(item)).toBe(plaintext);
-    const edited = { ...item, folderId: folder.id, notes: "Updated private note" };
-    await reopened.mutateItems({ upsert: [edited] });
-    expect(await reopened.readItems()).toEqual({ folders: [folder], items: [edited] });
-    await handle.sync({ direction: "push" });
-    const updated = await storage.executeSql(
-      handle.id,
-      { statements: [{ sql: "SELECT ciphertext, nonce FROM secrets", params: [] }] },
-      ["read"]
-    );
-    expect(updated.results[0]?.rows).toHaveLength(1);
-    expect(updated.results[0]?.rows).not.toEqual(remote.results[0]?.rows);
-    expect(JSON.stringify(updated)).not.toContain("Updated private note");
-    expect(JSON.stringify(updated)).not.toContain(password);
-    await handle.sync({ direction: "push" });
-    const repeatedUpdate = await storage.executeSql(
-      handle.id,
-      { statements: [{ sql: "SELECT ciphertext, nonce FROM secrets", params: [] }] },
-      ["read"]
-    );
-    expect(repeatedUpdate.results[0]?.rows).toEqual(updated.results[0]?.rows);
-    expect(JSON.stringify(repeatedUpdate)).not.toContain("Updated private note");
-    expect(JSON.stringify(repeatedUpdate)).not.toContain(password);
-    await reopened.deleteSecret(item.id);
-    await handle.sync({ direction: "push" });
-    expect(await reopened.loadSecrets()).toEqual([]);
-    const deleted = await storage.executeSql(
-      handle.id,
-      { statements: [{ sql: "SELECT ciphertext, nonce FROM secrets", params: [] }] },
-      ["read"]
-    );
-    expect(deleted.results[0]?.rows).toEqual([]);
-    await handle.sync({ direction: "push" });
-    const repeatedDelete = await storage.executeSql(
-      handle.id,
-      { statements: [{ sql: "SELECT ciphertext, nonce FROM secrets", params: [] }] },
-      ["read"]
-    );
-    expect(repeatedDelete.results[0]?.rows).toEqual([]);
-    expect(JSON.stringify(repeatedDelete)).not.toContain(password);
+    try {
+      const initial = await remoteSecrets(binding.id);
+      expect(initial).toEqual([
+        [
+          { type: "text", value: expect.stringMatching(/^[A-Za-z0-9+/]+=*$/) },
+          { type: "text", value: expect.stringMatching(/^[A-Za-z0-9+/]{16}$/) },
+        ],
+      ]);
+      await vault.close();
+      await expect(unlockVault("wrong-password", vault.id)).rejects.toThrow("Wrong password");
+      const reopened = await unlockVault(password, vault.id);
+      try {
+        expect(await reopened.loadLockSettings()).toEqual({ timeoutMinutes: 1 });
+        expect(await reopened.readItems()).toEqual({ folders: [folder], items: [item] });
+        const sync = await activateSqlSync(database, context, storage);
+        try {
+          await sync.sync();
+          expect(await remoteSecrets(binding.id)).toEqual(initial);
+          await reopened.mutateItems({
+            upsert: [{ ...item, folderId: folder.id, notes: changedNotes }],
+          });
+          await sync.sync();
+          const changed = await remoteSecrets(binding.id);
+          expect(changed).toHaveLength(1);
+          expect(changed).not.toEqual(initial);
+          await sync.sync();
+          expect(await remoteSecrets(binding.id)).toEqual(changed);
+          await reopened.deleteSecret(item.id);
+          await sync.sync();
+          expect(await remoteSecrets(binding.id)).toEqual([]);
+        } finally {
+          await sync.close();
+        }
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      await storage.deleteDatabase(binding.id);
+    }
   } finally {
-    await sdk.close();
-    await storage.deleteDatabase(resourceId);
+    await vault.close();
+    database.close();
   }
 });

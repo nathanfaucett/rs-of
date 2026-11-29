@@ -15,7 +15,6 @@ import fixtures from "../../storage-sync-client/src/wire-fixtures.json";
 import {
   activateSqlSync,
   BrowserSyncSDK,
-  createEstablishedSqlHandle,
   createSqlFirstUpload,
   createSqlMerge,
   createSqlResourceSync,
@@ -96,14 +95,10 @@ it("wraps an existing browser SQL database without opening storage or starting s
       creationEpoch: 0n,
       schemaFingerprint: new Uint8Array(32),
     };
-    const handle = createEstablishedSqlHandle(database, identity, {
+    const handle = createSqlResourceSync(database, identity, {
+      mode: "established",
       storageApiUrl: "https://node.test/storage",
       tokenProvider,
-    });
-    expect(handle.id).toBe(identity.storeId);
-    await expect(handle.execute("SELECT value FROM items")).resolves.toEqual({
-      columns: ["value"],
-      rows: [["local data"]],
     });
     await handle.close();
     const localClient = database.client();
@@ -148,7 +143,7 @@ it("keeps the original destination and token provider when caller inputs change"
       storageApiUrl: "https://node.test/storage",
       tokenProvider: () => "idp-token-é",
     };
-    const handle = createEstablishedSqlHandle(database, identity, options);
+    const handle = createSqlResourceSync(database, identity, { ...options, mode: "established" });
     identity.storeId = "44444444-4444-4444-4444-444444444444";
     identity.replicaId = "55555555-5555-5555-5555-555555555555";
     identity.creationEpoch = 1n;
@@ -161,7 +156,6 @@ it("keeps the original destination and token provider when caller inputs change"
       const { sent, url } = StalledSocket.latest;
       expect(url).toBe("wss://node.test/storage/sync/ws");
       expect(sent).toEqual([bytes(fixtures.hello), bytes(fixtures.attachBidirectional)]);
-      expect(handle.id).toBe("11111111-1111-1111-1111-111111111111");
     } finally {
       await handle.close();
     }
@@ -342,7 +336,14 @@ it("resumes only a valid binding for the exact verified destination after reopen
       "Invalid local Storage binding"
     );
     expect(storage.getStorageToken).not.toHaveBeenCalled();
-    expect(await reopened.replaceInitialRestoreTag(malformed, tag)).toBe(true);
+    const unsupported = new TextEncoder().encode(
+      JSON.stringify({ ...JSON.parse(new TextDecoder().decode(tag)), verification: ["vault"] })
+    );
+    expect(await reopened.replaceInitialRestoreTag(malformed, unsupported)).toBe(true);
+    await expect(readSqlSyncBinding(reopened)).rejects.toThrow("Invalid local Storage binding");
+    expect(await reopened.initialRestoreTag()).toEqual(unsupported);
+    expect(storage.getStorageToken).not.toHaveBeenCalled();
+    expect(await reopened.replaceInitialRestoreTag(unsupported, tag)).toBe(true);
     const sync = await activateSqlSync(reopened, context, storage);
     try {
       await expect(sync.sync()).rejects.toThrow("Could not obtain sync access token");

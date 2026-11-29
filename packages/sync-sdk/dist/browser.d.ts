@@ -1,5 +1,3 @@
-import { Database } from "@ofsdk/sql";
-import { type StoreIdentity, type SyncClientOptions } from "@ofsdk/storage-sync-client";
 import { type Observable } from "rxjs";
 import type { DatabaseHandle, SyncConfig, SyncSDK, SyncState } from "./core";
 export { SyncError } from "@ofsdk/storage-sync-client";
@@ -43,13 +41,6 @@ export declare class BrowserSyncSDK implements SyncSDK {
     };
     close(): Promise<void>;
 }
-/**
- * Wrap a caller-owned database for an established replica of the given Storage Resource.
- * This does not open storage, authorize, or start sync. Explicit `sync()` is bidirectional
- * and must not be used for first upload or to join independent histories. `close()`
- * stops this handle's sync without closing the original database.
- */
-export declare function createEstablishedSqlHandle(database: Database, identity: StoreIdentity, options: SyncClientOptions): DatabaseHandle;
 /** Create sync SDK instance for browser */
 export declare function createSync(config: SyncConfig): Promise<SyncSDK>;
 //# sourceMappingURL=browser.d.ts.map

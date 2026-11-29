@@ -55,7 +55,7 @@ CREATE INDEX IF NOT EXISTS idx_folders_vault ON folders(vault_id)
 
 /**
  * Ordered migration list for client.migrate().
- * Applied once on fresh install or after upgrade.
+ * Applied when the current database is initialized.
  */
 export const MIGRATIONS = [
   {
@@ -175,22 +175,7 @@ function encryptedRowParsers(timestamp: v.GenericSchema<string>) {
 
 export type EncryptedRowParsers = ReturnType<typeof encryptedRowParsers>;
 const isoTimestamp = v.pipe(v.string(), v.isoTimestamp());
-export const localEncryptedRows = encryptedRowParsers(isoTimestamp);
-// Convert the old SQL representation only in memory, never in retained history.
-export const sharedEncryptedRows = encryptedRowParsers(
-  v.union([
-    isoTimestamp,
-    v.pipe(
-      v.string(),
-      v.regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/),
-      v.transform((text) => `${text.replace(" ", "T")}Z`),
-      v.isoTimestamp()
-    ),
-  ])
-);
-// The legacy synced reader accepted timestamp text as stored, without ISO validation.
-export const syncedEncryptedRows = encryptedRowParsers(v.string());
-
+export const sharedEncryptedRows = encryptedRowParsers(isoTimestamp);
 /**
  * Helper to create DbValue parameter arrays for execute()
  */
@@ -200,8 +185,4 @@ export function dbParams(...values: string[]): Array<{ type: "text"; value: stri
 
 export function dbParam(value: string): { type: "text"; value: string } {
   return { type: "text", value };
-}
-
-export function dbInteger(value: number): { type: "integer"; value: string } {
-  return { type: "integer", value: String(value) };
 }

@@ -3,9 +3,9 @@ export const fixturePassword = "synthetic-master-password";
 export const fixturePlaintext = JSON.stringify({
   kind: "login",
   id: "12345678-1234-4234-8234-123456789abc",
-  name: "Synthetic legacy login",
+  name: "Synthetic login",
   username: "synthetic-user",
-  secret: "synthetic legacy encrypted content",
+  secret: "synthetic encrypted content",
   uris: [],
   notes: "",
   favorite: false,

@@ -45,9 +45,6 @@ export interface VaultHandleLike {
   /** Export encrypted backup */
   exportBackup(): Promise<string>;
 
-  /** Export pre-transition backup (for recovery) */
-  exportTransitionBackup?(): Promise<string>;
-
   /** Load lock settings */
   loadLockSettings(): Promise<LockSettings>;
 

@@ -1,5 +1,5 @@
 import { encodeSqlSyncBinding } from "@ofsdk/sync-sdk/browser";
-import { openSharedDatabase } from "$lib/vault/storage/migrate-to-shared";
+import { openSharedDatabase } from "$lib/vault/storage/shared-database";
 
 export async function writeCompetingBinding(owner: string) {
   const database = await openSharedDatabase();

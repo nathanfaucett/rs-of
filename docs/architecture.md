@@ -90,7 +90,11 @@ An OIDC token does not prove Device approval. Endpoint pairing does not grant Re
 
 A native Node may share one `ofnet` endpoint and router. `ofnet` supplies transport mechanics; services supply authenticated Installation/Device binding and protocol-specific Resource adapters. HTTPS and WebSocket paths follow the same separation.
 
-Local commit notifications are not durable remote replay. Applications must provide authorized transport and remote delivery or explicit reconciliation. Earlier committed progress can survive a later failed session. Mesh forwarding does not provide transparent multihop SQL, KV, or filesystem synchronization.
+Applications own their local data handles, data format, application validation, and User consent. Persistence facades own local data and history reconciliation. At that boundary, a sync adapter supplies authorized transport and coordinates remote exchange. Product Applications do not each implement transport or remote reconciliation.
+
+For browser SQL, `@ofsdk/sync-sdk` uses the caller's verified sign-in context, stable logical key, and Storage capability. It owns exact Resource discovery and registration, local binding, guarded transfer and publication recovery, and active sync scheduling. Storage still authorizes Resource access and enforces Selection. Device owns approval and the Device configuration used for Selection. Password Manager owns vault encryption, validation, and consent; it does not pass passwords or decrypted records to the SDK. Resource IDs stay within sync and administrative contracts.
+
+Local commit notifications are not durable remote replay. Earlier committed progress can survive a later failed session. Mesh forwarding does not provide transparent multihop SQL, KV, or filesystem synchronization.
 
 ## Source ownership
 

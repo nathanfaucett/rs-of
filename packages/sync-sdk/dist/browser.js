@@ -60,7 +60,7 @@ export class BrowserSyncSDK {
         const dbHandle = new BrowserDatabaseHandle(database, { ...handle.identity, creationEpoch: 0n, schemaFingerprint: new Uint8Array(32) }, {
             storageApiUrl: apiUrl,
             tokenProvider: () => getStorageToken("storage:sync", ["read", "write"]),
-        }, true);
+        });
         this.databases.set(cacheKey, dbHandle);
         return dbHandle;
     }
@@ -91,15 +91,6 @@ export class BrowserSyncSDK {
         this._globalState$.complete();
     }
 }
-/**
- * Wrap a caller-owned database for an established replica of the given Storage Resource.
- * This does not open storage, authorize, or start sync. Explicit `sync()` is bidirectional
- * and must not be used for first upload or to join independent histories. `close()`
- * stops this handle's sync without closing the original database.
- */
-export function createEstablishedSqlHandle(database, identity, options) {
-    return new BrowserDatabaseHandle(database, identity, options, false);
-}
 /** Browser SQL database handle */
 class BrowserDatabaseHandle {
     _changes$ = new Subject();
@@ -113,8 +104,7 @@ class BrowserDatabaseHandle {
     database;
     identity;
     options;
-    ownsDatabase;
-    constructor(database, identity, options, ownsDatabase) {
+    constructor(database, identity, options) {
         this.database = database;
         this.identity = {
             storeId: identity.storeId,
@@ -123,7 +113,6 @@ class BrowserDatabaseHandle {
             schemaFingerprint: new Uint8Array(identity.schemaFingerprint),
         };
         this.options = { storageApiUrl: options.storageApiUrl, tokenProvider: options.tokenProvider };
-        this.ownsDatabase = ownsDatabase;
     }
     get id() {
         return this.identity.storeId;
@@ -167,8 +156,7 @@ class BrowserDatabaseHandle {
             return;
         this.closed = true;
         await this.lifecycle?.close();
-        if (this.ownsDatabase)
-            this.database.close();
+        this.database.close();
         this._changes$.complete();
         this._state$.complete();
     }

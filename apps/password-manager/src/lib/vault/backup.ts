@@ -2,7 +2,6 @@ import type { Client, Row } from "@ofsdk/sql";
 import * as v from "valibot";
 import { type Folder, FolderSchema, validateItemSnapshot } from "./folder";
 import { decryptLockSettings } from "./lock";
-import { transitionLogin } from "./secrets/legacy-login";
 import { type Secret, SecretSchema } from "./secrets/secret";
 import {
   decrypt,
@@ -13,8 +12,8 @@ import {
   toBase64,
   verifyAuthentication,
 } from "./storage/crypto";
-import { getSharedClient } from "./storage/migrate-to-shared";
-import { dbParam, dbParams, localEncryptedRows, parseVaultRow } from "./storage/schema";
+import { dbParam, dbParams, parseVaultRow, sharedEncryptedRows } from "./storage/schema";
+import { getSharedClient } from "./storage/shared-database";
 import { createVaultRegistry, type VaultIdentity } from "./storage/VaultRegistry";
 
 export const BACKUP_MAX_BYTES = 16 * 1024 * 1024;
@@ -41,11 +40,12 @@ const recordSchema = v.strictObject({
   updatedAt: date,
 });
 const payloadSchema = v.strictObject({
-  folders: v.optional(v.pipe(v.array(recordSchema), v.maxLength(MAX_RECORDS))),
+  folders: v.pipe(v.array(recordSchema), v.maxLength(MAX_RECORDS)),
 
   lockSettings: v.optional(v.nullable(text)),
-  itemFormat: v.optional(v.literal(2)),
-  transitionBackup: v.optional(v.nullable(text)),
+  itemFormat: v.literal(2),
+  // Current backups write this field as null.
+  transitionBackup: v.null(),
   meta: metaSchema,
   authentication: text,
   name: v.pipe(
@@ -57,7 +57,7 @@ const payloadSchema = v.strictObject({
 type BackupPayload = v.InferOutput<typeof payloadSchema>;
 const envelopeSchema = v.strictObject({
   format: v.literal(FORMAT),
-  version: v.picklist([1, 2, 3]),
+  version: v.literal(3),
   kdf: v.strictObject({
     name: v.literal("PBKDF2"),
     hash: v.literal("SHA-512"),
@@ -84,18 +84,12 @@ function aad(salt: string, version: number): Uint8Array<ArrayBuffer> {
 
 async function validatePayload(key: CryptoKey, input: unknown): Promise<BackupPayload> {
   const payload = v.parse(payloadSchema, input);
-  if (payload.itemFormat === 2 && !Object.hasOwn(payload, "transitionBackup")) throw invalid();
   bytes(payload.meta.salt, 16);
   bytes(payload.meta.iv, 12);
   await verifyAuthentication(key, payload.meta, payload.authentication);
   await decryptLockSettings(key, payload.meta.id, payload.lockSettings ?? null);
-  if (payload.transitionBackup != null) {
-    if (payload.itemFormat !== 2) throw invalid();
-    await validateTransitionBackup(key, payload, payload.transitionBackup);
-  }
-  if (payload.folders !== undefined && payload.itemFormat !== 2) throw invalid();
   const folders: Folder[] = [];
-  for (const record of payload.folders ?? []) {
+  for (const record of payload.folders) {
     bytes(record.nonce, 12);
     bytes(record.ciphertext);
     const folder = v.parse(
@@ -113,54 +107,18 @@ async function validatePayload(key: CryptoKey, input: unknown): Promise<BackupPa
     bytes(record.nonce, 12);
     bytes(record.ciphertext);
     const plaintext = await decrypt(key, record.ciphertext, record.nonce);
-    const logical =
-      payload.itemFormat === 2
-        ? v.parse(SecretSchema, JSON.parse(plaintext))
-        : transitionLogin(JSON.parse(plaintext));
+    const logical = v.parse(SecretSchema, JSON.parse(plaintext));
     if (logical.id !== record.id) throw invalid();
     items.push(logical);
   }
-  if (payload.folders !== undefined) validateItemSnapshot({ items, folders });
+  validateItemSnapshot({ items, folders });
   return payload;
-}
-
-export async function validateTransitionBackup(
-  key: CryptoKey,
-  current: Pick<BackupPayload, "meta" | "authentication">,
-  backup: string
-): Promise<void> {
-  try {
-    if (new TextEncoder().encode(backup).byteLength > BACKUP_MAX_BYTES) throw invalid();
-    const envelope = v.parse(envelopeSchema, JSON.parse(backup));
-    if (envelope.version !== 1 || envelope.kdf.salt !== current.meta.salt) throw invalid();
-    bytes(envelope.nonce, 12);
-    bytes(envelope.ciphertext);
-    const source = JSON.parse(
-      await decrypt(key, envelope.ciphertext, envelope.nonce, aad(envelope.kdf.salt, 1))
-    );
-    if (
-      source.itemFormat !== undefined ||
-      source.transitionBackup !== undefined ||
-      source.folders !== undefined
-    )
-      throw invalid();
-    const recovery = await validatePayload(key, source);
-    if (
-      JSON.stringify(recovery.meta) !== JSON.stringify(current.meta) ||
-      recovery.authentication !== current.authentication
-    )
-      throw invalid();
-  } catch {
-    throw new Error(
-      "Cannot validate the pre-transition backup. Keep the original source database and use a verified external backup. Do not clear browser data."
-    );
-  }
 }
 
 export async function encodeBackup(key: CryptoKey, input: BackupPayload): Promise<string> {
   try {
     const payload = await validatePayload(key, input);
-    const version = payload.folders !== undefined ? 3 : payload.itemFormat === 2 ? 2 : 1;
+    const version = 3;
     const encrypted = await encrypt(key, JSON.stringify(payload), aad(payload.meta.salt, version));
     const backup = JSON.stringify({
       format: FORMAT,
@@ -210,13 +168,7 @@ export async function prepareBackupRestore(
       aad(envelope.kdf.salt, envelope.version)
     );
     payload = await validatePayload(key, JSON.parse(plaintext));
-    if (
-      payload.meta.salt !== envelope.kdf.salt ||
-      envelope.version >= 2 !== (payload.itemFormat === 2) ||
-      (envelope.version === 3) !== (payload.folders !== undefined)
-    )
-      throw invalid();
-    if (envelope.version === 1 && payload.transitionBackup !== undefined) throw invalid();
+    if (payload.meta.salt !== envelope.kdf.salt) throw invalid();
   } catch {
     throw new Error(
       "Wrong password or invalid encrypted backup. Check the password, complete file, supported version, and 16 MiB / 10,000 record limit. Nothing was restored."
@@ -290,7 +242,7 @@ async function verifySharedDb(
   // Verify secrets
   const secretsResults = await client.execute(
     `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ?`,
-    localEncryptedRows.parseItemRow,
+    sharedEncryptedRows.parseItemRow,
     [dbParam(vaultId)]
   );
   const expectedRecords = [...payload.secrets]
@@ -316,10 +268,10 @@ async function verifySharedDb(
   // Verify folders
   const foldersResults = await client.execute(
     `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ?`,
-    localEncryptedRows.parseItemRow,
+    sharedEncryptedRows.parseItemRow,
     [dbParam(vaultId)]
   );
-  const expectedFolders = [...(payload.folders ?? [])]
+  const expectedFolders = [...payload.folders]
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .map((record) => ({
       id: record.id,
@@ -342,7 +294,7 @@ async function verifySharedDb(
   // Verify lock settings
   const lockResults = await client.execute(
     `SELECT vault_id, ciphertext, nonce, updated_at FROM lock_settings WHERE vault_id = ?`,
-    localEncryptedRows.parseLockSettingsRow,
+    sharedEncryptedRows.parseLockSettingsRow,
     [dbParam(vaultId)]
   );
   if (lockResults[0]) {
@@ -356,11 +308,7 @@ async function verifySharedDb(
   await verifyAuthentication(key, payload.meta, payload.authentication);
 }
 
-export async function stageVault(
-  vaultId: string,
-  key: CryptoKey,
-  payload: BackupPayload
-): Promise<void> {
+async function stageVault(vaultId: string, key: CryptoKey, payload: BackupPayload): Promise<void> {
   const client = await getSharedClient();
 
   try {
@@ -405,7 +353,7 @@ export async function stageVault(
       }
 
       // Insert folders
-      for (const record of payload.folders ?? []) {
+      for (const record of payload.folders) {
         await tx.executeRaw(
           `INSERT INTO folders (id, vault_id, ciphertext, nonce, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
           dbParams(

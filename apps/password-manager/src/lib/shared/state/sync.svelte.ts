@@ -3,9 +3,7 @@ import {
   createSqlFirstUpload,
   createSqlMerge,
   createSqlRestore,
-  encodeSqlSyncBinding,
   hasPendingSqlMerge,
-  InvalidSqlSyncBindingError,
   readSqlSyncBinding,
   type SqlMergeApproval,
   type SqlResourceSync,
@@ -14,19 +12,14 @@ import {
   sqlSyncNamespace,
 } from "@ofsdk/sync-sdk/browser";
 import { authState } from "$lib/auth/auth.svelte";
-import type { VaultHandle } from "$lib/vault/encrypted-vault";
 import { vaultHistoryRecords } from "$lib/vault/history-records";
-import {
-  hasLegacyLocalVaults,
-  openSharedDatabase,
-  SHARED_DB_NAME,
-} from "$lib/vault/storage/migrate-to-shared";
+import { openSharedDatabase, SHARED_DB_NAME } from "$lib/vault/storage/shared-database";
 import { validateVaultDatabase } from "$lib/vault/storage/validate-vault-database";
 import { StorageClient } from "../../../../../../packages/storage-client/src/index";
 
 type Session = NonNullable<typeof authState.session>;
 
-type Exchange = { controller: AbortController; sync?: SqlResourceSync };
+type Exchange = { controller: AbortController };
 let active: Exchange | undefined;
 const bindingLock = `${SHARED_DB_NAME}:storage-binding`;
 const bindingTimeout = 2_000;
@@ -83,13 +76,6 @@ function namespace(session: Session) {
   return sqlSyncNamespace(syncDestination(session));
 }
 
-async function readBinding(database: Database) {
-  const record = await readSqlSyncBinding(database);
-  return (
-    record && { ...record, revision: record.confirmationId, legacyVaults: record.verification }
-  );
-}
-
 let reviewedUpload:
   | { session: Session; upload: ReturnType<typeof createSqlFirstUpload> }
   | undefined;
@@ -112,8 +98,6 @@ function firstUpload(session: Session) {
       databaseName: SHARED_DB_NAME,
       async checkLocal() {
         if (hasPendingSqlMerge(SHARED_DB_NAME)) throw new Error("Resolve the pending merge first.");
-        if (await hasLegacyLocalVaults())
-          throw new Error("Unlock the older local vaults before uploading this database.");
       },
     }
   );
@@ -121,42 +105,11 @@ function firstUpload(session: Session) {
   return upload;
 }
 
-async function verifyUpgradedVault(vault: VaultHandle) {
-  const database = await openSharedDatabase();
-  try {
-    const record = await readBinding(database).catch((cause: unknown) => {
-      if (cause instanceof InvalidSqlSyncBindingError) return undefined;
-      throw cause;
-    });
-    if (!record) return;
-    if (!record.legacyVaults.includes(vault.id)) return;
-    await vault.readItems();
-    await navigator.locks.request(bindingLock, async () => {
-      const current = await readBinding(database);
-      if (!current || current.revision !== record.revision)
-        throw new Error("The Storage binding changed. Unlock again to verify the upgraded vault.");
-      if (!current.legacyVaults.includes(vault.id)) return;
-      const saved = await database.replaceInitialRestoreTag(
-        current.tag,
-        encodeSqlSyncBinding({
-          namespace: current.namespace,
-          id: current.id,
-          confirmationId: current.revision,
-          verification: current.legacyVaults.filter((id) => id !== vault.id),
-        })
-      );
-      if (!saved) throw new Error("Could not save upgrade verification. Unlock again to retry.");
-    });
-  } finally {
-    database.close();
-  }
-}
-
 async function getBinding(expected: Session) {
   const owner = namespace(expected);
   const database = await openSharedDatabase();
   try {
-    const record = await readBinding(database);
+    const record = await readSqlSyncBinding(database);
     if (!record) {
       const merge = currentMerge(expected).pending();
       if (merge) return merge;
@@ -165,10 +118,7 @@ async function getBinding(expected: Session) {
         : ({ status: "unbound" } as const);
     }
     if (record.namespace !== owner) return { status: "different-account" } as const;
-    return {
-      status: "bound",
-      unverified: record.legacyVaults.length,
-    } as const;
+    return { status: "bound" } as const;
   } finally {
     database.close();
   }
@@ -191,17 +141,14 @@ function freshRestore(expected: Session) {
       async checkLocal() {
         if (hasPendingSqlMerge(SHARED_DB_NAME) || firstUpload(expected).hasPendingSave())
           throw new Error("Resolve the pending operation first.");
-        if (await hasLegacyLocalVaults())
-          throw new Error("Unlock the older local vaults before restoring this database.");
       },
-      validate: (stage) => validateVaultDatabase(stage, true, false),
+      validate: validateVaultDatabase,
     }
   );
 }
 
 type RestoreInspection =
   | { mode: "restore"; approval: SqlRestoreApproval }
-  | { mode: "legacy" }
   | { mode: "merge"; approval: SqlMergeApproval };
 
 function currentMerge(expected: Session) {
@@ -219,12 +166,10 @@ function currentMerge(expected: Session) {
       creationKey,
       databaseName: SHARED_DB_NAME,
       records: vaultHistoryRecords,
-      validate: (stage) => validateVaultDatabase(stage, true, false),
+      validate: validateVaultDatabase,
       async checkLocal() {
         if (firstUpload(expected).hasPendingSave())
           throw new Error("Resolve the pending upload first.");
-        if (await hasLegacyLocalVaults())
-          throw new Error("Unlock the older local vaults before merging this database.");
       },
     }
   );
@@ -232,10 +177,9 @@ function currentMerge(expected: Session) {
 
 async function inspectRestore(expected: Session): Promise<RestoreInspection | undefined> {
   return withExchange(expected, async (database, signal) => {
-    if (await readBinding(database))
+    if (await readSqlSyncBinding(database))
       throw new Error("This database already has a Storage destination.");
     if (hasPendingSqlMerge(SHARED_DB_NAME)) throw new Error("A merge is already pending.");
-    if (await hasLegacyLocalVaults()) return { mode: "legacy" };
     if (await database.initialRestoreIsEligible()) {
       const approval = await freshRestore(expected).review(signal);
       return approval && { mode: "restore", approval };
@@ -338,7 +282,7 @@ function cancelExchange() {
     });
     closingAttachment = closed;
   }
-  return Promise.all([active?.sync?.close(), closingAttachment]);
+  return closingAttachment;
 }
 
 function watchDetach() {
@@ -355,10 +299,10 @@ function attachmentPermission(expected: Session, revision: string) {
   return JSON.stringify([1, expected.loginState, revision]);
 }
 
-function isAttached(binding: { namespace: string; revision: string }, expected: Session) {
+function isAttached(binding: { namespace: string; confirmationId: string }, expected: Session) {
   const key = attachmentKey(binding.namespace);
   try {
-    return localStorage.getItem(key) === attachmentPermission(expected, binding.revision);
+    return localStorage.getItem(key) === attachmentPermission(expected, binding.confirmationId);
   } catch {
     return false;
   }
@@ -403,20 +347,16 @@ async function setDetached(expected: Session, detached: boolean) {
     await navigator.locks.request(bindingLock, { signal }, async () => {
       const database = await openSharedDatabase();
       try {
-        const record = await readBinding(database);
+        const record = await readSqlSyncBinding(database);
         signal.throwIfAborted();
         if (!authState.hasVerifiedToken(expected)) throw new Error("Sign-in session changed.");
         if (!record || record.namespace !== namespace(expected))
           throw new Error("The Storage binding changed. Check the destination before reattaching.");
-        if (record.legacyVaults.length)
-          throw new Error(
-            "Unlock each upgraded vault to verify its contents before reattaching sync."
-          );
         const checkActive = () =>
           authState.hasVerifiedToken(expected) && isAttached(record, expected);
         const client = storageAccess(expected, checkActive);
         // Saved permission alone is never authority to start in a new runtime.
-        attach(expected, record.revision);
+        attach(expected, record.confirmationId);
         let sync: SqlResourceSync | undefined;
         sync = await activateSqlSync(
           database,
@@ -465,7 +405,6 @@ async function closeSync(): Promise<void> {
 export const syncStateModule = {
   closeSync,
   inspectRestore,
-  verifyUpgradedVault,
   mergeDatabases,
   resolvePendingMerge,
   getBinding,

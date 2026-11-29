@@ -5,8 +5,8 @@ import {
   type VaultDatabase,
   type VaultHandle,
 } from "./encrypted-vault";
-import { getSharedClient, openSharedDatabase } from "./storage/migrate-to-shared";
 import { dbParams, parseVaultRow, sharedEncryptedRows } from "./storage/schema";
+import { getSharedClient, openSharedDatabase } from "./storage/shared-database";
 import { createVaultRegistry, type VaultIdentity } from "./storage/VaultRegistry";
 
 export function localDatabase(client: Client, ownsClient = false): VaultDatabase {

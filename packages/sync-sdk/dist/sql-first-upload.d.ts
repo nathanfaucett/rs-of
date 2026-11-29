@@ -16,7 +16,7 @@ type Binding = {
     namespace: string;
     id: string;
     confirmationId: string;
-    verification: string[];
+    verification: [];
 };
 export declare function sqlSyncNamespace({ issuer, storage, application, subject }: SqlSyncDestination): string;
 export declare function encodeSqlSyncBinding(binding: Binding): Uint8Array;
@@ -28,7 +28,7 @@ export declare function readSqlSyncBinding(database: Database): Promise<{
     namespace: string;
     id: string;
     confirmationId: string;
-    verification: string[];
+    verification: [];
 } | undefined>;
 export declare class BindingSaveError extends Error {
 }
