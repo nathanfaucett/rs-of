@@ -1,6 +1,7 @@
 # SDK-owned Resource sync and recovery
 
 Status: ready-for-agent
+Work status: resolved
 
 Advances [M2 and M3 of the product goal](../../docs/goal.md#milestones). Applies the same ownership rules to future M4 adapters without adding browser KV or filesystem replication.
 
