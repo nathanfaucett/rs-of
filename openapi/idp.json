@@ -1671,6 +1671,61 @@
         ]
       }
     },
+    "/applications/{application_id}/clients": {
+      "get": {
+        "operationId": "list_application_clients",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ClientRegistration"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Application Clients"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ]
+      }
+    },
     "/clients/{client_id}/keys": {
       "delete": {
         "operationId": "revoke_client_keys",

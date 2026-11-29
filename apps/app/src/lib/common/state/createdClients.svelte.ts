@@ -1,6 +1,6 @@
 import type { ClientRegistration } from "@ofsdk/idp-client";
 
-type CreatedClient = Pick<
+export type CreatedClient = Pick<
   ClientRegistration,
   "clientName" | "profile" | "tokenEndpointAuthMethod"
 > & {
@@ -9,7 +9,7 @@ type CreatedClient = Pick<
 };
 
 let clients = $state.raw<CreatedClient[]>([]);
-let generation = 0;
+let generation = $state(0);
 
 export const createdClients = {
   get generation() {
@@ -25,7 +25,13 @@ export const createdClients = {
     if (clientId)
       clients = [
         ...clients,
-        { applicationId, clientId, clientName, profile, tokenEndpointAuthMethod },
+        {
+          applicationId,
+          clientId,
+          clientName,
+          profile,
+          tokenEndpointAuthMethod,
+        },
       ];
   },
   remove(clientId: string) {

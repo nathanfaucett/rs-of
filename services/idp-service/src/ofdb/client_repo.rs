@@ -433,6 +433,42 @@ where
         clippy::significant_drop_tightening,
         reason = "rollback consumes the transaction and releases it immediately"
     )]
+    async fn list_client_registrations(
+        &self,
+        application_id: Id,
+        offset: u32,
+        limit: u32,
+    ) -> RepoResult<Vec<Client>> {
+        let mut transaction = self.engine.transaction().await.map_err(db_error)?;
+        let result = async {
+            let mut clients = Self::registrations(
+                &mut transaction,
+                Some(equals("application_id", Value::Uuid(application_id))),
+            )
+            .await?
+            .into_iter()
+            .map(|(client, _)| client)
+            .collect::<Vec<_>>();
+            clients.sort_by_key(|client| client.id);
+            let clients = clients
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect::<Vec<_>>();
+            for client in &clients {
+                Self::ensure_clear_in(&mut transaction, client.id).await?;
+            }
+            Ok(clients)
+        }
+        .await;
+        let rollback = transaction.rollback().await.map_err(db_error);
+        result.and_then(|clients| rollback.map(|()| clients))
+    }
+
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "rollback consumes the transaction and releases it immediately"
+    )]
     async fn list_clients(&self, offset: u32, limit: u32) -> RepoResult<Vec<Client>> {
         let mut transaction = self.engine.transaction().await.map_err(db_error)?;
         let result = async {

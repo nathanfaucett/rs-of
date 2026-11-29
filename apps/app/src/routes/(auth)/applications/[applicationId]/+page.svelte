@@ -1,6 +1,7 @@
 <script lang="ts">
     import {
         ClientProfile,
+        type ClientRegistration,
         ClientType,
         GrantType,
         ResponseType,
@@ -11,12 +12,16 @@
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
     import Modal from "$lib/common/components/Modal.svelte";
-    import { createdClients } from "$lib/common/state/createdClients.svelte";
+    import {
+        type CreatedClient,
+        createdClients,
+    } from "$lib/common/state/createdClients.svelte";
     import {
         type Application,
         idpAdministration,
     } from "$lib/common/state/idpAdministration";
     import { idpApi } from "$lib/common/state/idpClient.svelte";
+    import { managementPolicyError } from "$lib/common/state/managementPolicyError";
     import { notifications } from "$lib/common/state/notifications.svelte";
     import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 
@@ -52,11 +57,66 @@
     let allowedScopesText = $state("");
     let profile = $state(ClientProfile.WebApplication);
 
-    const applicationClients = $derived(
-        createdClients.forApplication(applicationId),
-    );
+    let persistedClients = $state.raw<CreatedClient[]>([]);
+    let clientsLoading = $state(true);
+    let clientsError = $state<string | null>(null);
+    const applicationClients = $derived.by(() => {
+        const clients = new Map<string, CreatedClient>();
+        for (const client of persistedClients) {
+            clients.set(client.clientId, client);
+        }
+        for (const client of createdClients.forApplication(applicationId)) {
+            if (!clients.has(client.clientId)) {
+                clients.set(client.clientId, client);
+            }
+        }
+        return [...clients.values()];
+    });
 
     let readableClientIds = $state.raw(new Set<string>());
+
+    async function loadClients(generation = createdClients.generation) {
+        clientsLoading = true;
+        clientsError = null;
+        try {
+            const result: ClientRegistration[] = [];
+            for (let offset = 0; ; offset += 100) {
+                const page = await idpApi.listApplicationClients({
+                    applicationId,
+                    offset,
+                    limit: 100,
+                });
+                if (generation !== createdClients.generation) return;
+                result.push(...page);
+                if (page.length < 100) break;
+            }
+            persistedClients = result.flatMap(
+                ({ clientId, clientName, profile, tokenEndpointAuthMethod }) =>
+                    clientId
+                        ? [
+                              {
+                                  applicationId,
+                                  clientId,
+                                  clientName,
+                                  profile,
+                                  tokenEndpointAuthMethod,
+                              },
+                          ]
+                        : [],
+            );
+            readableClientIds = new Set(
+                persistedClients.map((client) => client.clientId),
+            );
+        } catch (cause) {
+            if (generation !== createdClients.generation) return;
+            console.error(cause);
+            clientsError = managementPolicyError(cause, "list clients");
+        } finally {
+            if (generation === createdClients.generation) {
+                clientsLoading = false;
+            }
+        }
+    }
 
     async function checkClientRead(clientId: string, generation: number) {
         try {
@@ -210,6 +270,7 @@
             resetClientForm();
             createClientModalRef.close();
             notifications.add("Client created", "success");
+            await loadClients(generation);
             if (created.clientId)
                 void checkClientRead(created.clientId, generation);
         } catch (cause) {
@@ -221,14 +282,15 @@
         }
     }
 
+    $effect(() => {
+        const generation = createdClients.generation;
+        persistedClients = [];
+        readableClientIds = new Set();
+        void loadClients(generation);
+    });
+
     onMount(() => {
-        void loadApplication().then(async () => {
-            const generation = createdClients.generation;
-            for (const client of applicationClients) {
-                if (generation !== createdClients.generation) break;
-                await checkClientRead(client.clientId, generation);
-            }
-        });
+        void loadApplication();
     });
 </script>
 
@@ -301,18 +363,25 @@
         {/snippet}
         <Card
             title="Clients"
-            description="Register a public OAuth Client for this application."
+            description="Registered OAuth Clients for this application."
             actions={clientActions}
         >
-            <p>
-                This list shows only clients created here during this session.
-                Reloading clears this list, not the registrations. Save the
-                client IDs to <a href={resolve("/clients")}>
-                    look up a client by ID
-                </a> later. To open a registration, sign in through this application
-                with client read permission.
-            </p>
-            {#if applicationClients.length > 0}
+            {#if clientsError}
+                <Alert tone="danger">{clientsError}</Alert>
+                <button
+                    class="btn btn-secondary btn-md"
+                    type="button"
+                    onclick={() => loadClients()}
+                    disabled={clientsLoading}
+                >
+                    Retry
+                </button>
+            {/if}
+            {#if clientsLoading && applicationClients.length === 0}
+                <Card tone="subtle">Loading clients...</Card>
+            {:else if applicationClients.length === 0 && !clientsError}
+                <Card tone="subtle">No clients found.</Card>
+            {:else if applicationClients.length > 0}
                 <div
                     class="overflow-x-auto rounded-card border border-line bg-surface"
                 >

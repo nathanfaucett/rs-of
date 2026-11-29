@@ -4,6 +4,7 @@ use axum::{
 };
 use of_model::id::Id;
 use of_model::idp::contract::application_registration::ApplicationRegistration;
+use of_model::idp::contract::client_registration::ClientRegistration;
 use of_model::idp::contract::error_code::ErrorCode;
 use of_model::idp::contract::error_response::ErrorResponse;
 use of_model::idp::contract::permission_evaluation::IdentityAction;
@@ -21,8 +22,10 @@ use of_model::server::idp::administration::{
 
 use crate::router::{
     middleware::{
-        authorization::StandardAuthorization, identity_administration::require_identity_permission,
+        authorization::StandardAuthorization,
+        identity_administration::{infrastructure_client, require_identity_permission},
     },
+    routes::oauth2::register::client_target,
     state::RouterState,
 };
 
@@ -39,6 +42,40 @@ async fn require(
         PermissionTarget::Installation { resource },
     )
     .await
+}
+
+async fn require_client_read(
+    state: &RouterState,
+    actor: &StandardAuthorization,
+    application_id: Id,
+    infrastructure: bool,
+) -> Result<(), ErrorResponse> {
+    let action = if infrastructure {
+        IdentityAction::InfrastructureClientsRead
+    } else {
+        IdentityAction::ClientsRead
+    };
+    require_identity_permission(
+        state,
+        actor,
+        action,
+        client_target(application_id, infrastructure, None),
+    )
+    .await
+}
+
+async fn require_empty_client_list_read(
+    state: &RouterState,
+    actor: &StandardAuthorization,
+    application_id: Id,
+) -> Result<(), ErrorResponse> {
+    match require_client_read(state, actor, application_id, false).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.error == ErrorCode::AccessDenied => {
+            require_client_read(state, actor, application_id, true).await
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[utoipa::path(get, path = "/applications", params(Page),
@@ -61,6 +98,35 @@ pub(crate) async fn list_applications(
             .list_applications(page.offset, page.limit.clamp(1, 100))
             .await?,
     ))
+}
+
+#[utoipa::path(get, path = "/applications/{application_id}/clients",
+    params(("application_id" = String, Path), Page),
+    responses((status = 200, description = "Application Clients", body = [ClientRegistration])),
+    security(("authorization" = [])))]
+pub(crate) async fn list_application_clients(
+    State(state): State<RouterState>,
+    Path(application_id): Path<Id>,
+    actor: StandardAuthorization,
+    Query(page): Query<Page>,
+) -> Result<Json<Vec<ClientRegistration>>, ErrorResponse> {
+    let clients = state
+        .oauth2_service
+        .list_application_clients(application_id, page.offset, page.limit.clamp(1, 100))
+        .await?;
+    if clients.is_empty() {
+        require_empty_client_list_read(&state, &actor, application_id).await?;
+    } else {
+        for infrastructure in [false, true] {
+            if clients
+                .iter()
+                .any(|client| infrastructure_client(client) == infrastructure)
+            {
+                require_client_read(&state, &actor, application_id, infrastructure).await?;
+            }
+        }
+    }
+    Ok(Json(clients))
 }
 
 #[utoipa::path(post, path = "/applications", request_body = ApplicationRegistration,
@@ -422,3 +488,7 @@ pub(crate) async fn list_client_keys(
         state.oauth2_service.list_client_keys(&client_id).await?,
     ))
 }
+
+#[cfg(test)]
+#[path = "administration_tests.rs"]
+mod tests;

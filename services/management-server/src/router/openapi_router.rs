@@ -17,8 +17,8 @@ use super::routes::permissions::{
 };
 use super::routes::roles::{
     __path_assign_role_to_user, __path_create_role, __path_delete_role, __path_list_roles,
-    __path_list_user_roles, __path_revoke_role_from_user, assign_role_to_user, create_role,
-    delete_role, list_roles, list_user_roles, revoke_role_from_user,
+    __path_list_user_roles, __path_revoke_role_from_user, __path_update_role, assign_role_to_user,
+    create_role, delete_role, list_roles, list_user_roles, revoke_role_from_user, update_role,
 };
 use super::routes::users::{
     __path_list_user_roles_across_applications, list_user_roles_across_applications,
@@ -40,6 +40,7 @@ fn routes() -> OpenApiRouter<RouterState> {
         .routes(routes!(evaluate_permission))
         .routes(routes!(list_roles))
         .routes(routes!(create_role))
+        .routes(routes!(update_role))
         .routes(routes!(delete_role))
         .routes(routes!(list_user_roles))
         .routes(routes!(assign_role_to_user))
@@ -127,10 +128,10 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(
                 operations.len(),
-                17,
+                18,
                 "complete Management operation inventory"
             );
-            assert_eq!(operations.iter().collect::<BTreeSet<_>>().len(), 17);
+            assert_eq!(operations.iter().collect::<BTreeSet<_>>().len(), 18);
             assert!(document["paths"]["/openapi.json"]["get"]["operationId"].is_string());
             let mut registered_paths = paths.clone();
             registered_paths.remove("/openapi.json");

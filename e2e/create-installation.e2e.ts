@@ -513,12 +513,37 @@ nodeTest(
       "idp.clients.update",
       "idp.clients.delete",
     ])
-      await expect(page.getByRole("cell", { name: permission, exact: true })).toHaveCount(2);
+      await expect(page.getByRole("cell", { name: permission, exact: true })).toHaveCount(1);
+    const adminRole = page.getByRole("row").filter({
+      has: page.getByRole("cell", { name: "admin", exact: true }),
+    });
+    await adminRole.getByRole("button", { name: "Edit", exact: true }).click();
+    const editRole = page.getByRole("dialog", {
+      name: "Edit Role",
+      exact: true,
+    });
+    for (const permission of [
+      "idp.clients.read",
+      "idp.clients.create",
+      "idp.clients.update",
+      "idp.clients.delete",
+    ])
+      await expect(editRole.getByRole("checkbox", { name: permission, exact: true })).toBeChecked();
+    await editRole.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(
+      page.getByRole("link", {
+        name: ready.login_client.client_id,
+        exact: true,
+      })
+    ).toBeVisible();
     await page.goto(`${app}/users`);
     await page.getByRole("row").filter({ hasText: username }).getByRole("link").first().click();
     const assignedRoles = page.getByRole("table");
     await expect(
-      assignedRoles.getByRole("cell", { name: "Installation", exact: true })
+      assignedRoles.getByRole("cell", {
+        name: "Installation-wide",
+        exact: true,
+      })
     ).toBeVisible();
     await expect(assignedRoles.getByRole("cell", { name: "idp", exact: true })).toBeVisible();
     await expect(assignedRoles.getByRole("cell", { name: "admin", exact: true })).toHaveCount(2);
@@ -573,10 +598,18 @@ nodeTest(
     await pmPage.getByRole("button", { name: "Lock vault" }).click();
     const vault = pmPage.getByRole("button", { name: new RegExp(localVault) });
     await expect(vault).toContainText(`ID: ${vaultId}`);
-    const connect = pmPage.getByRole("button", { name: "Connect local database" });
-    const destination = pmPage.getByRole("region", { name: "Confirm sync destination" });
-    const confirm = destination.getByRole("button", { name: "Confirm and upload" });
-    const retry = destination.getByRole("button", { name: "Retry first upload" });
+    const connect = pmPage.getByRole("button", {
+      name: "Connect local database",
+    });
+    const destination = pmPage.getByRole("region", {
+      name: "Confirm sync destination",
+    });
+    const confirm = destination.getByRole("button", {
+      name: "Confirm and upload",
+    });
+    const retry = destination.getByRole("button", {
+      name: "Retry first upload",
+    });
     await connect.click();
     await expect(destination).toContainText(idp);
     await expect(destination).toContainText(user.sub);
@@ -665,7 +698,11 @@ nodeTest(
       loginState: expect.any(String),
       clientId: expect.any(String),
       creationKey: "password-manager-local-v1",
-      binding: { id: resourceId, confirmationId: expect.any(String), verification: [] },
+      binding: {
+        id: resourceId,
+        confirmationId: expect.any(String),
+        verification: [],
+      },
     });
     await pmPage.evaluate(async (key) => {
       const fixture = "/src/test/binding-browser-fixture.ts";
@@ -808,7 +845,9 @@ nodeTest(
       name: "Password Manager local database",
     });
     expect(sameName.status, sameName.body).toBe(201);
-    expect(await owner.json<{ id: string }>(lookup, read)).toMatchObject({ id: resourceId });
+    expect(await owner.json<{ id: string }>(lookup, read)).toMatchObject({
+      id: resourceId,
+    });
     const catalogWithDuplicateName = await databases();
     expect(catalogWithDuplicateName).toHaveLength(2);
     await expect(findRemote(pmPage)).toHaveCount(0);
@@ -854,7 +893,9 @@ nodeTest(
     restoredPage.on("websocket", (socket) => {
       if (socket.url() === restoreSocketUrl) restoreSockets.push(socket.url());
     });
-    const review = restoredPage.getByRole("region", { name: "Confirm remote database restore" });
+    const review = restoredPage.getByRole("region", {
+      name: "Confirm remote database restore",
+    });
     await findRemote(restoredPage).click();
     await expect(review).toContainText("Password Manager local database");
     await expect(review).toContainText(storage);
@@ -870,7 +911,10 @@ nodeTest(
     await expect(restoredPage.getByRole("alert")).toBeVisible();
     await expect(review).toHaveCount(0);
     expect(restoreSockets).toEqual([]);
-    expect(await restoreState(restoredPage)).toEqual({ pristine: true, bound: false });
+    expect(await restoreState(restoredPage)).toEqual({
+      pristine: true,
+      bound: false,
+    });
 
     const selectionUrl = `${device}/devices/${deviceId}/selection/${applicationId}/database/${resourceId}`;
     const removed = await owner.call(selectionUrl, pmDevice, "DELETE");
@@ -881,19 +925,29 @@ nodeTest(
       "Storage did not authorize restore"
     );
     expect(restoreSockets).toHaveLength(1);
-    expect(await restoreState(restoredPage)).toEqual({ pristine: true, bound: false });
+    expect(await restoreState(restoredPage)).toEqual({
+      pristine: true,
+      bound: false,
+    });
     expect((await select()).status).toBe(204);
 
     await rejectNextBindingWrite(restoredPage);
     await confirmRestore(restoredPage).click();
     await expect(restoredPage.getByRole("alert")).toBeVisible();
     expect(restoreSockets).toHaveLength(2);
-    expect(await restoreState(restoredPage)).toEqual({ pristine: true, bound: false });
+    expect(await restoreState(restoredPage)).toEqual({
+      pristine: true,
+      bound: false,
+    });
 
     await confirmRestore(restoredPage).click();
-    const restoredVault = restoredPage.getByRole("button", { name: new RegExp(localVault) });
+    const restoredVault = restoredPage.getByRole("button", {
+      name: new RegExp(localVault),
+    });
     await expect(restoredVault).toContainText(`ID: ${vaultId}`);
-    const binding = restoredPage.getByText("Linked to Storage.", { exact: true });
+    const binding = restoredPage.getByText("Linked to Storage.", {
+      exact: true,
+    });
     await expect(binding).toBeVisible();
     expect(restoreSockets).toHaveLength(3);
     await restoredPage.reload();
@@ -929,11 +983,17 @@ nodeTest(
           async (fixture) => (await import(fixture)).retainDroppedSchema(),
           restoreFixture
         );
-        expect(await restoreState(changed)).toEqual({ pristine: false, bound: false });
+        expect(await restoreState(changed)).toEqual({
+          pristine: false,
+          bound: false,
+        });
         await hold?.();
         await expect(changed.getByRole("alert")).toContainText("this browser has local history");
         expect(sockets).toHaveLength(1);
-        expect(await restoreState(changed)).toEqual({ pristine: false, bound: false });
+        expect(await restoreState(changed)).toEqual({
+          pristine: false,
+          bound: false,
+        });
       } finally {
         await context.close();
       }
@@ -955,7 +1015,10 @@ nodeTest(
       .fill("Edited restored vault offline");
     await restoredPage.getByRole("button", { name: "Save changes" }).click();
     await expect(
-      restoredPage.getByRole("button", { name: "Edited restored vault offline", exact: true })
+      restoredPage.getByRole("button", {
+        name: "Edited restored vault offline",
+        exact: true,
+      })
     ).toBeVisible();
     expect(await databases()).toEqual(catalogWithDuplicateName);
     expect(JSON.parse((await remote()).body)).toEqual(JSON.parse(saved.body));
@@ -970,7 +1033,10 @@ nodeTest(
       "DELETE"
     );
     expect(deselected.status, deselected.body).toBe(204);
-    const sync = restoredPage.getByRole("button", { name: "Sync now", exact: true });
+    const sync = restoredPage.getByRole("button", {
+      name: "Sync now",
+      exact: true,
+    });
     await reattach(restoredPage).click();
     await expect(restoredPage.getByRole("alert")).toContainText("Your changes stay local");
     expect(JSON.parse((await remote()).body)).toEqual(JSON.parse(saved.body));
@@ -1545,7 +1611,9 @@ nodeTest(
           .click();
         await expect(independent.getByText("Permanently deleted.", { exact: true })).toBeVisible();
         await independent.getByRole("button", { name: "Lock vault" }).click();
-        const local = independent.getByRole("button", { name: new RegExp(name) });
+        const local = independent.getByRole("button", {
+          name: new RegExp(name),
+        });
         const original = await local.innerText();
         const localData = () =>
           independent.evaluate(async () => {
@@ -1614,14 +1682,22 @@ nodeTest(
             } else socket.send(message);
           });
         });
-        const prompt = independent.getByRole("region", { name: "Confirm database merge" });
-        const approve = prompt.getByRole("button", { name: "Approve and merge" });
-        const retryMerge = independent.getByRole("button", { name: "Retry pending merge" });
+        const prompt = independent.getByRole("region", {
+          name: "Confirm database merge",
+        });
+        const approve = prompt.getByRole("button", {
+          name: "Approve and merge",
+        });
+        const retryMerge = independent.getByRole("button", {
+          name: "Retry pending merge",
+        });
         const reviewMerge = independent.getByRole("button", {
           name: "Cancel or archive pending merge",
         });
         const pendingKey = "password-manager-v1:storage-binding:pending-merge";
-        const remoteVault = independent.getByRole("button", { name: new RegExp(localVault) });
+        const remoteVault = independent.getByRole("button", {
+          name: new RegExp(localVault),
+        });
         const priorRemote = await remoteRevision();
         await findRemote(independent).click();
         for (const field of [
@@ -1859,7 +1935,9 @@ nodeTest(
         expect((await pending()).committed).toBe(true);
         await independent.reload();
         await retryMerge.click();
-        const linked = independent.getByText("Linked to Storage.", { exact: true });
+        const linked = independent.getByText("Linked to Storage.", {
+          exact: true,
+        });
         await expect(linked).toHaveCount(1);
         expect(compareAttempts).toHaveLength(4);
         expect(new Set(compareAttempts).size).toBe(4);
@@ -1935,7 +2013,9 @@ nodeTest(
           false,
           false
         );
-        expect(await owner.json<{ id: string }>(lookup, read)).toMatchObject({ id: resourceId });
+        expect(await owner.json<{ id: string }>(lookup, read)).toMatchObject({
+          id: resourceId,
+        });
         const revision = () =>
           fresh.evaluate(
             async ({ fixture, storage, resourceId, remoteRead }) =>
@@ -1949,7 +2029,10 @@ nodeTest(
         await expect(fresh.getByRole("alert")).toContainText(
           "History tables do not match record policy"
         );
-        expect(await restoreState(fresh)).toEqual({ pristine: true, bound: false });
+        expect(await restoreState(fresh)).toEqual({
+          pristine: true,
+          bound: false,
+        });
         expect(await revision()).toBe(before);
         expect(await databases()).toEqual(catalogWithDuplicateName);
       } finally {
@@ -2043,7 +2126,10 @@ function installationOwner(base: string, ca: Buffer) {
         resource,
         ...(action && {
           authorization_details: JSON.stringify([
-            { type: "storage", actions: Array.isArray(action) ? action : [action] },
+            {
+              type: "storage",
+              actions: Array.isArray(action) ? action : [action],
+            },
           ]),
         }),
       }).toString(),

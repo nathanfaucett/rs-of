@@ -49,7 +49,7 @@
     );
 
     function applicationName(applicationId: string): string {
-        if (applicationId === installationPolicyId) return "Installation";
+        if (applicationId === installationPolicyId) return "Installation-wide";
         return (
             applications.find((application) => application.id === applicationId)
                 ?.name ?? applicationId
@@ -208,7 +208,7 @@
 {/snippet}
 <Card
     title="Assigned roles"
-    description="View Installation and Application roles. Assign or revoke Application roles."
+    description="View Installation-wide and Application roles. Assign or revoke Application roles."
     actions={roleActions}
 >
     {#if applicationsError}
@@ -245,7 +245,7 @@
             <table class="table">
                 <thead>
                     <tr>
-                        <th>Application</th>
+                        <th>Scope</th>
                         <th>Role ID</th>
                         <th>Name</th>
                         <th>Description</th>
@@ -255,7 +255,7 @@
                 <tbody>
                     {#each userRoles as userRole (`${userRole.applicationId}-${userRole.roleId}`)}
                         <tr>
-                            <td data-label="Application">
+                            <td data-label="Scope">
                                 {applicationName(userRole.applicationId)}
                             </td>
                             <td data-label="Role ID">{userRole.roleId}</td>

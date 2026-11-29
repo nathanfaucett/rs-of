@@ -230,7 +230,7 @@ pub(crate) async fn rotate_client_secret(
     Ok(Json(secret))
 }
 
-fn client_target(
+pub(crate) fn client_target(
     application_id: of_model::id::Id,
     infrastructure: bool,
     client_id: Option<String>,

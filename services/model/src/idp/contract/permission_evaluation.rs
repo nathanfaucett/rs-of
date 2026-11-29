@@ -191,7 +191,11 @@ impl PermissionEvaluationRequest {
         };
         let valid = match (self.action, resource) {
             (
-                A::ClientsRegister | A::ClientsCreate | A::InfrastructureClientsCreate,
+                A::ClientsRegister
+                | A::ClientsCreate
+                | A::ClientsRead
+                | A::InfrastructureClientsCreate
+                | A::InfrastructureClientsRead,
                 IdentityResource::Client { client_id: None },
             ) => true,
             (
@@ -471,6 +475,52 @@ mod tests {
             },
         };
         assert!(request.policy_namespace().is_none());
+    }
+
+    #[test]
+    fn client_collection_reads_allow_only_their_exact_collection_targets() {
+        let application_id = Id::now_v7();
+        let mut request = PermissionEvaluationRequest {
+            request_id: Id::now_v7(),
+            subject: PermissionSubject::User { id: Id::now_v7() },
+            action: IdentityAction::ClientsRead,
+            target: PermissionTarget::Application {
+                application_id,
+                resource: IdentityResource::Client { client_id: None },
+            },
+        };
+        assert_eq!(request.policy_namespace(), Some(application_id));
+        request.target = PermissionTarget::Installation {
+            resource: IdentityResource::Client { client_id: None },
+        };
+        assert!(request.policy_namespace().is_none());
+        request.action = IdentityAction::InfrastructureClientsRead;
+        assert_eq!(request.policy_namespace(), Some(INSTALLATION_POLICY_ID));
+        request.target = PermissionTarget::Application {
+            application_id,
+            resource: IdentityResource::Client { client_id: None },
+        };
+        assert!(request.policy_namespace().is_none());
+
+        for action in [
+            IdentityAction::ClientsUpdate,
+            IdentityAction::ClientsDelete,
+            IdentityAction::InfrastructureClientsUpdate,
+            IdentityAction::InfrastructureClientsDelete,
+        ] {
+            request.action = action;
+            request.target = if action.application_scoped() {
+                PermissionTarget::Application {
+                    application_id,
+                    resource: IdentityResource::Client { client_id: None },
+                }
+            } else {
+                PermissionTarget::Installation {
+                    resource: IdentityResource::Client { client_id: None },
+                }
+            };
+            assert!(request.policy_namespace().is_none());
+        }
     }
 
     #[test]

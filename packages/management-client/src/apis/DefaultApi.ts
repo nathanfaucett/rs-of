@@ -208,6 +208,21 @@ export interface RevokeRoleFromUserRequest {
   roleId: string;
 }
 
+export interface UpdateRoleRequest {
+  /**
+   * Application ID
+   */
+  applicationId: string;
+  /**
+   * Role ID
+   */
+  roleId: string;
+  /**
+   *
+   */
+  createRoleRequest: CreateRoleRequest;
+}
+
 /**
  * DefaultApi - interface
  *
@@ -692,6 +707,37 @@ export interface DefaultApiInterface {
     requestParameters: RevokeRoleFromUserRequest,
     initOverrides?: RequestInit | runtime.InitOverrideFunction
   ): Promise<void>;
+
+  /**
+   * Creates request options for updateRole without sending the request
+   * @param {string} applicationId Application ID
+   * @param {string} roleId Role ID
+   * @param {CreateRoleRequest} createRoleRequest
+   * @throws {RequiredError}
+   * @memberof DefaultApiInterface
+   */
+  updateRoleRequestOpts(requestParameters: UpdateRoleRequest): Promise<runtime.RequestOpts>;
+
+  /**
+   *
+   * @param {string} applicationId Application ID
+   * @param {string} roleId Role ID
+   * @param {CreateRoleRequest} createRoleRequest
+   * @param {*} [options] Override http request option.
+   * @throws {RequiredError}
+   * @memberof DefaultApiInterface
+   */
+  updateRoleRaw(
+    requestParameters: UpdateRoleRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<RoleResponse>>;
+
+  /**
+   */
+  updateRole(
+    requestParameters: UpdateRoleRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<RoleResponse>;
 
   /**
    * Creates request options for version without sending the request
@@ -1802,6 +1848,84 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     initOverrides?: RequestInit | runtime.InitOverrideFunction
   ): Promise<void> {
     await this.revokeRoleFromUserRaw(requestParameters, initOverrides);
+  }
+
+  /**
+   * Creates request options for updateRole without sending the request
+   */
+  async updateRoleRequestOpts(requestParameters: UpdateRoleRequest): Promise<runtime.RequestOpts> {
+    if (requestParameters["applicationId"] == null) {
+      throw new runtime.RequiredError(
+        "applicationId",
+        'Required parameter "applicationId" was null or undefined when calling updateRole().'
+      );
+    }
+
+    if (requestParameters["roleId"] == null) {
+      throw new runtime.RequiredError(
+        "roleId",
+        'Required parameter "roleId" was null or undefined when calling updateRole().'
+      );
+    }
+
+    if (requestParameters["createRoleRequest"] == null) {
+      throw new runtime.RequiredError(
+        "createRoleRequest",
+        'Required parameter "createRoleRequest" was null or undefined when calling updateRole().'
+      );
+    }
+
+    const queryParameters: any = {};
+
+    const headerParameters: runtime.HTTPHeaders = {};
+
+    headerParameters["Content-Type"] = "application/json";
+
+    if (this.configuration && this.configuration.accessToken) {
+      const token = this.configuration.accessToken;
+      const tokenString = await token("authorization", []);
+
+      if (tokenString) {
+        headerParameters["Authorization"] = `Bearer ${tokenString}`;
+      }
+    }
+
+    let urlPath = `/applications/{application_id}/roles/{role_id}`;
+    urlPath = urlPath.replace(
+      "{application_id}",
+      encodeURIComponent(String(requestParameters["applicationId"]))
+    );
+    urlPath = urlPath.replace("{role_id}", encodeURIComponent(String(requestParameters["roleId"])));
+
+    return {
+      path: urlPath,
+      method: "PUT",
+      headers: headerParameters,
+      query: queryParameters,
+      body: CreateRoleRequestToJSON(requestParameters["createRoleRequest"]),
+    };
+  }
+
+  /**
+   */
+  async updateRoleRaw(
+    requestParameters: UpdateRoleRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<RoleResponse>> {
+    const requestOptions = await this.updateRoleRequestOpts(requestParameters);
+    const response = await this.request(requestOptions, initOverrides);
+
+    return new runtime.JSONApiResponse(response, (jsonValue) => RoleResponseFromJSON(jsonValue));
+  }
+
+  /**
+   */
+  async updateRole(
+    requestParameters: UpdateRoleRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<RoleResponse> {
+    const response = await this.updateRoleRaw(requestParameters, initOverrides);
+    return await response.value();
   }
 
   /**

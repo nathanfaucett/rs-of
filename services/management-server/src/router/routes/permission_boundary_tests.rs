@@ -18,7 +18,7 @@ use of_model::idp::contract::permission_evaluation::PermissionEvaluationRequest;
 use of_model::idp::contract::permission_evaluation::PermissionSubject;
 use of_model::idp::contract::permission_evaluation::PermissionTarget;
 use of_model::server::management::permissions::{CreatePermissionRequest, ListPermissionsQuery};
-use of_model::server::management::roles::{CreateRoleRequest, ListRolesQuery};
+use of_model::server::management::roles::{CreateRoleRequest, ListRolesQuery, RoleResponse};
 
 use crate::router::{
     middleware::management_authorization::ManagementAuthorization,
@@ -217,6 +217,15 @@ async fn all_rbac_routes_reject_cross_application_without_installation_grants() 
         Path(target_app),
         authorization(),
         Json(roles::CreateRoleRequest {
+            name: "unauthorized".into(),
+            description: None
+        })
+    ));
+    denied!(roles::update_role(
+        State(state.clone()),
+        Path((target_app, role)),
+        authorization(),
+        Json(CreateRoleRequest {
             name: "unauthorized".into(),
             description: None
         })
@@ -478,6 +487,63 @@ async fn initial_administrator_manages_policy_outside_the_sign_in_application() 
     assert_eq!(assigned.len(), 1);
     assert_eq!(assigned[0].application_id, target_app);
     assert_eq!(assigned[0].role_id, role.id);
+}
+
+#[tokio::test]
+async fn update_role_persists_metadata_and_enforces_application_namespace() {
+    let (_engine, state, administrator) = initial_administrator_fixture().await;
+    let sign_in_app = Id::now_v7();
+    let application_id = Id::now_v7();
+    let other_application_id = Id::now_v7();
+    let actor = || operator(administrator, sign_in_app);
+    let role = state
+        .management_service
+        .create_role(application_id, "reader", Some("Read vaults"))
+        .await
+        .expect("create Role");
+
+    let Json(updated) = roles::update_role(
+        State(state.clone()),
+        Path((application_id, role.id)),
+        actor(),
+        Json(CreateRoleRequest {
+            name: "writer".into(),
+            description: Some("Write vaults".into()),
+        }),
+    )
+    .await
+    .expect("update Role metadata");
+    assert_eq!(updated.id, role.id);
+    assert_eq!(updated.application_id, application_id);
+    assert_eq!(updated.created_at, role.created_at.timestamp());
+    assert!(updated.updated_at >= role.updated_at.timestamp());
+    let persisted = state
+        .management_service
+        .find_role_by_id(application_id, role.id)
+        .await
+        .expect("find updated Role")
+        .expect("updated Role exists");
+    assert_eq!(RoleResponse::from(persisted), updated);
+
+    let error = roles::update_role(
+        State(state.clone()),
+        Path((other_application_id, role.id)),
+        actor(),
+        Json(CreateRoleRequest {
+            name: "wrong namespace".into(),
+            description: None,
+        }),
+    )
+    .await
+    .expect_err("Role ID must remain scoped to its Application");
+    assert_eq!(error.error, ErrorCode::NotFound);
+    let persisted = state
+        .management_service
+        .find_role_by_id(application_id, role.id)
+        .await
+        .expect("find original Role")
+        .expect("original Role exists");
+    assert_eq!(RoleResponse::from(persisted), updated);
 }
 
 #[tokio::test]

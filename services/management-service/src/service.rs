@@ -174,6 +174,13 @@ where
     /// # Errors
     ///
     /// Returns [`ManagementError`] when the role repository fails.
+    pub async fn update_role(&self, role: Role) -> Result<Role, ManagementError> {
+        self.role_repo.update_role(role).await
+    }
+
+    /// # Errors
+    ///
+    /// Returns [`ManagementError`] when the role repository fails.
     pub async fn find_role_by_id(
         &self,
         application_id: Id,

@@ -432,13 +432,20 @@ where
         client: Client,
     ) -> ErrorResponseResult<ClientRegistration> {
         let application = self.get_application(client.application_id).await?;
+        Ok(Self::registration_for_application(client, &application))
+    }
+
+    fn registration_for_application(
+        client: Client,
+        application: &Application,
+    ) -> ClientRegistration {
         let mut registration: ClientRegistration = client.into();
         registration.application = ApplicationRegistration {
-            name: Some(application.name),
-            uri: application.uri,
-            description: application.description,
+            name: Some(application.name.clone()),
+            uri: application.uri.clone(),
+            description: application.description.clone(),
         };
-        Ok(registration)
+        registration
     }
 
     /// # Errors
@@ -617,6 +624,26 @@ where
             .map_err(ErrorResponse::from)?;
 
         Ok(clients.into_iter().map(Into::into).collect())
+    }
+
+    /// # Errors
+    /// Returns an OAuth error response if the Application or its Clients cannot be listed.
+    pub async fn list_application_clients(
+        &self,
+        application_id: Id,
+        offset: u32,
+        limit: u32,
+    ) -> ErrorResponseResult<Vec<ClientRegistration>> {
+        let application = self.get_application(application_id).await?;
+        let clients = self
+            .client_repo
+            .list_client_registrations(application_id, offset, limit)
+            .await
+            .map_err(ErrorResponse::from)?;
+        Ok(clients
+            .into_iter()
+            .map(|client| Self::registration_for_application(client, &application))
+            .collect())
     }
 
     /// # Errors

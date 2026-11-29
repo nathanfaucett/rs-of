@@ -239,6 +239,21 @@ export interface IsAllowedForUserOperationRequest {
   isAllowedForUserRequest: IsAllowedForUserRequest;
 }
 
+export interface ListApplicationClientsRequest {
+  /**
+   *
+   */
+  applicationId: string;
+  /**
+   *
+   */
+  offset?: number | undefined;
+  /**
+   *
+   */
+  limit?: number | undefined;
+}
+
 export interface ListApplicationsRequest {
   /**
    *
@@ -967,6 +982,39 @@ export interface DefaultApiInterface {
   /**
    */
   jwks(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Jwks>;
+
+  /**
+   * Creates request options for listApplicationClients without sending the request
+   * @param {string} applicationId
+   * @param {number} [offset]
+   * @param {number} [limit]
+   * @throws {RequiredError}
+   * @memberof DefaultApiInterface
+   */
+  listApplicationClientsRequestOpts(
+    requestParameters: ListApplicationClientsRequest
+  ): Promise<runtime.RequestOpts>;
+
+  /**
+   *
+   * @param {string} applicationId
+   * @param {number} [offset]
+   * @param {number} [limit]
+   * @param {*} [options] Override http request option.
+   * @throws {RequiredError}
+   * @memberof DefaultApiInterface
+   */
+  listApplicationClientsRaw(
+    requestParameters: ListApplicationClientsRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<Array<ClientRegistration>>>;
+
+  /**
+   */
+  listApplicationClients(
+    requestParameters: ListApplicationClientsRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<Array<ClientRegistration>>;
 
   /**
    * Creates request options for listApplications without sending the request
@@ -2647,6 +2695,78 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
    */
   async jwks(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Jwks> {
     const response = await this.jwksRaw(initOverrides);
+    return await response.value();
+  }
+
+  /**
+   * Creates request options for listApplicationClients without sending the request
+   */
+  async listApplicationClientsRequestOpts(
+    requestParameters: ListApplicationClientsRequest
+  ): Promise<runtime.RequestOpts> {
+    if (requestParameters["applicationId"] == null) {
+      throw new runtime.RequiredError(
+        "applicationId",
+        'Required parameter "applicationId" was null or undefined when calling listApplicationClients().'
+      );
+    }
+
+    const queryParameters: any = {};
+
+    if (requestParameters["offset"] != null) {
+      queryParameters["offset"] = requestParameters["offset"];
+    }
+
+    if (requestParameters["limit"] != null) {
+      queryParameters["limit"] = requestParameters["limit"];
+    }
+
+    const headerParameters: runtime.HTTPHeaders = {};
+
+    if (this.configuration && this.configuration.accessToken) {
+      const token = this.configuration.accessToken;
+      const tokenString = await token("authorization", []);
+
+      if (tokenString) {
+        headerParameters["Authorization"] = `Bearer ${tokenString}`;
+      }
+    }
+
+    let urlPath = `/applications/{application_id}/clients`;
+    urlPath = urlPath.replace(
+      "{application_id}",
+      encodeURIComponent(String(requestParameters["applicationId"]))
+    );
+
+    return {
+      path: urlPath,
+      method: "GET",
+      headers: headerParameters,
+      query: queryParameters,
+    };
+  }
+
+  /**
+   */
+  async listApplicationClientsRaw(
+    requestParameters: ListApplicationClientsRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<Array<ClientRegistration>>> {
+    const requestOptions = await this.listApplicationClientsRequestOpts(requestParameters);
+    const response = await this.request(requestOptions, initOverrides);
+
+    return new runtime.JSONApiResponse(response, (jsonValue) =>
+      jsonValue.map(ClientRegistrationFromJSON)
+    );
+  }
+
+  /**
+   */
+  async listApplicationClients(
+    requestParameters: ListApplicationClientsRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<Array<ClientRegistration>> {
+    const response = await this.listApplicationClientsRaw(requestParameters, initOverrides);
     return await response.value();
   }
 

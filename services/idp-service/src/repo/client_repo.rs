@@ -28,6 +28,13 @@ pub trait ClientRepo {
         limit: u32,
     ) -> impl Future<Output = RepoResult<Vec<Client>>>;
 
+    fn list_client_registrations(
+        &self,
+        application_id: Id,
+        offset: u32,
+        limit: u32,
+    ) -> impl Future<Output = RepoResult<Vec<Client>>>;
+
     fn create_client(&self, client: ClientRegistration)
     -> impl Future<Output = RepoResult<Client>>;
 

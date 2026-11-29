@@ -419,7 +419,7 @@ test("OAuth Client lookup distinguishes an unknown ID from a service failure", a
   );
 });
 
-test("OAuth Client creation keeps only session metadata and reopens the owner registration", async ({
+test("OAuth Client creation lists persisted registrations and reopens the owner registration", async ({
   page,
 }) => {
   await page.goto(`${appURL}/applications`);
@@ -427,7 +427,9 @@ test("OAuth Client creation keeps only session metadata and reopens the owner re
   const openApplication = async () => {
     await page.getByRole("link", { name: "local-login", exact: true }).click();
     await expect(page).toHaveURL(/\/applications\/[^/]+$/);
-    await expect(page.getByText(/Reloading clears this list/)).toBeVisible();
+    await expect(page.getByRole("region", { name: "Clients", exact: true })).toContainText(
+      "local-login"
+    );
   };
   await openApplication();
   const applicationURL = page.url();
@@ -501,25 +503,24 @@ test("OAuth Client creation keeps only session metadata and reopens the owner re
 
   const freshPage = await page.context().newPage();
   await freshPage.goto(applicationURL);
-  await expect(freshPage.getByText(/Reloading clears this list/)).toBeVisible();
-  await expect(freshPage.getByRole("link", { name: id, exact: true })).toHaveCount(0);
+  await expect(freshPage.getByRole("link", { name: id, exact: true })).toBeVisible();
   await freshPage.close();
 
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await signIn(page);
   await page.getByRole("link", { name: "Applications", exact: true }).click();
   await openApplication();
-  await expect(link).toHaveCount(0);
+  await expect(link).toBeVisible();
 
   const replacement = await createClient("E2E Client before session replacement");
   const otherTab = await page.context().newPage();
   await otherTab.goto(`${appURL}/signin`);
   await signIn(otherTab);
   await expect(otherTab).not.toHaveURL(/\/signin/);
-  await expect(replacement.link).toHaveCount(0);
+  await expect(replacement.link).toHaveCount(1);
   await otherTab.close();
 
-  await page.getByRole("link", { name: /look up a client by ID/i }).click();
+  await page.goto(`${appURL}/clients`);
   await page.getByRole("textbox", { name: "Client ID", exact: true }).fill(id);
   await page.getByRole("button", { name: "Open client", exact: true }).click();
   await expectClientName(name);

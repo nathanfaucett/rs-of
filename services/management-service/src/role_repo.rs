@@ -23,6 +23,8 @@ pub trait RoleRepo {
         description: Option<&str>,
     ) -> impl Future<Output = ManagementResult<Role>>;
 
+    fn update_role(&self, role: Role) -> impl Future<Output = ManagementResult<Role>>;
+
     fn find_role_by_id(
         &self,
         application_id: Id,

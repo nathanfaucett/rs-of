@@ -9,14 +9,15 @@ use super::openapi::{__path_openapi_json, openapi_json};
 use super::routes::active_user::{__path_active_user, active_user};
 use super::routes::administration::{
     __path_create_application, __path_create_user, __path_delete_application, __path_delete_user,
-    __path_get_application, __path_get_user, __path_list_applications, __path_list_client_keys,
-    __path_list_consents, __path_list_users, __path_reset_password, __path_revoke_client_keys,
-    __path_revoke_consent, __path_rotate_client_key, __path_set_user_blocked, __path_set_user_mfa,
+    __path_get_application, __path_get_user, __path_list_application_clients,
+    __path_list_applications, __path_list_client_keys, __path_list_consents, __path_list_users,
+    __path_reset_password, __path_revoke_client_keys, __path_revoke_consent,
+    __path_rotate_client_key, __path_set_user_blocked, __path_set_user_mfa,
     __path_update_application, __path_update_user, create_application, create_user,
-    delete_application, delete_user, get_application, get_user, list_applications,
-    list_client_keys, list_consents, list_users, reset_password, revoke_client_keys,
-    revoke_consent, rotate_client_key, set_user_blocked, set_user_mfa, update_application,
-    update_user,
+    delete_application, delete_user, get_application, get_user, list_application_clients,
+    list_applications, list_client_keys, list_consents, list_users, reset_password,
+    revoke_client_keys, revoke_consent, rotate_client_key, set_user_blocked, set_user_mfa,
+    update_application, update_user,
 };
 use super::routes::health::{__path_health, health};
 use super::routes::oauth2::approvals::{
@@ -59,6 +60,7 @@ fn routes() -> OpenApiRouter<RouterState> {
         .routes(routes!(active_user))
         .routes(routes!(rotate_issuer_key))
         .routes(routes!(list_applications))
+        .routes(routes!(list_application_clients))
         .routes(routes!(create_application))
         .routes(routes!(get_application))
         .routes(routes!(update_application))
@@ -166,9 +168,13 @@ mod tests {
                 .flat_map(|item| item.as_object().expect("path item").values())
                 .filter_map(|operation| operation["operationId"].as_str())
                 .collect::<Vec<_>>();
-            assert_eq!(operations.len(), 42, "complete IdP operation inventory");
-            assert_eq!(operations.iter().collect::<BTreeSet<_>>().len(), 42);
+            assert_eq!(operations.len(), 43, "complete IdP operation inventory");
+            assert_eq!(operations.iter().collect::<BTreeSet<_>>().len(), 43);
             assert!(document["paths"]["/openapi.json"]["get"]["operationId"].is_string());
+            assert_eq!(
+                document["paths"]["/applications/{application_id}/clients"]["get"]["operationId"],
+                "list_application_clients"
+            );
             let mut registered_paths = paths.clone();
             registered_paths.remove("/openapi.json");
             assert_eq!(

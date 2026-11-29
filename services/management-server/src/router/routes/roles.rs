@@ -86,6 +86,53 @@ pub(crate) async fn create_role(
 }
 
 #[utoipa::path(
+    put,
+    path = "/applications/{application_id}/roles/{role_id}",
+    params(
+        ("application_id" = String, Path, description = "Application ID"),
+        ("role_id" = String, Path, description = "Role ID")
+    ),
+    request_body = CreateRoleRequest,
+    responses((status = 200, description = "Update role", body = RoleResponse)),
+    security(
+        ("authorization" = [])
+    )
+)]
+pub(crate) async fn update_role(
+    State(state): State<RouterState>,
+    Path((application_id, role_id)): Path<(of_model::id::Id, of_model::id::Id)>,
+    authorization: ManagementAuthorization,
+    Json(body): Json<CreateRoleRequest>,
+) -> Result<Json<RoleResponse>, ErrorResponse> {
+    require_application_permission(
+        state.management_service.as_ref(),
+        &authorization,
+        application_id,
+        ROLES_WRITE_PERMISSION,
+    )
+    .await?;
+
+    let Some(mut role) = state
+        .management_service
+        .find_role_by_id(application_id, role_id)
+        .await
+        .map_err(ErrorResponse::from)?
+    else {
+        return Err(ErrorResponse::new(ErrorCode::NotFound).with_description("Role not found"));
+    };
+    role.name = body.name;
+    role.description = body.description;
+
+    let role = state
+        .management_service
+        .update_role(role)
+        .await
+        .map_err(ErrorResponse::from)?;
+
+    Ok(Json(role.into()))
+}
+
+#[utoipa::path(
     delete,
     path = "/applications/{application_id}/roles/{role_id}",
     params(

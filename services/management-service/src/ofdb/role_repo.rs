@@ -15,6 +15,8 @@ use ofdb_sql::QueryExprValue;
 use ofdb_sql::QueryFrom;
 use ofdb_sql::QueryParams;
 use ofdb_sql::QuerySelect;
+use ofdb_sql::QueryUpdate;
+use ofdb_sql::QueryUpdateAssignment;
 use ofdb_sql::Row;
 use ofdb_sql::Statement;
 use ofdb_sql::Uuid;
@@ -244,6 +246,29 @@ impl RoleRepo for DbRoleRepo {
         description: Option<&str>,
     ) -> ManagementResult<Role> {
         self.insert_role(application_id, name, description).await
+    }
+
+    async fn update_role(&self, role: Role) -> ManagementResult<Role> {
+        self.ensure_role_clear(role.id).await?;
+        let updated_at = now();
+        self.engine
+            .execute(vec![Statement::Query(Query::Update(QueryUpdate {
+                from: from(ROLES),
+                assignments: vec![
+                    assignment(ROLES, "name", Value::Text(role.name.clone())),
+                    assignment(
+                        ROLES,
+                        "description",
+                        role.description.clone().map_or(Value::Null, Value::Text),
+                    ),
+                    assignment(ROLES, "updated_at", Value::Integer(updated_at.timestamp())),
+                ],
+                predicate: Some(equals(ROLES, "id", Value::Uuid(role.id))),
+                returning: None,
+            }))])
+            .await
+            .map_err(db_error)?;
+        Ok(Role { updated_at, ..role })
     }
 
     async fn find_role_by_id(
@@ -586,6 +611,13 @@ fn equals(table: &str, name: &str, value: Value) -> QueryExpr {
         )))),
         Box::new(QueryExpr::Value(QueryExprValue::Value(value))),
     )
+}
+
+fn assignment(table: &str, name: &str, value: Value) -> QueryUpdateAssignment {
+    QueryUpdateAssignment {
+        column: column(table, name),
+        value: QueryExprValue::Value(value),
+    }
 }
 
 fn select(table: &str, columns: &[&str]) -> Query {

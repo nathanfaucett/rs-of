@@ -39,22 +39,27 @@
     let permissionName = $state("");
     let permissionDescription = $state("");
 
-    let selectedRoleId = $state("");
-    let selectedPermissionId = $state("");
+    let editRoleModalRef: Modal;
+    let editingRole = $state.raw<RoleResponse | null>(null);
+    let editRoleName = $state("");
+    let editRoleDescription = $state("");
     let rolePermissionsLoading = $state(false);
     let rolePermissionsError = $state<{ text: string; retry: boolean } | null>(
         null,
     );
-    let rolePermissions = $state.raw<PermissionResponse[]>([]);
-    let rolePermissionWriteError = $state<string | null>(null);
-    let assignPermissionError = $state<string | null>(null);
-    let assignPermissionModalRef: Modal;
-    let assigningPermission = $state(false);
-    let revokingRolePermissionId = $state<string | null>(null);
-
-    const selectedRoleName = $derived(
-        roles.find((role) => role.id === selectedRoleId)?.name ?? "",
-    );
+    let assignedPermissionIds = $state.raw<Set<string>>(new Set());
+    let editedPermissionIds = $state<string[]>([]);
+    let roleEditError = $state<string | null>(null);
+    let savingRole = $state(false);
+    let rolePermissionsRequest = 0;
+    const roleMetadataChanged = $derived.by(() => {
+        if (!editingRole) return false;
+        return (
+            editRoleName.trim() !== editingRole.name ||
+            (editRoleDescription.trim() || undefined) !==
+                (editingRole.description ?? undefined)
+        );
+    });
 
     function openCreateRole() {
         roleCreateError = null;
@@ -66,41 +71,20 @@
         createPermissionModalRef.show();
     }
 
-    function openAssignPermission() {
-        assignPermissionError = null;
-        assignPermissionModalRef.show();
+    function openEditRole(role: RoleResponse) {
+        editingRole = role;
+        editRoleName = role.name;
+        editRoleDescription = role.description ?? "";
+        assignedPermissionIds = new Set();
+        editedPermissionIds = [];
+        rolePermissionsError = null;
+        roleEditError = null;
+        editRoleModalRef.show();
+        void loadRolePermissions(role.id);
     }
 
     function formatTimestamp(value: number): string {
         return new Date(value * 1000).toLocaleString();
-    }
-
-    function syncSelections() {
-        if (
-            selectedRoleId &&
-            !roles.some((role) => role.id === selectedRoleId)
-        ) {
-            selectedRoleId = "";
-        }
-
-        if (
-            selectedPermissionId &&
-            !permissions.some(
-                (permission) => permission.id === selectedPermissionId,
-            )
-        ) {
-            selectedPermissionId = "";
-        }
-
-        const firstRole = roles[0];
-        if (!selectedRoleId && firstRole) {
-            selectedRoleId = firstRole.id;
-        }
-
-        const firstPermission = permissions[0];
-        if (!selectedPermissionId && firstPermission) {
-            selectedPermissionId = firstPermission.id;
-        }
     }
 
     async function loadRoles() {
@@ -113,7 +97,6 @@
                 offset: 0,
                 limit: 100,
             });
-            syncSelections();
         } catch (cause) {
             rolesError = {
                 text: managementPolicyError(cause, "list roles"),
@@ -122,10 +105,9 @@
         } finally {
             rolesLoading = false;
         }
-        await loadRolePermissions();
     }
 
-    async function loadPermissions(refreshAssignments = true) {
+    async function loadPermissions() {
         permissionsLoading = true;
         permissionsError = null;
 
@@ -135,7 +117,6 @@
                 offset: 0,
                 limit: 100,
             });
-            syncSelections();
         } catch (cause) {
             permissionsError = {
                 text: managementPolicyError(cause, "list permissions"),
@@ -144,34 +125,34 @@
         } finally {
             permissionsLoading = false;
         }
-        if (refreshAssignments) await loadRolePermissions();
     }
 
-    async function loadRolePermissions() {
-        if (
-            rolesLoading ||
-            rolesError ||
-            permissionsLoading ||
-            permissionsError
-        )
-            return;
-        const roleId = selectedRoleId;
-        rolePermissionsError = null;
-        if (!roleId) {
-            rolePermissionsLoading = false;
-            rolePermissions = [];
-            return;
-        }
+    async function loadRolePermissions(roleId = editingRole?.id) {
+        if (!roleId) return;
+        const request = ++rolePermissionsRequest;
 
         rolePermissionsLoading = true;
+        rolePermissionsError = null;
         try {
             const result = await managementApi.listRolePermissions({
                 applicationId,
                 roleId,
             });
-            if (roleId === selectedRoleId) rolePermissions = result;
+            if (
+                request !== rolePermissionsRequest ||
+                editingRole?.id !== roleId
+            )
+                return;
+            assignedPermissionIds = new Set(
+                result.map((permission) => permission.id),
+            );
+            editedPermissionIds = result.map((permission) => permission.id);
         } catch (cause) {
-            if (roleId !== selectedRoleId) return;
+            if (
+                request !== rolePermissionsRequest ||
+                editingRole?.id !== roleId
+            )
+                return;
             rolePermissionsError = {
                 text: managementPolicyError(
                     cause,
@@ -180,7 +161,11 @@
                 retry: managementPolicyStatus(cause) !== 403,
             };
         } finally {
-            if (roleId === selectedRoleId) rolePermissionsLoading = false;
+            if (
+                request === rolePermissionsRequest &&
+                editingRole?.id === roleId
+            )
+                rolePermissionsLoading = false;
         }
     }
 
@@ -212,6 +197,80 @@
             roleCreateError = managementPolicyError(cause, "create a role");
         } finally {
             creatingRole = false;
+        }
+    }
+
+    async function onSaveRole(event: SubmitEvent) {
+        event.preventDefault();
+        const role = editingRole;
+        const metadataChanged = roleMetadataChanged;
+        if (
+            !role ||
+            savingRole ||
+            (!metadataChanged &&
+                (rolePermissionsLoading || rolePermissionsError))
+        )
+            return;
+        if (!editRoleName.trim()) {
+            roleEditError = "Role name is required.";
+            return;
+        }
+
+        roleEditError = null;
+        savingRole = true;
+        let saveAction = "update the role";
+        try {
+            if (metadataChanged) {
+                const updated = await managementApi.updateRole({
+                    applicationId,
+                    roleId: role.id,
+                    createRoleRequest: {
+                        name: editRoleName.trim(),
+                        description: editRoleDescription.trim() || undefined,
+                    },
+                });
+                roles = roles.map((current) =>
+                    current.id === updated.id ? updated : current,
+                );
+                if (editingRole?.id === role.id) editingRole = updated;
+            }
+
+            if (!rolePermissionsLoading && !rolePermissionsError) {
+                const selected = new Set(editedPermissionIds);
+                for (const permissionId of selected) {
+                    if (assignedPermissionIds.has(permissionId)) continue;
+                    saveAction = "assign a permission";
+                    await managementApi.assignPermissionToRole({
+                        applicationId,
+                        roleId: role.id,
+                        permissionId,
+                    });
+                    assignedPermissionIds = new Set([
+                        ...assignedPermissionIds,
+                        permissionId,
+                    ]);
+                }
+                for (const permissionId of [...assignedPermissionIds]) {
+                    if (selected.has(permissionId)) continue;
+                    saveAction = "revoke a permission";
+                    await managementApi.revokePermissionFromRole({
+                        applicationId,
+                        roleId: role.id,
+                        permissionId,
+                    });
+                    const remaining = new Set(assignedPermissionIds);
+                    remaining.delete(permissionId);
+                    assignedPermissionIds = remaining;
+                }
+            }
+
+            notifications.add("Role saved", "success");
+            await loadRoles();
+            editRoleModalRef.close();
+        } catch (cause) {
+            roleEditError = `${managementPolicyError(cause, saveAction)} Changes completed before the error remain saved.`;
+        } finally {
+            savingRole = false;
         }
     }
 
@@ -258,7 +317,7 @@
             permissionName = "";
             permissionDescription = "";
             notifications.add("Permission created", "success");
-            await loadPermissions(false);
+            await loadPermissions();
             createPermissionModalRef.close();
         } catch (cause) {
             permissionCreateError = managementPolicyError(
@@ -294,66 +353,9 @@
         }
     }
 
-    async function onAssignPermissionToRole(event: SubmitEvent) {
-        event.preventDefault();
-        const roleId = selectedRoleId;
-        const permissionId = selectedPermissionId;
-
-        if (!roleId || !permissionId) {
-            notifications.add("Select a role and permission", "error");
-            return;
-        }
-
-        assignPermissionError = null;
-        assigningPermission = true;
-        try {
-            await managementApi.assignPermissionToRole({
-                applicationId,
-                roleId,
-                permissionId,
-            });
-            notifications.add("Permission assigned", "success");
-            await loadRolePermissions();
-            assignPermissionModalRef.close();
-        } catch (cause) {
-            assignPermissionError = managementPolicyError(
-                cause,
-                "assign a permission",
-            );
-        } finally {
-            assigningPermission = false;
-        }
-    }
-
-    async function onRevokePermissionFromRole(permissionId: string) {
-        const roleId = selectedRoleId;
-        if (!roleId) {
-            return;
-        }
-
-        rolePermissionWriteError = null;
-        revokingRolePermissionId = permissionId;
-        try {
-            await managementApi.revokePermissionFromRole({
-                applicationId,
-                roleId,
-                permissionId,
-            });
-            notifications.add("Permission revoked", "success");
-            await loadRolePermissions();
-        } catch (cause) {
-            rolePermissionWriteError = managementPolicyError(
-                cause,
-                "revoke a permission",
-            );
-        } finally {
-            revokingRolePermissionId = null;
-        }
-    }
-
     onMount(() => {
         // Do not issue concurrent IdP token exchanges for the initial policy reads.
-        void loadRoles().then(() => loadPermissions());
+        void loadRoles().then(loadPermissions);
     });
 </script>
 
@@ -410,16 +412,28 @@
                                 {formatTimestamp(role.updatedAt)}
                             </td>
                             <td data-label="Actions">
-                                <button
-                                    class="btn btn-danger btn-md"
-                                    type="button"
-                                    onclick={() => onDeleteRole(role)}
-                                    disabled={deletingRoleId !== null}
-                                >
-                                    {deletingRoleId === role.id
-                                        ? "Deleting..."
-                                        : "Delete"}
-                                </button>
+                                <div class="flex flex-wrap gap-2">
+                                    <button
+                                        class="btn btn-secondary btn-md"
+                                        type="button"
+                                        onclick={() => openEditRole(role)}
+                                        disabled={deletingRoleId !== null ||
+                                            savingRole}
+                                    >
+                                        Edit
+                                    </button>
+                                    <button
+                                        class="btn btn-danger btn-md"
+                                        type="button"
+                                        onclick={() => onDeleteRole(role)}
+                                        disabled={deletingRoleId !== null ||
+                                            savingRole}
+                                    >
+                                        {deletingRoleId === role.id
+                                            ? "Deleting..."
+                                            : "Delete"}
+                                    </button>
+                                </div>
                             </td>
                         </tr>
                     {/each}
@@ -451,7 +465,7 @@
             <button
                 class="btn btn-secondary btn-md"
                 type="button"
-                onclick={() => loadPermissions()}
+                onclick={loadPermissions}
             >
                 Retry
             </button>
@@ -504,125 +518,6 @@
     {/if}
 </Card>
 
-{#snippet rolePermissionActions()}
-    {#if !rolesError && !permissionsError}
-        <button
-            class="btn btn-primary btn-sm"
-            type="button"
-            onclick={openAssignPermission}
-            disabled={!selectedRoleId ||
-                rolesLoading ||
-                permissionsLoading ||
-                rolePermissionsLoading ||
-                assigningPermission ||
-                revokingRolePermissionId !== null}
-        >
-            Assign permission
-        </button>
-    {/if}
-{/snippet}
-<Card title="Role permissions" actions={rolePermissionActions}>
-    {#if rolesError || permissionsError}
-        <p>Load roles and permissions before making assignments.</p>
-    {:else}
-        <div class="max-w-md">
-            <Field
-                label="Role"
-                description="Select a role to view its assigned permissions."
-            >
-                {#snippet children(control)}
-                    <select
-                        {...control}
-                        disabled={rolesLoading ||
-                            rolePermissionsLoading ||
-                            assigningPermission ||
-                            revokingRolePermissionId !== null}
-                        value={selectedRoleId}
-                        onchange={(event) => {
-                            selectedRoleId = event.currentTarget.value;
-                            void loadRolePermissions();
-                        }}
-                    >
-                        <option value="">Select role</option>
-                        {#each roles as role (role.id)}
-                            <option value={role.id}>{role.name}</option>
-                        {/each}
-                    </select>
-                {/snippet}
-            </Field>
-        </div>
-
-        {#if rolePermissionsError}
-            <Alert tone="danger">{rolePermissionsError.text}</Alert>
-            {#if rolePermissionsError.retry}
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={loadRolePermissions}
-                >
-                    Retry
-                </button>
-            {/if}
-        {:else if rolePermissionsLoading}
-            <Card tone="subtle">Loading role permissions...</Card>
-        {:else if !selectedRoleId}
-            <Card tone="subtle">
-                Select a role to view assigned permissions.
-            </Card>
-        {:else if rolePermissions.length === 0}
-            <Card tone="subtle">No permissions assigned to this role.</Card>
-        {:else}
-            <div
-                class="overflow-x-auto rounded-card border border-line bg-surface"
-            >
-                <table class="table">
-                    <thead>
-                        <tr>
-                            <th>Permission ID</th>
-                            <th>Name</th>
-                            <th>Description</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {#each rolePermissions as permission (permission.id)}
-                            <tr>
-                                <td data-label="Permission ID">
-                                    {permission.id}
-                                </td>
-                                <td data-label="Name">{permission.name}</td>
-                                <td data-label="Description">
-                                    {permission.description ?? "-"}
-                                </td>
-                                <td data-label="Actions">
-                                    <button
-                                        class="btn btn-danger btn-md"
-                                        type="button"
-                                        onclick={() =>
-                                            onRevokePermissionFromRole(
-                                                permission.id,
-                                            )}
-                                        disabled={assigningPermission ||
-                                            revokingRolePermissionId !== null}
-                                    >
-                                        {revokingRolePermissionId ===
-                                        permission.id
-                                            ? "Revoking..."
-                                            : "Revoke"}
-                                    </button>
-                                </td>
-                            </tr>
-                        {/each}
-                    </tbody>
-                </table>
-            </div>
-        {/if}
-        {#if rolePermissionWriteError}<Alert tone="danger">
-                {rolePermissionWriteError}
-            </Alert>{/if}
-    {/if}
-</Card>
-
 <Modal bind:this={createRoleModalRef} title="Create Role">
     <form class="flex flex-col gap-4" onsubmit={onCreateRole}>
         <Field label="Name" required>
@@ -655,6 +550,99 @@
             </button>
         </div>
     </form>
+</Modal>
+
+<Modal bind:this={editRoleModalRef} title="Edit Role">
+    {#if editingRole}
+        <form class="flex flex-col gap-4" onsubmit={onSaveRole}>
+            <p class="mb-0 break-all text-sm text-ink-muted">
+                ID: {editingRole.id}
+            </p>
+            <Field label="Name" required>
+                {#snippet children(control)}
+                    <input
+                        {...control}
+                        bind:value={editRoleName}
+                        type="text"
+                        disabled={savingRole}
+                    />
+                {/snippet}
+            </Field>
+            <Field label="Description">
+                {#snippet children(control)}
+                    <textarea
+                        {...control}
+                        bind:value={editRoleDescription}
+                        rows="2"
+                        disabled={savingRole}></textarea>
+                {/snippet}
+            </Field>
+            <div class="flex flex-col gap-2">
+                <span class="field-label-text">Permissions</span>
+                {#if rolePermissionsError}
+                    <Alert tone="danger">{rolePermissionsError.text}</Alert>
+                    {#if rolePermissionsError.retry}
+                        <button
+                            class="btn btn-secondary btn-md self-start"
+                            type="button"
+                            onclick={() => loadRolePermissions()}
+                            disabled={savingRole}
+                        >
+                            Retry
+                        </button>
+                    {/if}
+                {:else if rolePermissionsLoading}
+                    <Card tone="subtle">Loading role permissions...</Card>
+                {:else if permissions.length === 0}
+                    <p class="mb-0 text-sm text-ink-muted">
+                        No permissions defined. Add a permission first.
+                    </p>
+                {:else}
+                    {#each permissions as permission (permission.id)}
+                        <label class="flex items-start gap-2">
+                            <input
+                                type="checkbox"
+                                value={permission.id}
+                                bind:group={editedPermissionIds}
+                                disabled={savingRole}
+                            />
+                            <span>
+                                {permission.name}
+                                {#if permission.description}
+                                    <span class="block text-sm text-ink-muted">
+                                        {permission.description}
+                                    </span>
+                                {/if}
+                            </span>
+                        </label>
+                    {/each}
+                {/if}
+            </div>
+            {#if roleEditError}
+                <Alert tone="danger">{roleEditError}</Alert>
+            {/if}
+            <div class="flex justify-end gap-2">
+                <button
+                    class="btn btn-secondary btn-md"
+                    type="button"
+                    onclick={() => editRoleModalRef.close()}
+                    disabled={savingRole}
+                >
+                    Cancel
+                </button>
+                <button
+                    class="btn btn-primary btn-md"
+                    type="submit"
+                    disabled={savingRole ||
+                        (!roleMetadataChanged &&
+                            (rolePermissionsLoading ||
+                                rolePermissionsError !== null))}
+                >
+                    {savingRole ? "Saving..." : "Save"}
+                </button>
+            </div>
+        </form>
+    {/if}
 </Modal>
 
 <Modal bind:this={createPermissionModalRef} title="Create Permission">
@@ -690,47 +678,6 @@
                 disabled={creatingPermission}
             >
                 {creatingPermission ? "Creating..." : "Create permission"}
-            </button>
-        </div>
-    </form>
-</Modal>
-
-<Modal bind:this={assignPermissionModalRef} title="Assign Permission">
-    <form class="flex flex-col gap-4" onsubmit={onAssignPermissionToRole}>
-        <p class="mb-0"><strong>Role:</strong> {selectedRoleName}</p>
-        <Field label="Permission" required>
-            {#snippet children(control)}
-                <select {...control} bind:value={selectedPermissionId}>
-                    <option value="">Select permission</option>
-                    {#each permissions as permission (permission.id)}
-                        <option value={permission.id}>{permission.name}</option>
-                    {/each}
-                </select>
-            {/snippet}
-        </Field>
-        {#if assignPermissionError}
-            <Alert tone="danger">{assignPermissionError}</Alert>
-        {/if}
-        <div class="flex justify-end gap-2">
-            <button
-                class="btn btn-secondary btn-md"
-                type="button"
-                onclick={() => assignPermissionModalRef.close()}
-                disabled={assigningPermission}
-            >
-                Cancel
-            </button>
-            <button
-                class="btn btn-primary btn-md"
-                type="submit"
-                disabled={rolePermissionsError !== null ||
-                    rolePermissionsLoading ||
-                    !selectedRoleId ||
-                    !selectedPermissionId ||
-                    revokingRolePermissionId !== null ||
-                    assigningPermission}
-            >
-                {assigningPermission ? "Assigning..." : "Assign"}
             </button>
         </div>
     </form>

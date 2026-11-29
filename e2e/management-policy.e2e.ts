@@ -131,26 +131,97 @@ test("Management Roles and Permissions work outside the sign-in Application", as
     await permissionForm.getByRole("button", { name: "Create permission" }).click();
     const permissionResponse = await createdPermission;
     expect(permissionResponse.ok(), await permissionResponse.text()).toBeTruthy();
-    permissionId = (await permissionResponse.json()).id;
-    await page.getByRole("button", { name: "Assign permission", exact: true }).click();
-    const assignPermission = page.getByRole("dialog", {
-      name: "Assign Permission",
+    const permission = await permissionResponse.json();
+    permissionId = permission.id;
+    const roleRow = page.getByRole("row").filter({ hasText: "Vault reader" });
+    await roleRow.getByRole("button", { name: "Edit", exact: true }).click();
+    const editRole = page.getByRole("dialog", {
+      name: "Edit Role",
       exact: true,
     });
-    await assignPermission
-      .getByRole("combobox", { name: "Permission", exact: true })
-      .selectOption({ label: "vault.read.test" });
-    await assignPermission.getByRole("button", { name: "Assign", exact: true }).click();
-    await expect(
-      page
-        .getByRole("row")
-        .filter({ hasText: "vault.read.test" })
-        .filter({
-          has: page.getByRole("button", { name: "Revoke", exact: true }),
-        })
-    ).toBeVisible();
+    const updatedRoleName = "Vault reader updated";
+    await editRole.getByRole("textbox", { name: "Name", exact: true }).fill(updatedRoleName);
+    await editRole.getByLabel("Description", { exact: true }).fill("Read vault records");
+    const assignedPermission = editRole.getByRole("checkbox", {
+      name: "vault.read.test",
+      exact: true,
+    });
+    await expect(assignedPermission).not.toBeChecked();
+    await assignedPermission.check();
+    const updatedRole = page.waitForResponse(
+      (response) =>
+        response.url() === `${appPolicy}/roles/${roleId}` && response.request().method() === "PUT"
+    );
+    const assigned = page.waitForResponse(
+      (response) =>
+        response.url() === `${appPolicy}/roles/${roleId}/permissions/${permissionId}` &&
+        response.request().method() === "POST"
+    );
+    await editRole.getByRole("button", { name: "Save", exact: true }).click();
+    expect((await updatedRole).ok()).toBe(true);
+    expect((await assigned).ok()).toBe(true);
+    await expect(editRole).toBeHidden();
+    await expect(page.getByRole("cell", { name: updatedRoleName, exact: true })).toBeVisible();
+    await expect(page.getByRole("cell", { name: "Read vault records", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Role permissions" })).toHaveCount(0);
 
-    const revoke = page.getByRole("button", { name: "Revoke", exact: true });
+    const updatedRoleRow = page.getByRole("row").filter({ hasText: updatedRoleName });
+    const rolePermissions = `${appPolicy}/roles/${roleId}/permissions`;
+    let readCount = 0;
+    let markFirstRead!: () => void;
+    const firstRead = new Promise<void>((resolve) => {
+      markFirstRead = resolve;
+    });
+    let releaseFirstRead!: () => void;
+    const firstRelease = new Promise<void>((resolve) => {
+      releaseFirstRead = resolve;
+    });
+    let finishFirstRead!: () => void;
+    const firstFinished = new Promise<void>((resolve) => {
+      finishFirstRead = resolve;
+    });
+    await page.route(rolePermissions, async (route) => {
+      readCount++;
+      if (readCount === 1) {
+        markFirstRead();
+        await firstRelease;
+        await route.fulfill({
+          json: [],
+          headers: { "access-control-allow-origin": appURL },
+        });
+        finishFirstRead();
+      } else if (readCount === 2) {
+        await route.fulfill({
+          json: [permission],
+          headers: { "access-control-allow-origin": appURL },
+        });
+      } else {
+        await route.continue();
+      }
+    });
+    await updatedRoleRow.getByRole("button", { name: "Edit", exact: true }).click();
+    await firstRead;
+    await editRole.getByRole("button", { name: "Cancel", exact: true }).click();
+    await updatedRoleRow.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(assignedPermission).toBeChecked();
+    releaseFirstRead();
+    await firstFinished;
+    await expect(assignedPermission).toBeChecked();
+    await expect(editRole.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+    await page.unroute(rolePermissions);
+
+    let deniedMetadataWrites = 0;
+    await page.route(
+      `${appPolicy}/roles/${roleId}`,
+      (route) => {
+        deniedMetadataWrites++;
+        return route.fulfill({
+          status: 403,
+          headers: { "access-control-allow-origin": appURL },
+        });
+      },
+      { times: 1 }
+    );
     await page.route(
       `${appPolicy}/roles/${roleId}/permissions/${permissionId}`,
       (route) =>
@@ -160,17 +231,67 @@ test("Management Roles and Permissions work outside the sign-in Application", as
         }),
       { times: 1 }
     );
-    await revoke.click();
-    await expect(page.getByRole("alert").filter({ hasText: "revoke a permission" })).toBeVisible();
+    await assignedPermission.uncheck();
+    await editRole.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(
+      editRole.getByRole("alert").filter({ hasText: "revoke a permission" })
+    ).toBeVisible();
+    expect(deniedMetadataWrites).toBe(0);
+    await page.unroute(`${appPolicy}/roles/${roleId}`);
     await expect(page.getByRole("button", { name: "Add permission" })).toBeEnabled();
+    await editRole.getByRole("button", { name: "Cancel", exact: true }).click();
+
+    const partialMetadata = "Metadata saved before revoke failure";
+    await updatedRoleRow.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(assignedPermission).toBeChecked();
+    await page.route(
+      `${appPolicy}/roles/${roleId}/permissions/${permissionId}`,
+      (route) =>
+        route.fulfill({
+          status: 403,
+          headers: { "access-control-allow-origin": appURL },
+        }),
+      { times: 1 }
+    );
+    await editRole.getByLabel("Description", { exact: true }).fill(partialMetadata);
+    await assignedPermission.uncheck();
+    await editRole.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(
+      editRole.getByRole("alert").filter({ hasText: "revoke a permission" })
+    ).toBeVisible();
+    await editRole.getByRole("button", { name: "Cancel", exact: true }).click();
+
+    await page.route(
+      rolePermissions,
+      (route) =>
+        route.fulfill({
+          status: 403,
+          headers: { "access-control-allow-origin": appURL },
+        }),
+      { times: 1 }
+    );
+    await updatedRoleRow.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(editRole.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(
+      updatedRoleName
+    );
+    await expect(editRole.getByLabel("Description", { exact: true })).toHaveValue(partialMetadata);
+    await expect(editRole.getByRole("alert")).toContainText("list permissions for this role");
+    await editRole.getByLabel("Description", { exact: true }).fill("Metadata without policy read");
+    const metadataOnly = page.waitForResponse(
+      (response) =>
+        response.url() === `${appPolicy}/roles/${roleId}` && response.request().method() === "PUT"
+    );
+    await editRole.getByRole("button", { name: "Save", exact: true }).click();
+    expect((await metadataOnly).ok()).toBe(true);
+    await expect(editRole).toBeHidden();
 
     await page.getByRole("button", { name: "Add role", exact: true }).click();
-    await roleName.fill("Vault reader");
+    await roleName.fill(updatedRoleName);
     const description = roleForm.getByLabel("Description", { exact: true });
     await description.fill("Keep this draft");
     await roleForm.getByRole("button", { name: "Create role" }).click();
     await expect(roleForm.getByRole("alert")).toContainText("Cannot create a role");
-    await expect(roleName).toHaveValue("Vault reader");
+    await expect(roleName).toHaveValue(updatedRoleName);
     await expect(description).toHaveValue("Keep this draft");
 
     await page.goto(`${appURL}/users/${user.sub}`);
@@ -184,10 +305,10 @@ test("Management Roles and Permissions work outside the sign-in Application", as
       .selectOption({ label: "Role test" });
     await assignRole
       .getByRole("combobox", { name: "Role", exact: true })
-      .selectOption({ label: "Vault reader" });
+      .selectOption({ label: updatedRoleName });
     await assignRole.getByRole("button", { name: "Assign", exact: true }).click();
     const assignedRole = page.getByRole("row").filter({
-      has: page.getByRole("cell", { name: "Vault reader", exact: true }),
+      has: page.getByRole("cell", { name: updatedRoleName, exact: true }),
     });
     await expect(assignedRole).toBeVisible();
     page.once("dialog", (dialog) => dialog.accept());

@@ -536,6 +536,71 @@ async fn public_onboarding_generates_ids_and_preserves_canonical_application() {
 }
 
 #[tokio::test]
+async fn application_client_list_filters_hydrates_canonical_application_and_omits_secrets() {
+    let (_, service, existing, _) = setup().await;
+    let mut same_application = public_registration();
+    same_application.application = ApplicationRegistration {
+        name: Some("Stale Application metadata".into()),
+        uri: "https://refresh.example".into(),
+        description: Some("Stale description".into()),
+    };
+    let same_application = service
+        .register_public_client(same_application, false)
+        .await
+        .expect("second Client in the existing Application");
+    let mut other_application = public_registration();
+    other_application.application.uri = "https://other-application.example".into();
+    service
+        .register_public_client(other_application, true)
+        .await
+        .expect("Client in another Application");
+
+    let clients = service
+        .list_application_clients(existing.application_id, 0, 100)
+        .await
+        .expect("filtered Client registrations");
+    assert_eq!(clients.len(), 2);
+    let same_id = same_application.client_id.expect("second Client ID");
+    for client in &clients {
+        assert_eq!(client.application.name.as_deref(), Some("Refresh test"));
+        assert_eq!(client.application.uri, "https://refresh.example");
+        assert_eq!(client.application.description, None);
+        assert_eq!(client.client_secret, None);
+    }
+    assert!(
+        clients
+            .iter()
+            .any(|client| client.client_id.as_deref() == Some(existing.client_id.as_str()))
+    );
+    assert!(
+        clients
+            .iter()
+            .any(|client| client.client_id.as_deref() == Some(same_id.as_str()))
+    );
+    let json = serde_json::to_value(&clients).expect("Client list JSON");
+    assert!(
+        json.as_array()
+            .expect("Client list array")
+            .iter()
+            .all(|client| client.get("client_secret").is_none())
+    );
+
+    let page = service
+        .list_application_clients(existing.application_id, 1, 1)
+        .await
+        .expect("second filtered page");
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].client_id, clients[1].client_id);
+    assert!(
+        service
+            .list_application_clients(existing.application_id, 2, 1)
+            .await
+            .expect("filtered page end")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn rejected_public_onboarding_leaves_no_application_or_client() {
     let (_, service, _, _) = setup().await;
     let before_apps = service

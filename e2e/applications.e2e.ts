@@ -27,6 +27,31 @@ async function applicationOwner(request: APIRequestContext) {
       json<{ id: string }>(await request.post(endpoint, { headers, data: { name, uri } })),
     remove: async (id: string) =>
       expect((await request.delete(`${endpoint}/${id}`, { headers })).ok()).toBe(true),
+    createClient: async (uri: string, name: string) =>
+      json<{ client_id: string }>(
+        await request.post(`${backendURL}/idp/oauth2/register`, {
+          headers,
+          data: {
+            application: { uri },
+            client_name: name,
+            client_type: "public",
+            profile: "web_application",
+            token_endpoint_auth_method: "none",
+            allowed_grant_types: ["authorization_code", "refresh_token"],
+            response_types: ["code"],
+            redirect_uris: [`${appURL}/callback`],
+            allowed_scopes: [],
+          },
+        })
+      ),
+    removeClient: async (id: string) =>
+      expect(
+        (
+          await request.delete(`${backendURL}/idp/oauth2/register/${id}`, {
+            headers,
+          })
+        ).ok()
+      ).toBe(true),
   };
 }
 
@@ -152,6 +177,30 @@ test("New Client IDs stay copyable without cross-Application detail access", asy
   });
   await clientRow.getByRole("button", { name: "Copy ID" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(client_id);
+});
+
+test("Application Client lists load every persisted page", async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const owner = await applicationOwner(request);
+  const application = (await owner.list()).find(({ name }) => name === "local-login");
+  if (!application) throw new Error("Missing local-login test Application");
+  const ids: string[] = [];
+  try {
+    for (let index = 0; index < 100; index++) {
+      const client = await owner.createClient(application.uri, `Pagination Client ${index}`);
+      ids.push(client.client_id);
+    }
+    await page.goto(`${appURL}/applications/${application.id}`);
+    await signIn(page);
+    const clients = page.getByRole("region", { name: "Clients", exact: true });
+    await expect(clients.locator("tbody tr")).toHaveCount(101);
+    await expect(clients.getByRole("cell", { name: "local-login", exact: true })).toBeVisible();
+    await expect(
+      clients.getByRole("cell", { name: "Pagination Client 99", exact: true })
+    ).toBeVisible();
+  } finally {
+    for (const id of ids) await owner.removeClient(id);
+  }
 });
 
 test("Application pagination stops at exact and short boundaries and keeps the prior page on failure", async ({
