@@ -677,7 +677,7 @@ nodeTest(
     }, receiptKey);
     await retrySave.click();
     await expect(pmPage.getByRole("alert")).toContainText("a competing local binding was kept");
-    await expect(pmPage.getByText("Linked Storage Resource ID: competing-resource")).toBeVisible();
+    await expect(pmPage.getByText("Linked to Storage.", { exact: true })).toBeVisible();
     expect(await pmPage.evaluate((key) => localStorage.getItem(key), receiptKey)).toBe(receipt);
     // Clear only the fixture binding to restore the empty revision needed by the receipt.
     await pmPage.evaluate(async () => {
@@ -693,9 +693,7 @@ nodeTest(
       return route.abort();
     });
     await retrySave.click();
-    await expect(
-      pmPage.getByText(`Linked Storage Resource ID: ${resourceId}`, { exact: true })
-    ).toBeVisible();
+    await expect(pmPage.getByText("Linked to Storage.", { exact: true })).toBeVisible();
     expect(blockedSockets.filter((url) => url.startsWith(base.replace(/^http/, "ws")))).toEqual([]);
     expect(blockedRequests).toEqual([]);
     expect(await pmPage.evaluate((key) => localStorage.getItem(key), receiptKey)).toBeNull();
@@ -711,7 +709,7 @@ nodeTest(
         "SELECT id, authentication FROM vaults",
         "SELECT vault_id, ciphertext, nonce FROM secrets"
       );
-    const saved = await remote();
+    let saved = await remote();
     expect(saved.status, saved.body).toBe(200);
     const { results } = JSON.parse(saved.body);
     expect(results[0].rows).toEqual([
@@ -738,7 +736,7 @@ nodeTest(
     await node.restart();
     await expect.poll(() => descriptor(page, base).catch(() => undefined)).toEqual(ready);
     await pmPage.reload();
-    const linked = pmPage.getByText(`Linked Storage Resource ID: ${resourceId}`, { exact: true });
+    const linked = pmPage.getByText("Linked to Storage.", { exact: true });
     await expect(linked).toBeVisible();
     await expect(connect).toHaveCount(0);
     // Expire the client's cached token without changing the real IdP clock.
@@ -756,6 +754,52 @@ nodeTest(
     await expect(reattach(pmPage)).toBeVisible();
     expect(await databases()).toEqual(catalog);
     expect(JSON.parse((await remote()).body)).toEqual(JSON.parse(saved.body));
+
+    const firstUploadSockets = () =>
+      blockedSockets.filter((url) => url.startsWith(base.replace(/^http/, "ws"))).length;
+    const editUploadedNote = async (notes: string) => {
+      await vault.click();
+      await pmPage.getByLabel("Master password", { exact: true }).fill(masterPassword);
+      await pmPage.getByRole("button", { name: "Unlock", exact: true }).click();
+      await pmPage.getByRole("button", { name: localRecord, exact: true }).click();
+      await pmPage
+        .getByRole("region", { name: "Item details" })
+        .getByRole("button", { name: "Edit", exact: true })
+        .click();
+      const field = pmPage.getByLabel("Notes", { exact: true });
+      const previous = await field.inputValue();
+      await field.fill(notes);
+      await pmPage.getByRole("button", { name: "Save changes" }).click();
+      await expect(pmPage.getByRole("button", { name: "Save changes" })).toHaveCount(0);
+      await pmPage.getByRole("button", { name: "Lock vault" }).click();
+      return previous;
+    };
+    // A restored login and a committed edit cannot activate sync after reload or detach.
+    const beforeActivation = firstUploadSockets();
+    await expect(pmPage.getByText(resourceId, { exact: false })).toHaveCount(0);
+    const detachedNote = "Local edit while sync is detached";
+    expect(await editUploadedNote(detachedNote)).toBe(localSecret);
+    expect(firstUploadSockets()).toBe(beforeActivation);
+    expect(JSON.parse((await remote()).body)).toEqual(JSON.parse(saved.body));
+    await reattach(pmPage).click();
+    await expect(complete(pmPage)).toBeVisible();
+    const resumed = await remote();
+    expect(resumed.status, resumed.body).toBe(200);
+    expect(resumed.body).not.toBe(saved.body);
+    expect(resumed.body).not.toContain(detachedNote);
+    await pmPage.getByRole("button", { name: "Detach sync" }).click();
+    const afterDetach = firstUploadSockets();
+    expect(await editUploadedNote(localSecret)).toBe(detachedNote);
+    expect(firstUploadSockets()).toBe(afterDetach);
+    expect((await remote()).body).toBe(resumed.body);
+    await reattach(pmPage).click();
+    await expect(complete(pmPage)).toBeVisible();
+    saved = await remote();
+    expect(saved.status, saved.body).toBe(200);
+    expect(saved.body).not.toBe(resumed.body);
+    for (const plaintext of [localRecord, localSecret, masterPassword])
+      expect(saved.body).not.toContain(plaintext);
+    await pmPage.getByRole("button", { name: "Detach sync" }).click();
 
     const findRemote = (page: Page) => page.getByRole("button", { name: "Find remote database" });
     const confirmRestore = (page: Page) =>
@@ -802,9 +846,7 @@ nodeTest(
     await confirmRestore(restoredPage).click();
     const restoredVault = restoredPage.getByRole("button", { name: new RegExp(localVault) });
     await expect(restoredVault).toContainText(`ID: ${vaultId}`);
-    const binding = restoredPage.getByText(`Linked Storage Resource ID: ${resourceId}`, {
-      exact: true,
-    });
+    const binding = restoredPage.getByText("Linked to Storage.", { exact: true });
     await expect(binding).toBeVisible();
     await restoredPage.reload();
     await expect(binding).toBeVisible();
@@ -1609,9 +1651,7 @@ nodeTest(
           compareAttempts.every((tuple) => tuple.startsWith(`${resourceId.replaceAll("-", "")}:`))
         ).toBe(true);
         await approve.click();
-        const linked = independent.getByText(`Linked Storage Resource ID: ${resourceId}`, {
-          exact: true,
-        });
+        const linked = independent.getByText("Linked to Storage.", { exact: true });
         await expect(linked).toHaveCount(1);
         expect(compareAttempts).toHaveLength(4);
         expect(new Set(compareAttempts).size).toBe(4);

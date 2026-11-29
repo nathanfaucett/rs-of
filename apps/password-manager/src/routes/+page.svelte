@@ -28,10 +28,7 @@ let restoreCandidate = $state.raw<RestoreInspection & { session: Session }>();
 const currentCandidate = $derived(restoreCandidate?.session === authState.session ? restoreCandidate : undefined);
 let binding = $state.raw<{ session: Session; value: Awaited<ReturnType<typeof syncStateModule.getBinding>> }>();
 const currentBinding = $derived(binding?.session === authState.session ? binding?.value : undefined);
-const syncStatus = $derived(syncStateModule.getSyncStatus(
-    authState.session,
-    currentBinding?.status === "bound" ? currentBinding.id : undefined
-));
+const syncStatus = $derived(syncStateModule.getSyncStatus(authState.session));
 let signingOut = $state(false);
 let recoveryId = $state("");
 
@@ -85,6 +82,8 @@ async function readBinding(session: typeof authState.session) {
         const value = await syncStateModule.getBinding(session);
         if (session === authState.session) binding = { session, value };
     } catch (cause) {
+        if (session !== authState.session) return;
+        binding = undefined;
         error = cause instanceof Error ? cause.message : "Could not read the local Storage binding.";
     }
 }
@@ -140,7 +139,7 @@ async function changeDetachment(detached: boolean) {
     error = "";
     notice = "";
     try {
-        await syncStateModule.setDetached(session, currentBinding.id, detached);
+        await syncStateModule.setDetached(session, detached);
     } catch (cause) {
         error = cause instanceof Error ? cause.message : "Could not change Storage attachment.";
         await readBinding(session);
@@ -380,9 +379,9 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                             {/if}
                         {/if}
                         {#if currentBinding?.status === "bound"}
-                            <p class="break-all">Linked Storage Resource ID: {currentBinding.id}</p>
+                            <p>Linked to Storage.</p>
                             {#if !syncStatus}
-                                <p>Sync is detached in this tab. Reattach to send and receive changes automatically.</p>
+                                <p>Sync is detached in this tab. Reattach to sync now and after local changes or reconnect.</p>
                                 {#if currentBinding.unverified}
                                     <p>Unlock each upgraded vault to verify its contents before reattaching sync.</p>
                                 {/if}

@@ -48,7 +48,8 @@ function isBinding(value: unknown): value is Binding {
   if (
     Object.keys(value).length !== 4 ||
     !nonempty(namespace) ||
-    !nonempty(id) ||
+    typeof id !== "string" ||
+    !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) ||
     !nonempty(confirmationId) ||
     !Array.isArray(verification) ||
     !verification.every(nonempty)
