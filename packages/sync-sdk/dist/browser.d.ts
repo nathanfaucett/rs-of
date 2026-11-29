@@ -5,6 +5,7 @@ import type { DatabaseHandle, SyncConfig, SyncSDK, SyncState } from "./core";
 export { SyncError } from "@ofsdk/storage-sync-client";
 export { activateSqlSync, type SqlResourceSyncStatus, startSqlResourceSync, } from "./sql-established-sync";
 export { BindingSaveError, createSqlFirstUpload, encodeSqlSyncBinding, InvalidSqlSyncBindingError, readSqlSyncBinding, sqlSyncNamespace, type VerifiedSqlSyncContext, } from "./sql-first-upload";
+export { createSqlMerge, hasPendingSqlMerge, type SqlMergeApproval } from "./sql-merge";
 export { createSqlRestore, type SqlRestoreApproval } from "./sql-restore";
 export { createSqlResourceSync, type SqlResourceSync, type SqlResourceSyncOptions, } from "./sql-sync-lifecycle";
 /** Browser sync SDK implementation */

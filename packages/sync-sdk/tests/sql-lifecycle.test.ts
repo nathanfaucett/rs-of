@@ -17,6 +17,7 @@ import {
   BrowserSyncSDK,
   createEstablishedSqlHandle,
   createSqlFirstUpload,
+  createSqlMerge,
   createSqlResourceSync,
   createSqlRestore,
   encodeSqlSyncBinding,
@@ -278,7 +279,7 @@ it("reviews without network and refuses a denied lookup or unrelated Resource wi
   }
 });
 
-function supportBindingWrites(failWrite = () => false) {
+function supportBindingWrites(failWrite: (name: string) => boolean = () => false) {
   const put = IDBObjectStore.prototype.put;
   return vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
     this: IDBObjectStore,
@@ -286,7 +287,7 @@ function supportBindingWrites(failWrite = () => false) {
     key
   ) {
     if (Array.isArray(key) && key[0] === "ofdb:local:initial-restore") {
-      if (failWrite()) {
+      if (failWrite(this.transaction.db.name)) {
         throw new DOMException("Injected write failure", "QuotaExceededError");
       }
       // fake-indexeddb accepts an empty ArrayBuffer but misclassifies an empty view as detached.
@@ -437,6 +438,269 @@ it("serializes activations and cancels a late token when the verified context en
     await Promise.all([active?.close(), queued?.close()]);
     database.close();
     bindingWrite.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("does not connect or guess another Resource when the merge key is absent", async () => {
+  vi.stubGlobal("indexedDB", indexedDB);
+  vi.stubGlobal("localStorage", { getItem: () => null });
+  vi.stubGlobal("navigator", {
+    locks: { request: (_key: string, _options: unknown, run: () => unknown) => run() },
+  });
+  const database = await Database.open("merge-catalog");
+  const catalog = {
+    findSqlDatabaseByCreationKey: vi.fn(async () => undefined),
+    getStorageToken: vi.fn(),
+  };
+  try {
+    const merge = createSqlMerge(
+      {
+        issuer: "https://node.test/idp",
+        storage: "https://node.test/prefix/storage",
+        subject: "user",
+        application: "application",
+        clientId: "oauth-client",
+        loginState: "login",
+        checkActive: () => true,
+      },
+      catalog,
+      { creationKey: "exact-key", databaseName: "merge-catalog", records: [], validate: vi.fn() }
+    );
+    expect(catalog.findSqlDatabaseByCreationKey).not.toHaveBeenCalled();
+    await expect(merge.review(database)).resolves.toBeUndefined();
+    expect(catalog.findSqlDatabaseByCreationKey).toHaveBeenCalledExactlyOnceWith(
+      "exact-key",
+      undefined
+    );
+    expect(catalog.getStorageToken).not.toHaveBeenCalled();
+    expect(await readSqlSyncBinding(database)).toBeUndefined();
+  } finally {
+    database.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  "lost receipt",
+  "receipt absent",
+  "interrupted before compare",
+  "failed local save",
+] as const)("keeps one reviewed operation through reload and %s", async (fault) => {
+  const metadata = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => metadata.get(key) ?? null,
+    setItem: (key: string, value: string) => metadata.set(key, value),
+    removeItem: (key: string) => metadata.delete(key),
+  });
+  vi.stubGlobal("navigator", {
+    locks: { request: async (_key: string, _options: unknown, run: () => unknown) => run() },
+  });
+  vi.stubGlobal("indexedDB", indexedDB);
+  const databaseName = `sdk-merge-${fault}`;
+  let local = await Database.open(databaseName);
+  const remote = await Database.inMemory();
+  const compared = await Database.inMemory();
+  let failLocal = fault === "failed local save";
+  const writes = supportBindingWrites((name) => {
+    if (!failLocal || name !== `ofdb:sql:${databaseName}`) return false;
+    failLocal = false;
+    return true;
+  });
+  const storeId = "11111111-1111-1111-1111-111111111111";
+  const catalog = {
+    findSqlDatabaseByCreationKey: vi.fn(async () => ({ id: storeId, name: "Owner label" })),
+    getStorageToken: vi.fn(async () => "scoped-storage-token"),
+  };
+  const context = {
+    issuer: "https://node.test/idp",
+    storage: "https://node.test/prefix/storage",
+    subject: "user",
+    application: "application",
+    clientId: "oauth-client",
+    loginState: "login",
+    checkActive: () => true,
+  };
+  const values = async (db: Database) => {
+    const client = db.client();
+    try {
+      return await client.execute("SELECT value FROM items ORDER BY value", ({ value }) =>
+        value?.type === "text" ? value.value : undefined
+      );
+    } finally {
+      client.close();
+    }
+  };
+  const validate = vi.fn(values);
+  const settings = {
+    databaseName,
+    creationKey: "key",
+    records: [{ table: "items", identity: "id", envelope: ["value"] }],
+    validate,
+  };
+  const newMerge = (changes: Partial<typeof context> = {}) =>
+    createSqlMerge({ ...context, ...changes }, catalog, settings);
+  let committed = false;
+  const intents: number[] = [];
+  const compares: Uint8Array[] = [];
+  const outcomes: Uint8Array[] = [];
+  vi.stubGlobal(
+    "WebSocket",
+    class extends StalledSocket {
+      private readonly inbox = new TransformStream<Uint8Array, Uint8Array>();
+      private readonly writer = this.inbox.writable.getWriter();
+      override send(data: Uint8Array) {
+        if (this.sent.length === 0) {
+          super.send(data);
+          return;
+        }
+        this.sent.push(data);
+        const payload = unframe(data.slice().buffer, MAX_FRAME_BYTES);
+        if (this.sent.length !== 2) {
+          const message = response(payload);
+          if (message.type !== "owner") throw new Error("Expected SQL owner data");
+          void this.writer.write(message.data).catch(() => {});
+          return;
+        }
+        const intent = payload[0];
+        if (intent === undefined) throw new Error("Missing sync intent");
+        intents.push(intent);
+        const tuple = payload.slice(-81);
+        if (intent === 13 || intent === 15) {
+          outcomes.push(tuple);
+          this.receive(fixtures.acceptBidirectional);
+          this.receive(
+            intent === 13
+              ? committed
+                ? fixtures.publicationFound
+                : fixtures.publicationNotFound
+              : committed
+                ? fixtures.resolutionPublished
+                : fixtures.resolutionCancelled
+          );
+          return;
+        }
+        if (intent === 11) {
+          compares.push(tuple);
+          if (
+            (fault === "receipt absent" || fault === "interrupted before compare") &&
+            compares.length === 1
+          ) {
+            this.close();
+            return;
+          }
+        } else if (intent !== 9) throw new Error(`Unexpected sync intent ${intent}`);
+        this.receive(intent === 9 ? fixtures.acceptPull : fixtures.acceptBidirectional);
+        const reader = this.inbox.readable.getReader();
+        const stage = intent === 9 ? remote : compared;
+        void stage
+          .synchronizeHistory(
+            new JsSqlSyncTransport({
+              send: async (payload: Uint8Array) => this.receiveBytes(frame(owner(payload))),
+              receive: async () => {
+                const { value } = await reader.read();
+                if (!value) throw new Error("Test socket closed");
+                return value;
+              },
+            }),
+            SqlHistoryRole.Responder
+          )
+          .then(async () => {
+            if (intent === 9) {
+              const message = unframe(bytes(fixtures.snapshotRevision).buffer, MAX_FRAME_BYTES);
+              message.set(await remote.historyRevision(), 1);
+              this.receiveBytes(frame(message));
+            } else {
+              committed = true;
+              const message = unframe(bytes(fixtures.comparePublished).buffer, MAX_FRAME_BYTES);
+              message.set(tuple, 1);
+              if (fault === "lost receipt") this.close();
+              else this.receiveBytes(frame(message));
+            }
+          })
+          .catch(() => this.close());
+      }
+      override close() {
+        super.close();
+        void this.writer.abort().catch(() => {});
+      }
+    }
+  );
+  try {
+    for (const [db, value] of [
+      [local, "local"],
+      [remote, "remote"],
+    ] as const) {
+      const client = db.client();
+      try {
+        await client.executeRaw("CREATE TABLE items (id UUID PRIMARY KEY, value TEXT)");
+        await client.executeRaw("INSERT INTO items (value) VALUES (?)", [{ type: "text", value }]);
+      } finally {
+        client.close();
+      }
+    }
+    const merge = newMerge();
+    const review = await merge.review(local);
+    if (!review) throw new Error("Expected merge review");
+    expect(review.destination).toEqual({
+      issuer: context.issuer,
+      storage: context.storage,
+      subject: "user",
+      application: "application",
+      name: "Owner label",
+    });
+    await expect(validate.mock.results[0]?.value).resolves.toEqual(["remote"]);
+    await expect(validate.mock.results[1]?.value).resolves.toEqual(["local", "remote"]);
+    review.decline();
+    await expect(review.approve(local)).rejects.toThrow("Review the merge again");
+    expect(intents).toEqual([9]);
+    expect(await values(local)).toEqual(["local"]);
+    expect(await values(remote)).toEqual(["remote"]);
+
+    const approved = await merge.review(local);
+    if (!approved) throw new Error("Expected merge approval");
+    await expect(approved.approve(local)).rejects.toThrow();
+    expect(await values(local)).toEqual(["local"]);
+    expect(await readSqlSyncBinding(local)).toBeUndefined();
+    local.close();
+    local = await Database.open(databaseName);
+    const fresh = newMerge({ loginState: "fresh" });
+    expect(fresh.pending()).toMatchObject({
+      canRetry: false,
+      committed: fault === "failed local save",
+    });
+    expect(newMerge({ subject: "other" }).pending()).toEqual({ status: "merge-different-account" });
+    await expect(fresh.retry(local)).rejects.toThrow("cannot retry");
+    await expect(fresh.review(local)).rejects.toThrow("Resolve the pending merge first");
+    expect(intents).toEqual([9, 9, 9, 11]);
+    const [record] = metadata.entries();
+    if (!record) throw new Error("Missing pending merge metadata");
+    const [key, raw] = record;
+    metadata.set(key, JSON.stringify({ ...JSON.parse(raw), version: 1 }));
+    await expect(newMerge().review(local)).rejects.toThrow("Invalid pending merge");
+    expect(intents).toEqual([9, 9, 9, 11]);
+    metadata.set(key, raw);
+    if (fault === "receipt absent") {
+      await expect(fresh.resolve(local)).resolves.toBe(false);
+      expect(intents).toEqual([9, 9, 9, 11, 15]);
+      expect(fresh.pending()).toBeUndefined();
+      expect(await values(local)).toEqual(["local"]);
+      expect(committed).toBe(false);
+    } else {
+      await expect(newMerge().retry(local)).resolves.toBeUndefined();
+      const replay = fault === "interrupted before compare";
+      expect(intents).toEqual(replay ? [9, 9, 9, 11, 13, 9, 11] : [9, 9, 9, 11, 13]);
+      if (replay) expect(compares[1]).toEqual(compares[0]);
+      expect(await values(local)).toEqual(["local", "remote"]);
+      expect(await values(compared)).toEqual(["local", "remote"]);
+      expect(await readSqlSyncBinding(local)).toMatchObject({ id: storeId });
+    }
+    expect(outcomes).toEqual([compares[0]]);
+  } finally {
+    writes.mockRestore();
+    local.close();
+    remote.close();
+    compared.close();
     vi.unstubAllGlobals();
   }
 });

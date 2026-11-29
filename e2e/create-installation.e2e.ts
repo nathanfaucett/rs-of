@@ -15,8 +15,6 @@ import {
   localSecret,
   localVault,
   masterPassword,
-  passwordManagerOpensLegacyVault,
-  passwordManagerRejectsWrongLegacySource,
   passwordManagerSignin,
   passwordManagerWhileWaiting,
 } from "./password-manager-setup";
@@ -351,12 +349,13 @@ async function choose(
 }
 
 // Reject only the local binding write, not vault history or the server transaction.
-async function rejectNextBindingWrite(page: Page) {
-  await page.evaluate(() => {
+async function rejectNextBindingWrite(page: Page, databaseName?: string) {
+  await page.evaluate((name) => {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (value, key) {
       if (
         this.name === "records" &&
+        (!name || this.transaction.db.name === `ofdb:sql:${name}`) &&
         Array.isArray(key) &&
         key[0] === "ofdb:local:initial-restore"
       ) {
@@ -365,7 +364,7 @@ async function rejectNextBindingWrite(page: Page) {
       }
       return put.call(this, value, key);
     };
-  });
+  }, databaseName);
 }
 
 async function rejectStorageChanges(page: Page, keys: string[] | "all") {
@@ -1451,6 +1450,44 @@ nodeTest(
           .fill("Independent note before inspection");
         await independent.getByRole("button", { name: "Create item" }).click();
         await expect(independent.getByRole("button", { name: note, exact: true })).toBeVisible();
+        const deletedNote = "Deleted independent encrypted note";
+        await independent.getByRole("button", { name: "New item", exact: true }).click();
+        await independent.getByRole("menuitem", { name: "New secure note" }).click();
+        await independent.getByRole("textbox", { name: "Name", exact: true }).fill(deletedNote);
+        await independent.getByLabel("Notes", { exact: true }).fill("Discarded encrypted text");
+        await independent.getByRole("button", { name: "Create item" }).click();
+        await expect(
+          independent.getByRole("button", { name: deletedNote, exact: true })
+        ).toBeVisible();
+        const deletedId = await independent.evaluate(async () => {
+          const module = "/src/lib/vault/storage/migrate-to-shared.ts";
+          const db = await (await import(module)).openSharedDatabase();
+          const client = db.client();
+          try {
+            const [result] = await client.executeRaw(
+              "SELECT id FROM secrets ORDER BY created_at DESC"
+            );
+            return result.rows[0][0].value;
+          } finally {
+            client.close();
+            db.close();
+          }
+        });
+        const deletedRow = independent.getByRole("listitem").filter({
+          has: independent.getByText(deletedNote, { exact: true }),
+        });
+        await deletedRow.getByRole("button", { name: /^(Delete|Move to Trash)(: .+)?$/ }).click();
+        await independent
+          .getByRole("dialog", { name: "Move to Trash?" })
+          .getByRole("button", { name: /^(Confirm delete|Move to Trash)$/ })
+          .click();
+        await independent.getByRole("button", { name: "Trash", exact: true }).click();
+        await deletedRow.getByRole("button", { name: /^Delete permanently/ }).click();
+        await independent
+          .getByRole("dialog", { name: "Delete permanently?" })
+          .getByRole("button", { name: "Delete permanently", exact: true })
+          .click();
+        await expect(independent.getByText("Permanently deleted.", { exact: true })).toBeVisible();
         await independent.getByRole("button", { name: "Lock vault" }).click();
         const local = independent.getByRole("button", { name: new RegExp(name) });
         const original = await local.innerText();
@@ -1463,7 +1500,12 @@ nodeTest(
               const [result] = await client.executeRaw(
                 "SELECT vault_id, ciphertext, nonce FROM secrets ORDER BY vault_id"
               );
-              return { rows: result.rows, bound: !!(await db.initialRestoreTag()) };
+              const [items] = await client.executeRaw("SELECT id FROM secrets");
+              return {
+                rows: result.rows,
+                items: items.rows,
+                bound: !!(await db.initialRestoreTag()),
+              };
             } finally {
               client.close();
               db.close();
@@ -1472,6 +1514,7 @@ nodeTest(
         const before = await localData();
         expect(before.rows).toHaveLength(1);
         expect(before.bound).toBe(false);
+        expect(JSON.stringify(before.items)).not.toContain(deletedId);
         await passwordManagerSignin(
           independent,
           { origin: pm, idp, storage, username, password },
@@ -1489,9 +1532,10 @@ nodeTest(
         let droppedReceipt = false;
         await independent.routeWebSocket("**/storage/sync/ws", (socket) => {
           const server = socket.connectToServer();
+          let frames = 0;
           socket.onMessage((message) => {
-            const tag = typeof message === "string" ? -1 : message[6];
-            if (tag === 9 || tag === 11 || tag === 13 || tag === 15) attachIntents.push(tag);
+            const tag = typeof message === "string" ? -1 : (message[6] ?? -1);
+            if (++frames === 2) attachIntents.push(tag);
             if (typeof message !== "string" && (tag === 11 || tag === 13 || tag === 15)) {
               // The exact Resource UUID and publication tuple, without the bearer token.
               const store = message.subarray(8, 24).toString("hex");
@@ -1520,24 +1564,28 @@ nodeTest(
         const reviewMerge = independent.getByRole("button", {
           name: "Cancel or archive pending merge",
         });
-        const pendingKey = "password-manager-v1:storage-binding:merge";
+        const pendingKey = "password-manager-v1:storage-binding:pending-merge";
         const remoteVault = independent.getByRole("button", { name: new RegExp(localVault) });
+        const priorRemote = await remoteRevision();
         await findRemote(independent).click();
         for (const field of [
           idp,
           user.sub,
           pm,
           storage,
-          resourceId,
+          "Password Manager local database",
           "entire local and remote databases",
         ])
           await expect(prompt).toContainText(field);
+        await expect(prompt).not.toContainText(resourceId);
+        await expect(prompt.getByRole("textbox")).toHaveCount(0);
         await expect(confirmRestore(independent)).toHaveCount(0);
         await prompt.getByRole("button", { name: "Decline merge" }).click();
         await expect(prompt).toHaveCount(0);
         await expect(local).toHaveText(original);
         await expect(remoteVault).toHaveCount(0);
         expect(attachIntents).toEqual([9]);
+        expect(await remoteRevision()).toBe(priorRemote);
         expect(await localData()).toEqual(before);
         expect(JSON.parse((await remote()).body)).toEqual(JSON.parse(changedRemote.body));
 
@@ -1568,23 +1616,33 @@ nodeTest(
         expect(await localData()).toEqual(edited);
         expect(JSON.parse((await remote()).body)).toEqual(JSON.parse(changedRemote.body));
 
+        await findRemote(independent).click();
+        await expect(approve).toBeVisible();
+        const write = await owner.exchange(pmSession, "storage:databases", "write");
+        const changeRemote = await owner.call(`${resource}/sql`, write, "POST", {
+          statements: [
+            {
+              sql: "UPDATE vaults SET name = ? WHERE id = ?",
+              params: [
+                { type: "text", value: `${localVault} on Storage` },
+                { type: "text", value: vaultId },
+              ],
+            },
+          ],
+        });
+        expect(changeRemote.status, changeRemote.body).toBe(200);
+        await approve.click();
+        await expect(independent.getByRole("alert")).toContainText("Remote history changed");
+        expect(compareAttempts).toHaveLength(0);
+        expect(await localData()).toEqual(edited);
+        expect(JSON.parse((await remote()).body)).toEqual(JSON.parse(changedRemote.body));
+
         const pending = (key = pendingKey) =>
           independent.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "null"), key);
         const expectArchived = async (operation: Awaited<ReturnType<typeof pending>>) => {
           expect(await pending()).toBeNull();
           expect(await pending(`${pendingKey}:${operation.operation}`)).toEqual(operation);
-          expect(
-            await independent.evaluate(async (operation) => {
-              const path = "/src/lib/vault/merge-history.ts";
-              const { reopenCandidate, encodeRevision } = await import(path);
-              const stage = await reopenCandidate(operation);
-              try {
-                return encodeRevision(await stage.historyRevision());
-              } finally {
-                stage.close();
-              }
-            }, operation)
-          ).toBe(operation.candidate);
+          expect(operation).not.toHaveProperty("version");
         };
         const approveNew = async () => {
           await findRemote(independent).click();
@@ -1612,7 +1670,7 @@ nodeTest(
         await approveNew();
         await expect(retryMerge).toBeVisible();
         const first = await pending();
-        expect(first).toMatchObject({ attempted: true, committed: false });
+        expect(first).toMatchObject({ committed: false });
         const afterCancel = `${name} after cancellation`;
         await renameVault(name, afterCancel);
         await independent.reload();
@@ -1738,11 +1796,19 @@ nodeTest(
         expect(
           compareAttempts.every((tuple) => tuple.startsWith(`${resourceId.replaceAll("-", "")}:`))
         ).toBe(true);
+        await rejectNextBindingWrite(independent, "password-manager-v1");
         await approve.click();
+        await expect(independent.getByRole("alert")).toContainText("the local merge was not saved");
+        expect(await localData()).toEqual(edited);
+        expect((await pending()).committed).toBe(true);
+        await independent.reload();
+        await retryMerge.click();
         const linked = independent.getByText("Linked to Storage.", { exact: true });
         await expect(linked).toHaveCount(1);
         expect(compareAttempts).toHaveLength(4);
         expect(new Set(compareAttempts).size).toBe(4);
+        expect(receiptChecks).toEqual([compareAttempts[0], compareAttempts[2], compareAttempts[3]]);
+        await expect(independent.getByText(/Sync is detached in this tab/)).toBeVisible();
         expect(await databases()).toEqual(catalogWithDuplicateName);
         expect(JSON.parse((await remote()).body)).toEqual(JSON.parse(merged.body));
         expect(
@@ -1759,6 +1825,10 @@ nodeTest(
         await expect(findRemote(independent)).toHaveCount(0);
         const reopened = await localData();
         expect(reopened.bound).toBe(true);
+        expect(JSON.stringify(reopened.items)).not.toContain(deletedId);
+        const deletedOnStorage = await query(`SELECT id FROM secrets WHERE id = '${deletedId}'`);
+        expect(deletedOnStorage.status, deletedOnStorage.body).toBe(200);
+        expect(JSON.parse(deletedOnStorage.body).results[0].rows).toEqual([]);
         expect(reopened.rows).toHaveLength(1 + remoteRows.length);
         expect(reopened.rows).toEqual(expect.arrayContaining([localRow, ...remoteRows]));
         for (const [button, pwd, title, body] of [
@@ -1776,6 +1846,7 @@ nodeTest(
           await expect(independent.getByLabel("Notes", { exact: true })).toHaveValue(body);
           await independent.getByRole("button", { name: "Lock vault" }).click();
         }
+        expect(attachIntents.every((tag) => [9, 11, 13, 15].includes(tag))).toBe(true);
         await reattach(independent).click();
         await expect(complete(independent)).toBeVisible();
         await expect(linked).toHaveCount(1);
@@ -2206,44 +2277,12 @@ nodeTest(
       }
     );
     expect(decoy.id).not.toBe(legacy.id);
-    const wrong = await owner.json<{ id: string }>(`${remote.storage}/databases`, write, "POST", {
-      name: "Same-namespace SQL Resource",
-    });
-    const wrongSql = `${remote.storage}/databases/${wrong.id}/sql`;
-    await passwordManagerRejectsWrongLegacySource(pmPage, wrong.id);
-    const untouched = await owner.call(wrongSql, read, "POST", {
-      statements: [{ sql: "SELECT migrated FROM vaults" }],
-    });
-    expect(untouched.status, untouched.body).toBe(200);
-    expect(JSON.parse(untouched.body).results[0].rows).toEqual([[{ type: "integer", value: "1" }]]);
-    const remoteWrite = await owner.call(wrongSql, write, "POST", {
-      statements: [{ sql: "UPDATE vaults SET migrated = 0" }],
-    });
-    expect(remoteWrite.status, remoteWrite.body).toBe(200);
     const before = await catalog();
-    const { itemId, deletedId, vaultId } = await passwordManagerOpensLegacyVault(
-      pmPage,
-      pm,
-      legacy.id
-    );
+    await pmPage.getByRole("button", { name: "Find remote database" }).click();
+    await expect(
+      pmPage.getByText("No Password Manager database is available to restore.")
+    ).toBeVisible();
+    await expect(pmPage.getByRole("button", { name: "Approve and merge" })).toHaveCount(0);
     expect(await catalog()).toEqual(before);
-    const saved = await owner.call(`${remote.storage}/databases/${legacy.id}/sql`, read, "POST", {
-      statements: [
-        {
-          sql: "SELECT id, ciphertext, nonce FROM secrets WHERE vault_id = ?",
-          params: [{ type: "text", value: vaultId }],
-        },
-      ],
-    });
-    expect(saved.status, saved.body).toBe(200);
-    expect(JSON.parse(saved.body).results[0].rows).toEqual([
-      [
-        { type: "text", value: itemId },
-        { type: "text", value: expect.any(String) },
-        { type: "text", value: expect.any(String) },
-      ],
-    ]);
-    expect(saved.body).not.toContain(deletedId);
-    expect(saved.body).not.toContain("Kept encrypted across upgrade");
   }
 );

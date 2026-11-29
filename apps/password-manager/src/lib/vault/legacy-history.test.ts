@@ -1,10 +1,10 @@
 import { Database } from "@ofsdk/sql";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { legacySyncDDL } from "../../test/legacy-sync-ddl";
 import { createEncryptedVault } from "./encrypted-vault";
 import { stageLegacyUpgrade } from "./legacy-history";
-import { encodeRevision, readPendingMerge, retainCandidate } from "./merge-history";
 import { MIGRATIONS } from "./storage/schema";
+import { validateVaultDatabase } from "./storage/validate-vault-database";
 import { localDatabase } from "./vault";
 
 async function createFixture(db: Database, sql?: readonly string[]) {
@@ -63,39 +63,23 @@ it("rejects an unknown ledger instead of treating it as the original ledger-free
   }
 });
 
-it("validates the final selector rows before retiring a source or retaining a candidate", async () => {
+it("rejects unsupported selector rows in a legacy staged candidate", async () => {
   const local = await Database.inMemory();
   const source = await Database.inMemory();
   const client = local.client();
-  const retire = vi.fn(async () => {});
   try {
     await createFixture(source, legacySyncDDL);
     await createFixture(local);
     await client.executeRaw("UPDATE vaults SET name = ''");
     const before = await local.historyRevision();
-    await expect(
-      retainCandidate(
-        local,
-        source,
-        {
-          version: 1,
-          id: crypto.randomUUID(),
-          local: encodeRevision(before),
-          remote: encodeRevision(await source.historyRevision()),
-          legacy: { explicit: true, browser: encodeRevision(await source.historyRevision()) },
-          operation: crypto.randomUUID(),
-          namespace: "fixture namespace",
-          loginState: "fixture login",
-          clientId: "fixture client",
-          committed: false,
-          attempted: false,
-        },
-        () => true,
-        { database: source, retire, revision: "1", close: () => {} }
-      )
-    ).rejects.toThrow("SQL row parser failed");
-    expect(retire).not.toHaveBeenCalled();
-    expect(readPendingMerge()).toBeUndefined();
+    const { stage } = await stageLegacyUpgrade(local, source, true, source);
+    try {
+      await expect(validateVaultDatabase(stage, true, false)).rejects.toThrow(
+        "SQL row parser failed"
+      );
+    } finally {
+      stage.close();
+    }
     expect(await local.historyRevision()).toEqual(before);
   } finally {
     client.close();

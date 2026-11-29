@@ -38,6 +38,23 @@ verified binding; retained schema, deletions, or a competing binding stop it.
 Restore does not activate sync or close the caller's database. It uses the same
 binding format as first upload and changes no Storage data or wire protocol.
 
+For independent current-format SQL histories, use `createSqlMerge` with the
+verified context, Storage client, local database name, exact creation key, and
+Application history policy. `review(database, signal)` pins a read-only Storage
+snapshot, builds a private candidate, and runs the Application validator on both.
+Show the returned destination. Call `approve(database, signal)` only with consent,
+or call `decline()` to release the review. Neither review nor decline sends local
+history or changes the live databases.
+
+Approval checks the reviewed Resource and revisions before guarded compare-publish.
+Only the exact verified receipt permits atomic local publication of history and
+the binding. Use `pending()` to show the outcome and `retry()` to resume after
+reload in the original login. A fresh login to the same destination may use
+`resolve()` to confirm publication or cancel that exact operation without sending
+history. An absent receipt alone does not cancel it. Pending metadata has one
+unversioned format; older records are neither read nor migrated. Merge never
+activates sync or closes the caller's database.
+
 `createSqlResourceSync` remains available as the lower-level exchange lifecycle
 for callers that already have a Resource identity. It opens no local database
 and does not start until `sync()`.

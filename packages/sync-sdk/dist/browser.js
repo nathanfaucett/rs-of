@@ -8,6 +8,7 @@ import { SqlSyncLifecycle } from "./sql-sync-lifecycle";
 export { SyncError } from "@ofsdk/storage-sync-client";
 export { activateSqlSync, startSqlResourceSync, } from "./sql-established-sync";
 export { BindingSaveError, createSqlFirstUpload, encodeSqlSyncBinding, InvalidSqlSyncBindingError, readSqlSyncBinding, sqlSyncNamespace, } from "./sql-first-upload";
+export { createSqlMerge, hasPendingSqlMerge } from "./sql-merge";
 export { createSqlRestore } from "./sql-restore";
 export { createSqlResourceSync, } from "./sql-sync-lifecycle";
 /** Browser sync SDK implementation */

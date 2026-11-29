@@ -26,6 +26,11 @@ type Session = NonNullable<typeof authState.session>;
 type RestoreInspection = NonNullable<Awaited<ReturnType<typeof syncStateModule.inspectRestore>>>;
 let restoreCandidate = $state.raw<RestoreInspection & { session: Session }>();
 const currentCandidate = $derived(restoreCandidate?.session === authState.session ? restoreCandidate : undefined);
+$effect(() => {
+    const candidate = currentCandidate;
+    if (candidate?.mode === "merge") return candidate.approval.decline;
+    return undefined;
+});
 let binding = $state.raw<{ session: Session; value: Awaited<ReturnType<typeof syncStateModule.getBinding>> }>();
 const currentBinding = $derived(binding?.session === authState.session ? binding?.value : undefined);
 const syncStatus = $derived(syncStateModule.getSyncStatus(authState.session));
@@ -71,9 +76,12 @@ async function upload() {
     }
 }
 
+let mounted = false;
 onMount(() => {
+    mounted = true;
     void vaultStateModule.init();
     void authState.initialize().then(() => readBinding(authState.session));
+    return () => { mounted = false; };
 });
 
 async function readBinding(session: typeof authState.session) {
@@ -148,7 +156,7 @@ async function changeDetachment(detached: boolean) {
     }
 }
 
-async function findRestore(explicitId?: string) {
+async function findRestore() {
     const session = authState.session;
     if (busy || !session) return;
     error = "";
@@ -156,7 +164,11 @@ async function findRestore(explicitId?: string) {
     busy = true;
     restoreCandidate = undefined;
     try {
-        const candidate = await syncStateModule.inspectRestore(session, explicitId);
+        const candidate = await syncStateModule.inspectRestore(session);
+        if (!mounted || session !== authState.session) {
+            if (candidate?.mode === "merge") candidate.approval.decline();
+            return;
+        }
         if (candidate) restoreCandidate = { session, ...candidate };
         else notice = "No Password Manager database is available to restore.";
     } catch (cause) {
@@ -194,24 +206,22 @@ async function restore() {
 async function merge(retry = false) {
     const session = authState.session;
     const candidate = currentCandidate;
-    const destination = candidate?.mode === "merge" || candidate?.mode === "upgrade" ? candidate : undefined;
-    if (!session || busy || (retry ? currentBinding?.status !== "pending-merge" || !currentBinding.canRetry : !destination)) return;
+    const approval = candidate?.mode === "merge" ? candidate.approval : undefined;
+    if (!session || busy || (retry ? currentBinding?.status !== "pending-merge" || !currentBinding.canRetry : !approval)) return;
     busy = true;
     error = "";
     notice = "";
-    restoreCandidate = undefined;
     review = undefined;
     try {
-        await syncStateModule.mergeDatabases(session, retry ? undefined : destination);
-        await vaultStateModule.showVaultSelector();
+        await syncStateModule.mergeDatabases(session, retry ? undefined : approval);
         if (session === authState.session) {
-            notice = destination?.mode === "upgrade"
-                ? "Database upgraded. Unlock the older vaults with their existing passwords to verify them. The original browser copy was kept."
-                : "Databases merged. Unlock each vault with its existing password. Sync is detached.";
+            await vaultStateModule.showVaultSelector();
+            notice = "Databases merged. Unlock each vault with its existing password. Sync is detached.";
         }
     } catch (cause) {
         if (session === authState.session) error = cause instanceof Error ? cause.message : "Merge did not complete.";
     } finally {
+        restoreCandidate = undefined;
         await readBinding(session);
         busy = false;
     }
@@ -226,9 +236,7 @@ async function resolvePendingMerge() {
     try {
         const committed = await syncStateModule.resolvePendingMerge(session);
         if (session === authState.session) {
-            const outcome = committed === undefined
-                ? "The unverified upgrade was archived locally. Storage was not contacted."
-                : committed ? "Storage already committed the old merge." : "Storage cancelled the old merge.";
+            const outcome = committed ? "Storage already committed the old merge." : "Storage cancelled the old merge.";
             notice = `${outcome} Your local data and the old candidate were kept. Find the remote database and approve a new merge if you want to continue.`;
         }
     } catch (cause) {
@@ -406,7 +414,6 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                             <p>Storage confirmed publication. Save the local binding to finish connecting.</p>
                             <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={retryLocalSave}>Retry local save</button>
                         {:else if currentBinding?.status === "pending-merge"}
-                            <p class="break-all">Storage Resource ID: {currentBinding.id}</p>
                             <p>{currentBinding.committed ? "Storage confirmed the merge. Local publication is not complete." : "Storage has not confirmed the merge. Check its receipt before retrying."}</p>
                             {#if currentBinding.canRetry}
                                 <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={() => merge(true)}>Retry pending merge</button>
@@ -420,38 +427,27 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                             <p>This database is linked to another account or Installation. Sign in to that account to sync. You can still use your local vaults.</p>
                         {:else if currentBinding?.status === "unbound" && currentCandidate}
                             <section class="flex flex-col gap-2" aria-labelledby="restore-source">
-                                <h2 id="restore-source" class="font-medium">{currentCandidate.mode === "upgrade" ? "Confirm older database upgrade" : currentCandidate.mode === "merge" ? "Confirm database merge" : currentCandidate.mode === "restore" ? "Confirm remote database restore" : "Remote database cannot be restored here"}</h2>
-                                {#if currentCandidate.mode === "merge" || currentCandidate.mode === "upgrade"}
-                                    {#if currentCandidate.mode === "upgrade"}
-                                        <p>Approval makes the older browser database read-only. This upgrade combines the retained browser copy, this browser’s local vaults, and the exact Storage Resource, including saved deletions. Approval can send this combined history to that Resource. The original browser copy is kept.</p>
-                                    {:else}
-                                        <p>Merge the entire local and remote databases, including all vaults and deletion history. Secret records are encrypted. Vault names and other metadata are not. Approval sends the merged history to this destination.</p>
-                                    {/if}
-                                    <dl class="break-all">
-                                        <dt class="font-medium">Installation (issuer)</dt><dd>{currentCandidate.session.issuer}</dd>
-                                        <dt class="font-medium">User</dt><dd>{currentCandidate.session.user.sub}</dd>
-                                        <dt class="font-medium">Application</dt><dd>{currentCandidate.session.applicationUri}</dd>
-                                        <dt class="font-medium">Storage</dt><dd>{currentCandidate.session.storage}</dd>
-                                        <dt class="font-medium">Storage Resource ID</dt><dd>{currentCandidate.id}</dd>
-                                    </dl>
-                                    <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={() => merge()}>{currentCandidate.mode === "upgrade" ? "Approve and upgrade" : "Approve and merge"}</button>
+                                <h2 id="restore-source" class="font-medium">{currentCandidate.mode === "merge" ? "Confirm database merge" : currentCandidate.mode === "restore" ? "Confirm remote database restore" : "Remote database cannot be restored here"}</h2>
+                                {#if currentCandidate.mode === "legacy"}
+                                    <p>Unlock the older local vaults from this selector, then find the remote database again. No database was changed.</p>
                                 {:else}
-                                    {#if currentCandidate.mode === "restore"}
-                                        {@const source = currentCandidate.approval.destination}
-                                        <dl class="break-all">
-                                            <dt class="font-medium">Database</dt><dd>{source.name || "Password Manager local database"}</dd>
-                                            <dt class="font-medium">Installation (issuer)</dt><dd>{source.issuer}</dd>
-                                            <dt class="font-medium">Account</dt><dd>{currentCandidate.session.userEmail || source.subject}</dd>
-                                            <dt class="font-medium">Application</dt><dd>{source.application}</dd>
-                                            <dt class="font-medium">Storage</dt><dd>{source.storage}</dd>
-                                        </dl>
+                                    {@const source = currentCandidate.approval.destination}
+                                    <dl class="break-all">
+                                        <dt class="font-medium">Database</dt><dd>{source.name || "Password Manager local database"}</dd>
+                                        <dt class="font-medium">Installation (issuer)</dt><dd>{source.issuer}</dd>
+                                        <dt class="font-medium">Account</dt><dd>{currentCandidate.session.userEmail || source.subject}</dd>
+                                        <dt class="font-medium">Application</dt><dd>{source.application}</dd>
+                                        <dt class="font-medium">Storage</dt><dd>{source.storage}</dd>
+                                    </dl>
+                                    {#if currentCandidate.mode === "merge"}
+                                        <p>Merge the entire local and remote databases, including all vaults and deletion history. Secret records are encrypted. Vault names and other metadata are not. Approval sends the merged history to this destination.</p>
+                                        <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={() => merge()}>Approve and merge</button>
+                                    {:else}
                                         <p>Restore only downloads. Vault contents are encrypted. Restore stops if this browser has local history and leaves sync detached.</p>
                                         <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={restore}>Restore database</button>
-                                    {:else}
-                                        <p>Unlock the older local vaults from this selector, then find the remote database again. No database was changed.</p>
                                     {/if}
                                 {/if}
-                                <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => restoreCandidate = undefined}>{currentCandidate.mode === "upgrade" ? "Cancel upgrade" : currentCandidate.mode === "merge" ? "Decline merge" : "Cancel restore"}</button>
+                                <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => restoreCandidate = undefined}>{currentCandidate.mode === "merge" ? "Decline merge" : "Cancel restore"}</button>
                             </section>
                         {:else if currentBinding?.status === "unbound"}
                             <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => findRestore()}>Find remote database</button>
@@ -467,9 +463,6 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                                     <input {...control} type="text" bind:value={recoveryId} disabled={busy} />
                                 {/snippet}
                             </Field>
-                            {#if authState.isAuthenticated && currentBinding?.status === "unbound"}
-                                <button class="btn btn-secondary btn-md" type="button" disabled={busy || !recoveryId.trim()} onclick={() => findRestore(recoveryId.trim())}>Find exact Resource</button>
-                            {/if}
                             <button class="btn btn-secondary btn-md" type="button" disabled={busy || !recoveryId.trim()} onclick={showRecoveryVaults}>Open retained copy</button>
                         </div>
                     </details>

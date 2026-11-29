@@ -2,18 +2,11 @@ import { Database } from "@ofsdk/sql";
 import { expect, it } from "vitest";
 import { createEncryptedVault, unlockEncryptedVault } from "./encrypted-vault";
 import { vaultHistoryRecords } from "./history-records";
-import {
-  clearMerge,
-  encodeRevision,
-  readPendingMerge,
-  reopenCandidate,
-  retainCandidate,
-} from "./merge-history";
 import type { Secret } from "./secrets/secret";
 import { dbParam, MIGRATIONS, parseText } from "./storage/schema";
 import { localDatabase } from "./vault";
 
-it("reopens independent same-name Vaults with their original encrypted records and deletions", async () => {
+it("stages independent same-name Vaults with their original encrypted records and deletions", async () => {
   const names = [`left-${crypto.randomUUID()}`, `right-${crypto.randomUUID()}`];
   const sources = await Promise.all(names.map((name) => Database.open(name)));
   try {
@@ -54,9 +47,7 @@ it("reopens independent same-name Vaults with their original encrypted records a
     }
     const [left, right] = sources;
     if (!left || !right) throw new Error("Two source databases required");
-    const pending = await retainFixture(left, right);
-    expect(readPendingMerge()).toEqual(pending);
-    const candidate = await reopenCandidate(pending);
+    const candidate = await left.stageHistory(right, vaultHistoryRecords);
     try {
       const client = candidate.client();
       try {
@@ -86,7 +77,6 @@ it("reopens independent same-name Vaults with their original encrypted records a
       }
     } finally {
       candidate.close();
-      clearMerge(pending);
     }
     for (const [index, source] of sources.entries()) {
       const client = source.client();
@@ -110,25 +100,6 @@ it("reopens independent same-name Vaults with their original encrypted records a
     }
   }
 });
-
-async function retainFixture(left: Database, right: Database) {
-  return retainCandidate(
-    left,
-    right,
-    {
-      version: 1,
-      namespace: "fixture namespace",
-      loginState: "fixture login",
-      clientId: "fixture client",
-      id: crypto.randomUUID(),
-      local: encodeRevision(await left.historyRevision()),
-      remote: encodeRevision(await right.historyRevision()),
-      operation: crypto.randomUUID(),
-      committed: false,
-    },
-    () => true
-  );
-}
 
 async function withVault<T>(
   db: Database,
@@ -207,44 +178,39 @@ it.each(["folder deletion", "split envelope conflict"])(
           }
         }
         const revisions = await Promise.all([left.historyRevision(), right.historyRevision()]);
-        const candidates: string[] = [];
+        const candidates: Uint8Array[] = [];
         for (const [first, second] of [
           [left, right],
           [right, left],
         ] as const) {
-          const pending = await retainFixture(first, second);
+          const candidate = await first.stageHistory(second, vaultHistoryRecords);
           try {
-            const reopened = await reopenCandidate(pending);
-            try {
-              candidates.push(pending.candidate);
-              await withVault(reopened, vaultId, async (vault) => {
-                const { items, folders } = await vault.readItems();
-                expect(items).toHaveLength(1);
-                const item = items[0];
-                if (!item) throw new Error("Missing merged note");
-                if (conflict) {
-                  expect(["Left edit", "Right edit"]).toContain(item.notes);
-                  expect(item).toEqual({ ...note, notes: item.notes });
-                  expect(folders).toHaveLength(1);
-                  expect(folders[0]?.id).toBe(folder.id);
-                  expect(["Left folder", "Right folder"]).toContain(folders[0]?.name);
-                  expect([1, 15]).toContain((await vault.loadLockSettings()).timeoutMinutes);
-                } else {
-                  expect(item).toEqual({ ...note, notes: "Left edit", folderId: null });
-                  expect(folders).toEqual([]);
-                }
-                expect(typeof (await vault.exportBackup())).toBe("string");
-                await vault.mutateItems({ upsert: [{ ...item, notes: "Edited again" }] });
-                expect((await vault.readItems()).items[0]?.notes).toBe("Edited again");
-              });
-            } finally {
-              reopened.close();
-            }
+            candidates.push(await candidate.historyRevision());
+            await withVault(candidate, vaultId, async (vault) => {
+              const { items, folders } = await vault.readItems();
+              expect(items).toHaveLength(1);
+              const item = items[0];
+              if (!item) throw new Error("Missing merged note");
+              if (conflict) {
+                expect(["Left edit", "Right edit"]).toContain(item.notes);
+                expect(item).toEqual({ ...note, notes: item.notes });
+                expect(folders).toHaveLength(1);
+                expect(folders[0]?.id).toBe(folder.id);
+                expect(["Left folder", "Right folder"]).toContain(folders[0]?.name);
+                expect([1, 15]).toContain((await vault.loadLockSettings()).timeoutMinutes);
+              } else {
+                expect(item).toEqual({ ...note, notes: "Left edit", folderId: null });
+                expect(folders).toEqual([]);
+              }
+              expect(typeof (await vault.exportBackup())).toBe("string");
+              await vault.mutateItems({ upsert: [{ ...item, notes: "Edited again" }] });
+              expect((await vault.readItems()).items[0]?.notes).toBe("Edited again");
+            });
           } finally {
-            clearMerge(pending);
+            candidate.close();
           }
         }
-        expect(candidates[0]).toBe(candidates[1]);
+        expect(candidates[0]).toEqual(candidates[1]);
         expect(await Promise.all([left.historyRevision(), right.historyRevision()])).toEqual(
           revisions
         );

@@ -31,6 +31,7 @@ export {
   sqlSyncNamespace,
   type VerifiedSqlSyncContext,
 } from "./sql-first-upload";
+export { createSqlMerge, hasPendingSqlMerge, type SqlMergeApproval } from "./sql-merge";
 export { createSqlRestore, type SqlRestoreApproval } from "./sql-restore";
 export {
   createSqlResourceSync,
