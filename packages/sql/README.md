@@ -96,7 +96,7 @@ are still accepted. Use a fresh database if it has legacy UUIDv5 row history.
 
 `restoreHistory(transport, signal, tag, canApply?)` uses the read-only SQL v7 initiator, stages remote history in memory, then publishes it with a local-only tag in one IndexedDB transaction. The destination must have no retained catalog history. A concurrent write invalidates the publish snapshot. An aborted signal or a supplied `canApply` that does not return `true` stops publication before commit. `initialRestoreIsEligible()` is a preflight only. `initialRestoreTag()` reads the saved tag after reopen. `replaceInitialRestoreTag(expected, tag, canApply?)` atomically sets or updates the same tag if the previous bytes match. On IndexedDB revision conflicts it retries a bounded number of times, always comparing the original expected tag. If supplied, `canApply` must return `true` before each commit. A commit already issued to IndexedDB can finish. The tag does not enter SQL history. The engine reserves `ofdb:local:initial-restore` for this metadata.
 
-`synchronizeHistory` uses the existing defaults internally: 64 units per frame and 64 MiB for `maxSessionBytes`. Staging is bounded in memory. This browser operation needs no staging directory, native filesystem, or Tokio runtime. A failure rejects with the package `Error`, retaining the exposed WASM message and original cause. The optional synchronous `canApply` must return `true` before each local batch and again before its commit, even when the last frame was already received. Commits already issued to IndexedDB can finish. An interrupted session can retain earlier complete apply batches; use a fresh transport to reconcile again.
+`synchronizeHistory` uses the existing defaults internally: 64 units per frame and 64 MiB for `maxSessionBytes`. Staging is bounded in memory. This browser operation needs no staging directory, native filesystem, or Tokio runtime. A failure rejects with `SqlError`, retaining the exposed WASM message and original cause. The optional synchronous `canApply` must return `true` before each local batch and again before its commit, even when the last frame was already received. Commits already issued to IndexedDB can finish. An interrupted session can retain earlier complete apply batches; use a fresh transport to reconcile again.
 
 Opening and synchronizing an existing IndexedDB database does not delete data, change its physical schema, or migrate the vault format. Neither operation starts automatically or provides continuous delivery.
 
@@ -170,7 +170,7 @@ parser, so schema-required fields are **not checked** against column metadata
 for an empty result. The first parser failure rejects the entire call; no partial
 array is returned and no automatic retry occurs.
 
-`SelectError` extends the package `Error` (`kind: "query"`). Its `reason` is:
+`SelectError` extends `SqlError` (`kind: "query"`). Its `reason` is:
 
 - `"result-count"`: execution returned zero or multiple statement results.
 - `"duplicate-column"`: exact duplicate column names, even with zero rows.
@@ -384,7 +384,7 @@ carries no SQL data. Call the returned function to unsubscribe.
   commit that rejects throws `CommitError` with `outcome: "unknown"` and an
   underlying `cause`. Reopen and read before retrying. Timeout, page termination,
   or a lost completion callback is not proof of rollback. Other operations throw
-  `Error`; raw WASM failures currently use its `internal` category.
+  `SqlError`; raw WASM failures currently use its `internal` category.
 - The page can stop after native commit but before the caller sees completion.
   No API can report an outcome to a page that no longer exists.
 

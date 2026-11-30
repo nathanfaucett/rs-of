@@ -182,7 +182,7 @@ test("transaction execute preserves busy, closed, consumed and in-flight close b
   page,
 }) => {
   const result = await page.evaluate(async () => {
-    const { Database, ExecuteError, Error: SqlError } = window.sql;
+    const { Database, ExecuteError, SqlError } = window.sql;
     const db = await Database.open("transaction-select-lifecycle");
     const client = db.client();
     await client.executeRaw("CREATE TABLE items (id INTEGER PRIMARY KEY)");

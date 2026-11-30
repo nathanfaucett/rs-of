@@ -10,7 +10,7 @@ import {
   SqlSyncRole,
 } from "../pkg/ofdb_wasm.js";
 import { Client } from "./client.js";
-import { Error as SqlError, wrapError } from "./error.js";
+import { SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
 import type { WasmSqlDatabase } from "./wasm.js";
 import { loadWasm } from "./wasm.js";
