@@ -12,7 +12,7 @@ for (const handle of ["Client", "Transaction"]) {
       page,
     }) => {
       const results = await page.evaluate(async (handle) => {
-        const { [handle]: Client, ExecuteError, Error: SqlError } = window.sql;
+        const { [handle]: Client, ExecuteError, SqlError } = window.sql;
         const malformed = [
           "not json",
           "{}",
@@ -69,7 +69,7 @@ for (const handle of ["Client", "Transaction"]) {
       page,
     }) => {
       const result = await page.evaluate(async (handle) => {
-        const { [handle]: Client, Error: SqlError, ExecuteError } = window.sql;
+        const { [handle]: Client, SqlError, ExecuteError } = window.sql;
         const executionError = new SqlError("timeout", "existing execution failure");
         const failedClient = new Client({
           execute: async () => {

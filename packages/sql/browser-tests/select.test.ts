@@ -48,7 +48,7 @@ for (const handle of ["Client", "Transaction"]) {
       page,
     }) => {
       const result = await page.evaluate(async (handle) => {
-        const { Database, ExecuteError, Error: SqlError } = window.sql;
+        const { Database, ExecuteError, SqlError } = window.sql;
         const db = await Database.open("typed-mapping-errors");
         const owner = db.client();
         const client = handle === "Client" ? owner : await owner.transaction();
