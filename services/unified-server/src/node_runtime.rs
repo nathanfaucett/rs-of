@@ -123,7 +123,6 @@ impl NodeRuntime {
                 password,
                 device_uri: &device_base,
                 storage_uri: &storage_base,
-                storage_introspection_client: record.clients[storage_idp].0,
                 clients: &registrations,
             },
         )
