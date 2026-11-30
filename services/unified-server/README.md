@@ -11,8 +11,6 @@ Use the protected Node code from the private file whose path the server prints. 
 
 Keep the data root and HTTPS origins unchanged on restart. `node-admission/state` contains only the Node code and is the setup lock. Setup state is in `unified.redb`, which excludes a second live database writer. Successful Create or Join deletes `node-admission` and its code. No separate lock files remain.
 
-On restart or setup retry, Create adds the exact `storage:sync` introspection audience to a retained Storage service Client only if its old registration and credentials match. The Client ID, secret, and scopes stay unchanged. No administrator password or new data root is required for a completed Installation.
-
 There is no in-place migration from the previous split-database layout, lock-file layout, other earlier setup formats, or seeded roots. The server rejects them without modification. Preserve the old root and use `just unified --data-dir <fresh-private-path>` for a new Node.
 
 The [Node setup contract](../../openapi/node.json) publishes IdP and Storage bases only after the Node verifies Create or verifies the selected Installation’s owner evidence and records verified Device approval. The local Node permits Password Manager to read the descriptor. After Join, the existing Installation must permit the exact Password Manager origin on its IdP and Storage APIs. Password Manager uses the published IdP and Storage bases independently. See [Password Manager synchronization and recovery](../../apps/password-manager/README.md#qualified-single-node-synchronization) for the application workflow and limits.
