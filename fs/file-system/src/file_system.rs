@@ -1101,8 +1101,7 @@ where
 fn decode_metadata(value: Value) -> Result<serde_json::Value, Error> {
     match value {
         Value::Blob(bytes) => serde_json::from_slice(&bytes).map_err(metadata_error),
-        Value::Json(value) => serde_json::Value::try_from(value).map_err(metadata_error),
-        _ => Err(metadata_error("metadata value is not JSON")),
+        _ => Err(metadata_error("metadata value is not Blob JSON")),
     }
 }
 
@@ -1112,20 +1111,18 @@ fn metadata_error(error: impl Display) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileMeta, Uuid, Value, decode_metadata, metadata_value};
+    use super::{Error, FileMeta, Uuid, Value, decode_metadata, metadata_value};
 
     #[test]
-    fn metadata_codec_writes_blob_json_and_reads_legacy_json() {
+    fn metadata_codec_writes_blob_json_and_rejects_alternate_json() {
         let meta = FileMeta::file(Uuid::now_v7(), 1_u8);
         let expected = serde_json::to_value(&meta).expect("metadata JSON");
         let encoded = metadata_value(&meta).expect("encode metadata");
         assert!(matches!(encoded, Value::Blob(_)));
         assert_eq!(decode_metadata(encoded).expect("decode blob"), expected);
 
-        let legacy = Value::Json(ofdb_kv::JsonValue::from(expected.clone()));
-        assert_eq!(
-            decode_metadata(legacy).expect("decode legacy JSON"),
-            expected
-        );
+        let alternate = Value::Json(ofdb_kv::JsonValue::from(expected));
+        let error = decode_metadata(alternate).expect_err("alternate JSON must be rejected");
+        assert!(matches!(error, Error::Metadata(_)));
     }
 }
