@@ -572,10 +572,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retrying_setup_with_a_previous_inventory_does_not_grant_user_creation() {
+    async fn previous_administrator_inventory_is_rejected_without_policy_changes() {
         use of_model::idp::contract::permission_evaluation::{
-            IdentityAction, IdentityResource, PermissionEvaluationRequest, PermissionSubject,
-            PermissionTarget,
+            INSTALLATION_POLICY_ID, IdentityAction,
         };
         let engine = ofdb_sql::Database::in_memory();
         let client = engine.client();
@@ -593,27 +592,54 @@ mod tests {
         crate::provision_initial_administrator(&client, administrator, &previous)
             .await
             .expect("provision previous policy");
+        let roles = service
+            .list_roles(INSTALLATION_POLICY_ID, 0, 100)
+            .await
+            .expect("list previous Roles");
+        let role = roles[0].id;
+        let before = (
+            roles,
+            service
+                .list_permissions(INSTALLATION_POLICY_ID, 0, 100)
+                .await
+                .expect("list previous Permissions"),
+            service
+                .list_user_roles(INSTALLATION_POLICY_ID, administrator)
+                .await
+                .expect("list previous assignments"),
+            service
+                .list_role_permissions(INSTALLATION_POLICY_ID, role)
+                .await
+                .expect("list previous Role grants"),
+        );
+
         crate::provision_initial_administrator(
             &client,
             administrator,
             &crate::INITIAL_ADMINISTRATOR_ACTIONS,
         )
         .await
-        .expect("resume setup without reissuing policy");
-        let request = PermissionEvaluationRequest {
-            request_id: Id::now_v7(),
-            subject: PermissionSubject::User { id: administrator },
-            action: IdentityAction::UsersCreate,
-            target: PermissionTarget::Installation {
-                resource: IdentityResource::User { id: None },
-            },
-        };
-        assert!(
-            !service
-                .evaluate_permission(&request)
+        .expect_err("previous administrator receipt must be rejected");
+
+        let after = (
+            service
+                .list_roles(INSTALLATION_POLICY_ID, 0, 100)
                 .await
-                .expect("evaluate existing policy")
+                .expect("list Roles after rejection"),
+            service
+                .list_permissions(INSTALLATION_POLICY_ID, 0, 100)
+                .await
+                .expect("list Permissions after rejection"),
+            service
+                .list_user_roles(INSTALLATION_POLICY_ID, administrator)
+                .await
+                .expect("list assignments after rejection"),
+            service
+                .list_role_permissions(INSTALLATION_POLICY_ID, role)
+                .await
+                .expect("list Role grants after rejection"),
         );
+        assert_eq!(after, before);
     }
 
     #[tokio::test]
