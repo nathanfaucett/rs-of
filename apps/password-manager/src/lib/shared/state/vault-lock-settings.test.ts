@@ -112,7 +112,6 @@ test("a save from a closed session cannot apply after unlocking again", async ()
     id: vault.id,
     name: "Test vault",
     status: "ready",
-    migrated: false,
   });
   confirmation.resolve({ timeoutMinutes: 1 });
   await expect(save).resolves.toBe(false);

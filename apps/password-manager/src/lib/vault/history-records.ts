@@ -16,12 +16,7 @@ export const vaultHistoryRecords: HistoryRecord[] = [
   {
     table: "vaults",
     identity: "id",
-    stable: ["salt", "iv", "created_at", "authentication", "status", "migrated"],
+    stable: ["salt", "iv", "created_at", "authentication", "status"],
     envelope: ["salt", "iv", "created_at", "authentication"],
-  },
-  {
-    table: "_ofdb_migrations",
-    identity: "id",
-    envelope: ["version", "description", "fingerprint", "execution_time"],
   },
 ];

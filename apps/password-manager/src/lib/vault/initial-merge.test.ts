@@ -3,7 +3,8 @@ import { expect, it } from "vitest";
 import { createEncryptedVault, unlockEncryptedVault } from "./encrypted-vault";
 import { vaultHistoryRecords } from "./history-records";
 import type { Secret } from "./secrets/secret";
-import { dbParam, MIGRATIONS, parseText } from "./storage/schema";
+import { dbParam, parseText } from "./storage/schema";
+import { initializeVaultDatabase } from "./storage/shared-database";
 import { localDatabase } from "./vault";
 
 it("stages independent same-name Vaults with their original encrypted records and deletions", async () => {
@@ -13,9 +14,8 @@ it("stages independent same-name Vaults with their original encrypted records an
     const fixtures = [];
     for (const [index, source] of sources.entries()) {
       const password = `fixture password ${index}`;
-      const client = source.client();
+      const client = await initializeVaultDatabase(source);
       try {
-        await client.migrate(MIGRATIONS);
         const vault = await createEncryptedVault(localDatabase(client), password, "Same name");
         try {
           const folder = await vault.createFolder(`Private folder ${index}`);
@@ -49,9 +49,10 @@ it("stages independent same-name Vaults with their original encrypted records an
     if (!left || !right) throw new Error("Two source databases required");
     const candidate = await left.stageHistory(right, vaultHistoryRecords);
     try {
-      const client = candidate.client();
+      const revision = await candidate.historyRevision();
+      const client = await initializeVaultDatabase(candidate);
       try {
-        expect((await client.migrate(MIGRATIONS)).appliedVersions).toEqual([]);
+        expect(await candidate.historyRevision()).toEqual(revision);
         const ids = await client.execute("SELECT id FROM vaults ORDER BY id", (row) =>
           parseText(row, "id")
         );
@@ -124,9 +125,8 @@ it.each(["folder deletion", "split envelope conflict"])(
   "stages encrypted history safely after concurrent %s",
   async (scenario) => {
     const left = await Database.inMemory();
-    const client = left.client();
+    const client = await initializeVaultDatabase(left);
     try {
-      await client.migrate(MIGRATIONS);
       const original = await createEncryptedVault(
         localDatabase(client),
         "fixture password",

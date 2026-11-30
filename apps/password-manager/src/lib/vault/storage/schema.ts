@@ -1,13 +1,8 @@
 import type { DbValue } from "@ofsdk/sql";
 import * as v from "valibot";
 
-/**
- * Shared table DDL statements for the new architecture.
- * All tables in single shared DB (password-manager-v1).
- * Vault ownership via vault_id FK columns.
- */
-
-export const CREATE_VAULTS_TABLE = `
+/** Complete current schema for the shared Password Manager database. */
+export const VAULT_SCHEMA = `
 CREATE TABLE IF NOT EXISTS vaults (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -15,21 +10,14 @@ CREATE TABLE IF NOT EXISTS vaults (
   iv TEXT NOT NULL,          -- base64, 12 bytes
   created_at TEXT NOT NULL,
   authentication TEXT,       -- JSON { version, ciphertext, nonce }
-  status TEXT NOT NULL DEFAULT 'ready',  -- 'ready' only (no 'pending')
-  migrated INTEGER NOT NULL DEFAULT 1    -- legacy migration flag
-)
-`;
-
-export const CREATE_LOCK_SETTINGS_TABLE = `
+  status TEXT NOT NULL DEFAULT 'ready'
+);
 CREATE TABLE IF NOT EXISTS lock_settings (
   vault_id TEXT PRIMARY KEY,
   ciphertext TEXT NOT NULL,
   nonce TEXT NOT NULL,
   updated_at TEXT NOT NULL
-)
-`;
-
-export const CREATE_SECRETS_TABLE = `
+);
 CREATE TABLE IF NOT EXISTS secrets (
   id TEXT PRIMARY KEY,
   vault_id TEXT NOT NULL,
@@ -38,10 +26,7 @@ CREATE TABLE IF NOT EXISTS secrets (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_secrets_vault ON secrets(vault_id)
-`;
-
-export const CREATE_FOLDERS_TABLE = `
+CREATE INDEX IF NOT EXISTS idx_secrets_vault ON secrets(vault_id);
 CREATE TABLE IF NOT EXISTS folders (
   id TEXT PRIMARY KEY,
   vault_id TEXT NOT NULL,
@@ -52,37 +37,6 @@ CREATE TABLE IF NOT EXISTS folders (
 );
 CREATE INDEX IF NOT EXISTS idx_folders_vault ON folders(vault_id)
 `;
-
-/**
- * Ordered migration list for client.migrate().
- * Applied when the current database is initialized.
- */
-export const MIGRATIONS = [
-  {
-    version: 1,
-    description: "Create vaults table (registry)",
-    sql: CREATE_VAULTS_TABLE,
-  },
-  {
-    version: 2,
-    description: "Create lock_settings table",
-    sql: CREATE_LOCK_SETTINGS_TABLE,
-  },
-  {
-    version: 3,
-    description: "Create secrets table",
-    sql: CREATE_SECRETS_TABLE,
-  },
-  {
-    version: 4,
-    description: "Create folders table",
-    sql: CREATE_FOLDERS_TABLE,
-  },
-] as const satisfies readonly {
-  version: number;
-  description: string;
-  sql: string;
-}[];
 
 /**
  * Valibot schemas for typed execute() parsers.
@@ -96,14 +50,6 @@ export function parseText(row: Record<string, DbValue>, key: string): string {
     throw new Error(`Expected text/uuid for ${key}, got ${cell?.type}`);
   }
   return cell.value;
-}
-
-export function parseInteger(row: Record<string, DbValue>, key: string): number {
-  const cell = row[key];
-  if (cell?.type !== "integer") {
-    throw new Error(`Expected integer for ${key}, got ${cell?.type}`);
-  }
-  return parseInt(cell.value, 10);
 }
 
 export function parseOptionalText(row: Record<string, DbValue>, key: string): string | null {
@@ -126,7 +72,6 @@ export const VaultRowSchema = v.object({
   createdAt: v.pipe(v.string(), v.isoTimestamp()),
   authentication: v.nullish(v.pipe(v.string(), v.minLength(1))),
   status: v.literal("ready"),
-  migrated: v.boolean(),
 });
 
 export type VaultRow = v.InferOutput<typeof VaultRowSchema>;
@@ -140,7 +85,6 @@ export function parseVaultRow(row: Record<string, DbValue>): VaultRow {
     createdAt: parseText(row, "created_at"),
     authentication: parseOptionalText(row, "authentication"),
     status: "ready",
-    migrated: parseInteger(row, "migrated") === 1,
   });
 }
 
