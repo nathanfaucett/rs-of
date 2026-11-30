@@ -339,7 +339,7 @@ export async function createEncryptedVault(
   const authentication = await createAuthentication(key, meta);
   await database.writeBatch([
     {
-      sql: `INSERT INTO vaults (id, name, salt, iv, created_at, authentication, status, migrated) VALUES (?, ?, ?, ?, ?, ?, 'ready', 1)`,
+      sql: `INSERT INTO vaults (id, name, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, ?, 'ready')`,
       params: [meta.id, name.trim(), meta.salt, meta.iv, meta.createdAt, authentication],
     },
   ]);
@@ -352,7 +352,7 @@ export async function unlockEncryptedVault(
   id: string
 ): Promise<VaultHandle | null> {
   const [row] = await database.read(
-    `SELECT id, name, salt, iv, created_at, authentication, status, migrated FROM vaults WHERE id = ?`,
+    `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
     database.parseMeta,
     [id]
   );

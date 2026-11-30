@@ -1,6 +1,8 @@
 // @vitest-environment playwright
 import { afterEach, assert, expect, it } from "vitest";
 import { clearStorage, getStorageClient, secureNote } from "../../test/utils";
+import { parseText } from "./storage/schema";
+import { openSharedDatabase } from "./storage/shared-database";
 import { createVault, listVaults, unlockVault } from "./vault";
 
 afterEach(async () => {
@@ -32,6 +34,23 @@ it("creates a vault and reopens without repeating schema changes", async () => {
   if (!entry) throw new Error("Missing persisted vault identity");
   const { client } = await getStorageClient();
   try {
+    const tables = await client.execute("SELECT name FROM tables ORDER BY name", (row) =>
+      parseText(row, "name")
+    );
+    expect(tables).toEqual(["folders", "lock_settings", "secrets", "vaults"]);
+    const vaultFields = await client.execute(
+      "SELECT name FROM table_fields WHERE table = 'vaults' ORDER BY position",
+      (row) => parseText(row, "name")
+    );
+    expect(vaultFields).toEqual([
+      "id",
+      "name",
+      "salt",
+      "iv",
+      "created_at",
+      "authentication",
+      "status",
+    ]);
     const metaResult = await client.executeRaw(`SELECT * FROM vaults WHERE id = ?`, [
       { type: "text", value: id },
     ]);
@@ -51,23 +70,21 @@ it("creates a vault and reopens without repeating schema changes", async () => {
   await reopened.close();
 }, 15000);
 
-it("unlocks vault even if schema has extra columns (forward compatible)", async () => {
-  const name = `test-forward-compat-${crypto.randomUUID()}`;
+it("rejects an unsupported extra column without changing retained history", async () => {
+  const name = `test-unsupported-schema-${crypto.randomUUID()}`;
   const vault = await createVault("test-only-master-password", name);
   const id = vault.id;
   await vault.close();
-  const entry = (await listVaults()).find((v) => v.id === id);
-  if (!entry) throw new Error("Missing persisted vault identity");
-  const { client } = await getStorageClient();
+  const database = await openSharedDatabase();
+  const client = database.client();
   try {
     await client.executeRaw(`ALTER TABLE secrets ADD COLUMN future_note TEXT`);
-    const reopened = await unlockVault("test-only-master-password", id);
-    expect(reopened.id).toBe(id);
-    await reopened.close();
-    const separate = await createVault("another-password", name);
-    expect(separate.id).not.toBe(id);
-    await separate.close();
+    const before = await database.historyRevision();
+    await expect(unlockVault("test-only-master-password", id)).rejects.toThrow();
+    expect(await database.historyRevision()).toEqual(before);
   } finally {
+    client.close();
+    database.close();
   }
 }, 15000);
 
@@ -182,17 +199,14 @@ it("rejects malformed local timestamps", async () => {
   }
 }, 15000);
 
-it("lists vaults with migrated flag", async () => {
-  const vault = await createVault("password", `test-list-${crypto.randomUUID()}`);
+it("lists current vault identities", async () => {
+  const name = `test-list-${crypto.randomUUID()}`;
+  const vault = await createVault("password", name);
   const id = vault.id;
   await vault.close();
   const vaults = await listVaults();
   const found = vaults.find((v) => v.id === id);
-  expect(found).toBeDefined();
-  if (!found) throw new Error("Missing persisted vault identity");
-  expect(found.migrated).toBe(true);
-  expect(found.status).toBe("ready");
-  await vault.close();
+  expect(found).toEqual({ id, name, status: "ready" });
 }, 15000);
 
 it("deletes vault and cascades to secrets, folders, lock_settings", async () => {

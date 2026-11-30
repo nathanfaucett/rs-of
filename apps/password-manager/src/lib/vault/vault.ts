@@ -61,9 +61,7 @@ export async function unlockVault(password: string, id: string): Promise<VaultHa
   }
 }
 
-export async function listVaults(): Promise<
-  { id: string; name: string; status: "ready"; migrated: boolean }[]
-> {
+export async function listVaults(): Promise<VaultIdentity[]> {
   const database = await openSharedDatabase();
   try {
     // Merely opening the selector must not create independent catalog history.
