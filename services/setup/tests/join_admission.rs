@@ -292,6 +292,41 @@ async fn proxy_uses_node_code_but_retains_private_join_admission() {
     assert!(code(&node_path).is_some_and(|retained| retained == node_code));
 }
 
+#[tokio::test]
+async fn proxy_rejects_an_obsolete_requesting_journal_without_modifying_it() {
+    let directory = tempdir().expect("isolated root");
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).expect("private root");
+    let root = directory.path().join("join");
+    let node_path = directory.path().join("node");
+    let node = Arc::new(SetupAdmission::open(&node_path).expect("open Node admission"));
+    let node_code = SetupAdmission::protected_code(&node_path)
+        .expect("read Node admission")
+        .expect("active Node code");
+    let host = JoinHost::open_for_proxy(&root, ORIGIN, Arc::clone(&node)).expect("open proxy");
+    let join_code = SetupAdmission::protected_code(&root.join("admission"))
+        .expect("read Join admission")
+        .expect("active Join code");
+    let auth = HeaderValue::try_from(format!("Setup {node_code}")).expect("setup header");
+    let prepare = json!({"action": "prepare", "intent": join_intent()});
+    let response = proxy_post(&host, ORIGIN, &[&auth], &prepare).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    drop(host);
+
+    let path = root.join("join-v1.json");
+    let mut journal: Value =
+        serde_json::from_slice(&fs::read(&path).expect("read journal")).expect("parse journal");
+    journal["phase"] = json!("requesting");
+    let obsolete = serde_json::to_vec(&journal).expect("encode obsolete journal");
+    fs::write(&path, &obsolete).expect("seed obsolete journal");
+
+    JoinHost::open_for_proxy(&root, ORIGIN, node).expect_err("reject obsolete requesting journal");
+    assert_eq!(fs::read(path).expect("read retained journal"), obsolete);
+    assert_eq!(
+        SetupAdmission::protected_code(&root.join("admission")).expect("read Join admission"),
+        Some(join_code)
+    );
+}
+
 #[derive(Default)]
 struct JournalStore(Mutex<Option<Vec<u8>>>);
 
