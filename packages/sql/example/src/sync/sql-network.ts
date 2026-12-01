@@ -1,10 +1,8 @@
 import {
-  JsPushSyncTransport,
-  PushConfig,
+  JsSqlSyncTransport,
   type Client as SqlClient,
   Database as SqlDatabase,
-  SqlSessionConfig,
-  SqlSyncRole,
+  SqlHistoryRole,
 } from "@ofsdk/sql";
 import { LoopbackTransport } from "./transport.js";
 
@@ -248,23 +246,10 @@ export class SqlPeerNetwork {
     b.error = "";
     this.onChange();
 
-    const makeConfig = (role: SqlSyncRole) => {
-      const c = new SqlSessionConfig();
-      c.role = role;
-      const proto = new PushConfig();
-      proto.maxFrameBytes = 8 * 1024 * 1024; // 8 MiB
-      proto.maxPendingPerKey = 1024;
-      proto.maxTotalPending = 65536;
-      proto.sessionTimeoutMs = 30_000n;
-      proto.immediateAck = true;
-      c.protocol = proto;
-      return c;
-    };
-
     try {
       await Promise.all([
-        a.db.synchronize(new JsPushSyncTransport(tA), makeConfig(SqlSyncRole.Initiator)),
-        b.db.synchronize(new JsPushSyncTransport(tB), makeConfig(SqlSyncRole.Acceptor)),
+        a.db.synchronizeHistory(new JsSqlSyncTransport(tA), SqlHistoryRole.Initiator),
+        b.db.synchronizeHistory(new JsSqlSyncTransport(tB), SqlHistoryRole.Responder),
       ]);
       const now = new Date().toLocaleTimeString();
       a.lastSync = `Synced at ${now}`;

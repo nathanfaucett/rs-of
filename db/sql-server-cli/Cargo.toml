@@ -1,6 +1,6 @@
 [package]
 name = "ofdb-sql-server-cli"
-description = "Server CLI for ofdb SQL database with P2P sync"
+description = "Server CLI for ofdb SQL database"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -15,20 +15,14 @@ name = "sql-server-cli"
 path = "src/main.rs"
 
 [features]
-default = ["p2p"]
-p2p = ["dep:iroh", "ofdb-sql/sync", "dep:sync"]
+default = []
 
 [dependencies]
 # Internal dependencies
 ofdb-sql = { version = "0.1", package = "ofdb-sql", path = "../sql", default-features = false, features = [
     "redb",
     "server",
-    "sync",
 ] }
-sync = { version = "0.1", package = "ofdb-sync", path = "../sync", default-features = false, features = [
-    "std",
-    "iroh",
-], optional = true }
 
 # External dependencies
 clap = { version = "4.5", default-features = false, features = [
@@ -40,21 +34,11 @@ clap = { version = "4.5", default-features = false, features = [
     "env",
 ] }
 
-# P2P sync
-iroh = { version = "1.4", default-features = false, features = [
-    "tls-ring",
-], optional = true }
-
 tokio = { version = "1.0", default-features = false, features = [
     "rt-multi-thread",
     "macros",
     "signal",
-    "sync",
-    "time",
 ] }
-
-[dev-dependencies]
-tempfile = { version = "3.27", default-features = false }
 
 [lints]
 workspace = true

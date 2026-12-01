@@ -27,7 +27,7 @@ a build: retain its checksum. No database format migration is provided.
 Database.open(name: string): Promise<Database>
 database.client(): Client
 database.close(): void
-database.synchronize(transport: JsPushSyncTransport, config: SqlSessionConfig): Promise<PushSynchronizeResult>
+
 database.synchronizeHistory(transport: JsSqlSyncTransport, role?: SqlHistoryRole, canApply?: () => boolean): Promise<SqlHistoryResult>
 
 client.execute(sql: string, params?: QueryParams): Promise<Result[]>
@@ -90,9 +90,7 @@ are still accepted. Use a fresh database if it has legacy UUIDv5 row history.
 
 ## Synchronization
 
-`synchronize` is the legacy direct-peer push operation. It takes `SqlSessionConfig`; replace the former KV `PushSynchronizeConfig` and use `SqlSyncRole` for the peer role. This source-breaking correction affects the unpublished 0.1 package and has no compatibility adapter. IndexedDB construction retains the engine committed-change signal used by this operation. Do not send its v1 messages to a Storage SQL history v7 route.
-
-`JsSqlSyncTransport` accepts caller-owned `send(Uint8Array)` and `receive()` methods for ordered byte frames. Transports must bound each read and every queued frame before buffering. A resolved receive must be a `Uint8Array` no larger than 1 MiB; the binding checks its type and length before allocating or copying. `synchronizeHistory` is the distinct SQL history v7 operation. The default role is `SqlHistoryRole.Initiator`; direct test peers can select `Responder`. The operation calls the canonical Rust history session and resolves only after a complete exchange. It does not implement Storage Hello/Attach framing, token exchange, authorization, or automatic reconnect.
+`JsSqlSyncTransport` accepts caller-owned `send(Uint8Array)` and `receive()` methods for ordered byte frames. Transports must bound each read and every queued frame before buffering. A resolved receive must be a `Uint8Array` no larger than 1 MiB; the binding checks its type and length before allocating or copying. `synchronizeHistory` exchanges SQL history v7. The default role is `SqlHistoryRole.Initiator`; direct test peers can select `Responder`. The operation calls the canonical Rust history session and resolves only after a complete exchange. It does not implement Storage Hello/Attach framing, token exchange, authorization, or automatic reconnect.
 
 `restoreHistory(transport, signal, tag, canApply?)` uses the read-only SQL v7 initiator, stages remote history in memory, then publishes it with a local-only tag in one IndexedDB transaction. The destination must have no retained catalog history. A concurrent write invalidates the publish snapshot. An aborted signal or a supplied `canApply` that does not return `true` stops publication before commit. `initialRestoreIsEligible()` is a preflight only. `initialRestoreTag()` reads the saved tag after reopen. `replaceInitialRestoreTag(expected, tag, canApply?)` atomically sets or updates the same tag if the previous bytes match. On IndexedDB revision conflicts it retries a bounded number of times, always comparing the original expected tag. If supplied, `canApply` must return `true` before each commit. A commit already issued to IndexedDB can finish. The tag does not enter SQL history. The engine reserves `ofdb:local:initial-restore` for this metadata.
 

@@ -29,6 +29,28 @@ test("generated clone and u64 deadline signatures work through the public wrappe
   expect(result).toEqual([{ columns: ["id"], rows: [] }]);
 });
 
+test("SQL exposes history and commits without direct-peer push APIs", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const wasm = await import("/pkg/ofdb_wasm.js");
+    return {
+      wrapperPush: typeof Reflect.get(window.sql.Database.prototype, "synchronize"),
+      wasmPush: typeof Reflect.get(wasm.SqlDatabase.prototype, "synchronize"),
+      wasmChanges: typeof Reflect.get(wasm.SqlDatabase.prototype, "sync_changes"),
+      pushTransport: typeof Reflect.get(window.sql, "JsPushSyncTransport"),
+      history: typeof window.sql.Database.prototype.synchronizeHistory,
+      commits: typeof window.sql.Database.prototype.onCommit,
+    };
+  });
+  expect(result).toEqual({
+    wrapperPush: "undefined",
+    wasmPush: "undefined",
+    wasmChanges: "undefined",
+    pushTransport: "undefined",
+    history: "function",
+    commits: "function",
+  });
+});
+
 test("lossless tagged values preserve text, UUID, ciphertext and integer limits", async ({
   page,
 }) => {

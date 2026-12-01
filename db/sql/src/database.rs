@@ -33,12 +33,6 @@ use engine::InMemoryKernel;
 use query::QueryError;
 use query::{QueryParams, QueryResult, Statement, Translator};
 
-#[cfg(feature = "sync")]
-use sync::{
-    ChangeEvent, PushApplyResult, PushResult, PushSynchronizeConfig, PushSynchronizeError,
-    SyncTransport,
-};
-
 use value::{FromRow, Row, Value};
 
 // Keep concrete engine conflict futures out of the caller's poll frame during construction.
@@ -841,85 +835,6 @@ impl Database {
                     .await
             }
         }
-    }
-
-    /// Unchecked sync. Caller owns admission; use `synchronize_checked` for per-apply
-    /// authorization/cancellation that can change during the session.
-    #[cfg(feature = "sync")]
-    /// Synchronization. Streams local changes to peer and applies remote changes.
-    /// Uses the engine's change subscription for outbound events and applies inbound events via the reconciler.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if change subscription, transport, or remote application fails.
-    #[cfg(feature = "sync")]
-    pub async fn synchronize<T: SyncTransport>(
-        &self,
-        transport: T,
-        config: PushSynchronizeConfig,
-    ) -> Result<PushResult, PushSynchronizeError<T::Error>> {
-        let subscription = self
-            .sync_changes()
-            .map_err(|e| PushSynchronizeError::Apply(e.to_string()))?;
-
-        let backend = self.backend.clone();
-        let apply_inbound = move |event: ChangeEvent| {
-            let table = event.key.table.clone();
-            let key_bytes = event.key.key.clone();
-            let blob = event.blob;
-
-            let backend = backend.clone();
-            async move {
-                let row_uuid = uuid::Uuid::from_slice(&key_bytes)
-                    .map_err(|e| format!("Invalid row UUID: {e}"))?;
-                let change = automerge::Change::from_bytes(blob.clone())
-                    .map_err(|e| format!("Invalid change: {e}"))?;
-                let change_hash = change.hash();
-                let change_id = engine::DocumentChangeId(change_hash.0.to_vec());
-
-                let backend = backend; // move ownership into async block
-                let result: Result<PushApplyResult, String> = (async move {
-                    match &backend {
-                        #[cfg(feature = "redb")]
-                        DatabaseBackend::File(resource) => {
-                            let engine = resource.read().await.map_err(|e| e.to_string())?;
-                            engine
-                                .apply_inbound_change(&table, row_uuid, &change_id, &blob)
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            drop(engine);
-                            Ok(PushApplyResult::Applied)
-                        }
-                        #[cfg(all(
-                            feature = "indexeddb",
-                            target_arch = "wasm32",
-                            target_os = "unknown"
-                        ))]
-                        DatabaseBackend::IndexedDb(engine) => {
-                            engine
-                                .apply_inbound_change(&table, row_uuid, &change_id, &blob)
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            Ok(PushApplyResult::Applied)
-                        }
-                        #[cfg(feature = "in-memory")]
-                        DatabaseBackend::InMemory(engine) => {
-                            engine
-                                .apply_inbound_change(&table, row_uuid, &change_id, &blob)
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            Ok(PushApplyResult::Applied)
-                        }
-                    }
-                })
-                .await;
-                result
-            }
-        };
-
-        subscription
-            .push_synchronize(transport, apply_inbound, config)
-            .await
     }
 }
 
