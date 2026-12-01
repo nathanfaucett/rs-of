@@ -47,7 +47,6 @@ members = [
     "services/idp-client",
     "services/management-client",
     "services/device-client",
-    "services/storage-client",
     "services/storage-api-client",
     "services/db",
     "services/cli",

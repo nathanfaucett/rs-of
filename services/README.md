@@ -25,7 +25,7 @@ Current contracts and code still contain the legacy single-User Device owner/tra
 | HTTP and transport servers | `idp-server`, `management-server`, `device-server`, `storage-server` |
 | Composition | `unified-server` |
 | Shared contracts and support | `model`, `server-common`, `setup`, `key`, `cli`, `db` |
-| Rust clients | `idp-client`, `management-client`, `device-client`, `storage-api-client`, `storage-client` |
+| Rust clients | `idp-client`, `management-client`, `device-client`, `storage-api-client` |
 | Desktop integration | `tauri-plugin-fetch-api` |
 
 OpenAPI files under `openapi/` are the HTTP contract source. Keep route and schema details there rather than duplicating them in service documentation.
