@@ -175,7 +175,7 @@ impl StorageSdk {
     /// Create a new SQL database.
     pub async fn create_sql_db(&self, name: &str) -> StorageSdkResult<SqlDatabaseHandle> {
         let request = serde_json::json!({ "name": name });
-        let db_info: of_storage_client::models::DatabaseResource =
+        let db_info: of_storage_api_client::models::DatabaseResource =
             self.http_post("/storage/databases", &request).await?;
 
         let database = self.open_local_database(&db_info.id).await?;
@@ -193,7 +193,7 @@ impl StorageSdk {
 
     /// Open an existing SQL database by ID.
     pub async fn open_sql_db(&self, id: DatabaseId) -> StorageSdkResult<SqlDatabaseHandle> {
-        let db_info: of_storage_client::models::DatabaseDetailResponse =
+        let db_info: of_storage_api_client::models::DatabaseDetailResponse =
             self.http_get(&format!("/storage/databases/{}", id)).await?;
 
         let database = self.open_local_database(&id).await?;
@@ -211,7 +211,7 @@ impl StorageSdk {
 
     /// List all SQL databases.
     pub async fn list_sql_dbs(&self) -> StorageSdkResult<Vec<DatabaseInfo>> {
-        let databases: Vec<of_storage_client::models::DatabaseResource> =
+        let databases: Vec<of_storage_api_client::models::DatabaseResource> =
             self.http_get("/storage/databases").await?;
 
         Ok(databases
@@ -227,7 +227,7 @@ impl StorageSdk {
     /// Create a new KV store.
     pub async fn create_kv_store(&self, name: &str) -> StorageSdkResult<KvStoreHandle> {
         let request = serde_json::json!({ "name": name });
-        let info: of_storage_client::models::FileSystemResourceResponse =
+        let info: of_storage_api_client::models::FileSystemResourceResponse =
             self.http_post("/storage/kv/create", &request).await?;
 
         let kv_store = self.open_local_kv_store(&info.id).await?;
@@ -245,7 +245,7 @@ impl StorageSdk {
 
     /// Open an existing KV store by ID.
     pub async fn open_kv_store(&self, id: KvStoreId) -> StorageSdkResult<KvStoreHandle> {
-        let info: of_storage_client::models::FileSystemResourceResponse =
+        let info: of_storage_api_client::models::FileSystemResourceResponse =
             self.http_get(&format!("/storage/kv/{}", id)).await?;
 
         let kv_store = self.open_local_kv_store(&id).await?;
@@ -263,7 +263,7 @@ impl StorageSdk {
 
     /// List all KV stores.
     pub async fn list_kv_stores(&self) -> StorageSdkResult<Vec<KvStoreInfo>> {
-        let stores: Vec<of_storage_client::models::FileSystemResourceResponse> =
+        let stores: Vec<of_storage_api_client::models::FileSystemResourceResponse> =
             self.http_get("/storage/kv").await?;
 
         Ok(stores
@@ -279,7 +279,7 @@ impl StorageSdk {
     /// Create a new filesystem.
     pub async fn create_filesystem(&self, name: &str) -> StorageSdkResult<FilesystemHandle> {
         let request = serde_json::json!({ "name": name });
-        let info: of_storage_client::models::FileSystemResourceResponse =
+        let info: of_storage_api_client::models::FileSystemResourceResponse =
             self.http_post("/storage/filesystems", &request).await?;
 
         let fs = self.open_local_filesystem(&info.id).await?;
@@ -297,7 +297,7 @@ impl StorageSdk {
 
     /// Open an existing filesystem by ID.
     pub async fn open_filesystem(&self, id: FilesystemId) -> StorageSdkResult<FilesystemHandle> {
-        let info: of_storage_client::models::FileSystemDetailResponse = self
+        let info: of_storage_api_client::models::FileSystemDetailResponse = self
             .http_get(&format!("/storage/filesystems/{}", id))
             .await?;
 
@@ -316,7 +316,7 @@ impl StorageSdk {
 
     /// List all filesystems.
     pub async fn list_filesystems(&self) -> StorageSdkResult<Vec<FilesystemInfo>> {
-        let filesystems: Vec<of_storage_client::models::FileSystemResourceResponse> =
+        let filesystems: Vec<of_storage_api_client::models::FileSystemResourceResponse> =
             self.http_get("/storage/filesystems").await?;
 
         Ok(filesystems

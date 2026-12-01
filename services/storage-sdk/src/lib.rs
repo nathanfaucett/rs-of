@@ -4,7 +4,7 @@
 //! High-level storage SDK for the of storage service.
 //!
 //! This crate provides typed handles for SQL databases, KV stores, and filesystems
-//! with built-in sync transport capabilities. It wraps the generated storage-client
+//! with built-in sync transport capabilities. It wraps the generated storage-api-client
 //! (HTTP REST API), storage-sync-client (WebSocket transport), and local engines
 //! (ofdb-sql, ofdb-kv, offs).
 
@@ -24,7 +24,9 @@ pub mod native;
 pub mod browser;
 
 pub use error::{StorageSdkError, StorageSdkResult};
-pub use handle::{DatabaseId, DatabaseInfo, FilesystemId, FilesystemInfo, KvStoreId, KvStoreInfo, ResourceId};
+pub use handle::{
+    DatabaseId, DatabaseInfo, FilesystemId, FilesystemInfo, KvStoreId, KvStoreInfo, ResourceId,
+};
 pub use sync::{DeviceId, SyncDirection, SyncResult, SyncStatus};
 
 #[cfg(feature = "native")]
