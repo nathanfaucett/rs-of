@@ -1,11 +1,4 @@
 // WASM module types (loaded dynamically)
-import type {
-  JsPushSyncTransport,
-  KvChangeSubscription,
-  PushSynchronizeConfig,
-  PushSynchronizeResult,
-} from "../pkg/ofdb_wasm.js";
-
 interface WasmModule {
   default(): Promise<void>;
   KvDatabase: {
@@ -15,16 +8,6 @@ interface WasmModule {
 
 export interface WasmKvDatabase {
   client(): WasmKvClient;
-  synchronize(
-    transport: JsPushSyncTransport,
-    config: PushSynchronizeConfig
-  ): Promise<PushSynchronizeResult>;
-  synchronize_checked(
-    transport: JsPushSyncTransport,
-    config: PushSynchronizeConfig,
-    check: () => Promise<void>
-  ): Promise<PushSynchronizeResult>;
-  sync_changes(): Promise<KvChangeSubscription>;
 }
 
 export interface WasmKvClient {

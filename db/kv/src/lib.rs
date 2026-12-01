@@ -50,10 +50,9 @@ pub use client::Client;
 pub use database::Database;
 pub use error::{Error, ErrorKind};
 #[cfg(feature = "sync")]
-pub use sync::{
-    ChangeSubscription, Config as SyncConfig, SyncResult, SyncTransport,
-    SynchronizeError as SyncError,
-};
+pub use history::{Config as SyncConfig, Error as SyncError, SyncRole, SyncTransport};
+#[cfg(feature = "sync")]
+pub use sync::ChangeSubscription;
 #[cfg(any(
     feature = "remote",
     feature = "in-memory",

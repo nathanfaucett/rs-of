@@ -1,5 +1,3 @@
-#[cfg(feature = "sync")]
-use std::collections::BTreeMap;
 #[cfg(any(
     feature = "redb",
     feature = "server",
@@ -11,10 +9,8 @@ use std::io;
 use std::path::Path;
 #[cfg(all(feature = "server", unix))]
 use std::path::PathBuf;
-#[cfg(any(feature = "redb", feature = "sync"))]
+#[cfg(feature = "redb")]
 use std::sync::Arc;
-#[cfg(feature = "sync")]
-use std::sync::Mutex;
 #[cfg(feature = "server")]
 use std::{error::Error as StdError, net::SocketAddr};
 
@@ -30,14 +26,9 @@ use btree::InMemoryBTree;
 use kv_store::KvStore;
 use uuid::Uuid;
 
-#[cfg(feature = "sync")]
-use sync::{PushResult, PushSynchronizeConfig, PushSynchronizeError, SyncTransport};
-
 use value::Value;
 
 use crate::Error;
-#[cfg(feature = "sync")]
-use btree::ChangeEvent;
 
 #[derive(Clone, Debug)]
 pub enum Storage {
@@ -526,105 +517,6 @@ impl Database {
                     })
                     .await?
             }
-        }
-    }
-
-    /// Synchronization: streams local changes to peer and applies remote changes.
-    /// Uses the store's change subscription for outbound events and imports inbound events directly.
-    #[cfg(feature = "sync")]
-    /// Streams committed changes and applies inbound changes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for transport, protocol, or inbound apply failure.
-    #[cfg(feature = "sync")]
-    pub async fn synchronize<T: SyncTransport>(
-        &self,
-        transport: T,
-        config: PushSynchronizeConfig,
-    ) -> Result<PushResult, PushSynchronizeError<T::Error>> {
-        // Get the change subscription for outbound events
-        let subscription = self
-            .sync_changes()
-            .map_err(|e| PushSynchronizeError::Apply(e.to_string()))?;
-
-        // Clone storage for the closure
-        let storage = self.storage.clone();
-        let pending = Arc::new(Mutex::new(BTreeMap::new()));
-        let inbound_pending = Arc::clone(&pending);
-
-        // Apply inbound events by importing changes into the store
-        let apply_inbound = move |event: ChangeEvent| {
-            let storage = storage.clone();
-            let pending = Arc::clone(&inbound_pending);
-            async move {
-                let key = event.key.clone();
-                let change =
-                    automerge::Change::from_bytes(event.blob).map_err(|error| error.to_string())?;
-                let change = kv_store::NativeChange {
-                    hash: change.hash().0,
-                    deps: change.deps().iter().map(|hash| hash.0).collect(),
-                    payload: change.raw_bytes().to_vec(),
-                };
-                #[allow(
-                    unused_variables,
-                    reason = "only IndexedDB currently applies inbound changes"
-                )]
-                let changes = {
-                    let mut pending = pending.lock().map_err(|error| error.to_string())?;
-                    let changes = pending.entry(key.clone()).or_insert_with(Vec::new);
-                    changes.push(change);
-                    let changes = changes.clone();
-                    drop(pending);
-                    changes
-                };
-                match &storage {
-                    #[cfg(all(
-                        feature = "indexeddb",
-                        target_arch = "wasm32",
-                        target_os = "unknown"
-                    ))]
-                    Storage::IndexedDb(store) => {
-                        let doc_id = key.key.clone(); // StorageKey.key = document ID for KV
-                        let mut tx = store.transaction().await.map_err(|e| e.to_string())?;
-                        let result = tx
-                            .import_changes(&doc_id, &changes)
-                            .await
-                            .map_err(|error| error.to_string())?;
-                        if result == kv_store::ChangeApply::MissingDependencies {
-                            return Ok(sync::PushApplyResult::Deferred);
-                        }
-                        tx.commit().await.map_err(|e| e.to_string())?;
-                        pending
-                            .lock()
-                            .map_err(|error| error.to_string())?
-                            .remove(&key);
-                        Ok(sync::PushApplyResult::Applied)
-                    }
-                    #[cfg(feature = "in-memory")]
-                    Storage::Memory(_store) => Err(format!(
-                        "In-memory storage not yet supported for synchronize (key {key:?})"
-                    )),
-                    #[cfg(feature = "redb")]
-                    Storage::Redb(_store) => Err(format!(
-                        "Redb storage not yet supported for synchronize (key {key:?})"
-                    )),
-                }
-            }
-        };
-
-        let result = subscription
-            .push_synchronize(transport, apply_inbound, config)
-            .await?;
-        let pending = pending
-            .lock()
-            .map_err(|error| PushSynchronizeError::Apply(error.to_string()))?;
-        if pending.is_empty() {
-            Ok(result)
-        } else {
-            Err(PushSynchronizeError::Apply(
-                "inbound changes have unresolved dependencies".into(),
-            ))
         }
     }
 }

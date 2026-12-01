@@ -20,8 +20,4 @@ pub use sql::{SqlClient, SqlCommitWatch, SqlDatabase, SqlTransaction};
 #[cfg(feature = "sync")]
 pub use sql_history::{JsSqlHistoryError, SqlHistoryResult, SqlHistoryRole};
 #[cfg(feature = "sync")]
-pub use sync::{
-    JsChangeEvent, JsKvSyncError, JsKvSyncErrorKind, JsKvSyncTransport, JsPushSyncError,
-    JsPushSyncErrorKind, JsPushSyncTransport, JsPushSyncTransportError, JsSqlSyncTransport,
-    KvChangeSubscription, PushConfig, PushSynchronizeConfig, PushSynchronizeResult,
-};
+pub use sync::{JsSqlHistoryTransportError, JsSqlSyncTransport};

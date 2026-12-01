@@ -1559,7 +1559,6 @@ dependencies = [
  "ofdb-kv",
  "ofdb-sql",
  "ofdb-sql-history",
- "ofdb-sync",
  "postcard",
  "reqwest 0.12.28",
  "serde",
@@ -5076,10 +5075,7 @@ name = "ofdb-kv-server-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "iroh",
  "ofdb-kv",
- "ofdb-sync",
- "tempfile",
  "tokio",
 ]
 
@@ -5349,7 +5345,6 @@ dependencies = [
  "ofdb-sql-engine-automerge",
  "ofdb-sql-engine-redb",
  "ofdb-sql-translator",
- "ofdb-sync",
  "ofdb-value",
  "rand 0.10.3",
  "redb",
@@ -5381,18 +5376,7 @@ name = "ofdb-sync"
 version = "0.1.0"
 dependencies = [
  "futures",
- "iroh",
- "js-sys",
  "ofdb-btree",
- "ofdb-platform",
- "postcard",
- "serde",
- "thiserror 2.0.21",
- "tokio",
- "uuid",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]
