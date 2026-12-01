@@ -107,10 +107,10 @@ mod tests {
         let engine = ofdb_sql::Database::in_memory();
         crate::ofdb::schema::up(&engine)
             .await
-            .expect("Device migration");
+            .expect("Device schema initialization");
         crate::ofdb::schema::up(&engine)
             .await
-            .expect("idempotent Device migration");
+            .expect("idempotent Device schema initialization");
         for table in [
             "devices",
             "device_selection_policies",

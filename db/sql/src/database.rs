@@ -598,6 +598,11 @@ impl Database {
         }
     }
 
+    pub(crate) async fn query_index_schema(&self, name: &str) -> SqlResult<schema::IndexSchema> {
+        database_call!(self, |engine| conflict_stage(|| engine.index_schema(name))
+            .await)
+    }
+
     pub(crate) async fn query_row_conflicts(
         &self,
         table: &str,

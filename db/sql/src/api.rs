@@ -27,6 +27,7 @@ pub use query::{
     QueryExprValue, QueryFrom, QueryInsert, QueryParams, QueryResult, QuerySelect, QueryUpdate,
     QueryUpdateAssignment, Statement, TranslateError, Translator,
 };
+pub use schema::IndexSchema;
 #[cfg(feature = "server")]
 pub use sql_server::{EngineExecutor, Server};
 #[cfg(feature = "sql")]

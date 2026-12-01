@@ -45,11 +45,7 @@ impl Fixture {
             reads: Arc::clone(&reads),
         };
         let engine = Engine::new(kernel.clone(), AutomergeRowCodec::new());
-        let migration = of_model::ofdb::MIGRATIONS
-            .get_file("0001_init.up.sql")
-            .and_then(|file| file.contents_utf8())
-            .expect("embedded initial schema");
-        for statement in migration
+        for statement in of_model::ofdb::SCHEMA_SQL
             .split(';')
             .map(str::trim)
             .filter(|statement| statement.starts_with("CREATE TABLE IF NOT EXISTS keys ("))

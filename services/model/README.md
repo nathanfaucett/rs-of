@@ -4,24 +4,24 @@
 
 ## Current modules
 
-| Module | Contents |
-| --- | --- |
-| `config` | `Environment` and `ServerConfig` |
-| `contract` | Common token, health, authorization, and replication payloads |
-| `device` | Device, enrollment, pairing, approval, restriction, and selection types |
-| `idp` | Identity entities and OAuth/OIDC contracts |
-| `storage` | Resource identities, namespaces, catalogs, sessions, and synchronization payloads |
-| `server` | HTTP contracts shared by router handlers |
-| `http` | Generated Rust wire models and re-exports used by generated clients |
-| `setup`, `oauth_user` | Setup and User payload contracts |
-| `ofdb` | Embedded SQL migration directory |
+| Module                | Contents                                                                          |
+| --------------------- | --------------------------------------------------------------------------------- |
+| `config`              | `Environment` and `ServerConfig`                                                  |
+| `contract`            | Common token, health, authorization, and replication payloads                     |
+| `device`              | Device, enrollment, pairing, approval, restriction, and selection types           |
+| `idp`                 | Identity entities and OAuth/OIDC contracts                                        |
+| `storage`             | Resource identities, namespaces, catalogs, sessions, and synchronization payloads |
+| `server`              | HTTP contracts shared by router handlers                                          |
+| `http`                | Generated Rust wire models and re-exports used by generated clients               |
+| `setup`, `oauth_user` | Setup and User payload contracts                                                  |
+| `ofdb`                | Current service SQL schema and initialization                                     |
 
 The crate also contains `id`, error, JSON, and parsing helpers.
 
 ## Features
 
 - `std`: standard-library support.
-- `ofdb`: SQL migration helpers through `ofdb-sql`; enables `std`.
+- `ofdb`: current service schema initialization and validation through `ofdb-sql`; enables `std`.
 - `utoipa`: OpenAPI schema support; enables `std`.
 - `axum`: Axum identity error responses.
 - `wasm`: Wasm serialization bindings.
