@@ -118,7 +118,7 @@ test("storage denial and incompatible open reject, preserve data, and permit ret
   page,
 }) => {
   const result = await page.evaluate(async () => {
-    const { Database, Error: SqlError } = window.sql;
+    const { Database, SqlError } = window.sql;
     const { denyOpen, malformed, sentinel } = window.faults;
     denyOpen();
     let denied = false;

@@ -16,6 +16,7 @@ rust-version.workspace = true
 proto = { version = "0.1", path = "../sql-proto", package = "ofdb-sql-proto", default-features = false, features = [] }
 protocol = { version = "0.1", path = "../sql-protocol", package = "ofdb-sql-protocol", default-features = false, features = [] }
 query = { version = "0.1", path = "../sql-query", package = "ofdb-sql-query", default-features = false, features = [] }
+schema = { version = "0.1", path = "../sql-schema", package = "ofdb-sql-schema", default-features = false, features = [] }
 
 value = { version = "0.1", path = "../value", package = "ofdb-value", default-features = false }
 

@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "sync")]
+mod kv_sync;
 mod kv;
 mod sql;
 #[cfg(feature = "sync")]
@@ -16,13 +18,10 @@ pub async fn init() {
 }
 
 pub use kv::{KvClient, KvDatabase, KvTransaction};
+#[cfg(feature = "sync")]
+pub use kv_sync::{JsChangeEvent, KvChangeSubscription};
 pub use sql::{SqlClient, SqlCommitWatch, SqlDatabase, SqlTransaction};
 #[cfg(feature = "sync")]
 pub use sql_history::{JsSqlHistoryError, SqlHistoryResult, SqlHistoryRole};
 #[cfg(feature = "sync")]
-pub use sync::{
-    JsChangeEvent, JsKvSyncError, JsKvSyncErrorKind, JsKvSyncTransport, JsPushSyncError,
-    JsPushSyncErrorKind, JsPushSyncTransport, JsPushSyncTransportError, JsSqlSyncError,
-    JsSqlSyncErrorKind, JsSqlSyncTransport, KvChangeSubscription, PushConfig,
-    PushSynchronizeConfig, PushSynchronizeResult, SqlChangeSubscription,
-};
+pub use sync::{JsSqlHistoryTransportError, JsSqlSyncTransport};

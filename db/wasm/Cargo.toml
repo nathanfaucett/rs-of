@@ -33,7 +33,6 @@ ofdb-btree = { version = "0.1", path = "../btree", package = "ofdb-btree", defau
     "std",
 ] }
 ofdb-sync = { version = "0.1", path = "../sync", package = "ofdb-sync", default-features = false, features = [
-    "wasm",
     "std",
 ] }
 

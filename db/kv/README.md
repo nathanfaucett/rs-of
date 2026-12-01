@@ -1,6 +1,6 @@
 # ofdb-kv
 
-`ofdb-kv` is a KV-only facade with an embedded `Database` and a query/transaction `Client` for embedded or remote access. Default features are empty. Enable `in-memory`, `redb`, or browser `indexeddb` for embedded storage, `remote` for network clients, `server` for hosting, and `sync` for one-shot sessions and the continuous change-driven lifecycle.
+`ofdb-kv` is a KV-only facade with an embedded `Database` and a query/transaction `Client` for embedded or remote access. Default features are empty. Enable `in-memory`, `redb`, or browser `indexeddb` for embedded storage, `remote` for network clients, `server` for hosting, and `sync` for synchronization sessions and commit subscriptions.
 
 `Client` provides `get`, `set`, `delete`, `scan`, `scan_prefix`, and `scan_all` for both embedded and remote stores. `Client::transaction()` provides the same operations on one transaction, with explicit `commit` and `rollback`, for embedded and remote stores. `Database` constructs and controls the embedded store; use `Database::client()` for queries and transactions. Values use the shared `ofdb-value::Value` type. It supports primitives, blobs, and nested JSON objects and arrays. Automerge reconciles nested values; concurrent edits to different map fields can merge, while concurrent scalar edits can produce a conflict. Expiry is an optional absolute millisecond deadline. Reads and scans use the local process clock for embedded access and the host clock for remote access. Callers do not provide clocks or timestamps.
 
@@ -37,9 +37,9 @@ transaction currently materializes the entire committed database snapshot, with
 O(database-size) read/memory cost. Origin scoping, quota, eviction and user-cleared
 site data remain browser storage constraints, not native filesystem durability.
 
-## Continuous synchronization
+## Subscriptions and synchronization
 
-With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscription>` (`Unsupported` for an in-memory handle). This opaque type belongs to the sync API: it exposes no Tokio receiver or revision bookkeeping. Obtain it before starting reconciliation, then await `changes.run(synchronize)`, where the callback implements `FnMut() -> Future<Output = Result<(), E>>` and supplies an authorized sync session. The sync library owns the initial pass, change coalescing, race-free rescheduling for commits during a pass, and retry of failed work without waiting for another commit. Retry backoff starts at 100 ms, doubles to a 30-second cap, and resets on success. The callback reports/logs its errors and must return `Err` when delivery is still pending, including unavailable peers.
+With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscription>` (`Unsupported` for an in-memory handle). This opaque type belongs to the sync API: it exposes no Tokio receiver or revision bookkeeping.
 
 ### Selected per-peer sessions
 
@@ -57,10 +57,6 @@ The shared signal retains 128 commits, each capped at 128 physical invalidations
 
 **Local subscriptions do not observe remote-only writes.** Callers must provide authorized remote wakeups/receive delivery or explicitly invoke reconciliation even with no local selected work. Neither a local runner nor an idle local subscription alone guarantees bidirectional realtime delivery. After incoming application, local notifications drive fan-out. Repeated known history settles without no-op commits/echo. Selected inventories scale with selected document histories, not the whole database; a document inventory/delta must fit a configured frame.
 
-SQL and KV re-export the **same** `ChangeSubscription`. Use `sql.sync_changes()?.merge(kv.sync_changes()?)` and one **broad** callback that exchanges SQL and KV to avoid duplicate runners. Merged subscriptions are not suitable for selective logical mapping; keep each store/peer's subscription separate for selected sessions. `changed().await -> std::io::Result<()>` remains available for admission invalidation, not for implementing another sync scheduler. Cloning creates an independent consumer requiring initial broad reconciliation.
-
-The library spawns no task. On native targets poll `run` on a Tokio runtime with time enabled; on browser Wasm it uses platform timers; dropping its future cancels the current callback or retry timer. A caller can select the runner against its shutdown/admission future, and create a fresh runner when its authorized peer scope changes. The runner also stops when all subscribed backends close, including retirement; `changed` returns `BrokenPipe` after closure and pending invalidations. A subscription alone does not retain storage, though its callback can. Existing clients can keep storage alive after `Database` is dropped.
-
 The committed signal covers shared clients, hosted queries, explicit transactions and incoming sync. Read-only commits, identical byte writes, failed/rolled-back transactions and replayed sync are silent. Touched-key tracking suppresses net byte no-ops; structural table drops are conservatively dirty without copying their contents. A history change can notify even when the visible value is unchanged; elapsed expiry alone is not a commit and does not notify. Notifications are process-local coalesced invalidations, not a durable log, and do not monitor writes outside the shared backend.
 
 ```rust,ignore
@@ -76,4 +72,4 @@ let remote = ofdb_kv::Client::connect("http://127.0.0.1:50051").await?;
 let remote_value = remote.get("name").await?;
 ```
 
-When `server` and an embedded backend are enabled, `Database::serve_tcp` or `Database::serve_unix` hosts the database. These methods serve a shared clone of the underlying store while the `Database` remains available for explicit sync. The serving future owns the bound listener until shutdown. The caller owns the shutdown future, transport, peer selection and authorization; `ChangeSubscription::run` owns continuous scheduling and retry. The caller also removes Unix socket paths after shutdown. Sync batches commit separately; interruption does not roll back earlier batches, and a later explicit session resumes reconciliation. Opening or serving does not automatically start replication; explicitly poll the sync runner.
+When `server` and an embedded backend are enabled, `Database::serve_tcp` or `Database::serve_unix` hosts the database. These methods serve a shared clone of the underlying store while the `Database` remains available for explicit sync. The serving future owns the bound listener until shutdown. The caller owns the shutdown future, transport, peer selection and authorization. The caller also removes Unix socket paths after shutdown. Sync batches commit separately; interruption does not roll back earlier batches, and a later explicit session resumes reconciliation. Opening or serving does not automatically start replication.

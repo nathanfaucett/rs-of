@@ -38,7 +38,7 @@ Use `ResolvePublication` (15) with the same attach fields and tuple to stop an u
 
 Publication and cancellation receipts are Resource-local opaque SQL storage, not SQL tables exposed to queries or data exported by history sync. They persist with the physical copy and are not pruned. Receipt lookup and resolution can reopen a cold standalone copy without registering it. Resolution does not change SQL history. Existing publication receipts and wire tags are unchanged, and no migration is needed. Update Storage to use resolution; clients do not fall back to receipt lookup or ordinary sync.
 
-The Rust [Storage client](../../storage-client/README.md) contains native and browser SQL transports plus checked injected-stream SQL/KV APIs. TypeScript packages contain a raw WebSocket session and SQL owner adapter code. Their presence does not qualify every browser application flow.
+The generated Rust Storage API client contains the HTTP APIs and models. TypeScript packages contain a raw WebSocket session and SQL owner adapter code. Their presence does not qualify every browser application flow.
 
 ## Target boundaries
 

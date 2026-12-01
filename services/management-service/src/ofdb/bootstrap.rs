@@ -123,7 +123,7 @@ async fn provision(
     .await?;
     if let Some(row) = receipt.first().and_then(|result| result.rows.first()) {
         return if matches!(row.values.as_slice(), [stored_user, Value::Text(stored)]
-            if *stored_user == user && (*stored == inventory || previous_user_creation_inventory(stored, names)))
+            if *stored_user == user && *stored == inventory)
         {
             Ok(())
         } else {
@@ -195,19 +195,6 @@ async fn provision_application_admin(
         QueryParams::Positional(vec![user.clone(), Value::Uuid(application), Value::Uuid(role), Value::Integer(now)]),
     ).await?;
     Ok(())
-}
-
-fn previous_user_creation_inventory(stored: &str, requested: &[&str]) -> bool {
-    // Accept only the previous default recipe, without issuing any grants on retry.
-    requested.len() == INITIAL_ADMINISTRATOR_ACTIONS.len()
-        && INITIAL_ADMINISTRATOR_ACTIONS
-            .iter()
-            .all(|action| requested.contains(&action.permission()))
-        && requested
-            .iter()
-            .copied()
-            .filter(|name| *name != IdentityAction::UsersCreate.permission())
-            .eq(stored.split('\n'))
 }
 
 async fn execute(

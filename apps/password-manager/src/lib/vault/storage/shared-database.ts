@@ -1,5 +1,6 @@
 import { type Client, Database } from "@ofsdk/sql";
-import { MIGRATIONS } from "./schema";
+import { VAULT_SCHEMA } from "./schema";
+import { validateVaultSchema } from "./validate-vault-database";
 
 export const SHARED_DB_NAME = "password-manager-v1";
 
@@ -7,18 +8,34 @@ export function openSharedDatabase(): Promise<Database> {
   return Database.open(SHARED_DB_NAME);
 }
 
+export async function initializeVaultDatabase(database: Database): Promise<Client> {
+  const client = database.client();
+  try {
+    if (await database.initialRestoreIsEligible()) {
+      const transaction = await client.transaction();
+      try {
+        await transaction.executeRaw(VAULT_SCHEMA);
+        await transaction.commit();
+      } finally {
+        transaction.close();
+      }
+    } else {
+      await validateVaultSchema(database);
+    }
+    return client;
+  } catch (error) {
+    client.close();
+    throw error;
+  }
+}
+
 export async function getSharedClient(): Promise<Client> {
-  return navigator.locks.request(`${SHARED_DB_NAME}:migrations`, async () => {
-    const db = await openSharedDatabase();
-    const client = db.client();
+  return navigator.locks.request(`${SHARED_DB_NAME}:schema`, async () => {
+    const database = await openSharedDatabase();
     try {
-      await client.migrate(MIGRATIONS);
-      return client;
-    } catch (error) {
-      client.close();
-      throw error;
+      return await initializeVaultDatabase(database);
     } finally {
-      db.close();
+      database.close();
     }
   });
 }

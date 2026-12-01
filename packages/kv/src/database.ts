@@ -1,13 +1,4 @@
-import {
-  JsChangeEvent,
-  JsKvSyncError,
-  JsPushSyncTransport,
-  KvChangeSubscription,
-  KvSyncRole,
-  PushConfig,
-  PushSynchronizeConfig,
-  PushSynchronizeResult,
-} from "../pkg/ofdb_wasm.js";
+import type { JsChangeEvent, KvChangeSubscription } from "../pkg/ofdb_wasm.js";
 import { Client } from "./client.js";
 import { KvError, wrapError } from "./error.js";
 import type { WasmKvDatabase } from "./wasm.js";
@@ -37,49 +28,14 @@ export class Database {
     return new Client(this.wasm.client());
   }
 
-  /** Synchronize with a remote peer using the given transport. */
-  async synchronize(
-    transport: JsPushSyncTransport,
-    config: PushSynchronizeConfig
-  ): Promise<PushSynchronizeResult> {
+  /** Observe committed changes for caller-owned synchronization. */
+  sync_changes(): KvChangeSubscription {
     try {
-      return await this.wasm.synchronize(transport, config);
-    } catch (error) {
-      throw wrapError(error, KvError);
-    }
-  }
-
-  /** Synchronize with a remote peer, checking caller authorization before each batch. */
-  async synchronize_checked(
-    transport: JsPushSyncTransport,
-    config: PushSynchronizeConfig,
-    check: () => Promise<void>
-  ): Promise<PushSynchronizeResult> {
-    try {
-      return await this.wasm.synchronize_checked(transport, config, check);
-    } catch (error) {
-      throw wrapError(error, KvError);
-    }
-  }
-
-  /** Get the change subscription for continuous synchronization. */
-  async sync_changes(): Promise<KvChangeSubscription> {
-    try {
-      return await this.wasm.sync_changes();
+      return this.wasm.sync_changes();
     } catch (error) {
       throw wrapError(error, KvError);
     }
   }
 }
 
-// Re-export sync types and values
-export {
-  JsChangeEvent,
-  JsKvSyncError,
-  JsPushSyncTransport,
-  KvChangeSubscription,
-  KvSyncRole,
-  PushConfig,
-  PushSynchronizeConfig,
-  PushSynchronizeResult,
-};
+export type { JsChangeEvent, KvChangeSubscription };

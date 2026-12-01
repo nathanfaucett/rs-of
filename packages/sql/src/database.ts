@@ -1,16 +1,6 @@
-import {
-  JsPushSyncTransport,
-  JsSqlSyncError,
-  JsSqlSyncTransport,
-  PushConfig,
-  PushSynchronizeResult,
-  SqlHistoryResult,
-  SqlHistoryRole,
-  SqlSessionConfig,
-  SqlSyncRole,
-} from "../pkg/ofdb_wasm.js";
+import { JsSqlSyncTransport, SqlHistoryResult, SqlHistoryRole } from "../pkg/ofdb_wasm.js";
 import { Client } from "./client.js";
-import { Error as SqlError, wrapError } from "./error.js";
+import { SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
 import type { WasmSqlDatabase } from "./wasm.js";
 import { loadWasm } from "./wasm.js";
@@ -84,18 +74,6 @@ export class Database {
       subscribed = false;
       watch.free();
     };
-  }
-
-  /** Synchronize with a remote peer using the given transport. */
-  async synchronize(
-    transport: JsPushSyncTransport,
-    config: SqlSessionConfig
-  ): Promise<PushSynchronizeResult> {
-    try {
-      return await this.handle.run((wasm) => wasm.synchronize(transport, config));
-    } catch (error) {
-      throw wrapError(error, SqlError);
-    }
   }
 
   /**
@@ -230,16 +208,4 @@ export class Database {
   }
 }
 
-export { SqlSyncDirection } from "../pkg/ofdb_wasm.js";
-// Re-export sync types and values
-export {
-  JsPushSyncTransport,
-  JsSqlSyncError,
-  JsSqlSyncTransport,
-  PushConfig,
-  PushSynchronizeResult,
-  SqlHistoryResult,
-  SqlHistoryRole,
-  SqlSessionConfig,
-  SqlSyncRole,
-};
+export { JsSqlSyncTransport, SqlHistoryResult, SqlHistoryRole };

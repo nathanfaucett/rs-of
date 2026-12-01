@@ -27,8 +27,6 @@ axum = ["dep:axum"]
 wasm = ["dep:tsify", "dep:serde-wasm-bindgen", "dep:wasm-bindgen"]
 
 [dependencies]
-include_dir = { version = "0.7", default-features = false }
-
 # Internal
 key = { path = "../key", default-features = false, features = [] }
 
@@ -87,12 +85,13 @@ wasm-bindgen = { version = "0.2", default-features = false, features = [
 ], optional = true }
 
 [dev-dependencies]
-# Migration tests
+# Schema tests
 futures = { version = "0.3", default-features = false, features = ["executor"] }
 tempfile = { version = "3.27", default-features = false }
 
 ofdb-sql = { path = "../../db/sql", default-features = false, features = [
     "in-memory",
+    "redb",
     "validated-history",
 ] }
 

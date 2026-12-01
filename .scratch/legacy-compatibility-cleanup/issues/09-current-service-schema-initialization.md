@@ -6,9 +6,15 @@
 
 **Status:** ready-for-agent
 
-- [ ] Fresh stores receive every table and invariant required by the current services.
-- [ ] Repeated current initialization is safe and does not duplicate state.
-- [ ] Incompatible retained schemas are rejected without applying historical additions or modifying data.
-- [ ] Internal migration playback and obsolete migration artifacts are removed.
-- [ ] The public application-supplied SQL migration framework remains unchanged.
-- [ ] Focused service tests and applicable fresh-Create and restart scenarios pass.
+**Work status:** resolved
+
+- [x] Fresh stores receive every table and invariant required by the current services.
+- [x] Repeated current initialization is safe and does not duplicate state.
+- [x] Incompatible retained schemas are rejected without applying historical additions or modifying data.
+- [x] Internal migration playback and obsolete migration artifacts are removed.
+- [x] The public application-supplied SQL migration framework remains unchanged.
+- [x] Focused service tests and applicable fresh-Create and restart scenarios pass.
+
+## Comments
+
+Resolved. One current schema initializer validates exact tables and indexes without migration playback. Five schema tests, adapter reopen, and real remote reconnect passed. PostgreSQL live validation is present but ignored without OF_TEST_POSTGRES_URL.

@@ -473,7 +473,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         unique.sort();
         unique.dedup();
         if record.as_object().map(|fields| fields.len()) != Some(7)
-            || !matches!(record["version"].as_u64(), Some(2 | 3))
+            || !matches!(record["version"].as_u64(), Some(3))
             || record["issuer"] != self.oauth2.oauth_config.issuer
             || record["key_namespace"] != self.key_namespace
             || owner.is_nil()
@@ -529,20 +529,11 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                 "reset secret cleanup has begun; ordinary preparation is barred",
             ));
         }
-        self.prepare_setup_client_slots_locked(clients, false).await
+        self.prepare_setup_client_slots_locked(clients).await
     }
 
-    async fn prepare_setup_client_slots_locked(
-        &self,
-        clients: &[Id],
-        resetting: bool,
-    ) -> io::Result<()> {
+    async fn prepare_setup_client_slots_locked(&self, clients: &[Id]) -> io::Result<()> {
         let mut inventory = self.read_inventory()?;
-        if !resetting && inventory["version"] != 3 {
-            return Err(invalid(
-                "retained private-attempt inventory requires explicit reset",
-            ));
-        }
         if inventory["clients"] != json!(clients) {
             return Err(invalid("setup Client slots conflict with inventory"));
         }
@@ -564,11 +555,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                     &self.new_client_reference(&slot, "never-started"),
                 )?;
             }
-            let reference = if resetting {
-                self.read_client_reference(&slot)?
-            } else {
-                self.read_metadata_reference(&slot)?
-            };
+            let reference = self.read_metadata_reference(&slot)?;
             if inventory["phase"] == "preparing" && reference["state"] != "never-started" {
                 return Err(invalid("secret attempt contradicts preparation boundary"));
             }
@@ -793,13 +780,9 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             return Err(invalid("Client key reference is not a regular file"));
         }
         let record: JsonValue = serde_json::from_slice(&fs::read(path)?)?;
-        let metadata_root = record["version"] == 3;
-        let shape = if metadata_root {
-            record.as_object().map(|fields| fields.len()) == Some(9)
-                && record["mode"] == "metadata-root"
-        } else {
-            record["version"] == 2 && record.as_object().map(|fields| fields.len()) == Some(7)
-        };
+        let shape = record["version"] == 3
+            && record.as_object().map(|fields| fields.len()) == Some(9)
+            && record["mode"] == "metadata-root";
         if !shape
             || record["issuer"] != self.oauth2.oauth_config.issuer
             || record["key_namespace"] != self.key_namespace
@@ -832,18 +815,16 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                 return Err(invalid("incomplete initial private path ancestry"));
             }
             let id: Id = serde_json::from_value(record["entity_id"].clone())?;
-            if metadata_root {
-                let root: Id = serde_json::from_value(record["root_id"].clone())?;
-                if root.is_nil() {
-                    return Err(invalid("captured metadata root identity is missing"));
-                }
+            let root: Id = serde_json::from_value(record["root_id"].clone())?;
+            if root.is_nil() {
+                return Err(invalid("captured metadata root identity is missing"));
             }
             if id.is_nil() || record["paths"].as_array().is_none_or(Vec::is_empty) {
                 return Err(invalid("incomplete retained initial inventory"));
             }
         } else if !record["entity_id"].is_null()
             || !paths.is_empty()
-            || (metadata_root && !record["root_id"].is_null())
+            || !record["root_id"].is_null()
         {
             return Err(invalid(
                 "unresolved Client contains an unverified internal identity",
@@ -1088,8 +1069,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             }
             _ => (),
         }
-        self.prepare_setup_client_slots_locked(clients, true)
-            .await?;
+        self.prepare_setup_client_slots_locked(clients).await?;
         let keys = &self.oauth2.key_service;
         let mut entities = Vec::with_capacity(clients.len() + 1);
         let mut slots: Vec<(String, EntityType)> = clients
@@ -1175,20 +1155,19 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             }
             paths.sort_by_key(ToString::to_string);
             paths.dedup();
-            let metadata_only = reference["version"] == 3;
             let namespace = keys.scoped_namespace(entity_type, entity);
             for path in &paths {
                 let private = keys
                     .private_key_repo()
                     .load(&namespace, path)
                     .map_err(io::Error::other)?;
-                if metadata_only && private.is_some() {
+                if private.is_some() {
                     return Err(invalid(
                         "unexpected private material contradicts metadata-only capture; explicit recovery required before reset",
                     ));
                 }
             }
-            entities.push((entity_type, entity, paths, metadata_only));
+            entities.push((entity_type, entity, paths));
         }
         let node_namespace = format!("{}:node:{}:{}", self.key_namespace, member_id, key_id);
         let node_path = DerivationPath::default();
@@ -1207,27 +1186,23 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         let mut inventory = self.read_inventory()?;
         inventory["phase"] = json!("resetting");
         self.write_inventory(&inventory)?;
-        for (entity_type, entity, paths, metadata_only) in &entities {
+        for (entity_type, entity, paths) in &entities {
             let namespace = keys.scoped_namespace(*entity_type, *entity);
             for path in paths {
-                if *metadata_only {
-                    if keys
-                        .private_key_repo()
-                        .load(&namespace, path)
-                        .map_err(io::Error::other)?
-                        .is_some()
-                    {
-                        return Err(invalid(
-                            "private material appeared during metadata-only reset; evidence retained",
-                        ));
-                    }
-                } else {
-                    delete_verified(keys.private_key_repo(), &namespace, path)?;
+                if keys
+                    .private_key_repo()
+                    .load(&namespace, path)
+                    .map_err(io::Error::other)?
+                    .is_some()
+                {
+                    return Err(invalid(
+                        "private material appeared during metadata-only reset; evidence retained",
+                    ));
                 }
             }
         }
         delete_verified(keys.private_key_repo(), &node_namespace, &node_path)?;
-        for (entity_type, entity, _, _) in entities {
+        for (entity_type, entity, _) in entities {
             keys.key_repo()
                 .delete_by_entity_type_and_id(entity_type, entity)
                 .await

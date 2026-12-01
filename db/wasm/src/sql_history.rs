@@ -1,10 +1,10 @@
 use ofdb_sql::history::{MAX_MESSAGE_BYTES, SyncError, SyncResult, SyncRole, SyncTransport};
 use wasm_bindgen::prelude::*;
 
-use crate::sync::{JsPushSyncTransportError, JsSqlSyncTransport, receive_bytes, send_bytes};
+use crate::sync::{JsSqlHistoryTransportError, JsSqlSyncTransport, receive_bytes, send_bytes};
 
 impl SyncTransport for JsSqlSyncTransport {
-    type Error = JsPushSyncTransportError;
+    type Error = JsSqlHistoryTransportError;
 
     async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
         send_bytes(self.js_value(), &frame, "transport send").await
@@ -78,7 +78,7 @@ impl From<SyncResult> for SqlHistoryResult {
 
 #[wasm_bindgen]
 pub struct JsSqlHistoryError {
-    inner: SyncError<JsPushSyncTransportError>,
+    inner: SyncError<JsSqlHistoryTransportError>,
 }
 
 #[wasm_bindgen]
@@ -94,8 +94,8 @@ impl JsSqlHistoryError {
     }
 }
 
-impl From<SyncError<JsPushSyncTransportError>> for JsSqlHistoryError {
-    fn from(inner: SyncError<JsPushSyncTransportError>) -> Self {
+impl From<SyncError<JsSqlHistoryTransportError>> for JsSqlHistoryError {
+    fn from(inner: SyncError<JsSqlHistoryTransportError>) -> Self {
         Self { inner }
     }
 }

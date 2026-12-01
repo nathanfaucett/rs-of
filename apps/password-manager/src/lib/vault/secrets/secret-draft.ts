@@ -15,11 +15,6 @@ import {
   SshKeySchema,
 } from "./secret";
 
-const fieldOrigin = Symbol("draft-field-origin");
-type DraftField = Secret["fields"][number] & {
-  [fieldOrigin]?: { itemId: string; index: number };
-};
-
 export type EditableSecret = Login | SecureNote | Card | Identity | SshKey;
 export type EditableKind = EditableSecret["kind"];
 type CommonDraft = Pick<Login, "name" | "fields" | "favorite"> & {
@@ -56,13 +51,7 @@ export function createSecretDraft(
 ): SecretDraft {
   const common = {
     name: record?.name ?? "",
-    fields:
-      record?.fields.map((field, index) =>
-        Object.defineProperty({ ...field }, fieldOrigin, {
-          value: { itemId: record.id, index },
-          enumerable: false,
-        })
-      ) ?? [],
+    fields: record?.fields.map((field) => ({ ...field })) ?? [],
     notes: record?.notes ?? "",
     favorite: record?.favorite ?? false,
   };
@@ -111,24 +100,10 @@ export function createSecretDraft(
   };
 }
 
-export function customFieldIssue(
-  previous: EditableSecret | null,
-  fields: Secret["fields"],
-  index: number
-): string | null {
+function customFieldIssue(fields: Secret["fields"], index: number): string | null {
   const field = fields[index];
   if (!field) return null;
   if (field.type !== "boolean" || field.value === "true" || field.value === "false") return null;
-  const origin = (field as DraftField)[fieldOrigin];
-  const old =
-    origin && previous && origin.itemId === previous.id ? previous.fields[origin.index] : undefined;
-  if (
-    old?.type === "boolean" &&
-    old.name === field.name &&
-    old.value === field.value &&
-    fields.findIndex((entry) => (entry as DraftField)[fieldOrigin] === origin) === index
-  )
-    return null;
   return `Custom field ${index + 1}: Select True or False, change the field type, or remove the field before saving.`;
 }
 
@@ -139,7 +114,7 @@ export function constructSecret(
   now: string
 ) {
   const fieldIssue = draft.fields
-    .map((_field, index) => customFieldIssue(previous, draft.fields, index))
+    .map((_field, index) => customFieldIssue(draft.fields, index))
     .find(Boolean);
   const fields = v.safeParse(
     v.pipe(

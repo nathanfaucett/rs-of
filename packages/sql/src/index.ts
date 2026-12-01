@@ -1,7 +1,7 @@
 export { Client } from "./client.js";
 export { Database, type HistoryRecord } from "./database.js";
 export type { DbErrorKind } from "./error.js";
-export { CommitError, DbError, Error } from "./error.js";
+export { CommitError, DbError, SqlError } from "./error.js";
 export type {
   Migration,
   MigrationPhase,
@@ -16,28 +16,6 @@ export { Transaction } from "./transaction.js";
 export type { DbValue, JsonValue, ValueType } from "./value.js";
 
 // Sync exports - import to ensure they're included in bundle
-import {
-  JsPushSyncTransport,
-  JsSqlSyncError,
-  JsSqlSyncTransport,
-  PushConfig,
-  PushSynchronizeResult,
-  SqlHistoryResult,
-  SqlHistoryRole,
-  SqlSessionConfig,
-  SqlSyncDirection,
-  SqlSyncRole,
-} from "./database.js";
+import { JsSqlSyncTransport, SqlHistoryResult, SqlHistoryRole } from "./database.js";
 
-export {
-  JsPushSyncTransport,
-  JsSqlSyncError,
-  JsSqlSyncTransport,
-  PushConfig,
-  PushSynchronizeResult,
-  SqlHistoryResult,
-  SqlHistoryRole,
-  SqlSessionConfig,
-  SqlSyncDirection,
-  SqlSyncRole,
-};
+export { JsSqlSyncTransport, SqlHistoryResult, SqlHistoryRole };

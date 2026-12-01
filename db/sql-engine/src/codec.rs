@@ -75,7 +75,7 @@ where
         value: &Row,
         changed_columns: &[usize],
     ) -> impl Future<Output = EngineResult<Vec<u8>>> + MaybeSend;
-    /// Decodes one committed row payload into raw native changes for legacy push sync.
+    /// Decodes one committed row payload into raw native changes for history synchronization.
     /// The default preserves the existing payload for codecs without a native decoder.
     ///
     /// # Errors

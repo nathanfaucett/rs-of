@@ -24,6 +24,33 @@ where
     K: Kernel + 'static,
     R: RowCodec<K::Transaction> + Send + Sync + 'static,
 {
+    async fn schema(
+        &self,
+        tables: &[&str],
+        indices: Option<&[&str]>,
+    ) -> Result<schema::SchemaSnapshot, QueryServiceError> {
+        let table_names = self.0.table_names().await.map_err(engine_error)?;
+        if !tables
+            .iter()
+            .all(|name| table_names.iter().any(|existing| existing == name))
+        {
+            return Ok(schema::SchemaSnapshot {
+                table_names,
+                ..schema::SchemaSnapshot::default()
+            });
+        }
+        let (tables, indices, _) = self
+            .0
+            .observe_schema(tables, indices)
+            .await
+            .map_err(engine_error)?;
+        Ok(schema::SchemaSnapshot {
+            table_names,
+            tables,
+            indices,
+        })
+    }
+
     async fn row_conflicts_batch(
         &self,
         table: &str,

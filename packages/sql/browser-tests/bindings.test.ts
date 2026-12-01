@@ -29,6 +29,84 @@ test("generated clone and u64 deadline signatures work through the public wrappe
   expect(result).toEqual([{ columns: ["id"], rows: [] }]);
 });
 
+test("SQL exposes history and commits without direct-peer push APIs", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const wasm = await import("/pkg/ofdb_wasm.js");
+    return {
+      wrapperPush: typeof Reflect.get(window.sql.Database.prototype, "synchronize"),
+      wasmPush: typeof Reflect.get(wasm.SqlDatabase.prototype, "synchronize"),
+      wasmChanges: typeof Reflect.get(wasm.SqlDatabase.prototype, "sync_changes"),
+      kvPush: typeof Reflect.get(wasm.KvDatabase.prototype, "synchronize"),
+      kvChanges: typeof Reflect.get(wasm.KvDatabase.prototype, "sync_changes"),
+      kvClient: typeof Reflect.get(wasm.KvDatabase.prototype, "client"),
+      pushTransport: typeof Reflect.get(window.sql, "JsPushSyncTransport"),
+      history: typeof window.sql.Database.prototype.synchronizeHistory,
+      commits: typeof window.sql.Database.prototype.onCommit,
+    };
+  });
+  expect(result).toEqual({
+    wrapperPush: "undefined",
+    wasmPush: "undefined",
+    wasmChanges: "undefined",
+    kvPush: "undefined",
+    kvChanges: "function",
+    kvClient: "function",
+    pushTransport: "undefined",
+    history: "function",
+    commits: "function",
+  });
+});
+
+test("KV committed changes exclude rejected writes", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const wasm = await import("/pkg/ofdb_wasm.js");
+    await wasm.default();
+    const database = await wasm.KvDatabase.open("kv-commits");
+    const client = database.client();
+    const staleDatabase = await wasm.KvDatabase.open("kv-commits");
+    const staleClient = staleDatabase.client();
+    const subscription = staleDatabase.sync_changes();
+    try {
+      await client.set("flag", JSON.stringify("initial"), undefined);
+      const staleTransaction = await staleClient.transaction();
+      await staleTransaction.set("flag", JSON.stringify("rejected"), undefined);
+      await client.set("flag", JSON.stringify("durable"), undefined);
+      let commitRejected = false;
+      try {
+        await staleTransaction.commit();
+      } catch {
+        commitRejected = true;
+      }
+
+      await staleClient.set("flag", JSON.stringify("accepted"), undefined);
+      const acceptedEvent = await subscription.next_event();
+      const acceptedValue = await staleClient.get("flag");
+      await staleClient.set("flag", JSON.stringify("latest"), undefined);
+      const laterEvent = await subscription.next_event();
+      const laterValue = await staleClient.get("flag");
+      return {
+        commitRejected,
+        acceptedValue,
+        laterValue,
+        acceptedBytes: Array.from(acceptedEvent?.blob ?? []),
+        laterBytes: Array.from(laterEvent?.blob ?? []),
+      };
+    } finally {
+      subscription.free();
+      staleClient.free();
+      client.free();
+      staleDatabase.free();
+      database.free();
+    }
+  });
+
+  expect(result.commitRejected).toBe(true);
+  expect(result.acceptedValue).toBe(JSON.stringify("accepted"));
+  expect(result.laterValue).toBe(JSON.stringify("latest"));
+  expect(result.laterBytes).not.toEqual(result.acceptedBytes);
+  expect(result.acceptedBytes.length).toBeGreaterThan(0);
+  expect(result.laterBytes.length).toBeGreaterThan(0);
+});
 test("lossless tagged values preserve text, UUID, ciphertext and integer limits", async ({
   page,
 }) => {

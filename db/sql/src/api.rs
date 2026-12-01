@@ -27,17 +27,11 @@ pub use query::{
     QueryExprValue, QueryFrom, QueryInsert, QueryParams, QueryResult, QuerySelect, QueryUpdate,
     QueryUpdateAssignment, Statement, TranslateError, Translator,
 };
+pub use schema::{IndexSchema, SchemaSnapshot, TableSchema};
 #[cfg(feature = "server")]
 pub use sql_server::{EngineExecutor, Server};
 #[cfg(feature = "sql")]
 pub use sql_translator::SqlTranslator;
-
-// Deprecated sync types removed - use validated-history feature for real implementations
-// #[cfg(all(feature = "sync", not(feature = "validated-history")))]
-// pub use crate::database::{
-//     SessionConfig, SyncCandidateView, SyncKey, SyncManifest, SyncRole, SyncSelection,
-//     SyncStageFactory, SyncStateUnit,
-// };
 
 #[cfg(feature = "validated-history")]
 pub use history::{

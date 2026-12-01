@@ -365,7 +365,7 @@ dependencies = [
  "flate2",
  "getrandom 0.4.3",
  "hex",
- "hexane 0.2.1",
+ "hexane",
  "itertools 0.14.0",
  "js-sys",
  "leb128",
@@ -383,36 +383,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "automerge"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2fb849130973a7808a167887f56b1e8bdc36b9b541542602dcb337f34aecf47b"
-dependencies = [
- "cfg-if",
- "flate2",
- "getrandom 0.4.3",
- "hex",
- "hexane 1.0.0-alpha.5",
- "itertools 0.15.0",
- "leb128",
- "rand 0.10.3",
- "rustc-hash",
- "serde",
- "sha2 0.11.1",
- "smol_str",
- "thiserror 2.0.21",
- "tinyvec",
- "tracing",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "autosurgeon"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4b3e9830fb43a71ecbcce339e6ccb0bde5456a3f18d5b810a744870e4a50d832"
 dependencies = [
- "automerge 0.10.0",
+ "automerge",
  "autosurgeon-derive",
  "similar",
  "thiserror 1.0.69",
@@ -1583,7 +1559,6 @@ dependencies = [
  "ofdb-kv",
  "ofdb-sql",
  "ofdb-sql-history",
- "ofdb-sync",
  "postcard",
  "reqwest 0.12.28",
  "serde",
@@ -2529,25 +2504,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
-name = "gloo-net"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c06f627b1a58ca3d42b45d6104bf1e1a03799df472df00988b6ba21accc10580"
-dependencies = [
- "futures-channel",
- "futures-core",
- "futures-sink",
- "gloo-utils",
- "http",
- "js-sys",
- "pin-project",
- "thiserror 1.0.69",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
 name = "gloo-timers"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2557,17 +2513,6 @@ dependencies = [
  "futures-core",
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "gloo-utils"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b5555354113b18c547c1d3a98fbf7fb32a9ff4f6fa112ce823a21641a0ba3aa"
-dependencies = [
- "js-sys",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]
@@ -2770,16 +2715,6 @@ dependencies = [
  "leb128",
  "thiserror 2.0.21",
  "web-sys",
-]
-
-[[package]]
-name = "hexane"
-version = "1.0.0-alpha.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81df830f11babb0eee9a082e09135ef0a7d8791f3fe9b279bb9485bf7eaf23e0"
-dependencies = [
- "leb128",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3238,25 +3173,6 @@ dependencies = [
  "tokio",
  "url",
  "xmltree",
-]
-
-[[package]]
-name = "include_dir"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "923d117408f1e49d914f1a379a309cffe4f18c05cf4e3d12e613a15fc81bd0dd"
-dependencies = [
- "include_dir_macros",
-]
-
-[[package]]
-name = "include_dir_macros"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7cab85a7ed0bd5f0e76d93846e0147172bed2e2d3f859bcc33a8d9699cad1a75"
-dependencies = [
- "proc-macro2",
- "quote",
 ]
 
 [[package]]
@@ -4938,7 +4854,6 @@ dependencies = [
  "build-time",
  "chrono",
  "futures",
- "include_dir",
  "key",
  "ofdb-sql",
  "serde",
@@ -4967,29 +4882,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "of-storage-client"
-version = "0.1.0"
-dependencies = [
- "axum",
- "crc32fast",
- "futures-util",
- "gloo-net",
- "ofdb-kv",
- "ofdb-platform",
- "ofdb-sql",
- "postcard",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "ofdb-btree"
 version = "0.1.0"
 dependencies = [
@@ -5010,7 +4902,7 @@ version = "0.1.0"
 dependencies = [
  "async-lock",
  "async-stream",
- "automerge 0.10.0",
+ "automerge",
  "futures",
  "ofdb-btree",
  "ofdb-platform",
@@ -5049,7 +4941,7 @@ dependencies = [
 name = "ofdb-kv"
 version = "0.1.0"
 dependencies = [
- "automerge 0.10.0",
+ "automerge",
  "base64 0.22.1",
  "futures",
  "futures-channel",
@@ -5130,10 +5022,7 @@ name = "ofdb-kv-server-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "iroh",
  "ofdb-kv",
- "ofdb-sync",
- "tempfile",
  "tokio",
 ]
 
@@ -5142,7 +5031,7 @@ name = "ofdb-kv-store"
 version = "0.1.0"
 dependencies = [
  "async-stream",
- "automerge 0.10.0",
+ "automerge",
  "autosurgeon",
  "futures",
  "ofdb-btree",
@@ -5168,7 +5057,6 @@ dependencies = [
 name = "ofdb-sql"
 version = "0.1.0"
 dependencies = [
- "automerge 0.12.0",
  "futures",
  "ofdb-btree",
  "ofdb-btree-redb",
@@ -5205,6 +5093,7 @@ dependencies = [
  "ofdb-sql-proto",
  "ofdb-sql-protocol",
  "ofdb-sql-query",
+ "ofdb-sql-schema",
  "ofdb-value",
  "tokio",
  "tokio-stream",
@@ -5251,7 +5140,7 @@ name = "ofdb-sql-engine-automerge"
 version = "0.1.0"
 dependencies = [
  "async-stream",
- "automerge 0.10.0",
+ "automerge",
  "futures",
  "ofdb-btree",
  "ofdb-btree-automerge",
@@ -5390,10 +5279,7 @@ name = "ofdb-sql-server-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "iroh",
  "ofdb-sql",
- "ofdb-sync",
- "tempfile",
  "tokio",
 ]
 
@@ -5401,13 +5287,12 @@ dependencies = [
 name = "ofdb-sql-test"
 version = "0.1.0"
 dependencies = [
- "automerge 0.10.0",
+ "automerge",
  "futures",
  "ofdb-sql-engine",
  "ofdb-sql-engine-automerge",
  "ofdb-sql-engine-redb",
  "ofdb-sql-translator",
- "ofdb-sync",
  "ofdb-value",
  "rand 0.10.3",
  "redb",
@@ -5439,25 +5324,14 @@ name = "ofdb-sync"
 version = "0.1.0"
 dependencies = [
  "futures",
- "iroh",
- "js-sys",
  "ofdb-btree",
- "ofdb-platform",
- "postcard",
- "serde",
- "thiserror 2.0.21",
- "tokio",
- "uuid",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]
 name = "ofdb-value"
 version = "0.1.0"
 dependencies = [
- "automerge 0.10.0",
+ "automerge",
  "autosurgeon",
  "postcard",
  "redb",

@@ -193,7 +193,6 @@ export async function prepareBackupRestore(
         const identity: VaultIdentity = {
           id: payload.meta.id,
           name: payload.name,
-          migrated: true,
           status: "ready",
         };
         await stageVault(identity.id, key, payload);
@@ -214,7 +213,7 @@ async function verifySharedDb(
 ): Promise<void> {
   // Verify vault metadata
   const vaultResults = await client.execute(
-    `SELECT id, name, salt, iv, created_at, authentication, status, migrated FROM vaults WHERE id = ?`,
+    `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
     (row: Row) => parseVaultRow(row),
     [dbParam(vaultId)]
   );
@@ -326,7 +325,7 @@ async function stageVault(vaultId: string, key: CryptoKey, payload: BackupPayloa
     try {
       // Insert vault metadata
       await tx.executeRaw(
-        `INSERT INTO vaults (id, name, salt, iv, created_at, authentication, status, migrated) VALUES (?, ?, ?, ?, ?, ?, 'ready', 1)`,
+        `INSERT INTO vaults (id, name, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, ?, 'ready')`,
         dbParams(
           payload.meta.id,
           payload.name,

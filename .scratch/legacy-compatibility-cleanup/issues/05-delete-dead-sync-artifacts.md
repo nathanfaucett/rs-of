@@ -6,7 +6,13 @@
 
 **Status:** ready-for-agent
 
-- [ ] Confirmed dead tests, fixtures, commented exports, and obsolete guidance are deleted.
-- [ ] No active current synchronization API or test is removed.
-- [ ] Current subscription and commit-notification documentation remains accurate.
-- [ ] Affected crate and package checks confirm that no live consumer referenced the deleted artifacts.
+**Work status:** resolved
+
+- [x] Confirmed dead tests, fixtures, commented exports, and obsolete guidance are deleted.
+- [x] No active current synchronization API or test is removed.
+- [x] Current subscription and commit-notification documentation remains accurate.
+- [x] Affected crate and package checks confirm that no live consumer referenced the deleted artifacts.
+
+## Comments
+
+Resolved. Dead fixtures, orphan tests, commented exports, and obsolete guidance are removed. Sync 9 tests and focused SQL/KV/Clippy checks passed; current subscriptions remain.

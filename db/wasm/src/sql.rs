@@ -58,29 +58,6 @@ impl SqlDatabase {
         Ok(SqlCommitWatch(handle))
     }
 
-    /// Get the change subscription for push-based synchronization.
-    /// The subscription provides a stream of committed changes via `events()`.
-    #[cfg(feature = "sync")]
-    pub fn sync_changes(&self) -> Result<crate::sync::SqlChangeSubscription, JsError> {
-        let subscription = self.database.sync_changes()?;
-        Ok(crate::sync::SqlChangeSubscription::new(subscription))
-    }
-
-    /// Push-based synchronization with a remote peer.
-    /// Streams local changes to peer and applies remote changes.
-    #[cfg(feature = "sync")]
-    pub async fn synchronize(
-        &self,
-        transport: &mut crate::sync::JsPushSyncTransport,
-        config: crate::sync::SqlSessionConfig,
-    ) -> Result<crate::sync::PushSynchronizeResult, crate::sync::JsPushSyncError> {
-        self.database
-            .synchronize(transport, config.into())
-            .await
-            .map_err(crate::sync::JsPushSyncError::from)
-            .map(crate::sync::PushSynchronizeResult::from)
-    }
-
     /// Exchange SQL history v7 over caller-supplied byte frames with bounded memory staging.
     #[cfg(feature = "sync")]
     pub async fn synchronize_history(

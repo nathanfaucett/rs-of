@@ -43,7 +43,18 @@ pub trait QueryTransaction: Send {
     ) -> Pin<Box<dyn Future<Output = Result<(), QueryServiceError>> + Send>>;
 }
 
+use schema::SchemaSnapshot;
+
 pub trait QueryExecutor: Send + Sync {
+    fn schema(
+        &self,
+        tables: &[&str],
+        indices: Option<&[&str]>,
+    ) -> impl Future<Output = Result<SchemaSnapshot, QueryServiceError>> + Send {
+        let _ = (tables, indices);
+        async { Err(QueryServiceError::Unsupported("schema observation")) }
+    }
+
     fn row_conflicts_batch(
         &self,
         table: &str,

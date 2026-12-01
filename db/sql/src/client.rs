@@ -488,6 +488,36 @@ impl Client {
         })
     }
 
+    /// Reads exact table and index definitions from the current database.
+    ///
+    /// # Errors
+    /// Returns an error for missing schemas, an unsupported backend, or storage failure.
+    #[inline(never)]
+    pub fn schema<'a>(
+        &'a self,
+        tables: &'a [&'a str],
+        indices: Option<&'a [&'a str]>,
+    ) -> impl Future<Output = Result<schema::SchemaSnapshot, QueryError>> + platform::MaybeSend + 'a
+    {
+        Box::pin(async move {
+            self.run(async {
+                match &self.backend {
+                    #[cfg(any(
+                        feature = "redb",
+                        feature = "in-memory",
+                        all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
+                    ))]
+                    Backend::Embedded(database) => database.query_schema(tables, indices).await,
+                    #[cfg(feature = "postgres")]
+                    Backend::Postgres(client) => client.schema(tables, indices).await,
+                    #[cfg(feature = "remote")]
+                    Backend::Remote(client) => client.schema(tables, indices).await,
+                }
+            })
+            .await
+        }) as platform::BoxFuture<'a, _>
+    }
+
     /// Returns conflicted column names from one read snapshot.
     /// An empty result means no conflicts, not that the row exists or is authorized.
     #[inline(never)]

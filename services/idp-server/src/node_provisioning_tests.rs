@@ -123,29 +123,6 @@ impl PrivateKeyRepo for Secrets {
     }
 }
 
-fn retain_private_attempt(
-    owner: &OwnerProvisioner<Secrets>,
-    slot: &str,
-    root: &of_model::idp::model::key::Key,
-) {
-    let paths = idp_service::repo::key_service::KeyService::<
-        idp_service::ofdb::DbKeyRepo,
-        Secrets,
-    >::private_paths(root)
-    .expect("canonical attempted paths");
-    let record = serde_json::json!({"version":2,"issuer":owner.oauth2.oauth_config.issuer,
-        "key_namespace":owner.key_namespace,"slot":slot,"state":"resolved",
-        "entity_id":root.entity_id,"paths":paths.iter().map(ToString::to_string).collect::<Vec<_>>()});
-    std::fs::write(
-        owner
-            .data_dir
-            .join("local-client-key-references")
-            .join(format!("{}.json", slot.replace(':', "-"))),
-        serde_json::to_vec(&record).expect("private-attempt fixture"),
-    )
-    .expect("retain captured private attempt before explicit crypto writes");
-}
-
 async fn publish_private_attempt(
     owner: &OwnerProvisioner<Secrets>,
     root: &of_model::idp::model::key::Key,
@@ -1615,154 +1592,8 @@ async fn metadata_only_reset_refuses_uninventoried_cryptographic_material() {
 }
 
 #[tokio::test]
-async fn legacy_reset_verifies_inactive_unpublished_paths_before_discarding_metadata() {
-    for column in ["revoked_at", "expires_at"] {
-        let root = std::env::temp_dir().join(format!("inactive-private-reset-{}", Id::now_v7()));
-        let config = AppConfig {
-            data_dir: root.to_string_lossy().into_owned(),
-            ..AppConfig::default()
-        };
-        let secrets = Secrets::default();
-        let owner = OwnerProvisioner::open_with_private_keys(&config, secrets.clone())
-            .await
-            .expect("owner");
-        let user = Id::now_v7();
-        owner
-            .prepare_fresh_setup_secret_inventory(user, &[])
-            .await
-            .expect("fresh");
-        owner.prepare_setup_client_slots(&[]).await.expect("slots");
-        owner
-            .ensure_initial_user(user, "legacy-reset-admin", "valid-password")
-            .await
-            .expect("User");
-        owner
-            .ensure_initial_user_root(user)
-            .await
-            .expect("initial root");
-        let keys = &owner.oauth2.key_service;
-        let entity = of_model::idp::contract::entity_type::EntityType::User;
-        let initial = keys
-            .key_repo()
-            .find_active_entity_root_key(entity, user)
-            .await
-            .expect("root lookup")
-            .expect("root");
-        retain_private_attempt(&owner, &format!("user:{user}"), &initial);
-        publish_private_attempt(&owner, &initial)
-            .await
-            .expect("explicit private history");
-        secrets.interrupt_after_store.store(true, Ordering::SeqCst);
-        keys.create_key(
-            None,
-            entity,
-            user,
-            true,
-            "interrupted explicit key".into(),
-            None,
-        )
-        .await
-        .expect_err("derived secret stored before publication");
-        secrets.interrupt_after_store.store(false, Ordering::SeqCst);
-        let extra = keys
-            .key_repo()
-            .find_active_entity_root_key(entity, user)
-            .await
-            .expect("extra key")
-            .expect("metadata");
-        assert_ne!(extra.id, initial.id);
-        assert!(extra.public_jwk.is_none());
-        owner
-            .engine
-            .translate_and_execute(
-                &format!(
-                    "UPDATE keys SET {column} = 1 WHERE id = CAST('{}' AS UUID)",
-                    extra.id
-                ),
-                &ofdb_sql::SqlTranslator,
-            )
-            .await
-            .expect("inactive unpublished key");
-        let namespace = keys.scoped_namespace(entity, user);
-        secrets
-            .delete(
-                &namespace,
-                &initial.derivation_path().expect("initial path"),
-            )
-            .expect("isolate extra secret");
-        secrets
-            .delete(&namespace, &DerivationPath::default())
-            .expect("isolate extra secret from master");
-        let retained_private = secrets.values.lock().expect("private store").clone();
-        assert_eq!(retained_private.len(), 1);
-        let reference_path = root
-            .join("local-client-key-references")
-            .join(format!("user-{user}.json"));
-        let reference = std::fs::read(&reference_path).expect("capture");
-        let metadata = owner
-            .engine
-            .translate_and_execute("SELECT * FROM keys", &ofdb_sql::SqlTranslator)
-            .await
-            .expect("metadata")
-            .remove(0)
-            .rows;
-        let writes = secrets.store_calls.load(Ordering::SeqCst);
-        secrets.retain_on_delete.store(true, Ordering::SeqCst);
-        owner
-            .delete_local_secrets(Id::now_v7(), Id::now_v7(), user, &[])
-            .await
-            .expect_err("inactive path deletion requires actual durable readback");
-        let inventory: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(root.join("setup-secret-inventory.json")).expect("durable fence"),
-        )
-        .expect("inventory");
-        assert_eq!(inventory["phase"], "resetting");
-        assert_eq!(
-            owner
-                .engine
-                .translate_and_execute("SELECT * FROM keys", &ofdb_sql::SqlTranslator)
-                .await
-                .expect("evidence remains")
-                .remove(0)
-                .rows,
-            metadata
-        );
-        assert!(
-            secrets
-                .values
-                .lock()
-                .expect("private store")
-                .eq(&retained_private)
-        );
-        secrets.retain_on_delete.store(false, Ordering::SeqCst);
-        owner
-            .delete_local_secrets(Id::now_v7(), Id::now_v7(), user, &[])
-            .await
-            .expect("exact verified cleanup retry");
-        assert!(secrets.values.lock().expect("private store").is_empty());
-        assert!(
-            owner
-                .engine
-                .translate_and_execute("SELECT * FROM keys", &ofdb_sql::SqlTranslator)
-                .await
-                .expect("metadata removed only after secrets")
-                .remove(0)
-                .rows
-                .is_empty()
-        );
-        assert_eq!(
-            std::fs::read(&reference_path).expect("capture retained"),
-            reference
-        );
-        assert_eq!(secrets.store_calls.load(Ordering::SeqCst), writes);
-        drop(owner);
-        std::fs::remove_dir_all(root).expect("fixture");
-    }
-}
-
-#[tokio::test]
-async fn legacy_private_attempt_is_unchanged_until_explicit_verified_reset() {
-    let root = std::env::temp_dir().join(format!("legacy-private-attempt-{}", Id::now_v7()));
+async fn unsupported_inventory_is_rejected_without_modification() {
+    let root = std::env::temp_dir().join(format!("unsupported-inventory-{}", Id::now_v7()));
     let config = AppConfig {
         data_dir: root.to_string_lossy().into_owned(),
         ..AppConfig::default()
@@ -1778,51 +1609,52 @@ async fn legacy_private_attempt_is_unchanged_until_explicit_verified_reset() {
         .expect("fresh fixture");
     owner.prepare_setup_client_slots(&[]).await.expect("slots");
     owner
-        .ensure_initial_user(user, "legacy-admin", "valid-password")
+        .ensure_initial_user(user, "current-admin", "valid-password")
         .await
         .expect("User");
     owner
         .ensure_initial_user_root(user)
         .await
         .expect("initial metadata fixture");
-    let key = owner
-        .oauth2
-        .key_service
-        .key_repo()
-        .find_active_entity_root_key(of_model::idp::contract::entity_type::EntityType::User, user)
-        .await
-        .expect("root")
-        .expect("actual root");
-    retain_private_attempt(&owner, &format!("user:{user}"), &key);
-    let private = publish_private_attempt(&owner, &key)
-        .await
-        .expect("explicit private fixture");
+    let binding = NodeSignerBinding {
+        member_id: Id::now_v7(),
+        key_id: Id::now_v7(),
+        endpoint_id: iroh::SecretKey::generate().public().to_string(),
+    };
     owner
-        .oauth2
-        .key_service
-        .key_repo()
-        .delete_by_entity_type_and_id(of_model::idp::contract::entity_type::EntityType::User, user)
-        .await
-        .expect("lose public rows after private attempt");
+        .prepare_node_signer(&binding)
+        .expect("retained Node secret");
     let inventory_path = root.join("setup-secret-inventory.json");
     let mut inventory: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&inventory_path).expect("inventory")).expect("JSON");
     inventory["version"] = serde_json::json!(2);
-    let inventory_bytes = serde_json::to_vec(&inventory).expect("legacy inventory");
-    std::fs::write(&inventory_path, &inventory_bytes).expect("legacy fixture");
+    let inventory_bytes = serde_json::to_vec(&inventory).expect("unsupported inventory");
+    std::fs::write(&inventory_path, &inventory_bytes).expect("unsupported fixture");
     let reference_path = root
         .join("local-client-key-references")
         .join(format!("user-{user}.json"));
     let reference = std::fs::read(&reference_path).expect("capture");
+    let metadata = owner
+        .engine
+        .translate_and_execute("SELECT * FROM keys", &ofdb_sql::SqlTranslator)
+        .await
+        .expect("metadata")
+        .remove(0)
+        .rows;
+    let secrets_before = secrets.values.lock().expect("private store").clone();
     let writes = secrets.store_calls.load(Ordering::SeqCst);
     owner
         .ensure_initial_user_root(user)
         .await
-        .expect_err("legacy inventory is not fresh");
+        .expect_err("unsupported inventory is not current provisioning state");
     owner
         .prepare_setup_client_slots(&[])
         .await
-        .expect_err("no legacy upgrade");
+        .expect_err("unsupported inventory cannot be prepared");
+    owner
+        .delete_local_secrets(binding.member_id, binding.key_id, user, &[])
+        .await
+        .expect_err("unsupported inventory cannot be reset");
     assert_eq!(
         std::fs::read(&inventory_path).expect("unchanged inventory"),
         inventory_bytes
@@ -1831,46 +1663,24 @@ async fn legacy_private_attempt_is_unchanged_until_explicit_verified_reset() {
         std::fs::read(&reference_path).expect("unchanged capture"),
         reference
     );
-    assert_eq!(secrets.store_calls.load(Ordering::SeqCst), writes);
-    secrets.retain_on_delete.store(true, Ordering::SeqCst);
-    owner
-        .delete_local_secrets(Id::now_v7(), Id::now_v7(), user, &[])
-        .await
-        .expect_err("reported success without actual deletion cannot finish reset");
-    let resetting: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&inventory_path).expect("fence")).expect("JSON");
-    assert_eq!(resetting["phase"], "resetting");
-    let namespace = owner
-        .oauth2
-        .key_service
-        .scoped_namespace(of_model::idp::contract::entity_type::EntityType::User, user);
     assert_eq!(
+        owner
+            .engine
+            .translate_and_execute("SELECT * FROM keys", &ofdb_sql::SqlTranslator)
+            .await
+            .expect("unchanged metadata")
+            .remove(0)
+            .rows,
+        metadata
+    );
+    assert!(
         secrets
-            .load(&namespace, private.derivation_path())
-            .expect("readback")
-            .expect("retained secret")
-            .to_xprv_string(),
-        private.to_xprv_string()
+            .values
+            .lock()
+            .expect("private store")
+            .eq(&secrets_before)
     );
-    drop(owner);
-    secrets.retain_on_delete.store(false, Ordering::SeqCst);
-    let owner = OwnerProvisioner::open_with_private_keys(&config, secrets.clone())
-        .await
-        .expect("reopen reset fence");
-    owner
-        .ensure_initial_user_root(user)
-        .await
-        .expect_err("fence prevents provisioning");
-    owner
-        .delete_local_secrets(Id::now_v7(), Id::now_v7(), user, &[])
-        .await
-        .expect("exact verified reset retry");
-    assert!(secrets.values.lock().expect("private store").is_empty());
     assert_eq!(secrets.store_calls.load(Ordering::SeqCst), writes);
-    assert_eq!(
-        std::fs::read(&reference_path).expect("capture retained for cleanup"),
-        reference
-    );
     drop(owner);
     std::fs::remove_dir_all(root).expect("fixture");
 }
@@ -1926,70 +1736,6 @@ async fn inventory_pending_unknown_retry_is_denied() {
         .await
         .expect_err("denial survives native reopen");
     drop(reopened);
-    std::fs::remove_dir_all(root).expect("fixture");
-}
-
-#[tokio::test]
-async fn inventory_user_cleanup_survives_lost_key_metadata() {
-    let root = std::env::temp_dir().join(format!("inventory-user-{}", Id::now_v7()));
-    let config = AppConfig {
-        data_dir: root.to_string_lossy().into_owned(),
-        ..AppConfig::default()
-    };
-    let secrets = Secrets::default();
-    let owner = OwnerProvisioner::open_with_private_keys(&config, secrets.clone())
-        .await
-        .expect("owner");
-    let user = Id::now_v7();
-    owner
-        .prepare_fresh_setup_secret_inventory(user, &[])
-        .await
-        .expect("fresh");
-    owner
-        .prepare_setup_client_slots(&[])
-        .await
-        .expect("prepare");
-    owner
-        .ensure_initial_user(user, "inventory-user", "valid-password")
-        .await
-        .expect("user");
-    owner
-        .ensure_initial_user_root(user)
-        .await
-        .expect("signing key");
-    let key = owner
-        .oauth2
-        .key_service
-        .key_repo()
-        .find_active_entity_root_key(of_model::idp::contract::entity_type::EntityType::User, user)
-        .await
-        .expect("User root")
-        .expect("retained root");
-    retain_private_attempt(&owner, &format!("user:{user}"), &key);
-    publish_private_attempt(&owner, &key)
-        .await
-        .expect("explicit User crypto fixture");
-    assert!(!secrets.values.lock().expect("secrets").is_empty());
-    owner
-        .oauth2
-        .key_service
-        .key_repo()
-        .delete_by_entity_type_and_id(of_model::idp::contract::entity_type::EntityType::User, user)
-        .await
-        .expect("lose metadata");
-    owner
-        .ensure_initial_user_root(user)
-        .await
-        .expect_err("missing metadata cannot mint another private path");
-    owner
-        .delete_local_secrets(Id::now_v7(), Id::now_v7(), user, &[])
-        .await
-        .expect("cleanup");
-    assert!(
-        secrets.values.lock().expect("secrets").is_empty(),
-        "derived User credentials must not survive"
-    );
-    drop(owner);
     std::fs::remove_dir_all(root).expect("fixture");
 }
 
@@ -2172,169 +1918,105 @@ async fn restricted_desktop_client_enables_local_user_signin_and_exact_retry() {
         1,
         "User sign-in and exchange need only the Node private signer"
     );
-    retain_private_attempt(&provisioner, &format!("user:{user}"), &user_key);
-    publish_private_attempt(&provisioner, &user_key)
-        .await
-        .expect("explicit published User crypto fixture");
-    let namespace =
-        keys.scoped_namespace(of_model::idp::contract::entity_type::EntityType::User, user);
-    keys.private_key_repo()
-        .delete(&namespace, &user_key.derivation_path().expect("User path"))
-        .expect("simulate lost private reference");
-    let count = keys
-        .private_key_repo()
-        .values
-        .lock()
-        .expect("injected secure store")
-        .len();
-    assert!(
-        provisioner
-            .ensure_initial_user_root(user)
-            .await
-            .expect_err("published trust must not regenerate private material")
-            .to_string()
-            .contains("explicit reset")
-    );
-    assert_eq!(
-        keys.private_key_repo()
-            .values
-            .lock()
-            .expect("injected secure store")
-            .len(),
-        count
-    );
+
     drop(provisioner);
     std::fs::remove_dir_all(root).expect("remove owned native fixture");
 }
 
 #[tokio::test]
-async fn private_attempt_client_never_regenerates_and_reset_deletes_internal_namespace() {
-    let root = std::env::temp_dir().join(format!("desktop-client-retry-{}", Id::now_v7()));
+async fn unsupported_client_reference_is_rejected_without_modification() {
+    let root = std::env::temp_dir().join(format!("unsupported-reference-{}", Id::now_v7()));
     let config = AppConfig {
         data_dir: root.to_string_lossy().into_owned(),
         ..AppConfig::default()
     };
     let secrets = Secrets::default();
-    let provisioner = OwnerProvisioner::open_with_private_keys(&config, secrets.clone())
+    let owner = OwnerProvisioner::open_with_private_keys(&config, secrets.clone())
         .await
-        .expect("native owner");
-    let external_id = Id::now_v7();
+        .expect("owner");
     let user = Id::now_v7();
-    provisioner
-        .prepare_fresh_setup_secret_inventory(user, &[external_id])
+    owner
+        .prepare_fresh_setup_secret_inventory(user, &[])
         .await
-        .expect("fresh");
-    provisioner
-        .prepare_setup_client_slots(&[external_id])
+        .expect("fresh fixture");
+    owner.prepare_setup_client_slots(&[]).await.expect("slots");
+    owner
+        .ensure_initial_user(user, "current-admin", "valid-password")
         .await
-        .expect("prepare");
-    provisioner
-        .ensure_desktop_client(external_id)
+        .expect("User");
+    owner
+        .ensure_initial_user_root(user)
         .await
-        .expect("metadata-only registration");
-    let client = provisioner
+        .expect("initial metadata fixture");
+    let key = owner
         .oauth2
-        .client_repo
-        .find_client_by_client_id(&external_id.to_string())
-        .await
-        .expect("read interrupted client")
-        .expect("durable client row");
-    assert_ne!(
-        client.id, external_id,
-        "owner internal identity differs from OAuth client ID"
-    );
-    let keys = &provisioner.oauth2.key_service;
-    let key = keys
+        .key_service
         .key_repo()
-        .find_active_entity_root_key(
-            of_model::idp::contract::entity_type::EntityType::Client,
-            client.id,
-        )
+        .find_active_entity_root_key(of_model::idp::contract::entity_type::EntityType::User, user)
         .await
-        .expect("Client root")
-        .expect("retained metadata");
-    retain_private_attempt(&provisioner, &external_id.to_string(), &key);
-    secrets.fail.store(true, Ordering::SeqCst);
-    publish_private_attempt(&provisioner, &key)
+        .expect("root")
+        .expect("actual root");
+    publish_private_attempt(&owner, &key)
         .await
-        .expect_err("explicit first private write fails");
-    secrets.fail.store(false, Ordering::SeqCst);
-    let attempted = secrets.store_calls.load(Ordering::SeqCst);
-    provisioner
-        .ensure_desktop_client(external_id)
+        .expect("retained private fixture");
+    let inventory_path = root.join("setup-secret-inventory.json");
+    let inventory = std::fs::read(&inventory_path).expect("inventory");
+    let reference_path = root
+        .join("local-client-key-references")
+        .join(format!("user-{user}.json"));
+    let mut reference: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&reference_path).expect("reference")).expect("JSON");
+    reference["version"] = serde_json::json!(2);
+    let fields = reference.as_object_mut().expect("reference object");
+    fields.remove("mode");
+    fields.remove("root_id");
+    let reference_bytes = serde_json::to_vec(&reference).expect("unsupported reference");
+    std::fs::write(&reference_path, &reference_bytes).expect("unsupported fixture");
+    let metadata = owner
+        .engine
+        .translate_and_execute("SELECT * FROM keys", &ofdb_sql::SqlTranslator)
         .await
-        .expect_err("unknown private attempt cannot be reclassified or regenerated");
-    assert_eq!(secrets.store_calls.load(Ordering::SeqCst), attempted);
-    let private = publish_private_attempt(&provisioner, &key)
+        .expect("metadata")
+        .remove(0)
+        .rows;
+    let secrets_before = secrets.values.lock().expect("private store").clone();
+    let writes = secrets.store_calls.load(Ordering::SeqCst);
+    owner
+        .ensure_initial_user_root(user)
         .await
-        .expect("explicit fixture completion, not setup retry");
+        .expect_err("unsupported Client reference is not current provisioning state");
+    owner
+        .delete_local_secrets(Id::now_v7(), Id::now_v7(), user, &[])
+        .await
+        .expect_err("unsupported Client reference cannot be reset");
     assert_eq!(
-        key.to_jwk_public(&private).expect("public key"),
-        keys.key_repo()
-            .find_by_id(key.id)
+        std::fs::read(&inventory_path).expect("unchanged inventory"),
+        inventory
+    );
+    assert_eq!(
+        std::fs::read(&reference_path).expect("unchanged reference"),
+        reference_bytes
+    );
+    assert_eq!(
+        owner
+            .engine
+            .translate_and_execute("SELECT * FROM keys", &ofdb_sql::SqlTranslator)
             .await
-            .expect("metadata")
-            .expect("root")
-            .public_jwk
-            .expect("explicitly published")
+            .expect("unchanged metadata")
+            .remove(0)
+            .rows,
+        metadata
     );
-    let namespace = keys.scoped_namespace(
-        of_model::idp::contract::entity_type::EntityType::Client,
-        client.id,
-    );
-    let path = key.derivation_path().expect("client key path");
-    let retained = secrets
-        .load(&namespace, &path)
-        .expect("read client secret")
-        .expect("durable private key");
-    provisioner
-        .ensure_desktop_client(external_id)
-        .await
-        .expect_err("private-attempt capture is reset-only even with complete material");
-    assert_eq!(
-        secrets
-            .load(&namespace, &path)
-            .expect("readback")
-            .expect("key retained")
-            .to_xprv_string(),
-        retained.to_xprv_string()
-    );
-    secrets
-        .delete(&namespace, &path)
-        .expect("inject lost published private key");
-    provisioner
-        .ensure_desktop_client(external_id)
-        .await
-        .expect_err("published client identity must not rotate silently");
     assert!(
         secrets
-            .load(&namespace, &path)
-            .expect("no key recreation")
-            .is_none()
+            .values
+            .lock()
+            .expect("private store")
+            .eq(&secrets_before)
     );
-    secrets
-        .store(&namespace, &retained)
-        .expect("restore fixture's exact original key");
-    provisioner
-        .delete_local_secrets(Id::now_v7(), Id::now_v7(), user, &[external_id])
-        .await
-        .expect("offline reset resolves stable external reference through retained owner state");
-    assert!(
-        secrets.values.lock().expect("secret map").is_empty(),
-        "reset removes internal Client namespace, not guessed external UUID namespace"
-    );
-    assert!(
-        keys.key_repo()
-            .list_by_entity_type_and_id(
-                of_model::idp::contract::entity_type::EntityType::Client,
-                client.id
-            )
-            .await
-            .expect("removed metadata")
-            .is_empty()
-    );
-    drop(provisioner);
-    std::fs::remove_dir_all(root).expect("remove owned native fixture");
+    assert_eq!(secrets.store_calls.load(Ordering::SeqCst), writes);
+    drop(owner);
+    std::fs::remove_dir_all(root).expect("fixture");
 }
 
 #[tokio::test]
@@ -2383,97 +2065,6 @@ async fn reset_requires_verified_never_started_or_retained_client_references() {
         .delete_local_secrets(member, signer, owner, &[client])
         .await
         .expect("terminal secret cleanup remains idempotent");
-    drop(provisioner);
-    std::fs::remove_dir_all(root).expect("remove native fixture");
-}
-
-#[tokio::test]
-async fn reset_retains_deleted_client_namespace_across_native_reopen_and_secret_failure() {
-    let root = std::env::temp_dir().join(format!("reset-deleted-client-{}", Id::now_v7()));
-    let config = AppConfig {
-        data_dir: root.to_string_lossy().into_owned(),
-        ..AppConfig::default()
-    };
-    let secrets = Secrets::default();
-    let external = Id::now_v7();
-    let provisioner = OwnerProvisioner::open_with_private_keys(&config, secrets.clone())
-        .await
-        .expect("native owner");
-    let user = Id::now_v7();
-    provisioner
-        .prepare_fresh_setup_secret_inventory(user, &[external])
-        .await
-        .expect("fresh");
-    provisioner
-        .prepare_setup_client_slots(&[external])
-        .await
-        .expect("prepare");
-    provisioner
-        .ensure_desktop_client(external)
-        .await
-        .expect("setup Client");
-    let client = provisioner
-        .oauth2
-        .client_repo
-        .find_client_by_client_id(&external.to_string())
-        .await
-        .expect("owner read")
-        .expect("Client");
-    let namespace = provisioner.oauth2.key_service.scoped_namespace(
-        of_model::idp::contract::entity_type::EntityType::Client,
-        client.id,
-    );
-    let key = provisioner
-        .oauth2
-        .key_service
-        .key_repo()
-        .find_active_entity_root_key(
-            of_model::idp::contract::entity_type::EntityType::Client,
-            client.id,
-        )
-        .await
-        .expect("Client root")
-        .expect("metadata root");
-    retain_private_attempt(&provisioner, &external.to_string(), &key);
-    publish_private_attempt(&provisioner, &key)
-        .await
-        .expect("explicit Client crypto fixture");
-    provisioner
-        .oauth2
-        .delete_client(&external.to_string())
-        .await
-        .expect("existing public Client deletion");
-    assert!(
-        secrets
-            .load(&namespace, &DerivationPath::default())
-            .expect("retained private root")
-            .is_some()
-    );
-    drop(provisioner);
-    let provisioner = OwnerProvisioner::open_with_private_keys(&config, secrets.clone())
-        .await
-        .expect("native reopen without public Client row");
-    secrets.fail_delete.store(true, Ordering::SeqCst);
-    provisioner
-        .delete_local_secrets(Id::now_v7(), Id::now_v7(), user, &[external])
-        .await
-        .expect_err("reset cannot succeed with orphaned private keys");
-    assert!(
-        secrets
-            .load(&namespace, &DerivationPath::default())
-            .expect("failure preserves key")
-            .is_some()
-    );
-    secrets.fail_delete.store(false, Ordering::SeqCst);
-    provisioner
-        .delete_local_secrets(Id::now_v7(), Id::now_v7(), user, &[external])
-        .await
-        .expect("exact retained reference retry");
-    assert!(secrets.values.lock().expect("secret map").is_empty());
-    provisioner
-        .delete_local_secrets(Id::now_v7(), Id::now_v7(), user, &[external])
-        .await
-        .expect("idempotent secret deletion");
     drop(provisioner);
     std::fs::remove_dir_all(root).expect("remove native fixture");
 }

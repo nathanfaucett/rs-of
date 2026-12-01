@@ -193,19 +193,17 @@ impl Pair {
                 Database::open(root.join("baseline-idp.redb")).expect("open public baseline"),
             );
             if let Some(default) = default {
-                let migration = of_model::ofdb::MIGRATIONS
-                    .get_file("0001_init.up.sql")
-                    .and_then(|file| file.contents_utf8())
-                    .expect("embedded initial schema")
-                    .replace(
-                        "public_jwk TEXT\n",
-                        &format!("public_jwk TEXT DEFAULT '{default}'\n"),
-                    );
-                sql(&idp, &migration).await;
+                let schema = of_model::ofdb::SCHEMA_SQL.replace(
+                    "public_jwk TEXT\n",
+                    &format!("public_jwk TEXT DEFAULT '{default}'\n"),
+                );
+                // Bypass open-time validation to isolate the history-value guard with a poisoned schema.
+                sql(&idp, &schema).await;
+            } else {
+                db::ofdb::up(&idp.client())
+                    .await
+                    .expect("declare secret-free schema");
             }
-            db::ofdb::up(&idp.client())
-                .await
-                .expect("declare secret-free schema");
             sql(&idp, &format!("INSERT INTO users (id, handle, name, created_at, updated_at) VALUES (CAST('{actor}' AS UUID), 'owner', 'Owner', 1, 1)")).await;
             let management = Arc::new(
                 Database::open(root.join("baseline-management.redb")).expect("open local policy"),

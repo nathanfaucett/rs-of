@@ -6,7 +6,6 @@ export interface VaultIdentity {
   id: string;
   name: string;
   status: "ready";
-  migrated: boolean;
 }
 
 /**
@@ -26,14 +25,13 @@ export class VaultRegistry {
    */
   async listVaultIdentities(): Promise<VaultIdentity[]> {
     const results = await this.client.execute(
-      `SELECT id, name, salt, iv, created_at, authentication, status, migrated FROM vaults`,
+      `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults`,
       (row: Row) => {
         const vault = parseVaultRow(row);
         return {
           id: vault.id,
           name: vault.name,
           status: "ready" as const,
-          migrated: vault.migrated,
         };
       }
     );
@@ -46,14 +44,13 @@ export class VaultRegistry {
    */
   async findVault(id: string): Promise<VaultIdentity> {
     const results = await this.client.execute(
-      `SELECT id, name, salt, iv, created_at, authentication, status, migrated FROM vaults WHERE id = ?`,
+      `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
       (row: Row) => {
         const vault = parseVaultRow(row);
         return {
           id: vault.id,
           name: vault.name,
           status: "ready" as const,
-          migrated: vault.migrated,
         };
       },
       [dbParam(id)]
@@ -77,11 +74,11 @@ export class VaultRegistry {
     const createdAt = new Date().toISOString();
 
     await this.client.executeRaw(
-      `INSERT INTO vaults (id, name, salt, iv, created_at, authentication, status, migrated) VALUES (?, ?, ?, ?, ?, ?, 'ready', 1)`,
+      `INSERT INTO vaults (id, name, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, ?, 'ready')`,
       dbParams(id, name, salt, iv, createdAt, authentication)
     );
 
-    return { id, name, status: "ready", migrated: true };
+    return { id, name, status: "ready" };
   }
 
   /**
@@ -108,7 +105,7 @@ export class VaultRegistry {
    */
   async getVaultMeta(id: string): Promise<VaultRow | null> {
     const results = await this.client.execute(
-      `SELECT id, name, salt, iv, created_at, authentication, status, migrated FROM vaults WHERE id = ?`,
+      `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
       (row: Row) => parseVaultRow(row),
       [dbParam(id)]
     );

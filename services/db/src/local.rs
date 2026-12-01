@@ -51,11 +51,11 @@ pub fn open_private_storage(path: &Path) -> io::Result<SharedDatabase> {
     SharedDatabase::create(path)
 }
 
-/// Opens a local database file, runs migrations, and returns the SQL client.
+/// Opens a local database file, initializes or validates its schema, and returns the SQL client.
 ///
 /// # Errors
 ///
-/// Returns an error if storage setup, database opening, or schema migration fails.
+/// Returns an error if storage setup, database opening, or schema initialization fails.
 pub async fn local_client(
     data_dir: &Path,
     injected: Option<Arc<SqlDatabase>>,
@@ -66,13 +66,13 @@ pub async fn local_client(
 
 /// Opens the local unified database.
 ///
-/// The database file is `<data_dir>/unified.redb`. Migrations run before the
-/// `EmbeddedDatabase` adapter is returned. If `injected` is provided, the adapter wraps it with
-/// dummy storage.
+/// The database file is `<data_dir>/unified.redb`. Current schema initialization or validation
+/// runs before the `EmbeddedDatabase` adapter is returned. If `injected` is provided, the adapter
+/// wraps it with dummy storage.
 ///
 /// # Errors
 ///
-/// Returns an error if storage setup, database opening, or schema migration fails.
+/// Returns an error if storage setup, database opening, or schema initialization fails.
 pub async fn local_database(
     data_dir: &Path,
     injected: Option<Arc<SqlDatabase>>,

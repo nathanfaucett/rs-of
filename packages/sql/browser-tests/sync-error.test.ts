@@ -9,7 +9,7 @@ test("SQL errors retain a WASM object's message and cause without logging payloa
   page,
 }) => {
   const result = await page.evaluate(async () => {
-    const { Database, Error: SqlError, JsSqlSyncTransport } = window.sql;
+    const { Database, SqlError, JsSqlSyncTransport } = window.sql;
     const database = await Database.open("sync-error");
     const logged: string[] = [];
     const original = {

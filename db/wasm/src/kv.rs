@@ -25,28 +25,13 @@ impl KvDatabase {
         }
     }
 
-    /// Get the change subscription for push-based synchronization.
-    /// The subscription provides a stream of committed changes via `events()`.
+    /// Observe committed changes for caller-owned synchronization.
     #[cfg(feature = "sync")]
-    pub fn sync_changes(&self) -> Result<crate::sync::KvChangeSubscription, JsError> {
+    pub fn sync_changes(&self) -> Result<crate::kv_sync::KvChangeSubscription, JsError> {
         let subscription = self.database.sync_changes()?;
-        Ok(crate::sync::KvChangeSubscription::new(subscription))
+        Ok(crate::kv_sync::KvChangeSubscription::new(subscription))
     }
 
-    /// Push-based synchronization with a remote peer.
-    /// Streams local changes to peer and applies remote changes.
-    #[cfg(feature = "sync")]
-    pub async fn synchronize(
-        &self,
-        transport: crate::sync::JsPushSyncTransport,
-        config: crate::sync::PushSynchronizeConfig,
-    ) -> Result<crate::sync::PushSynchronizeResult, crate::sync::JsPushSyncError> {
-        self.database
-            .synchronize(transport, config.into())
-            .await
-            .map_err(crate::sync::JsPushSyncError::from)
-            .map(crate::sync::PushSynchronizeResult::from)
-    }
 }
 
 #[wasm_bindgen]

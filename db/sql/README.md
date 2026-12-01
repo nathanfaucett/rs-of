@@ -7,7 +7,7 @@ The SQL facade provides an embedded control handle, `Database`, and a query and 
 - `remote` enables the remote gRPC client and connection constructors.
 - `postgres` enables `Client::connect_postgres(connection_string)` on a native Tokio runtime. It is independent of `remote`.
 - `sql` enables SQL-text translation. Typed statements do not require it.
-- `sync` enables one-shot sessions and the continuous change-driven lifecycle. Transport and peer authorization remain caller-owned.
+- `sync` enables explicit history sessions and committed-change subscriptions. Transport and peer authorization remain caller-owned.
 - `server` enables SQL request serving through `Database::serve_tcp` and, on Unix, `Database::serve_unix`.
 - `native-stage` enables optional native sync staging; `sync` already provides memory and caller-defined staging. `Client::transaction()` starts an explicit SQL transaction for embedded and remote clients; transactions are not exposed on `Database`.
 
@@ -127,69 +127,32 @@ rename, drop-column, type changes, or automatic table rebuilds. There are no
 callbacks, down migrations, automatic opening upgrades, or physical storage-format
 upgrades. Replication and sync policy are outside this operation.
 
-## Continuous synchronization
+## History synchronization and commit subscriptions
 
-With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscription>` for SQL memory, Redb and browser IndexedDB backends. This opaque type belongs to the sync API: it exposes no Tokio receiver or revision bookkeeping. Obtain it before starting reconciliation, then await `changes.run(synchronize)`, where the callback implements `FnMut() -> Future<Output = Result<(), E>>` and supplies an authorized sync session. The sync library owns the initial pass, change coalescing, race-free rescheduling for commits during a pass, and retry of failed work without waiting for another commit. Retry backoff starts at 100 ms, doubles to a 30-second cap, and resets on success. The callback reports/logs its errors and must return `Err` when delivery is still pending, including unavailable peers.
+With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscription>` for supported SQL backends. Use `events()` to observe committed changes, `merge()` to combine SQL and KV notifications, and `closed()` to observe backend closure. No synchronization runner or task starts automatically. Callers schedule history sessions and provide authorized transport, peer selection, and remote wakeups.
 
-### Selected per-peer sessions
+### History sessions
 
-SQL wire **v7** is incompatible with earlier versions. Both peers use selected negotiation and compare the union of their invalidations; either All forces broad discovery. `Database::synchronize_selected_checked` uses memory staging; `synchronize_selected_with_stage_factory_checked` accepts caller staging. Selection is not authorization: these APIs require whole-database admission. Restricted history/value/candidate policies use the existing table-scoped validated APIs.
+SQL wire **v7** is incompatible with earlier versions. `Database::exchange_resource_history` uses caller-selected native staging; `Database::exchange_resource_history_memory` uses bounded memory staging. Checked variants recheck caller admission before apply. Use a fresh transport after interruption and reconcile again; earlier complete apply batches can remain committed.
 
 ```rust,ignore
-let mut peer_changes = database.sync_changes()?; // fresh peer => broad
-let work = peer_changes.select(); // before any reconciliation reads
-let invalidations = match &work {
-    Some(work) => database.sync_invalidations(work).await?,
-    None => Vec::new(), // still reconcile on a remote wakeup
-};
-database.synchronize_selected_checked(
-    &mut transport, &config, role, &invalidations,
-    || core::future::ready(Ok(())), // use real caller admission/cancellation
+let mut peer_changes = database.sync_changes()?;
+database.exchange_resource_history_memory_checked(
+    &mut transport,
+    &SessionConfig::default(),
+    SyncRole::Initiator,
+    || Ok(()), // use real caller admission/cancellation
 ).await?;
-if let Some(work) = work {
-    assert!(peer_changes.acknowledge(work));
-}
+let events = peer_changes.events();
 ```
 
-Keep an independent, unmerged subscription per database/peer; recreate it on reconnect/restart or peer changes. Select before reads; acknowledge only after that work is included in a successful pass. Errors/cancellation leave work retryable; discard failed transports. Re-select before waiting: later commits remain pending even if observed during the pass. `changed()` consumes wakeups, not selected work. Fresh/cloned consumers, gaps, overflow and unknown writes require All; table invalidation permits a table scan and catalog/dependency changes require broad discovery.
+Selection is not authorization. Restricted history, value, and candidate policies use the table-scoped validated APIs. The engine owns `RowReconciler` history/state capabilities; SQL sync owns protocol units and orchestration. Sessions are not globally frozen or atomic. SQL frames and apply batches are limited to 1 MiB; `max_session_bytes` defaults to 64 MiB, and transports must bound reads before buffering.
 
-The shared signal retains 128 commits, each capped at 128 physical invalidations / 16 KiB of identity bytes; oversized batches become All. Selected tokens can combine retained commits. This bounds notification retention, not document history or session memory. The facade re-exports `ChangeWork` and `SqlInvalidation`; map tokens only against their corresponding database.
+**Local notifications cannot observe remote-only commits.** Callers provide authorized remote wakeups/receive delivery or explicitly invoke both sides. Incoming apply wakes local notifications; known history settles without echo. No automatic bidirectional realtime delivery or durable peer cursor is promised.
 
-The engine owns `RowReconciler` history/state capabilities; SQL sync owns protocol units and orchestration. Transaction-consistent native summaries avoid snapshot serialization for discovery. Exact-row work avoids unrelated row-ID scans. Ordinary metadata-free rows send missing native changes; bootstrap, metadata mismatches and dependency recovery send state plus metadata and merge concurrent history. Complete-row/catalog apply, scoped validation, derived indexes and caller checks remain enforced. Sessions are not globally frozen or atomic. SQL frames/apply batches are limited to 1 MiB; `max_session_bytes` defaults to 64 MiB and transports must bound reads before buffering.
+SQL and KV re-export the same `ChangeSubscription`. Use `sql.sync_changes()?.merge(kv.sync_changes()?)` when one event stream is useful. Merged subscriptions are for observation, not selective logical mapping. Use an independent subscription for each peer and recreate it on reconnect or restart. Subscriptions do not retain storage and are not durable replay.
 
-**Local notifications cannot observe remote-only commits.** Callers provide authorized remote wakeups/receive delivery or explicitly invoke both sides, including empty local selections. If remote pending work cannot be supplied reliably, request All. Incoming apply then wakes local fan-out; known history settles without echo. No automatic bidirectional realtime delivery or durable peer cursor is promised.
-
-SQL and KV re-export the **same** `ChangeSubscription`. Use `sql.sync_changes()?.merge(kv.sync_changes()?)` and one **broad** callback that exchanges SQL and KV to avoid duplicate runners. Merged subscriptions are not suitable for selective logical mapping. `changed().await -> std::io::Result<()>` remains available for admission invalidation, not for implementing another sync scheduler. Cloning creates an independent consumer requiring initial broad reconciliation.
-
-The library starts no runner automatically. Native callers poll `run` on a Tokio runtime with time enabled; browser callers use platform timers without a Tokio runtime; dropping its future cancels the current callback or retry timer. A caller can select the runner against its shutdown/admission future, and create a fresh runner when its authorized peer scope changes. The runner also stops when all subscribed backends close, including retirement; `changed` returns `BrokenPipe` after closure and pending invalidations. A subscription alone does not retain storage, though its callback can. Existing clients can keep storage alive after `Database` is dropped.
-
-The committed signal covers backend clones, hosted queries, explicit transactions, conflict resolution and incoming sync. Read-only commits, identical byte writes, failed/rolled-back transactions and replayed sync are silent. Touched-key tracking suppresses net byte no-ops, including index rebuilds; a successful table drop is conservatively dirty even if recreated in the same transaction, without scanning/copying the dropped table. Visible row equality does not imply equal replicated history. Notifications are process-local coalesced invalidations, not a durable log, and do not monitor writes outside the shared backend.
-
-```rust,ignore
-let database = ofdb_sql::Database::in_memory();
-let client = database.client();
-client
-    .execute_sql("CREATE TABLE items (id UUID PRIMARY KEY)", None)
-    .await?;
-
-let mut transaction = client.transaction().await?;
-transaction
-    .execute_sql(
-        "INSERT INTO items VALUES (CAST('018f0f8e-7b6d-7c4a-8f12-123456789abc' AS UUID))",
-        None,
-    )
-    .await?;
-transaction.commit().await?;
-
-let remote = ofdb_sql::Client::connect("http://127.0.0.1:50051").await?;
-remote.execute_sql("SELECT id FROM items", None).await?;
-
-// With the `server` feature, serve the same embedded database while retaining
-// the handle for sync. Queries and transactions use the Client.
-database
-    .serve_tcp(address, shutdown_signal())
-    .await?;
-```
+The committed signal covers backend clones, hosted queries, explicit transactions, conflict resolution, and incoming history. Read-only commits, identical byte writes, failed or rolled-back transactions, and replayed history are silent. Notifications are process-local coalesced invalidations and do not monitor writes outside the shared backend.
 
 ## Browser SQL persistence
 
@@ -247,12 +210,11 @@ batches committed; discard its transport and reconcile again with a fresh sessio
 The complete catalog is one atomic apply; data batches retain their existing
 atomicity, history checks and derived-index maintenance.
 
-`sync_changes()` includes shared clients, explicit transactions, conflict Resolution
+`sync_changes()` includes shared clients, explicit transactions, conflict resolution,
 and incoming replication. Issued persistence completion publishes independently
 of the caller future, including query deadline expiry or session cancellation.
-Failed, rolled-back, read-only and net byte no-op commits remain silent. Keep one
-independent subscription per peer; select before reads and acknowledge only after
-successful reconciliation. Initial work, lagged history and overflow require All.
+Failed, rolled-back, read-only, and net byte no-op commits remain silent. Keep one
+independent subscription per peer and use `events()` to observe committed changes.
 
 These notifications do not observe independent opens, other tabs/workers or
 remote-only edits. Supply remote wakeups or periodically request All for broad
@@ -261,10 +223,9 @@ Selected logical work does not make IndexedDB I/O selective: each engine transac
 still materializes the entire physical database snapshot. Bounded sync staging is
 not a bound on that O(database-size) snapshot cost.
 
-`sync_changes().run(synchronize)` uses browser timers without a Tokio runtime and
-accepts local callback futures. The caller owns and polls the runner; dropping it
-cancels its callback or retry wait. Retry starts at 100 ms, doubles to 30 seconds
-and resets after success. SQL and KV share the same subscription type and can
-merge for one broad-session callback, not selective logical mapping. No task,
-transport, peer selection, or authorization is started automatically. Real
-Window/Worker lifecycle behavior requires explicit browser qualification.
+`exchange_resource_history_memory` uses bounded memory staging without a Tokio
+runtime. Transports, peer selection, authorization, and remote wakeups remain
+caller-owned. SQL and KV share the same subscription type and can merge their
+committed-change streams. No task, transport, peer selection, or authorization is
+started automatically. Real Window/Worker lifecycle behavior requires explicit
+browser qualification.

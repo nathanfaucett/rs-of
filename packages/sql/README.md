@@ -27,7 +27,7 @@ a build: retain its checksum. No database format migration is provided.
 Database.open(name: string): Promise<Database>
 database.client(): Client
 database.close(): void
-database.synchronize(transport: JsPushSyncTransport, config: SqlSessionConfig): Promise<PushSynchronizeResult>
+
 database.synchronizeHistory(transport: JsSqlSyncTransport, role?: SqlHistoryRole, canApply?: () => boolean): Promise<SqlHistoryResult>
 
 client.execute(sql: string, params?: QueryParams): Promise<Result[]>
@@ -90,13 +90,11 @@ are still accepted. Use a fresh database if it has legacy UUIDv5 row history.
 
 ## Synchronization
 
-`synchronize` is the legacy direct-peer push operation. It takes `SqlSessionConfig`; replace the former KV `PushSynchronizeConfig` and use `SqlSyncRole` for the peer role. This source-breaking correction affects the unpublished 0.1 package and has no compatibility adapter. IndexedDB construction retains the engine committed-change signal used by this operation. Do not send its v1 messages to a Storage SQL history v7 route.
-
-`JsSqlSyncTransport` accepts caller-owned `send(Uint8Array)` and `receive()` methods for ordered byte frames. Transports must bound each read and every queued frame before buffering. A resolved receive must be a `Uint8Array` no larger than 1 MiB; the binding checks its type and length before allocating or copying. `synchronizeHistory` is the distinct SQL history v7 operation. The default role is `SqlHistoryRole.Initiator`; direct test peers can select `Responder`. The operation calls the canonical Rust history session and resolves only after a complete exchange. It does not implement Storage Hello/Attach framing, token exchange, authorization, or automatic reconnect.
+`JsSqlSyncTransport` accepts caller-owned `send(Uint8Array)` and `receive()` methods for ordered byte frames. Transports must bound each read and every queued frame before buffering. A resolved receive must be a `Uint8Array` no larger than 1 MiB; the binding checks its type and length before allocating or copying. `synchronizeHistory` exchanges SQL history v7. The default role is `SqlHistoryRole.Initiator`; direct test peers can select `Responder`. The operation calls the canonical Rust history session and resolves only after a complete exchange. It does not implement Storage Hello/Attach framing, token exchange, authorization, or automatic reconnect.
 
 `restoreHistory(transport, signal, tag, canApply?)` uses the read-only SQL v7 initiator, stages remote history in memory, then publishes it with a local-only tag in one IndexedDB transaction. The destination must have no retained catalog history. A concurrent write invalidates the publish snapshot. An aborted signal or a supplied `canApply` that does not return `true` stops publication before commit. `initialRestoreIsEligible()` is a preflight only. `initialRestoreTag()` reads the saved tag after reopen. `replaceInitialRestoreTag(expected, tag, canApply?)` atomically sets or updates the same tag if the previous bytes match. On IndexedDB revision conflicts it retries a bounded number of times, always comparing the original expected tag. If supplied, `canApply` must return `true` before each commit. A commit already issued to IndexedDB can finish. The tag does not enter SQL history. The engine reserves `ofdb:local:initial-restore` for this metadata.
 
-`synchronizeHistory` uses the existing defaults internally: 64 units per frame and 64 MiB for `maxSessionBytes`. Staging is bounded in memory. This browser operation needs no staging directory, native filesystem, or Tokio runtime. A failure rejects with the package `Error`, retaining the exposed WASM message and original cause. The optional synchronous `canApply` must return `true` before each local batch and again before its commit, even when the last frame was already received. Commits already issued to IndexedDB can finish. An interrupted session can retain earlier complete apply batches; use a fresh transport to reconcile again.
+`synchronizeHistory` uses the existing defaults internally: 64 units per frame and 64 MiB for `maxSessionBytes`. Staging is bounded in memory. This browser operation needs no staging directory, native filesystem, or Tokio runtime. A failure rejects with `SqlError`, retaining the exposed WASM message and original cause. The optional synchronous `canApply` must return `true` before each local batch and again before its commit, even when the last frame was already received. Commits already issued to IndexedDB can finish. An interrupted session can retain earlier complete apply batches; use a fresh transport to reconcile again.
 
 Opening and synchronizing an existing IndexedDB database does not delete data, change its physical schema, or migrate the vault format. Neither operation starts automatically or provides continuous delivery.
 
@@ -170,7 +168,7 @@ parser, so schema-required fields are **not checked** against column metadata
 for an empty result. The first parser failure rejects the entire call; no partial
 array is returned and no automatic retry occurs.
 
-`SelectError` extends the package `Error` (`kind: "query"`). Its `reason` is:
+`SelectError` extends `SqlError` (`kind: "query"`). Its `reason` is:
 
 - `"result-count"`: execution returned zero or multiple statement results.
 - `"duplicate-column"`: exact duplicate column names, even with zero rows.
@@ -384,7 +382,7 @@ carries no SQL data. Call the returned function to unsubscribe.
   commit that rejects throws `CommitError` with `outcome: "unknown"` and an
   underlying `cause`. Reopen and read before retrying. Timeout, page termination,
   or a lost completion callback is not proof of rollback. Other operations throw
-  `Error`; raw WASM failures currently use its `internal` category.
+  `SqlError`; raw WASM failures currently use its `internal` category.
 - The page can stop after native commit but before the caller sees completion.
   No API can report an outcome to a page that no longer exists.
 
@@ -445,6 +443,6 @@ It replaces only its generated
 `artifacts/consumer/` directory.
 
 Output: `packages/sql/artifacts/ofdb-sql-0.1.0.tgz`. The raw binary is
-`packages/sql/pkg/ofdb_wasm_bg.wasm`. The browser suite also covers direct v7 and legacy synchronization between IndexedDB Databases. Real-backend application synchronization has separate evidence in the E2E setup. This qualification does not include the KV JS wrapper, a different browser engine, continuous delivery, or multi-Device convergence.
+`packages/sql/pkg/ofdb_wasm_bg.wasm`. The browser suite also covers SQL history v7 synchronization between IndexedDB Databases. Real-backend application synchronization has separate evidence in the E2E setup. This qualification does not include the KV JS wrapper, a different browser engine, continuous delivery, or multi-Device convergence.
 
 For a first merge, `Database.inMemory()` opens a disposable Pull destination. `historyRevision()` captures one bounded revision of the exported history. Capture the local revision before staging, compare the private Pull database revision with the returned Storage revision, and compute the candidate revision after validation. Once the exact remote operation is confirmed, `publishLocalHistory(stage, expectedLocalRevision, candidateRevision, tag, canApply?)` compares local history and the candidate, requires no existing replica tag, and saves the candidate and tag in one IndexedDB commit. It does not check Storage or retry a stale write. A concurrent IndexedDB commit can reject the transaction. Before sending a reviewed candidate, use `fenceHistorySends` to check the local snapshot and fence each synchronous send against later IndexedDB commits, including those in other tabs. The caller must serialize initial publication with regular synchronization and must not attach if either confirmation or local publication fails.

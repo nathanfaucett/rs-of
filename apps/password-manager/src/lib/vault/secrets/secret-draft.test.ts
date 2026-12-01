@@ -1,7 +1,7 @@
 // @vitest-environment playwright
 import * as v from "valibot";
 import { assert, describe, expect, it } from "vitest";
-import { serializeJsonExport } from "../export/export";
+
 import { LoginSchema } from "./secret";
 import { constructSecret, createSecretDraft } from "./secret-draft";
 
@@ -73,7 +73,7 @@ describe("secret drafts", () => {
   });
 
   it.each([null, "", "TRUE", "0"])(
-    "rejects a new or changed Boolean %s at construction, but preserves an unchanged legacy field",
+    "rejects invalid Boolean %s in new, changed, and unchanged drafts",
     (value) => {
       const draft = createSecretDraft(record);
       draft.fields.push({ name: "Flag", type: "boolean", value });
@@ -82,8 +82,7 @@ describe("secret drafts", () => {
         ...record,
         fields: [{ name: "Flag", type: "boolean" as const, value }],
       };
-      const unchanged = constructSecret(legacy, createSecretDraft(legacy), id, now);
-      expect(unchanged.success && unchanged.output.fields).toEqual(legacy.fields);
+      expect(constructSecret(legacy, createSecretDraft(legacy), id, now).success).toBe(false);
       const valid = {
         ...legacy,
         fields: [{ name: "Flag", type: "boolean" as const, value: "true" }],
@@ -92,47 +91,6 @@ describe("secret drafts", () => {
       assert(changed.fields[0]);
       changed.fields[0].value = value;
       expect(constructSecret(valid, changed, id, now).success).toBe(false);
-    }
-  );
-
-  it("preserves an unchanged legacy Boolean after removing a preceding Text field", () => {
-    const legacy = {
-      ...record,
-      fields: [
-        { name: "Text", type: "text" as const, value: "Unrelated" },
-        { name: "Legacy", type: "boolean" as const, value: null },
-      ],
-    };
-    const draft = createSecretDraft(legacy);
-    draft.fields.splice(0, 1);
-    const result = constructSecret(legacy, draft, id, now);
-    expect(result.success).toBe(true);
-    if (!result.success) throw new Error("Expected the unchanged legacy field to save");
-    expect(result.output.fields).toEqual([legacy.fields[1]]);
-    assert(result.output.fields[0]);
-    expect(Reflect.ownKeys(result.output.fields[0]).sort()).toEqual(["name", "type", "value"]);
-    expect(() => serializeJsonExport({ items: [result.output], folders: [] })).toThrow(
-      "Cannot represent Boolean at /items/0/fields/0/value"
-    );
-  });
-
-  it.each(["replacement", "copy", "same origin", "altered"] as const)(
-    "rejects an invalid legacy Boolean %s rather than treating it as an unchanged field",
-    (operation) => {
-      const field = {
-        name: "Legacy",
-        type: "boolean" as const,
-        value: null,
-      };
-      const legacy = { ...record, fields: [field, { ...field }] };
-      expect(constructSecret(legacy, createSecretDraft(legacy), id, now).success).toBe(true);
-      const draft = createSecretDraft(legacy);
-      assert(draft.fields[0]);
-      if (operation === "replacement") draft.fields[0] = { ...field };
-      else if (operation === "copy") draft.fields[1] = { ...draft.fields[0] };
-      else if (operation === "same origin") draft.fields[1] = draft.fields[0];
-      else draft.fields[0].name = "Changed";
-      expect(constructSecret(legacy, draft, id, now).success).toBe(false);
     }
   );
 

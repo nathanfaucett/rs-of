@@ -474,7 +474,6 @@ struct Journal {
 #[serde(rename_all = "snake_case")]
 enum Phase {
     Prepared,
-    Requesting,
     Dispatching,
     Pending(String),
     Approving(String),
@@ -597,7 +596,7 @@ struct View<'a> {
 fn view(journal: Option<&Journal>) -> Response {
     let stage = match journal.map(|value| &value.phase) {
         None => "setup",
-        Some(Phase::Prepared | Phase::Requesting | Phase::Dispatching) => "prepared",
+        Some(Phase::Prepared | Phase::Dispatching) => "prepared",
         Some(Phase::Pending(_) | Phase::Approving(_)) => "pending",
         Some(Phase::Approved(_)) => "approved",
     };
@@ -659,10 +658,7 @@ impl Host {
                             None => !matches!(journal.phase, Phase::Prepared),
                         }
                 }
-                None => {
-                    matches!(journal.phase, Phase::Requesting)
-                        || matches!(journal.phase, Phase::Approved(_)) != journal.storage_verified
-                }
+                None => matches!(journal.phase, Phase::Approved(_)) != journal.storage_verified,
             }
         {
             return Err(Failure::Conflict);
@@ -910,57 +906,44 @@ impl Host {
     }
 
     async fn request(&self, api: &DeviceConfiguration, journal: &mut Journal) -> Result<()> {
-        if !matches!(
-            journal.phase,
-            Phase::Prepared | Phase::Requesting | Phase::Dispatching
-        ) {
+        if !matches!(journal.phase, Phase::Prepared | Phase::Dispatching) {
             return Err(Failure::Conflict);
         }
         let record = observe(api, journal).await?;
-        let id = if matches!(journal.phase, Phase::Requesting) && record.is_some() {
-            // Journals from the legacy POST flow have no requester receipt. Recover by owner read only.
-            let record = record.ok_or(Failure::Conflict)?;
-            if record.state != DeviceState::Pending {
-                return Err(Failure::Conflict);
-            }
-            record.id
-        } else {
-            if matches!(journal.phase, Phase::Prepared) && record.is_some() {
-                return Err(Failure::Conflict);
-            }
-            journal.phase = Phase::Dispatching;
-            self.save(journal)?;
-            let result = request_pairing_once(
-                api,
-                RequestPairingOnceParams {
-                    device_pairing_request: DevicePairingRequest {
-                        name: journal.intent.name.clone(),
-                        address: journal.intent.address.clone(),
-                        accepting_public_key: journal.intent.accepting_public_key.clone(),
-                        public_key: journal.public_key.clone(),
-                    },
+        if matches!(journal.phase, Phase::Prepared) && record.is_some() {
+            return Err(Failure::Conflict);
+        }
+        journal.phase = Phase::Dispatching;
+        self.save(journal)?;
+        let result = request_pairing_once(
+            api,
+            RequestPairingOnceParams {
+                device_pairing_request: DevicePairingRequest {
+                    name: journal.intent.name.clone(),
+                    address: journal.intent.address.clone(),
+                    accepting_public_key: journal.intent.accepting_public_key.clone(),
+                    public_key: journal.public_key.clone(),
                 },
-            )
-            .await;
-            let result = match result {
-                Ok(result) => result,
-                Err(DeviceError::ResponseError(response)) => match response.status.as_u16() {
-                    400 | 409 => return Err(Failure::Conflict),
-                    401 | 403 => return Err(Failure::Unauthorized),
-                    404 | 405 => return Err(Failure::Remote),
-                    _ => return Err(Failure::Uncertain),
-                },
-                Err(_) => return Err(Failure::Uncertain),
-            };
-            if result.state != DeviceState::Pending
-                || !record_id(&result.id)
-                || record.is_some_and(|row| row.id != result.id)
-            {
-                return Err(Failure::Conflict);
-            }
-            result.id
+            },
+        )
+        .await;
+        let result = match result {
+            Ok(result) => result,
+            Err(DeviceError::ResponseError(response)) => match response.status.as_u16() {
+                400 | 409 => return Err(Failure::Conflict),
+                401 | 403 => return Err(Failure::Unauthorized),
+                404 | 405 => return Err(Failure::Remote),
+                _ => return Err(Failure::Uncertain),
+            },
+            Err(_) => return Err(Failure::Uncertain),
         };
-        journal.phase = Phase::Pending(id);
+        if result.state != DeviceState::Pending
+            || !record_id(&result.id)
+            || record.is_some_and(|row| row.id != result.id)
+        {
+            return Err(Failure::Conflict);
+        }
+        journal.phase = Phase::Pending(result.id);
         self.save(journal)
     }
 

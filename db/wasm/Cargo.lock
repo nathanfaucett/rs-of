@@ -66,8 +66,8 @@ dependencies = [
  "flate2",
  "getrandom",
  "hex",
- "hexane 0.2.1",
- "itertools 0.14.0",
+ "hexane",
+ "itertools",
  "js-sys",
  "leb128",
  "rand",
@@ -84,36 +84,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "automerge"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2fb849130973a7808a167887f56b1e8bdc36b9b541542602dcb337f34aecf47b"
-dependencies = [
- "cfg-if",
- "flate2",
- "getrandom",
- "hex",
- "hexane 1.0.0-alpha.5",
- "itertools 0.15.0",
- "leb128",
- "rand",
- "rustc-hash",
- "serde",
- "sha2 0.11.1",
- "smol_str",
- "thiserror 2.0.21",
- "tinyvec",
- "tracing",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "autosurgeon"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4b3e9830fb43a71ecbcce339e6ccb0bde5456a3f18d5b810a744870e4a50d832"
 dependencies = [
- "automerge 0.10.0",
+ "automerge",
  "autosurgeon-derive",
  "similar",
  "thiserror 1.0.69",
@@ -574,16 +550,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hexane"
-version = "1.0.0-alpha.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81df830f11babb0eee9a082e09135ef0a7d8791f3fe9b279bb9485bf7eaf23e0"
-dependencies = [
- "leb128",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -597,15 +563,6 @@ name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
-dependencies = [
- "either",
-]
-
-[[package]]
-name = "itertools"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
 dependencies = [
  "either",
 ]
@@ -729,7 +686,7 @@ version = "0.1.0"
 dependencies = [
  "async-lock",
  "async-stream",
- "automerge 0.10.0",
+ "automerge",
  "futures",
  "ofdb-btree",
  "ofdb-platform",
@@ -753,7 +710,7 @@ dependencies = [
 name = "ofdb-kv"
 version = "0.1.0"
 dependencies = [
- "automerge 0.10.0",
+ "automerge",
  "base64",
  "ofdb-btree",
  "ofdb-btree-indexeddb",
@@ -771,7 +728,7 @@ dependencies = [
 name = "ofdb-kv-store"
 version = "0.1.0"
 dependencies = [
- "automerge 0.10.0",
+ "automerge",
  "autosurgeon",
  "futures",
  "ofdb-btree",
@@ -795,7 +752,6 @@ dependencies = [
 name = "ofdb-sql"
 version = "0.1.0"
 dependencies = [
- "automerge 0.12.0",
  "ofdb-btree",
  "ofdb-platform",
  "ofdb-sql-engine",
@@ -836,7 +792,7 @@ name = "ofdb-sql-engine-automerge"
 version = "0.1.0"
 dependencies = [
  "async-stream",
- "automerge 0.10.0",
+ "automerge",
  "futures",
  "ofdb-btree",
  "ofdb-btree-automerge",
@@ -913,24 +869,14 @@ name = "ofdb-sync"
 version = "0.1.0"
 dependencies = [
  "futures",
- "js-sys",
  "ofdb-btree",
- "ofdb-platform",
- "postcard",
- "serde",
- "thiserror 2.0.21",
- "tokio",
- "uuid",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]
 name = "ofdb-value"
 version = "0.1.0"
 dependencies = [
- "automerge 0.10.0",
+ "automerge",
  "autosurgeon",
  "postcard",
  "serde",
@@ -1342,18 +1288,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
  "pin-project-lite",
- "tokio-macros",
-]
-
-[[package]]
-name = "tokio-macros"
-version = "2.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]

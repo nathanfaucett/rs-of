@@ -156,7 +156,7 @@ test("execute reuses parameters and handle ownership and skips parsers for empty
   page,
 }) => {
   const result = await page.evaluate(async () => {
-    const { Database, ExecuteError, Error: SqlError } = window.sql;
+    const { Database, ExecuteError, SqlError } = window.sql;
     const db = await Database.open("typed-parameters");
     const client = db.client();
     const clone = client.clone();
