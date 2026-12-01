@@ -6,8 +6,14 @@
 
 **Status:** ready-for-agent
 
-- [ ] Legacy Storage generation, rewrite rules, and preserved-artifact expectations are removed.
-- [ ] Duplicate generated models and client artifacts are deleted through the repository generator workflow.
-- [ ] OpenAPI and generated-client checks produce and validate one Storage surface.
-- [ ] No manual edits to generated files or new compatibility aliases are introduced.
-- [ ] Real-owner Rust and TypeScript builds and affected contract tests pass.
+**Work status:** resolved
+
+- [x] Legacy Storage generation, rewrite rules, and preserved-artifact expectations are removed.
+- [x] Duplicate generated models and client artifacts are deleted through the repository generator workflow.
+- [x] OpenAPI and generated-client checks produce and validate one Storage surface.
+- [x] No manual edits to generated files or new compatibility aliases are introduced.
+- [x] Real-owner Rust and TypeScript builds and affected contract tests pass.
+
+## Comments
+
+Resolved. Generator produces one Storage surface and atomically removes/restores legacy paths on failure. Full generator suite, OpenAPI check, Storage 37, and TypeScript 38 tests passed.

@@ -6,7 +6,13 @@
 
 **Status:** ready-for-agent
 
-- [ ] Previous administrator inventories are rejected without provisioning or repairing policy.
-- [ ] Exact current-receipt retries remain idempotent and do not duplicate grants.
-- [ ] The previous-inventory compatibility branch, positive legacy test, and obsolete guidance are removed.
-- [ ] Focused Management tests prove current provisioning, exact retry, rejection, and non-modification.
+**Work status:** resolved
+
+- [x] Previous administrator inventories are rejected without provisioning or repairing policy.
+- [x] Exact current-receipt retries remain idempotent and do not duplicate grants.
+- [x] The previous-inventory compatibility branch, positive legacy test, and obsolete guidance are removed.
+- [x] Focused Management tests prove current provisioning, exact retry, rejection, and non-modification.
+
+## Comments
+
+Resolved. Previous administrator receipts are rejected without policy changes; exact current retries remain idempotent. Management suite: 8 passed.

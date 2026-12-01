@@ -6,9 +6,15 @@
 
 **Status:** ready-for-agent
 
-- [ ] A final source audit finds none of the confirmed legacy branches, aliases, parallel protocols, or dead artifacts.
-- [ ] No new migration, version-dispatch, compatibility shim, or replacement glue was introduced.
-- [ ] All affected focused Rust and TypeScript checks, feature-appropriate Clippy checks, and generated-contract checks pass.
-- [ ] Applicable fresh-Create, restart, Join, Password Manager, and synchronization real-backend scenarios pass.
-- [ ] Documentation and tests contain no positive requirement for removed behavior; negative rejection coverage remains.
-- [ ] Any pre-existing or environment qualification limit is recorded precisely, with no unrun check claimed as passed.
+**Work status:** resolved
+
+- [x] A final source audit finds none of the confirmed legacy branches, aliases, parallel protocols, or dead artifacts.
+- [x] No new migration, version-dispatch, compatibility shim, or replacement glue was introduced.
+- [x] All affected focused Rust and TypeScript checks, feature-appropriate Clippy checks, and generated-contract checks pass.
+- [x] Applicable fresh-Create, restart, Join, Password Manager, and synchronization real-backend scenarios pass.
+- [x] Documentation and tests contain no positive requirement for removed behavior; negative rejection coverage remains.
+- [x] Any pre-existing or environment qualification limit is recorded precisely, with no unrun check claimed as passed.
+
+## Comments
+
+Resolved. Final source audit and integrated qualification completed. Fresh Create/restart, Join, Password Manager, synchronization, generated contracts, and focused checks passed. Remaining failures and limits are recorded in .tmp/legacy-cleanup-final-validation.md.
