@@ -4,7 +4,7 @@ use std::fs;
 
 use futures::executor::block_on;
 use of_model::ofdb::{up, up_device, up_storage_catalog};
-use ofdb_sql::{Client, Database, Row, Value};
+use ofdb_sql::{Client, Database, Row, SqlTranslator, Value};
 
 const EXPECTED_TABLES: [&str; 25] = [
     "administrator_provisioning",
@@ -201,6 +201,51 @@ fn incompatible_retained_schema_is_rejected_without_modification() {
 
         assert_eq!(catalog(&client).await, before);
         assert_eq!(fs::read(&path).expect("read retained store"), bytes);
+    });
+}
+
+#[test]
+fn incorrect_index_definitions_are_rejected_without_modification() {
+    block_on(async {
+        for statements in [
+            [
+                "DROP INDEX keys_derivation_path",
+                "DROP INDEX keys_parent_derivation_index",
+                "CREATE UNIQUE INDEX keys_derivation_path ON keys (parent_id)",
+                "CREATE UNIQUE INDEX keys_parent_derivation_index ON keys (derivation_path, derivation_index)",
+            ],
+            [
+                "DROP INDEX keys_derivation_path",
+                "DROP INDEX keys_parent_derivation_index",
+                "CREATE UNIQUE INDEX keys_derivation_path ON keys (parent_id, derivation_index)",
+                "CREATE UNIQUE INDEX keys_parent_derivation_index ON keys (derivation_path)",
+            ],
+        ] {
+            let directory = tempfile::tempdir().expect("temporary database directory");
+            let path = directory.path().join("service.redb");
+            let database = Database::open(&path).expect("create persistent store");
+            let client = database.client();
+            up(&client).await.expect("initialize retained store");
+            for sql in statements {
+                client
+                    .translate_and_execute(sql, &SqlTranslator)
+                    .await
+                    .expect("change retained index definitions");
+            }
+            drop(client);
+            drop(database);
+            let database = Database::open(&path).expect("reopen incompatible store");
+            let client = database.client();
+            let before = catalog(&client).await;
+            let bytes = fs::read(&path).expect("read incompatible store");
+
+            up(&client)
+                .await
+                .expect_err("incorrect index definitions must be rejected");
+
+            assert_eq!(catalog(&client).await, before);
+            assert_eq!(fs::read(&path).expect("read retained store"), bytes);
+        }
     });
 }
 

@@ -36,7 +36,6 @@ struct Catalog {
     tables: Vec<Row>,
     fields: Vec<Row>,
     indices: Vec<Row>,
-    index_fields: Option<Vec<Row>>,
 }
 
 #[cfg(feature = "ofdb")]
@@ -56,7 +55,6 @@ impl Catalog {
                 .and_then(Value::as_text)
                 .is_some_and(|name| expected_names.contains(&name))
         };
-        let same_table_set = self.table_names() == expected_names;
         Self {
             tables: self
                 .tables
@@ -76,7 +74,6 @@ impl Catalog {
                 .filter(|row| select(row, 1))
                 .cloned()
                 .collect(),
-            index_fields: same_table_set.then(|| self.index_fields.clone().unwrap_or_default()),
         }
     }
 
@@ -84,10 +81,6 @@ impl Catalog {
         self.tables == expected.tables
             && self.fields == expected.fields
             && self.indices == expected.indices
-            && self
-                .index_fields
-                .as_ref()
-                .is_none_or(|fields| expected.index_fields.as_ref() == Some(fields))
     }
 }
 
@@ -106,13 +99,21 @@ async fn initialize(client: &Client, schema: Option<&str>) -> Result<(), QueryEr
     if selected.tables.is_empty() {
         return apply(client, &statements).await;
     }
-    if selected.matches_current(&expected) {
-        return Ok(());
+    if !selected.matches_current(&expected) {
+        return Err(incompatible_schema());
     }
-    Err(QueryError::new(
-        QueryErrorKind::Rejected,
-        "retained service schema is incompatible; initialize a fresh database",
-    ))
+    for row in &expected.indices {
+        let name = row.values.first().and_then(Value::as_text).ok_or_else(|| {
+            QueryError::new(
+                QueryErrorKind::Protocol,
+                "invalid service schema index name",
+            )
+        })?;
+        if client.index_schema(name).await? != reference.client().index_schema(name).await? {
+            return Err(incompatible_schema());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(feature = "ofdb")]
@@ -128,17 +129,19 @@ async fn catalog(client: &Client) -> Result<Catalog, QueryError> {
         "SELECT name, table, unique FROM indices ORDER BY name, table",
     )
     .await?;
-    let index_fields = rows(
-        client,
-        "SELECT position, column FROM index_fields ORDER BY position, column",
-    )
-    .await?;
     Ok(Catalog {
         tables,
         fields,
         indices,
-        index_fields: Some(index_fields),
     })
+}
+
+#[cfg(feature = "ofdb")]
+fn incompatible_schema() -> QueryError {
+    QueryError::new(
+        QueryErrorKind::Rejected,
+        "retained service schema is incompatible; initialize a fresh database",
+    )
 }
 
 #[cfg(feature = "ofdb")]
