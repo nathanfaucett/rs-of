@@ -899,6 +899,7 @@ dependencies = [
  "ofdb-kv",
  "ofdb-platform",
  "ofdb-sql",
+ "ofdb-sync",
  "ofdb-value",
  "serde_json",
  "wasm-bindgen",

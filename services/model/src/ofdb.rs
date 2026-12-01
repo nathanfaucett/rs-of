@@ -1,5 +1,5 @@
 #[cfg(feature = "ofdb")]
-use ofdb_sql::{Client, Database, QueryError, QueryErrorKind, Row, SqlTranslator, Value};
+use ofdb_sql::{Client, Database, QueryError, QueryErrorKind, SqlTranslator};
 
 pub const SCHEMA_SQL: &str = include_str!("../schema.sql");
 
@@ -31,109 +31,44 @@ pub async fn up_storage_catalog(client: &Client) -> Result<(), QueryError> {
 }
 
 #[cfg(feature = "ofdb")]
-#[derive(Debug, Eq, PartialEq)]
-struct Catalog {
-    tables: Vec<Row>,
-    fields: Vec<Row>,
-    indices: Vec<Row>,
-}
-
-#[cfg(feature = "ofdb")]
-impl Catalog {
-    fn table_names(&self) -> Vec<&str> {
-        self.tables
-            .iter()
-            .filter_map(|row| row.values.first().and_then(Value::as_text))
-            .collect()
-    }
-
-    fn select(&self, expected: &Self) -> Self {
-        let expected_names = expected.table_names();
-        let select = |row: &Row, column: usize| {
-            row.values
-                .get(column)
-                .and_then(Value::as_text)
-                .is_some_and(|name| expected_names.contains(&name))
-        };
-        Self {
-            tables: self
-                .tables
-                .iter()
-                .filter(|row| select(row, 0))
-                .cloned()
-                .collect(),
-            fields: self
-                .fields
-                .iter()
-                .filter(|row| select(row, 0))
-                .cloned()
-                .collect(),
-            indices: self
-                .indices
-                .iter()
-                .filter(|row| select(row, 1))
-                .cloned()
-                .collect(),
-        }
-    }
-
-    fn matches_current(&self, expected: &Self) -> bool {
-        self.tables == expected.tables
-            && self.fields == expected.fields
-            && self.indices == expected.indices
-    }
-}
-
-#[cfg(feature = "ofdb")]
 async fn initialize(client: &Client, schema: Option<&str>) -> Result<(), QueryError> {
     let statements = statements(schema)?;
-    let actual = catalog(client).await?;
-    if actual.tables.is_empty() {
-        return apply(client, &statements).await;
-    }
-
     let reference = Database::in_memory();
     apply(&reference.client(), &statements).await?;
-    let expected = catalog(&reference.client()).await?;
-    let selected = actual.select(&expected);
-    if selected.tables.is_empty() {
+
+    let table_names = reference.client().schema(&[], None).await?.table_names;
+    let table_refs = table_names.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut expected = reference.client().schema(&table_refs, None).await?;
+    let index_names = expected
+        .indices
+        .iter()
+        .map(|index| index.name.as_str())
+        .collect::<Vec<_>>();
+    let mut actual = client.schema(&table_refs, Some(&index_names)).await?;
+    if !actual
+        .table_names
+        .iter()
+        .any(|name| expected.table_names.contains(name))
+    {
         return apply(client, &statements).await;
     }
-    if !selected.matches_current(&expected) {
-        return Err(incompatible_schema());
-    }
-    for row in &expected.indices {
-        let name = row.values.first().and_then(Value::as_text).ok_or_else(|| {
-            QueryError::new(
-                QueryErrorKind::Protocol,
-                "invalid service schema index name",
-            )
-        })?;
-        if client.index_schema(name).await? != reference.client().index_schema(name).await? {
-            return Err(incompatible_schema());
-        }
-    }
-    Ok(())
-}
 
-#[cfg(feature = "ofdb")]
-async fn catalog(client: &Client) -> Result<Catalog, QueryError> {
-    let tables = rows(client, "SELECT name FROM tables ORDER BY name").await?;
-    let fields = rows(
-        client,
-        "SELECT table, name, type, default, position, primary_key FROM table_fields ORDER BY table, position, name",
-    )
-    .await?;
-    let indices = rows(
-        client,
-        "SELECT name, table, unique FROM indices ORDER BY name, table",
-    )
-    .await?;
-    Ok(Catalog {
-        tables,
-        fields,
-        indices,
-    })
+    expected
+        .tables
+        .sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    expected
+        .indices
+        .sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    actual
+        .tables
+        .sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    actual
+        .indices
+        .sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    if actual.tables == expected.tables && actual.indices == expected.indices {
+        return Ok(());
+    }
+    Err(incompatible_schema())
 }
 
 #[cfg(feature = "ofdb")]
@@ -142,18 +77,6 @@ fn incompatible_schema() -> QueryError {
         QueryErrorKind::Rejected,
         "retained service schema is incompatible; initialize a fresh database",
     )
-}
-
-#[cfg(feature = "ofdb")]
-async fn rows(client: &Client, sql: &str) -> Result<Vec<Row>, QueryError> {
-    let mut results = client.execute_sql(sql, None).await?;
-    let result = results.pop().ok_or_else(|| {
-        QueryError::new(
-            QueryErrorKind::Protocol,
-            "missing service schema catalog result",
-        )
-    })?;
-    Ok(result.rows)
 }
 
 #[cfg(feature = "ofdb")]

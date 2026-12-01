@@ -5093,6 +5093,7 @@ dependencies = [
  "ofdb-sql-proto",
  "ofdb-sql-protocol",
  "ofdb-sql-query",
+ "ofdb-sql-schema",
  "ofdb-value",
  "tokio",
  "tokio-stream",

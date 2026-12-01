@@ -7,8 +7,8 @@ use proto::{
     transaction_response::Outcome,
 };
 use protocol::{
-    QueryExecutor, QueryServiceError, encode_error_detail, query_result_to_proto, row_from_proto,
-    statement_from_proto, value_from_proto, value_to_proto,
+    QueryExecutor, QueryServiceError, encode_error_detail, index_to_proto, query_result_to_proto,
+    row_from_proto, statement_from_proto, table_to_proto, value_from_proto, value_to_proto,
 };
 use query::QueryErrorKind;
 use tokio::sync::mpsc;
@@ -206,6 +206,34 @@ impl<E: QueryExecutor + 'static> QueryServiceTrait for QueryService<E> {
             let _ = transaction.rollback().await;
         });
         Ok(Response::new(ReceiverStream::new(receiver)))
+    }
+
+    async fn schema(
+        &self,
+        request: Request<proto::SchemaRequest>,
+    ) -> Result<Response<proto::SchemaResponse>, Status> {
+        let request = request.into_inner();
+        let tables = request
+            .tables
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let indices = request
+            .indices
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let indices = (!request.discover_indices).then_some(indices.as_slice());
+        let snapshot = self
+            .executor
+            .schema(&tables, indices)
+            .await
+            .map_err(status_from_error)?;
+        Ok(Response::new(proto::SchemaResponse {
+            table_names: snapshot.table_names,
+            tables: snapshot.tables.into_iter().map(table_to_proto).collect(),
+            indices: snapshot.indices.into_iter().map(index_to_proto).collect(),
+        }))
     }
 
     async fn row_conflicts(

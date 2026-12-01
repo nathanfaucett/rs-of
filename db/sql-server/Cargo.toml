@@ -16,6 +16,7 @@ engine = { version = "0.1", path = "../sql-engine", package = "ofdb-sql-engine",
 proto = { version = "0.1", path = "../sql-proto", package = "ofdb-sql-proto", default-features = false, features = [] }
 protocol = { version = "0.1", path = "../sql-protocol", package = "ofdb-sql-protocol", default-features = false, features = [] }
 query = { version = "0.1", path = "../sql-query", package = "ofdb-sql-query", default-features = false, features = [] }
+schema = { version = "0.1", path = "../sql-schema", package = "ofdb-sql-schema", default-features = false, features = ["std"] }
 
 value = { version = "0.1", path = "../value", package = "ofdb-value", default-features = false }
 
@@ -29,7 +30,6 @@ tonic = { version = "0.14", default-features = false, features = ["transport", "
 # Internal dependencies
 client = { version = "0.1", path = "../sql-client", package = "ofdb-sql-client", default-features = false, features = ["unix"] }
 engine-automerge = { version = "0.1", path = "../sql-engine-automerge", package = "ofdb-sql-engine-automerge", default-features = false, features = [] }
-schema = { version = "0.1", path = "../sql-schema", package = "ofdb-sql-schema", default-features = false, features = ["std"] }
 value = { version = "0.1", path = "../value", package = "ofdb-value", default-features = false, features = ["std"] }
 
 # External dependencies

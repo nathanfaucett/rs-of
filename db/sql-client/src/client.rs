@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use proto::{ExecuteRequest, query_service_client::QueryServiceClient};
 use protocol::{
-    decode_error_detail, query_result_from_proto, row_to_proto, statement_to_proto,
-    value_from_proto, value_to_proto,
+    decode_error_detail, index_from_proto, query_result_from_proto, row_to_proto,
+    statement_to_proto, table_from_proto, value_from_proto, value_to_proto,
 };
 use query::{QueryError, QueryErrorKind, QueryResult, Statement};
 use tokio::sync::mpsc;
@@ -117,6 +117,41 @@ impl Client {
             .await
             .map_err(|error| QueryError::new(QueryErrorKind::Transport, error.to_string()))?;
         Ok(Self { channel })
+    }
+
+    /// Reads exact table and index definitions from the current database.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for transport, protocol, or schema-read failure.
+    pub async fn schema(
+        &self,
+        tables: &[&str],
+        indices: Option<&[&str]>,
+    ) -> Result<schema::SchemaSnapshot, QueryError> {
+        let response = QueryServiceClient::new(self.channel.clone())
+            .schema(proto::SchemaRequest {
+                tables: tables.iter().map(|name| (*name).into()).collect(),
+                indices: indices
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|name| (*name).into())
+                    .collect(),
+                discover_indices: indices.is_none(),
+            })
+            .await
+            .map_err(status_error)?
+            .into_inner();
+        Ok(schema::SchemaSnapshot {
+            table_names: response.table_names,
+            tables: response
+                .tables
+                .into_iter()
+                .map(table_from_proto)
+                .collect::<Result<_, _>>()
+                .map_err(|error| QueryError::new(QueryErrorKind::Protocol, error.to_string()))?,
+            indices: response.indices.into_iter().map(index_from_proto).collect(),
+        })
     }
 
     /// Returns conflicts for several keys in one request.

@@ -25,6 +25,14 @@ pub struct IndexSchema {
     pub unique: bool,
 }
 
+#[derive(Debug, Default, Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+pub struct SchemaSnapshot {
+    pub table_names: Vec<String>,
+    pub tables: Vec<TableSchema>,
+    pub indices: Vec<IndexSchema>,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 pub struct TableSchema {

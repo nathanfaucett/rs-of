@@ -592,9 +592,30 @@ impl Database {
         }
     }
 
-    pub(crate) async fn query_index_schema(&self, name: &str) -> SqlResult<schema::IndexSchema> {
-        database_call!(self, |engine| conflict_stage(|| engine.index_schema(name))
-            .await)
+    pub(crate) async fn query_schema(
+        &self,
+        tables: &[&str],
+        indices: Option<&[&str]>,
+    ) -> SqlResult<schema::SchemaSnapshot> {
+        database_call!(self, |engine| conflict_stage(|| async {
+            let table_names = engine.table_names().await?;
+            if !tables
+                .iter()
+                .all(|name| table_names.iter().any(|existing| existing == name))
+            {
+                return Ok(schema::SchemaSnapshot {
+                    table_names,
+                    ..schema::SchemaSnapshot::default()
+                });
+            }
+            let (tables, indices, _) = engine.observe_schema(tables, indices).await?;
+            Ok(schema::SchemaSnapshot {
+                table_names,
+                tables,
+                indices,
+            })
+        })
+        .await)
     }
 
     pub(crate) async fn query_row_conflicts(

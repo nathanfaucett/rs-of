@@ -488,23 +488,18 @@ impl Client {
         })
     }
 
-    /// Reads one current index definition from an embedded database.
+    /// Reads exact table and index definitions from the current database.
     ///
     /// # Errors
-    /// Returns an error for a missing index, an unsupported backend, or storage failure.
+    /// Returns an error for missing schemas, an unsupported backend, or storage failure.
     #[inline(never)]
-    pub fn index_schema<'a>(
+    pub fn schema<'a>(
         &'a self,
-        name: &'a str,
-    ) -> impl Future<Output = Result<schema::IndexSchema, QueryError>> + platform::MaybeSend + 'a
+        tables: &'a [&'a str],
+        indices: Option<&'a [&'a str]>,
+    ) -> impl Future<Output = Result<schema::SchemaSnapshot, QueryError>> + platform::MaybeSend + 'a
     {
         Box::pin(async move {
-            #[cfg(not(any(
-                feature = "redb",
-                feature = "in-memory",
-                all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
-            )))]
-            let _ = name;
             self.run(async {
                 match &self.backend {
                     #[cfg(any(
@@ -512,13 +507,11 @@ impl Client {
                         feature = "in-memory",
                         all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
                     ))]
-                    Backend::Embedded(database) => database.query_index_schema(name).await,
+                    Backend::Embedded(database) => database.query_schema(tables, indices).await,
                     #[cfg(feature = "postgres")]
-                    Backend::Postgres(_) => Err(unsupported("index schema")),
+                    Backend::Postgres(client) => client.schema(tables, indices).await,
                     #[cfg(feature = "remote")]
-                    Backend::Remote(_) => {
-                        Err(QueryError::new(QueryErrorKind::Unsupported, "index schema"))
-                    }
+                    Backend::Remote(client) => client.schema(tables, indices).await,
                 }
             })
             .await
