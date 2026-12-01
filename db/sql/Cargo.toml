@@ -30,7 +30,7 @@ wasm = [
     "validated-history",
     "dep:platform",
     "dep:sync",
-    "sync/wasm",
+    "sync/std",
     "dep:engine",
     "dep:engine-automerge",
     "dep:btree",

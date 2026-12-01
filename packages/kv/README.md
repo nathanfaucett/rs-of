@@ -10,7 +10,7 @@ to npm.
 - `Client` reads, writes, scans, and starts transactions.
 - `Transaction` holds operations until `commit()` or `rollback()`.
 
-The package also exports error, value, and synchronization types. See
+The package also exports error and value types. See
 [`src/index.ts`](src/index.ts) for the complete export list.
 
 ## Usage

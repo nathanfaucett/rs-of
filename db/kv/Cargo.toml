@@ -76,7 +76,7 @@ wasm = [
     "std",
     "dep:btree",
     "dep:sync",
-    "sync/wasm",
+    "sync/std",
     "dep:kv-store",
     "dep:uuid",
 ]

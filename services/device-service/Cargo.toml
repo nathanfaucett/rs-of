@@ -68,10 +68,6 @@ iroh-chain = { path = "../../net/iroh-chain", default-features = false, features
 ], optional = true }
 management-service = { path = "../management-service", default-features = false, optional = true }
 
-ofdb-sync = { package = "ofdb-sync", path = "../../db/sync", default-features = false, features = [
-    "std",
-    "iroh",
-] }
 
 uuid = { version = "1.29", default-features = false, features = ["v5"] }
 

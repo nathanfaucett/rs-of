@@ -27,9 +27,6 @@ sql-translator = { version = "0.1", path = "../sql-translator", package = "ofdb-
 value = { version = "0.1", path = "../value", package = "ofdb-value", default-features = false, features = [
     "std",
 ] }
-sync = { version = "0.1", path = "../sync", package = "ofdb-sync", default-features = false, features = [
-    "std",
-] }
 
 # External dependencies
 automerge = { version = "0.10", default-features = false, features = [] }
