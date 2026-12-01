@@ -32,6 +32,9 @@ ofdb-value = { version = "0.1", path = "../value", package = "ofdb-value", defau
 ofdb-btree = { version = "0.1", path = "../btree", package = "ofdb-btree", default-features = false, features = [
     "std",
 ] }
+ofdb-sync = { version = "0.1", path = "../sync", package = "ofdb-sync", default-features = false, features = [
+    "std",
+] }
 
 # WASM
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }

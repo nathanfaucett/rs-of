@@ -1,3 +1,4 @@
+import type { JsChangeEvent, KvChangeSubscription } from "../pkg/ofdb_wasm.js";
 import { Client } from "./client.js";
 import { KvError, wrapError } from "./error.js";
 import type { WasmKvDatabase } from "./wasm.js";
@@ -26,4 +27,15 @@ export class Database {
   client(): Client {
     return new Client(this.wasm.client());
   }
+
+  /** Observe committed changes for caller-owned synchronization. */
+  sync_changes(): KvChangeSubscription {
+    try {
+      return this.wasm.sync_changes();
+    } catch (error) {
+      throw wrapError(error, KvError);
+    }
+  }
 }
+
+export type { JsChangeEvent, KvChangeSubscription };

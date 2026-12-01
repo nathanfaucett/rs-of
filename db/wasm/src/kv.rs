@@ -25,6 +25,13 @@ impl KvDatabase {
         }
     }
 
+    /// Observe committed changes for caller-owned synchronization.
+    #[cfg(feature = "sync")]
+    pub fn sync_changes(&self) -> Result<crate::kv_sync::KvChangeSubscription, JsError> {
+        let subscription = self.database.sync_changes()?;
+        Ok(crate::kv_sync::KvChangeSubscription::new(subscription))
+    }
+
 }
 
 #[wasm_bindgen]

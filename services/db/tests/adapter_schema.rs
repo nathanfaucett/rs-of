@@ -151,21 +151,39 @@ async fn repeated_initialization_idempotent() {
     clippy::significant_drop_tightening,
     reason = "commit consumes the transaction"
 )]
-async fn failed_migration_returns_error() {
+async fn dropped_current_table_is_rejected_without_modification() {
     let database = SqlDatabase::in_memory();
     let client = database.client();
-    let result = up(&client).await;
-    result.unwrap();
+    up(&client).await.expect("initialize current schema");
     let mut txn = client.transaction().await.expect("txn");
     txn.execute_sql("DROP TABLE users", None)
         .await
         .expect("drop table");
     txn.commit().await.expect("commit");
-    let result = up(&client).await;
-    assert!(
-        result.is_ok(),
-        "re-init after corruption should succeed (tables recreated)"
-    );
+    let before = client
+        .execute_sql("SELECT name FROM tables ORDER BY name", None)
+        .await
+        .expect("read retained catalog")
+        .pop()
+        .expect("one catalog result")
+        .rows;
+
+    up(&client)
+        .await
+        .expect_err("incompatible retained schema must be rejected");
+
+    let after = client
+        .execute_sql("SELECT name FROM tables ORDER BY name", None)
+        .await
+        .expect("read catalog after rejection")
+        .pop()
+        .expect("one catalog result")
+        .rows;
+    assert_eq!(after, before);
+    client
+        .execute_sql("SELECT * FROM users LIMIT 0", None)
+        .await
+        .expect_err("rejection must not recreate the dropped table");
 }
 
 #[tokio::test]

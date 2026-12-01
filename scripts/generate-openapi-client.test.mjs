@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -70,6 +71,52 @@ test("storage generation keeps only current artifacts", { timeout: 600000 }, () 
   assert.doesNotMatch(index, /^pub mod storage;$/m);
 });
 
+test("failed Storage generation restores legacy and current artifacts", { timeout: 600000 }, () => {
+  const before = digest(currentStorageArtifacts);
+  const markers = new Map(
+    legacyStorageArtifacts.map((artifact) => [
+      artifact,
+      `rollback-marker-${artifact.endsWith("storage-client") ? "crate" : "models"}`,
+    ])
+  );
+  const temp = mkdtempSync(path.join(tmpdir(), "of-storage-generation-failure-"));
+  try {
+    for (const [artifact, marker] of markers) {
+      mkdirSync(path.join(root, artifact), { recursive: true });
+      writeFileSync(path.join(root, artifact, "rollback-marker.txt"), marker);
+    }
+    const executable = path.join(temp, "pnpm");
+    writeFileSync(
+      executable,
+      `#!/usr/bin/env node\nconst {spawnSync} = require('node:child_process');\nconst args = process.argv.slice(2);\nif (args.includes("cargo-check")) process.exit(37);\nconst result = spawnSync(${JSON.stringify(realPnpm)}, args, {stdio:'inherit'});\nprocess.exit(result.status ?? 1);\n`
+    );
+    chmodSync(executable, 0o755);
+    const env = { ...process.env, npm_execpath: executable };
+    const cargo = spawnSync("which", ["cargo"], { encoding: "utf8" }).stdout.trim();
+    const wrapper = path.join(temp, "cargo");
+    writeFileSync(
+      wrapper,
+      `#!/usr/bin/env node\nconst {spawnSync} = require('node:child_process');\nconst args = process.argv.slice(2);\nif (args[0] === "check") process.exit(38);\nprocess.exit(spawnSync(${JSON.stringify(cargo)}, args, {stdio:'inherit'}).status ?? 1);\n`
+    );
+    chmodSync(wrapper, 0o755);
+    env.PATH = temp + path.delimiter + env.PATH;
+    const result = spawnSync(
+      process.execPath,
+      [path.join(root, "scripts/generate-openapi-client.mjs"), "storage"],
+      { cwd: root, env, stdio: "inherit", timeout: 590000 }
+    );
+    assert.notEqual(result.status, 0, "injected cargo-check must fail");
+    assert.equal(digest(currentStorageArtifacts), before, "current artifacts must not change");
+    for (const [artifact, marker] of markers) {
+      assert.equal(readFileSync(path.join(root, artifact, "rollback-marker.txt"), "utf8"), marker);
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+    for (const artifact of legacyStorageArtifacts) {
+      rmSync(path.join(root, artifact), { recursive: true, force: true });
+    }
+  }
+});
 for (const failure of ["invalid-schema", "generate", "biome", "tsc", "cargo-fmt", "cargo-check"]) {
   test(`${failure} leaves both-language artifacts intact`, {
     timeout: 180000,

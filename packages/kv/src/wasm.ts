@@ -1,4 +1,6 @@
 // WASM module types (loaded dynamically)
+import type { KvChangeSubscription } from "../pkg/ofdb_wasm.js";
+
 interface WasmModule {
   default(): Promise<void>;
   KvDatabase: {
@@ -8,6 +10,7 @@ interface WasmModule {
 
 export interface WasmKvDatabase {
   client(): WasmKvClient;
+  sync_changes(): KvChangeSubscription;
 }
 
 export interface WasmKvClient {

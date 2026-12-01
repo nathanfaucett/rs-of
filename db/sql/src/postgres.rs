@@ -1,13 +1,14 @@
 use std::{str::FromStr, sync::Arc};
 
 use query::{QueryError, QueryErrorKind, QueryResult, QueryResultColumn, Statement};
+use schema::{ColumnSchema, IndexSchema, SchemaSnapshot, TableSchema};
 use tokio::task::JoinHandle;
 use tokio_postgres::{
     Config, NoTls,
     config::SslMode,
     types::{ToSql, Type},
 };
-use value::{Row, Value};
+use value::{Row, Value, ValueType};
 
 use crate::{PostgresStatement, postgres_statement::unsupported};
 
@@ -31,6 +32,17 @@ impl PostgresBackend {
         };
         backend.transaction().await?.rollback().await?;
         Ok(backend)
+    }
+
+    pub async fn schema(
+        &self,
+        tables: &[&str],
+        indices: Option<&[&str]>,
+    ) -> Result<SchemaSnapshot, QueryError> {
+        let transaction = self.transaction().await?;
+        let result = transaction.schema(tables, indices).await;
+        transaction.rollback().await?;
+        result
     }
 
     pub async fn transaction(&self) -> Result<PostgresTransaction, QueryError> {
@@ -132,6 +144,136 @@ impl PostgresTransaction {
         Ok(())
     }
 
+    async fn schema(
+        &self,
+        tables: &[&str],
+        indices: Option<&[&str]>,
+    ) -> Result<SchemaSnapshot, QueryError> {
+        if self.failed {
+            return Err(QueryError::new(
+                QueryErrorKind::Rejected,
+                "PostgreSQL transaction is aborted",
+            ));
+        }
+        let table_names = self
+            .client
+            .query(
+                "SELECT tablename FROM pg_tables WHERE schemaname = current_schema() ORDER BY tablename",
+                &[],
+            )
+            .await
+            .map_err(error)?
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect::<Vec<String>>();
+        if !tables
+            .iter()
+            .all(|name| table_names.iter().any(|existing| existing == name))
+        {
+            return Ok(SchemaSnapshot {
+                table_names,
+                ..SchemaSnapshot::default()
+            });
+        }
+
+        let mut table_schemas = Vec::with_capacity(tables.len());
+        for table in tables {
+            table_schemas.push(self.table_schema(table).await?);
+        }
+        let index_names: Vec<String> = if let Some(indices) = indices {
+            indices.iter().map(|name| (*name).into()).collect()
+        } else {
+            let mut names = Vec::new();
+            for table in tables {
+                names.extend(self.index_names(table).await?);
+            }
+            names
+        };
+        let mut index_schemas = Vec::with_capacity(index_names.len());
+        for index in index_names {
+            index_schemas.push(self.index_schema(&index).await?);
+        }
+        Ok(SchemaSnapshot {
+            table_names,
+            tables: table_schemas,
+            indices: index_schemas,
+        })
+    }
+
+    async fn table_schema(&self, table: &str) -> Result<TableSchema, QueryError> {
+        let rows = self.client.query(
+            "SELECT a.attname, a.atttypid, pg_get_expr(d.adbin, d.adrelid), EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY(i.indkey)) FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
+            &[&table],
+        ).await.map_err(error)?;
+        if rows.is_empty() {
+            return Err(QueryError::new(
+                QueryErrorKind::Validation,
+                "PostgreSQL table does not exist",
+            ));
+        }
+        let columns = rows
+            .into_iter()
+            .map(|row| {
+                let name = row.get(0);
+                let oid = row.get(1);
+                let default = row.get(2);
+                let primary_key = row.get(3);
+                let r#type = value_type(oid)?;
+                Ok(ColumnSchema {
+                    name,
+                    r#type,
+                    default: default_value(default, r#type)?,
+                    primary_key,
+                })
+            })
+            .collect::<Result<Vec<_>, QueryError>>()?;
+        Ok(TableSchema {
+            name: table.into(),
+            columns,
+        })
+    }
+
+    async fn index_names(&self, table: &str) -> Result<Vec<String>, QueryError> {
+        let rows = self.client.query(
+            "SELECT ic.relname FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid WHERE i.indrelid = to_regclass($1) AND ic.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) ORDER BY ic.relname",
+            &[&table],
+        ).await.map_err(error)?;
+        Ok(rows.into_iter().map(|row| row.get(0)).collect())
+    }
+
+    async fn index_schema(&self, index: &str) -> Result<IndexSchema, QueryError> {
+        let rows = self.client.query(
+            "SELECT t.relname, i.indisunique, k.attnum FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, position) WHERE ic.relname = $1 AND ic.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) ORDER BY k.position",
+            &[&index],
+        ).await.map_err(error)?;
+        let Some(first) = rows.first() else {
+            return Err(QueryError::new(
+                QueryErrorKind::Validation,
+                "PostgreSQL index does not exist",
+            ));
+        };
+        let table_name = first.get(0);
+        let unique = first.get(1);
+        let column_indices = rows
+            .into_iter()
+            .map(|row| {
+                let position: i16 = row.get(2);
+                u32::try_from(position - 1).map_err(|_error| {
+                    QueryError::new(
+                        QueryErrorKind::Unsupported,
+                        "PostgreSQL expression indexes are unsupported",
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(IndexSchema {
+            name: index.into(),
+            table_name,
+            column_indices,
+            unique,
+        })
+    }
+
     pub async fn execute(
         &mut self,
         statements: Vec<Statement>,
@@ -182,6 +324,43 @@ impl PostgresTransaction {
 
     pub async fn rollback(self) -> Result<(), QueryError> {
         self.client.batch_execute("ROLLBACK").await.map_err(error)
+    }
+}
+
+fn value_type(oid: u32) -> Result<ValueType, QueryError> {
+    match Type::from_oid(oid) {
+        Some(Type::UUID) => Ok(ValueType::Uuid),
+        Some(Type::BOOL) => Ok(ValueType::Bool),
+        Some(Type::INT2 | Type::INT4 | Type::INT8) => Ok(ValueType::Integer),
+        Some(Type::FLOAT4 | Type::FLOAT8) => Ok(ValueType::Float),
+        Some(Type::TEXT | Type::VARCHAR | Type::BPCHAR) => Ok(ValueType::Text),
+        Some(Type::JSON | Type::JSONB) => Ok(ValueType::Json),
+        Some(Type::BYTEA) => Ok(ValueType::Blob),
+        _ => Err(unsupported("column type")),
+    }
+}
+
+fn default_value(sql: Option<String>, kind: ValueType) -> Result<Value, QueryError> {
+    let Some(sql) = sql else {
+        return Ok(Value::Null);
+    };
+    let literal = sql
+        .split_once('\'')
+        .map_or(sql.as_str(), |(_, rest)| rest)
+        .split('\'')
+        .next()
+        .unwrap_or_default();
+    match kind {
+        ValueType::Integer => literal
+            .parse::<i64>()
+            .map(Value::Integer)
+            .map_err(|_error| unsupported("integer column default")),
+        ValueType::Bool => match literal.to_ascii_lowercase().as_str() {
+            "true" => Ok(Value::Bool(true)),
+            "false" => Ok(Value::Bool(false)),
+            _ => Err(unsupported("Boolean column default")),
+        },
+        _ => Err(unsupported("column default")),
     }
 }
 

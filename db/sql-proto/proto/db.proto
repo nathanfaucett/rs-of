@@ -481,7 +481,20 @@ message Statement {
   }
 }
 
+message SchemaRequest {
+  repeated string tables = 1;
+  repeated string indices = 2;
+  bool discover_indices = 3;
+}
+
+message SchemaResponse {
+  repeated string table_names = 1;
+  repeated TableSchema tables = 2;
+  repeated IndexSchema indices = 3;
+}
+
 service QueryService {
+  rpc Schema(SchemaRequest) returns (SchemaResponse);
   rpc Execute(ExecuteRequest) returns (ExecuteResponse);
   rpc RowConflicts(ConflictRequest) returns (ConflictResponse);
   rpc RowConflictValues(ConflictRequest) returns (ConflictValuesResponse);
