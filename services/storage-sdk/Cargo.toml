@@ -21,8 +21,6 @@ wasm = ["browser", "dep:ofdb-sql", "dep:ofdb-kv", "dep:file-system"]
 # Generated HTTP client (OpenAPI)
 of-storage-api-client = { path = "../storage-api-client", default-features = false }
 
-# High-level storage client
-of-storage-client = { path = "../storage-client", default-features = false }
 
 # Sync transport
 storage-sync-client = { path = "../storage-sync-client", default-features = false, optional = true }

@@ -6,8 +6,7 @@ fn all_owners_use_one_setup_wire_type() {
     let intent: IndependentCreateIntent = serde_json::from_str(r#"{"administrator":"admin","device":"https://device.test","idp":"https://idp.test","issuer":"https://idp.test","node":"node","operation_nonce":"0123456789abcdef0123456789abcdef","purpose":"create","storage":"https://storage.test"}"#).expect("owner setup intent");
     let device: http::device::IndependentCreateIntent = intent;
     let idp: http::idp::IndependentCreateIntent = device;
-    let storage: http::storage::IndependentCreateIntent = idp;
-    let _: http::storage_api::IndependentCreateIntent = storage;
+    let _: http::storage_api::IndependentCreateIntent = idp;
 }
 
 #[test]
