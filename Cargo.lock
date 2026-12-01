@@ -365,7 +365,7 @@ dependencies = [
  "flate2",
  "getrandom 0.4.3",
  "hex",
- "hexane 0.2.1",
+ "hexane",
  "itertools 0.14.0",
  "js-sys",
  "leb128",
@@ -383,36 +383,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "automerge"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2fb849130973a7808a167887f56b1e8bdc36b9b541542602dcb337f34aecf47b"
-dependencies = [
- "cfg-if",
- "flate2",
- "getrandom 0.4.3",
- "hex",
- "hexane 1.0.0-alpha.5",
- "itertools 0.15.0",
- "leb128",
- "rand 0.10.3",
- "rustc-hash",
- "serde",
- "sha2 0.11.1",
- "smol_str",
- "thiserror 2.0.21",
- "tinyvec",
- "tracing",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "autosurgeon"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4b3e9830fb43a71ecbcce339e6ccb0bde5456a3f18d5b810a744870e4a50d832"
 dependencies = [
- "automerge 0.10.0",
+ "automerge",
  "autosurgeon-derive",
  "similar",
  "thiserror 1.0.69",
@@ -2773,16 +2749,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hexane"
-version = "1.0.0-alpha.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81df830f11babb0eee9a082e09135ef0a7d8791f3fe9b279bb9485bf7eaf23e0"
-dependencies = [
- "leb128",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "hkdf"
 version = "0.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4990,7 +4956,7 @@ version = "0.1.0"
 dependencies = [
  "async-lock",
  "async-stream",
- "automerge 0.10.0",
+ "automerge",
  "futures",
  "ofdb-btree",
  "ofdb-platform",
@@ -5029,7 +4995,7 @@ dependencies = [
 name = "ofdb-kv"
 version = "0.1.0"
 dependencies = [
- "automerge 0.10.0",
+ "automerge",
  "base64 0.22.1",
  "futures",
  "futures-channel",
@@ -5122,7 +5088,7 @@ name = "ofdb-kv-store"
 version = "0.1.0"
 dependencies = [
  "async-stream",
- "automerge 0.10.0",
+ "automerge",
  "autosurgeon",
  "futures",
  "ofdb-btree",
@@ -5148,7 +5114,6 @@ dependencies = [
 name = "ofdb-sql"
 version = "0.1.0"
 dependencies = [
- "automerge 0.12.0",
  "futures",
  "ofdb-btree",
  "ofdb-btree-redb",
@@ -5231,7 +5196,7 @@ name = "ofdb-sql-engine-automerge"
 version = "0.1.0"
 dependencies = [
  "async-stream",
- "automerge 0.10.0",
+ "automerge",
  "futures",
  "ofdb-btree",
  "ofdb-btree-automerge",
@@ -5370,10 +5335,7 @@ name = "ofdb-sql-server-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "iroh",
  "ofdb-sql",
- "ofdb-sync",
- "tempfile",
  "tokio",
 ]
 
@@ -5381,7 +5343,7 @@ dependencies = [
 name = "ofdb-sql-test"
 version = "0.1.0"
 dependencies = [
- "automerge 0.10.0",
+ "automerge",
  "futures",
  "ofdb-sql-engine",
  "ofdb-sql-engine-automerge",
@@ -5437,7 +5399,7 @@ dependencies = [
 name = "ofdb-value"
 version = "0.1.0"
 dependencies = [
- "automerge 0.10.0",
+ "automerge",
  "autosurgeon",
  "postcard",
  "redb",

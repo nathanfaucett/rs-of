@@ -251,12 +251,6 @@ pub struct JsKvSyncError {
     inner: JsPushSyncError,
 }
 
-/// SQL-compatible sync error (alias export).
-#[wasm_bindgen]
-pub struct JsSqlSyncError {
-    inner: JsPushSyncError,
-}
-
 #[wasm_bindgen]
 impl JsPushSyncError {
     #[wasm_bindgen(getter)]
@@ -290,12 +284,6 @@ impl From<JsPushSyncError> for JsKvSyncError {
     }
 }
 
-impl From<JsPushSyncError> for JsSqlSyncError {
-    fn from(inner: JsPushSyncError) -> Self {
-        Self { inner }
-    }
-}
-
 #[wasm_bindgen]
 impl JsKvSyncError {
     #[wasm_bindgen(getter)]
@@ -305,19 +293,6 @@ impl JsKvSyncError {
 
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> JsKvSyncErrorKind {
-        self.inner.kind()
-    }
-}
-
-#[wasm_bindgen]
-impl JsSqlSyncError {
-    #[wasm_bindgen(getter)]
-    pub fn message(&self) -> String {
-        self.inner.message()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn kind(&self) -> JsSqlSyncErrorKind {
         self.inner.kind()
     }
 }
@@ -337,9 +312,6 @@ pub enum JsPushSyncErrorKind {
 
 /// Alias for KV compatibility.
 pub type JsKvSyncErrorKind = JsPushSyncErrorKind;
-
-/// Alias for SQL compatibility.
-pub type JsSqlSyncErrorKind = JsPushSyncErrorKind;
 
 /// KV sync configuration (alias export).
 #[wasm_bindgen]
@@ -409,139 +381,6 @@ impl KvSyncConfig {
 pub enum KvSyncRole {
     Initiator = 0,
     Acceptor = 1,
-}
-
-/// SQL sync role.
-#[wasm_bindgen]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SqlSyncRole {
-    Initiator = 0,
-    Acceptor = 1,
-}
-
-/// SQL sync direction.
-#[wasm_bindgen]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SqlSyncDirection {
-    Push = 0,
-    Pull = 1,
-    Both = 2,
-}
-
-/// SQL sync result.
-#[wasm_bindgen]
-pub struct SqlSyncResult {
-    inner: OfdbPushResult,
-}
-
-impl From<OfdbPushResult> for SqlSyncResult {
-    fn from(inner: OfdbPushResult) -> Self {
-        Self { inner }
-    }
-}
-
-#[wasm_bindgen]
-impl SqlSyncResult {
-    #[wasm_bindgen(getter, js_name = "sent")]
-    pub fn sent(&self) -> usize {
-        self.inner.sent
-    }
-
-    #[wasm_bindgen(getter, js_name = "received")]
-    pub fn received(&self) -> usize {
-        self.inner.received
-    }
-
-    #[wasm_bindgen(getter, js_name = "conflictsResolved")]
-    pub fn conflicts_resolved(&self) -> usize {
-        self.inner.conflicts_resolved
-    }
-}
-
-/// SQL session configuration.
-#[wasm_bindgen]
-pub struct SqlSessionConfig {
-    inner: OfdbPushSynchronizeConfig,
-}
-
-impl From<OfdbPushSynchronizeConfig> for SqlSessionConfig {
-    fn from(inner: OfdbPushSynchronizeConfig) -> Self {
-        Self { inner }
-    }
-}
-
-impl From<SqlSessionConfig> for OfdbPushSynchronizeConfig {
-    fn from(config: SqlSessionConfig) -> Self {
-        config.inner
-    }
-}
-
-#[wasm_bindgen]
-impl SqlSessionConfig {
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Self {
-        Self {
-            inner: OfdbPushSynchronizeConfig::default(),
-        }
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn role(&self) -> SqlSyncRole {
-        match self.inner.role {
-            OfdbSyncRole::Initiator => SqlSyncRole::Initiator,
-            OfdbSyncRole::Responder => SqlSyncRole::Acceptor,
-        }
-    }
-
-    #[wasm_bindgen(setter)]
-    pub fn set_role(&mut self, value: SqlSyncRole) {
-        self.inner.role = match value {
-            SqlSyncRole::Initiator => OfdbSyncRole::Initiator,
-            SqlSyncRole::Acceptor => OfdbSyncRole::Responder,
-        };
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn protocol(&self) -> PushConfig {
-        PushConfig {
-            inner: self.inner.protocol.clone(),
-        }
-    }
-
-    #[wasm_bindgen(setter)]
-    pub fn set_protocol(&mut self, value: PushConfig) {
-        self.inner.protocol = value.inner;
-    }
-
-    #[wasm_bindgen(getter, js_name = "handshakeTimeoutMs")]
-    pub fn handshake_timeout_ms(&self) -> u64 {
-        self.inner.handshake_timeout_ms
-    }
-
-    #[wasm_bindgen(setter, js_name = "handshakeTimeoutMs")]
-    pub fn set_handshake_timeout_ms(&mut self, value: u64) {
-        self.inner.handshake_timeout_ms = value;
-    }
-
-    #[wasm_bindgen(getter, js_name = "messageTimeoutMs")]
-    pub fn message_timeout_ms(&self) -> u64 {
-        self.inner.message_timeout_ms
-    }
-
-    #[wasm_bindgen(setter, js_name = "messageTimeoutMs")]
-    pub fn set_message_timeout_ms(&mut self, value: u64) {
-        self.inner.message_timeout_ms = value;
-    }
-
-    #[wasm_bindgen(getter, js_name = "sendDoneOnExhaust")]
-    pub fn send_done_on_exhaust(&self) -> bool {
-        self.inner.send_done_on_exhaust
-    }
-
-    #[wasm_bindgen(setter, js_name = "sendDoneOnExhaust")]
-    pub fn set_send_done_on_exhaust(&mut self, value: bool) {
-        self.inner.send_done_on_exhaust = value;
-    }
 }
 
 /// Transport error for JS-implemented transports.
@@ -872,72 +711,6 @@ impl KvChangeSubscription {
     /// Merge another subscription into this one.
     #[cfg(feature = "sync")]
     pub fn merge(&mut self, other: KvChangeSubscription) {
-        let other_inner = other.inner;
-        let self_inner = std::mem::replace(&mut self.inner, other_inner.clone());
-        self.inner = self_inner.merge(other_inner);
-    }
-}
-
-/// Change subscription for push-based sync (SQL).
-/// Provides a stream of committed changes via `events()`.
-#[wasm_bindgen]
-pub struct SqlChangeSubscription {
-    inner: OfdbChangeSubscription,
-    /// Cached event from `wait_for_changes` to avoid consuming it.
-    #[allow(dead_code)]
-    cached_event: std::sync::Mutex<Option<JsChangeEvent>>,
-}
-
-impl SqlChangeSubscription {
-    pub(crate) fn new(inner: OfdbChangeSubscription) -> Self {
-        Self {
-            inner,
-            cached_event: std::sync::Mutex::new(None),
-        }
-    }
-}
-
-#[wasm_bindgen]
-impl SqlChangeSubscription {
-    /// Get the next change event from the stream.
-    /// Returns `null` when no more events are currently available.
-    /// Call again after awaiting `wait_for_changes()` to get new events.
-    #[cfg(feature = "sync")]
-    pub async fn next_event(&mut self) -> Option<JsChangeEvent> {
-        // Return cached event from wait_for_changes if available
-        if let Ok(mut cached) = self.cached_event.lock()
-            && let Some(event) = cached.take()
-        {
-            return Some(event);
-        }
-        let mut stream = self.inner.events();
-        let next = stream.next();
-        futures_util::pin_mut!(next);
-        next.as_mut()
-            .now_or_never()
-            .flatten()
-            .map(JsChangeEvent::from)
-    }
-
-    /// Wait for new changes to become available.
-    /// Returns `true` if new changes are available, `false` if the subscription is closed.
-    #[cfg(feature = "sync")]
-    pub async fn wait_for_changes(&mut self) -> bool {
-        match next_change(&mut self.inner).await {
-            Some(event) => {
-                // Cache the event for next_event to return
-                if let Ok(mut cached) = self.cached_event.lock() {
-                    *cached = Some(JsChangeEvent::from(event));
-                }
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Merge another subscription into this one.
-    #[cfg(feature = "sync")]
-    pub fn merge(&mut self, other: SqlChangeSubscription) {
         let other_inner = other.inner;
         let self_inner = std::mem::replace(&mut self.inner, other_inner.clone());
         self.inner = self_inner.merge(other_inner);
