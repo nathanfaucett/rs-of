@@ -206,10 +206,12 @@ mod tests {
 
     #[cfg(feature = "ofdb")]
     #[tokio::test]
-    async fn migration_applies_idempotently() {
+    async fn current_schema_initialization_is_idempotent() {
         let database = SqlDatabase::in_memory();
         let client = database.client();
-        up(&client).await.expect("first migration");
-        up(&client).await.expect("second migration (idempotent)");
+        up(&client).await.expect("first initialization");
+        up(&client)
+            .await
+            .expect("second initialization (idempotent)");
     }
 }
