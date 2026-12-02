@@ -209,49 +209,52 @@ pub async fn rebuild_table<T: KernelTransaction, R: RowCodec<T>>(
     Ok(())
 }
 
-pub async fn update_row<T: KernelTransaction, R: RowCodec<T>>(
-    transaction: &mut T,
-    codec: &R,
-    table: &str,
+// Keep nested index and schema futures out of caller poll frames.
+pub fn update_row<'a, T: KernelTransaction, R: RowCodec<T>>(
+    transaction: &'a mut T,
+    codec: &'a R,
+    table: &'a str,
     id: uuid::Uuid,
-    old: Option<&Row>,
-    new: Option<&Row>,
+    old: Option<&'a Row>,
+    new: Option<&'a Row>,
     enforce_unique: bool,
-) -> EngineResult<()> {
-    let schema = table_schema_for(transaction, codec, table, table.into()).await?;
-    if enforce_unique && let Some(row) = new {
-        validate_row(&schema, row)?;
-        if !schema_row_is_valid(&schema, id, row) {
-            return Err(EngineError::InvalidQuery(
-                "Primary key must match the row UUID",
-            ));
+) -> platform::BoxFuture<'a, EngineResult<()>> {
+    execution_stage(|| async move {
+        let schema = table_schema_for(transaction, codec, table, table.into()).await?;
+        if enforce_unique && let Some(row) = new {
+            validate_row(&schema, row)?;
+            if !schema_row_is_valid(&schema, id, row) {
+                return Err(EngineError::InvalidQuery(
+                    "Primary key must match the row UUID",
+                ));
+            }
         }
-    }
-    for (name, index) in indexes_for_table(transaction, codec, table, Some(&schema)).await? {
-        transaction.ensure_table(&name).await?;
-        if let Some(row) = old {
-            transaction
-                .remove_entry(
+        for (name, index) in indexes_for_table(transaction, codec, table, Some(&schema)).await? {
+            transaction.ensure_table(&name).await?;
+            if let Some(row) = old {
+                transaction
+                    .remove_entry(
+                        &name,
+                        &record_key(&index, id, &materialize_defaults(&schema, row.clone()))?,
+                    )
+                    .await?;
+            }
+            if let Some(row) = new {
+                insert_index_row(
+                    transaction,
+                    codec,
+                    &schema,
                     &name,
-                    &record_key(&index, id, &materialize_defaults(&schema, row.clone()))?,
+                    &index,
+                    id,
+                    row,
+                    enforce_unique,
                 )
                 .await?;
+            }
         }
-        if let Some(row) = new {
-            insert_index_row(
-                transaction,
-                codec,
-                &schema,
-                &name,
-                &index,
-                id,
-                row,
-                enforce_unique,
-            )
-            .await?;
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 async fn insert_index_row<T: KernelTransaction, R: RowCodec<T>>(
