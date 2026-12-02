@@ -236,7 +236,7 @@ mod tests {
     fn missing_table_reads_do_not_create_physical_tables() {
         use std::ops::Bound;
 
-        use futures::StreamExt;
+        use futures::{FutureExt, StreamExt};
         use redb::ReadableDatabase;
 
         let database = Arc::new(
@@ -249,7 +249,7 @@ mod tests {
             let mut changes = kernel.subscribe_changes().expect("subscription");
             // Consume initial events using the new events() API
             let mut events = changes.events();
-            while events.next().await.is_some() {}
+            while events.next().now_or_never().is_some() {}
             let reader = kernel.transaction().await.expect("read transaction");
             assert_eq!(
                 reader
@@ -281,7 +281,7 @@ mod tests {
             reader.commit().await.expect("commit read-only transaction");
             // No more events expected
             let mut events = changes.events();
-            assert!(events.next().await.is_none());
+            assert!(events.next().now_or_never().is_none());
         });
         assert_eq!(
             database
