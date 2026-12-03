@@ -10,7 +10,6 @@ export { sqlSyncNamespace } from "./sql-binding";
 export { activateSqlSync, createSqlNamedSync, startSqlResourceSync, } from "./sql-established-sync";
 export { createSqlFirstUpload } from "./sql-first-upload";
 export { createSqlMerge } from "./sql-merge";
-export { hasPendingSqlMerge } from "./sql-pending";
 export { createSqlRestore } from "./sql-restore";
 export { createSqlResourceSync, } from "./sql-sync-lifecycle";
 export { watchSqlNamedSync } from "./sql-watch";

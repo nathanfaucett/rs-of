@@ -1,3 +1,4 @@
+import { type SqlSyncDestination } from "./sql-binding";
 export type Pending = {
     namespace: string;
     creationKey: string;
@@ -10,9 +11,7 @@ export type Pending = {
     candidate: string;
     committed: boolean;
 };
-export declare const pendingKey: (databaseName: string) => string;
+export declare const pendingKey: (databaseName: string, destination: SqlSyncDestination, creationKey: string) => string;
 export declare function readPending(key: string): Pending | undefined;
-export declare function hasPendingSqlMerge(databaseName: string): boolean;
-export declare function requireNoPendingMerge(databaseName: string): void;
-export declare function requireNoPendingSqlOperation(databaseName: string): void;
+export declare function requireNoPendingMerge(key: string): void;
 //# sourceMappingURL=sql-pending.d.ts.map

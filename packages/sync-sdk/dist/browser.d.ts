@@ -5,7 +5,6 @@ export { sqlSyncNamespace, type VerifiedSqlSyncContext } from "./sql-binding";
 export { activateSqlSync, createSqlNamedSync, type NamedSqlSyncStorage, type SqlResourceSyncStatus, startSqlResourceSync, } from "./sql-established-sync";
 export { createSqlFirstUpload } from "./sql-first-upload";
 export { createSqlMerge, type SqlMergeApproval } from "./sql-merge";
-export { hasPendingSqlMerge } from "./sql-pending";
 export { createSqlRestore, type SqlRestoreApproval } from "./sql-restore";
 export { createSqlResourceSync, type SqlResourceSync, type SqlResourceSyncOptions, } from "./sql-sync-lifecycle";
 export { type SqlNamedSyncStatus, watchSqlNamedSync } from "./sql-watch";

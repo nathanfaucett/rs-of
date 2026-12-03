@@ -4,7 +4,7 @@ import { type StoreIdentity, SyncError } from "@ofsdk/storage-sync-client";
 import type { VerifiedSqlSyncContext } from "./sql-binding";
 import { createSqlFirstUpload } from "./sql-first-upload";
 import { createSqlMerge } from "./sql-merge";
-import { requireNoPendingSqlOperation } from "./sql-pending";
+import { pendingKey, requireNoPendingMerge } from "./sql-pending";
 import { createSqlRestore } from "./sql-restore";
 import {
   createSqlResourceSync,
@@ -28,6 +28,9 @@ export async function activateSqlSync(
   }
 ): Promise<SqlResourceSync> {
   const { storage, checkActive } = context;
+  const databaseName = database.storageName;
+  const recoveryKey =
+    databaseName === undefined ? undefined : pendingKey(databaseName, context, creationKey);
   const requireActive = () => {
     if (signal?.aborted || !checkActive())
       throw new SyncError("cancelled", "Sign-in session ended");
@@ -54,15 +57,10 @@ export async function activateSqlSync(
       tokenProvider: (signal) =>
         storageAccess.getStorageToken("storage:sync", ["read", "write"], signal),
       async runExclusive(run, signal) {
-        await navigator.locks.request(
-          `${database.storageName}:storage-binding`,
-          { signal },
-          async () => {
-            if (database.storageName !== undefined)
-              requireNoPendingSqlOperation(database.storageName);
-            await run();
-          }
-        );
+        await navigator.locks.request(`${databaseName}:storage-binding`, { signal }, async () => {
+          if (recoveryKey !== undefined) requireNoPendingMerge(recoveryKey);
+          await run();
+        });
       },
     }
   );
@@ -198,23 +196,9 @@ export async function createSqlNamedSync(
   const pending = merge.pending();
   let restored = false;
 
-  if (pending?.status === "merge-different-account")
-    throw new Error("A Storage merge is pending for a different namespace.");
-  if (pending?.canRetry) {
+  if (pending) {
     await merge.retry(database, signal);
     restored = true;
-  } else if (pending) {
-    await merge.resolve(database, signal);
-    active();
-    return createSqlNamedSync(database, context, storage, {
-      creationKey,
-      databaseName,
-      name,
-      records,
-      validate,
-      ...(signal && { signal }),
-      ...(onStatus && { onStatus }),
-    });
   } else if (await database.initialRestoreIsEligible()) {
     const restore = await createSqlRestore(context, storage, options).review(signal);
     if (!restore) return { restored: false };

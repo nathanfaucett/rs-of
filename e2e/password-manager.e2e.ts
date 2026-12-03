@@ -130,9 +130,16 @@ test("a first vault syncs after an empty start and opens in a fresh browser", as
 }) => {
   const name = "First synced vault";
   const password = "synthetic-first-vault-password";
-  await requestConsent(page);
-  await page.getByRole("button", { name: "Allow", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+  async function signInWithConsentIfNeeded(target: Page) {
+    await signInToSync(target);
+    const allow = target.getByRole("button", { name: "Allow", exact: true });
+    const vaultScreen = target.getByRole("button", { name: "Create new vault", exact: true });
+    await expect(allow.or(vaultScreen)).toBeVisible();
+    if (await allow.isVisible()) await allow.click();
+    await expect(target).toHaveURL(`${passwordManagerURL}/`);
+    await expect(target.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+  }
+  await signInWithConsentIfNeeded(page);
   await expect(page.getByText("Sync status: Local only", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Create new vault", exact: true }).click();
   await page.getByLabel("Vault name", { exact: true }).fill(name);
@@ -143,8 +150,7 @@ test("a first vault syncs after an empty start and opens in a fresh browser", as
 
   const fresh = await browser.newPage();
   try {
-    await requestConsent(fresh);
-    await fresh.getByRole("button", { name: "Allow", exact: true }).click();
+    await signInWithConsentIfNeeded(fresh);
     await fresh.getByRole("button", { name: new RegExp(name) }).click();
     await fresh.getByLabel("Master password", { exact: true }).fill(password);
     await fresh.getByRole("button", { name: "Unlock", exact: true }).click();

@@ -51,7 +51,8 @@ registers only after approval. The local database stores no User, Application, o
 Resource binding. A later sign-in resolves the same local database name in that
 session's namespace. Pass an abort signal and a synchronous session fence so stale
 work stops on sign-out. An unresolved publication blocks a competing upload,
-restore, merge, or established exchange. Upload never activates sync or closes
+restore, merge, or established exchange only for the same local database and
+named destination. Upload never activates sync or closes
 the caller's database.
 
 For fresh restore, use `createSqlRestore` with the same verified context, scoped
@@ -76,12 +77,14 @@ history or changes the live databases.
 
 Approval checks the reviewed Resource and revisions before guarded compare-publish.
 Each candidate send is fenced against later local IndexedDB commits, including from another tab.
-Only the exact verified receipt permits atomic local publication of history. Use `pending()` to inspect the outcome and
-`retry()` to resume after reload in the same destination. A fresh login to that
-destination may use `resolve()` to confirm publication or cancel that exact
-operation without sending history. An absent receipt alone does not cancel it.
-Pending metadata has one unversioned format; older records are neither read nor
-migrated. Merge never activates sync or closes the caller's database.
+Only the exact Storage receipt and the original local history revision permit
+local publication. Use `pending()` to inspect the outcome and `retry()` to check
+the receipt and finish the local save for the same login and Resource. Recovery
+never resends history. A replacement login cannot replay or clear the operation.
+If Storage cannot confirm the receipt or local history has changed, the SDK
+reports an error and keeps the candidate. Other named destinations continue to
+sync. The SDK does not read, migrate, or delete old recovery records or staged
+candidates. Merge never activates sync or closes the caller's database.
 
 `createSqlResourceSync` remains available as the lower-level exchange lifecycle
 for callers that already have a Resource identity. It opens no local database

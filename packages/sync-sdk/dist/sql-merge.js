@@ -25,7 +25,7 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
     const { issuer, storage, application, subject, clientId, loginState, checkActive } = context;
     const destination = { issuer, storage, application, subject };
     const namespace = sqlSyncNamespace(destination);
-    const key = pendingKey(databaseName);
+    const key = pendingKey(databaseName, destination, creationKey);
     const lock = `${databaseName}:storage-binding`;
     const matches = (pending) => pending.namespace === namespace && pending.creationKey === creationKey;
     const owns = (pending) => matches(pending) && pending.loginState === loginState && pending.clientId === clientId;
@@ -45,7 +45,6 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
         if (database.storageName !== databaseName)
             throw new Error("This merge is for a different local database.");
         return navigator.locks.request(lock, signal ? { signal } : {}, async () => {
-            requireActive(signal);
             requireActive(signal);
             return action();
         });
@@ -149,58 +148,52 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
         expected: decode(pending.remote),
         candidate: decode(pending.candidate),
     });
-    async function checkReceipt(pending, signal) {
+    async function confirmReceipt(pending, signal) {
+        if ((await find(signal))?.id !== pending.id)
+            throw new Error("The remote Resource changed. The saved merge candidate was kept.");
         const { client, attach } = connection(pending.id, true, signal);
         const committed = await client.checkPublication({
             ...attach,
             publication: publication(pending),
         });
         requireActive(attach.signal);
-        if (pending.committed && !committed)
-            throw new Error("The prior Storage receipt is no longer available. No history was sent.");
-        if (committed && !pending.committed)
+        if (!committed)
+            throw new Error("Storage did not confirm the exact merge receipt. The saved candidate was kept.");
+        if (!pending.committed)
             save({ ...pending, committed });
-        return committed;
     }
-    async function publish(database, pending, stage, committed, signal) {
-        const tuple = publication(pending);
-        await requireLocal(database, pending.local, committed);
-        requireActive(signal);
-        if (!committed) {
-            const { client, attach } = connection(pending.id, true, signal);
-            const session = await client.attachComparePublish({
-                ...attach,
-                publication: tuple,
-            });
-            try {
-                const sendReviewed = await database.fenceHistorySends(() => requireLocal(database, pending.local));
-                await exchangeHistory(stage, session, attach.checkActive, (bytes) => sendReviewed(() => {
-                    requireActive(attach.signal);
-                    session.send(bytes);
-                }));
-                await session.waitForPublish();
-                requireActive(attach.signal);
-                save({ ...pending, committed: true });
-            }
-            finally {
-                session.close();
-            }
-        }
+    async function publishRemote(pending, stage, database, signal) {
+        const { client, attach } = connection(pending.id, true, signal);
+        const session = await client.attachComparePublish({
+            ...attach,
+            publication: publication(pending),
+        });
         try {
-            await database.publishLocalHistory(stage, decode(pending.local), tuple.candidate, undefined, () => active(signal));
+            const sendReviewed = await database.fenceHistorySends(() => requireLocal(database, pending.local));
+            await exchangeHistory(stage, session, attach.checkActive, (bytes) => sendReviewed(() => {
+                requireActive(attach.signal);
+                session.send(bytes);
+            }));
+            await session.waitForPublish();
+            requireActive(attach.signal);
+            save({ ...pending, committed: true });
+        }
+        finally {
+            session.close();
+        }
+    }
+    async function publishLocal(database, pending, stage, signal) {
+        await requireLocal(database, pending.local, true);
+        requireActive(signal);
+        try {
+            await database.publishLocalHistory(stage, decode(pending.local), decode(pending.candidate), undefined, () => active(signal));
         }
         catch (cause) {
             requireActive(signal);
             await requireLocal(database, pending.local, true);
             throw new Error("Storage committed the merge, but the local merge was not saved. Retry the pending merge.", { cause });
         }
-        try {
-            localStorage.removeItem(key);
-        }
-        catch {
-            // The local publication marker is committed and takes precedence over pending metadata.
-            return;
-        }
+        localStorage.removeItem(key);
         indexedDB.deleteDatabase(`ofdb:sql:${candidateName(key, pending.operation)}`);
     }
     return {
@@ -208,13 +201,11 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
             const pending = readPending(key);
             if (!pending)
                 return;
-            return matches(pending)
-                ? {
-                    status: "pending-merge",
-                    committed: pending.committed,
-                    canRetry: owns(pending),
-                }
-                : { status: "merge-different-account" };
+            return {
+                status: "pending-merge",
+                committed: pending.committed,
+                canRetry: owns(pending),
+            };
         },
         async review(database, signal) {
             return run(database, signal, async () => {
@@ -268,7 +259,9 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
                                             committed: false,
                                         };
                                         await retain(pending, stage, signal);
-                                        await publish(database, pending, stage, false, signal);
+                                        await requireLocal(database, pending.local);
+                                        await publishRemote(pending, stage, database, signal);
+                                        await publishLocal(database, pending, stage, signal);
                                     });
                                 }
                                 finally {
@@ -293,46 +286,14 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
                 const pending = readPending(key);
                 if (!pending || !owns(pending))
                     throw new Error("This sign-in cannot retry the pending merge.");
-                let committed = await checkReceipt(pending, signal);
-                await requireLocal(database, pending.local, committed);
-                if (!committed) {
-                    try {
-                        await requireRemote(pending.id, pending.remote, signal);
-                    }
-                    catch (cause) {
-                        // An earlier compare can commit between the receipt check and the Pull.
-                        if (!(cause instanceof SyncError && cause.code === "destination-changed") ||
-                            !(await checkReceipt(pending, signal)))
-                            throw cause;
-                        committed = true;
-                    }
-                }
+                await confirmReceipt(pending, signal);
                 const stage = await reopen(pending);
                 try {
-                    await publish(database, pending, stage, committed, signal);
+                    await publishLocal(database, pending, stage, signal);
                 }
                 finally {
                     stage.close();
                 }
-            });
-        },
-        async resolve(database, signal) {
-            return run(database, signal, async () => {
-                const pending = readPending(key);
-                if (!pending || !matches(pending))
-                    throw new Error("This account cannot resolve the pending merge.");
-                const { client, attach } = connection(pending.id, true, signal);
-                const committed = await client.resolvePublication({
-                    ...attach,
-                    publication: publication(pending),
-                });
-                requireActive(attach.signal);
-                if (pending.committed && !committed)
-                    throw new Error("The prior Storage receipt is no longer available. No history was sent.");
-                // Keep the exact resolved tuple and its private candidate, but free the active slot.
-                localStorage.setItem(candidateName(key, pending.operation), JSON.stringify({ ...pending, committed }));
-                localStorage.removeItem(key);
-                return committed;
             });
         },
     };

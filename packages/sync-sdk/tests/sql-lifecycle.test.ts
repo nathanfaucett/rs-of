@@ -17,6 +17,7 @@ import {
   BrowserSyncSDK,
   createSqlFirstUpload,
   createSqlMerge,
+  createSqlNamedSync,
   createSqlResourceSync,
   createSqlRestore,
   sqlSyncNamespace,
@@ -271,145 +272,6 @@ it("reviews without network and refuses a denied lookup or unrelated Resource wi
   }
 });
 
-it.each(["pending merge"])(
-  "interlocks SDK operations before contacting Storage: %s",
-  async (scenario) => {
-    vi.stubGlobal("indexedDB", indexedDB);
-    const databaseName = `sdk-interlock-${scenario}`;
-    const lock = `${databaseName}:storage-binding`;
-    const receiptKey = `${lock}:upload-receipt`;
-    const mergeKey = `${lock}:pending-merge`;
-    let locked = false;
-    let blocked = false;
-    const includeOwnedReceipt = false;
-    vi.stubGlobal("navigator", {
-      locks: {
-        async request(key: string, _options: unknown, run: () => unknown) {
-          if (key !== lock) return run();
-          locked = true;
-          try {
-            return await run();
-          } finally {
-            locked = false;
-          }
-        },
-      },
-    });
-    const context = {
-      issuer: "https://node.test/idp",
-      storage: "https://node.test/storage",
-      application: "app",
-      subject: "user",
-      clientId: "client",
-      loginState: "login",
-      checkActive: () => true,
-    };
-    const id = "11111111-1111-1111-1111-111111111111";
-    const binding = {
-      namespace: sqlSyncNamespace(context),
-      id,
-      confirmationId: "receipt",
-      verification: [] as [],
-    };
-    const settings = { databaseName, creationKey: "key", name: "label" };
-    const catalog = {
-      findSqlDatabaseByCreationKey: vi.fn(async () => ({ id })),
-      listSqlDatabases: vi.fn(async () => [{ id }]),
-      ensureDatabase: vi.fn(),
-      getStorageToken: vi.fn(),
-    };
-    const merge = createSqlMerge(context, catalog, {
-      ...settings,
-      records: [],
-      validate: vi.fn(),
-    });
-    const restore = createSqlRestore(context, catalog, settings);
-    const upload = createSqlFirstUpload(context, catalog, settings);
-    const receipt =
-      scenario === "corrupt receipt"
-        ? "{"
-        : JSON.stringify({
-            binding,
-            loginState: "previous-login",
-            clientId: context.clientId,
-            creationKey: settings.creationKey,
-          });
-    const getItem = vi.fn((key: string) => {
-      if (!blocked) return null;
-      expect(locked).toBe(true);
-      if (scenario === "pending merge") {
-        if (key === receiptKey && includeOwnedReceipt)
-          return JSON.stringify({
-            binding,
-            loginState: context.loginState,
-            clientId: context.clientId,
-            creationKey: settings.creationKey,
-          });
-        return key === mergeKey
-          ? JSON.stringify({
-              namespace: binding.namespace,
-              id,
-              operation: id,
-              loginState: "previous-login",
-              clientId: context.clientId,
-              creationKey: settings.creationKey,
-              local: "0".repeat(64),
-              remote: "1".repeat(64),
-              candidate: "2".repeat(64),
-              committed: false,
-            })
-          : null;
-      }
-      if (key !== receiptKey) return null;
-      if (scenario === "unreadable receipt") throw new DOMException("test", "SecurityError");
-      return receipt;
-    });
-    const removeItem = vi.fn();
-    vi.stubGlobal("localStorage", { getItem, removeItem });
-    const writes = supportBindingWrites();
-    const database = await Database.open(databaseName);
-    const client = database.client();
-    try {
-      const review = await restore.review();
-      if (!review) throw new Error("Expected restore review");
-      catalog.findSqlDatabaseByCreationKey.mockClear();
-      blocked = true;
-      await expect(review.approve(database)).rejects.toThrow(/pending|receipt/i);
-      await expect(restore.review()).rejects.toThrow(/pending|receipt/i);
-      await client.executeRaw("CREATE TABLE items (id UUID PRIMARY KEY)");
-      await expect(upload.approve(database)).rejects.toThrow(/pending|receipt/i);
-      await expect(database.initialRestoreTag()).resolves.toBeUndefined();
-      await expect(merge.review(database)).rejects.toThrow(/pending|receipt/i);
-      expect(
-        await database.replaceInitialRestoreTag(
-          undefined,
-          new TextEncoder().encode(JSON.stringify({ ...binding, confirmationId: "already-bound" }))
-        )
-      ).toBe(true);
-      const sync = await activateSqlSync(database, context, catalog, {
-        creationKey: settings.creationKey,
-      });
-      try {
-        await expect(sync.sync()).rejects.toThrow(/pending|receipt/i);
-      } finally {
-        await sync.close();
-      }
-      expect(catalog.findSqlDatabaseByCreationKey).toHaveBeenCalledExactlyOnceWith(
-        settings.creationKey,
-        undefined
-      );
-      expect(catalog.listSqlDatabases).not.toHaveBeenCalled();
-      expect(catalog.ensureDatabase).not.toHaveBeenCalled();
-      expect(catalog.getStorageToken).not.toHaveBeenCalled();
-    } finally {
-      client.close();
-      database.close();
-      writes.mockRestore();
-      vi.unstubAllGlobals();
-    }
-  }
-);
-
 function supportBindingWrites(failWrite: (name: string) => boolean = () => false) {
   const put = IDBObjectStore.prototype.put;
   return vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
@@ -484,7 +346,15 @@ it("resolves the named Resource from the current namespace without trusting loca
       checkActive: () => true,
       localTag: Uint8Array.of(42),
     };
-    vi.stubGlobal("localStorage", { getItem: () => null });
+    const legacyKey = `${name}:storage-binding:pending-merge`;
+    const legacyCandidate = await Database.open(`${legacyKey}:old-operation`);
+    const marker = new TextEncoder().encode("retired candidate");
+    await legacyCandidate.replaceInitialRestoreTag(undefined, marker);
+    legacyCandidate.close();
+    const legacy = new Map([[legacyKey, "unreadable retired metadata"]]);
+    const getItem = vi.fn((key: string) => legacy.get(key) ?? null);
+    const removeItem = vi.fn((key: string) => legacy.delete(key));
+    vi.stubGlobal("localStorage", { getItem, removeItem });
     vi.stubGlobal("WebSocket", StalledSocket);
     storage.getStorageToken.mockResolvedValueOnce("verified-token");
     const sync = await activateSqlSync(
@@ -504,6 +374,14 @@ it("resolves the named Resource from the current namespace without trusting loca
       void initial.catch(() => {});
       await vi.waitFor(() => expect(StalledSocket.latest.sent.length).toBeGreaterThan(2));
       expect(StalledSocket.latest.url).toBe("wss://node.test/prefix/storage/sync/ws");
+      expect(getItem).not.toHaveBeenCalledWith(legacyKey);
+      expect(removeItem).not.toHaveBeenCalled();
+      const retained = await Database.open(`${legacyKey}:old-operation`);
+      try {
+        await expect(retained.initialRestoreTag()).resolves.toEqual(marker);
+      } finally {
+        retained.close();
+      }
       StalledSocket.latest.close();
       await expect(initial).rejects.toThrow();
       expect(storage.getStorageToken).toHaveBeenCalledExactlyOnceWith(
@@ -659,10 +537,11 @@ it("does not connect or guess another Resource when the merge key is absent", as
 it.each([
   "lost receipt",
   "receipt absent",
-  "interrupted before compare",
+  "changed local revision",
+  "changed Resource",
   "edit during compare handshake",
   "failed local save",
-] as const)("keeps one reviewed operation through reload and %s", async (fault) => {
+] as const)("guards publication recovery after %s", async (fault) => {
   const metadata = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => metadata.get(key) ?? null,
@@ -679,7 +558,6 @@ it.each([
   let local = await Database.open(databaseName);
   const remote = await Database.inMemory();
   const compared = await Database.inMemory();
-  let stale: Database | undefined;
   const writes = supportBindingWrites();
   const publishLocal = vi.spyOn(local, "publishLocalHistory");
   if (fault === "failed local save")
@@ -753,29 +631,18 @@ it.each([
         if (intent === undefined) throw new Error("Missing sync intent");
         intents.push(intent);
         const tuple = payload.slice(-81);
-        if (intent === 13 || intent === 15) {
+        if (intent === 13) {
           outcomes.push(tuple);
           this.receive(fixtures.acceptBidirectional);
           this.receive(
-            intent === 13
-              ? committed
-                ? fixtures.publicationFound
-                : fixtures.publicationNotFound
-              : committed
-                ? fixtures.resolutionPublished
-                : fixtures.resolutionCancelled
+            committed && fault !== "receipt absent"
+              ? fixtures.publicationFound
+              : fixtures.publicationNotFound
           );
           return;
         }
         if (intent === 11) {
           compares.push(tuple);
-          if (
-            (fault === "receipt absent" || fault === "interrupted before compare") &&
-            compares.length === 1
-          ) {
-            this.close();
-            return;
-          }
         } else if (intent !== 9) throw new Error(`Unexpected sync intent ${intent}`);
         this.receive(intent === 9 ? fixtures.acceptPull : fixtures.acceptBidirectional);
         const reader = this.inbox.readable.getReader();
@@ -809,7 +676,7 @@ it.each([
               committed = true;
               const message = unframe(bytes(fixtures.comparePublished).buffer, MAX_FRAME_BYTES);
               message.set(tuple, 1);
-              if (fault === "lost receipt") this.close();
+              if (fault !== "failed local save" && compares.length === 1) this.close();
               else this.receiveBytes(frame(message));
             }
           })
@@ -830,17 +697,6 @@ it.each([
       try {
         await client.executeRaw("CREATE TABLE items (id UUID PRIMARY KEY, value TEXT)");
         await client.executeRaw("INSERT INTO items (value) VALUES (?)", [{ type: "text", value }]);
-      } finally {
-        client.close();
-      }
-    }
-    if (fault === "interrupted before compare") {
-      const client = local.client();
-      try {
-        await client.executeRaw("INSERT INTO items (value) VALUES ('later deleted')");
-        stale = await local.stageHistory(local, settings.records);
-        expect(await values(stale)).toContain("later deleted");
-        await client.executeRaw("DELETE FROM items WHERE value = 'later deleted'");
       } finally {
         client.close();
       }
@@ -883,7 +739,9 @@ it.each([
       expect(committed).toBe(false);
       expect(await values(local)).toEqual(["concurrent edit", "local"]);
       expect(await local.initialRestoreTag()).toBeUndefined();
-      await expect(newMerge({ loginState: "fresh" }).resolve(local)).resolves.toBe(false);
+      await expect(newMerge().retry(local)).rejects.toThrow(/receipt/i);
+      expect(intents).toEqual([9, 9, 9, 11, 13]);
+      expect(newMerge().pending()).toBeDefined();
       return;
     }
     await expect(approved.approve(local)).rejects.toThrow();
@@ -896,51 +754,91 @@ it.each([
       canRetry: false,
       committed: fault === "failed local save",
     });
-    expect(newMerge({ subject: "other" }).pending()).toEqual({
-      status: "merge-different-account",
-    });
+    const other = { ...context, subject: "other" };
+    expect(newMerge(other).pending()).toBeUndefined();
+    const otherKey = { ...settings, creationKey: "other-key" };
+    expect(createSqlMerge(context, catalog, otherKey).pending()).toBeUndefined();
+    // A replacement login must not send history or cancel the retained operation.
     await expect(fresh.retry(local)).rejects.toThrow("cannot retry");
     await expect(fresh.review(local)).rejects.toThrow("Resolve the pending merge first");
+    const namedStorage = { ...catalog, ensureDatabase: vi.fn() };
+    await expect(
+      createSqlNamedSync(local, { ...context, loginState: "fresh" }, namedStorage, {
+        ...settings,
+        name: "label",
+      })
+    ).rejects.toThrow(/sign-in|pending merge/i);
     expect(intents).toEqual([9, 9, 9, 11]);
-    const [record] = metadata.entries();
-    if (!record) throw new Error("Missing pending merge metadata");
-    const [key, raw] = record;
-    metadata.set(key, JSON.stringify({ ...JSON.parse(raw), version: 1 }));
-    await expect(newMerge().review(local)).rejects.toThrow("Invalid pending merge");
-    expect(intents).toEqual([9, 9, 9, 11]);
-    metadata.set(key, raw);
-    if (fault === "receipt absent") {
-      await expect(fresh.resolve(local)).resolves.toBe(false);
-      expect(intents).toEqual([9, 9, 9, 11, 15]);
-      expect(fresh.pending()).toBeUndefined();
+    if (fault === "lost receipt") {
+      await expect(
+        createSqlFirstUpload(context, namedStorage, { ...settings, name: "label" }).approve(local)
+      ).rejects.toThrow(/pending merge/i);
+      await expect(createSqlRestore(context, catalog, settings).review()).rejects.toThrow(
+        /pending merge/i
+      );
+      const blocked = await activateSqlSync(local, context, catalog, settings);
+      try {
+        await expect(blocked.sync()).rejects.toThrow(/pending merge/i);
+      } finally {
+        await blocked.close();
+      }
+      expect(intents).toEqual([9, 9, 9, 11]);
+    }
+    if (fault === "changed local revision") {
+      const client = local.client();
+      try {
+        await client.executeRaw("INSERT INTO items (value) VALUES ('new edit')");
+      } finally {
+        client.close();
+      }
+      await expect(newMerge().retry(local)).rejects.toThrow(/browser changed/i);
+      expect(await values(local)).toEqual(["local", "new edit"]);
+      expect(newMerge().pending()).toBeDefined();
+    } else if (fault === "changed Resource") {
+      catalog.findSqlDatabaseByCreationKey.mockResolvedValueOnce({
+        id: "22222222-2222-2222-2222-222222222222",
+        name: "Replacement Resource",
+      });
+      await expect(newMerge().retry(local)).rejects.toThrow(/Resource changed/i);
       expect(await values(local)).toEqual(["local"]);
-      expect(committed).toBe(false);
+      expect(newMerge().pending()).toBeDefined();
+      expect(intents).toEqual([9, 9, 9, 11]);
+      const otherStorage = {
+        ...namedStorage,
+        findSqlDatabaseByCreationKey: vi.fn(async () => ({
+          id: "33333333-3333-3333-3333-333333333333",
+        })),
+      };
+      const result = await createSqlNamedSync(local, other, otherStorage, {
+        ...settings,
+        name: "label",
+      });
+      await result.sync?.close();
+      expect(result.restored).toBe(true);
+      expect(await values(local)).toEqual(["local", "remote"]);
+      expect(compares).toHaveLength(2);
+      expect(compares[1]).not.toEqual(compares[0]);
+      expect(outcomes).toEqual([]);
+      expect(newMerge().pending()).toBeDefined();
+      return;
+    } else if (fault === "receipt absent") {
+      await expect(newMerge().retry(local)).rejects.toThrow(/receipt/i);
+      expect(await values(local)).toEqual(["local"]);
+      expect(newMerge().pending()).toBeDefined();
     } else {
       await expect(newMerge().retry(local)).resolves.toBeUndefined();
-      const replay = fault === "interrupted before compare";
-      expect(intents).toEqual(replay ? [9, 9, 9, 11, 13, 9, 11] : [9, 9, 9, 11, 13]);
-      if (replay) expect(compares[1]).toEqual(compares[0]);
+      expect(newMerge().pending()).toBeUndefined();
       expect(await values(local)).toEqual(["local", "remote"]);
       expect(await values(compared)).toEqual(["local", "remote"]);
-      if (stale) {
-        for (const owner of [local, compared]) {
-          const replayed = await owner.stageHistory(stale, settings.records);
-          try {
-            expect(await values(replayed)).toEqual(["local", "remote"]);
-          } finally {
-            replayed.close();
-          }
-        }
-      }
       await expect(local.initialRestoreTag()).resolves.toBeUndefined();
     }
+    expect(intents).toEqual([9, 9, 9, 11, 13]);
     expect(outcomes).toEqual([compares[0]]);
   } finally {
     writes.mockRestore();
     local.close();
     remote.close();
     compared.close();
-    stale?.close();
     vi.unstubAllGlobals();
   }
 });

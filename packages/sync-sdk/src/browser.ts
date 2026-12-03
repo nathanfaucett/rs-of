@@ -28,7 +28,6 @@ export {
 export { createSqlFirstUpload } from "./sql-first-upload";
 export { createSqlMerge, type SqlMergeApproval } from "./sql-merge";
 
-export { hasPendingSqlMerge } from "./sql-pending";
 export { createSqlRestore, type SqlRestoreApproval } from "./sql-restore";
 export {
   createSqlResourceSync,

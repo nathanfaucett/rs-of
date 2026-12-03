@@ -2,7 +2,7 @@ import { Database } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
 import { SyncError } from "@ofsdk/storage-sync-client";
 import type { SqlSyncDestination, VerifiedSqlSyncContext } from "./sql-binding";
-import { requireNoPendingSqlOperation } from "./sql-pending";
+import { pendingKey, requireNoPendingMerge } from "./sql-pending";
 import { createSqlResourceSync } from "./sql-sync-lifecycle";
 
 type RestoreStorage = Pick<StorageClient, "findSqlDatabaseByCreationKey" | "getStorageToken">;
@@ -37,6 +37,7 @@ export function createSqlRestore(
 ) {
   const { issuer, storage, application, subject, checkActive } = context;
   const source = { issuer, storage, application, subject };
+  const key = pendingKey(databaseName, context, creationKey);
   const replicaLock = `${databaseName}:storage-binding`;
 
   function requireActive(signal?: AbortSignal) {
@@ -55,7 +56,7 @@ export function createSqlRestore(
     async review(signal?: AbortSignal): Promise<SqlRestoreApproval | undefined> {
       const resource = await navigator.locks.request(replicaLock, signal ? { signal } : {}, () => {
         requireActive(signal);
-        requireNoPendingSqlOperation(databaseName);
+        requireNoPendingMerge(key);
         return find(signal);
       });
       if (!resource) return;
@@ -68,7 +69,7 @@ export function createSqlRestore(
           await navigator.locks.request(replicaLock, { signal }, async () => {
             requireActive(signal);
             await requirePristine(database);
-            requireNoPendingSqlOperation(databaseName);
+            requireNoPendingMerge(key);
             if ((await find(signal))?.id !== id)
               throw new Error("The remote Resource changed. Find it again before restoring.");
 

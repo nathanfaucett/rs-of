@@ -1,6 +1,6 @@
 import { Database } from "@ofsdk/sql";
 import { SyncError } from "@ofsdk/storage-sync-client";
-import { requireNoPendingSqlOperation } from "./sql-pending";
+import { pendingKey, requireNoPendingMerge } from "./sql-pending";
 import { createSqlResourceSync } from "./sql-sync-lifecycle";
 async function requirePristine(database) {
     if (!(await database.initialRestoreIsEligible()))
@@ -10,6 +10,7 @@ async function requirePristine(database) {
 export function createSqlRestore(context, storageAccess, { creationKey, databaseName, validate, }) {
     const { issuer, storage, application, subject, checkActive } = context;
     const source = { issuer, storage, application, subject };
+    const key = pendingKey(databaseName, context, creationKey);
     const replicaLock = `${databaseName}:storage-binding`;
     function requireActive(signal) {
         if (signal?.aborted || !checkActive())
@@ -25,7 +26,7 @@ export function createSqlRestore(context, storageAccess, { creationKey, database
         async review(signal) {
             const resource = await navigator.locks.request(replicaLock, signal ? { signal } : {}, () => {
                 requireActive(signal);
-                requireNoPendingSqlOperation(databaseName);
+                requireNoPendingMerge(key);
                 return find(signal);
             });
             if (!resource)
@@ -39,7 +40,7 @@ export function createSqlRestore(context, storageAccess, { creationKey, database
                     await navigator.locks.request(replicaLock, { signal }, async () => {
                         requireActive(signal);
                         await requirePristine(database);
-                        requireNoPendingSqlOperation(databaseName);
+                        requireNoPendingMerge(key);
                         if ((await find(signal))?.id !== id)
                             throw new Error("The remote Resource changed. Find it again before restoring.");
                         const canApply = () => !signal.aborted && checkActive();

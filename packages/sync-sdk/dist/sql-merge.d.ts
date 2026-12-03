@@ -23,14 +23,9 @@ export declare function createSqlMerge(context: VerifiedSqlSyncContext, storageA
         readonly status: "pending-merge";
         readonly committed: boolean;
         readonly canRetry: boolean;
-    } | {
-        readonly status: "merge-different-account";
-        readonly committed?: never;
-        readonly canRetry?: never;
     } | undefined;
     review(database: Database, signal?: AbortSignal): Promise<SqlMergeApproval | undefined>;
     retry(database: Database, signal?: AbortSignal): Promise<void>;
-    resolve(database: Database, signal?: AbortSignal): Promise<boolean>;
 };
 export {};
 //# sourceMappingURL=sql-merge.d.ts.map

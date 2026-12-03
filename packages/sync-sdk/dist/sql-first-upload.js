@@ -1,5 +1,5 @@
 import { SyncError } from "@ofsdk/storage-sync-client";
-import { requireNoPendingMerge } from "./sql-pending";
+import { pendingKey, requireNoPendingMerge } from "./sql-pending";
 import { createSqlResourceSync } from "./sql-sync-lifecycle";
 /** Capture a verified login and a destination for explicit approval. No I/O occurs here. */
 export function createSqlFirstUpload(context, storageAccess, { creationKey, name, databaseName, allowExisting = false, }) {
@@ -11,6 +11,7 @@ export function createSqlFirstUpload(context, storageAccess, { creationKey, name
         subject,
         name,
     });
+    const key = pendingKey(databaseName, context, creationKey);
     const replicaLock = `${databaseName}:storage-binding`;
     function requireDatabase(database) {
         if (database.storageName !== databaseName)
@@ -26,7 +27,7 @@ export function createSqlFirstUpload(context, storageAccess, { creationKey, name
             await navigator.locks.request(replicaLock, { signal }, async () => {
                 requireDatabase(database);
                 requireActive(signal);
-                requireNoPendingMerge(databaseName);
+                requireNoPendingMerge(key);
                 if (await database.initialRestoreIsEligible())
                     throw new Error("There is no local database to upload.");
                 requireActive(signal);

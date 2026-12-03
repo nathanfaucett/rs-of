@@ -1,5 +1,6 @@
+import { sqlSyncNamespace } from "./sql-binding";
 const nonempty = (value) => typeof value === "string" && value.length > 0;
-export const pendingKey = (databaseName) => `${databaseName}:storage-binding:pending-merge`;
+export const pendingKey = (databaseName, destination, creationKey) => `of:sql:publication:${JSON.stringify([databaseName, sqlSyncNamespace(destination), creationKey])}`;
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const hash = /^[\da-f]{64}$/;
 export function readPending(key) {
@@ -25,15 +26,8 @@ export function readPending(key) {
     }
     throw new Error("Invalid pending merge. Your data is still local.");
 }
-export function hasPendingSqlMerge(databaseName) {
-    return readPending(pendingKey(databaseName)) !== undefined;
-}
-export function requireNoPendingMerge(databaseName) {
-    if (hasPendingSqlMerge(databaseName))
-        throw new Error("Resolve the pending merge first.");
-}
-export function requireNoPendingSqlOperation(databaseName) {
-    if (hasPendingSqlMerge(databaseName))
+export function requireNoPendingMerge(key) {
+    if (readPending(key))
         throw new Error("Resolve the pending merge first.");
 }
 //# sourceMappingURL=sql-pending.js.map
