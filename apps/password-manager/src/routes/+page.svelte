@@ -1,6 +1,5 @@
 <script lang="ts">
 import { Eye, EyeOff } from "@lucide/svelte";
-import { BindingSaveError, SyncError } from "@ofsdk/sync-sdk/browser";
 import { isRedirect } from "@sveltejs/kit";
 import { onMount } from "svelte";
 import { resolve } from "$app/paths";
@@ -8,11 +7,11 @@ import { authState } from "$lib/auth/auth.svelte";
 import { syncStateModule } from "$lib/shared/state/sync.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
+import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 import RestoreBackup from "$lib/vault/RestoreBackup.svelte";
 import type { VaultIdentity } from "$lib/vault/vault";
 
 const minimumPasswordLength = 8;
-
 let password = $state("");
 let confirmPassword = $state("");
 let showPassword = $state(false);
@@ -20,110 +19,11 @@ let vaultName = $state("");
 let error = $state("");
 let busy = $state(false);
 let notice = $state("");
-let review = $state.raw<{ session: Session; destination: ReturnType<typeof syncStateModule.reviewFirstUpload> }>();
-const currentReview = $derived(review?.session === authState.session ? review : undefined);
-let uploadError = $state("");
-type Session = NonNullable<typeof authState.session>;
-type RestoreInspection = NonNullable<Awaited<ReturnType<typeof syncStateModule.inspectRestore>>>;
-let restoreCandidate = $state.raw<RestoreInspection & { session: Session }>();
-const currentCandidate = $derived(restoreCandidate?.session === authState.session ? restoreCandidate : undefined);
-$effect(() => {
-    const candidate = currentCandidate;
-    if (candidate?.mode === "merge") return candidate.approval.decline;
-    return undefined;
-});
-let binding = $state.raw<{ session: Session; value: Awaited<ReturnType<typeof syncStateModule.getBinding>> }>();
-const currentBinding = $derived(binding?.session === authState.session ? binding?.value : undefined);
-const syncStatus = $derived(syncStateModule.getSyncStatus(authState.session));
 let signingOut = $state(false);
 
-let uploadBlocked = $state(false);
-
-function showDestination() {
-    const session = authState.session;
-    if (!session) return;
-    review = { session, destination: syncStateModule.reviewFirstUpload(session) };
-    uploadError = "";
-    uploadBlocked = false;
-}
-
-async function upload() {
-    if (!currentReview || busy || uploadBlocked) return;
-    const { session, destination } = currentReview;
-    uploadError = "";
-    busy = true;
-    try {
-        await syncStateModule.uploadLocalDatabase(session, destination);
-        await readBinding(session);
-        if (session === authState.session) notice = "First upload complete. Sync is detached. Your vaults stay on this browser.";
-    } catch (cause) {
-        if (session !== authState.session) return;
-        if (cause instanceof SyncError && cause.code === "destination-has-history") {
-            uploadBlocked = true;
-            uploadError = "This destination already has history. The app cannot verify an earlier upload. No merge was attempted. Keep using your local vaults.";
-        } else if (cause instanceof SyncError && cause.code === "auth") {
-            uploadError = "Storage did not authorize the upload. Check Selection with the serving Device owner. Only that owner can set Selection, with read access to this Resource and the devices.select permission for this Application. Once authorized, retry the first upload. It stops if the Resource has history.";
-        } else if (cause instanceof BindingSaveError) {
-            error = cause.message;
-            await readBinding(session);
-        } else if (cause instanceof SyncError && cause.code === "transport") {
-            uploadError = "Storage did not confirm publication. It may have saved the upload. You can keep using your local vaults. A retry uses the same destination and stops if it has history.";
-        } else {
-            uploadError = cause instanceof Error ? cause.message : "First upload failed. Try again.";
-        }
-    } finally {
-        busy = false;
-    }
-}
-
-let mounted = false;
 onMount(() => {
-    mounted = true;
     void vaultStateModule.init();
-    void authState.initialize().then(() => readBinding(authState.session));
-    return () => { mounted = false; };
 });
-
-async function readBinding(session: typeof authState.session) {
-    if (!session) return;
-    try {
-        const value = await syncStateModule.getBinding(session);
-        if (session === authState.session) binding = { session, value };
-    } catch (cause) {
-        if (session !== authState.session) return;
-        binding = undefined;
-        error = cause instanceof Error ? cause.message : "Could not read the local Storage binding.";
-    }
-}
-
-async function retryLocalSave() {
-    const session = authState.session;
-    if (!session || busy) return;
-    busy = true;
-    error = "";
-    try {
-        await syncStateModule.retryBindingSave(session);
-        await readBinding(session);
-        if (session === authState.session) notice = "Storage binding saved. Sync is detached. Your vaults stay on this browser.";
-    } catch (cause) {
-        error = cause instanceof Error ? cause.message : "Could not save the Storage binding.";
-        await readBinding(session);
-    } finally {
-        busy = false;
-    }
-}
-
-async function syncNow() {
-    const session = authState.session;
-    if (!session || busy || !syncStatus) return;
-    error = "";
-    notice = "";
-    try {
-        await syncStateModule.syncBoundDatabase(session);
-    } catch {
-        // The SDK reports exchange failures. Detach and sign-out clear its status.
-    }
-}
 
 async function signOut() {
     const session = authState.session;
@@ -131,119 +31,12 @@ async function signOut() {
     signingOut = true;
     error = "";
     try {
-        if (session) await syncStateModule.signOut(session);
+        if (session) await syncStateModule.signOut();
         else await authState.logout();
     } catch (cause) {
-        error = cause instanceof Error ? cause.message : "Could not detach Storage and sign out.";
+        error = cause instanceof Error ? cause.message : "Could not sign out.";
     } finally {
         signingOut = false;
-    }
-}
-
-async function changeDetachment(detached: boolean) {
-    const session = authState.session;
-    if (!session || busy || currentBinding?.status !== "bound") return;
-    busy = true;
-    error = "";
-    notice = "";
-    try {
-        await syncStateModule.setDetached(session, detached);
-    } catch (cause) {
-        error = cause instanceof Error ? cause.message : "Could not change Storage attachment.";
-        await readBinding(session);
-    } finally {
-        busy = false;
-    }
-}
-
-async function findRestore() {
-    const session = authState.session;
-    if (busy || !session) return;
-    error = "";
-    notice = "";
-    busy = true;
-    restoreCandidate = undefined;
-    try {
-        const candidate = await syncStateModule.inspectRestore(session);
-        if (!mounted || session !== authState.session) {
-            if (candidate?.mode === "merge") candidate.approval.decline();
-            return;
-        }
-        if (candidate) restoreCandidate = { session, ...candidate };
-        else notice = "No Password Manager database is available to restore.";
-    } catch (cause) {
-        error = cause instanceof Error ? cause.message : "Could not find the remote database.";
-    } finally {
-        busy = false;
-    }
-}
-
-async function restore() {
-    const candidate = restoreCandidate;
-    if (busy || candidate?.mode !== "restore" || candidate.session !== authState.session) return;
-    busy = true;
-    error = "";
-    try {
-        await syncStateModule.restoreRemoteDatabase(candidate.session, candidate.approval);
-        if (candidate.session !== authState.session) return;
-        await vaultStateModule.showVaultSelector();
-        await readBinding(candidate.session);
-        if (candidate.session !== authState.session) return;
-        restoreCandidate = undefined;
-        notice = "Remote database restored. Unlock its vaults with their existing passwords. Sync is detached.";
-    } catch (cause) {
-        if (candidate.session !== authState.session) return;
-        if (cause instanceof SyncError && cause.code === "auth") {
-            error = "Storage did not authorize restore. Ask the serving Device owner to check access and Selection, then retry.";
-        } else {
-            error = cause instanceof Error ? cause.message : "Remote restore failed. Try again.";
-        }
-    } finally {
-        busy = false;
-    }
-}
-
-async function merge(retry = false) {
-    const session = authState.session;
-    const candidate = currentCandidate;
-    const approval = candidate?.mode === "merge" ? candidate.approval : undefined;
-    if (!session || busy || (retry ? currentBinding?.status !== "pending-merge" || !currentBinding.canRetry : !approval)) return;
-    busy = true;
-    error = "";
-    notice = "";
-    review = undefined;
-    try {
-        await syncStateModule.mergeDatabases(session, retry ? undefined : approval);
-        if (session === authState.session) {
-            await vaultStateModule.showVaultSelector();
-            notice = "Databases merged. Unlock each vault with its existing password. Sync is detached.";
-        }
-    } catch (cause) {
-        if (session === authState.session) error = cause instanceof Error ? cause.message : "Merge did not complete.";
-    } finally {
-        restoreCandidate = undefined;
-        await readBinding(session);
-        busy = false;
-    }
-}
-
-async function resolvePendingMerge() {
-    const session = authState.session;
-    if (!session || busy || currentBinding?.status !== "pending-merge") return;
-    busy = true;
-    error = "";
-    notice = "";
-    try {
-        const committed = await syncStateModule.resolvePendingMerge(session);
-        if (session === authState.session) {
-            const outcome = committed ? "Storage already committed the old merge." : "Storage cancelled the old merge.";
-            notice = `${outcome} Your local data and the old candidate were kept. Find the remote database and approve a new merge if you want to continue.`;
-        }
-    } catch (cause) {
-        if (session === authState.session) error = cause instanceof Error ? cause.message : "Could not check the pending merge.";
-    } finally {
-        await readBinding(session);
-        busy = false;
     }
 }
 
@@ -273,6 +66,7 @@ async function createVault() {
         password = "";
         confirmPassword = "";
         vaultName = "";
+        void syncStateModule.synchronize(true);
     } catch (cause) {
         if (isRedirect(cause)) throw cause;
         const recovery = "Check browser storage and free space. Return to the selector to recover an interrupted registration before retrying. Do not clear browser data.";
@@ -317,8 +111,10 @@ function showCreateVault() {
     vaultName = "";
     vaultStateModule.state = { status: "create-vault" };
 }
+
 async function restored(identity: { id: string; name: string }) {
     await vaultStateModule.showVaultSelector();
+    void syncStateModule.synchronize(true);
     notice = `Restore verified: ${identity.name}. ID: ${identity.id}. Unlock it and check the data before discarding the backup.`;
 }
 const title = $derived(vaultStateModule.state.status === "create-vault" ? "Create vault | Password Manager"
@@ -350,85 +146,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                     {:else if !authState.isAuthenticated}
                         <a class="btn btn-secondary btn-md" href={resolve("/login")}>Sign in to sync</a>
                     {:else}
-                        {#if currentBinding?.status === "unbound" && !currentCandidate && vaultStateModule.state.vaults.length > 0}
-                            {#if currentReview}
-                                <section class="flex flex-col gap-2" aria-labelledby="sync-destination">
-                                    <h2 id="sync-destination" class="font-medium">Confirm sync destination</h2>
-                                    <p>Upload all local vaults to this destination. Secret records are encrypted. Vault names and other metadata are not.</p>
-                                    <dl class="break-all">
-                                        <dt class="font-medium">Installation (issuer)</dt><dd>{currentReview.destination.issuer}</dd>
-                                        <dt class="font-medium">User</dt>
-                                        <dd>{currentReview.session.userEmail ? `${currentReview.session.userEmail} (${currentReview.destination.subject})` : currentReview.destination.subject}</dd>
-                                        <dt class="font-medium">Application</dt><dd>{currentReview.destination.application}</dd>
-                                        <dt class="font-medium">Storage</dt><dd>{currentReview.destination.storage}</dd>
-                                        <dt class="font-medium">Destination</dt><dd>{currentReview.destination.name}</dd>
-                                    </dl>
-                                    {#if uploadError}<Alert tone="danger">{uploadError}</Alert>{/if}
-                                    {#if !uploadBlocked}
-                                        <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={upload}>
-                                            {busy ? "Uploading…" : uploadError ? "Retry first upload" : "Confirm and upload"}
-                                        </button>
-                                    {/if}
-                                    <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => review = undefined}>
-                                        Cancel
-                                    </button>
-                                </section>
-                            {:else}
-                                <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={showDestination}>Connect local database</button>
-                            {/if}
-                        {/if}
-                        {#if currentBinding?.status === "bound"}
-                            <p>Linked to Storage.</p>
-                            {#if !syncStatus}
-                                <p>Sync is detached in this tab. Reattach to sync now and after local changes or reconnect.</p>
-                                <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => changeDetachment(false)}>Reattach sync</button>
-                            {:else}
-                                <button class="btn btn-primary btn-md" type="button" disabled={busy || syncStatus.status === "syncing"} onclick={syncNow}>Sync now</button>
-                                <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => changeDetachment(true)}>Detach sync</button>
-                                {#if syncStatus.status === "error"}
-                                    <Alert tone="danger">Sync failed. Check your connection, Storage access, and Selection. Your changes stay local. Retry with Sync now.</Alert>
-                                {:else}
-                                    <p role="status">{syncStatus.status === "syncing" ? "Syncing…" : "Sync complete."}</p>
-                                {/if}
-                            {/if}
-                        {:else if currentBinding?.status === "pending-save"}
-                            <p>Storage confirmed publication. Save the local binding to finish connecting.</p>
-                            <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={retryLocalSave}>Retry local save</button>
-                        {:else if currentBinding?.status === "pending-merge"}
-                            <p>{currentBinding.committed ? "Storage confirmed the merge. Local publication is not complete." : "Storage has not confirmed the merge. Check its receipt before retrying."}</p>
-                            {#if currentBinding.canRetry}
-                                <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={() => merge(true)}>Retry pending merge</button>
-                            {:else}
-                                <p>This sign-in cannot retry the old merge. You can check its outcome and archive it.</p>
-                            {/if}
-                            <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={resolvePendingMerge}>Cancel or archive pending merge</button>
-                        {:else if currentBinding?.status === "merge-different-account"}
-                            <p>A merge is pending for a different account or Installation. Your local vaults are still available.</p>
-                        {:else if currentBinding?.status === "different-account"}
-                            <p>This database is linked to another account or Installation. Sign in to that account to sync. You can still use your local vaults.</p>
-                        {:else if currentBinding?.status === "unbound" && currentCandidate}
-                            {@const source = currentCandidate.approval.destination}
-                            <section class="flex flex-col gap-2" aria-labelledby="restore-source">
-                                <h2 id="restore-source" class="font-medium">{currentCandidate.mode === "merge" ? "Confirm database merge" : "Confirm remote database restore"}</h2>
-                                <dl class="break-all">
-                                    <dt class="font-medium">Database</dt><dd>{source.name || "Password Manager local database"}</dd>
-                                    <dt class="font-medium">Installation (issuer)</dt><dd>{source.issuer}</dd>
-                                    <dt class="font-medium">Account</dt><dd>{currentCandidate.session.userEmail || source.subject}</dd>
-                                    <dt class="font-medium">Application</dt><dd>{source.application}</dd>
-                                    <dt class="font-medium">Storage</dt><dd>{source.storage}</dd>
-                                </dl>
-                                {#if currentCandidate.mode === "merge"}
-                                    <p>Merge the entire local and remote databases, including all vaults and deletion history. Secret records are encrypted. Vault names and other metadata are not. Approval sends the merged history to this destination.</p>
-                                    <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={() => merge()}>Approve and merge</button>
-                                {:else}
-                                    <p>Restore only downloads. Vault contents are encrypted. Restore stops if this browser has local history and leaves sync detached.</p>
-                                    <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={restore}>Restore database</button>
-                                {/if}
-                                <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => restoreCandidate = undefined}>{currentCandidate.mode === "merge" ? "Decline merge" : "Cancel restore"}</button>
-                            </section>
-                        {:else if currentBinding?.status === "unbound"}
-                            <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => findRestore()}>Find remote database</button>
-                        {/if}
+                        <SyncStatus />
                         <button class="btn btn-secondary btn-md" type="button" disabled={signingOut} onclick={signOut}>Sign out</button>
                     {/if}
                     <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => { notice = ""; vaultStateModule.state = { status: "restore-vault" }; }}>Restore encrypted backup</button>
@@ -436,12 +154,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                         <div class="flex flex-col gap-2">
                             <p class="text-sm font-medium text-muted-foreground">Existing vaults</p>
                             {#each vaultStateModule.state.vaults as identity (identity.id)}
-                                <button
-                                    class="btn btn-secondary btn-md text-left"
-                                    type="button"
-                                    disabled={busy}
-                                    onclick={() => selectVault(identity)}
-                                >
+                                <button class="btn btn-secondary btn-md text-left" type="button" disabled={busy} onclick={() => selectVault(identity)}>
                                     <span class="vault-name">{identity.name}</span>
                                     <span class="block break-all text-xs">ID: {identity.id}</span>
                                 </button>
@@ -449,14 +162,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                         </div>
                         <hr class="my-2" />
                     {/if}
-                    <button
-                        class="btn btn-primary btn-md"
-                        type="button"
-                        disabled={busy}
-                        onclick={showCreateVault}
-                    >
-                        Create new vault
-                    </button>
+                    <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={showCreateVault}>Create new vault</button>
                 </div>
             </Card>
         </Page>

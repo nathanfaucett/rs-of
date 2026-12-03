@@ -50,14 +50,18 @@ function checkStoredSession(event: StorageEvent) {
     endSession();
     return;
   }
-  void getAccessToken(expected).catch(() => {
-    if (
-      session === expected &&
-      current === oidc.getStoredTokenResponse()?.access_token &&
-      current !== verifiedToken
-    )
-      endSession();
-  });
+  void getAccessToken(expected)
+    .then(() => {
+      if (session === expected) notifySession(false, expected);
+    })
+    .catch(() => {
+      if (
+        session === expected &&
+        current === oidc.getStoredTokenResponse()?.access_token &&
+        current !== verifiedToken
+      )
+        endSession();
+    });
 }
 let session = $state.raw<{
   user: OidcUserInfo;
@@ -192,7 +196,7 @@ async function getAccessToken(
     oidc.registeredClientId !== expected.clientId
   ) {
     endSession();
-    throw new Error("The sign-in session changed. Reload and confirm the destination again.");
+    throw new Error("The sign-in session changed. Sign in again to sync.");
   }
   verifiedToken = identity.accessToken;
   return identity.accessToken;

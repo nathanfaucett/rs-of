@@ -62,7 +62,7 @@ pub async fn get_file_system_residency(
     Path(id): Path<String>,
 ) -> Result<Json<ResourceResidency>, StatusCode> {
     let (scope, can_read, _) = namespace(
-        authorization(&state, &headers).await?,
+        authorization(&state, &headers, "storage:filesystems").await?,
         "storage:filesystems",
     )?;
     if !can_read {
@@ -114,7 +114,7 @@ pub async fn put_file_system_residency(
     Json(request): Json<ResourceResidency>,
 ) -> Result<StatusCode, StatusCode> {
     let (scope, _, can_write) = namespace(
-        authorization(&state, &headers).await?,
+        authorization(&state, &headers, "storage:filesystems").await?,
         "storage:filesystems",
     )?;
     if !can_write {

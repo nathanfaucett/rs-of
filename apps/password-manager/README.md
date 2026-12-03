@@ -21,33 +21,15 @@ This Svelte application demonstrates the platform's north-star workflow. It is i
 
 Use test secrets only. Do not infer production cryptographic, browser, or remote synchronization qualification from local CRUD tests.
 
-## Target platform workflow
+## Automatic synchronization
 
-1. Create and use an encrypted vault offline.
-2. Sign in to a Sync Server with OIDC.
-3. Approve the Device and select the vault Resource for synchronization.
-4. Synchronize ciphertext, not the master password or plaintext vault records.
-5. Select the vault on a second Device, edit offline on both, and converge after reconnection.
+After sign-in, Password Manager uses the verified User/Application Storage session to upload local encrypted history, restore remote history, or merge independent histories. It then keeps the SQL exchange active in the background. Local-only vault use and encrypted-file backup restoration remain available. The application does not configure Devices, Management, Selection, or Resource placement.
 
-This is the accepted target, not a claim that every step works now. See [product goal](../../docs/goal.md), [shared Device architecture](../../docs/architecture.md), and [current status](../../README.md#current-status).
+The navigation sidebar shows live sync status. The vault selector has no manual connect, restore, merge, attach, or sync controls. Signing out stops exchange. Guarded first-upload, restore, merge, revision, and publication checks remain active; the application automates the workflow, not the safety checks.
 
-OIDC authenticates the User and Application. It does not decrypt vaults, approve Devices, or select Resources.
+Storage authorizes browser WebSocket sync with the User/Application Storage capability and the exact Resource namespace. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
 
-## Qualified single-Node synchronization
-
-The real-backend Chromium scenario creates an encrypted IndexedDB vault, signs in with OIDC, and explicitly synchronizes through the public sync SDK to one local Sync Server. Create, update, delete, and repeated synchronization complete through SQL history v7. The test reads changed ciphertext through the public Storage API, checks repeat idempotency, and verifies that plaintext records and the master password are absent. It also rejects a wrong password and reopens with the correct password.
-
-Attached sessions close after success and every failure. Handle or SDK close aborts and awaits active synchronization. Attach has a 10-second deadline and receive inactivity has a 30-second deadline. This is explicit single-Node behavior, not continuous delivery, two-Device convergence, durable replay, or production password-manager qualification.
-
-### Sync the active local database
-
-Use the vault selector to connect a populated local database or restore into a browser with no local history. First upload requires confirmation and a publication receipt from Storage. If the local save fails after Storage confirms publication, use **Retry local save**. This works only in the login session that received the receipt. It does not contact Storage or replace a newer local binding. It saves the binding with sync detached; choose **Reattach sync** to activate sync. If that receipt is lost, the app does not link the database or try an unguarded upload. A restore only reads from Storage when it creates the local copy.
-
-After a verified upload or restore, **Reattach sync** activates exchange for the verified account and Storage destination in this tab. You do not need a Resource ID to resume sync. The SDK exchanges on activation, after local commits, and when the browser comes back online. Use **Sync now** to retry or check for remote-only changes. This is not continuous remote delivery; writes in other tabs or workers do not wake this tab. Closing or reloading the tab requires activation again, even when the account and destination are unchanged.
-
-The sync SDK retains the verified Installation, User/Application namespace, and exact Resource ID in local database metadata, not in SQL history or vault backups. A different account or Installation cannot use or replace the binding. The SDK writes one unversioned binding format. Older binding records are not read as bindings or migrated. Unsupported metadata blocks sync and leaves local vault use intact. Old permission records do not activate sync. A previously uploaded database without a verified local record remains unlinked; existing remote history does not prove that the earlier upload came from this database.
-
-Each exchange requires current Storage authorization and Selection. The app rechecks the saved login and, for an established binding, attachment permission before attach, history sends, and local history writes. These checks do not wait for a notification from another tab. Edits stay local if sync fails. **Detach sync** cancels the exchange and keeps both copies. A local commit already issued to IndexedDB can finish. Signing out cancels sync and locks opened vaults without waiting for database access. If the browser cannot clear saved credentials, the app reports incomplete sign-out. Fix browser storage and retry before reloading. If no persistent change succeeds, reload can restore the old login and receipt. No background upload starts without explicit activation. **Retry local save** never activates sync. This is local sign-out, not IdP session termination or token revocation.
+The real-backend Chromium scenario must verify remote ciphertext and no plaintext secrets or master password, later updates, fresh-browser restore, and independent-history merge. A successful attach alone is not proof of synchronization. Browser synchronization is not a claim of continuous remote delivery, durable replay, two-Device convergence, or production password-manager qualification.
 
 ## Local development
 
@@ -65,13 +47,7 @@ Local vault use needs no service configuration. Use the [default Node setup](../
 
 For a new OAuth Client, sign in as a User allowed to register it. Select **Accept** to register Password Manager, then **Allow** to grant access. The Application URI defaults to the Password Manager origin. An explicit fixed-client configuration uses `PUBLIC_OIDC_CLIENT_ID`, `PUBLIC_OIDC_APPLICATION_URI`, `PUBLIC_IDP_BASE_URL`, and `PUBLIC_STORAGE_URL` (or `PUBLIC_STORAGE_BASE_URL`), as in the [seeded test fixture](../../e2e/README.md#browser-configuration-and-desktop-isolation). Do not use a seeded Client for an Installation created by Node setup.
 
-**Create new vault** always creates a local vault. Sign-in does not unlock a vault or upload its data.
-
-To upload the local database, lock the vault and select **Connect local database**. Review the Installation, account, Application, and named Storage destination. Sign-in and review do not register a Resource or send history. **Confirm and upload** lets the browser sync SDK find or register the exact keyed Resource and start guarded first upload. No Resource ID is required. Storage must authorize the upload.
-
-If Storage denies the upload, check whether the Resource is selected on the serving Node’s approved Device. Find the exact Resource through the Storage administrative contract. The current [Device route](../../openapi/device.json) requires the serving Device owner to set Selection. That same User needs Storage read access to the Resource and the Application’s `devices.select` permission. An Installation operator cannot select the Resource just by being an operator. Password Manager does not set Selection or grant access. After authorization is in place, select **Retry first upload**.
-
-The first upload uses the existing browser database. If the publish receipt is lost, Storage may already have saved the upload. Keep using the local vaults. A retry uses the same Resource and still requires an empty destination. If Storage reports existing history, the app stops: it cannot verify an earlier upload and does not merge, overwrite, or fall back to an unguarded exchange. First upload does not activate background sync. Vault names and other metadata are not encrypted by the vault record encryption.
+Create new vault always starts as a local operation. When signed in, the same automatic synchronization process uploads it in the background.
 
 The browser must allow IndexedDB, Web Crypto, Web Locks, and the relevant service-worker/cache APIs for offline delivery. Use HTTPS or a secure loopback development context.
 
@@ -79,7 +55,7 @@ The browser must allow IndexedDB, Web Crypto, Web Locks, and the relevant servic
 
 The platform milestones need basic encrypted CRUD, lock/unlock, backup/recovery, OIDC sign-in, Resource synchronization, and offline restart. Additional item types, import formats, generators, and production password-manager features are not platform completion criteria.
 
-Do not add a second synchronization or identity model for this application. Use the public `ofdb` browser facade, OIDC client, Storage client, and shared Device/Selection contracts.
+Do not add a second synchronization or identity model for this application. Use the public `ofdb` browser facade, OIDC client, and Storage sync SDK.
 
 ## Checks
 
@@ -91,25 +67,3 @@ pnpm --filter @ofsdk/password-manager test:e2e
 ```
 
 Backend tests start an isolated real local backend. They must not replace remote synchronization with local-only assertions. Record failures and qualification limits in CI results rather than claiming success from unit tests.
-
-### Restore a Storage database
-
-On a fresh browser, sign in and select **Find remote database**. Check the database label, Installation, account, Application, and Storage URL. Select **Restore database** to download. You do not need a Resource ID. The sync SDK looks up only the current Password Manager creation key in that signed-in namespace. Review starts no exchange and does not create a Resource.
-
-Restore uses read-only Pull and never falls back to upload or bidirectional sync. Storage must authorize the read, and the serving Device must have a Selection when required. If standalone Storage reports a cold copy unavailable, an ordinary authorized Storage operation must open that copy before you retry. Unified Storage does not require this step.
-
-Password Manager checks the downloaded vault history before the SDK saves it. A provisioned schema or a deleted vault counts as local history and blocks restore. The SDK saves restored history and the verified binding in one local transaction, only if the database still has no retained SQL history. Sync stays detached after restore and after reload. Unlock the vaults with their existing passwords, with or without sign-in.
-
-### Merge independent databases
-
-On a browser with local vaults, select **Find remote database**. Check the database name, Installation issuer, account, Application, and Storage URL. **Decline merge** leaves both databases unchanged. Before approval, the SDK downloads a pinned read-only snapshot and builds a private candidate. Password Manager validates both without sending local history or asking for vault passwords. A change to either reviewed history requires a new review.
-
-**Approve and merge** reconciles the whole shared database, including all vaults and retained deletions. An item whose folder was deleted appears as Unfiled, including in backups. The app applies this rule after decryption and does not rewrite encrypted history to make the item visible.
-
-For concurrent edits to the same item, folder, or lock settings record, `ofdb` selects its canonical ciphertext. It copies the nonce and update metadata from the unique live source that holds that ciphertext. The ciphertext and nonce must have been written together, and the vault identity must agree. Timestamps do not select the winner. The merge keeps both edits in history. Ambiguous or incomplete encrypted records, and incompatible history stop the operation.
-
-Storage must confirm the exact candidate before the SDK can publish it locally. Local publication checks the original local revision and saves one binding in the same transaction. A completed merge leaves sync detached.
-
-**Retry pending merge** checks the exact Storage receipt and can reuse the same operation and candidate only in the original sign-in session. **Cancel or archive pending merge** asks Storage about the original Resource and operation. Storage either confirms the earlier commit or permanently blocks that operation from publishing. This action sends no history. A fresh sign-in to the same Installation, Storage, Application, and User can use it if current Storage access and Selection permit. A different account cannot use it. The app keeps both live databases, the old operation, and its private candidate. To continue, find the remote database again and approve a new merge. Keep the browser data while recovery is pending. This workflow does not read older pending operations or merge older histories.
-
-Password Manager does not open, migrate, or delete vaults or replicas from the retired workflows. It accepts only the current encrypted backup format. Resource IDs remain available in Storage and Device administration, not in the sync workflow.

@@ -12,7 +12,7 @@ Resource deletion creates a Tombstone and removes local runtime/catalog availabi
 
 ## Explicit database creation
 
-Database ensure is explicit creation or reopen; authentication and metadata reads do not provision a database. A stable creation key identifies a logical Resource within the verified subject/Application namespace. Retrying the same key converges on the same derived Resource identity; changing it deliberately selects a different identity.
+Database HTTP requests use the verified User/Application namespace, not serving Device ownership or Selection. Database ensure is explicit creation or reopen; authentication and metadata reads do not provision a database. A stable creation key identifies a logical Resource within the verified subject/Application namespace. Retrying the same key converges on the same derived Resource identity; changing it deliberately selects a different identity.
 
 The current identity derivation uses UUIDv5 over the verified subject, canonical Application ID, and creation key. A read-only creation-key lookup returns only an existing live Resource in that namespace. An initializing Resource is unavailable, not absent. The lookup does not open or create a copy. Names remain non-unique labels. Disconnected Nodes can derive the same identity without global create serialization or globally ordered writes.
 

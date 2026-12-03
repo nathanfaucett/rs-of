@@ -21,17 +21,28 @@ function recordActivity() {
     vaultStateModule.vaultData?.inactivity.activity();
 }
 
+function resume() {
+    checkInactivity();
+    void syncStateModule.synchronize();
+}
+
 onMount(() => {
-    const unwatchDetach = syncStateModule.watchDetach();
+    let mounted = true;
     const unwatchSession = authState.watchSession((ended, previous) => {
         if (ended) {
+            void syncStateModule.closeSync();
             void vaultStateModule.showVaultSelector();
-            if (previous) syncStateModule.clearPendingConfirmation(previous);
+        } else if (previous && authState.hasVerifiedToken(previous)) {
+            void syncStateModule.synchronize();
+        } else {
+            void syncStateModule.closeSync();
         }
-        void syncStateModule.closeSync();
+    });
+    void authState.initialize().then(() => {
+        if (mounted) void syncStateModule.synchronize();
     });
     return () => {
-        unwatchDetach();
+        mounted = false;
         unwatchSession();
         void syncStateModule.closeSync();
     };
@@ -50,8 +61,8 @@ $effect(() => {
 	<link rel="icon" href={favicon} />
 </svelte:head>
 
-<svelte:window onstorage={authState.checkStoredSession} onfocus={checkInactivity} onpageshow={checkInactivity} onpagehide={() => void syncStateModule.closeSync()} />
-<svelte:document onvisibilitychange={checkInactivity} onpointerdown={recordActivity} onkeydown={recordActivity} oninput={recordActivity} />
+<svelte:window onstorage={authState.checkStoredSession} onfocus={resume} onpageshow={resume} ononline={resume} onpagehide={() => void syncStateModule.closeSync()} />
+<svelte:document onvisibilitychange={() => { if (!document.hidden) resume(); }} onpointerdown={recordActivity} onkeydown={recordActivity} oninput={recordActivity} />
 
 <OfflineStatus />
 {@render children()}

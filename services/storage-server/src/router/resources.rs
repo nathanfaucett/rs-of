@@ -71,7 +71,9 @@ pub async fn ensure_database(
     request: Result<Json<EnsureDatabaseRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<DatabaseResource>, sql::SqlError> {
     let (scope, _, can_write) = namespace(
-        authorization(&state, &headers).await.map_err(sql::status)?,
+        authorization(&state, &headers, "storage:databases")
+            .await
+            .map_err(sql::status)?,
         "storage:databases",
     )
     .map_err(sql::status)?;
@@ -150,8 +152,14 @@ pub fn resource_router(
 pub async fn authorization(
     state: &ResourceState,
     headers: &HeaderMap,
+    resource: &str,
 ) -> Result<StorageAuthorization, StatusCode> {
-    resource_authorization(state, headers, None).await
+    resource_authorization(
+        state,
+        headers,
+        (resource == "storage:databases").then_some(true),
+    )
+    .await
 }
 
 async fn resource_authorization(
@@ -182,26 +190,6 @@ async fn resource_authorization(
             StatusCode::SERVICE_UNAVAILABLE
         }
     })?;
-    #[cfg(feature = "network")]
-    if let Some(renew) = read_only_renew.filter(|_| idp_client.has_local_device_policy()) {
-        // The ordinary owner hook can repair policy. Preserve its owner check with a snapshot.
-        let endpoint = &state.router.endpoint_id;
-        let snapshot = state
-            .router
-            .device_client
-            .as_ref()
-            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-            .selection_snapshot(endpoint, renew)
-            .await
-            .map_err(|_error| StatusCode::SERVICE_UNAVAILABLE)?;
-        if snapshot.endpoint_id != *endpoint
-            || snapshot.owner_subject != auth.subject
-            || !snapshot.admin_allowed
-            || snapshot.pending_cleanup.is_some()
-        {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-    }
     if read_only_renew.is_some() && !auth.is_current() {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -237,7 +225,7 @@ pub async fn authorize_response(
     write: bool,
 ) -> Result<(), StatusCode> {
     let (current_scope, can_read, can_write) =
-        namespace(authorization(state, headers).await?, resource)?;
+        namespace(authorization(state, headers, resource).await?, resource)?;
     if &current_scope != scope {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -265,8 +253,10 @@ pub async fn create_database(
     headers: HeaderMap,
     Json(request): Json<CreateResourceRequest>,
 ) -> Result<(StatusCode, Json<DatabaseResource>), StatusCode> {
-    let (scope, _, can_write) =
-        namespace(authorization(&state, &headers).await?, "storage:databases")?;
+    let (scope, _, can_write) = namespace(
+        authorization(&state, &headers, "storage:databases").await?,
+        "storage:databases",
+    )?;
     if !can_write {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -299,8 +289,10 @@ pub async fn list_databases(
     State(state): State<ResourceState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<DatabaseResource>>, StatusCode> {
-    let (scope, can_read, _) =
-        namespace(authorization(&state, &headers).await?, "storage:databases")?;
+    let (scope, can_read, _) = namespace(
+        authorization(&state, &headers, "storage:databases").await?,
+        "storage:databases",
+    )?;
     if !can_read {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -388,8 +380,10 @@ pub async fn get_database(
     Path(id): Path<String>,
 ) -> Result<Json<DatabaseDetailResponse>, StatusCode> {
     let database_id = DatabaseId::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let (scope, can_read, _) =
-        namespace(authorization(&state, &headers).await?, "storage:databases")?;
+    let (scope, can_read, _) = namespace(
+        authorization(&state, &headers, "storage:databases").await?,
+        "storage:databases",
+    )?;
     if !can_read {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -431,8 +425,10 @@ pub async fn delete_database(
     Path(id): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
     let database_id = DatabaseId::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let (scope, _, can_write) =
-        namespace(authorization(&state, &headers).await?, "storage:databases")?;
+    let (scope, _, can_write) = namespace(
+        authorization(&state, &headers, "storage:databases").await?,
+        "storage:databases",
+    )?;
     if !can_write {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -465,7 +461,7 @@ pub async fn create_file_system(
     Json(request): Json<CreateResourceRequest>,
 ) -> Result<(StatusCode, Json<FileSystemResourceResponse>), StatusCode> {
     let (scope, _, can_write) = namespace(
-        authorization(&state, &headers).await?,
+        authorization(&state, &headers, "storage:filesystems").await?,
         "storage:filesystems",
     )?;
     if !can_write {
@@ -502,7 +498,7 @@ pub async fn list_file_systems(
     headers: HeaderMap,
 ) -> Result<Json<Vec<FileSystemResourceResponse>>, StatusCode> {
     let (scope, can_read, _) = namespace(
-        authorization(&state, &headers).await?,
+        authorization(&state, &headers, "storage:filesystems").await?,
         "storage:filesystems",
     )?;
     if !can_read {
@@ -544,7 +540,7 @@ pub async fn get_file_system(
     Path(id): Path<String>,
 ) -> Result<Json<FileSystemDetailResponse>, StatusCode> {
     let (scope, can_read, _) = namespace(
-        authorization(&state, &headers).await?,
+        authorization(&state, &headers, "storage:filesystems").await?,
         "storage:filesystems",
     )?;
     if !can_read {
@@ -592,7 +588,7 @@ pub async fn delete_file_system(
     Path(id): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
     let (scope, _, can_write) = namespace(
-        authorization(&state, &headers).await?,
+        authorization(&state, &headers, "storage:filesystems").await?,
         "storage:filesystems",
     )?;
     if !can_write {

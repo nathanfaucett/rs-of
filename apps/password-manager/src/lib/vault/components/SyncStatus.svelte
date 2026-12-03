@@ -1,15 +1,27 @@
 <script lang="ts">
 import { authState } from "$lib/auth/auth.svelte";
-import { Card } from "$lib/ui";
+import { syncStateModule } from "$lib/shared/state/sync.svelte";
+
+let { compact = false }: { compact?: boolean } = $props();
+const status = $derived(syncStateModule.status);
+const label = $derived(!authState.isAuthenticated || status.status === "idle" ? "Local only"
+  : status.status === "connecting" ? "Connecting"
+  : status.status === "syncing" ? "Syncing"
+  : status.status === "different-account" ? "Vaults are linked to another account or Installation. Local vaults are still available."
+  : status.status === "error" ? "Sync stopped. Local vaults are still available."
+  : "Synced");
+const short = $derived(!authState.isAuthenticated ? "Local" : {
+  idle: "Local", connecting: "Wait", syncing: "Sync", synced: "Done", error: "Error", "different-account": "Error",
+}[status.status]);
 </script>
 
-<Card class="w-full">
-  <h3 class="text-lg font-medium mb-4">Sync Status</h3>
-  <p class="text-sm text-muted-foreground">
-    {#if !authState.isAuthenticated}
-      Your vault is stored on this device. Sign in to your Sync Server to manage sync.
+<div class="border-t border-line px-3 py-3">
+  <p class="text-xs text-muted-foreground" role="status" title={compact ? label : undefined}>
+    {#if compact}
+      <span class="sr-only">Sync status: {label}</span>
+      <span aria-hidden="true">{short}</span>
     {:else}
-      Lock the vault to view or change sync in the vault selector.
+      Sync status: {label}
     {/if}
   </p>
-</Card>
+</div>

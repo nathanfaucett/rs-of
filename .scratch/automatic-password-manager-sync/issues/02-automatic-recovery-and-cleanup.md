@@ -6,6 +6,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 ## Acceptance checks
 
 - [ ] Reload, page resume, focus, browser reconnect, and token renewal automatically restore established exchange without manual attachment or sync commands.

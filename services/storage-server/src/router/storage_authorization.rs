@@ -173,6 +173,7 @@ fn storage_authorization(
     if claims.r#type != TokenType::Bearer
         || claims.r#use != TokenUse::Access
         || claims.principal_type != PrincipalType::User
+        || claims.nbf > unix_time_seconds()
         || claims.exp <= unix_time_seconds()
     {
         return Err(StorageAuthorizationError::InvalidToken);

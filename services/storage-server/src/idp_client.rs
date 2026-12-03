@@ -157,11 +157,6 @@ impl IdpClient {
         Ok(response)
     }
 
-    #[cfg(feature = "network")]
-    pub fn has_local_device_policy(&self) -> bool {
-        self.local_device_policy.is_some()
-    }
-
     /// Inspects the IdP identity only. The caller must separately authorize Device and Resource access.
     ///
     /// # Errors

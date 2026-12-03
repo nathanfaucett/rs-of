@@ -57,15 +57,7 @@ export async function passwordManagerWhileWaiting(
 
 export async function passwordManagerSignin(
   page: Page,
-  {
-    origin,
-    idp,
-    storage,
-    username,
-    password,
-  }: Record<"origin" | "idp" | "storage" | "username" | "password", string>,
-  withLocalVault = false,
-  checkStorageDiscovery = true,
+  { origin, idp, username, password }: Record<"origin" | "idp" | "username" | "password", string>,
   registeredClientId?: string
 ) {
   await page.goto(origin);
@@ -118,36 +110,5 @@ export async function passwordManagerSignin(
   expect(clientId).not.toBe("password-manager");
   expect(new URLSearchParams(grant.request().postData() ?? "").get("client_id")).toBe(clientId);
   await expect(page).toHaveURL(`${origin}/`);
-  await page.reload();
-  if (checkStorageDiscovery) {
-    const show = page.getByRole("button", { name: "Find remote database" });
-    await expect(show).toBeVisible();
-    const [exchange, list] = await Promise.all([
-      tokenResponse("urn:ietf:params:oauth:grant-type:token-exchange"),
-      page.waitForResponse((res) => res.url().startsWith(`${storage}/databases/by-creation-key`), {
-        timeout: 20_000,
-      }),
-      show.click(),
-    ]);
-    expect(exchange.ok()).toBe(true);
-    expect(new URLSearchParams(exchange.request().postData() ?? "").get("client_id")).toBe(
-      clientId
-    );
-    expect([200, 404]).toContain(list.status());
-  }
-
-  if (withLocalVault) {
-    await page.getByRole("button", { name: new RegExp(localVault) }).click();
-    await expect(page.getByRole("heading", { name: `Unlock vault: ${localVault}` })).toBeVisible();
-    const passwordInput = page.getByLabel("Master password", { exact: true });
-    const unlock = page.getByRole("button", { name: "Unlock", exact: true });
-    await passwordInput.fill(password);
-    await unlock.click();
-    await expect(page.getByRole("alert")).toBeVisible();
-    await passwordInput.fill(masterPassword);
-    await unlock.click();
-    await expect(page).toHaveURL(`${origin}/vault`);
-    await expect(page.getByText(localRecord, { exact: true })).toBeVisible();
-  }
   return { clientId: clientId as string, accessToken };
 }

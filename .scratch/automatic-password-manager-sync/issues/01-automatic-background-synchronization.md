@@ -6,6 +6,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 ## Acceptance checks
 
 - [ ] Sign-in performs guarded first upload without administrative Selection setup or a connection review.

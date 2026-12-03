@@ -13,12 +13,10 @@ This file contains target outcomes. [README](../README.md#current-status) record
 1. A User creates an encrypted vault on Device A.
 2. The password-manager reference application reads and writes that vault without an account or network.
 3. The User signs in to their Sync Server with OIDC.
-4. The Sync Server authenticates the User and Application. Device A receives separate approval to synchronize.
-5. The User or an authorized administrator selects the vault Resource for Device A and the Sync Server.
-6. The application synchronizes ciphertext. The Sync Server does not receive the vault master password.
-7. The User signs in on Device B, approves that Device, and selects the same vault Resource.
-8. Both Devices edit offline. Their changes converge after they reconnect.
-9. Revoking Device B prevents later synchronization after the revocation is learned. Revocation does not transfer Resource ownership or promise remote erasure.
+4. The Sync Server authenticates the User and Application. Password Manager automatically synchronizes encrypted history through Storage. The server does not receive the vault master password.
+5. The User signs in from another browser and can unlock the restored vault with its existing password.
+6. For native replication, an authorized User approves Devices and selects the vault Resource for placement. Native replicas converge after reconnect.
+7. Revoking a Device prevents later native replication when the revocation is learned. Revocation does not transfer Resource ownership or promise remote erasure.
 
 A Sync Server is a Node that exposes HTTPS identity, policy, Device, and Storage APIs. It is an operational role, not a separate authority in the domain model.
 
@@ -46,7 +44,7 @@ See [architecture](architecture.md).
 
 - The reference application performs local encrypted CRUD without identity.
 - OIDC sign-in and Storage SQL work against the local backend.
-- An approved Device can synchronize its selected encrypted vault to the Sync Server.
+- Password Manager can synchronize its encrypted vault automatically to the Sync Server.
 - Restart retains local and server state.
 - Real-backend tests inspect remote ciphertext and prove that plaintext vault secrets are not stored there.
 

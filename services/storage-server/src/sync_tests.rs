@@ -132,7 +132,6 @@ struct Fixture {
     policy: Arc<Mutex<Value>>,
     expires_at: Arc<AtomicI64>,
     authorization_details: Arc<Mutex<Option<Value>>>,
-    snapshot_gate: Arc<Mutex<Option<Gate>>>,
     owner_calls: Arc<OwnerCalls>,
     databases: Arc<storage_service::database_runtime::DatabaseRuntime>,
     state: RouterState,
@@ -146,10 +145,6 @@ impl Fixture {
     }
 
     async fn with_storage(shared: bool) -> Self {
-        Self::with_options(shared, false).await
-    }
-
-    async fn with_options(shared: bool, local: bool) -> Self {
         let directory = TestDirectory::new();
         let application = Id::now_v7();
         let identity = StoreIdentity {
@@ -270,19 +265,11 @@ impl Fixture {
         let state = RouterState::new("http://localhost", "test-endpoint")
             .with_idp_client(idp)
             .with_device_client(device);
-        let router = if local {
-            super::local_sync_router(
-                state.clone(),
-                databases.clone(),
-                directory.0.join("staging"),
-            )
-        } else {
-            sync_router(
-                state.clone(),
-                databases.clone(),
-                directory.0.join("staging"),
-            )
-        };
+        let router = sync_router(
+            state.clone(),
+            databases.clone(),
+            directory.0.join("staging"),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("WS listener");
@@ -303,7 +290,6 @@ impl Fixture {
             policy,
             expires_at,
             authorization_details,
-            snapshot_gate,
             owner_calls,
             databases,
             state,
@@ -412,19 +398,8 @@ impl SyncTransport for ClientTransport {
 
 #[tokio::test]
 async fn ws_shared_resource_sync_and_retirement_create_no_staging_or_sidecars() {
-    shared_resource_sync_and_retirement(false).await;
-}
-
-#[tokio::test]
-async fn ws_local_scoped_resource_sync_and_retirement_without_device_selection() {
-    shared_resource_sync_and_retirement(true).await;
-}
-
-async fn shared_resource_sync_and_retirement(local: bool) {
-    let fixture = Fixture::with_options(true, local).await;
-    if local {
-        *fixture.policy.lock().expect("policy lock") = Value::Null;
-    }
+    let fixture = Fixture::with_storage(true).await;
+    *fixture.policy.lock().expect("policy lock") = Value::Null;
     let source_host = ofdb_sql::SharedDatabase::create(fixture.directory.0.join("source.redb"))
         .expect("source host");
     let source = ofdb_sql::Database::open_shared(&source_host, "source").expect("source namespace");
@@ -516,7 +491,7 @@ async fn ws_real_typed_sql_exchange_is_scoped_and_retries_after_revocation() {
     );
 
     let mut socket = fixture.attach().await;
-    fixture.policy.lock().expect("policy lock")["adminAllowed"] = json!(false);
+    fixture.expires_at.store(0, Ordering::Relaxed);
     send(
         &mut socket,
         SyncMessage::OwnerMessage {
@@ -533,7 +508,7 @@ async fn ws_real_typed_sql_exchange_is_scoped_and_retries_after_revocation() {
         values(&target).await,
         [ofdb_sql::Value::Text("kept".into())]
     );
-    fixture.policy.lock().expect("policy lock")["adminAllowed"] = json!(true);
+    fixture.expires_at.store(i64::MAX, Ordering::Relaxed);
     sql(&source, "INSERT INTO documents (value) VALUES ('retry')").await;
     let mut transport = ClientTransport(fixture.attach().await);
     source
@@ -575,7 +550,7 @@ impl SyncTransport for PairedTransport {
 
 #[tokio::test]
 async fn ws_authorization_revoked_during_preapply_preserves_committed_history() {
-    use super::{SessionAuthorization, authorize_sync};
+    use super::{SessionAuthorization, authorize_session};
     use crate::execution_test_support::Gate;
 
     let fixture = Fixture::new().await;
@@ -591,22 +566,19 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
         .await
         .expect("initial committed history");
     let idp = fixture.state.idp_client.as_ref().expect("IdP client");
-    let device = fixture.state.device_client.as_ref().expect("Device client");
-    let auth = authorize_sync(
+    let auth = authorize_session(
         idp,
-        device,
         "user-token",
         &fixture.identity,
-        "test-endpoint",
+        AttachDirection::Bidirectional,
+        true,
     )
     .await
     .expect("initial authorization");
     let authorization = SessionAuthorization {
         idp,
-        device: Some(device),
         token: "user-token",
         identity: &fixture.identity,
-        endpoint_id: "test-endpoint",
         expected: &auth,
     };
     let gate = Gate::default();
@@ -657,7 +629,7 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
         result = &mut run => panic!("exchange ended before pre-apply: {result:?}"),
         () = gate.reached() => {}
     }
-    fixture.policy.lock().expect("policy lock")["adminAllowed"] = json!(false);
+    fixture.expires_at.store(0, Ordering::Relaxed);
     gate.release();
     let (_, denied) = timeout(Duration::from_secs(15), run)
         .await
@@ -690,6 +662,11 @@ async fn values(database: &ofdb_sql::Database) -> Vec<ofdb_sql::Value> {
 #[tokio::test]
 async fn ws_rejects_changed_identity_unsupported_direction_and_owner_protocol() {
     let fixture = Fixture::new().await;
+    fixture
+        .databases
+        .open_selected(&fixture.namespace, fixture.identity.store_id)
+        .expect("open Resource")
+        .expect("existing Resource");
     let (_, response) = request_pull_or_push(&fixture, AttachDirection::Push).await;
     assert_eq!(response, SyncMessage::Abort(AbortReason::MalformedMessage));
     let mut socket = fixture.hello().await;
@@ -825,7 +802,7 @@ async fn ws_pull_needs_read_and_never_accepts_incoming_sql_history() {
     );
     let (mut socket, response) = request_pull_or_push(&fixture, AttachDirection::Pull).await;
     assert!(matches!(response, SyncMessage::AttachResponse(_)));
-    fixture.policy.lock().expect("policy lock")["resources"] = json!([]);
+    fixture.expires_at.store(0, Ordering::Relaxed);
     send(
         &mut socket,
         SyncMessage::OwnerMessage {
@@ -845,15 +822,15 @@ async fn ws_pull_needs_read_and_never_accepts_incoming_sql_history() {
             .load(Ordering::Relaxed),
         0
     );
-    assert!(fixture.owner_calls.snapshots.load(Ordering::Relaxed) > 4);
+    assert_eq!(fixture.owner_calls.snapshots.load(Ordering::Relaxed), 0);
     assert_eq!(
         fixture
             .owner_calls
             .snapshot_admissions
             .load(Ordering::Relaxed),
-        3
+        0
     );
-    assert_eq!(fixture.owner_calls.tokens.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.owner_calls.tokens.load(Ordering::Relaxed), 0);
 }
 
 struct WriteAfterPullManifest {
@@ -1302,7 +1279,7 @@ async fn ws_compare_publish_rejects_stale_revision_and_checks_lost_receipt() {
             fixture.receipt(publication).await,
             SyncMessage::PublicationStatus(true)
         );
-        fixture.policy.lock().expect("policy lock")["resources"] = json!([]);
+        fixture.expires_at.store(0, Ordering::Relaxed);
         assert_eq!(
             fixture.receipt(publication).await,
             SyncMessage::Abort(AbortReason::Unauthorized)
@@ -1338,8 +1315,9 @@ async fn ws_compare_publish_denied_while_writer_is_held_leaves_no_receipt() {
         .await
         .expect("hold writer until after SQL exchange");
     let mut socket = stage_upload(&fixture, &source, socket).await;
-    let original = fixture.policy.lock().expect("policy lock").clone();
-    fixture.policy.lock().expect("policy lock")["resources"] = json!([]);
+    fixture
+        .expires_at
+        .store(super::unix_time_seconds() - 1, Ordering::Relaxed);
     writer
         .rollback()
         .await
@@ -1348,7 +1326,7 @@ async fn ws_compare_publish_denied_while_writer_is_held_leaves_no_receipt() {
         receive(&mut socket).await,
         SyncMessage::Abort(AbortReason::Unauthorized)
     );
-    *fixture.policy.lock().expect("policy lock") = original;
+    fixture.expires_at.store(i64::MAX, Ordering::Relaxed);
     assert_eq!(revision_of(&target).await, expected);
     assert_eq!(
         fixture.receipt(publication).await,
@@ -1461,18 +1439,25 @@ async fn ws_bidirectional_admission_requires_both_storage_actions() {
 #[tokio::test]
 async fn ws_bidirectional_rechecks_require_both_storage_actions() {
     let fixture = Fixture::with_storage(true).await;
+    fixture
+        .databases
+        .open_selected(&fixture.namespace, fixture.identity.store_id)
+        .expect("open Resource")
+        .expect("existing Resource");
     let idp = fixture.state.idp_client.as_ref().expect("IdP client");
-    let device = fixture.state.device_client.as_ref().expect("Device client");
-    let endpoint = &fixture.state.endpoint_id;
-    let expected = super::authorize_sync(idp, device, "user-token", &fixture.identity, endpoint)
-        .await
-        .expect("bidirectional capability and exact Selection");
+    let expected = super::authorize_session(
+        idp,
+        "user-token",
+        &fixture.identity,
+        AttachDirection::Bidirectional,
+        true,
+    )
+    .await
+    .expect("bidirectional capability");
     let authorization = super::SessionAuthorization {
         idp,
-        device: Some(device),
         token: "user-token",
         identity: &fixture.identity,
-        endpoint_id: endpoint,
         expected: &expected,
     };
     let baseline = fixture
@@ -1518,22 +1503,47 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
 }
 
 #[tokio::test]
-async fn ws_first_upload_cannot_bypass_selection() {
-    let fixture = Fixture::new().await;
+async fn ws_first_upload_ignores_device_selection_and_publishes_user_history() {
+    let fixture = Fixture::with_storage(true).await;
+    fixture.policy.lock().expect("policy lock")["adminAllowed"] = json!(false);
+    fixture.policy.lock().expect("policy lock")["resources"] = json!([]);
+    let source = ofdb_sql::Database::in_memory();
+    sql(&source, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('local')").await;
+    let before = source.history_manifest().await.expect("source history");
     let target = fixture
         .databases
         .open_selected(&fixture.namespace, fixture.identity.store_id)
         .expect("open target")
         .expect("selected target");
-    sql(&target, "CREATE TABLE prior (id UUID PRIMARY KEY)").await;
-    fixture.policy.lock().expect("policy lock")["resources"] = json!([]);
-    // A denied selection must never disclose whether this Resource contains history.
-    let (_, response) = fixture.first_upload().await;
-    assert_eq!(response, SyncMessage::Abort(AbortReason::Unauthorized));
+    let (socket, response) = fixture.first_upload().await;
+    assert!(matches!(response, SyncMessage::AttachResponse(response) if response.accepted));
+    assert_eq!(
+        receive(&mut stage_upload(&fixture, &source, socket).await).await,
+        SyncMessage::FirstUploadPublished
+    );
+    assert_eq!(
+        target.history_manifest().await.expect("published history"),
+        before
+    );
+    assert_eq!(
+        fixture
+            .owner_calls
+            .selection_reads_with_repair
+            .load(Ordering::Relaxed),
+        0
+    );
+    assert_eq!(fixture.owner_calls.snapshots.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        fixture
+            .owner_calls
+            .snapshot_admissions
+            .load(Ordering::Relaxed),
+        0
+    );
 }
 
 #[tokio::test]
-async fn ws_first_upload_aborts_unauthorized_if_selection_is_revoked_while_writer_is_held() {
+async fn ws_first_upload_rechecks_token_expiration_before_publish() {
     let fixture = Fixture::new().await;
     let source = ofdb_sql::Database::in_memory();
     sql(&source, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('local')").await;
@@ -1552,7 +1562,7 @@ async fn ws_first_upload_aborts_unauthorized_if_selection_is_revoked_while_write
         .await
         .expect("hold empty destination writer");
     let mut socket = stage_upload(&fixture, &source, socket).await;
-    fixture.policy.lock().expect("policy lock")["resources"] = json!([]);
+    fixture.expires_at.store(0, Ordering::Relaxed);
     writer
         .rollback()
         .await
@@ -1571,52 +1581,6 @@ async fn ws_first_upload_aborts_unauthorized_if_selection_is_revoked_while_write
     );
     assert_eq!(
         source.history_manifest().await.expect("source history"),
-        before
-    );
-}
-
-#[tokio::test]
-async fn ws_first_upload_rejects_token_expiring_during_shared_selection_snapshot() {
-    let fixture = Fixture::with_storage(true).await;
-    let source = ofdb_sql::Database::in_memory();
-    sql(&source, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('local')").await;
-    let before = source.history_manifest().await.expect("source history");
-    let target = fixture
-        .databases
-        .open_selected(&fixture.namespace, fixture.identity.store_id)
-        .expect("open target")
-        .expect("selected target");
-    let gate = Gate::default();
-    *fixture.snapshot_gate.lock().expect("snapshot gate") = Some(gate.clone());
-    let expires_at = super::unix_time_seconds() + 4;
-    fixture.expires_at.store(expires_at, Ordering::Relaxed);
-    let (socket, response) = fixture.first_upload().await;
-    assert!(matches!(response, SyncMessage::AttachResponse(response) if response.accepted));
-    let mut socket = stage_upload(&fixture, &source, socket).await;
-    timeout(Duration::from_secs(5), gate.reached())
-        .await
-        .expect("read-only snapshot under the shared writer");
-    assert!(
-        super::unix_time_seconds() < expires_at,
-        "snapshot must start before expiry"
-    );
-    while super::unix_time_seconds() < expires_at {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    gate.release();
-    assert_eq!(
-        receive(&mut socket).await,
-        SyncMessage::Abort(AbortReason::Unauthorized)
-    );
-    assert_eq!(
-        target
-            .history_manifest()
-            .await
-            .expect("destination history"),
-        SyncManifest::default()
-    );
-    assert_eq!(
-        source.history_manifest().await.expect("unchanged source"),
         before
     );
 }

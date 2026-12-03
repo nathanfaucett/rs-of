@@ -6,6 +6,7 @@ import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import { authState } from "$lib/auth/auth.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 import NavSidebarItem from "./NavSidebarItem.svelte";
 
 type NavigationView = "vault" | "generator" | "settings" | "trash";
@@ -123,6 +124,7 @@ function wrapDrawerTab(event: KeyboardEvent) {
 			</li>
 		{/each}
 	</ul>
+	<SyncStatus compact={compact} />
 
 	{#if isUnlocked}
 		<div class="grid gap-2 border-t border-line p-3">

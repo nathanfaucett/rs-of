@@ -9,7 +9,7 @@ import {
   type SqlResourceSyncOptions,
 } from "./sql-sync-lifecycle";
 
-/** Explicitly activate exchange for the current verified binding. The database stays caller-owned. */
+/** Activate exchange for the current verified binding. The database stays caller-owned. */
 export async function activateSqlSync(
   database: Database,
   context: VerifiedSqlSyncContext,
@@ -52,7 +52,7 @@ export async function activateSqlSync(
               current?.tag.length !== binding.tag.length ||
               !current.tag.every((byte, i) => byte === binding.tag[i])
             )
-              throw new Error("The Storage binding changed. Reattach before syncing.");
+              throw new Error("The Storage binding changed. Exchange stopped.");
             if (database.storageName !== undefined)
               requireNoPendingSqlOperation(database.storageName, binding);
             await run();
@@ -68,8 +68,8 @@ export type SqlResourceSyncStatus =
   | { status: "error"; error: Error };
 
 /**
- * Start commit-driven exchange for an explicitly activated, established binding.
- * The caller owns the database and must close sync on detachment or a session change.
+ * Start commit-driven exchange for an established binding.
+ * The caller owns the database and must close sync on teardown or a session change.
  */
 export function startSqlResourceSync(
   database: Database,

@@ -123,6 +123,16 @@ async function showVaultSelector() {
   return selector;
 }
 
+async function refreshVaultSelector() {
+  const previous = vaultState;
+  if (previous.status !== "select-vault" && previous.status !== "loading") return;
+  await Promise.all([selector]);
+  if (vaultState.status !== "select-vault") return;
+  const current = vaultState;
+  const vaults = await listVaults();
+  if (vaultState === current) vaultState = { status: "select-vault", vaults };
+}
+
 async function init() {
   await showVaultSelector();
 }
@@ -142,5 +152,6 @@ export const vaultStateModule = {
   saveLockSettings,
   lockVault,
   showVaultSelector,
+  refreshVaultSelector,
   init,
 };

@@ -12,14 +12,13 @@ const upload = createSqlFirstUpload(verifiedContext, storageClient, {
   name,
 });
 
-// Show upload.destination and ask the User for approval before calling approve.
+// Call after the application has consent to synchronize this namespace.
 await upload.approve(database, signInSignal);
 ```
 
 The SDK looks up the exact key and registers only after approval. It keeps the
 same keyed destination on retry, stops when another SQL Resource makes first
-upload uncertain, and uses the existing Storage authorization and Selection
-checks. Pass an abort signal and a synchronous session fence so stale work stops
+upload uncertain, and uses the User/Application Storage authorization checks. Pass an abort signal and a synchronous session fence so stale work stops
 on sign-out. On `BindingSaveError`, use `hasPendingSave()` and `retrySave()` in
 the original login. Retry only writes local metadata; it does not use Storage.
 The SDK checks pending operations under the replica lock. An unresolved operation
@@ -30,8 +29,7 @@ Upload never activates sync or closes the caller's database.
 
 For fresh restore, use `createSqlRestore` with the same verified context, scoped
 Storage client, local database name, and exact creation key. Call `review()` to
-look up the current keyed Resource without starting a transfer. Show the returned
-`destination` and call its review's `approve(database, signal)` only with consent.
+look up the current keyed Resource without starting a transfer. Call the review's `approve(database, signal)` with application consent.
 A missing Resource returns `undefined`; initializing Resources and authorization or transport errors reject.
 
 Approval requires the same Resource and a pristine local database. The SDK pulls
@@ -45,14 +43,14 @@ For independent current-format SQL histories, use `createSqlMerge` with the
 verified context, Storage client, local database name, exact creation key, and
 Application history policy. `review(database, signal)` pins a read-only Storage
 snapshot, builds a private candidate, and runs the Application validator on both.
-Show the returned destination. Call `approve(database, signal)` only with consent,
+Call `approve(database, signal)` with application consent,
 or call `decline()` to release the review. Neither review nor decline sends local
 history or changes the live databases.
 
 Approval checks the reviewed Resource and revisions before guarded compare-publish.
 Each candidate send is fenced against later local IndexedDB commits, including from another tab.
 Only the exact verified receipt permits atomic local publication of history and
-the binding. Use `pending()` to show the outcome and `retry()` to resume after
+the binding. Use `pending()` to inspect the outcome and `retry()` to resume after
 reload in the original login. A fresh login to the same destination may use
 `resolve()` to confirm publication or cancel that exact operation without sending
 history. An absent receipt alone does not cancel it. Pending metadata has one
@@ -71,8 +69,7 @@ and does not start until `sync()`.
   bidirectional exchange and must not be used to bypass a first-upload rejection.
 - Concurrent calls to `sync()` on one lifecycle share one exchange. `close()`
   cancels and waits for it without closing the database. Commits already issued
-  to IndexedDB can finish. Close on sign-out or account change. The lifecycle does not register Resources, grant Selection,
-  persist bindings, or schedule sync on local writes.
+  to IndexedDB can finish. Close on sign-out or account change. The lifecycle does not register Resources, persist bindings, or schedule sync on local writes.
 
 Supply the optional synchronous `checkActive` to enforce an app-owned session or
 permission fence. The SDK requires `true` before admission, after token exchange,
@@ -80,7 +77,7 @@ before handshake and SQL history sends, and before local history writes. Return
 `false` when authority is missing or cannot be read. Keep login and permission
 storage in the application; the SDK takes no login data through this hook.
 
-Call `activateSqlSync` only after the User explicitly activates sync. Supply the
+Call `activateSqlSync` with a verified sign-in and binding. Supply the
 open database, verified sign-in context, and its Storage token capability. The
 SDK reads the saved binding and checks the exact issuer, Storage base, User, and
 Application. It does not ask for a Resource ID or activate on restored login.
@@ -89,7 +86,7 @@ The SDK reports status through `onStatus`, serializes exchanges on the same loca
 replica, and checks the binding before each exchange. It exchanges on activation,
 after local commits, and on browser `online` events or `sync()`. Commits during an
 exchange schedule a follow-up. Failure leaves local history available; there is
-no polling. On detach, sign-out, or context replacement, close the lifecycle or
+no polling. On page teardown, sign-out, or context replacement, close the lifecycle or
 abort its signal. This stops sync and removes listeners without closing the
 database or deleting its binding or data.
 

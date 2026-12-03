@@ -27,13 +27,11 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::{
-    device_client::DeviceClient,
     idp_client::IdpClient,
     router::{
         state::RouterState,
         storage_authorization::{
-            StorageAuthorization, StorageAuthorizationError, authorize_inspected_token,
-            authorize_storage_token, inspect_storage_token_read_only,
+            StorageAuthorization, StorageAuthorizationError, inspect_storage_token_read_only,
         },
     },
 };
@@ -242,113 +240,24 @@ pub enum SyncAuthError {
     BackendUnavailable,
 }
 
-pub async fn authorize_sync(
-    idp: &IdpClient,
-    device: &DeviceClient,
-    token: &str,
-    identity: &StoreIdentity,
-    endpoint_id: &str,
-) -> Result<SyncAuth, SyncAuthError> {
-    authorize_device_sync(
-        idp,
-        device,
-        token,
-        identity,
-        endpoint_id,
-        AttachDirection::Bidirectional,
-        AuthorityCheck::Reconcile,
-    )
-    .await
-}
-
 fn unix_time_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs().min(i64::MAX as u64) as i64)
 }
 
-#[derive(Clone, Copy)]
-enum AuthorityCheck {
-    Reconcile,
-    Snapshot { renew: bool },
-}
-
-async fn authorize_device_sync(
-    idp: &IdpClient,
-    device: &DeviceClient,
-    token: &str,
-    identity: &StoreIdentity,
-    endpoint_id: &str,
-    direction: AttachDirection,
-    authority: AuthorityCheck,
-) -> Result<SyncAuth, SyncAuthError> {
-    let introspection = match authority {
-        AuthorityCheck::Reconcile => idp.introspect(token).await,
-        AuthorityCheck::Snapshot { renew: true } => idp.inspect_identity(token).await,
-        AuthorityCheck::Snapshot { renew: false } => idp.inspect_identity_read_only(token).await,
-    };
-    if introspection
-        .as_ref()
-        .is_ok_and(|response| response.claims.nbf > unix_time_seconds())
-    {
-        return Err(SyncAuthError::Unauthorized);
-    }
-    let auth = authorize_direction(
-        authorize_inspected_token(introspection),
-        identity,
-        direction,
-    )?;
-    let selected = match authority {
-        AuthorityCheck::Reconcile => device.selected_resources(endpoint_id).await,
-        AuthorityCheck::Snapshot { renew } => device.selection_snapshot(endpoint_id, renew).await,
-    }
-    .map_err(|_error| SyncAuthError::BackendUnavailable)?;
-    if auth.expires_at <= unix_time_seconds()
-        || selected.endpoint_id != endpoint_id
-        || selected.owner_subject != auth.subject
-        || !selected.admin_allowed
-        || selected.pending_cleanup.is_some()
-        || !selected.resources.iter().any(|resource| {
-            resource.owner_subject == auth.subject
-                && resource.application_id == auth.application_id
-                && resource.resource_id == identity.store_id.to_string()
-                && resource.kind == "database"
-        })
-    {
-        return Err(SyncAuthError::Unauthorized);
-    }
-    Ok(auth)
-}
-
 async fn authorize_session(
     idp: &IdpClient,
-    device: Option<&DeviceClient>,
     token: &str,
     identity: &StoreIdentity,
-    endpoint_id: &str,
     direction: AttachDirection,
-    authority: AuthorityCheck,
+    renew_credentials: bool,
 ) -> Result<SyncAuth, SyncAuthError> {
-    if let Some(device) = device {
-        return authorize_device_sync(
-            idp,
-            device,
-            token,
-            identity,
-            endpoint_id,
-            direction,
-            authority,
-        )
-        .await;
-    }
-    let authorization = match authority {
-        AuthorityCheck::Reconcile => authorize_storage_token(idp, token).await,
-        AuthorityCheck::Snapshot { renew } if !idp.has_local_device_policy() => {
-            inspect_storage_token_read_only(idp, token, renew).await
-        }
-        AuthorityCheck::Snapshot { .. } => Err(StorageAuthorizationError::InvalidToken),
-    };
-    authorize_direction(authorization, identity, direction)
+    authorize_direction(
+        inspect_storage_token_read_only(idp, token, renew_credentials).await,
+        identity,
+        direction,
+    )
 }
 
 fn authorize_direction(
@@ -361,11 +270,10 @@ fn authorize_direction(
         StorageAuthorizationError::ServiceUnavailable => SyncAuthError::BackendUnavailable,
     })?;
     if authorization.resource != "storage:sync"
-        || !authorization.can_read
         || match direction {
-            AttachDirection::Pull => false,
-            AttachDirection::Bidirectional => !authorization.can_write,
+            AttachDirection::Pull => !authorization.can_read,
             AttachDirection::Push => true,
+            AttachDirection::Bidirectional => !authorization.can_read || !authorization.can_write,
         }
     {
         return Err(SyncAuthError::Unauthorized);
@@ -383,7 +291,6 @@ pub struct SyncState {
     pub router_state: RouterState,
     pub databases: Arc<DatabaseRuntime>,
     pub staging_dir: PathBuf,
-    local: bool,
 }
 
 pub fn sync_router(
@@ -391,30 +298,12 @@ pub fn sync_router(
     databases: Arc<DatabaseRuntime>,
     staging_dir: PathBuf,
 ) -> Router {
-    build_sync_router(state, databases, staging_dir, false)
-}
-
-pub fn local_sync_router(
-    state: RouterState,
-    databases: Arc<DatabaseRuntime>,
-    staging_dir: PathBuf,
-) -> Router {
-    build_sync_router(state, databases, staging_dir, true)
-}
-
-fn build_sync_router(
-    state: RouterState,
-    databases: Arc<DatabaseRuntime>,
-    staging_dir: PathBuf,
-    local: bool,
-) -> Router {
     Router::new()
         .route("/storage/sync/ws", get(sync_ws_handler))
         .with_state(Arc::new(SyncState {
             router_state: state,
             databases,
             staging_dir,
-            local,
         }))
 }
 
@@ -440,38 +329,29 @@ impl StorageNamespace for WsNamespace {
 
 struct SessionAuthorization<'a> {
     idp: &'a IdpClient,
-    device: Option<&'a DeviceClient>,
     token: &'a str,
     identity: &'a StoreIdentity,
-    endpoint_id: &'a str,
     expected: &'a SyncAuth,
 }
 
 impl SessionAuthorization<'_> {
     async fn check(&self) -> io::Result<()> {
-        self.check_authority(if self.expected.direction == AttachDirection::Pull {
-            AuthorityCheck::Snapshot { renew: false }
-        } else {
-            AuthorityCheck::Reconcile
-        })
-        .await
-    }
-
-    async fn check_publish(&self) -> io::Result<()> {
-        self.check_authority(AuthorityCheck::Snapshot { renew: false })
+        self.check_authority(self.expected.direction != AttachDirection::Pull)
             .await
     }
 
-    async fn check_authority(&self, authority: AuthorityCheck) -> io::Result<()> {
+    async fn check_publish(&self) -> io::Result<()> {
+        self.check_authority(false).await
+    }
+
+    async fn check_authority(&self, renew_credentials: bool) -> io::Result<()> {
         self.require_current(
             authorize_session(
                 self.idp,
-                self.device,
                 self.token,
                 self.identity,
-                self.endpoint_id,
                 self.expected.direction,
-                authority,
+                renew_credentials,
             )
             .await,
         )
@@ -677,34 +557,13 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
         .idp_client
         .as_ref()
         .ok_or(AbortReason::BackendUnavailable)?;
-    let device = if state.local {
-        None
-    } else {
-        Some(
-            state
-                .router_state
-                .device_client
-                .as_ref()
-                .ok_or(AbortReason::BackendUnavailable)?,
-        )
-    };
+
     let auth = authorize_session(
         idp,
-        device,
         &token,
         &request.store_identity,
-        &state.router_state.endpoint_id,
         request.direction,
-        if request.direction == AttachDirection::Pull
-            || matches!(
-                intent,
-                Intent::Compare(_) | Intent::Check(_) | Intent::Resolve(_)
-            )
-        {
-            AuthorityCheck::Snapshot { renew: true }
-        } else {
-            AuthorityCheck::Reconcile
-        },
+        true,
     )
     .await
     .map_err(|error| match error {
@@ -713,10 +572,8 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
     })?;
     let authorization = SessionAuthorization {
         idp,
-        device,
         token: &token,
         identity: &request.store_identity,
-        endpoint_id: &state.router_state.endpoint_id,
         expected: &auth,
     };
     let namespace = WsNamespace {
@@ -738,7 +595,7 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
             .open_existing_for_pull(&namespace, auth.store_id.into()),
         _ => state
             .databases
-            .open_selected(&namespace, auth.store_id.into()),
+            .open_existing(&namespace, auth.store_id.into()),
     }
     .map_err(|_| AbortReason::BackendUnavailable)?
     .ok_or(AbortReason::BackendUnavailable)?;

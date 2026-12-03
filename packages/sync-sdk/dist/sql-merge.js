@@ -233,6 +233,8 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
                     throw new Error("Restore the remote database before starting a merge.");
                 const local = encode(await database.historyRevision());
                 return pull(id, signal, async (snapshot, remote) => {
+                    if (await snapshot.initialRestoreIsEligible())
+                        return undefined;
                     await validate(snapshot);
                     if (encode(await snapshot.historyRevision()) !== remote)
                         throw new Error("Validation changed the remote snapshot.");

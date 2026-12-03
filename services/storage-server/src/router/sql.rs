@@ -195,7 +195,9 @@ pub async fn execute_sql(
     request: Result<Json<SqlRequest>, JsonRejection>,
 ) -> Result<Json<SqlResponse>, SqlError> {
     let (scope, can_read, can_write) = namespace(
-        authorization(&state, &headers).await.map_err(status)?,
+        authorization(&state, &headers, "storage:databases")
+            .await
+            .map_err(status)?,
         "storage:databases",
     )
     .map_err(status)?;

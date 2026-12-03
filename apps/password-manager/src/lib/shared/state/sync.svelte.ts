@@ -3,12 +3,9 @@ import {
   createSqlFirstUpload,
   createSqlMerge,
   createSqlRestore,
-  hasPendingSqlMerge,
   readSqlSyncBinding,
-  type SqlMergeApproval,
   type SqlResourceSync,
   type SqlResourceSyncStatus,
-  type SqlRestoreApproval,
   sqlSyncNamespace,
 } from "@ofsdk/sync-sdk/browser";
 import { authState } from "$lib/auth/auth.svelte";
@@ -16,407 +13,189 @@ import { vaultHistoryRecords } from "$lib/vault/history-records";
 import { openSharedDatabase, SHARED_DB_NAME } from "$lib/vault/storage/shared-database";
 import { validateVaultDatabase } from "$lib/vault/storage/validate-vault-database";
 import { StorageClient } from "../../../../../../packages/storage-client/src/index";
+import { vaultStateModule } from "./vault.svelte";
 
 type Session = NonNullable<typeof authState.session>;
-
-type AttachmentPermission = { value: string; current: () => boolean };
-type Exchange = {
-  controller: AbortController;
-  attaching?: boolean;
-  permission?: AttachmentPermission;
-};
-let active: Exchange | undefined;
-const bindingLock = `${SHARED_DB_NAME}:storage-binding`;
-const bindingTimeout = 2_000;
-type Database = Awaited<ReturnType<typeof openSharedDatabase>>;
-let attachment = $state.raw<{
-  session: Session;
-  sync: SqlResourceSync;
-  database: Database;
-  permission: AttachmentPermission;
-}>();
-let syncStatus = $state.raw<SqlResourceSyncStatus>();
-let closingAttachment: Promise<void> | undefined;
-
-function getSyncStatus(session: Session | null) {
-  return attachment?.session === session ? syncStatus : undefined;
-}
-
-function storageAccess(session = authState.session, checkActive?: () => boolean) {
-  if (!session || session !== authState.session) throw new Error("Sign in to sync first");
-  const requireActive = () => {
-    if (session !== authState.session || (checkActive && !checkActive()))
-      throw new Error("Sign-in session ended");
-  };
-  const getToken = async (signal?: AbortSignal) => {
-    requireActive();
-    const token = await authState.getAccessToken(session, signal);
-    requireActive();
-    return token;
-  };
-  return new StorageClient({
-    idpBaseUrl: session.idp,
-    storageBaseUrl: session.storage,
-    clientId: session.clientId,
-    bearerToken: getToken,
-    fetch: (input, init) => {
-      requireActive();
-      return fetch(input, { ...init, credentials: "omit", redirect: "error" });
-    },
-  });
-}
-
+type Status = SqlResourceSyncStatus | { status: "connecting" | "idle" | "different-account" };
+let status = $state.raw<Status>({ status: "idle" });
+let current:
+  | {
+      session: Session;
+      controller: AbortController;
+      operation: Promise<void> | undefined;
+      sync?: SqlResourceSync;
+      closeDatabase?: () => void;
+    }
+  | undefined;
+let closing: Promise<void> | undefined;
+let signingOut = false;
 const creationKey = "password-manager-local-v1";
-const resourceName = "Password Manager local database";
+const databaseName = SHARED_DB_NAME;
 
-function syncDestination(session: Session) {
-  return {
+function synchronize(localChanged = false): Promise<void> | undefined {
+  const session = authState.session;
+  if (signingOut || !session || !authState.hasVerifiedToken(session)) return;
+  if (current?.session === session) {
+    if (current.operation) {
+      const pending = current;
+      return localChanged
+        ? current.operation.then(() => {
+            return current === pending && !pending.sync ? synchronize() : undefined;
+          })
+        : current.operation;
+    }
+    if (current.sync) return current.sync.sync().catch(() => {});
+  } else if (current) {
+    void closeSync();
+  }
+  const run: NonNullable<typeof current> = {
+    session,
+    controller: new AbortController(),
+    operation: undefined,
+  };
+  current = run;
+  status = { status: "connecting" };
+  const { signal } = run.controller;
+  const checkActive = () => !signal.aborted && authState.hasVerifiedToken(session);
+  const context = {
     issuer: session.issuer,
     storage: session.storage,
     application: session.applicationUri,
     subject: session.user.sub,
+    clientId: session.clientId,
+    loginState: session.loginState,
+    checkActive,
   };
-}
-
-function namespace(session: Session) {
-  return sqlSyncNamespace(syncDestination(session));
-}
-
-let reviewedUpload:
-  | { session: Session; upload: ReturnType<typeof createSqlFirstUpload> }
-  | undefined;
-
-function firstUpload(session: Session) {
-  if (reviewedUpload?.session === session) return reviewedUpload.upload;
-  const checkActive = () => authState.hasVerifiedToken(session);
-  const client = storageAccess(session, checkActive);
-  const upload = createSqlFirstUpload(
-    {
-      ...syncDestination(session),
-      clientId: session.clientId,
-      loginState: session.loginState,
-      checkActive,
+  const client = new StorageClient({
+    idpBaseUrl: session.idp,
+    storageBaseUrl: session.storage,
+    clientId: session.clientId,
+    async bearerToken(attempt) {
+      if (!checkActive()) throw new Error("Sign-in session ended");
+      const token = await authState.getAccessToken(session, attempt);
+      if (!checkActive()) throw new Error("Sign-in session ended");
+      return token;
     },
-    client,
-    {
-      creationKey,
-      name: resourceName,
-      databaseName: SHARED_DB_NAME,
-    }
-  );
-  reviewedUpload = { session, upload };
-  return upload;
-}
-
-async function getBinding(expected: Session) {
-  const owner = namespace(expected);
-  const database = await openSharedDatabase();
-  try {
-    const record = await readSqlSyncBinding(database);
-    if (!record) {
-      const merge = currentMerge(expected).pending();
-      if (merge) return merge;
-      return firstUpload(expected).hasPendingSave()
-        ? ({ status: "pending-save" } as const)
-        : ({ status: "unbound" } as const);
-    }
-    if (record.namespace !== owner) return { status: "different-account" } as const;
-    return { status: "bound" } as const;
-  } finally {
-    database.close();
-  }
-}
-
-function freshRestore(expected: Session) {
-  const checkActive = () => authState.hasVerifiedToken(expected);
-  const client = storageAccess(expected, checkActive);
-  return createSqlRestore(
-    {
-      ...syncDestination(expected),
-      clientId: expected.clientId,
-      loginState: expected.loginState,
-      checkActive,
+    fetch(input, init) {
+      if (!checkActive()) throw new Error("Sign-in session ended");
+      return fetch(input, { ...init, credentials: "omit", redirect: "error" });
     },
-    client,
-    {
-      creationKey,
-      databaseName: SHARED_DB_NAME,
-      validate: validateVaultDatabase,
-    }
-  );
-}
-
-type RestoreInspection =
-  | { mode: "restore"; approval: SqlRestoreApproval }
-  | { mode: "merge"; approval: SqlMergeApproval };
-
-function currentMerge(expected: Session) {
-  const checkActive = () => authState.hasVerifiedToken(expected);
-  const client = storageAccess(expected, checkActive);
-  return createSqlMerge(
-    {
-      ...syncDestination(expected),
-      clientId: expected.clientId,
-      loginState: expected.loginState,
-      checkActive,
-    },
-    client,
-    {
-      creationKey,
-      databaseName: SHARED_DB_NAME,
-      records: vaultHistoryRecords,
-      validate: validateVaultDatabase,
-    }
-  );
-}
-
-async function inspectRestore(expected: Session): Promise<RestoreInspection | undefined> {
-  return withExchange(expected, async (database, signal) => {
-    if (await readSqlSyncBinding(database))
-      throw new Error("This database already has a Storage destination.");
-    if (hasPendingSqlMerge(SHARED_DB_NAME)) throw new Error("A merge is already pending.");
-    if (await database.initialRestoreIsEligible()) {
-      const approval = await freshRestore(expected).review(signal);
-      return approval && { mode: "restore", approval };
-    }
-    const approval = await currentMerge(expected).review(database, signal);
-    return approval && { mode: "merge", approval };
   });
-}
-
-function mergeDatabases(expected: Session, approval?: SqlMergeApproval) {
-  return withExchange(expected, (database, signal) =>
-    approval ? approval.approve(database, signal) : currentMerge(expected).retry(database, signal)
-  );
-}
-
-function resolvePendingMerge(expected: Session) {
-  return withExchange(expected, (database, signal) =>
-    currentMerge(expected).resolve(database, signal)
-  );
-}
-
-function clearLocal(key: string) {
-  try {
-    localStorage.removeItem(key);
-  } catch {
-    try {
-      localStorage.setItem(key, "");
-    } catch {
-      return false;
-    }
-  }
-  return true;
-}
-
-function clearPendingConfirmation(expected: Session) {
-  if (reviewedUpload?.session !== expected) return;
-  void reviewedUpload.upload.clearReceipt();
-  reviewedUpload = undefined;
-}
-
-function retryBindingSave(expected: Session) {
-  return withExchange(expected, (database, signal) =>
-    firstUpload(expected).retrySave(
-      database,
-      AbortSignal.any([signal, AbortSignal.timeout(bindingTimeout)])
-    )
-  );
-}
-
-async function withExchange<T>(
-  expected: Session,
-  run: (database: Database, signal: AbortSignal) => Promise<T>
-) {
-  if (authState.session !== expected) throw new Error("Sign-in session ended");
-  if (active || attachment)
-    throw new Error("Detach Storage sync before starting an initial exchange.");
-  const pending: Exchange = { controller: new AbortController() };
-  active = pending;
-  const { signal } = pending.controller;
-  const checkActive = () => !signal.aborted && authState.hasVerifiedToken(expected);
-  try {
-    await closingAttachment;
-    if (!checkActive()) throw new Error("Sign-in session ended");
+  run.operation = (async () => {
+    await closing;
+    signal.throwIfAborted();
     const database = await openSharedDatabase();
     try {
-      if (!checkActive()) throw new Error("Sign-in session ended");
-      return await run(database, signal);
-    } finally {
-      database.close();
-    }
-  } finally {
-    active = undefined;
-  }
-}
-
-function restoreRemoteDatabase(expected: Session, approval: SqlRestoreApproval) {
-  return withExchange(expected, (database, signal) => approval.approve(database, signal));
-}
-
-function uploadLocalDatabase(
-  expected: Session,
-  reviewed: ReturnType<typeof firstUpload>["destination"]
-) {
-  return withExchange(expected, async (database, signal) => {
-    const upload = firstUpload(expected);
-    if (upload.destination !== reviewed) throw new Error("Review the sync destination again.");
-    await upload.approve(database, signal);
-  });
-}
-
-function cancelExchange() {
-  active?.controller.abort();
-  const previous = attachment;
-  attachment = undefined;
-  syncStatus = undefined;
-  if (previous) {
-    const closed = previous.sync.close().finally(() => {
-      previous.database.close();
-      if (closingAttachment === closed) closingAttachment = undefined;
-    });
-    closingAttachment = closed;
-  }
-  return closingAttachment;
-}
-
-function watchDetach() {
-  const channel = new BroadcastChannel(bindingLock);
-  channel.onmessage = ({ data }) => {
-    const permission = attachment?.permission ?? active?.permission;
-    if (permission && data !== permission.value && permission.current()) return;
-    if (!permission && active?.attaching) return;
-    void cancelExchange();
-  };
-  return () => channel.close();
-}
-
-function attachmentKey(owner: string) {
-  return `${bindingLock}:attached:${owner}`;
-}
-
-function storedPermission(key: string) {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function attach(expected: Session, revision: string): AttachmentPermission {
-  const key = attachmentKey(namespace(expected));
-  const value = JSON.stringify([1, expected.loginState, revision, crypto.randomUUID()]);
-  localStorage.setItem(key, value);
-  return { value, current: () => storedPermission(key) === value };
-}
-
-function detach(expected: Session) {
-  void cancelExchange();
-  const key = attachmentKey(namespace(expected));
-  const revoked = storedPermission(key);
-  const cleared = clearLocal(key);
-  clearPendingConfirmation(expected);
-  const channel = new BroadcastChannel(bindingLock);
-  try {
-    channel.postMessage(revoked);
-  } finally {
-    channel.close();
-  }
-  return cleared;
-}
-
-async function setDetached(expected: Session, detached: boolean) {
-  if (authState.session !== expected) throw new Error("Sign-in session changed.");
-  if (detached) {
-    if (!detach(expected))
-      throw new Error("Could not save detachment. Sync stays disabled in this tab.");
-    return;
-  }
-  if (attachment) {
-    if (attachment.session === expected) return;
-    throw new Error("Detach the active Storage sync before reattaching.");
-  }
-  if (active) throw new Error("A sync exchange is already in progress");
-  const pending: Exchange = { controller: new AbortController(), attaching: true };
-  active = pending;
-  const signal = AbortSignal.any([pending.controller.signal, AbortSignal.timeout(bindingTimeout)]);
-  try {
-    await closingAttachment;
-    await navigator.locks.request(bindingLock, { signal }, async () => {
-      const database = await openSharedDatabase();
-      try {
-        const record = await readSqlSyncBinding(database);
-        signal.throwIfAborted();
-        if (!authState.hasVerifiedToken(expected)) throw new Error("Sign-in session changed.");
-        if (!record || record.namespace !== namespace(expected))
-          throw new Error("The Storage binding changed. Check the destination before reattaching.");
-        // Saved permission alone is never authority to start in a new runtime.
-        const permission = attach(expected, record.confirmationId);
-        pending.permission = permission;
-        const checkActive = () => authState.hasVerifiedToken(expected) && permission.current();
-        const client = storageAccess(expected, checkActive);
-        let sync: SqlResourceSync | undefined;
-        sync = await activateSqlSync(
-          database,
-          {
-            ...syncDestination(expected),
-            clientId: expected.clientId,
-            loginState: expected.loginState,
-            checkActive,
-          },
-          client,
-          {
-            signal: pending.controller.signal,
-            onStatus(status) {
-              if (sync && attachment?.sync === sync) syncStatus = status;
-            },
-          }
-        );
-        if (signal.aborted || !checkActive()) {
-          await sync.close();
-          throw new Error("Storage attachment changed. Reattach before syncing.");
-        }
-        syncStatus = { status: "syncing" };
-        attachment = { session: expected, sync, database, permission };
-      } finally {
-        if (attachment?.database !== database) database.close();
+      signal.throwIfAborted();
+      const binding = await readSqlSyncBinding(database);
+      if (binding && binding.namespace !== sqlSyncNamespace(context)) {
+        if (current === run) status = { status: "different-account" };
+        return;
       }
+      if (!binding) {
+        const options = { creationKey, databaseName, validate: validateVaultDatabase };
+        const upload = createSqlFirstUpload(context, client, {
+          ...options,
+          name: "Password Manager local database",
+        });
+        const merge = createSqlMerge(context, client, { ...options, records: vaultHistoryRecords });
+        const pending = merge.pending();
+        let refresh = false;
+        if (pending?.status === "merge-different-account") {
+          if (current === run) status = { status: "different-account" };
+          return;
+        }
+        if (pending && !pending.canRetry) await merge.resolve(database, signal);
+        if (pending?.canRetry) {
+          await merge.retry(database, signal);
+          refresh = true;
+        } else if (upload.hasPendingSave()) {
+          await upload.retrySave(database, signal);
+        } else if (await database.initialRestoreIsEligible()) {
+          const restore = await createSqlRestore(context, client, options).review(signal);
+          if (!restore) {
+            if (current === run) status = { status: "idle" };
+            return;
+          }
+          await restore.approve(database, signal);
+          refresh = true;
+        } else {
+          const candidate = await merge.review(database, signal);
+          if (candidate) {
+            try {
+              await candidate.approve(database, signal);
+              refresh = true;
+            } finally {
+              candidate.decline();
+            }
+          } else {
+            await upload.approve(database, signal);
+          }
+        }
+        if (refresh && checkActive()) await vaultStateModule.refreshVaultSelector();
+      }
+      signal.throwIfAborted();
+      run.sync = await activateSqlSync(database, context, client, {
+        signal,
+        onStatus(next) {
+          if (current === run) status = next;
+        },
+      });
+      run.closeDatabase = () => database.close();
+    } finally {
+      if (!run.sync) database.close();
+    }
+  })()
+    .catch((cause: unknown) => {
+      if (current === run && !signal.aborted) {
+        status = {
+          status: "error",
+          error:
+            cause instanceof Error
+              ? cause
+              : new Error("Sync stopped. Local vaults are still available."),
+        };
+      }
+    })
+    .finally(() => {
+      run.operation = undefined;
     });
-  } finally {
-    active = undefined;
-  }
+  return run.operation;
 }
 
-async function signOut(expected: Session) {
-  if (authState.session !== expected) return;
-  try {
-    detach(expected);
-  } finally {
-    await authState.logout();
-  }
-}
-
-async function closeSync(): Promise<void> {
-  await cancelExchange();
+function closeSync() {
+  const previous = current;
+  current = undefined;
+  status = { status: "idle" };
+  if (!previous) return closing;
+  previous.controller.abort();
+  const done = (async () => {
+    await previous.operation;
+    try {
+      await previous.sync?.close();
+    } finally {
+      previous.closeDatabase?.();
+    }
+  })().finally(() => {
+    if (closing === done) closing = undefined;
+  });
+  closing = done;
+  return done;
 }
 
 export const syncStateModule = {
-  closeSync,
-  inspectRestore,
-  mergeDatabases,
-  resolvePendingMerge,
-  getBinding,
-  retryBindingSave,
-  clearPendingConfirmation,
-  watchDetach,
-  setDetached,
-  signOut,
-  getSyncStatus,
-  syncBoundDatabase(session: Session) {
-    if (attachment?.session !== session) throw new Error("Storage sync is detached.");
-    return attachment.sync.sync();
+  get status() {
+    return status;
   },
-  restoreRemoteDatabase,
-  reviewFirstUpload: (session: Session) => firstUpload(session).destination,
-  uploadLocalDatabase,
+  synchronize,
+  closeSync,
+  async signOut() {
+    signingOut = true;
+    try {
+      await closeSync();
+      await authState.logout();
+    } finally {
+      signingOut = false;
+    }
+  },
 };

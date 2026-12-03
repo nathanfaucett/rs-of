@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 Milestone: M2 — Single-Node encrypted synchronization; supports M3 — Two-Device offline use and administration.
 
 ## Problem Statement

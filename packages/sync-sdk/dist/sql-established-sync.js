@@ -2,7 +2,7 @@ import { SyncError } from "@ofsdk/storage-sync-client";
 import { readSqlSyncBinding, sqlSyncNamespace } from "./sql-binding";
 import { requireNoPendingSqlOperation } from "./sql-pending";
 import { createSqlResourceSync, } from "./sql-sync-lifecycle";
-/** Explicitly activate exchange for the current verified binding. The database stays caller-owned. */
+/** Activate exchange for the current verified binding. The database stays caller-owned. */
 export async function activateSqlSync(database, context, storageAccess, { signal, onStatus, } = {}) {
     const { storage, checkActive } = context;
     const namespace = sqlSyncNamespace(context);
@@ -29,7 +29,7 @@ export async function activateSqlSync(database, context, storageAccess, { signal
                 const current = await readSqlSyncBinding(database);
                 if (current?.tag.length !== binding.tag.length ||
                     !current.tag.every((byte, i) => byte === binding.tag[i]))
-                    throw new Error("The Storage binding changed. Reattach before syncing.");
+                    throw new Error("The Storage binding changed. Exchange stopped.");
                 if (database.storageName !== undefined)
                     requireNoPendingSqlOperation(database.storageName, binding);
                 await run();
@@ -38,8 +38,8 @@ export async function activateSqlSync(database, context, storageAccess, { signal
     });
 }
 /**
- * Start commit-driven exchange for an explicitly activated, established binding.
- * The caller owns the database and must close sync on detachment or a session change.
+ * Start commit-driven exchange for an established binding.
+ * The caller owns the database and must close sync on teardown or a session change.
  */
 export function startSqlResourceSync(database, identity, options) {
     const exchange = createSqlResourceSync(database, identity, {

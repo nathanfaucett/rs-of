@@ -161,7 +161,7 @@ fn approved_policy(endpoint: iroh::EndpointId, owner: &str) -> DeviceReplication
 }
 
 #[tokio::test]
-async fn shared_http_runtime_uses_device_policy_without_resource_sidecars() {
+async fn shared_http_runtime_lists_sql_without_device_policy_or_resource_sidecars() {
     let root = env::temp_dir().join(format!("storage-shared-http-{}", Id::now_v7()));
     let database = EmbeddedDatabase::open(&root).await.expect("embedded host");
     let data_dir = root.join("storage");
@@ -224,8 +224,8 @@ async fn shared_http_runtime_uses_device_policy_without_resource_sidecars() {
         )
         .await
         .expect("check Storage authorization");
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(!data_dir.join("databases").exists());
     assert!(!data_dir.join("filesystems").exists());
     assert!(runtime.copy_retirement().is_some());
@@ -347,13 +347,11 @@ async fn missing_bearer_is_denied_without_identity_or_policy_work() {
 }
 
 #[tokio::test]
-async fn storage_response_rechecks_policy_before_returning_success() {
-    let endpoint = iroh::SecretKey::generate().public();
-    let owner = Id::now_v7().to_string();
-    let response = identity(&owner);
-    let current = Arc::new(Mutex::new(approved_policy(endpoint, &owner)));
+async fn database_list_rechecks_token_before_returning_success() {
+    let claims = identity("alice");
+    let current = Arc::new(Mutex::new(Ok(claims)));
     let gate = Arc::new(Semaphore::new(0));
-    let policy = LocalReplicationAuthorizer::new({
+    let client = IdpClient::local({
         let current = Arc::clone(&current);
         let gate = Arc::clone(&gate);
         let calls = AtomicUsize::new(0);
@@ -368,15 +366,10 @@ async fn storage_response_rechecks_policy_before_returning_success() {
                         .expect("release response recheck")
                         .forget();
                 }
-                Ok(current.lock().expect("current response policy").clone())
+                current.lock().expect("current token").clone()
             }
         }
     });
-    let client = IdpClient::local(move |_| {
-        let response = response.clone();
-        async move { Ok(response) }
-    })
-    .with_local_device_policy(endpoint, policy);
     let root = env::temp_dir().join(format!("storage-response-policy-{}", Id::now_v7()));
     let app = resource_router(
         RouterState::new(
@@ -416,10 +409,10 @@ async fn storage_response_rechecks_policy_before_returning_success() {
             .await
             .is_pending()
     );
-    current
+    *current
         .lock()
-        .expect("learn revocation before response")
-        .state = DeviceState::Revoked;
+        .expect("learn token revocation before response") =
+        Err(IdpIntrospectionError::InvalidToken);
     gate.add_permits(1);
     let response = pending.await.expect("revoked response completes");
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
