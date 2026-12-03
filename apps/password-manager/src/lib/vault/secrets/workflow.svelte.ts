@@ -1,6 +1,7 @@
 import { useLiveQuery } from "@tanstack/svelte-db";
 import { SvelteDate } from "svelte/reactivity";
 import * as v from "valibot";
+import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { type Folder, StaleItemMutationError } from "../folder";
 import { createLocalSecretCollection, UnacknowledgedStorageWriteError } from "./collection";
@@ -80,6 +81,11 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
   });
   void collection.preload().catch((cause: unknown) => {
     if (active) loadError = message(cause);
+  });
+  const unsubscribeSync = vaultStateModule.subscribeToSync(() => {
+    void collection.utils.refresh().catch((cause: unknown) => {
+      if (active) loadError = message(cause);
+    });
   });
   function initialConfirmation(record: EditableSecret | null) {
     return record?.kind === "login" ? (record.secret ?? "") : "";
@@ -384,6 +390,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
       folderFilter = "all";
       error = null;
       notice = "";
+      unsubscribeSync();
       unsubscribe();
       const queryCollection = query.collection;
       stop();

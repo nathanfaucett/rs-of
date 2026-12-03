@@ -70,7 +70,7 @@ test("denying real consent returns access_denied with the original state and no 
   const callback = new URL(page.url());
   expect(callback.searchParams.get("error")).toBe("access_denied");
   expect(callback.searchParams.get("state")).toBe(state);
-  await expect(page.getByText("access_denied", { exact: true })).toBeVisible();
+  await expect(page.getByRole("alert")).toBeVisible();
   expect(exchanges.filter((body) => body.includes("grant_type=authorization_code"))).toEqual([]);
 });
 
@@ -122,4 +122,34 @@ test("password-manager redirects to IdP, requests consent, and establishes a ses
   await page.reload();
   await expect(page).toHaveURL(`${passwordManagerURL}/`);
   await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+});
+
+test("a first vault syncs after an empty start and opens in a fresh browser", async ({
+  browser,
+  page,
+}) => {
+  const name = "First synced vault";
+  const password = "synthetic-first-vault-password";
+  await requestConsent(page);
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+  await expect(page.getByText("Sync status: Local only", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Create new vault", exact: true }).click();
+  await page.getByLabel("Vault name", { exact: true }).fill(name);
+  await page.getByLabel("Master password", { exact: true }).fill(password);
+  await page.getByLabel("Confirm password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Create vault", exact: true }).click();
+  await expect(page.getByText("Sync status: Synced", { exact: true })).toBeVisible();
+
+  const fresh = await browser.newPage();
+  try {
+    await requestConsent(fresh);
+    await fresh.getByRole("button", { name: "Allow", exact: true }).click();
+    await fresh.getByRole("button", { name: new RegExp(name) }).click();
+    await fresh.getByLabel("Master password", { exact: true }).fill(password);
+    await fresh.getByRole("button", { name: "Unlock", exact: true }).click();
+    await expect(fresh).toHaveURL(`${passwordManagerURL}/vault`);
+  } finally {
+    await fresh.close();
+  }
 });

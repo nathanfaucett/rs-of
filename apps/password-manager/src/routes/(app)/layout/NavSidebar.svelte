@@ -4,7 +4,7 @@ import { onMount, tick } from "svelte";
 import { afterNavigate } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
-import { authState } from "$lib/auth/auth.svelte";
+import { application } from "$lib/auth/application.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 import NavSidebarItem from "./NavSidebarItem.svelte";
@@ -128,7 +128,7 @@ function wrapDrawerTab(event: KeyboardEvent) {
 
 	{#if isUnlocked}
 		<div class="grid gap-2 border-t border-line p-3">
-			{#if !authState.isAuthenticated}
+			{#if !application.isAuthenticated}
 				<a class={['btn btn-secondary btn-md w-full min-w-0', compact && 'px-0']}
 					href={resolve("/login")} aria-label="Sign in to sync" title={compact ? "Sign in to sync" : undefined}>
 					<LogIn class="w-5 h-5 shrink-0" />

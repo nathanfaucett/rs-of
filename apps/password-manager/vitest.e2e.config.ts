@@ -1,10 +1,12 @@
 import { defineConfig } from "vitest/config";
 import { passwordManagerURL } from "../../e2e/backend.mjs";
-import { appEnv, frontendEnv } from "../../e2e/frontend-env.mjs";
+import { frontendEnv } from "../../e2e/frontend-env.mjs";
 import config from "./vitest.config.ts";
 
 Object.assign(process.env, frontendEnv, {
-  VITE_E2E_APPLICATION_URI: appEnv.PUBLIC_OIDC_APPLICATION_URI,
+  VITE_E2E_APPLICATION_URI: frontendEnv.PUBLIC_OIDC_APPLICATION_URI,
+  VITE_E2E_CLIENT_ID: frontendEnv.PUBLIC_OIDC_CLIENT_ID,
+  VITE_E2E_REDIRECT_URI: frontendEnv.PUBLIC_OIDC_REDIRECT_URI,
 });
 
 export default defineConfig({

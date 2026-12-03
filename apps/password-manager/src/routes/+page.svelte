@@ -3,8 +3,7 @@ import { Eye, EyeOff } from "@lucide/svelte";
 import { isRedirect } from "@sveltejs/kit";
 import { onMount } from "svelte";
 import { resolve } from "$app/paths";
-import { authState } from "$lib/auth/auth.svelte";
-import { syncStateModule } from "$lib/shared/state/sync.svelte";
+import { application } from "$lib/auth/application.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
@@ -26,15 +25,11 @@ onMount(() => {
 });
 
 async function signOut() {
-    const session = authState.session;
-    if ((!session && !authState.logoutError) || signingOut) return;
+    if (signingOut) return;
     signingOut = true;
     error = "";
     try {
-        if (session) await syncStateModule.signOut();
-        else await authState.logout();
-    } catch (cause) {
-        error = cause instanceof Error ? cause.message : "Could not sign out.";
+        await application.signout();
     } finally {
         signingOut = false;
     }
@@ -66,7 +61,6 @@ async function createVault() {
         password = "";
         confirmPassword = "";
         vaultName = "";
-        void syncStateModule.synchronize(true);
     } catch (cause) {
         if (isRedirect(cause)) throw cause;
         const recovery = "Check browser storage and free space. Return to the selector to recover an interrupted registration before retrying. Do not clear browser data.";
@@ -114,7 +108,6 @@ function showCreateVault() {
 
 async function restored(identity: { id: string; name: string }) {
     await vaultStateModule.showVaultSelector();
-    void syncStateModule.synchronize(true);
     notice = `Restore verified: ${identity.name}. ID: ${identity.id}. Unlock it and check the data before discarding the backup.`;
 }
 const title = $derived(vaultStateModule.state.status === "create-vault" ? "Create vault | Password Manager"
@@ -137,13 +130,13 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                 description="Select a vault to unlock, or create a new one."
             />
             {#if notice}<p role="status">{notice}</p>{/if}
-            {#if authState.logoutError}<Alert tone="danger">{authState.logoutError}</Alert>
+            {#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>
             {:else if error}<Alert tone="danger">{error}</Alert>{/if}
             <Card>
                 <div class="flex flex-col gap-4">
-                    {#if authState.logoutError}
+                    {#if application.logoutError}
                         <button class="btn btn-secondary btn-md" type="button" disabled={signingOut} onclick={signOut}>Retry sign-out</button>
-                    {:else if !authState.isAuthenticated}
+                    {:else if !application.isAuthenticated}
                         <a class="btn btn-secondary btn-md" href={resolve("/login")}>Sign in to sync</a>
                     {:else}
                         <SyncStatus />

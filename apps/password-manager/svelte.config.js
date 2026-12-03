@@ -23,9 +23,6 @@ const config = {
     },
     alias: {
       $fixtures: fileURLToPath(new URL("./src/test/fixtures", import.meta.url)),
-      "@ofsdk/storage-client": fileURLToPath(
-        new URL("../../packages/storage-client/src/index.ts", import.meta.url)
-      ),
     },
   },
 };

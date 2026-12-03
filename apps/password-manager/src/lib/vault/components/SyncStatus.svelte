@@ -1,17 +1,16 @@
 <script lang="ts">
-import { authState } from "$lib/auth/auth.svelte";
-import { syncStateModule } from "$lib/shared/state/sync.svelte";
+import { application } from "$lib/auth/application.svelte";
 
 let { compact = false }: { compact?: boolean } = $props();
-const status = $derived(syncStateModule.status);
-const label = $derived(!authState.isAuthenticated || status.status === "idle" ? "Local only"
-  : status.status === "connecting" ? "Connecting"
-  : status.status === "syncing" ? "Syncing"
-  : status.status === "error" ? "Sync stopped. Local vaults are still available."
+const status = $derived(application.syncStatus);
+const label = $derived(!application.isAuthenticated || status === "idle" ? "Local only"
+  : status === "connecting" ? "Connecting"
+  : status === "syncing" ? "Syncing"
+  : status === "error" ? "Sync stopped. Local vaults are still available."
   : "Synced");
-const short = $derived(!authState.isAuthenticated ? "Local" : {
+const short = $derived(!application.isAuthenticated ? "Local" : {
   idle: "Local", connecting: "Wait", syncing: "Sync", synced: "Done", error: "Error",
-}[status.status]);
+}[status]);
 </script>
 
 <div class="border-t border-line px-3 py-3">
