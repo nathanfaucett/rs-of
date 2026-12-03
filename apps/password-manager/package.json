@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "dev": "portless run --name password-manager vite dev",
-    "dev:seeded": "portless run --name password-manager vite dev --mode seeded",
     "dev:logs": "portless run --name password-manager vite dev 2>&1 | tee .vite-dev.log",
     "build": "vite build",
     "preview": "portless password-manager vite preview",

@@ -17,7 +17,7 @@ The [Node setup contract](../../openapi/node.json) publishes IdP and Storage bas
 
 ## Explicit seeded fixture
 
-Run `just unified-seeded` and `pnpm apps:dev:seeded` to use the seeded fixture with Portless. Its default data root is `.tmp/unified-seeded`; to open a preserved old seeded root, pass `--data-dir` with that path. The direct command `cargo run --locked -p unified-server --features test-fixtures -- seeded` serves loopback HTTP. The `seeded` command is not included in default builds. Its seeded `admin@local.test` / `password` login is for tests only. Do not expose it to an untrusted network.
+Run `just unified-seeded` and `pnpm --filter @ofsdk/app run dev:seeded` to use the Management Application with the seeded fixture through Portless. Password Manager test launchers provide their own fixed OAuth Client settings. The fixture's default data root is `.tmp/unified-seeded`; to open a preserved old seeded root, pass `--data-dir` with that path. The direct command `cargo run --locked -p unified-server --features test-fixtures -- seeded` serves loopback HTTP. The `seeded` command is not included in default builds. Its seeded `admin@local.test` / `password` login is for tests only. Do not expose it to an untrusted network.
 
 ## Browser qualification
 

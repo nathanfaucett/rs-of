@@ -1,4 +1,4 @@
-import { type Client, Database, type DbValue } from "@ofsdk/sql";
+import { Database } from "@ofsdk/sql";
 import { vaultHistoryRecords } from "../history-records";
 import { fromBase64 } from "./crypto";
 import { parseText, parseVaultRow, sharedEncryptedRows, VAULT_SCHEMA } from "./schema";
@@ -55,54 +55,9 @@ async function validateVaultRows(database: Database) {
   }
 }
 
-async function catalogRows(client: Client, sql: string): Promise<DbValue[][]> {
-  const [result] = await client.executeRaw(sql);
-  return result?.rows ?? [];
-}
-
-async function vaultCatalog(client: Client) {
-  const tables = await catalogRows(client, "SELECT DISTINCT name FROM tables ORDER BY name");
-  const fields = await catalogRows(
-    client,
-    "SELECT DISTINCT table, name, type, default, primary_key, position FROM table_fields ORDER BY table, position"
-  );
-  const indices = await catalogRows(
-    client,
-    "SELECT DISTINCT name, table, unique FROM indices ORDER BY name"
-  );
-  const indexFields = await catalogRows(
-    client,
-    "SELECT DISTINCT index_id, position, column FROM index_fields ORDER BY index_id, position"
-  );
-  const indexGroups = new Map<string, DbValue[][]>();
-  for (const row of indexFields) {
-    const key = JSON.stringify(row[0]);
-    const group = indexGroups.get(key) ?? [];
-    group.push(row.slice(1));
-    indexGroups.set(key, group);
-  }
-  return {
-    tables,
-    fields,
-    indices,
-    indexFields: [...indexGroups.values()].map((group) => JSON.stringify(group)).sort(),
-  };
-}
-
 export async function validateVaultSchema(database: Database) {
-  const reference = await Database.inMemory();
-  const referenceClient = reference.client();
-  const client = database.client();
-  try {
-    await referenceClient.executeRaw(VAULT_SCHEMA);
-    const [actual, expected] = [await vaultCatalog(client), await vaultCatalog(referenceClient)];
-    if (JSON.stringify(actual) !== JSON.stringify(expected))
-      throw new Error("Unsupported Password Manager vault schema.");
-  } finally {
-    client.close();
-    referenceClient.close();
-    reference.close();
-  }
+  if (!(await database.matchesSchema(VAULT_SCHEMA)))
+    throw new Error("Unsupported Password Manager vault schema.");
 }
 
 export async function validateVaultDatabase(database: Database) {
