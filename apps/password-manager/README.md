@@ -23,11 +23,11 @@ Use test secrets only. Do not infer production cryptographic, browser, or remote
 
 ## Automatic synchronization
 
-After sign-in, Password Manager uses the verified User/Application Storage session to upload local encrypted history, restore remote history, or merge independent histories. It then keeps the SQL exchange active in the background. Local-only vault use and encrypted-file backup restoration remain available. The application does not configure Devices, Management, Selection, or Resource placement.
+After sign-in, Password Manager attaches its SQL database to `@ofsdk/sdk`. The SDK uses the verified User/Application Storage session to upload local encrypted history, restore remote history, or merge independent histories. It then keeps the SQL exchange active in the background. Local-only vault use and encrypted-file backup restoration remain available. The application does not configure Devices, Management, Selection, or Resource placement.
 
-The navigation sidebar shows live sync status. The vault selector has no manual connect, restore, merge, attach, or sync controls. Signing out stops exchange. Guarded first-upload, restore, merge, revision, and publication checks remain active; the application automates the workflow, not the safety checks.
+The navigation sidebar shows live sync status. The vault selector has no manual connect, restore, merge, attach, or sync controls. Signing out stops exchange without deleting local vaults. If credential cleanup fails, retry sign-out without clearing browser data. Guarded first-upload, restore, merge, revision, and publication checks remain active; the application automates the workflow, not the safety checks.
 
-Storage authorizes browser WebSocket sync with the User/Application Storage capability and the exact Resource namespace. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
+Storage authorizes browser WebSocket sync in the current User/Application Resource namespace. The SDK uses `password-manager-v1` as the exact Storage key. It does not find or migrate Resources registered only under the old key. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
 
 The real-backend Chromium scenario must verify remote ciphertext and no plaintext secrets or master password, later updates, fresh-browser restore, and independent-history merge. A successful attach alone is not proof of synchronization. Browser synchronization is not a claim of continuous remote delivery, durable replay, two-Device convergence, or production password-manager qualification.
 
@@ -55,7 +55,7 @@ The browser must allow IndexedDB, Web Crypto, Web Locks, and the relevant servic
 
 The platform milestones need basic encrypted CRUD, lock/unlock, backup/recovery, OIDC sign-in, Resource synchronization, and offline restart. Additional item types, import formats, generators, and production password-manager features are not platform completion criteria.
 
-Do not add a second synchronization or identity model for this application. Use the public `ofdb` browser facade, OIDC client, and Storage sync SDK.
+Do not add a second synchronization or identity model for this application. Use the public `@ofsdk/sql` browser facade and `@ofsdk/sdk`.
 
 ## Checks
 

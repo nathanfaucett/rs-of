@@ -25,6 +25,7 @@ type VaultState =
 
 let vaultState = $state<VaultState>({ status: "loading" });
 let session = 0;
+const syncListeners = new Set<() => void>();
 let selector: Promise<void> | null = null;
 
 function getVaultData() {
@@ -152,6 +153,15 @@ export const vaultStateModule = {
   saveLockSettings,
   lockVault,
   showVaultSelector,
-  refreshVaultSelector,
+  subscribeToSync(listener: () => void) {
+    syncListeners.add(listener);
+    return () => syncListeners.delete(listener);
+  },
+  refreshAfterSync() {
+    for (const listener of syncListeners) listener();
+    void refreshVaultSelector().catch((cause: unknown) => {
+      console.error("Could not refresh vaults after sync", cause);
+    });
+  },
   init,
 };

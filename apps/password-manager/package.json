@@ -25,7 +25,6 @@
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",
 
-    "@ofsdk/native-fetch": "workspace:*",
     "@playwright/test": "^1.64.1",
     "@standard-schema/spec": "^1.1.0",
     "@sveltejs/adapter-static": "^3.0.10",
@@ -52,16 +51,11 @@
   "dependencies": {
     "@aicacia/svelte-forms": "^0.1.1",
     "@lucide/svelte": "^1.24.0",
-    "@ofsdk/idp-client": "workspace:*",
-    "@ofsdk/management-client": "workspace:*",
-    "@ofsdk/oidc-client": "workspace:*",
+    "@ofsdk/sdk": "workspace:*",
     "@ofsdk/sql": "workspace:*",
-    "@ofsdk/storage-sync-client": "workspace:*",
     "@ofsdk/svelte-headless": "workspace:*",
-    "@ofsdk/sync-sdk": "workspace:*",
     "@tanstack/db": "~0.15.2",
     "@tanstack/svelte-db": "0.5.12",
-    "jose": "5.9.6",
     "valibot": "^1.4.2"
   }
 }

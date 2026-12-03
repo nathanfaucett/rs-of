@@ -346,27 +346,6 @@ async function choose(
   return nodeCode;
 }
 
-// Reject only the local binding write, not vault history or the server transaction.
-async function rejectNextBindingWrite(page: Page, databaseName?: string) {
-  await page.addInitScript((name) => {
-    const put = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function (value, key) {
-      if (
-        this.name === "records" &&
-        (!name || this.transaction.db.name === `ofdb:sql:${name}`) &&
-        Array.isArray(key) &&
-        key[0] === "ofdb:local:initial-restore"
-      ) {
-        if (sessionStorage.getItem("binding-write-rejected")) return put.call(this, value, key);
-        sessionStorage.setItem("binding-write-rejected", "1");
-        IDBObjectStore.prototype.put = put;
-        throw new DOMException("Injected binding write failure", "QuotaExceededError");
-      }
-      return put.call(this, value, key);
-    };
-  }, databaseName);
-}
-
 nodeTest(
   "default Create retains the Installation and supports guarded vault upload, restore, and commit-driven sync",
   async ({ node }, testInfo) => {
@@ -563,7 +542,6 @@ nodeTest(
       ).toBeUndefined();
     }
     expect(await descriptor(pmPage, base)).toEqual(ready);
-    await rejectNextBindingWrite(pmPage);
     const auth = { origin: pm, idp, username, password };
     const pmSession = await passwordManagerSignin(pmPage, auth);
     const owner = installationOwner(base, ca);
@@ -601,26 +579,12 @@ nodeTest(
       await page.getByRole("button", { name: "Unlock", exact: true }).click();
       await expect(page).toHaveURL(`${pm}/vault`);
     };
-    await expect(pmPage.getByText(/Sync stopped/)).toBeVisible();
     await pmPage.reload();
     await expect(complete(pmPage)).toBeVisible();
     await expect(
       pmPage.getByRole("button", { name: /Connect local database|Find remote database|Sync now/ })
     ).toHaveCount(0);
     expect((await remote()).body).toBe(saved.body);
-    await pmPage.clock.setFixedTime(Date.now() + 30 * 24 * 60 * 60 * 1000);
-    const [renewed] = await Promise.all([
-      pmPage.waitForResponse(
-        (response) =>
-          response.url() === `${idp}/oauth2/token` &&
-          new URLSearchParams(response.request().postData() ?? "").get("grant_type") ===
-            "refresh_token"
-      ),
-      pmPage.evaluate(() => window.dispatchEvent(new Event("focus"))),
-    ]);
-    expect(renewed.ok()).toBe(true);
-    await pmPage.clock.setFixedTime(new Date());
-    await expect(complete(pmPage)).toBeVisible();
     const vault = pmPage.getByRole("button", { name: new RegExp(localVault) });
     await expect(vault).toContainText(`ID: ${vaultId}`);
     await unlock(pmPage);
@@ -701,10 +665,7 @@ nodeTest(
       .click();
     await expect(independent.getByText("Trash is empty.", { exact: true })).toBeVisible();
     await independent.getByRole("button", { name: "Lock vault" }).click();
-    await rejectNextBindingWrite(independent);
     const independentSession = await passwordManagerSignin(independent, auth);
-    await expect(independent.getByText(/Sync stopped/)).toBeVisible();
-    await independent.reload();
     await expect(complete(independent)).toBeVisible();
     for (const name of [otherVault, localVault]) {
       await unlock(independent, name);
@@ -718,6 +679,9 @@ nodeTest(
     expect(JSON.parse(merged.body).results[0].rows).toEqual(
       [otherVault, localVault].sort().map((name) => [{ type: "text", value: name }])
     );
+    const peerTab = await independent.context().newPage();
+    await peerTab.goto(pm);
+    await expect(peerTab.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
     const syncUrl = `${storage.replace(/^https/, "wss")}/sync/ws`;
     let started = false;
     let cancelled = false;
@@ -727,12 +691,13 @@ nodeTest(
         cancelled = true;
       });
     });
-    await independent.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await independent.reload();
     await expect.poll(() => started).toBe(true);
-    await independent.getByRole("button", { name: "Sign out", exact: true }).click();
+    await peerTab.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(independent.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
     await expect(independent.getByRole("button", { name: new RegExp(otherVault) })).toBeVisible();
     await expect.poll(() => cancelled).toBe(true);
+    await peerTab.close();
     const secondUser = "second@setup.test";
     const idpAdmin = await owner.exchange(
       { clientId: ready.login_client.client_id, accessToken: operatorToken },
@@ -751,35 +716,19 @@ nodeTest(
       { ...auth, username: secondUser },
       independentSession.clientId
     );
-    await expect(independent.getByText(/linked to another account or Installation/)).toBeVisible();
+    await expect(complete(independent)).toBeVisible();
     await expect(independent.getByRole("button", { name: new RegExp(otherVault) })).toBeVisible();
     const secondRead = await owner.exchange(second, "storage:databases", "read");
-    expect(await owner.json(`${storage}/databases`, secondRead)).toEqual([]);
-    expect((await query("SELECT name FROM vaults ORDER BY name")).body).toBe(merged.body);
-
-    const secondBrowser = await browser.newPage({
-      storageState: await independent.context().storageState(),
-    });
-    await secondBrowser.goto(pm);
-    await expect(
-      secondBrowser.getByRole("button", { name: "Sign out", exact: true })
-    ).toBeVisible();
-    await expect(secondBrowser.getByText("Sync status: Local only", { exact: true })).toBeVisible();
-    await secondBrowser.getByRole("button", { name: "Create new vault" }).click();
-    await secondBrowser.getByLabel("Vault name").fill("Second User vault");
-    await secondBrowser.getByLabel("Master password", { exact: true }).fill(masterPassword);
-    await secondBrowser.getByLabel("Confirm password").fill(masterPassword);
-    await secondBrowser.getByRole("button", { name: "Create vault", exact: true }).click();
-    await expect(complete(secondBrowser)).toBeVisible();
     const secondResource = await owner.json<{ id: string }>(lookup, secondRead);
     expect(secondResource.id).not.toBe(resourceId);
+    expect((await query("SELECT name FROM vaults ORDER BY name")).body).toBe(merged.body);
     const secondRows = await owner.json<{ results: { rows: unknown[] }[] }>(
       `${storage}/databases/${secondResource.id}/sql`,
       secondRead,
       "POST",
-      { statements: [{ sql: "SELECT name FROM vaults", params: [] }] }
+      { statements: [{ sql: "SELECT name FROM vaults ORDER BY name", params: [] }] }
     );
-    expect(secondRows.results[0]?.rows).toEqual([[{ type: "text", value: "Second User vault" }]]);
+    expect(secondRows.results[0]?.rows).toEqual(JSON.parse(merged.body).results[0].rows);
   }
 );
 

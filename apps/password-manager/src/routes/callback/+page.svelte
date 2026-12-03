@@ -2,7 +2,7 @@
 import { onMount } from "svelte";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
-import { authState } from "$lib/auth/auth.svelte";
+import { application } from "$lib/auth/application.svelte";
 import { Alert, Card, Page, PageHeader } from "$lib/ui";
 
 let status = $state<"processing" | "success" | "error">("processing");
@@ -10,15 +10,10 @@ let message = $state("");
 
 async function completeSignin() {
   try {
-    await authState.initialize();
-    if (authState.isAuthenticated) {
-      status = "success";
-      message = "Sign in successful. Redirecting…";
-      await goto(resolve("/"));
-    } else {
-      status = "error";
-      message = authState.error || "Authentication failed";
-    }
+    await application.handleSigninCallback(new URL(location.href));
+    status = "success";
+    message = "Sign in successful. Redirecting…";
+    await goto(resolve("/"), { replaceState: true });
   } catch (e) {
     status = "error";
     message = e instanceof Error ? e.message : "Authentication failed";
