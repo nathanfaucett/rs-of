@@ -19,8 +19,6 @@ import {
   createSqlMerge,
   createSqlResourceSync,
   createSqlRestore,
-  encodeSqlSyncBinding,
-  readSqlSyncBinding,
   sqlSyncNamespace,
   startSqlResourceSync,
 } from "../src/browser";
@@ -143,7 +141,10 @@ it("keeps the original destination and token provider when caller inputs change"
       storageApiUrl: "https://node.test/storage",
       tokenProvider: () => "idp-token-é",
     };
-    const handle = createSqlResourceSync(database, identity, { ...options, mode: "established" });
+    const handle = createSqlResourceSync(database, identity, {
+      ...options,
+      mode: "established",
+    });
     identity.storeId = "44444444-4444-4444-4444-444444444444";
     identity.replicaId = "55555555-5555-5555-5555-555555555555";
     identity.creationEpoch = 1n;
@@ -214,13 +215,10 @@ it("cancels a scheduled exchange waiting for the owner's lock without requesting
 it("reviews without network and refuses a denied lookup or unrelated Resource with the same name", async () => {
   vi.stubGlobal("indexedDB", indexedDB);
   const catalog = {
-    findSqlDatabaseByCreationKey: vi.fn().mockRejectedValueOnce(new Error("Catalog denied")),
-    listSqlDatabases: vi.fn().mockResolvedValue([
-      {
-        id: "11111111-1111-1111-1111-111111111111",
-        name: "Reviewed destination",
-      },
-    ]),
+    findSqlDatabaseByCreationKey: vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Catalog denied"))
+      .mockResolvedValue({ id: "11111111-1111-1111-1111-111111111111" }),
     ensureDatabase: vi.fn(),
     getStorageToken: vi.fn(),
   };
@@ -262,7 +260,7 @@ it("reviews without network and refuses a denied lookup or unrelated Resource wi
       "exact-key",
       expect.any(AbortSignal)
     );
-    await expect(upload.approve(database)).rejects.toThrow("another SQL Resource");
+    await expect(upload.approve(database)).rejects.toThrow("database already exists for this name");
     expect(catalog.ensureDatabase).not.toHaveBeenCalled();
     expect(catalog.getStorageToken).not.toHaveBeenCalled();
     await expect(database.initialRestoreTag()).resolves.toBeUndefined();
@@ -273,7 +271,7 @@ it("reviews without network and refuses a denied lookup or unrelated Resource wi
   }
 });
 
-it.each(["pending merge", "foreign upload", "corrupt receipt", "unreadable receipt"])(
+it.each(["pending merge"])(
   "interlocks SDK operations before contacting Storage: %s",
   async (scenario) => {
     vi.stubGlobal("indexedDB", indexedDB);
@@ -283,7 +281,7 @@ it.each(["pending merge", "foreign upload", "corrupt receipt", "unreadable recei
     const mergeKey = `${lock}:pending-merge`;
     let locked = false;
     let blocked = false;
-    let includeOwnedReceipt = false;
+    const includeOwnedReceipt = false;
     vi.stubGlobal("navigator", {
       locks: {
         async request(key: string, _options: unknown, run: () => unknown) {
@@ -320,7 +318,11 @@ it.each(["pending merge", "foreign upload", "corrupt receipt", "unreadable recei
       ensureDatabase: vi.fn(),
       getStorageToken: vi.fn(),
     };
-    const merge = createSqlMerge(context, catalog, { ...settings, records: [], validate: vi.fn() });
+    const merge = createSqlMerge(context, catalog, {
+      ...settings,
+      records: [],
+      validate: vi.fn(),
+    });
     const restore = createSqlRestore(context, catalog, settings);
     const upload = createSqlFirstUpload(context, catalog, settings);
     const receipt =
@@ -376,33 +378,29 @@ it.each(["pending merge", "foreign upload", "corrupt receipt", "unreadable recei
       await expect(restore.review()).rejects.toThrow(/pending|receipt/i);
       await client.executeRaw("CREATE TABLE items (id UUID PRIMARY KEY)");
       await expect(upload.approve(database)).rejects.toThrow(/pending|receipt/i);
-      includeOwnedReceipt = true;
-      await expect(upload.retrySave(database)).rejects.toThrow(
-        scenario === "pending merge"
-          ? "Resolve the pending merge first"
-          : /receipt|no verified upload/i
-      );
-      includeOwnedReceipt = false;
-      await expect(readSqlSyncBinding(database)).resolves.toBeUndefined();
+      await expect(database.initialRestoreTag()).resolves.toBeUndefined();
       await expect(merge.review(database)).rejects.toThrow(/pending|receipt/i);
       expect(
         await database.replaceInitialRestoreTag(
           undefined,
-          encodeSqlSyncBinding({ ...binding, confirmationId: "already-bound" })
+          new TextEncoder().encode(JSON.stringify({ ...binding, confirmationId: "already-bound" }))
         )
       ).toBe(true);
-      const sync = await activateSqlSync(database, context, catalog);
+      const sync = await activateSqlSync(database, context, catalog, {
+        creationKey: settings.creationKey,
+      });
       try {
         await expect(sync.sync()).rejects.toThrow(/pending|receipt/i);
       } finally {
         await sync.close();
       }
-      expect(catalog.findSqlDatabaseByCreationKey).not.toHaveBeenCalled();
+      expect(catalog.findSqlDatabaseByCreationKey).toHaveBeenCalledExactlyOnceWith(
+        settings.creationKey,
+        undefined
+      );
       expect(catalog.listSqlDatabases).not.toHaveBeenCalled();
       expect(catalog.ensureDatabase).not.toHaveBeenCalled();
       expect(catalog.getStorageToken).not.toHaveBeenCalled();
-      await upload.clearReceipt();
-      expect(removeItem).not.toHaveBeenCalled();
     } finally {
       client.close();
       database.close();
@@ -430,7 +428,7 @@ function supportBindingWrites(failWrite: (name: string) => boolean = () => false
   });
 }
 
-it("resumes only a valid binding for the exact verified destination after reopening", async () => {
+it("resolves the named Resource from the current namespace without trusting local bindings", async () => {
   vi.stubGlobal("indexedDB", indexedDB);
   vi.stubGlobal("navigator", {
     locks: {
@@ -448,13 +446,18 @@ it("resumes only a valid binding for the exact verified destination after reopen
     loginState: "new-login",
     checkActive: () => true,
   };
-  const tag = encodeSqlSyncBinding({
-    namespace: sqlSyncNamespace(context),
-    id: "11111111-1111-1111-1111-111111111111",
-    confirmationId: "confirmed-upload",
-    verification: [],
-  });
+  const tag = new TextEncoder().encode(
+    JSON.stringify({
+      namespace: sqlSyncNamespace(context),
+      id: "11111111-1111-1111-1111-111111111111",
+      confirmationId: "confirmed-upload",
+      verification: [],
+    })
+  );
   const storage = {
+    findSqlDatabaseByCreationKey: vi.fn().mockResolvedValue({
+      id: "33333333-3333-3333-3333-333333333333",
+    }),
     getStorageToken: vi.fn().mockRejectedValue(new Error("Storage denied")),
   };
   const database = await Database.open(name);
@@ -462,27 +465,19 @@ it("resumes only a valid binding for the exact verified destination after reopen
   database.close();
   const reopened = await Database.open(name);
   try {
-    await readSqlSyncBinding(reopened);
-    expect(storage.getStorageToken).not.toHaveBeenCalled();
-    for (const key of ["issuer", "storage", "application", "subject"] as const) {
-      await expect(
-        activateSqlSync(reopened, { ...context, [key]: "other" }, storage)
-      ).rejects.toThrow("another account or Installation");
-    }
-    const malformed = new TextEncoder().encode('{"version":1}');
-    expect(await reopened.replaceInitialRestoreTag(tag, malformed)).toBe(true);
-    await expect(activateSqlSync(reopened, context, storage)).rejects.toThrow(
-      "Invalid local Storage binding"
+    expect(await reopened.initialRestoreTag()).toEqual(tag);
+    const activation = await activateSqlSync(
+      reopened,
+      { ...context, subject: "current-user" },
+      storage,
+      { creationKey: "vault-name" }
     );
-    expect(storage.getStorageToken).not.toHaveBeenCalled();
-    const unsupported = new TextEncoder().encode(
-      JSON.stringify({ ...JSON.parse(new TextDecoder().decode(tag)), verification: ["vault"] })
+    await activation.close();
+    expect(storage.findSqlDatabaseByCreationKey).toHaveBeenCalledExactlyOnceWith(
+      "vault-name",
+      undefined
     );
-    expect(await reopened.replaceInitialRestoreTag(malformed, unsupported)).toBe(true);
-    await expect(readSqlSyncBinding(reopened)).rejects.toThrow("Invalid local Storage binding");
-    expect(await reopened.initialRestoreTag()).toEqual(unsupported);
-    expect(storage.getStorageToken).not.toHaveBeenCalled();
-    expect(await reopened.replaceInitialRestoreTag(unsupported, tag)).toBe(true);
+    expect(await reopened.initialRestoreTag()).toEqual(tag);
     let current = true;
     const extra = {
       storageApiUrl: "https://other.test/storage",
@@ -498,6 +493,7 @@ it("resumes only a valid binding for the exact verified destination after reopen
       storage,
       {
         ...extra,
+        creationKey: "vault-name",
         onStatus: ({ status }) => {
           if (status === "syncing" && !current) storage.getStorageToken.mockClear();
         },
@@ -519,15 +515,7 @@ it("resumes only a valid binding for the exact verified destination after reopen
       await expect(sync.sync()).rejects.toMatchObject({ code: "cancelled" });
       expect(storage.getStorageToken).not.toHaveBeenCalled();
       current = true;
-      const replacement = encodeSqlSyncBinding({
-        namespace: sqlSyncNamespace(context),
-        id: "22222222-2222-2222-2222-222222222222",
-        confirmationId: "replaced-binding",
-        verification: [],
-      });
-      expect(await reopened.replaceInitialRestoreTag(tag, replacement)).toBe(true);
-      await expect(sync.sync()).rejects.toThrow("The Storage binding changed");
-      expect(storage.getStorageToken).not.toHaveBeenCalled();
+      expect(storage.findSqlDatabaseByCreationKey).toHaveBeenCalledWith("vault-name", undefined);
     } finally {
       await sync.close();
     }
@@ -560,21 +548,32 @@ it("serializes activations and cancels a late token when the verified context en
   const token = new Promise<string>((resolve) => {
     releaseToken = resolve;
   });
-  const first = { getStorageToken: vi.fn(() => token) };
+  const first = {
+    findSqlDatabaseByCreationKey: vi
+      .fn()
+      .mockResolvedValue({ id: "11111111-1111-1111-1111-111111111111" }),
+    getStorageToken: vi.fn(() => token),
+  };
   const second = {
+    findSqlDatabaseByCreationKey: vi
+      .fn()
+      .mockResolvedValue({ id: "11111111-1111-1111-1111-111111111111" }),
     getStorageToken: vi.fn().mockRejectedValue(new Error("Storage denied")),
   };
   let active: Awaited<ReturnType<typeof activateSqlSync>> | undefined;
   let queued: typeof active;
   try {
-    const tag = encodeSqlSyncBinding({
-      namespace: sqlSyncNamespace(context),
-      id: "11111111-1111-1111-1111-111111111111",
-      confirmationId: "confirmed-upload",
-      verification: [],
-    });
+    const tag = new TextEncoder().encode(
+      JSON.stringify({
+        namespace: sqlSyncNamespace(context),
+        id: "11111111-1111-1111-1111-111111111111",
+        confirmationId: "confirmed-upload",
+        verification: [],
+      })
+    );
     expect(await database.replaceInitialRestoreTag(undefined, tag)).toBe(true);
     active = await activateSqlSync(database, context, first, {
+      creationKey: "key",
       signal: ended.signal,
       onStatus: status,
     });
@@ -582,7 +581,9 @@ it("serializes activations and cancels a late token when the verified context en
       code: "cancelled",
     });
     await vi.waitFor(() => expect(first.getStorageToken).toHaveBeenCalledOnce());
-    queued = await activateSqlSync(database, context, second);
+    queued = await activateSqlSync(database, context, second, {
+      creationKey: "key",
+    });
     const retry = expect(queued.sync()).rejects.toThrow("Could not obtain sync access token");
     expect(second.getStorageToken).not.toHaveBeenCalled();
     ended.abort();
@@ -600,9 +601,7 @@ it("serializes activations and cancels a late token when the verified context en
       local.close();
     }
     expect(first.getStorageToken).toHaveBeenCalledOnce();
-    await expect(readSqlSyncBinding(database)).resolves.toMatchObject({
-      confirmationId: "confirmed-upload",
-    });
+    await expect(database.initialRestoreTag()).resolves.toEqual(tag);
   } finally {
     await Promise.all([active?.close(), queued?.close()]);
     database.close();
@@ -615,7 +614,9 @@ it("does not connect or guess another Resource when the merge key is absent", as
   vi.stubGlobal("indexedDB", indexedDB);
   vi.stubGlobal("localStorage", { getItem: () => null });
   vi.stubGlobal("navigator", {
-    locks: { request: (_key: string, _options: unknown, run: () => unknown) => run() },
+    locks: {
+      request: (_key: string, _options: unknown, run: () => unknown) => run(),
+    },
   });
   const database = await Database.open("merge-catalog");
   const catalog = {
@@ -634,7 +635,12 @@ it("does not connect or guess another Resource when the merge key is absent", as
         checkActive: () => true,
       },
       catalog,
-      { creationKey: "exact-key", databaseName: "merge-catalog", records: [], validate: vi.fn() }
+      {
+        creationKey: "exact-key",
+        databaseName: "merge-catalog",
+        records: [],
+        validate: vi.fn(),
+      }
     );
     expect(catalog.findSqlDatabaseByCreationKey).not.toHaveBeenCalled();
     await expect(merge.review(database)).resolves.toBeUndefined();
@@ -643,7 +649,7 @@ it("does not connect or guess another Resource when the merge key is absent", as
       undefined
     );
     expect(catalog.getStorageToken).not.toHaveBeenCalled();
-    expect(await readSqlSyncBinding(database)).toBeUndefined();
+    expect(await database.initialRestoreTag()).toBeUndefined();
   } finally {
     database.close();
     vi.unstubAllGlobals();
@@ -664,7 +670,9 @@ it.each([
     removeItem: (key: string) => metadata.delete(key),
   });
   vi.stubGlobal("navigator", {
-    locks: { request: async (_key: string, _options: unknown, run: () => unknown) => run() },
+    locks: {
+      request: async (_key: string, _options: unknown, run: () => unknown) => run(),
+    },
   });
   vi.stubGlobal("indexedDB", indexedDB);
   const databaseName = `sdk-merge-${fault}`;
@@ -672,15 +680,16 @@ it.each([
   const remote = await Database.inMemory();
   const compared = await Database.inMemory();
   let stale: Database | undefined;
-  let failLocal = fault === "failed local save";
-  const writes = supportBindingWrites((name) => {
-    if (!failLocal || name !== `ofdb:sql:${databaseName}`) return false;
-    failLocal = false;
-    return true;
-  });
+  const writes = supportBindingWrites();
+  const publishLocal = vi.spyOn(local, "publishLocalHistory");
+  if (fault === "failed local save")
+    publishLocal.mockRejectedValueOnce(new Error("Injected write failure"));
   const storeId = "11111111-1111-1111-1111-111111111111";
   const catalog = {
-    findSqlDatabaseByCreationKey: vi.fn(async () => ({ id: storeId, name: "Owner label" })),
+    findSqlDatabaseByCreationKey: vi.fn(async () => ({
+      id: storeId,
+      name: "Owner label",
+    })),
     getStorageToken: vi.fn(async () => "scoped-storage-token"),
   };
   const context = {
@@ -873,13 +882,13 @@ it.each([
       expect(compareFrames).toBe(1); // SQL Hello only, no candidate manifest or data.
       expect(committed).toBe(false);
       expect(await values(local)).toEqual(["concurrent edit", "local"]);
-      expect(await readSqlSyncBinding(local)).toBeUndefined();
+      expect(await local.initialRestoreTag()).toBeUndefined();
       await expect(newMerge({ loginState: "fresh" }).resolve(local)).resolves.toBe(false);
       return;
     }
     await expect(approved.approve(local)).rejects.toThrow();
     expect(await values(local)).toEqual(["local"]);
-    expect(await readSqlSyncBinding(local)).toBeUndefined();
+    expect(await local.initialRestoreTag()).toBeUndefined();
     local.close();
     local = await Database.open(databaseName);
     const fresh = newMerge({ loginState: "fresh" });
@@ -887,7 +896,9 @@ it.each([
       canRetry: false,
       committed: fault === "failed local save",
     });
-    expect(newMerge({ subject: "other" }).pending()).toEqual({ status: "merge-different-account" });
+    expect(newMerge({ subject: "other" }).pending()).toEqual({
+      status: "merge-different-account",
+    });
     await expect(fresh.retry(local)).rejects.toThrow("cannot retry");
     await expect(fresh.review(local)).rejects.toThrow("Resolve the pending merge first");
     expect(intents).toEqual([9, 9, 9, 11]);
@@ -921,7 +932,7 @@ it.each([
           }
         }
       }
-      expect(await readSqlSyncBinding(local)).toMatchObject({ id: storeId });
+      await expect(local.initialRestoreTag()).resolves.toBeUndefined();
     }
     expect(outcomes).toEqual([compares[0]]);
   } finally {
@@ -937,7 +948,9 @@ it.each([
 it("reviews only the captured creation key and distinguishes errors from absence", async () => {
   vi.stubGlobal("localStorage", { getItem: () => null });
   vi.stubGlobal("navigator", {
-    locks: { request: (_key: string, _options: unknown, run: () => unknown) => run() },
+    locks: {
+      request: (_key: string, _options: unknown, run: () => unknown) => run(),
+    },
   });
   const catalog = {
     findSqlDatabaseByCreationKey: vi
@@ -1038,7 +1051,7 @@ it.each([
     const before = await database.historyRevision();
     await expect(review.approve(database)).rejects.toThrow(error);
     await expect(database.historyRevision()).resolves.toEqual(before);
-    await expect(readSqlSyncBinding(database)).resolves.toBeUndefined();
+    await expect(database.initialRestoreTag()).resolves.toBeUndefined();
     if (scenario === "wrong grant") {
       expect(catalog.getStorageToken).toHaveBeenCalledExactlyOnceWith(
         "storage:sync",
@@ -1202,9 +1215,7 @@ it.each([
   "published then closed",
   "lost receipt",
   "destination has history",
-  "failed local save",
   "cancelled",
-  "cancelled at local save",
 ] as const)("first upload on the already-open database: %s", async (result) => {
   vi.stubGlobal("indexedDB", indexedDB);
   const source = await Database.open(`sdk-first-upload-source-${result}`);
@@ -1212,12 +1223,7 @@ it.each([
   const local = source.client();
   const staged = stage.client();
   const open = vi.spyOn(indexedDB, "open");
-  let failBindingWrite = result === "failed local save";
-  const bindingWrite = supportBindingWrites(() => {
-    const fail = failBindingWrite;
-    failBindingWrite = false;
-    return fail;
-  });
+  const bindingWrite = supportBindingWrites();
   let finishExchange!: () => void;
   let failExchange!: (reason: unknown) => void;
   const stagedExchange = new Promise<void>((resolve, reject) => {
@@ -1361,23 +1367,8 @@ it.each([
         { rows: [[{ type: "text", value: "local data" }]] },
       ]);
       expect(onSuccess).not.toHaveBeenCalled();
-      await expect(readSqlSyncBinding(source)).resolves.toBeUndefined();
-      if (result === "failed local save") {
-        socket.receive(fixtures.firstUploadPublished);
-        await expect(pending).rejects.toThrow("Retry the local save");
-        await expect(readSqlSyncBinding(source)).resolves.toBeUndefined();
-        const newLogin = createSqlFirstUpload(
-          { ...context, loginState: "new-login" },
-          catalog,
-          settings
-        );
-        await expect(newLogin.retrySave(source)).rejects.toThrow("no verified upload");
-        const originalLogin = createSqlFirstUpload(context, catalog, settings);
-        expect(originalLogin.hasPendingSave()).toBe(true);
-        await expect(originalLogin.retrySave(stage)).rejects.toThrow("different local database");
-        await originalLogin.retrySave(source);
-        expect(originalLogin.hasPendingSave()).toBe(false);
-      } else if (result === "published" || result === "published then closed") {
+      await expect(source.initialRestoreTag()).resolves.toBeUndefined();
+      if (result === "published" || result === "published then closed") {
         socket.receive(fixtures.firstUploadPublished);
         if (sync) {
           await Promise.resolve(); // Deliver the receipt before cancelling the exchange.
@@ -1386,15 +1377,7 @@ it.each([
         }
         await expect(pending).resolves.toBeUndefined();
         if (competing !== undefined)
-          await expect(competing).rejects.toThrow("already has a Storage destination");
-      } else if (result === "cancelled at local save") {
-        const set = localStorage.setItem;
-        vi.spyOn(localStorage, "setItem").mockImplementationOnce((key, value) => {
-          set(key, value);
-          queueMicrotask(() => controller.abort());
-        });
-        socket.receive(fixtures.firstUploadPublished);
-        await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+          await expect(competing).rejects.toThrow("database already exists for this name");
       } else if (result === "cancelled") {
         controller.abort();
         socket.receive(fixtures.firstUploadPublished);
@@ -1402,42 +1385,32 @@ it.each([
       } else if (result === "lost receipt") {
         socket.close();
         await expect(pending).rejects.toMatchObject({ code: "transport" });
-        expect(upload.hasPendingSave()).toBe(false);
-        await expect(upload.approve(source)).rejects.toMatchObject({
-          code: "destination-has-history",
-        });
+        await expect(upload.approve(source)).rejects.toThrow(
+          "database already exists for this name"
+        );
         expect(StalledSocket.latest.url).toBe(socket.url);
-        expect(StalledSocket.latest.sent).toEqual([socket.sent[0], guardedAttach]);
+        expect(StalledSocket.latest).toBe(socket);
       } else {
         socket.receive(fixtures.destinationHasHistory);
         await expect(pending).rejects.toMatchObject({
           code: "destination-has-history",
         });
       }
-      expect(attempts).toBe(result === "lost receipt" ? 2 : 1);
+      expect(attempts).toBe(1);
       if (!lowLevel)
         expect(catalog.ensureDatabase).toHaveBeenCalledExactlyOnceWith(
           { creationKey: "key", name: "label" },
           expect.any(AbortSignal)
         );
-      if (result === "published" || result === "failed local save") {
-        await expect(readSqlSyncBinding(source)).resolves.toMatchObject({
-          namespace: '["https://node.test/idp","https://node.test/storage","app","user"]',
-          id: resource.id,
-        });
+      if (result === "published") {
+        await expect(source.initialRestoreTag()).resolves.toBeUndefined();
         await local.executeRaw("INSERT INTO items (value) VALUES ('still detached')");
         expect(attempts).toBe(1);
         await local.executeRaw("DELETE FROM items WHERE value = 'still detached'");
-        if (result === "published") {
-          const binding = await readSqlSyncBinding(source);
-          await source.replaceInitialRestoreTag(
-            binding?.tag,
-            new TextEncoder().encode('["old-format","id"]')
-          );
-          await expect(upload.approve(source)).rejects.toThrow("Invalid local Storage binding");
-          expect(catalog.findSqlDatabaseByCreationKey).toHaveBeenCalledTimes(1);
-        }
-      } else await expect(readSqlSyncBinding(source)).resolves.toBeUndefined();
+        await expect(upload.approve(source)).rejects.toThrow(
+          "database already exists for this name"
+        );
+      } else await expect(source.initialRestoreTag()).resolves.toBeUndefined();
     } finally {
       uuid.mockRestore();
       await sync?.close();

@@ -568,7 +568,7 @@ nodeTest(
     const pmSession = await passwordManagerSignin(pmPage, auth);
     const owner = installationOwner(base, ca);
     const read = await owner.exchange(pmSession, "storage:databases", "read");
-    const lookup = `${storage}/databases/by-creation-key?creation_key=password-manager-local-v1`;
+    const lookup = `${storage}/databases/by-creation-key?creation_key=password-manager-v1`;
     let resourceId = "";
     await expect
       .poll(async () => {

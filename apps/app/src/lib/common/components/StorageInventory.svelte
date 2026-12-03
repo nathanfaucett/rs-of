@@ -17,14 +17,14 @@
     import { getStorageApiUrl } from "$lib/common/state/storageApiUrl.svelte";
     import { Card, Field } from "$lib/ui";
 
-    let { initialUserId = "", initialApplicationId = "" } = $props<{
-        initialUserId?: string;
-        initialApplicationId?: string;
-    }>();
-
-    let users = $state<{ sub: string; preferredUsername?: string | null }[]>(
-        [],
-    );
+    let users = $state<
+        {
+            sub: string;
+            name?: string | null;
+            preferredUsername?: string | null;
+            email?: string | null;
+        }[]
+    >([]);
     let applications = $state<Application[]>([]);
     let userId = $state("");
     let applicationId = $state("");
@@ -32,8 +32,8 @@
     let offset = $state(0);
     let hasMore = $state(false);
     let loading = $state(false);
+    let unauthorized = $state(false);
     let denied = $state(false);
-    let forbidden = $state(false);
     let unavailable = $state(false);
     let upgrading = $state(false);
     let upgradeFailed = $state(false);
@@ -57,10 +57,14 @@
                 for (let offset = 0; ; offset += 100) {
                     const page = await idpApi.listUsers({ offset, limit: 100 });
                     result.push(
-                        ...page.map(({ sub, preferredUsername }) => ({
-                            sub,
-                            preferredUsername: preferredUsername ?? null,
-                        })),
+                        ...page.map(
+                            ({ sub, name, preferredUsername, email }) => ({
+                                sub,
+                                name: name ?? null,
+                                preferredUsername: preferredUsername ?? null,
+                                email: email ?? null,
+                            }),
+                        ),
                     );
                     if (page.length < 100) break;
                 }
@@ -81,8 +85,8 @@
         ]);
         users = foundUsers;
         applications = foundApplications;
-        userId = initialUserId || foundUsers[0]?.sub || "";
-        applicationId = initialApplicationId || foundApplications[0]?.id || "";
+        userId = "";
+        applicationId = "";
         await loadInventory();
     }
 
@@ -90,8 +94,8 @@
         const requestGeneration = ++generation;
         items = [];
         hasMore = false;
+        unauthorized = false;
         denied = false;
-        forbidden = false;
         unavailable = false;
         offset = 0;
         if (!userId || !applicationId) {
@@ -118,9 +122,9 @@
                     ? (cause as { response?: { status?: number } }).response
                           ?.status
                     : undefined;
-            denied = status === 401 || status === 403;
-            forbidden = status === 403;
-            unavailable = !denied;
+            unauthorized = status === 401;
+            denied = status === 403;
+            unavailable = status !== 401 && status !== 403;
         } finally {
             if (requestGeneration === generation) loading = false;
         }
@@ -144,8 +148,8 @@
         items = [];
         loading = true;
         offset = nextOffset;
+        unauthorized = false;
         denied = false;
-        forbidden = false;
         unavailable = false;
         try {
             const response = await api.listStorageInventory({
@@ -166,9 +170,9 @@
                     ? (cause as { response?: { status?: number } }).response
                           ?.status
                     : undefined;
-            denied = status === 401 || status === 403;
-            forbidden = status === 403;
-            unavailable = !denied;
+            unauthorized = status === 401;
+            denied = status === 403;
+            unavailable = status !== 401 && status !== 403;
         } finally {
             if (requestGeneration === generation) loading = false;
         }
@@ -198,7 +202,10 @@
                     <option value="">Select a User</option>
                     {#each users as user (user.sub)}
                         <option value={user.sub}>
-                            {user.preferredUsername || user.sub} — {user.sub}
+                            {user.name ||
+                                user.preferredUsername ||
+                                user.email ||
+                                "Unnamed User"} — {user.sub}
                         </option>
                     {/each}
                 </select>
@@ -225,24 +232,25 @@
 
     {#if loading}
         <p role="status">Loading Storage inventory…</p>
+    {:else if unauthorized}
+        <p role="alert">
+            Storage rejected the sign-in token. Refresh the page and sign in
+            again.
+        </p>
     {:else if denied}
         <div role="alert">
             <p>
                 Access denied. Your Management policy does not have Storage
                 inventory access.
             </p>
-            {#if forbidden}
-                <button
-                    class="btn btn-secondary btn-sm mt-2"
-                    type="button"
-                    disabled={upgrading}
-                    onclick={() => void upgradeStorageAccess()}
-                >
-                    {upgrading
-                        ? "Upgrading policy…"
-                        : "Upgrade Management policy"}
-                </button>
-            {/if}
+            <button
+                class="btn btn-secondary btn-sm mt-2"
+                type="button"
+                disabled={upgrading}
+                onclick={() => void upgradeStorageAccess()}
+            >
+                {upgrading ? "Upgrading policy…" : "Upgrade Management policy"}
+            </button>
             {#if upgradeFailed}
                 <p>Policy upgrade failed. Check your Management permissions.</p>
             {/if}
@@ -251,8 +259,15 @@
         <p role="alert">
             Storage or a required service is unavailable. Try again later.
         </p>
-    {:else if userId && applicationId && items.length === 0}
-        <p role="status">No Resources are registered for this pair.</p>
+    {:else if !userId || !applicationId}
+        <p role="status">
+            Select a User and Application to view registered Resources.
+        </p>
+    {:else if items.length === 0}
+        <p role="status">
+            No Resources are registered in Storage for this pair. Local-only
+            data is not shown.
+        </p>
     {:else if items.length > 0}
         <div class="overflow-x-auto">
             <table class="table">

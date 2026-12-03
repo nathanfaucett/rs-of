@@ -12,7 +12,7 @@
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
     import Modal from "$lib/common/components/Modal.svelte";
-    import StorageInventory from "$lib/common/components/StorageInventory.svelte";
+
     import {
         type CreatedClient,
         createdClients,
@@ -348,8 +348,6 @@
                 </p>
             </div>
         </Card>
-
-        <StorageInventory initialApplicationId={application.id} />
 
         {#key application.id}
             <ApplicationPolicy applicationId={application.id} />

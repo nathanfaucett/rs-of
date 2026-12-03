@@ -17,20 +17,17 @@ import { execute } from "./sql";
 import { SqlSyncLifecycle } from "./sql-sync-lifecycle";
 
 export { SyncError } from "@ofsdk/storage-sync-client";
-export {
-  encodeSqlSyncBinding,
-  InvalidSqlSyncBindingError,
-  readSqlSyncBinding,
-  sqlSyncNamespace,
-  type VerifiedSqlSyncContext,
-} from "./sql-binding";
+export { sqlSyncNamespace, type VerifiedSqlSyncContext } from "./sql-binding";
 export {
   activateSqlSync,
+  createSqlNamedSync,
+  type NamedSqlSyncStorage,
   type SqlResourceSyncStatus,
   startSqlResourceSync,
 } from "./sql-established-sync";
-export { BindingSaveError, createSqlFirstUpload } from "./sql-first-upload";
+export { createSqlFirstUpload } from "./sql-first-upload";
 export { createSqlMerge, type SqlMergeApproval } from "./sql-merge";
+
 export { hasPendingSqlMerge } from "./sql-pending";
 export { createSqlRestore, type SqlRestoreApproval } from "./sql-restore";
 export {
@@ -99,7 +96,11 @@ export class BrowserSyncSDK implements SyncSDK {
     const { apiUrl, getStorageToken } = this.config;
     const dbHandle = new BrowserDatabaseHandle(
       database,
-      { ...handle.identity, creationEpoch: 0n, schemaFingerprint: new Uint8Array(32) },
+      {
+        ...handle.identity,
+        creationEpoch: 0n,
+        schemaFingerprint: new Uint8Array(32),
+      },
       {
         storageApiUrl: apiUrl,
         tokenProvider: () => getStorageToken("storage:sync", ["read", "write"]),
@@ -164,7 +165,10 @@ class BrowserDatabaseHandle<T = unknown> implements DatabaseHandle<T> {
       creationEpoch: identity.creationEpoch,
       schemaFingerprint: new Uint8Array(identity.schemaFingerprint),
     };
-    this.options = { storageApiUrl: options.storageApiUrl, tokenProvider: options.tokenProvider };
+    this.options = {
+      storageApiUrl: options.storageApiUrl,
+      tokenProvider: options.tokenProvider,
+    };
   }
 
   get id(): string {

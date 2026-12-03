@@ -1,7 +1,7 @@
 import { Database, JsSqlSyncTransport } from "@ofsdk/sql";
 import { SyncClient, SyncError } from "@ofsdk/storage-sync-client";
-import { encodeSqlSyncBinding, readSqlSyncBinding, sqlSyncNamespace, } from "./sql-binding";
-import { pendingKey, readPending, requireNoPendingUpload } from "./sql-pending";
+import { sqlSyncNamespace, } from "./sql-binding";
+import { pendingKey, readPending } from "./sql-pending";
 const candidateName = (key, operation) => `${key}:${operation}`;
 const encode = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const decode = (value) => Uint8Array.from(value.match(/../g) ?? [], (byte) => Number.parseInt(byte, 16));
@@ -46,8 +46,6 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
             throw new Error("This merge is for a different local database.");
         return navigator.locks.request(lock, signal ? { signal } : {}, async () => {
             requireActive(signal);
-            if (await readSqlSyncBinding(database))
-                throw new Error("This database already has a Storage destination.");
             requireActive(signal);
             return action();
         });
@@ -95,7 +93,7 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
         }
     }
     async function requireLocal(database, local, committed = false) {
-        if (!(await database.initialRestoreTag()) && encode(await database.historyRevision()) === local)
+        if (encode(await database.historyRevision()) === local)
             return;
         throw new Error(committed
             ? "Storage committed the merge, but this browser changed. Your current local data was kept."
@@ -170,7 +168,10 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
         requireActive(signal);
         if (!committed) {
             const { client, attach } = connection(pending.id, true, signal);
-            const session = await client.attachComparePublish({ ...attach, publication: tuple });
+            const session = await client.attachComparePublish({
+                ...attach,
+                publication: tuple,
+            });
             try {
                 const sendReviewed = await database.fenceHistorySends(() => requireLocal(database, pending.local));
                 await exchangeHistory(stage, session, attach.checkActive, (bytes) => sendReviewed(() => {
@@ -186,12 +187,7 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
             }
         }
         try {
-            await database.publishLocalHistory(stage, decode(pending.local), tuple.candidate, encodeSqlSyncBinding({
-                namespace,
-                id: pending.id,
-                confirmationId: pending.operation,
-                verification: [],
-            }), () => active(signal));
+            await database.publishLocalHistory(stage, decode(pending.local), tuple.candidate, undefined, () => active(signal));
         }
         catch (cause) {
             requireActive(signal);
@@ -202,7 +198,7 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
             localStorage.removeItem(key);
         }
         catch {
-            // The live binding is already committed and takes precedence over pending metadata.
+            // The local publication marker is committed and takes precedence over pending metadata.
             return;
         }
         indexedDB.deleteDatabase(`ofdb:sql:${candidateName(key, pending.operation)}`);
@@ -224,7 +220,6 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
             return run(database, signal, async () => {
                 if (readPending(key))
                     throw new Error("Resolve the pending merge first.");
-                requireNoPendingUpload(databaseName);
                 const resource = await find(signal);
                 if (!resource)
                     return;
@@ -257,7 +252,6 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
                                     await run(database, signal, async () => {
                                         if (readPending(key))
                                             throw new Error("Resolve the pending merge first.");
-                                        requireNoPendingUpload(databaseName);
                                         await requireLocal(database, local);
                                         await requireRemote(id, remote, signal);
                                         await requireLocal(database, local);
@@ -299,7 +293,6 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
                 const pending = readPending(key);
                 if (!pending || !owns(pending))
                     throw new Error("This sign-in cannot retry the pending merge.");
-                requireNoPendingUpload(databaseName);
                 let committed = await checkReceipt(pending, signal);
                 await requireLocal(database, pending.local, committed);
                 if (!committed) {

@@ -6,7 +6,7 @@ interface LifecycleCallbacks {
     failed(error: Error): void;
 }
 type SqlSyncOptions = SyncClientOptions & Pick<AttachOptions, "checkActive">;
-/** Use established only after the app has verified an existing replica binding. */
+/** Use established after the caller has resolved an existing Resource identity. */
 export type SqlResourceSyncOptions = SqlSyncOptions & ({
     mode: "first-upload" | "established";
 } | {

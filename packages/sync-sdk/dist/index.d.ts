@@ -1,4 +1,4 @@
-export { BrowserSyncSDK, createSqlResourceSync, createSync as createBrowserSync, type SqlResourceSync, type SqlResourceSyncOptions, type SqlResourceSyncStatus, SyncError, startSqlResourceSync, } from "./browser";
+export { BrowserSyncSDK, createSqlNamedSync, createSqlResourceSync, createSync as createBrowserSync, type NamedSqlSyncStorage, type SqlResourceSync, type SqlResourceSyncOptions, type SqlResourceSyncStatus, SyncError, startSqlResourceSync, } from "./browser";
 export * from "./core";
 export { createSync as createNodeSync, NodeSyncSDK } from "./node";
 /** Create sync SDK instance for the current platform */

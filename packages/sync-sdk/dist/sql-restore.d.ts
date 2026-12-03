@@ -1,6 +1,6 @@
 import { Database } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
-import { type SqlSyncDestination, type VerifiedSqlSyncContext } from "./sql-binding";
+import type { SqlSyncDestination, VerifiedSqlSyncContext } from "./sql-binding";
 type RestoreStorage = Pick<StorageClient, "findSqlDatabaseByCreationKey" | "getStorageToken">;
 export interface SqlRestoreApproval {
     readonly destination: Readonly<SqlSyncDestination & {

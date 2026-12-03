@@ -3,8 +3,10 @@
 // Platform-specific implementations
 export {
   BrowserSyncSDK,
+  createSqlNamedSync,
   createSqlResourceSync,
   createSync as createBrowserSync,
+  type NamedSqlSyncStorage,
   type SqlResourceSync,
   type SqlResourceSyncOptions,
   type SqlResourceSyncStatus,

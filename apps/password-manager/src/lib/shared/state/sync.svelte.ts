@@ -1,12 +1,7 @@
 import {
-  activateSqlSync,
-  createSqlFirstUpload,
-  createSqlMerge,
-  createSqlRestore,
-  readSqlSyncBinding,
+  createSqlNamedSync,
   type SqlResourceSync,
   type SqlResourceSyncStatus,
-  sqlSyncNamespace,
 } from "@ofsdk/sync-sdk/browser";
 import { authState } from "$lib/auth/auth.svelte";
 import { vaultHistoryRecords } from "$lib/vault/history-records";
@@ -16,7 +11,7 @@ import { StorageClient } from "../../../../../../packages/storage-client/src/ind
 import { vaultStateModule } from "./vault.svelte";
 
 type Session = NonNullable<typeof authState.session>;
-type Status = SqlResourceSyncStatus | { status: "connecting" | "idle" | "different-account" };
+type Status = SqlResourceSyncStatus | { status: "connecting" | "idle" };
 let status = $state.raw<Status>({ status: "idle" });
 let current:
   | {
@@ -29,8 +24,8 @@ let current:
   | undefined;
 let closing: Promise<void> | undefined;
 let signingOut = false;
-const creationKey = "password-manager-local-v1";
 const databaseName = SHARED_DB_NAME;
+const creationKey = databaseName;
 
 function synchronize(localChanged = false): Promise<void> | undefined {
   const session = authState.session;
@@ -87,61 +82,24 @@ function synchronize(localChanged = false): Promise<void> | undefined {
     const database = await openSharedDatabase();
     try {
       signal.throwIfAborted();
-      const binding = await readSqlSyncBinding(database);
-      if (binding && binding.namespace !== sqlSyncNamespace(context)) {
-        if (current === run) status = { status: "different-account" };
-        return;
-      }
-      if (!binding) {
-        const options = { creationKey, databaseName, validate: validateVaultDatabase };
-        const upload = createSqlFirstUpload(context, client, {
-          ...options,
-          name: "Password Manager local database",
-        });
-        const merge = createSqlMerge(context, client, { ...options, records: vaultHistoryRecords });
-        const pending = merge.pending();
-        let refresh = false;
-        if (pending?.status === "merge-different-account") {
-          if (current === run) status = { status: "different-account" };
-          return;
-        }
-        if (pending && !pending.canRetry) await merge.resolve(database, signal);
-        if (pending?.canRetry) {
-          await merge.retry(database, signal);
-          refresh = true;
-        } else if (upload.hasPendingSave()) {
-          await upload.retrySave(database, signal);
-        } else if (await database.initialRestoreIsEligible()) {
-          const restore = await createSqlRestore(context, client, options).review(signal);
-          if (!restore) {
-            if (current === run) status = { status: "idle" };
-            return;
-          }
-          await restore.approve(database, signal);
-          refresh = true;
-        } else {
-          const candidate = await merge.review(database, signal);
-          if (candidate) {
-            try {
-              await candidate.approve(database, signal);
-              refresh = true;
-            } finally {
-              candidate.decline();
-            }
-          } else {
-            await upload.approve(database, signal);
-          }
-        }
-        if (refresh && checkActive()) await vaultStateModule.refreshVaultSelector();
-      }
-      signal.throwIfAborted();
-      run.sync = await activateSqlSync(database, context, client, {
+      const connection = await createSqlNamedSync(database, context, client, {
+        creationKey,
+        databaseName,
+        name: "Password Manager local database",
+        records: vaultHistoryRecords,
+        validate: validateVaultDatabase,
         signal,
         onStatus(next) {
           if (current === run) status = next;
         },
       });
+      if (!connection.sync) {
+        if (current === run) status = { status: "idle" };
+        return;
+      }
+      run.sync = connection.sync;
       run.closeDatabase = () => database.close();
+      if (connection.restored && checkActive()) await vaultStateModule.refreshVaultSelector();
     } finally {
       if (!run.sync) database.close();
     }

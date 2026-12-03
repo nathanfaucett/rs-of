@@ -133,7 +133,7 @@ export class SqlSyncLifecycle {
             else {
                 await this.database.synchronizeHistory(transport, undefined, checkActive);
             }
-            // Closing must not discard a verified receipt. An unconfirmed upload still rejects.
+            // Closing must not discard a confirmed publication. An unconfirmed upload still rejects.
             if (upload)
                 await upload.waitForPublish();
             else

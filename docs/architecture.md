@@ -69,12 +69,12 @@ Storage engines and implementation types stay behind this boundary. `ofdb` does 
 
 ## Context ownership
 
-| Context | Owns | Does not own |
-| --- | --- | --- |
-| IdP | Identity, credentials, Applications, OAuth Clients, grants, signing trust | Device records, Resource catalogs, Management assignments |
-| Management | Roles, permissions, assignments, administrative authorization | Device or User lifecycle, Resource content |
-| Device | Device records, endpoint binding, approval/revocation, Device configuration | Resources and role definitions |
-| Storage | Resource catalogs, namespaces, access, Selections, Resource synchronization | OAuth identity, role assignments, endpoint pairing mechanics |
+| Context    | Owns                                                                        | Does not own                                                 |
+| ---------- | --------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| IdP        | Identity, credentials, Applications, OAuth Clients, grants, signing trust   | Device records, Resource catalogs, Management assignments    |
+| Management | Roles, permissions, assignments, administrative authorization               | Device or User lifecycle, Resource content                   |
+| Device     | Device records, endpoint binding, approval/revocation, Device configuration | Resources and role definitions                               |
+| Storage    | Resource catalogs, namespaces, access, Selections, Resource synchronization | OAuth identity, role assignments, endpoint pairing mechanics |
 
 ## Identity, Device access, and Selection
 
@@ -92,7 +92,7 @@ A native Node may share one `ofnet` endpoint and router. `ofnet` supplies transp
 
 Applications own their local data handles, data format, application validation, and User consent. Persistence facades own local data and history reconciliation. At that boundary, a sync adapter supplies authorized transport and coordinates remote exchange. Product Applications do not each implement transport or remote reconciliation.
 
-For browser SQL, `@ofsdk/sync-sdk` uses the caller's verified sign-in context, stable logical key, and Storage capability. It owns exact Resource discovery and registration, local binding, guarded transfer and publication recovery, and active sync scheduling. Storage authorizes browser exchange in the User/Application namespace. Native Device replication separately requires Device approval and Selection. Password Manager owns vault encryption, validation, and consent; it does not pass passwords or decrypted records to the SDK. Resource IDs stay within sync and administrative contracts.
+For browser SQL, `@ofsdk/sync-sdk` uses the caller's verified sign-in context, local database name, and Storage capability. It owns exact Resource discovery and registration, guarded transfer and publication recovery, and active sync scheduling. The current session's User/Application namespace selects the remote Resource; the local database stores no User or Resource binding. Storage authorizes browser exchange in that namespace. Native Device replication separately requires Device approval and Selection. Password Manager owns vault encryption, validation, and consent; it does not pass passwords or decrypted records to the SDK. Resource IDs stay within sync and administrative contracts.
 
 Local commit notifications are not durable remote replay. Earlier committed progress can survive a later failed session. Mesh forwarding does not provide transparent multihop SQL, KV, or filesystem synchronization.
 

@@ -18,7 +18,7 @@ it("exports the Resource lifecycle from the browser and root entry points", asyn
 it("exports the consent-based first upload from the dist browser entry point", async () => {
   const browser = await import("../dist/browser.js");
   expect(browser.createSqlFirstUpload).toBeTypeOf("function");
-  expect(browser.readSqlSyncBinding).toBeTypeOf("function");
+  expect(browser.activateSqlSync).toBeTypeOf("function");
 });
 
 it("exports consent-based SQL restore from the dist browser entry point", async () => {

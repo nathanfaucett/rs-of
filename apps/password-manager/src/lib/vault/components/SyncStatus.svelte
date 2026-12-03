@@ -7,11 +7,10 @@ const status = $derived(syncStateModule.status);
 const label = $derived(!authState.isAuthenticated || status.status === "idle" ? "Local only"
   : status.status === "connecting" ? "Connecting"
   : status.status === "syncing" ? "Syncing"
-  : status.status === "different-account" ? "Vaults are linked to another account or Installation. Local vaults are still available."
   : status.status === "error" ? "Sync stopped. Local vaults are still available."
   : "Synced");
 const short = $derived(!authState.isAuthenticated ? "Local" : {
-  idle: "Local", connecting: "Wait", syncing: "Sync", synced: "Done", error: "Error", "different-account": "Error",
+  idle: "Local", connecting: "Wait", syncing: "Sync", synced: "Done", error: "Error",
 }[status.status]);
 </script>
 

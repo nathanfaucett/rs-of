@@ -11,6 +11,7 @@ use of_model::idp::contract::client_registration::ClientRegistration;
 use of_model::idp::contract::client_type::ClientType;
 use of_model::idp::contract::entity_type::EntityType;
 use of_model::idp::contract::grant_type::GrantType;
+use of_model::idp::contract::permission_evaluation::MANAGEMENT_APPLICATION_URI;
 
 use idp_server::{
     AppConfig, RouterState, build_state_with_keys, ensure_initial_signer, openapi_router,
@@ -103,7 +104,7 @@ pub async fn build_node_idp(
         login.application.uri.clone_from(&config.api_public_uri);
         login.application.name = Some("idp".into());
     }
-    let application = ensure_registration(&state, login, provision).await?;
+    let application = ensure_registration(&state, login, provision, false).await?;
     for registration in spec.clients {
         let mut registration = registration.clone();
         if !provision
@@ -115,7 +116,17 @@ pub async fn build_node_idp(
         {
             registration.application.name = Some("management".into());
         }
-        ensure_registration(&state, registration, provision).await?;
+        let allow_management_audience_upgrade = registration
+            .allowed_audiences
+            .iter()
+            .any(|audience| audience == MANAGEMENT_APPLICATION_URI);
+        ensure_registration(
+            &state,
+            registration,
+            provision,
+            allow_management_audience_upgrade,
+        )
+        .await?;
     }
     Ok((
         openapi_router(state, config.server.prefix())
@@ -223,15 +234,17 @@ async fn ensure_registration(
     state: &RouterState,
     mut expected: ClientRegistration,
     provision: bool,
+    allow_management_audience_upgrade: bool,
 ) -> io::Result<Id> {
     let oauth = &state.oauth2_service;
     let id = expected
         .client_id
         .as_deref()
-        .expect("validated embedded Client ID");
+        .expect("validated embedded Client ID")
+        .to_owned();
     let client = match oauth
         .client_repo
-        .find_client_by_client_id(id)
+        .find_client_by_client_id(&id)
         .await
         .map_err(io::Error::other)?
     {
@@ -244,7 +257,7 @@ async fn ensure_registration(
         None => return Err(invalid("embedded IdP Client is missing or inactive")),
     };
     let current = oauth
-        .get_client(id)
+        .get_client(&id)
         .await
         .map_err(|error| io::Error::other(format!("embedded IdP Client: {error:?}")))?;
 
@@ -265,7 +278,20 @@ async fn ensure_registration(
         .name
         .get_or_insert_with(|| expected.client_name.clone());
     if current != expected {
-        return Err(invalid("embedded IdP Client registration changed"));
+        let mut legacy = expected.clone();
+        legacy
+            .allowed_audiences
+            .retain(|audience| audience != MANAGEMENT_APPLICATION_URI);
+        if !provision && allow_management_audience_upgrade && current == legacy {
+            oauth
+                .update_infrastructure_client(&id, expected)
+                .await
+                .map_err(|error| {
+                    io::Error::other(format!("embedded Storage IdP Client upgrade: {error:?}"))
+                })?;
+        } else {
+            return Err(invalid("embedded IdP Client registration changed"));
+        }
     }
     let root = oauth
         .key_service
@@ -295,6 +321,7 @@ mod tests {
     use idp_service::setup_credentials::SetupRelationship;
     use iroh::SecretKey;
     use of_model::id::Id;
+    use of_model::idp::contract::permission_evaluation::MANAGEMENT_APPLICATION_URI;
     use tower::ServiceExt;
 
     use super::{AppConfig, NodeIdp, build_node_idp};
@@ -329,6 +356,88 @@ mod tests {
             body.contains("client is not authorized for the requested audience"),
             "{body}"
         );
+    }
+
+    #[test]
+    fn embedded_node_upgrades_retained_storage_introspection_audience() {
+        run_on_node_runtime(upgrade_retained_storage_introspection_audience());
+    }
+
+    async fn upgrade_retained_storage_introspection_audience() {
+        let dir = env::temp_dir().join(format!("idp-embedded-test-{}", Id::now_v7()));
+        let mut config = AppConfig {
+            data_dir: dir
+                .join("unused-idp-directory")
+                .to_string_lossy()
+                .into_owned(),
+            api_public_uri: "https://node.test/idp".into(),
+            ..AppConfig::default()
+        };
+        config.oauth2.issuer.clone_from(&config.api_public_uri);
+        config.server.prefix = Some("/idp".into());
+        let service_id = Id::now_v7();
+        let device = "https://node.test/device";
+        let storage = "https://node.test/storage";
+        let mut legacy = SetupRelationship::StorageIdp.registration(
+            service_id,
+            &config.api_public_uri,
+            device,
+            storage,
+        );
+        legacy
+            .allowed_audiences
+            .retain(|audience| audience != MANAGEMENT_APPLICATION_URI);
+        legacy.allowed_audiences.push("storage:sync".into());
+        legacy.client_secret = Some("test-service-secret".into());
+        let legacy_clients = [legacy];
+        let spec = NodeIdp {
+            user_id: Id::now_v7(),
+            username: "node-operator",
+            login_id: Id::now_v7(),
+            member_id: Id::now_v7(),
+            key_id: Id::now_v7(),
+            endpoint_id: SecretKey::generate().public(),
+            password: None,
+            device_uri: device,
+            storage_uri: storage,
+            clients: &legacy_clients,
+        };
+        let database = EmbeddedDatabase::open(&dir)
+            .await
+            .expect("embedded database");
+        let _router = provision(&config, &database, spec).await;
+        let mut expected = SetupRelationship::StorageIdp.registration(
+            service_id,
+            &config.api_public_uri,
+            device,
+            storage,
+        );
+        expected.allowed_audiences.push("storage:sync".into());
+        expected.client_secret = Some("test-service-secret".into());
+        let clients = [expected];
+        let updated_spec = NodeIdp {
+            clients: &clients,
+            ..spec
+        };
+        let (router, _) = build_node_idp(&config, &database, updated_spec)
+            .await
+            .expect("upgrade retained Storage IdP Client");
+        for _ in 0..2 {
+            drop(
+                build_node_idp(&config, &database, updated_spec)
+                    .await
+                    .expect("retry retained Storage IdP Client upgrade"),
+            );
+        }
+        assert_token(
+            router,
+            format!(
+                "grant_type=client_credentials&client_id={service_id}&client_secret=test-service-secret&scope=idp.token.validate&audience=idp-management"
+            ),
+        )
+        .await;
+        drop(database);
+        fs::remove_dir_all(dir).expect("remove test database");
     }
 
     #[test]

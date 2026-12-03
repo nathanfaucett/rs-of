@@ -6,9 +6,9 @@ import { BehaviorSubject, Subject } from "rxjs";
 import { execute } from "./sql";
 import { SqlSyncLifecycle } from "./sql-sync-lifecycle";
 export { SyncError } from "@ofsdk/storage-sync-client";
-export { encodeSqlSyncBinding, InvalidSqlSyncBindingError, readSqlSyncBinding, sqlSyncNamespace, } from "./sql-binding";
-export { activateSqlSync, startSqlResourceSync, } from "./sql-established-sync";
-export { BindingSaveError, createSqlFirstUpload } from "./sql-first-upload";
+export { sqlSyncNamespace } from "./sql-binding";
+export { activateSqlSync, createSqlNamedSync, startSqlResourceSync, } from "./sql-established-sync";
+export { createSqlFirstUpload } from "./sql-first-upload";
 export { createSqlMerge } from "./sql-merge";
 export { hasPendingSqlMerge } from "./sql-pending";
 export { createSqlRestore } from "./sql-restore";
@@ -59,7 +59,11 @@ export class BrowserSyncSDK {
     async openOwnedSqlHandle(handle, cacheKey = handle.id) {
         const database = await Database.open(handle.id);
         const { apiUrl, getStorageToken } = this.config;
-        const dbHandle = new BrowserDatabaseHandle(database, { ...handle.identity, creationEpoch: 0n, schemaFingerprint: new Uint8Array(32) }, {
+        const dbHandle = new BrowserDatabaseHandle(database, {
+            ...handle.identity,
+            creationEpoch: 0n,
+            schemaFingerprint: new Uint8Array(32),
+        }, {
             storageApiUrl: apiUrl,
             tokenProvider: () => getStorageToken("storage:sync", ["read", "write"]),
         });
@@ -114,7 +118,10 @@ class BrowserDatabaseHandle {
             creationEpoch: identity.creationEpoch,
             schemaFingerprint: new Uint8Array(identity.schemaFingerprint),
         };
-        this.options = { storageApiUrl: options.storageApiUrl, tokenProvider: options.tokenProvider };
+        this.options = {
+            storageApiUrl: options.storageApiUrl,
+            tokenProvider: options.tokenProvider,
+        };
     }
     get id() {
         return this.identity.storeId;

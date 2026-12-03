@@ -1,9 +1,9 @@
 import { type Observable } from "rxjs";
 import type { DatabaseHandle, SyncConfig, SyncSDK, SyncState } from "./core";
 export { SyncError } from "@ofsdk/storage-sync-client";
-export { encodeSqlSyncBinding, InvalidSqlSyncBindingError, readSqlSyncBinding, sqlSyncNamespace, type VerifiedSqlSyncContext, } from "./sql-binding";
-export { activateSqlSync, type SqlResourceSyncStatus, startSqlResourceSync, } from "./sql-established-sync";
-export { BindingSaveError, createSqlFirstUpload } from "./sql-first-upload";
+export { sqlSyncNamespace, type VerifiedSqlSyncContext } from "./sql-binding";
+export { activateSqlSync, createSqlNamedSync, type NamedSqlSyncStorage, type SqlResourceSyncStatus, startSqlResourceSync, } from "./sql-established-sync";
+export { createSqlFirstUpload } from "./sql-first-upload";
 export { createSqlMerge, type SqlMergeApproval } from "./sql-merge";
 export { hasPendingSqlMerge } from "./sql-pending";
 export { createSqlRestore, type SqlRestoreApproval } from "./sql-restore";

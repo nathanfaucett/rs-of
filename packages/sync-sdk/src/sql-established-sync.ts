@@ -1,36 +1,47 @@
-import type { Database } from "@ofsdk/sql";
+import type { Database, HistoryRecord } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
 import { type StoreIdentity, SyncError } from "@ofsdk/storage-sync-client";
-import { readSqlSyncBinding, sqlSyncNamespace, type VerifiedSqlSyncContext } from "./sql-binding";
+import type { VerifiedSqlSyncContext } from "./sql-binding";
+import { createSqlFirstUpload } from "./sql-first-upload";
+import { createSqlMerge } from "./sql-merge";
 import { requireNoPendingSqlOperation } from "./sql-pending";
+import { createSqlRestore } from "./sql-restore";
 import {
   createSqlResourceSync,
   type SqlResourceSync,
   type SqlResourceSyncOptions,
 } from "./sql-sync-lifecycle";
 
-/** Activate exchange for the current verified binding. The database stays caller-owned. */
+/** Resolve the named Resource in the current namespace, then start exchange. */
 export async function activateSqlSync(
   database: Database,
   context: VerifiedSqlSyncContext,
-  storageAccess: Pick<StorageClient, "getStorageToken">,
+  storageAccess: Pick<StorageClient, "findSqlDatabaseByCreationKey" | "getStorageToken">,
   {
+    creationKey,
     signal,
     onStatus,
-  }: { signal?: AbortSignal; onStatus?: (state: SqlResourceSyncStatus) => void } = {}
+  }: {
+    creationKey: string;
+    signal?: AbortSignal;
+    onStatus?: (state: SqlResourceSyncStatus) => void;
+  }
 ): Promise<SqlResourceSync> {
   const { storage, checkActive } = context;
-  const namespace = sqlSyncNamespace(context);
-  const binding = await readSqlSyncBinding(database);
-  if (signal?.aborted || !checkActive()) throw new SyncError("cancelled", "Sign-in session ended");
-  if (!binding) throw new Error("This database has no verified Storage binding.");
-  if (binding.namespace !== namespace)
-    throw new Error("This database is linked to another account or Installation.");
+  const requireActive = () => {
+    if (signal?.aborted || !checkActive())
+      throw new SyncError("cancelled", "Sign-in session ended");
+  };
+  requireActive();
+  const resource = await storageAccess.findSqlDatabaseByCreationKey(creationKey, signal);
+  requireActive();
+  if (!resource)
+    throw new Error("No Storage database exists for this name in the current namespace.");
 
   return startSqlResourceSync(
     database,
     {
-      storeId: binding.id,
+      storeId: resource.id,
       replicaId: crypto.randomUUID(),
       creationEpoch: 0n,
       schemaFingerprint: new Uint8Array(32),
@@ -47,14 +58,8 @@ export async function activateSqlSync(
           `${database.storageName}:storage-binding`,
           { signal },
           async () => {
-            const current = await readSqlSyncBinding(database);
-            if (
-              current?.tag.length !== binding.tag.length ||
-              !current.tag.every((byte, i) => byte === binding.tag[i])
-            )
-              throw new Error("The Storage binding changed. Exchange stopped.");
             if (database.storageName !== undefined)
-              requireNoPendingSqlOperation(database.storageName, binding);
+              requireNoPendingSqlOperation(database.storageName);
             await run();
           }
         );
@@ -68,7 +73,7 @@ export type SqlResourceSyncStatus =
   | { status: "error"; error: Error };
 
 /**
- * Start commit-driven exchange for an established binding.
+ * Start commit-driven exchange for a Resource resolved from the current session.
  * The caller owns the database and must close sync on teardown or a session change.
  */
 export function startSqlResourceSync(
@@ -153,4 +158,87 @@ export function startSqlResourceSync(
   if (signal?.aborted) cancel();
   else wake();
   return { sync, close };
+}
+
+export type NamedSqlSyncStorage = Pick<
+  StorageClient,
+  "findSqlDatabaseByCreationKey" | "ensureDatabase" | "getStorageToken"
+>;
+
+export async function createSqlNamedSync(
+  database: Database,
+  context: VerifiedSqlSyncContext,
+  storage: NamedSqlSyncStorage,
+  {
+    creationKey,
+    databaseName,
+    name,
+    records,
+    validate,
+    signal,
+    onStatus,
+  }: {
+    creationKey: string;
+    databaseName: string;
+    name: string;
+    records: readonly HistoryRecord[];
+    validate: (stage: Database) => Promise<unknown>;
+    signal?: AbortSignal;
+    onStatus?: (state: SqlResourceSyncStatus) => void;
+  }
+): Promise<{ sync?: SqlResourceSync; restored: boolean }> {
+  const active = () => {
+    if (signal?.aborted || !context.checkActive())
+      throw new SyncError("cancelled", "Sign-in session ended");
+  };
+  active();
+  const options = { creationKey, databaseName, validate };
+  const upload = createSqlFirstUpload(context, storage, { ...options, name, allowExisting: true });
+  const merge = createSqlMerge(context, storage, { ...options, records });
+  const pending = merge.pending();
+  let restored = false;
+
+  if (pending?.status === "merge-different-account")
+    throw new Error("A Storage merge is pending for a different namespace.");
+  if (pending?.canRetry) {
+    await merge.retry(database, signal);
+    restored = true;
+  } else if (pending) {
+    await merge.resolve(database, signal);
+    active();
+    return createSqlNamedSync(database, context, storage, {
+      creationKey,
+      databaseName,
+      name,
+      records,
+      validate,
+      ...(signal && { signal }),
+      ...(onStatus && { onStatus }),
+    });
+  } else if (await database.initialRestoreIsEligible()) {
+    const restore = await createSqlRestore(context, storage, options).review(signal);
+    if (!restore) return { restored: false };
+    await restore.approve(database, signal);
+    restored = true;
+  } else {
+    const candidate = await merge.review(database, signal);
+    if (candidate) {
+      try {
+        await candidate.approve(database, signal);
+        restored = true;
+      } finally {
+        candidate.decline();
+      }
+    } else {
+      await upload.approve(database, signal);
+    }
+  }
+
+  active();
+  const sync = await activateSqlSync(database, context, storage, {
+    creationKey,
+    ...(signal && { signal }),
+    ...(onStatus && { onStatus }),
+  });
+  return { sync, restored };
 }

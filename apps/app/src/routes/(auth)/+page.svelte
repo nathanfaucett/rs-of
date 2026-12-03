@@ -98,6 +98,16 @@
         </a>
         <a
             class="rounded-card border border-line bg-surface p-5 no-underline shadow-sm transition-colors hover:bg-surface-hover"
+            href={resolve("/storage")}
+        >
+            <h2 class="mb-1 text-lg">Storage</h2>
+            <p class="mb-0 text-sm text-ink-muted">
+                Browse registered databases and filesystems by User and
+                Application.
+            </p>
+        </a>
+        <a
+            class="rounded-card border border-line bg-surface p-5 no-underline shadow-sm transition-colors hover:bg-surface-hover"
             href={resolve("/users")}
         >
             <h2 class="mb-1 text-lg">Users</h2>

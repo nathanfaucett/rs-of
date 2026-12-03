@@ -2,13 +2,11 @@ import { Database, type HistoryRecord, JsSqlSyncTransport } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
 import { SyncClient, SyncError, type SyncSession } from "@ofsdk/storage-sync-client";
 import {
-  encodeSqlSyncBinding,
-  readSqlSyncBinding,
   type SqlSyncDestination,
   sqlSyncNamespace,
   type VerifiedSqlSyncContext,
 } from "./sql-binding";
-import { type Pending, pendingKey, readPending, requireNoPendingUpload } from "./sql-pending";
+import { type Pending, pendingKey, readPending } from "./sql-pending";
 
 type MergeStorage = Pick<StorageClient, "findSqlDatabaseByCreationKey" | "getStorageToken">;
 
@@ -98,8 +96,6 @@ export function createSqlMerge(
       throw new Error("This merge is for a different local database.");
     return navigator.locks.request(lock, signal ? { signal } : {}, async () => {
       requireActive(signal);
-      if (await readSqlSyncBinding(database))
-        throw new Error("This database already has a Storage destination.");
       requireActive(signal);
       return action();
     });
@@ -157,8 +153,7 @@ export function createSqlMerge(
   }
 
   async function requireLocal(database: Database, local: string, committed = false) {
-    if (!(await database.initialRestoreTag()) && encode(await database.historyRevision()) === local)
-      return;
+    if (encode(await database.historyRevision()) === local) return;
     throw new Error(
       committed
         ? "Storage committed the merge, but this browser changed. Your current local data was kept."
@@ -250,7 +245,10 @@ export function createSqlMerge(
     requireActive(signal);
     if (!committed) {
       const { client, attach } = connection(pending.id, true, signal);
-      const session = await client.attachComparePublish({ ...attach, publication: tuple });
+      const session = await client.attachComparePublish({
+        ...attach,
+        publication: tuple,
+      });
       try {
         const sendReviewed = await database.fenceHistorySends(() =>
           requireLocal(database, pending.local)
@@ -273,12 +271,7 @@ export function createSqlMerge(
         stage,
         decode(pending.local),
         tuple.candidate,
-        encodeSqlSyncBinding({
-          namespace,
-          id: pending.id,
-          confirmationId: pending.operation,
-          verification: [],
-        }),
+        undefined,
         () => active(signal)
       );
     } catch (cause) {
@@ -292,7 +285,7 @@ export function createSqlMerge(
     try {
       localStorage.removeItem(key);
     } catch {
-      // The live binding is already committed and takes precedence over pending metadata.
+      // The local publication marker is committed and takes precedence over pending metadata.
       return;
     }
     indexedDB.deleteDatabase(`ofdb:sql:${candidateName(key, pending.operation)}`);
@@ -313,7 +306,6 @@ export function createSqlMerge(
     async review(database: Database, signal?: AbortSignal): Promise<SqlMergeApproval | undefined> {
       return run(database, signal, async () => {
         if (readPending(key)) throw new Error("Resolve the pending merge first.");
-        requireNoPendingUpload(databaseName);
         const resource = await find(signal);
         if (!resource) return;
         const { id, name } = resource;
@@ -342,7 +334,6 @@ export function createSqlMerge(
                 try {
                   await run(database, signal, async () => {
                     if (readPending(key)) throw new Error("Resolve the pending merge first.");
-                    requireNoPendingUpload(databaseName);
                     await requireLocal(database, local);
                     await requireRemote(id, remote, signal);
                     await requireLocal(database, local);
@@ -382,7 +373,6 @@ export function createSqlMerge(
         const pending = readPending(key);
         if (!pending || !owns(pending))
           throw new Error("This sign-in cannot retry the pending merge.");
-        requireNoPendingUpload(databaseName);
         let committed = await checkReceipt(pending, signal);
         await requireLocal(database, pending.local, committed);
         if (!committed) {

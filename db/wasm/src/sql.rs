@@ -156,7 +156,7 @@ impl SqlDatabase {
         staged: &Self,
         expected: Vec<u8>,
         candidate: Vec<u8>,
-        tag: Vec<u8>,
+        tag: Option<Vec<u8>>,
         can_apply: Option<js_sys::Function>,
     ) -> Result<(), JsError> {
         let invalid_revision = |_| JsError::new("Expected a 32-byte history revision");

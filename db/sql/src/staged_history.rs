@@ -84,7 +84,7 @@ impl Database {
     }
 
     /// Applies the exact private candidate if local history still matches `expected` and no
-    /// replica tag exists. Saves `tag` with the history. This does not check the remote receipt;
+    /// replica tag exists when a new `tag` is supplied. An absent tag leaves metadata unchanged. This does not check the remote receipt;
     /// the caller must confirm that receipt and fence any running synchronization first.
     /// # Errors
     /// Returns an error for a changed history or tag, invalid stage, cancellation or failed commit.
@@ -93,12 +93,13 @@ impl Database {
         staged: &Self,
         expected: HistoryRevision,
         candidate: HistoryRevision,
-        tag: Vec<u8>,
+        tag: impl Into<Option<Vec<u8>>>,
         check: Q,
     ) -> Result<(), SyncError<core::convert::Infallible>>
     where
         Q: FnOnce() -> Result<(), String> + MaybeSend,
     {
+        let tag = tag.into();
         let stage = match &staged.backend {
             DatabaseBackend::InMemory(stage) => stage,
             #[cfg(any(

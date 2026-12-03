@@ -1,13 +1,7 @@
 import { Database } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
 import { SyncError } from "@ofsdk/storage-sync-client";
-import {
-  encodeSqlSyncBinding,
-  readSqlSyncBinding,
-  type SqlSyncDestination,
-  sqlSyncNamespace,
-  type VerifiedSqlSyncContext,
-} from "./sql-binding";
+import type { SqlSyncDestination, VerifiedSqlSyncContext } from "./sql-binding";
 import { requireNoPendingSqlOperation } from "./sql-pending";
 import { createSqlResourceSync } from "./sql-sync-lifecycle";
 
@@ -19,8 +13,6 @@ export interface SqlRestoreApproval {
 }
 
 async function requirePristine(database: Database) {
-  if (await readSqlSyncBinding(database))
-    throw new Error("This database already has a Storage destination.");
   if (!(await database.initialRestoreIsEligible()))
     throw new SyncError(
       "destination-has-history",
@@ -45,7 +37,6 @@ export function createSqlRestore(
 ) {
   const { issuer, storage, application, subject, checkActive } = context;
   const source = { issuer, storage, application, subject };
-  const namespace = sqlSyncNamespace(source);
   const replicaLock = `${databaseName}:storage-binding`;
 
   function requireActive(signal?: AbortSignal) {
@@ -82,12 +73,7 @@ export function createSqlRestore(
               throw new Error("The remote Resource changed. Find it again before restoring.");
 
             const canApply = () => !signal.aborted && checkActive();
-            const binding = encodeSqlSyncBinding({
-              namespace,
-              id,
-              confirmationId: crypto.randomUUID(),
-              verification: [],
-            });
+            const restoreMarker = new TextEncoder().encode("of:sql:restored");
             const stage = await Database.inMemory();
             const sync = createSqlResourceSync(
               stage,
@@ -99,7 +85,7 @@ export function createSqlRestore(
               },
               {
                 mode: "first-restore",
-                localTag: binding,
+                localTag: restoreMarker,
                 storageApiUrl: storage,
                 checkActive: canApply,
                 tokenProvider: (attempt) =>
@@ -118,7 +104,7 @@ export function createSqlRestore(
               await validate?.(stage);
               requireActive(signal);
               try {
-                await database.publishLocalHistory(stage, empty, restored, binding, canApply);
+                await database.publishLocalHistory(stage, empty, restored, undefined, canApply);
               } catch (cause) {
                 requireActive(signal);
                 await requirePristine(database);

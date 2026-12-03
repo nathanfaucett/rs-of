@@ -140,12 +140,12 @@ export class Database {
     };
   }
 
-  /** Apply the exact private candidate and save the first replica tag in one local commit. */
+  /** Apply the exact private candidate and optionally save a replica tag in one local commit. */
   async publishLocalHistory(
     staged: Database,
     expected: Uint8Array,
     candidate: Uint8Array,
-    tag: Uint8Array,
+    tag?: Uint8Array,
     canApply?: () => boolean
   ): Promise<void> {
     try {

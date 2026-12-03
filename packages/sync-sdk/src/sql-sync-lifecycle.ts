@@ -19,7 +19,7 @@ interface LifecycleCallbacks {
 
 type SqlSyncOptions = SyncClientOptions & Pick<AttachOptions, "checkActive">;
 
-/** Use established only after the app has verified an existing replica binding. */
+/** Use established after the caller has resolved an existing Resource identity. */
 export type SqlResourceSyncOptions = SqlSyncOptions &
   ({ mode: "first-upload" | "established" } | { mode: "first-restore"; localTag: Uint8Array });
 
@@ -191,7 +191,7 @@ export class SqlSyncLifecycle implements SqlResourceSync {
       } else {
         await this.database.synchronizeHistory(transport, undefined, checkActive);
       }
-      // Closing must not discard a verified receipt. An unconfirmed upload still rejects.
+      // Closing must not discard a confirmed publication. An unconfirmed upload still rejects.
       if (upload) await upload.waitForPublish();
       else requireActive();
       this.callbacks?.synced();

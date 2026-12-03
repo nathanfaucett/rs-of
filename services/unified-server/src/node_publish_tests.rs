@@ -171,7 +171,7 @@ async fn check_snapshot() {
                             idp
                         );
                         let selection = storage_device
-                            .selection_snapshot(&endpoint)
+                            .selection_snapshot(&endpoint, false)
                             .await
                             .expect("current Selection under writer");
                         assert_eq!(selection.owner_subject, record.user.to_string());

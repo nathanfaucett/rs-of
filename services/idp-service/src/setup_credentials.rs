@@ -13,6 +13,7 @@ use of_model::idp::contract::grant_type::GrantType;
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 
 use of_model::id::Id;
+use of_model::idp::contract::permission_evaluation::MANAGEMENT_APPLICATION_URI;
 use serde::{Deserialize, Serialize};
 
 use crate::repo::RawKeyringRepo;
@@ -119,6 +120,7 @@ impl SetupRelationship {
                 ],
                 Self::StorageIdp => vec![
                     idp.into(),
+                    MANAGEMENT_APPLICATION_URI.into(),
                     "storage:databases".into(),
                     "storage:filesystems".into(),
                 ],

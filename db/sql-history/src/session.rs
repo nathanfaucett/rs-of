@@ -1150,7 +1150,7 @@ pub async fn publish_local_history_for<K, R, S, C, Q>(
     max_bytes: usize,
     expected: HistoryRevision,
     candidate: HistoryRevision,
-    tag: Vec<u8>,
+    tag: Option<Vec<u8>>,
     check: Q,
 ) -> Result<(), SyncError<core::convert::Infallible>>
 where
@@ -1185,7 +1185,7 @@ enum Publication {
     Local {
         expected: HistoryRevision,
         candidate: HistoryRevision,
-        tag: Vec<u8>,
+        tag: Option<Vec<u8>>,
     },
 }
 
@@ -1409,11 +1409,12 @@ where
                                 ));
                             }
                         }
-                        Publication::Local { .. } => {
-                            if transaction
-                                .get_bytes(ENGINE_INITIAL_RESTORE_STORAGE, &[])
-                                .await?
-                                .is_some()
+                        Publication::Local { tag, .. } => {
+                            if tag.is_some()
+                                && transaction
+                                    .get_bytes(ENGINE_INITIAL_RESTORE_STORAGE, &[])
+                                    .await?
+                                    .is_some()
                             {
                                 return Err(EngineError::InvalidQuery(
                                     "local replica tag already exists",
@@ -1454,7 +1455,8 @@ where
                         }
                     }
                     match publication {
-                        Publication::Initial(Some(tag)) | Publication::Local { tag, .. } => {
+                        Publication::Initial(Some(tag))
+                        | Publication::Local { tag: Some(tag), .. } => {
                             transaction
                                 .ensure_table(ENGINE_INITIAL_RESTORE_STORAGE)
                                 .await?;
@@ -1462,7 +1464,7 @@ where
                                 .put_bytes(ENGINE_INITIAL_RESTORE_STORAGE, Vec::new(), tag)
                                 .await?;
                         }
-                        Publication::Initial(None) => {}
+                        Publication::Initial(None) | Publication::Local { tag: None, .. } => {}
                         Publication::Compare(spec) => {
                             transaction
                                 .ensure_table(ENGINE_PUBLISH_RECEIPTS_STORAGE)
