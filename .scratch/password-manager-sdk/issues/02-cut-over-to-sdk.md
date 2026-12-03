@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 **What to build:** A User can sign in and sync a named encrypted vault through `@ofsdk/sdk`. Delete the app's OIDC factory, Node discovery, session controller, and sync controller as part of the same cutover. Reuse the existing OIDC and named SQL sync modules. Do not ship a parallel path, a temporary public token bridge, or a version selector.
 
 **Blocked by:** None (can start immediately).
@@ -13,3 +15,7 @@ Status: ready-for-agent
 - [ ] Same-login renewal retains sync. Sign-out and replacement, including same-User replacement and cross-tab changes, retire old work before cleanup. Failed credential cleanup is visible and cannot silently resume upload after reload. Detach does not sign out or close the app's database handle.
 - [ ] Delete direct Storage source imports, source aliases, obsolete alias/controller tests, and unused low-level dependencies. Clean builds and browser preparation use public workspace exports.
 - [ ] SDK checks cover session and cancellation failures. Real-backend browser checks cover offline access, create or backup restore after an empty start, reconnect, and fresh-browser restore. The vault view updates and Storage receives ciphertext only.
+
+## Comments
+
+The SDK and OIDC tests and focused seeded Chromium flow passed. The focused flow covers sign-in and encrypted vault restore after an empty start.

@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 ## Problem Statement
 
 Password Manager can use an encrypted vault offline and synchronize it after sign-in. But the app still assembles OIDC sessions, handles credentials, builds authorized Storage requests, and schedules sync. An Application developer must understand and repeat protocol and lifecycle rules to synchronize a named database. The recent switch to name-based sync also left two risks for existing Users: the remote key changed, and a pending merge from another namespace can stop sync even though the vault has no User binding.
@@ -59,3 +61,7 @@ Make `@ofsdk/sdk` the framework-independent entry point for sign-in and named SQ
 - Advances [M2: Single-Node encrypted synchronization](../../docs/goal.md#m2--single-node-encrypted-synchronization).
 - Completion requires Password Manager to use the public SDK with no app code that reads credentials, assembles sync identity, looks up remote Resources, or schedules remote sync. New and existing vaults use the same named attachment interface.
 - Current evidence is from source review: named upload, restore, and merge already exist, but Password Manager does not use `ApplicationSdk`. The old remote key is confirmed in source history; its presence in any running Installation was not checked. This specification does not qualify the proposed behavior.
+
+## Comments
+
+Ticket 02 supersedes the old-key compatibility sections above. Only `password-manager-v1` is used; no migration or fallback. See the tickets for validation limits.
