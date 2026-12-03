@@ -81,7 +81,14 @@ impl SetupRelationship {
         };
         ClientRegistration {
             application: ApplicationRegistration {
-                name: Some(self.owner().into()),
+                name: Some(
+                    if self == Self::ManagementIdp {
+                        "device"
+                    } else {
+                        self.owner()
+                    }
+                    .into(),
+                ),
                 uri: consumer.into(),
                 description: None,
             },
@@ -145,7 +152,7 @@ mod tests {
             ),
             (
                 SetupRelationship::ManagementIdp,
-                "management",
+                "device",
                 "https://node.test/device",
                 "Device and Management to IdP - Token validation and User lookup",
             ),

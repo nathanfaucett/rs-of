@@ -1,11 +1,12 @@
-use std::io;
+use std::{io, sync::Arc};
+
+use axum::Router;
 
 use idp_service::{
     NodeSignerBinding,
     repo::{ClientRepo, KeyRepo, PrivateKeyKeyringRepo, UserRepo},
 };
-use management_service::ofdb::provision_seeded_application_admin;
-use management_service::{INITIAL_ADMINISTRATOR_ACTIONS, provision_initial_administrator};
+use management_service::{LocalPermissions, ofdb::provision_initial_operator};
 use of_model::id::Id;
 use of_model::idp::contract::application_registration::ApplicationRegistration;
 use of_model::idp::contract::client_profile::ClientProfile;
@@ -13,13 +14,87 @@ use of_model::idp::contract::client_registration::ClientRegistration;
 use of_model::idp::contract::client_type::ClientType;
 use of_model::idp::contract::entity_type::EntityType;
 use of_model::idp::contract::grant_type::GrantType;
-use of_model::idp::contract::permission_evaluation::MANAGEMENT_POLICY_ADMINISTRATION_SCOPE;
+use of_model::idp::contract::permission_evaluation::{
+    MANAGEMENT_POLICY_ADMINISTRATION_SCOPE, MANAGEMENT_UI_APPLICATION_URI,
+};
 use of_model::idp::contract::response_type::ResponseType;
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 
-use crate::{provisioning::ensure_initial_signer, router::state::RouterState};
+use crate::{
+    AppConfig, build_state_with_keys, openapi_router, provisioning::ensure_initial_signer,
+    router::state::RouterState,
+};
 
-pub async fn signer(
+/// Builds the seeded `IdP` fixture without Installation setup.
+///
+/// # Errors
+/// Returns an error if the fixture database, signer, or registrations cannot be initialized.
+pub async fn build_seeded_router(
+    data_dir: &std::path::Path,
+    base: &str,
+    origin: &str,
+    password_manager_origin: Option<&str>,
+    db: Option<Arc<ofdb_sql::Database>>,
+    storage: Option<btree_redb::SharedDatabase>,
+    users: &[(String, String)],
+) -> io::Result<Router> {
+    std::fs::create_dir_all(data_dir)?;
+    let directory = std::fs::canonicalize(data_dir)?;
+    let data_dir = directory.as_path();
+    let (engine, storage) = match (db, storage) {
+        (Some(database), Some(storage)) => (database.client(), storage),
+        (None, None) => {
+            let database = db::EmbeddedDatabase::open_file(data_dir.join("idp.redb"))
+                .await
+                .map_err(io::Error::other)?;
+            (database.client(), database.storage())
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "shared SQL database and retained storage must be provided together",
+            ));
+        }
+    };
+
+    let mut config = AppConfig {
+        data_dir: data_dir.to_string_lossy().into_owned(),
+        ui_public_uri: origin.trim_end_matches('/').into(),
+        api_public_uri: base.into(),
+        key_namespace: "of:local".into(),
+        password: idp_service::password_config::PasswordConfig {
+            memory_mib: 1,
+            iterations: 1,
+            parallelism: 1,
+            ..Default::default()
+        },
+        ..AppConfig::default()
+    };
+    config.oauth2.issuer = base.into();
+    config.oauth2.local_signer = Some(
+        signer(
+            engine.clone(),
+            &storage,
+            &config.key_namespace,
+            &config.oauth2.issuer,
+        )
+        .await?,
+    );
+    let permissions = LocalPermissions::new(engine.clone());
+    let keys = PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?;
+    let state = build_state_with_keys(&config, engine, None, None, Some(permissions), keys).await?;
+    seed(&state, origin, password_manager_origin).await?;
+    for (username, password) in users {
+        let user = of_model::id::Id::new_v5(
+            &of_model::id::Id::NAMESPACE_URL,
+            format!("of:local:user:{username}").as_bytes(),
+        );
+        seed_user(&state, user, username, password).await?;
+    }
+    Ok(openapi_router(state, "/idp").into())
+}
+
+async fn signer(
     client: ofdb_sql::Client,
     storage: &btree_redb::SharedDatabase,
     namespace: &str,
@@ -57,7 +132,7 @@ fn frontend_origin(value: &str) -> io::Result<reqwest::Url> {
     Ok(origin)
 }
 
-pub async fn seed(
+async fn seed(
     state: &RouterState,
     origin: &str,
     password_manager_origin: Option<&str>,
@@ -69,10 +144,6 @@ pub async fn seed(
     oauth
         .user_repo
         .upsert_primary_user_email(user, "admin@local.test", true)
-        .await
-        .map_err(io::Error::other)?;
-
-    provision_initial_administrator(&state.engine, user, &INITIAL_ADMINISTRATOR_ACTIONS)
         .await
         .map_err(io::Error::other)?;
 
@@ -106,7 +177,7 @@ pub async fn seed(
             Some(app_redirect.clone()),
         ),
         (
-            "local-login",
+            "Management browser",
             "01a22309-c40d-7a69-be00-aafa0eda997c",
             Some(app_redirect),
         ),
@@ -117,7 +188,7 @@ pub async fn seed(
         ),
         ("local-device", "01a22309-c40d-71b5-b1b5-1f76efc88f46", None),
         (
-            "local-management",
+            "Device and Management to IdP",
             "01a22309-c40d-7249-b58f-a3d2c2ee94af",
             None,
         ),
@@ -139,8 +210,17 @@ pub async fn seed(
         let public = redirect.is_some();
         let mut registration = ClientRegistration {
             application: ApplicationRegistration {
-                name: Some(name.into()),
-                uri: if public {
+                name: Some(
+                    if name == "Management browser" {
+                        "Management"
+                    } else {
+                        name
+                    }
+                    .into(),
+                ),
+                uri: if name == "Management browser" {
+                    MANAGEMENT_UI_APPLICATION_URI.into()
+                } else if public {
                     format!("{}/{}", origin.trim_end_matches('/'), name)
                 } else {
                     state.api_base_uri.clone()
@@ -168,7 +248,7 @@ pub async fn seed(
                 ClientProfile::Web
             },
             redirect_uris: redirect.into_iter().collect(),
-            allowed_grant_types: if name == "local-login" {
+            allowed_grant_types: if name == "Management browser" {
                 vec![
                     GrantType::Password,
                     GrantType::RefreshToken,
@@ -210,26 +290,32 @@ pub async fn seed(
             software_version: None,
         };
 
-        if name == "local-login" {
+        if name == "Management browser" {
             registration
                 .allowed_scopes
                 .push(MANAGEMENT_POLICY_ADMINISTRATION_SCOPE.into());
         }
-        let client = oauth
+        oauth
             .client_repo
             .create_client(registration)
             .await
             .map_err(io::Error::other)?;
-        if name == "local-login" {
-            provision_seeded_application_admin(&state.engine, client.application_id, user)
-                .await
-                .map_err(io::Error::other)?;
-        }
     }
-    Ok(())
+    match oauth
+        .application_id_for_uri(MANAGEMENT_UI_APPLICATION_URI)
+        .await
+    {
+        Ok(application) => provision_initial_operator(&state.engine, user, application)
+            .await
+            .map_err(io::Error::other),
+        Err(error) if error.error == of_model::idp::contract::error_code::ErrorCode::NotFound => {
+            Ok(())
+        }
+        Err(error) => Err(io::Error::other(format!("{error:?}"))),
+    }
 }
 
-pub async fn seed_user(
+async fn seed_user(
     state: &RouterState,
     user: Id,
     username: &str,

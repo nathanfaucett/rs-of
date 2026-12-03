@@ -1,23 +1,44 @@
+use std::io;
+#[cfg(any(
+    feature = "test-fixtures",
+    all(unix, feature = "independent-contracts")
+))]
+use std::{env, path::PathBuf};
+#[cfg(feature = "test-fixtures")]
 use std::{
-    env, fs, io,
+    fs,
     net::{Ipv4Addr, SocketAddr},
-    path::PathBuf,
 };
 
 use clap::{Parser, Subcommand};
+#[cfg(any(
+    feature = "test-fixtures",
+    all(unix, feature = "independent-contracts")
+))]
 use cli::shutdown_signal::shutdown_signal;
+#[cfg(any(
+    feature = "test-fixtures",
+    all(unix, feature = "independent-contracts")
+))]
 use tokio::spawn;
+#[cfg(any(
+    feature = "test-fixtures",
+    all(unix, feature = "independent-contracts")
+))]
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{SeedConfig, UnifiedConfig};
 #[cfg(all(unix, feature = "independent-contracts"))]
 use crate::first_run::serve as serve_first_run;
-use crate::runtime::serve;
+#[cfg(feature = "test-fixtures")]
+use crate::{SeedConfig, UnifiedConfig, serve_seeded};
 
 #[derive(Parser)]
-#[command(
-    version,
-    about = "Local development server. Do not expose seeded credentials to untrusted networks."
+#[command(version, about = "Unified Node server")]
+#[cfg_attr(
+    feature = "test-fixtures",
+    command(
+        long_about = "Unified Node server. Do not expose seeded credentials to untrusted networks."
+    )
 )]
 struct Args {
     #[command(subcommand)]
@@ -27,6 +48,7 @@ struct Args {
 #[derive(Subcommand)]
 enum Command {
     /// Start the explicit seeded development fixture.
+    #[cfg(feature = "test-fixtures")]
     Seeded {
         #[arg(long, default_value = ".tmp/unified-seeded")]
         data_dir: PathBuf,
@@ -57,6 +79,13 @@ enum Command {
     },
     #[cfg(feature = "completions")]
     Completions { shell: clap_complete::Shell },
+    #[cfg(not(any(
+        feature = "test-fixtures",
+        feature = "completions",
+        all(unix, feature = "independent-contracts")
+    )))]
+    #[command(hide = true)]
+    Unavailable,
 }
 
 /// Runs the local unified server command.
@@ -65,7 +94,8 @@ enum Command {
 /// Returns an error for seed input, configuration, startup, or serving failure.
 pub async fn run() -> io::Result<()> {
     let args = Args::parse();
-    let (data_dir, port, origin, password_manager_origin, join_origin, seed) = match args.command {
+    match args.command {
+        #[cfg(feature = "test-fixtures")]
         Command::Seeded {
             data_dir,
             port,
@@ -73,14 +103,17 @@ pub async fn run() -> io::Result<()> {
             password_manager_origin,
             join_origin,
             seed,
-        } => (
-            data_dir,
-            port,
-            origin,
-            password_manager_origin,
-            join_origin,
-            seed,
-        ),
+        } => {
+            run_seeded(
+                data_dir,
+                port,
+                origin,
+                password_manager_origin,
+                join_origin,
+                seed,
+            )
+            .await
+        }
         #[cfg(all(unix, feature = "independent-contracts"))]
         Command::Setup {
             data_dir,
@@ -100,7 +133,7 @@ pub async fn run() -> io::Result<()> {
             let origin = origin.map_or_else(|| portless_app(&public_origin, "of"), Ok)?;
             let password_manager_origin = password_manager_origin
                 .map_or_else(|| portless_app(&public_origin, "password-manager"), Ok)?;
-            return with_shutdown(|shutdown| {
+            with_shutdown(|shutdown| {
                 serve_first_run(
                     data_dir,
                     origin,
@@ -110,7 +143,7 @@ pub async fn run() -> io::Result<()> {
                     shutdown,
                 )
             })
-            .await;
+            .await
         }
         #[cfg(feature = "completions")]
         Command::Completions { shell } => {
@@ -121,9 +154,26 @@ pub async fn run() -> io::Result<()> {
                 "unified-server",
                 &mut io::stdout(),
             );
-            return Ok(());
+            Ok(())
         }
-    };
+        #[cfg(not(any(
+            feature = "test-fixtures",
+            feature = "completions",
+            all(unix, feature = "independent-contracts")
+        )))]
+        Command::Unavailable => Err(io::Error::other("no server commands enabled")),
+    }
+}
+
+#[cfg(feature = "test-fixtures")]
+async fn run_seeded(
+    data_dir: PathBuf,
+    port: u16,
+    origin: Option<String>,
+    password_manager_origin: Option<String>,
+    join_origin: Option<String>,
+    seed: Option<PathBuf>,
+) -> io::Result<()> {
     let seed = seed
         .map(|path| -> io::Result<SeedConfig> {
             serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)
@@ -152,9 +202,13 @@ pub async fn run() -> io::Result<()> {
         join_origin,
         seed,
     };
-    with_shutdown(|shutdown| serve(config, shutdown)).await
+    with_shutdown(|shutdown| serve_seeded(config, shutdown)).await
 }
 
+#[cfg(any(
+    feature = "test-fixtures",
+    all(unix, feature = "independent-contracts")
+))]
 async fn with_shutdown<F: Future<Output = io::Result<()>>>(
     run: impl FnOnce(CancellationToken) -> F,
 ) -> io::Result<()> {
@@ -166,6 +220,10 @@ async fn with_shutdown<F: Future<Output = io::Result<()>>>(
     result
 }
 
+#[cfg(any(
+    feature = "test-fixtures",
+    all(unix, feature = "independent-contracts")
+))]
 fn portless_app(base: &str, app: &str) -> io::Result<String> {
     let mut url = reqwest::Url::parse(base).map_err(io::Error::other)?;
     let prefix = match url.host_str() {

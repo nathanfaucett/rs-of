@@ -1,4 +1,4 @@
-#![cfg(feature = "cli")]
+#![cfg(all(feature = "cli", feature = "test-fixtures"))]
 
 use std::{
     fs,
@@ -797,7 +797,7 @@ impl OwnerFixture {
             .timeout(Duration::from_secs(20))
             .build()
             .expect("owner HTTP client");
-        let idp = idp_server::build_local_router(
+        let idp = idp_server::build_seeded_router(
             root.path(),
             &idp_base,
             "http://localhost:5173",

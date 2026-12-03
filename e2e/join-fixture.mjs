@@ -262,7 +262,7 @@ async function main() {
       PUBLIC_STORAGE_BASE_URL: storage,
       PUBLIC_MANAGEMENT_BASE_URL: `${remote}/management`,
       PUBLIC_OIDC_CLIENT_ID: "01a22309-c40d-7a69-be00-aafa0eda997c",
-      PUBLIC_OIDC_APPLICATION_URI: `${remote}/local-login`,
+      PUBLIC_OIDC_APPLICATION_URI: "of:management",
     },
     join(root, "apps/app")
   );

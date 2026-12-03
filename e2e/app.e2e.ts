@@ -178,17 +178,17 @@ test("management routes identify their page and recover from a missing route", a
   await expect(page).toHaveTitle("Applications — of");
   await expect(page.getByRole("main")).toBeFocused();
   await page
-    .getByRole("row", { name: /local-login/ })
+    .getByRole("row", { name: /Management/ })
     .getByRole("link", { name: /[0-9a-f-]{36}/ })
     .click();
-  await expect(page).toHaveTitle("local-login — Application — of");
+  await expect(page).toHaveTitle("Management — Application — of");
   await page.goBack();
   await expect(page).toHaveTitle("Applications — of");
 
   await page.goto(`${appURL}/clients`);
   await expect(page).toHaveTitle("Clients — of");
   await page.goto(`${appURL}/clients/01a22309-c40d-7a69-be00-aafa0eda997c`);
-  await expect(page).toHaveTitle("local-login — Client — of");
+  await expect(page).toHaveTitle("Management browser — Client — of");
 
   await page.getByRole("link", { name: "Users", exact: true }).click();
   await expect(page).toHaveTitle("Users — of");
@@ -378,7 +378,7 @@ test("Devices keeps administration without using legacy sync preferences", async
   ).toEqual(legacyEntries);
 });
 
-test("OAuth Client lookup explains a cross-Application denial", async ({ page }) => {
+test("Management can look up a Password Manager client", async ({ page }) => {
   await page.goto(`${appURL}/clients`);
   await signIn(page);
   await page
@@ -388,12 +388,10 @@ test("OAuth Client lookup explains a cross-Application denial", async ({ page })
     `${backendURL}/idp/oauth2/register/01a22309-c40d-7c9e-a4a2-8780536ed7ae`
   );
   await page.getByRole("button", { name: "Open client", exact: true }).click();
-  expect((await lookup).status()).toBe(403);
-  await expect(page.getByRole("alert")).toContainText(
-    "You do not have permission to view this client."
+  expect((await lookup).status()).toBe(200);
+  await expect(page.getByRole("region", { name: "Client", exact: true })).toContainText(
+    "password-manager"
   );
-  await page.getByRole("link", { name: "Back to client lookup" }).click();
-  await expect(page).toHaveURL(`${appURL}/clients`);
 });
 
 test("OAuth Client lookup distinguishes an unknown ID from a service failure", async ({ page }) => {
@@ -415,7 +413,7 @@ test("OAuth Client lookup distinguishes an unknown ID from a service failure", a
   await expect(page.getByRole("alert")).toContainText("Could not load the client.");
   await page.getByRole("button", { name: "Retry lookup", exact: true }).click();
   await expect(page.getByRole("region", { name: "Client", exact: true })).toContainText(
-    "local-management"
+    "Device and Management to IdP"
   );
 });
 
@@ -425,10 +423,10 @@ test("OAuth Client creation lists persisted registrations and reopens the owner 
   await page.goto(`${appURL}/applications`);
   await signIn(page);
   const openApplication = async () => {
-    await page.getByRole("link", { name: "local-login", exact: true }).click();
+    await page.getByRole("link", { name: "Management", exact: true }).click();
     await expect(page).toHaveURL(/\/applications\/[^/]+$/);
     await expect(page.getByRole("region", { name: "Clients", exact: true })).toContainText(
-      "local-login"
+      "Management browser"
     );
   };
   await openApplication();

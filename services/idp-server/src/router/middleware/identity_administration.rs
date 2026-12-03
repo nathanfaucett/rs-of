@@ -8,7 +8,7 @@ use of_model::idp::contract::permission_evaluation::PermissionEvaluationRequest;
 use of_model::idp::contract::permission_evaluation::PermissionSubject;
 use of_model::idp::contract::permission_evaluation::PermissionTarget;
 use of_model::idp::contract::permission_evaluation::{
-    IdentityAction, MANAGEMENT_POLICY_ADMINISTRATION_SCOPE,
+    IdentityAction, MANAGEMENT_POLICY_ADMINISTRATION_SCOPE, MANAGEMENT_UI_APPLICATION_URI,
 };
 
 use crate::router::{middleware::authorization::StandardAuthorization, state::RouterState};
@@ -33,11 +33,31 @@ pub(crate) async fn require_identity_permission_for_audience(
     if actor.claims.principal_type != PrincipalType::User || actor.claims.aud != audience {
         return Err(ErrorResponse::new(ErrorCode::AccessDenied));
     }
-    if let PermissionTarget::Application { application_id, .. } = target
-        && (application_id.is_nil() || actor.application_id != application_id)
-    {
-        return Err(ErrorResponse::new(ErrorCode::AccessDenied));
-    }
+    let target = match target {
+        PermissionTarget::Application { application_id, .. } if application_id.is_nil() => {
+            return Err(ErrorResponse::new(ErrorCode::AccessDenied));
+        }
+        PermissionTarget::Application {
+            application_id,
+            resource,
+        } if actor.application_id != application_id => {
+            match state
+                .oauth2_service
+                .application_id_for_uri(MANAGEMENT_UI_APPLICATION_URI)
+                .await
+            {
+                Ok(management) if management == actor.application_id => {
+                    PermissionTarget::Installation { resource }
+                }
+                Ok(_) => return Err(ErrorResponse::new(ErrorCode::AccessDenied)),
+                Err(error) if error.error == ErrorCode::NotFound => {
+                    return Err(ErrorResponse::new(ErrorCode::AccessDenied));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        target => target,
+    };
     let request = PermissionEvaluationRequest {
         request_id: Id::now_v7(),
         subject: PermissionSubject::User { id: actor.subject },

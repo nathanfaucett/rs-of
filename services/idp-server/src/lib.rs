@@ -18,10 +18,12 @@ pub use startup::prepare_setup;
 mod management_owner;
 mod management_permission_client;
 
-mod local_seed;
 mod node_provisioning;
 #[cfg(test)]
 mod node_provisioning_tests;
+#[cfg(feature = "test-fixtures")]
+#[path = "../tests/support/seeded_fixture.rs"]
+mod seeded_fixture;
 
 #[cfg(test)]
 mod owner_test_fixture;
@@ -57,9 +59,11 @@ pub use router::{
     RouterState, authorize_bearer, openapi_document, openapi_router, public_metadata_router,
 };
 pub use runtime::{
-    IdpRuntime, build_local_router, build_oauth_runtime, build_runtime, build_state_with_keys,
-    identity_client,
+    IdpRuntime, build_oauth_runtime, build_runtime, build_state_with_keys, identity_client,
 };
+
+#[cfg(feature = "test-fixtures")]
+pub use seeded_fixture::build_seeded_router;
 
 pub mod local_provisioning;
 pub use server_common::LocalTls;

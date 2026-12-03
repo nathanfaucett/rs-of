@@ -3,6 +3,7 @@ use db::ofdb::validators::SecurityRow;
 use db::ofdb::validators::SecurityTable;
 use db::ofdb::validators::allows_authorization;
 use of_model::id::Id;
+use of_model::idp::contract::permission_evaluation::INSTALLATION_POLICY_ID;
 use of_model::idp::model::permission::Permission;
 use of_model::idp::model::role::Role;
 use ofdb_sql::FromRow;
@@ -26,6 +27,7 @@ use of_model::management_error::ManagementError;
 
 use of_model::management_error::ManagementResult;
 
+use super::bootstrap::{ADMINISTRATOR, MANAGEMENT_APPLICATION_RECEIPT_PREFIX};
 use super::insert::{insert_policy_record, returned_id};
 use crate::RoleRepo;
 
@@ -215,6 +217,54 @@ impl DbRoleRepo {
 }
 
 impl RoleRepo for DbRoleRepo {
+    async fn installation_policy_application(&self) -> ManagementResult<Id> {
+        let key = Value::Text(ADMINISTRATOR.into());
+        if self
+            .engine
+            .row_conflicts_batch("administrator_provisioning", &[Row::new(vec![key.clone()])])
+            .await
+            .map_err(db_error)?
+            .iter()
+            .any(|conflicts| !conflicts.is_empty())
+        {
+            return Err(ManagementError::InvalidInput(
+                "conflicted administrator receipt".into(),
+            ));
+        }
+        let receipt = self
+            .engine
+            .execute_sql(
+                "SELECT actions FROM administrator_provisioning WHERE name = $1",
+                Some(&QueryParams::Positional(vec![key])),
+            )
+            .await
+            .map_err(db_error)?;
+        let Some(row) = receipt.first().and_then(|result| result.rows.first()) else {
+            return Ok(INSTALLATION_POLICY_ID);
+        };
+        let [Value::Text(actions)] = row.values.as_slice() else {
+            return Err(ManagementError::InvalidInput(
+                "invalid administrator receipt".into(),
+            ));
+        };
+        let Some(application) = actions
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix(MANAGEMENT_APPLICATION_RECEIPT_PREFIX))
+        else {
+            return Ok(INSTALLATION_POLICY_ID);
+        };
+        application
+            .parse::<Id>()
+            .ok()
+            .filter(|id| !id.is_nil())
+            .ok_or_else(|| {
+                ManagementError::InvalidInput(
+                    "invalid Management Application in administrator receipt".into(),
+                )
+            })
+    }
+
     async fn list_roles(
         &self,
         application_id: Id,

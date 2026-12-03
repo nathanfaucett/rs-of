@@ -6,6 +6,7 @@ use axum::{
 };
 use idp_service::repo::client_repo::ClientRepo;
 use of_model::id::Id;
+use of_model::idp::contract::permission_evaluation::MANAGEMENT_UI_APPLICATION_URI;
 use of_model::idp::contract::{
     application_registration::ApplicationRegistration, client_profile::ClientProfile,
     client_registration::ClientRegistration, client_type::ClientType, grant_type::GrantType,
@@ -164,7 +165,20 @@ async fn cleanup(fixture: OwnerFixture, router: Router) {
 #[test]
 fn initial_operator_lists_login_infrastructure_mixed_and_empty_client_pages() {
     run(|| async {
-        let (fixture, router, token, login_application) = setup().await;
+        let (fixture, router, token, management_application) = setup().await;
+        let mut management = fixture
+            .state
+            .oauth2_service
+            .get_application(management_application)
+            .await
+            .expect("Management Application");
+        management.uri = MANAGEMENT_UI_APPLICATION_URI.into();
+        fixture
+            .state
+            .oauth2_service
+            .update_application(management)
+            .await
+            .expect("set Management Application URI");
         let empty_application = fixture
             .state
             .oauth2_service
@@ -177,7 +191,7 @@ fn initial_operator_lists_login_infrastructure_mixed_and_empty_client_pages() {
             .expect("empty Application");
 
         assert_eq!(
-            call(&router, &token, login_application, 0, 100)
+            call(&router, &token, management_application, 0, 100)
                 .await
                 .status(),
             StatusCode::FORBIDDEN
@@ -192,15 +206,15 @@ fn initial_operator_lists_login_infrastructure_mixed_and_empty_client_pages() {
         management_service::ofdb::provision_initial_operator(
             &fixture.management.client(),
             fixture.owner,
-            login_application,
+            management_application,
         )
         .await
         .expect("initial operator policy");
 
-        let login = client_page(call(&router, &token, login_application, 0, 100).await).await;
+        let login = client_page(call(&router, &token, management_application, 0, 100).await).await;
         assert_eq!(login.len(), 1);
         assert_eq!(login[0].client_id.as_deref(), Some(LOGIN_CLIENT));
-        assert_eq!(login[0].application.uri, "https://approval.test");
+        assert_eq!(login[0].application.uri, MANAGEMENT_UI_APPLICATION_URI);
         assert!(
             client_page(call(&router, &token, empty_application.id, 0, 100).await)
                 .await
@@ -229,37 +243,39 @@ fn initial_operator_lists_login_infrastructure_mixed_and_empty_client_pages() {
             management_service::service::MANAGEMENT_APPLICATION_URI,
         )
         .await;
-        let management_application = fixture
+        let mixed_application = fixture
             .state
             .oauth2_service
             .application_id_for_uri(management_service::service::MANAGEMENT_APPLICATION_URI)
             .await
             .expect("management Application");
         assert_eq!(
-            call(&router, &token, management_application, 0, 100)
+            client_page(call(&router, &token, mixed_application, 0, 100).await)
                 .await
-                .status(),
-            StatusCode::FORBIDDEN,
-            "infrastructure permission does not authorize a mixed page's Application Clients"
+                .len(),
+            2
         );
 
-        let mixed =
-            register_infrastructure(&fixture, "https://approval.test", "Mixed infrastructure")
-                .await;
-        let page = client_page(call(&router, &token, login_application, 0, 100).await).await;
+        let mixed = register_infrastructure(
+            &fixture,
+            MANAGEMENT_UI_APPLICATION_URI,
+            "Mixed infrastructure",
+        )
+        .await;
+        let page = client_page(call(&router, &token, management_application, 0, 100).await).await;
         assert_eq!(page.len(), 2);
         assert!(
             page.iter()
                 .any(|client| client.client_id.as_deref() == Some(mixed.client_id.as_str()))
         );
         assert_eq!(
-            client_page(call(&router, &token, login_application, 1, 1).await)
+            client_page(call(&router, &token, management_application, 1, 1).await)
                 .await
                 .len(),
             1
         );
         assert!(
-            client_page(call(&router, &token, login_application, 2, 1).await)
+            client_page(call(&router, &token, management_application, 2, 1).await)
                 .await
                 .is_empty()
         );

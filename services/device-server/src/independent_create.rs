@@ -438,13 +438,13 @@ async fn provision(
     control
         .wait_registered(&record.client.to_string(), &command.cancellation)
         .await?;
-    // A confirmed registration can survive a retry before IdP republishes the login Application.
-    let (idp, login_application) = loop {
+    // A confirmed registration can survive a retry before IdP republishes the Management Application.
+    let (idp, management_application) = loop {
         let idp = control
             .wait_peer(&command.intent, "idp", &command.cancellation)
             .await?;
         if let Some(application) =
-            serde_json::from_value::<Option<Id>>(idp.facts["login_application"].clone())?
+            serde_json::from_value::<Option<Id>>(idp.facts["management_application"].clone())?
         {
             break (idp, application);
         }
@@ -489,9 +489,13 @@ async fn provision(
     let opened = engine.as_ref().expect("opened Management");
     let seeded_at = Instant::now();
     let identity_client = identity_client(config, control, &command.intent).await?;
-    management_service::ofdb::provision_initial_operator(&identity_client, user, login_application)
-        .await
-        .map_err(io::Error::other)?;
+    management_service::ofdb::provision_initial_operator(
+        &identity_client,
+        user,
+        management_application,
+    )
+    .await
+    .map_err(io::Error::other)?;
     record.device = crate::provisioning::provision_initial_device(
         opened.client.clone(),
         (!record.device.is_nil()).then_some(record.device),

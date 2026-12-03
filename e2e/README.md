@@ -13,7 +13,7 @@ export RUSTUP_TOOLCHAIN=1.100
 pnpm install --frozen-lockfile --ignore-scripts
 pnpm exec playwright install --with-deps chromium
 pnpm e2e:prepare
-cargo build --locked -p unified-server
+cargo build --locked -p unified-server --features test-fixtures
 ```
 
 `pnpm e2e:prepare` builds the local `@ofsdk/sql` WASM, ESM, and browser outputs and the local `@ofsdk/file-system` WASM and TypeScript outputs before building the other required SDKs. Password-manager uses SQL directly and through `sync-sdk`; `sync-sdk` declares the file-system dependency. Neither application nor `sync-sdk` depends on `@ofsdk/net`, so e2e preparation does not build it.
@@ -37,7 +37,9 @@ Run `pnpm exec playwright test --config e2e/create.playwright.config.ts` to test
 
 ## Lifecycle and isolation
 
-`backend.mjs` is the global setup for both runners. Vitest installs it on the Chromium instance only: installing the same setup on both the root and browser project starts two servers. It explicitly runs the seeded fixture with `cargo run --locked -p unified-server -- seeded ...` as plain HTTP on an OS-assigned loopback port, with a fresh OS temporary directory. Independent `startBackend` calls also allocate a port when `port` is omitted. It waits for all four owner health routes. It reports build/process failures and missing health routes. The default deadline is 180 seconds, including Cargo; set `E2E_START_TIMEOUT_MS` for a slower first build. This is not a three-second startup benchmark. The launcher sets `RUST_MIN_STACK=67108864` by default because the current backend startup overflows a smaller stack; set the variable explicitly to override that test environment.
+Only a build with `test-fixtures` contains the `seeded` command. The Rust fixture lives under the IdP and Unified `tests/support` directories.
+
+`backend.mjs` is the global setup for both runners. Vitest installs it on the Chromium instance only: installing the same setup on both the root and browser project starts two servers. It explicitly runs the seeded fixture with `cargo run --locked -p unified-server --features test-fixtures -- seeded ...` as plain HTTP on an OS-assigned loopback port, with a fresh OS temporary directory. Independent `startBackend` calls also allocate a port when `port` is omitted. It waits for all four owner health routes. It reports build/process failures and missing health routes. The default deadline is 180 seconds, including Cargo; set `E2E_START_TIMEOUT_MS` for a slower first build. This is not a three-second startup benchmark. The launcher sets `RUST_MIN_STACK=67108864` by default because the current backend startup overflows a smaller stack; set the variable explicitly to override that test environment.
 
 To use an already-built executable, set `E2E_BACKEND_BIN` to its path, relative to the repository root or absolute. This also applies to the fresh Create test. It still starts a new process with new temporary data; it never connects to an existing developer backend. For the repository-local build above:
 
@@ -57,13 +59,13 @@ Set any of the three port variables to a free fixed port for debugging. Without 
 
 The app permits setup-free browser login only when `PUBLIC_IDP_BASE_URL` and `PUBLIC_OIDC_CLIENT_ID` are configured and the selected IdP matches. The default Portless workflow uses verified Node setup instead. The seeded dev launch and seeded test runner supply explicit fixture Clients. Live discovery must confirm the exact issuer and token endpoint. Only HTTPS or HTTP loopback is accepted. Tauri never takes this browser path; independent desktop setup remains separate. Without a configured browser client, the setup gate remains.
 
-`appEnv` and password-manager use their seeded UUIDv7 Client IDs. Configure `PUBLIC_OIDC_APPLICATION_URI` to the expected Application identity, not the redirect origin. The runner derives these identities from `appURL`, and the local seed uses both runner origins for client redirect URIs. These are runner settings, not production defaults. Password-manager fails closed when this identity is missing. `PUBLIC_OIDC_SCOPES` overrides the existing default; the local seed accepts `openid profile email storage`.
+`appEnv` and password-manager use their seeded UUIDv7 Client IDs. Configure `PUBLIC_OIDC_APPLICATION_URI` to the expected Application identity, not the redirect origin. The Management Application identity is `of:management`. The Password Manager fixture uses its configured Application identity. The seed uses the runner origins for Client redirect URIs. These are runner settings, not production defaults. Password-manager fails closed when this identity is missing. `PUBLIC_OIDC_SCOPES` overrides the existing default; the local seed accepts `openid profile email storage`.
 
 Password-manager uses the SDK's existing local storage mode so the PKCE verifier survives external navigation and the session survives reload. Access/refresh tokens therefore persist in browser local storage and are accessible to same-origin script. Logout uses the SDK's existing token clearing. No session-storage mode was added.
 
 ## Test boundaries
 
-The fresh seeded fixture grants `idp.clients.read` to the test administrator only in the `local-login` Application. The app lists persisted Clients when collection read permission allows it. Registration by itself grants no read access, so a newly created ID stays copyable even when its list request is denied. The app shows a detail link only after the IdP confirms read access through the list or item lookup. The tests confirm IdP lookup succeeds with the bound Application token and fails with a different Application token for the same User. The lookup retry test interrupts one browser request, then retries against the real IdP. This fixture does not change Installation setup policy or backfill existing data roots.
+The seeded fixture uses the Management browser Client. The browser tests verify that the administrator can list and inspect Clients in Password Manager. Creating a Client still does not grant read access by itself. The lookup retry test interrupts one browser request, then retries against the real IdP.
 
 - Playwright: owner health/discovery, failed sign-in, consent plus PKCE exchanges for both registered clients, Storage SQL CRUD, first-Device enrollment and signed second-Device approval through the Device owner, app session access, and the password-manager sign-in link, redirect, consent, callback, and session-reload flow.
 - Device administration: Playwright enrolls a synthetic first Device with its own endpoint public key, checks denied rename and policy actions with default grants, and checks confirmed versus canceled policy requests. The Device list test supplies the provisioning timestamp marker on an otherwise live response. The unified owner composition tests assign exact Installation grants to verify successful rename and policy operations without changing default grants.

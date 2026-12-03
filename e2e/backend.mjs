@@ -83,7 +83,9 @@ export async function startBackend({
   const child = spawn(
     command,
     args ?? [
-      ...(binary ? [] : ["run", "--locked", "-p", "unified-server", "--"]),
+      ...(binary
+        ? []
+        : ["run", "--locked", "-p", "unified-server", "--features", "test-fixtures", "--"]),
       "seeded",
       "--data-dir",
       dataDir,

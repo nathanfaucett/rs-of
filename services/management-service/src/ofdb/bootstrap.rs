@@ -9,7 +9,15 @@ use crate::service::APPLICATION_POLICY_ADMINISTRATION;
 
 use super::insert::{db_error, policy_insert, returned_id};
 
-const ADMINISTRATOR: &str = "admin";
+pub const ADMINISTRATOR: &str = "admin";
+pub const MANAGEMENT_APPLICATION_RECEIPT_PREFIX: &str = "management_application=";
+
+const CLIENT_ADMINISTRATION: [IdentityAction; 4] = [
+    IdentityAction::ClientsRead,
+    IdentityAction::ClientsCreate,
+    IdentityAction::ClientsUpdate,
+    IdentityAction::ClientsDelete,
+];
 
 /// Provision the original administrator on the Installation's identity owner.
 /// Setup retries do not change policy, including after a grant or policy is deleted.
@@ -25,25 +33,25 @@ pub async fn provision_initial_administrator(
     provision_administrator(client, user_id, actions, None).await
 }
 
-/// Provision the default operator with Client administration in the login Application only.
+/// Assign the initial administrator explicit Installation grants in the Management Application.
 ///
 /// # Errors
 /// Returns an error for an invalid Application ID or failed administrator provisioning.
 pub async fn provision_initial_operator(
     client: &Client,
     user: Id,
-    login_application: Id,
+    management_application: Id,
 ) -> ManagementResult<()> {
-    if login_application.is_nil() {
+    if management_application.is_nil() {
         return Err(ManagementError::InvalidInput(
-            "login Application must not be the Installation policy".into(),
+            "Management Application must not be the legacy Installation policy".into(),
         ));
     }
     provision_administrator(
         client,
         user,
         &INITIAL_ADMINISTRATOR_ACTIONS,
-        Some(login_application),
+        Some(management_application),
     )
     .await
 }
@@ -52,7 +60,7 @@ async fn provision_administrator(
     client: &Client,
     user_id: Id,
     actions: &[IdentityAction],
-    login_application: Option<Id>,
+    management_application: Option<Id>,
 ) -> ManagementResult<()> {
     let mut names = Vec::with_capacity(actions.len());
     for action in actions {
@@ -74,7 +82,7 @@ async fn provision_administrator(
     }
     names.sort_unstable();
     let mut tx = client.transaction().await.map_err(db_error)?;
-    if let Err(error) = provision(&mut tx, user_id, &names, login_application).await {
+    if let Err(error) = provision(&mut tx, user_id, &names, management_application).await {
         tx.rollback().await.map_err(db_error)?;
         return Err(error);
     }
@@ -91,11 +99,14 @@ pub async fn provision_seeded_application_admin(
     user: Id,
 ) -> ManagementResult<()> {
     let mut tx = client.transaction().await.map_err(db_error)?;
-    if let Err(error) = provision_application_admin(
+    if let Err(error) = provision_role(
         &mut tx,
         application,
         &Value::Uuid(user),
         Utc::now().timestamp(),
+        CLIENT_ADMINISTRATION
+            .into_iter()
+            .map(IdentityAction::permission),
     )
     .await
     {
@@ -108,12 +119,18 @@ pub async fn provision_seeded_application_admin(
 async fn provision(
     tx: &mut Transaction,
     user: Id,
-    names: &[&str],
-    login_application: Option<Id>,
+    names: &[&'static str],
+    management_application: Option<Id>,
 ) -> ManagementResult<()> {
     let key = Value::Text(ADMINISTRATOR.into());
     let user = Value::Uuid(user);
-    let inventory = names.join("\n");
+    let mut inventory = names.join("\n");
+    if let Some(application) = management_application {
+        inventory.insert_str(
+            0,
+            &format!("{MANAGEMENT_APPLICATION_RECEIPT_PREFIX}{application}\n"),
+        );
+    }
     // The receipt commits with the grants and prevents setup from reissuing deleted policy.
     let receipt = execute(
         tx,
@@ -133,32 +150,29 @@ async fn provision(
         };
     }
     let now = Utc::now().timestamp();
-    let (sql, params) = policy_insert("roles", INSTALLATION_POLICY_ID, ADMINISTRATOR, None, now);
-    let role = returned_id(&execute(tx, &sql, params).await?)?;
-    // Only the default administrator recipe includes explicit Application policy grants.
-    // An existing receipt returns above, so this never changes retained policy on retry.
-    let role_admin = names.len() == INITIAL_ADMINISTRATOR_ACTIONS.len()
+    let default_inventory = names.len() == INITIAL_ADMINISTRATOR_ACTIONS.len()
         && INITIAL_ADMINISTRATOR_ACTIONS
             .iter()
             .all(|action| names.contains(&action.permission()));
     let policy_grants = APPLICATION_POLICY_ADMINISTRATION
         .into_iter()
-        .filter(|_| role_admin);
-    for name in names.iter().copied().chain(policy_grants) {
-        let (sql, params) = policy_insert("permissions", INSTALLATION_POLICY_ID, name, None, now);
-        let permission = returned_id(&execute(tx, &sql, params).await?)?;
-        execute(tx,
-            "INSERT INTO role_permissions (role_id, permission_id, created_at, updated_at) VALUES ($1, $2, $3, $3)",
-            QueryParams::Positional(vec![Value::Uuid(role), Value::Uuid(permission), Value::Integer(now)]),
-        ).await?;
-    }
-    execute(tx,
-        "INSERT INTO application_user_roles (user_id, application_id, role_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $4)",
-        QueryParams::Positional(vec![user.clone(), Value::Uuid(INSTALLATION_POLICY_ID), Value::Uuid(role), Value::Integer(now)]),
-    ).await?;
-    if let Some(application) = login_application {
-        provision_application_admin(tx, application, &user, now).await?;
-    }
+        .filter(|_| default_inventory);
+    let client_grants = CLIENT_ADMINISTRATION
+        .into_iter()
+        .filter(|_| management_application.is_some())
+        .map(IdentityAction::permission);
+    provision_role(
+        tx,
+        management_application.unwrap_or(INSTALLATION_POLICY_ID),
+        &user,
+        now,
+        names
+            .iter()
+            .copied()
+            .chain(policy_grants)
+            .chain(client_grants),
+    )
+    .await?;
     execute(
         tx,
         "INSERT INTO administrator_provisioning (name, user_id, actions) VALUES ($1, $2, $3)",
@@ -168,22 +182,17 @@ async fn provision(
     Ok(())
 }
 
-async fn provision_application_admin(
+async fn provision_role(
     tx: &mut Transaction,
     application: Id,
     user: &Value,
     now: i64,
+    permissions: impl Iterator<Item = &'static str>,
 ) -> ManagementResult<()> {
     let (sql, params) = policy_insert("roles", application, ADMINISTRATOR, None, now);
     let role = returned_id(&execute(tx, &sql, params).await?)?;
-    for action in [
-        IdentityAction::ClientsRead,
-        IdentityAction::ClientsCreate,
-        IdentityAction::ClientsUpdate,
-        IdentityAction::ClientsDelete,
-    ] {
-        let (sql, params) =
-            policy_insert("permissions", application, action.permission(), None, now);
+    for name in permissions {
+        let (sql, params) = policy_insert("permissions", application, name, None, now);
         let permission = returned_id(&execute(tx, &sql, params).await?)?;
         execute(tx,
             "INSERT INTO role_permissions (role_id, permission_id, created_at, updated_at) VALUES ($1, $2, $3, $3)",

@@ -48,7 +48,7 @@ impl fmt::Debug for NodeIdp<'_> {
 
 /// Builds the unified Create `IdP` in an initialized shared database.
 ///
-/// Returns the router and the internal Application ID of the public operator login.
+/// Returns the router and the Management Application ID.
 /// The caller owns policy setup. This does not migrate standalone setup data.
 ///
 /// # Errors
@@ -59,7 +59,7 @@ pub async fn build_node_idp(
     spec: NodeIdp<'_>,
 ) -> io::Result<(Router, Id)> {
     validate_spec(config, &spec)?;
-    let login = operator_login_registration(
+    let mut login = operator_login_registration(
         spec.login_id,
         &config.api_public_uri,
         spec.device_uri,
@@ -93,9 +93,29 @@ pub async fn build_node_idp(
     let keys = PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?;
     let state = build_state_with_keys(&config, engine, None, None, Some(permissions), keys).await?;
     ensure_operator(&state, &spec).await?;
+    if !provision
+        && let Ok(retained) = state
+            .oauth2_service
+            .get_client(&spec.login_id.to_string())
+            .await
+        && retained.application.uri == config.api_public_uri
+    {
+        login.application.uri.clone_from(&config.api_public_uri);
+        login.application.name = Some("idp".into());
+    }
     let application = ensure_registration(&state, login, provision).await?;
     for registration in spec.clients {
-        ensure_registration(&state, registration.clone(), provision).await?;
+        let mut registration = registration.clone();
+        if !provision
+            && registration.application.uri == spec.device_uri
+            && registration.application.name.as_deref() == Some("device")
+            && let Some(id) = &registration.client_id
+            && let Ok(retained) = state.oauth2_service.get_client(id).await
+            && retained.application.name.as_deref() == Some("management")
+        {
+            registration.application.name = Some("management".into());
+        }
+        ensure_registration(&state, registration, provision).await?;
     }
     Ok((
         openapi_router(state, config.server.prefix())

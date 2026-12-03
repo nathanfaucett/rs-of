@@ -18,7 +18,7 @@ export const appEnv = {
   ...frontendEnv,
   PUBLIC_OIDC_CLIENT_ID: "01a22309-c40d-7a69-be00-aafa0eda997c",
   PUBLIC_MANAGEMENT_BASE_URL: `${backendURL}/management`,
-  PUBLIC_OIDC_APPLICATION_URI: `${appURL}/local-login`,
+  PUBLIC_OIDC_APPLICATION_URI: "of:management",
   PUBLIC_OIDC_SCOPES: "openid profile email",
   PUBLIC_OIDC_REDIRECT_URI: `${appURL}/callback`,
 };

@@ -23,6 +23,7 @@ path = "src/identity_database_main.rs"
 required-features = ["cli"]
 
 [features]
+test-fixtures = []
 default = ["cli", "completions"]
 independent = ["setup/operator-login", "server-common/independent"]
 cli = ["independent", "dep:dotenvy", "dep:clap", "dep:cli"]

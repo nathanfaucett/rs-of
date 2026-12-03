@@ -18,6 +18,7 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [features]
+test-fixtures = ["idp-server/test-fixtures"]
 default = ["cli", "independent-contracts"]
 independent-contracts = [
     "dep:setup",

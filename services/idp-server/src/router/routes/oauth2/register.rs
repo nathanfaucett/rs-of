@@ -255,14 +255,14 @@ mod tests {
     use of_model::idp::contract::permission_evaluation::PermissionSubject;
 
     #[test]
-    fn infrastructure_clients_never_use_application_permissions() {
+    fn infrastructure_client_creation_targets_installation_policy() {
         let mut request = PermissionEvaluationRequest {
             request_id: Id::now_v7(),
             subject: PermissionSubject::User { id: Id::now_v7() },
             action: IdentityAction::ClientsCreate,
             target: client_target(Id::now_v7(), true, None),
         };
-        assert!(request.policy_namespace().is_none());
+        assert_eq!(request.policy_namespace(), Some(Id::nil()));
         request.action = IdentityAction::InfrastructureClientsCreate;
         assert_eq!(request.policy_namespace(), Some(Id::nil()));
     }

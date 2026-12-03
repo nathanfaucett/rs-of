@@ -22,7 +22,7 @@ Build the app's workspace dependencies and install Chromium as described in [E2E
 
 ```sh
 cargo build -p setup --features join --bin join-node
-cargo build -p unified-server --bin unified-server
+cargo build -p unified-server --features test-fixtures --bin unified-server
 node e2e/join-fixture.mjs
 ```
 

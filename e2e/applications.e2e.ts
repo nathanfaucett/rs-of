@@ -140,15 +140,14 @@ test("Application creation rejects unsafe and malformed URIs and names open deta
   }
 });
 
-test("New Client IDs stay copyable without cross-Application detail access", async ({
-  page,
-  request,
-}) => {
+test("Management can list and open Password Manager clients", async ({ page, request }) => {
   const owner = await applicationOwner(request);
   const application = (await owner.list()).find(({ name }) => name === "password-manager");
   if (!application) throw new Error("Missing password-manager test Application");
   await page.goto(`${appURL}/applications/${application.id}`);
   await signIn(page);
+  const clients = page.getByRole("region", { name: "Clients", exact: true });
+  await expect(clients.getByRole("cell", { name: "password-manager", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Add client", exact: true }).click();
   const dialog = page.getByRole("dialog", {
     name: "Create Client",
@@ -171,7 +170,7 @@ test("New Client IDs stay copyable without cross-Application detail access", asy
   expect(client_id).toEqual(expect.any(String));
   const clientRow = page.getByRole("row", { name: /Cross-Application Client/ });
   await expect(clientRow).toContainText(client_id);
-  await expect(clientRow.getByRole("link", { name: client_id, exact: true })).toHaveCount(0);
+  await expect(clientRow.getByRole("link", { name: client_id, exact: true })).toBeVisible();
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
     origin: appURL,
   });
@@ -182,8 +181,8 @@ test("New Client IDs stay copyable without cross-Application detail access", asy
 test("Application Client lists load every persisted page", async ({ page, request }) => {
   test.setTimeout(120_000);
   const owner = await applicationOwner(request);
-  const application = (await owner.list()).find(({ name }) => name === "local-login");
-  if (!application) throw new Error("Missing local-login test Application");
+  const application = (await owner.list()).find(({ name }) => name === "Management");
+  if (!application) throw new Error("Missing Management test Application");
   const ids: string[] = [];
   try {
     for (let index = 0; index < 100; index++) {
@@ -194,7 +193,9 @@ test("Application Client lists load every persisted page", async ({ page, reques
     await signIn(page);
     const clients = page.getByRole("region", { name: "Clients", exact: true });
     await expect(clients.locator("tbody tr")).toHaveCount(101);
-    await expect(clients.getByRole("cell", { name: "local-login", exact: true })).toBeVisible();
+    await expect(
+      clients.getByRole("cell", { name: "Management browser", exact: true })
+    ).toBeVisible();
     await expect(
       clients.getByRole("cell", { name: "Pagination Client 99", exact: true })
     ).toBeVisible();

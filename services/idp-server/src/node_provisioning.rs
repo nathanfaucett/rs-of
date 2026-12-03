@@ -395,7 +395,10 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
     }
 
     /// Existing-only validation: missing/revoked or changed Clients are never recreated.
-    pub async fn verify_public_login_client(&self, expected: ClientRegistration) -> io::Result<()> {
+    pub async fn verify_public_login_client(
+        &self,
+        mut expected: ClientRegistration,
+    ) -> io::Result<()> {
         validate_public_login_client(&expected)?;
         let id = expected
             .client_id
@@ -406,6 +409,15 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             .get_client(id)
             .await
             .map_err(|_| invalid("existing public login Client is missing or inactive"))?;
+        if expected.application.uri
+            == of_model::idp::contract::permission_evaluation::MANAGEMENT_UI_APPLICATION_URI
+            && expected.allowed_audiences.first() == Some(&existing.application.uri)
+        {
+            expected
+                .application
+                .uri
+                .clone_from(&existing.application.uri);
+        }
         verify_public_login_registration(&existing, &expected)?;
         self.ensure_client_root_locked(id).await
     }

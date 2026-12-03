@@ -4,24 +4,8 @@ Management creates each Role and Permission as one ofdb Logical Row. Its generat
 
 Deletion removes the policy row. After a peer learns the deletion, an older copy cannot restore the row. Grants reference policy IDs and do not confer authority when the referenced policy is absent. Reusing a name creates a new ID and does not transfer any grants.
 
-Initial setup commits the administrator's explicit grants and its setup receipt together on the Installation's identity owner. Setup retries do not issue grants again. New Installations include `idp.users.create` in the initial administrator role. Existing Installations keep their policy. Peers learn both policy and the receipt through policy history.
+Fresh setup registers the browser OAuth Client under the Management Application (`of:management`). The initial User receives one `admin` Role there. Its explicit Installation grants cover User, Device, Application, OAuth Client, and policy administration. Setup does not create an IdP Role. Storage data operations still require a token for the owning User and Application namespace.
 
-This schema requires fresh stores. It does not upgrade earlier stores or exchange their history.
+The setup receipt binds Installation policy to the Management Application ID and commits with the grants. Setup retries do not issue grants again. A delegated grant in another Application does not authorize an Installation action. The Management browser Client can administer OAuth Clients across Applications with the required grant. Management policy endpoints also require `management.policy.administer`, supplied on User token exchange for the Management API audience (`idp-management`).
 
-Application policy administration requires a User token for Management. A delegated
-Application grant applies only to the token's Application. An explicit Installation
-grant for `roles.read`, `roles.write`, `permissions.read`, or `permissions.write`
-authorizes that action on Applications, not changes to Installation policy. The
-token also needs `management.policy.administer`. IdP adds that scope when a
-provisioned operator Client exchanges a User token for the Management audience. The
-Installation `roles.read` grant also permits viewing a User's assigned Application
-Roles across the Installation. Without that grant, the existing User-role view
-remains limited to the token's Application and requires its `users.read` grant.
-
-Fresh default setup provisions the operator Client scope and the four Installation
-grants. It also grants `idp.clients.read` only in the operator login Application.
-IdP issues the policy scope only through User token exchange for Management.
-Existing login Client registrations, setup receipts, and grants are unchanged.
-Restarting or retrying setup does not grant access to existing administrators
-or restore removed grants. Existing Installations need a separate, explicit
-policy provisioning decision.
+Completed Installations keep their earlier Client registrations and policy. They are not migrated on restart or setup retry, and removed grants are not restored. The database schema, public routes, and token audience are unchanged. Older incompatible database schemas still require a fresh store.

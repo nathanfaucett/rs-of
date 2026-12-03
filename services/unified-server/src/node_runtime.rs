@@ -110,7 +110,7 @@ impl NodeRuntime {
             ..Default::default()
         };
         config.oauth2.issuer.clone_from(&idp_base);
-        let (idp, login_application) = build_node_idp(
+        let (idp, management_application) = build_node_idp(
             &config,
             &self.database,
             NodeIdp {
@@ -134,7 +134,7 @@ impl NodeRuntime {
             management_service::ofdb::provision_initial_operator(
                 &engine,
                 record.user,
-                login_application,
+                management_application,
             )
             .await
             .map_err(io::Error::other)?;

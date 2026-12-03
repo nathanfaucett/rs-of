@@ -300,6 +300,11 @@ pub(crate) async fn require_application_permission(
 ) -> Result<(), ErrorResponse> {
     if !application_id.is_nil() {
         if authorization.application_id == application_id
+            && application_id
+                != management_service
+                    .installation_policy_application()
+                    .await
+                    .map_err(ErrorResponse::from)?
             && management_service
                 .has_user_application_permission(authorization.subject, application_id, permission)
                 .await

@@ -26,7 +26,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
           ? {
               PUBLIC_OIDC_CLIENT_ID: "01a22309-c40d-7a69-be00-aafa0eda997c",
               PUBLIC_REQUIRE_SEEDED_FIXTURE_HEADER: "1",
-              PUBLIC_OIDC_APPLICATION_URI: `${PORTLESS_URL}/local-login`,
+              PUBLIC_OIDC_APPLICATION_URI: "of:management",
             }
           : { PUBLIC_UNIFIED_ORIGIN: unified }),
         PUBLIC_MANAGEMENT_BASE_URL: `${unified}/management`,

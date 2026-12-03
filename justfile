@@ -213,7 +213,7 @@ unified *args:
     pnpm exec portless run --name unified cargo run --locked -p unified-server -- setup {{ args }}
 
 unified-seeded *args:
-    pnpm exec portless run --name unified cargo run --locked -p unified-server -- seeded {{ args }}
+    pnpm exec portless run --name unified cargo run --locked -p unified-server --features test-fixtures -- seeded {{ args }}
 
 openapi-export:
     pnpm openapi:export

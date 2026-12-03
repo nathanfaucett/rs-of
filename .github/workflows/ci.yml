@@ -289,7 +289,7 @@ jobs:
 
       - name: Build real backend before the startup deadline
         id: backend-build
-        run: cargo build --locked -p unified-server
+        run: cargo build --locked -p unified-server --features test-fixtures
 
       - name: App browser HTTP integration (Vitest)
         if: ${{ !cancelled() && steps.backend-build.outcome == 'success' }}

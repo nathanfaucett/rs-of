@@ -3,12 +3,16 @@ import { configuredWebLoginClient } from "./webLoginClient";
 
 const env = {
   PUBLIC_IDP_BASE_URL: "http://127.0.0.1:1355/idp",
-  PUBLIC_OIDC_CLIENT_ID: "local-login",
+  PUBLIC_OIDC_CLIENT_ID: "management-browser-client-id",
 };
 
 test("uses the explicitly configured browser login client only for the selected IdP", () => {
-  expect(configuredWebLoginClient(env, env.PUBLIC_IDP_BASE_URL, false)).toBe("local-login");
-  expect(configuredWebLoginClient(env, `${env.PUBLIC_IDP_BASE_URL}/`, false)).toBe("local-login");
+  expect(configuredWebLoginClient(env, env.PUBLIC_IDP_BASE_URL, false)).toBe(
+    "management-browser-client-id"
+  );
+  expect(configuredWebLoginClient(env, `${env.PUBLIC_IDP_BASE_URL}/`, false)).toBe(
+    "management-browser-client-id"
+  );
   expect(configuredWebLoginClient(env, "https://production.example/idp", false)).toBeUndefined();
 });
 
@@ -58,7 +62,7 @@ test("does not infer a seeded server or client when browser configuration is abs
   ).toBeUndefined();
   expect(
     configuredWebLoginClient(
-      { PUBLIC_OIDC_CLIENT_ID: "local-login" },
+      { PUBLIC_OIDC_CLIENT_ID: "management-browser-client-id" },
       env.PUBLIC_IDP_BASE_URL,
       false
     )

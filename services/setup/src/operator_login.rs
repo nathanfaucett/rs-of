@@ -4,7 +4,9 @@ use of_model::idp::contract::client_profile::ClientProfile;
 use of_model::idp::contract::client_registration::ClientRegistration;
 use of_model::idp::contract::client_type::ClientType;
 use of_model::idp::contract::grant_type::GrantType;
-use of_model::idp::contract::permission_evaluation::MANAGEMENT_POLICY_ADMINISTRATION_SCOPE;
+use of_model::idp::contract::permission_evaluation::{
+    MANAGEMENT_POLICY_ADMINISTRATION_SCOPE, MANAGEMENT_UI_APPLICATION_URI,
+};
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 
 pub fn operator_login_registration(
@@ -15,8 +17,8 @@ pub fn operator_login_registration(
 ) -> ClientRegistration {
     ClientRegistration {
         application: ApplicationRegistration {
-            name: Some("idp".into()),
-            uri: idp.into(),
+            name: Some("Management".into()),
+            uri: MANAGEMENT_UI_APPLICATION_URI.into(),
             description: None,
         },
         client_id: Some(id.to_string()),

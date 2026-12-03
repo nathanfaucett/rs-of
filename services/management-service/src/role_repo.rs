@@ -9,6 +9,8 @@ use of_model::idp::model::role::Role;
 use of_model::management_error::ManagementResult;
 
 pub trait RoleRepo {
+    fn installation_policy_application(&self) -> impl Future<Output = ManagementResult<Id>>;
+
     fn list_roles(
         &self,
         application_id: Id,

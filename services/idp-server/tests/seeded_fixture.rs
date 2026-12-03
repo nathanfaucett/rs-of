@@ -1,3 +1,5 @@
+#![cfg(feature = "test-fixtures")]
+
 use std::{env, fs, sync::Arc};
 
 use db::adapters::MemoryDatabase;
@@ -7,9 +9,9 @@ use idp_service::{
 use of_model::id::Id;
 
 #[tokio::test]
-async fn local_constructor_opens_its_owner_file_without_setup() {
+async fn seeded_fixture_opens_its_owner_file_without_setup() {
     let root = env::temp_dir().join(format!("idp-owner-local-{}", Id::now_v7()));
-    let router = idp_server::build_local_router(
+    let router = idp_server::build_seeded_router(
         &root,
         "http://127.0.0.1:1355/idp",
         "http://localhost:5173",
@@ -24,7 +26,7 @@ async fn local_constructor_opens_its_owner_file_without_setup() {
     assert!(!root.join("unified.redb").exists());
     assert!(!root.join("idp.setup-host").exists());
     drop(router);
-    let router = idp_server::build_local_router(
+    let router = idp_server::build_seeded_router(
         &root,
         "http://127.0.0.1:1355/idp",
         "http://localhost:5173",
@@ -40,12 +42,12 @@ async fn local_constructor_opens_its_owner_file_without_setup() {
 }
 
 #[tokio::test]
-async fn local_constructor_seeds_frontends_and_admin_without_setup_and_is_repeatable() {
+async fn seeded_fixture_seeds_frontends_and_admin_without_setup_and_is_repeatable() {
     let root = env::temp_dir().join(format!("idp-local-{}", Id::now_v7()));
     let adapter = Arc::new(MemoryDatabase::new().await.expect("shared schema"));
     let db = Arc::new(adapter.database());
     for _ in 0..2 {
-        let router = idp_server::build_local_router(
+        let router = idp_server::build_seeded_router(
             &root,
             "http://127.0.0.1:1355/idp",
             "http://localhost:5173",
@@ -73,7 +75,7 @@ async fn local_constructor_seeds_frontends_and_admin_without_setup_and_is_repeat
     let clients = adapter
         .client()
         .execute_sql(
-            "SELECT client_id, redirect_uris FROM clients ORDER BY client_id",
+            "SELECT client_name, redirect_uris FROM clients ORDER BY client_id",
             None,
         )
         .await
@@ -90,11 +92,11 @@ async fn local_constructor_seeds_frontends_and_admin_without_setup_and_is_repeat
 }
 
 #[tokio::test]
-async fn local_constructor_accepts_a_password_manager_origin() {
+async fn seeded_fixture_accepts_a_password_manager_origin() {
     let root = env::temp_dir().join(format!("idp-local-origins-{}", Id::now_v7()));
     let adapter = Arc::new(MemoryDatabase::new().await.expect("shared schema"));
     let db = Arc::new(adapter.database());
-    let router = idp_server::build_local_router(
+    let router = idp_server::build_seeded_router(
         &root,
         "http://127.0.0.1:1355/idp",
         "http://localhost:4173",

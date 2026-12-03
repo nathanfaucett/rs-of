@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::Id;
 
+pub const MANAGEMENT_UI_APPLICATION_URI: &str = "of:management";
+// Retained OAuth audience for the Management API; not the browser Application URI.
 pub const MANAGEMENT_APPLICATION_URI: &str = "idp-management";
 pub const MANAGEMENT_POLICY_ADMINISTRATION_SCOPE: &str = "management.policy.administer";
 pub const MANAGEMENT_PERMISSION_EVALUATE_SCOPE: &str = "management.permission.evaluate";
@@ -266,9 +268,7 @@ impl PermissionEvaluationRequest {
             {
                 Some(application_id)
             }
-            PermissionTarget::Installation { .. } if !self.action.application_scoped() => {
-                Some(INSTALLATION_POLICY_ID)
-            }
+            PermissionTarget::Installation { .. } => Some(INSTALLATION_POLICY_ID),
             _ => None,
         }
     }
@@ -493,7 +493,7 @@ mod tests {
         request.target = PermissionTarget::Installation {
             resource: IdentityResource::Client { client_id: None },
         };
-        assert!(request.policy_namespace().is_none());
+        assert_eq!(request.policy_namespace(), Some(INSTALLATION_POLICY_ID));
         request.action = IdentityAction::InfrastructureClientsRead;
         assert_eq!(request.policy_namespace(), Some(INSTALLATION_POLICY_ID));
         request.target = PermissionTarget::Application {
@@ -533,7 +533,7 @@ mod tests {
                 resource: IdentityResource::Client { client_id: None },
             },
         };
-        assert!(request.policy_namespace().is_none());
+        assert_eq!(request.policy_namespace(), Some(INSTALLATION_POLICY_ID));
         request.target = PermissionTarget::Application {
             application_id: Id::nil(),
             resource: IdentityResource::Client { client_id: None },

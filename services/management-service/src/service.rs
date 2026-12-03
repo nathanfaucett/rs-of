@@ -109,6 +109,13 @@ where
     /// # Errors
     ///
     /// Returns [`ManagementError`] when the role repository fails.
+    pub async fn installation_policy_application(&self) -> Result<Id, ManagementError> {
+        self.role_repo.installation_policy_application().await
+    }
+
+    /// # Errors
+    ///
+    /// Returns [`ManagementError`] when the role repository fails.
     pub async fn has_installation_policy_permission(
         &self,
         user_id: Id,
@@ -119,7 +126,10 @@ where
         }
         let grants = self
             .role_repo
-            .list_user_permissions(INSTALLATION_POLICY_ID, user_id)
+            .list_user_permissions(
+                self.role_repo.installation_policy_application().await?,
+                user_id,
+            )
             .await?;
         Ok(grants.iter().any(|grant| grant.name == permission))
     }
@@ -138,6 +148,11 @@ where
         if id.is_nil() {
             return Ok(false);
         }
+        let namespace = if namespace == INSTALLATION_POLICY_ID {
+            self.role_repo.installation_policy_application().await?
+        } else {
+            namespace
+        };
         self.role_repo
             .has_user_application_permission(id, namespace, request.action.permission())
             .await
@@ -509,66 +524,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fresh_operator_client_administration_is_application_scoped_and_not_backfilled() {
-        use of_model::idp::contract::permission_evaluation::IdentityAction;
-        for fresh in [true, false] {
-            let engine = ofdb_sql::Database::in_memory();
-            let client = engine.client();
-            up(&client).await.expect("initialize policy schema");
-            let administrator = Id::now_v7();
-            let login_application = Id::now_v7();
-            if !fresh {
-                crate::provision_initial_administrator(
-                    &client,
-                    administrator,
-                    &crate::INITIAL_ADMINISTRATOR_ACTIONS,
-                )
+    async fn initial_operator_policy_is_bound_to_management() {
+        use of_model::idp::contract::permission_evaluation::{
+            IdentityAction, IdentityResource, PermissionEvaluationRequest, PermissionSubject,
+            PermissionTarget,
+        };
+        let engine = ofdb_sql::Database::in_memory();
+        let client = engine.client();
+        up(&client).await.expect("initialize policy schema");
+        let administrator = Id::now_v7();
+        let management = Id::now_v7();
+        let idp = Id::now_v7();
+        for _ in 0..2 {
+            crate::ofdb::provision_initial_operator(&client, administrator, management)
                 .await
-                .expect("provision old inventory");
-            }
-            crate::ofdb::provision_initial_operator(&client, administrator, login_application)
+                .expect("provision or retry Management grants");
+        }
+        assert!(
+            crate::ofdb::provision_initial_operator(&client, administrator, idp)
                 .await
-                .expect("provision operator");
-            let service = ManagementService::new(
-                DbPermissionRepo::new(client.clone()),
-                DbRoleRepo::new(client),
-            );
-            for action in [
-                IdentityAction::ClientsRead,
-                IdentityAction::ClientsCreate,
-                IdentityAction::ClientsUpdate,
-                IdentityAction::ClientsDelete,
-            ] {
-                for (application, allowed) in [(login_application, fresh), (Id::now_v7(), false)] {
-                    assert_eq!(
-                        service
-                            .has_user_application_permission(
-                                administrator,
-                                application,
-                                action.permission(),
-                            )
-                            .await
-                            .expect("evaluate exact Client administration grant"),
-                        allowed
-                    );
-                }
-            }
-            let roles = service
-                .list_user_roles_across_applications(administrator)
-                .await
-                .expect("list operator roles");
+                .is_err()
+        );
+        let service = ManagementService::new(
+            DbPermissionRepo::new(client.clone()),
+            DbRoleRepo::new(client),
+        );
+        let roles = service
+            .list_user_roles_across_applications(administrator)
+            .await
+            .expect("list administrator roles");
+        assert_eq!(roles.len(), 1);
+        assert_eq!(roles[0].application_id, management);
+        assert_eq!(roles[0].name, "admin");
+        let grants = service
+            .list_role_permissions(management, roles[0].id)
+            .await
+            .expect("list Management grants");
+        for action in crate::INITIAL_ADMINISTRATOR_ACTIONS.iter().copied().chain([
+            IdentityAction::ClientsRead,
+            IdentityAction::ClientsCreate,
+            IdentityAction::ClientsUpdate,
+            IdentityAction::ClientsDelete,
+        ]) {
             assert!(
-                roles
-                    .iter()
-                    .any(|role| role.application_id.is_nil() && role.name == "admin")
-            );
-            assert_eq!(
-                roles
-                    .iter()
-                    .any(|role| role.application_id == login_application && role.name == "admin"),
-                fresh
+                grants.iter().any(|grant| grant.name == action.permission()),
+                "{}",
+                action.permission()
             );
         }
+        let read = PermissionEvaluationRequest {
+            request_id: Id::now_v7(),
+            subject: PermissionSubject::User { id: administrator },
+            action: IdentityAction::ClientsRead,
+            target: PermissionTarget::Installation {
+                resource: IdentityResource::Client { client_id: None },
+            },
+        };
+        assert!(
+            service
+                .evaluate_permission(&read)
+                .await
+                .expect("Management client read")
+        );
+        assert!(
+            !service
+                .evaluate_permission(&PermissionEvaluationRequest {
+                    subject: PermissionSubject::User { id: Id::now_v7() },
+                    ..read
+                })
+                .await
+                .expect("User without grants denied")
+        );
     }
 
     #[tokio::test]

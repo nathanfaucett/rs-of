@@ -473,21 +473,28 @@ nodeTest(
     await expect(page).not.toHaveURL(`${app}/signin`);
     await page.goto(`${app}/applications`);
     const applicationRows = page.locator("tbody tr");
-    await expect(applicationRows).toHaveCount(3);
+    await expect(applicationRows).toHaveCount(4);
     const applicationList = page.locator("tbody");
-    for (const name of ["idp", "management", "storage"])
+    for (const name of ["idp", "device", "storage", "Management"])
       await expect(applicationList.getByRole("link", { name, exact: true })).toBeVisible();
-    for (const uri of [idp, `${base}/device`, storage])
+    for (const uri of [idp, `${base}/device`, storage, "of:management"])
       await expect(applicationList.getByRole("cell", { name: uri, exact: true })).toBeVisible();
     await expect(applicationList).not.toContainText("Independent");
     await expect(applicationList).not.toContainText("/infrastructure");
     await applicationList.getByRole("link", { name: "idp", exact: true }).click();
+    await expect(page.getByText("No roles found.")).toBeVisible();
+    await expect(page.getByText("No permissions found.")).toBeVisible();
+    await page.goto(`${app}/applications`);
+    await applicationList.getByRole("link", { name: "Management", exact: true }).click();
     await expect(page.getByRole("cell", { name: "admin", exact: true })).toBeVisible();
     for (const permission of [
       "idp.clients.read",
       "idp.clients.create",
       "idp.clients.update",
       "idp.clients.delete",
+      "idp.users.read",
+      "idp.applications.read",
+      "management.devices.read",
     ])
       await expect(page.getByRole("cell", { name: permission, exact: true })).toHaveCount(1);
     const adminRole = page.getByRole("row").filter({
@@ -503,6 +510,9 @@ nodeTest(
       "idp.clients.create",
       "idp.clients.update",
       "idp.clients.delete",
+      "idp.users.read",
+      "idp.applications.read",
+      "management.devices.read",
     ])
       await expect(editRole.getByRole("checkbox", { name: permission, exact: true })).toBeChecked();
     await editRole.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -516,13 +526,9 @@ nodeTest(
     await page.getByRole("row").filter({ hasText: username }).getByRole("link").first().click();
     const assignedRoles = page.getByRole("table");
     await expect(
-      assignedRoles.getByRole("cell", {
-        name: "Installation-wide",
-        exact: true,
-      })
+      assignedRoles.getByRole("cell", { name: "Management", exact: true })
     ).toBeVisible();
-    await expect(assignedRoles.getByRole("cell", { name: "idp", exact: true })).toBeVisible();
-    await expect(assignedRoles.getByRole("cell", { name: "admin", exact: true })).toHaveCount(2);
+    await expect(assignedRoles.getByRole("cell", { name: "admin", exact: true })).toHaveCount(1);
     await expect(assignedRoles).not.toContainText("local-client-reader");
     await page.goto(`${app}/clients/${ready.login_client.client_id}`);
     await expect(page.getByRole("region", { name: "Client", exact: true })).toContainText(
@@ -877,7 +883,18 @@ async function remoteInstallation(node: Awaited<ReturnType<typeof launchNode>>) 
       "run",
       "--name",
       "remote",
-      ...(binary ? [binary] : ["cargo", "run", "--locked", "-p", "unified-server", "--"]),
+      ...(binary
+        ? [binary]
+        : [
+            "cargo",
+            "run",
+            "--locked",
+            "-p",
+            "unified-server",
+            "--features",
+            "test-fixtures",
+            "--",
+          ]),
       "seeded",
       "--data-dir",
       resolve(data, "../remote"),
@@ -912,7 +929,7 @@ async function remoteInstallation(node: Awaited<ReturnType<typeof launchNode>>) 
       PUBLIC_STORAGE_BASE_URL: storage,
       PUBLIC_MANAGEMENT_BASE_URL: `${remote}/management`,
       PUBLIC_OIDC_CLIENT_ID: "01a22309-c40d-7a69-be00-aafa0eda997c",
-      PUBLIC_OIDC_APPLICATION_URI: `${ui}/local-login`,
+      PUBLIC_OIDC_APPLICATION_URI: "of:management",
     }
   );
   await node.ready(`${idp}/health`);
