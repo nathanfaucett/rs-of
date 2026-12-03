@@ -20,8 +20,8 @@ await watch.close();
 ```
 
 The watcher reports `connecting` during lookup and `idle` when both copies are
-empty. It retries on local commits and browser `online` events, not on a timer.
-After attachment, the Resource lifecycle drives exchanges. `onLocalChange`
+empty. Local commits, `online`, `focus`, `pageshow`, and visibility changes to
+`visible` wake sync before and after attachment. There is no timer. `onLocalChange`
 reports durable changes in the current WASM runtime, including incoming history
 applied locally. Abort or close stops sync without closing or deleting the database.
 
@@ -82,8 +82,11 @@ local publication. Use `pending()` to inspect the outcome and `retry()` to check
 the receipt and finish the local save for the same login and Resource. Recovery
 never resends history. A replacement login cannot replay or clear the operation.
 If Storage cannot confirm the receipt or local history has changed, the SDK
-reports an error and keeps the candidate. Other named destinations continue to
-sync. The SDK does not read, migrate, or delete old recovery records or staged
+reports an error and keeps the candidate. If the exact receipt never becomes
+available, the affected destination remains blocked. There is no supported
+retirement or resend: a missing receipt does not prove Storage rejected the
+publication. Local data and sync to other named destinations remain available.
+The SDK does not read, migrate, or delete old recovery records or staged
 candidates. Merge never activates sync or closes the caller's database.
 
 `createSqlResourceSync` remains available as the lower-level exchange lifecycle

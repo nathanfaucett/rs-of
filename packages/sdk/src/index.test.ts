@@ -545,6 +545,40 @@ it("retires visible authentication even when persistent credential removal fails
     remove.mockRestore();
   }
 });
+it("keeps restore out of the callback epoch while replacing a saved login", async () => {
+  const original = new ApplicationSdk(options());
+  await original.handleSigninCallback(await callback(original));
+  const sdk = new ApplicationSdk(options());
+  const url = await callback(sdk);
+  let finishOld!: (response: Response) => void;
+  let finishExchange!: (response: Response) => void;
+  const oldIdentity = new Promise<Response>((resolve) => {
+    finishOld = resolve;
+  });
+  const exchange = new Promise<Response>((resolve) => {
+    finishExchange = resolve;
+  });
+  const userinfo = vi.fn(() => oldIdentity);
+  const token = vi.fn(() => exchange);
+  service.mockImplementationOnce(userinfo);
+  const oldRestore = sdk.restore();
+  await vi.waitFor(() => expect(userinfo).toHaveBeenCalledOnce());
+  service.mockImplementationOnce(token);
+  const completion = sdk.handleSigninCallback(url);
+  try {
+    await vi.waitFor(() => expect(token).toHaveBeenCalledOnce());
+    finishOld(Response.json({ sub: "alice" }));
+    await oldRestore;
+    await sdk.restore();
+    expect(sdk.session.status).toBe("initializing");
+    subject = "bob";
+  } finally {
+    finishOld(Response.json({ sub: "alice" }));
+    finishExchange(Response.json({ access_token: "replacement", expires_in: 3600 }));
+    await completion;
+  }
+  expect(sdk.session.identity?.subject).toBe("bob");
+});
 it("keeps a newer callback authenticated when an older exchange finishes late", async () => {
   const sdk = new ApplicationSdk(options());
   const first = await callback(sdk);

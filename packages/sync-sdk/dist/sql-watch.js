@@ -1,4 +1,5 @@
 import { createSqlNamedSync, } from "./sql-established-sync";
+import { listenForSqlWake } from "./sql-wake";
 /** Watch a named database for one verified session without taking ownership of the database. */
 export function watchSqlNamedSync(database, context, storage, { signal, onStatus, onLocalChange, ...options }) {
     const controller = new AbortController();
@@ -35,7 +36,7 @@ export function watchSqlNamedSync(database, context, storage, { signal, onStatus
         }
     }
     function wake() {
-        // Once attached, the Resource lifecycle handles commit and online wakeups.
+        // Once attached, the Resource lifecycle handles commit and browser wake-ups.
         if (sync || !active())
             return;
         pending = true;
@@ -48,7 +49,7 @@ export function watchSqlNamedSync(database, context, storage, { signal, onStatus
         if (active())
             onLocalChange?.();
     });
-    globalThis.addEventListener?.("online", wake);
+    const unlisten = listenForSqlWake(wake);
     signal?.addEventListener("abort", cancel, { once: true });
     wake();
     function cancel() {
@@ -58,7 +59,7 @@ export function watchSqlNamedSync(database, context, storage, { signal, onStatus
         if (!controller.signal.aborted) {
             controller.abort();
             unsubscribe();
-            globalThis.removeEventListener?.("online", wake);
+            unlisten();
             signal?.removeEventListener("abort", cancel);
         }
         await running?.catch(() => { });

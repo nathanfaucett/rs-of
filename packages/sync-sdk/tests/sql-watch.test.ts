@@ -144,3 +144,47 @@ it("starts with existing local history and leaves the database open on abort", a
     database.close();
   }
 });
+
+it("wakes on foreground events only while attached", async () => {
+  const document = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+  vi.stubGlobal("document", document);
+  const removeWindowListener = vi.spyOn(browser, "removeEventListener");
+  vi.stubGlobal("removeEventListener", removeWindowListener.bind(browser));
+  const removeDocumentListener = vi.spyOn(document, "removeEventListener");
+  const { database, storage, options } = await open("watch-foreground");
+  const controller = new AbortController();
+  const watch = watchSqlNamedSync(database, context, storage, {
+    ...options,
+    signal: controller.signal,
+  });
+  const idle = (count: number) =>
+    vi.waitFor(() =>
+      expect(options.onStatus.mock.calls.filter(([state]) => state.status === "idle")).toHaveLength(
+        count
+      )
+    );
+  try {
+    await idle(1);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await Promise.resolve();
+    expect(options.onStatus).toHaveBeenCalledTimes(2);
+    browser.dispatchEvent(new Event("focus"));
+    await idle(2);
+    browser.dispatchEvent(new Event("pageshow"));
+    await idle(3);
+    document.visibilityState = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await idle(4);
+    expect(storage.findSqlDatabaseByCreationKey).toHaveBeenCalledTimes(4);
+    controller.abort();
+    await watch.close();
+    for (const event of ["online", "focus", "pageshow"])
+      expect(removeWindowListener).toHaveBeenCalledWith(event, expect.any(Function));
+    expect(removeDocumentListener).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+  } finally {
+    await watch.close();
+    database.close();
+    removeWindowListener.mockRestore();
+    removeDocumentListener.mockRestore();
+  }
+});

@@ -11,6 +11,7 @@ import {
   type SqlResourceSync,
   type SqlResourceSyncOptions,
 } from "./sql-sync-lifecycle";
+import { listenForSqlWake } from "./sql-wake";
 
 /** Resolve the named Resource in the current namespace, then start exchange. */
 export async function activateSqlSync(
@@ -137,7 +138,7 @@ export function startSqlResourceSync(
   }
 
   const unsubscribe = database.onCommit(wake);
-  globalThis.addEventListener?.("online", wake);
+  const unlisten = listenForSqlWake(wake);
   function cancel() {
     void close();
   }
@@ -146,7 +147,7 @@ export function startSqlResourceSync(
       closed = true;
       controller.abort();
       unsubscribe();
-      globalThis.removeEventListener?.("online", wake);
+      unlisten();
       signal?.removeEventListener("abort", cancel);
     }
     await exchange.close();

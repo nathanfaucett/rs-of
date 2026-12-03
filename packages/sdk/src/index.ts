@@ -79,6 +79,7 @@ export class ApplicationSdk {
   #epoch = 0;
   #controller = new AbortController();
   #restore: Promise<void> | undefined;
+  #callbackEpoch: number | undefined;
   #loginState: string | undefined;
   readonly #storageChanged = (event: StorageEvent) => {
     if (this.#oidc.isStoredTokenEvent(event)) this.#checkStoredLogin();
@@ -203,28 +204,36 @@ export class ApplicationSdk {
   async restore(): Promise<void> {
     this.#requireCleanup();
     this.#checkStoredLogin();
-    if (this.#session.status === "ended") return;
+    if (this.#session.status === "ended" || this.#callbackEpoch === this.#epoch) return;
     this.#active();
     if (!this.#restore) {
       const epoch = this.#epoch;
-      this.#restore = (async () => {
-        if (!this.#oidc.getStoredTokenResponse()) {
-          this.#publish("unauthenticated");
-          return;
-        }
-        await this.#identity(epoch);
-      })().finally(() => {
-        this.#restore = undefined;
-      });
+      this.#restore = Promise.resolve()
+        .then(async () => {
+          if (epoch !== this.#epoch) return;
+          if (!this.#oidc.getStoredTokenResponse()) {
+            this.#publish("unauthenticated");
+            return;
+          }
+          await this.#identity(epoch);
+        })
+        .catch((cause: unknown) => {
+          if (epoch === this.#epoch || this.#session.status === "ended") throw cause;
+        })
+        .finally(() => {
+          if (epoch === this.#epoch) this.#restore = undefined;
+        });
     }
     return this.#restore;
   }
   async handleSigninCallback(url: URL): Promise<void> {
     this.#beginSignin();
-    this.#retire("initializing");
-    const epoch = this.#epoch;
+    const epoch = this.#epoch + 1;
+    this.#callbackEpoch = epoch;
     let completedState: string | undefined;
     try {
+      this.#retire("initializing");
+      this.#active(epoch);
       const response = await this.#oidc.handleSigninCallback(url);
       if (!response) throw new Error("Missing authorization code");
       completedState = response.state;
@@ -248,6 +257,8 @@ export class ApplicationSdk {
         this.#publish("unauthenticated");
       }
       throw new Error("Sign-in callback could not be completed");
+    } finally {
+      if (this.#callbackEpoch === epoch) this.#callbackEpoch = undefined;
     }
   }
   async getAuthorizationUrl(options?: SigninOptions): Promise<URL> {
@@ -460,6 +471,7 @@ export class ApplicationSdk {
   }
   #retire(status: Session["status"], cleanup?: () => void) {
     ++this.#epoch;
+    this.#restore = undefined;
     this.#loginState = undefined;
     const previous = this.#controller;
     this.#controller = new AbortController();

@@ -822,7 +822,9 @@ it.each([
       expect(newMerge().pending()).toBeDefined();
       return;
     } else if (fault === "receipt absent") {
-      await expect(newMerge().retry(local)).rejects.toThrow(/receipt/i);
+      await expect(newMerge().retry(local)).rejects.toThrow(
+        /blocked until Storage confirms the receipt/
+      );
       expect(await values(local)).toEqual(["local"]);
       expect(newMerge().pending()).toBeDefined();
     } else {

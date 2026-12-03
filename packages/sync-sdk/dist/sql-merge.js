@@ -158,7 +158,7 @@ export function createSqlMerge(context, storageAccess, { creationKey, databaseNa
         });
         requireActive(attach.signal);
         if (!committed)
-            throw new Error("Storage did not confirm the exact merge receipt. The saved candidate was kept.");
+            throw new Error("Storage did not confirm the exact merge receipt. The candidate was kept. Sync to this destination is blocked until Storage confirms the receipt.");
         if (!pending.committed)
             save({ ...pending, committed });
     }

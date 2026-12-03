@@ -4,6 +4,7 @@ import { createSqlMerge } from "./sql-merge";
 import { pendingKey, requireNoPendingMerge } from "./sql-pending";
 import { createSqlRestore } from "./sql-restore";
 import { createSqlResourceSync, } from "./sql-sync-lifecycle";
+import { listenForSqlWake } from "./sql-wake";
 /** Resolve the named Resource in the current namespace, then start exchange. */
 export async function activateSqlSync(database, context, storageAccess, { creationKey, signal, onStatus, }) {
     const { storage, checkActive } = context;
@@ -102,7 +103,7 @@ export function startSqlResourceSync(database, identity, options) {
             void sync().catch(() => { });
     }
     const unsubscribe = database.onCommit(wake);
-    globalThis.addEventListener?.("online", wake);
+    const unlisten = listenForSqlWake(wake);
     function cancel() {
         void close();
     }
@@ -111,7 +112,7 @@ export function startSqlResourceSync(database, identity, options) {
             closed = true;
             controller.abort();
             unsubscribe();
-            globalThis.removeEventListener?.("online", wake);
+            unlisten();
             signal?.removeEventListener("abort", cancel);
         }
         await exchange.close();

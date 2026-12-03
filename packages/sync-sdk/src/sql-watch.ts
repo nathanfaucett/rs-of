@@ -6,6 +6,7 @@ import {
   type SqlResourceSyncStatus,
 } from "./sql-established-sync";
 import type { SqlResourceSync } from "./sql-sync-lifecycle";
+import { listenForSqlWake } from "./sql-wake";
 
 export type SqlNamedSyncStatus = SqlResourceSyncStatus | { status: "idle" | "connecting" };
 
@@ -57,7 +58,7 @@ export function watchSqlNamedSync(
   }
 
   function wake() {
-    // Once attached, the Resource lifecycle handles commit and online wakeups.
+    // Once attached, the Resource lifecycle handles commit and browser wake-ups.
     if (sync || !active()) return;
     pending = true;
     running ??= Promise.resolve().then(connect);
@@ -69,7 +70,7 @@ export function watchSqlNamedSync(
     wake();
     if (active()) onLocalChange?.();
   });
-  globalThis.addEventListener?.("online", wake);
+  const unlisten = listenForSqlWake(wake);
   signal?.addEventListener("abort", cancel, { once: true });
   wake();
 
@@ -81,7 +82,7 @@ export function watchSqlNamedSync(
     if (!controller.signal.aborted) {
       controller.abort();
       unsubscribe();
-      globalThis.removeEventListener?.("online", wake);
+      unlisten();
       signal?.removeEventListener("abort", cancel);
     }
     await running?.catch(() => {});
