@@ -8,6 +8,7 @@ export { createSqlMerge, type SqlMergeApproval } from "./sql-merge";
 export { hasPendingSqlMerge } from "./sql-pending";
 export { createSqlRestore, type SqlRestoreApproval } from "./sql-restore";
 export { createSqlResourceSync, type SqlResourceSync, type SqlResourceSyncOptions, } from "./sql-sync-lifecycle";
+export { type SqlNamedSyncStatus, watchSqlNamedSync } from "./sql-watch";
 /** Browser sync SDK implementation */
 export declare class BrowserSyncSDK implements SyncSDK {
     private storageClient;

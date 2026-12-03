@@ -36,6 +36,8 @@ export {
   type SqlResourceSyncOptions,
 } from "./sql-sync-lifecycle";
 
+export { type SqlNamedSyncStatus, watchSqlNamedSync } from "./sql-watch";
+
 /** Document type that must have an id property for database operations. */
 type WithId = { id: string; [key: string]: unknown };
 

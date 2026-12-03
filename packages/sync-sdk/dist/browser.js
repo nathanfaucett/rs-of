@@ -13,6 +13,7 @@ export { createSqlMerge } from "./sql-merge";
 export { hasPendingSqlMerge } from "./sql-pending";
 export { createSqlRestore } from "./sql-restore";
 export { createSqlResourceSync, } from "./sql-sync-lifecycle";
+export { watchSqlNamedSync } from "./sql-watch";
 /** Browser sync SDK implementation */
 export class BrowserSyncSDK {
     storageClient;

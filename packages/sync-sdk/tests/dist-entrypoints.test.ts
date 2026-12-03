@@ -25,3 +25,8 @@ it("exports consent-based SQL restore from the dist browser entry point", async 
   const browser = await import("../dist/browser.js");
   expect(browser.createSqlRestore).toBeTypeOf("function");
 });
+
+it("exports the named SQL watcher from the dist browser entry point", async () => {
+  const browser = await import("../dist/browser.js");
+  expect(browser.watchSqlNamedSync).toBeTypeOf("function");
+});
