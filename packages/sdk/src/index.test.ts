@@ -54,18 +54,21 @@ beforeEach(() => {
   values.clear();
   subject = "alice";
   service.mockClear();
-  vi.stubGlobal("window", {
-    location: { href: "https://app.test/", origin: "https://app.test" },
-    localStorage: {
-      get length() {
-        return values.size;
+  vi.stubGlobal(
+    "window",
+    Object.assign(new EventTarget(), {
+      location: { href: "https://app.test/", origin: "https://app.test" },
+      localStorage: {
+        get length() {
+          return values.size;
+        },
+        key: (i: number) => [...values.keys()][i] ?? null,
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
       },
-      key: (i: number) => [...values.keys()][i] ?? null,
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => values.set(key, value),
-      removeItem: (key: string) => values.delete(key),
-    },
-  });
+    })
+  );
 });
 afterEach(() => vi.unstubAllGlobals());
 async function callback(sdk: ApplicationSdk) {
@@ -514,7 +517,7 @@ it("cannot navigate or persist a late authorization transaction after disposal d
   release(Response.json(metadata));
   await rejected;
   expect(assign).not.toHaveBeenCalled();
-  expect(values.size).toBe(0);
+  expect([...values.keys()].every((key) => key.endsWith(":cleanup"))).toBe(true);
 });
 it.each([
   "",
@@ -535,7 +538,7 @@ it("retires visible authentication even when persistent credential removal fails
     throw new Error("untrusted storage details");
   });
   try {
-    await expect(sdk.signout()).rejects.toThrow("clear browser site data");
+    await expect(sdk.signout()).rejects.toThrow("retry sign-out");
     expect(sdk.session.status).toBe("ended");
     expect(listener.mock.calls.at(-1)?.[0].status).toBe("ended");
   } finally {
@@ -1014,5 +1017,131 @@ it("same-identity SQL renewal keeps capabilities and database denial does not en
   } finally {
     clock.mockRestore();
     sdk.dispose();
+  }
+});
+
+it("retires old Storage access on replacement by the same User in another tab", async () => {
+  const first = new ApplicationSdk(options());
+  await first.handleSigninCallback(await callback(first));
+  const access = first.storage();
+  const other = new ApplicationSdk(options());
+  await other.handleSigninCallback(await callback(other));
+  const calls = service.mock.calls.length;
+  await expect(access.listFileSystems()).rejects.toThrow("ended");
+  expect(service).toHaveBeenCalledTimes(calls);
+  const reload = new ApplicationSdk(options());
+  await reload.restore();
+  expect(reload.session.status).toBe("authenticated");
+});
+
+it("blocks restore after failed cleanup and allows sign-out to be retried after reload", async () => {
+  const first = new ApplicationSdk(options());
+  await first.handleSigninCallback(await callback(first));
+  const remove = vi.spyOn(window.localStorage, "removeItem").mockImplementation(() => {
+    throw new Error("blocked");
+  });
+  try {
+    await expect(first.signout()).rejects.toThrow();
+    const reload = new ApplicationSdk(options());
+    await expect(reload.restore()).rejects.toThrow(/sign-out/i);
+    expect(reload.session.status).toBe("ended");
+    expect(() => reload.storage()).toThrow();
+    remove.mockRestore();
+    await reload.signout();
+    const next = new ApplicationSdk(options());
+    await next.restore();
+    expect(next.session.status).toBe("unauthenticated");
+  } finally {
+    remove.mockRestore();
+  }
+});
+
+it("binds named SQL attachment to one login and awaits detach without closing the database", async () => {
+  const close = vi.fn(async () => {});
+  const watch = vi.fn<typeof import("@ofsdk/sync-sdk/browser").watchSqlNamedSync>(() => ({
+    close,
+  }));
+  vi.doMock("@ofsdk/sync-sdk/browser", () => ({ watchSqlNamedSync: watch }));
+  try {
+    const sdk = new ApplicationSdk(options());
+    await sdk.handleSigninCallback(await callback(sdk));
+    const closeDatabase = vi.fn();
+    const database = { close: closeDatabase } as unknown as Parameters<typeof watch>[0];
+    const attachment = sdk.attachSqlDatabase({
+      database,
+      name: "vault",
+      records: [],
+      validate: async () => {},
+    });
+    await vi.waitFor(() => expect(watch).toHaveBeenCalledOnce());
+    const started = watch.mock.calls[0];
+    if (!started) throw new Error("Missing SQL attachment");
+    const [, context, , settings] = started;
+    expect(settings).toMatchObject({ creationKey: "vault", databaseName: "vault", name: "vault" });
+    const replacement = new ApplicationSdk(options());
+    await replacement.handleSigninCallback(await callback(replacement));
+    dispatchStoredTokenChange();
+    expect(settings.signal?.aborted).toBe(true);
+    expect(context.checkActive()).toBe(false);
+    await Promise.all([attachment.detach(), attachment.detach()]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(closeDatabase).not.toHaveBeenCalled();
+    expect(replacement.session.status).toBe("authenticated");
+  } finally {
+    vi.doUnmock("@ofsdk/sync-sdk/browser");
+  }
+});
+
+it("does not persist a callback that was in flight when another tab signed out", async () => {
+  const sdk = new ApplicationSdk(options());
+  const url = await callback(sdk);
+  let release!: (response: Response) => void;
+  const held = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  service.mockImplementationOnce(() => held);
+  const pending = sdk.handleSigninCallback(url);
+  const rejected = expect(pending).rejects.toThrow("callback");
+  await vi.waitFor(() =>
+    expect(service.mock.calls.some(([url]) => String(url).endsWith("/oauth2/token"))).toBe(true)
+  );
+  await new ApplicationSdk(options()).signout();
+  release(Response.json({ access_token: "late", expires_in: 3600 }));
+  await rejected;
+  const reload = new ApplicationSdk(options());
+  await reload.restore();
+  expect(reload.session.status).toBe("unauthenticated");
+});
+
+function dispatchStoredTokenChange() {
+  const key = [...values.keys()].find((key) => key.endsWith(":response")) ?? null;
+  window.dispatchEvent(
+    Object.assign(new Event("storage"), { key, storageArea: window.localStorage })
+  );
+}
+
+it("keeps the login when another tab wins an overlapping token renewal", async () => {
+  const first = new ApplicationSdk(options());
+  await first.handleSigninCallback(await callback(first));
+  const other = new ApplicationSdk(options());
+  await other.restore();
+  const snapshot = first.session;
+  const date = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3600000);
+  let release!: (response: Response) => void;
+  const held = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  service.mockImplementationOnce(() => held);
+  try {
+    const pending = first.storage().listFileSystems();
+    const result = expect(pending).resolves.toEqual([{ id: "fs-one", name: "Vault" }]);
+    await vi.waitFor(() => expect(service.mock.results.at(-1)?.value).toBe(held));
+    await other.storage().listFileSystems();
+    dispatchStoredTokenChange();
+    release(new Response(null, { status: 401 }));
+    await result;
+    expect(first.session).toBe(snapshot);
+  } finally {
+    date.mockRestore();
   }
 });

@@ -3,61 +3,51 @@
 Framework-independent authenticated browser Storage access, composing the existing OIDC and Storage clients. Workspace-only package; registry publication and SSR/native/confidential-client qualification are not included.
 
 ```ts
-import { ApplicationSdk } from "@ofsdk/sdk";
+import { createBrowserApplicationSdk } from "@ofsdk/sdk";
 
-const sdk = new ApplicationSdk({
-  idpBaseUrl: "https://node.example/idp",
-  storageBaseUrl: "https://files.example/storage",
-  disableNativeRequests: true,
-  client: {
-    redirectUri: "https://app.example/callback",
-    responseType: "code",
-    registration: {
-      application: { uri: "example.application", name: "Example" },
-      redirectUris: ["https://app.example/callback"],
-      scope: "openid offline storage",
-      tokenEndpointAuthMethod: "none",
-      clientType: "public",
-      grantTypes: [
-        "authorization_code",
-        "refresh_token",
-        "urn:ietf:params:oauth:grant-type:token-exchange",
-      ],
-      responseTypes: ["code"],
-    },
-  },
+const sdk = await createBrowserApplicationSdk({
+  nodeOrigin: "https://node.example",
+  redirectUri: "https://app.example/callback",
+  applicationUri: "example.application",
+  name: "Example",
 });
 const unsubscribe = sdk.subscribe((session) => {
-  // Tokens are never delivered here. Retire context-bound views synchronously
-  // when the session ends; navigation remains the application's responsibility.
+  // Update the app view. Session snapshots do not contain tokens.
 });
-await sdk.restore(); // Ordinary load, not the callback route
-await sdk.signin(); // Existing OIDC authorization navigation
-// On the configured callback route (including a fresh browser runtime):
-await sdk.handleSigninCallback(new URL(window.location.href));
-// Local-only, synchronous retirement before the returned promise settles:
-await sdk.signout();
+// Choose one on load, according to the current route:
+await sdk.restore();
+// await sdk.handleSigninCallback(new URL(window.location.href));
+
+// On a sign-in action: await sdk.signin();
+// On a sign-out action: await sdk.signout();
 unsubscribe();
-sdk.dispose();
 ```
+
+Keep local database startup independent of discovery. The browser factory reads the Node setup descriptor for missing service URLs. `NodeSetupRequiredError` means a known incomplete setup state; a failed request or invalid descriptor reports a different error. The app supplies the setup link and owns navigation. Explicit `idpBaseUrl` and `storageBaseUrl` skip Node discovery. Provide `clientId` and `applicationUri` for a configured fixed Client. Use `new ApplicationSdk(options)` for full OIDC configuration.
 
 `getAuthorizationUrl()` delegates to OIDC for applications/platforms that own navigation. `startRegistration()` delegates the existing registration navigation; neither is a new OAuth flow. Configuration is copied, immutable per instance, and requires an Application URI, IdP base, Storage base, and callback URI. `clientId` is optional: project-owned onboarding supplies logical `registration.application.uri` as `application_id`, not a chosen Client ID. The authorization UI registers on Accept under the permitted User's authentication and returns the IdP-issued `client_id` with `code`, `state`, and `iss`. OIDC validates PKCE/state, destination, issuer, and any known ID. After exchange, it authenticates the generated owner `getClient({ clientId })` call with the obtained access token and requires the returned Client ID and server-owned Application URI to match before retaining the issued ID or tokens. Fixed-ID callbacks, refreshes, and verified identity establishment (including reload and Storage access) also validate this mapping. A confirmed mismatch retires SDK authentication; metadata request failures never establish a new authenticated identity. SDK identity and Storage use that actual ID; preprovisioned fixed IDs remain supported. Project-owned generated IdP requests are the default; service prefixes are retained. The configured IdP's discovery supplies the canonical issuer, which can differ from its listener address.
 
 ## Identity and lifecycle
 
-Sessions are frozen token-free snapshots with `status`, optional `identity` (issuer, User subject, Application URI, client ID), and instance-local `generation`. States are `initializing`, `unauthenticated`, `authenticated`, `ended`, and `disposed`. Subscription immediately delivers the current snapshot; unsubscribe stops future delivery. Disposal delivers the final retirement notification, clears subscribers, and is idempotent. Ended/disposed instances cannot start new authentication or token work; create a replacement instance for another sign-in/configuration.
+Sessions are frozen token-free snapshots with `status`, optional `identity` (issuer, User subject, Application URI, client ID), and instance-local `generation`. States are `initializing`, `unauthenticated`, `authenticated`, `ended`, and `disposed`. Subscription immediately delivers the current snapshot; unsubscribe stops future delivery. Disposal delivers the final retirement notification, clears subscribers, and is idempotent. Ended capabilities cannot restart. Explicit sign-in can start a new generation after sign-out cleanup succeeds. Dispose only when retiring the SDK and its local credentials; disposed instances cannot restart.
 
 Callback/restoration and Storage access use OIDC's `getVerifiedIdentity()`: obtain/renew an access token, use that exact token at the configured owner's userinfo endpoint, validate its nonempty subject, and bind the result to the unchanged credentials and discovered issuer. The OIDC result includes the verified token for the SDK's private Storage provider; it is never included in SDK snapshots or notifications. Storage exchanges only that verified token, without a second token acquisition. If credentials renew during userinfo within the same live OIDC context, OIDC discards the obsolete result (including obsolete errors) and retries current credentials; a stale read is not a terminal authentication failure. Clearing credentials, explicitly replacing them, or starting a validated code callback invalidates that identity operation instead: it cannot retry or read a replacement context's persisted credentials. Authentication is **not** inferred from token presence, decoded JWT claims, or a no-code callback. This qualifies the trusted HTTPS discovery/token/userinfo workflow, not independent client-side ID-token signature verification. Trust the configured IdP and deploy browser-trusted TLS.
 
-Renewal is demand-driven in the OIDC client; concurrent renewal is coalesced there. Same-identity renewal retains the exact session snapshot/context. A changed issuer/subject, missing credentials, invalid userinfo, or terminal authentication rejection retires the context and requires sign-in. Connectivity failures and resource/userinfo authorization denials do not indiscriminately erase an established session. Errors exposed by the SDK are bounded messages without provider bodies, callback parameters, or credential-bearing causes.
+Renewal is demand-driven. The OIDC client coalesces requests in one instance and can use a winning renewal from another tab. Renewal for the same login retains the exact session snapshot. A replacement login, even for the same User, or sign-out in another tab retires the previous generation without adopting the replacement automatically. A changed issuer/subject, missing credentials, invalid userinfo, or terminal authentication rejection retires the context and requires sign-in. Connectivity failures and resource/userinfo authorization denials do not indiscriminately erase an established session. Errors exposed by the SDK are bounded messages without provider bodies, callback parameters, or credential-bearing causes.
 
-Local sign-out clears this client's credentials and pending transactions, invalidates retained Storage capabilities and connection requests, and notifies listeners **before** provider network work. `signout({ provider: true, redirectUri })` additionally delegates provider logout and returns `providerLogout: 'initiated' | 'failed' | 'not-requested'`. A provider failure cannot undo local termination. Initiating logout is not proof of provider-session termination or token revocation. Already-sent requests/writes are not canceled. No polling, background renewal, reconnect loop, cross-tab synchronization, or remote revocation promise is added.
+Local sign-out clears this client's credentials and pending transactions, invalidates retained Storage capabilities and connection requests, and notifies listeners **before** provider network work. `signout({ provider: true, redirectUri })` additionally delegates provider logout and returns `providerLogout: 'initiated' | 'failed' | 'not-requested'`. A provider failure cannot undo local termination. Initiating logout is not proof of provider-session termination or token revocation. Already-sent requests/writes are not canceled. The session does not poll or renew in the background. Sign-out does not guarantee remote revocation.
 
 ## Persistence and redirect continuity
 
 The SDK explicitly uses the OIDC client's `local` policy: access/refresh tokens and pending state-bound PKCE verifiers persist in localStorage across full-page authorization redirects and reloads. A new runtime can consume the pending transaction once. Cache namespaces bind the immutable IdP base, optional preprovisioned OAuth Client ID, redirect URI, and registration metadata (including Application). Issued IDs persist separately inside that same namespace across reload/refresh and local sign-out; acquiring an ID does not change the cache namespace. One client clearing its state does not purge other clients. Unsafe old authority-only keys are ignored, not read or migrated; users must sign in again. Old plaintext legacy entries can be removed manually through browser site-data controls.
 
-Browser storage must be available for this redirect policy. Credentials are plaintext to same-origin JavaScript and exposed to XSS, browser extensions, and local inspection; this is not a secure vault or an encrypted token store. No decrypted secrets or secret mutations are stored there. OIDC's separate memory mode does not persist credentials and cannot continue a full-page redirect in a new runtime. If browser storage removal fails, the instance and visible authentication still retire, but sign-out reports a bounded error requiring browser site-data cleanup; persisted deletion cannot be claimed. Local sign-out cannot establish deletion of data by the provider or defeat a compromised browser.
+Browser storage must be available for this redirect policy. Credentials are plaintext to same-origin JavaScript and exposed to XSS, browser extensions, and local inspection; this is not a secure vault or an encrypted token store. No decrypted secrets or secret mutations are stored there. OIDC's separate memory mode does not persist credentials and cannot continue a full-page redirect in a new runtime. Sign-out writes a scoped, non-secret marker before removing credentials. If removal fails, the SDK reports incomplete sign-out and the marker blocks restore after reload. Retry `signout()` to complete cleanup without clearing site data or deleting local databases. If the browser blocks both writes and removals, the current session still stops but the SDK cannot record sign-out durably. Local sign-out cannot establish deletion of data by the provider or defeat a compromised browser.
+
+## Named SQL sync
+
+After authentication and app consent, call `sdk.attachSqlDatabase({ database, name, records, validate, onStatus, onLocalChange })`. The name is the exact Storage key in the verified User/Application namespace. This interface does not resolve retired keys or migrate Resources. The sync package owns exchange, local commit and reconnect wakeups. The app owns its data format and the open database handle.
+
+The returned `detach()` stops and awaits the attachment without signing out or closing the database. Await it before closing the database. An attachment does not follow another login. Status and local change notifications do not expose credentials or Resource IDs.
 
 ## Context-bound Storage and ownership
 

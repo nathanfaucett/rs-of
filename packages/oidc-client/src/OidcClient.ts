@@ -226,13 +226,23 @@ export class OidcClient<
     return `${this.tokenStoragePrefix}:response`;
   }
 
-  /** Detect a cross-tab change to this client's stored tokens, including storage.clear(). */
+  private getCleanupStorageKey(): string {
+    return `${this.tokenStoragePrefix}:cleanup`;
+  }
+
+  get credentialCleanupPending(): boolean {
+    return this.getStorage()?.getItem(this.getCleanupStorageKey())?.startsWith("pending:") ?? false;
+  }
+
+  /** Detect a cross-tab change to this client's credential state, including storage.clear(). */
   isStoredTokenEvent(event: StorageEvent): boolean {
     const storage = this.getStorage();
     return (
       storage !== null &&
       event.storageArea === storage &&
-      (event.key === null || event.key === this.getTokenStorageKey())
+      (event.key === null ||
+        event.key === this.getTokenStorageKey() ||
+        event.key === this.getCleanupStorageKey())
     );
   }
 
@@ -256,7 +266,7 @@ export class OidcClient<
       return null;
     }
     const value = storage.getItem(this.getTokenStorageKey());
-    if (!value) {
+    if (!value || this.credentialCleanupPending) {
       return null;
     }
     try {
@@ -271,7 +281,7 @@ export class OidcClient<
     this.rememberTokenResponse(this.normalizeTokenResponse(tokenResponse));
   }
 
-  clearStoredTokenResponse(): void {
+  clearStoredTokenResponse(options: { durable?: boolean } = {}): void {
     this.identityContext += 1;
     this.sessionGeneration += 1;
     this.tokenResponse = null;
@@ -282,11 +292,25 @@ export class OidcClient<
         throw new Error("Cannot clear credentials: browser storage is unavailable");
       return;
     }
+    const cleanupKey = this.getCleanupStorageKey();
+    let fence: string | undefined;
+    if (options.durable) {
+      try {
+        const id = crypto.randomUUID();
+        storage.setItem(cleanupKey, `pending:${id}`);
+        fence = id;
+      } catch {
+        // If writes are blocked, removal may still succeed.
+      }
+    }
     storage.removeItem(this.getTokenStorageKey());
     for (let index = storage.length - 1; index >= 0; index--) {
       const key = storage.key(index);
       if (key?.startsWith(`${this.pkceStoragePrefix}:`)) storage.removeItem(key);
     }
+    // Keep a non-secret fence so a callback started before sign-out cannot commit later.
+    if (fence) storage.setItem(cleanupKey, `done:${fence}`);
+    else if (options.durable && this.credentialCleanupPending) storage.removeItem(cleanupKey);
   }
 
   private rememberPkceVerifier(state: string, codeVerifier: string): void {
@@ -593,9 +617,11 @@ export class OidcClient<
     loginState: string | undefined;
   }> {
     const context = this.identityContext;
+    signal?.throwIfAborted();
+    const loginState = this.getStoredTokenResponse()?.state;
     const active = () => {
       signal?.throwIfAborted();
-      if (context !== this.identityContext)
+      if (context !== this.identityContext || loginState !== this.getStoredTokenResponse()?.state)
         throw new OidcClientError(
           "NO_ACCESS_TOKEN",
           "Session changed during identity establishment"
@@ -603,10 +629,17 @@ export class OidcClient<
     };
     for (;;) {
       active();
-      const token = await this.getAccessToken();
+      const snapshot = JSON.stringify(this.getStoredTokenResponse());
+      let token: string;
+      try {
+        token = await this.getAccessToken();
+      } catch (error) {
+        active();
+        if (snapshot !== JSON.stringify(this.getStoredTokenResponse())) continue;
+        throw error;
+      }
       active();
       const generation = this.sessionGeneration;
-      const loginState = this.getStoredTokenResponse()?.state;
       const stale = () => {
         active();
         const stored = this.getStoredTokenResponse();
@@ -750,6 +783,14 @@ export class OidcClient<
 
     this.identityContext += 1;
     const generation = ++this.sessionGeneration;
+    const storage = this.getStorage();
+    const login = this.getStoredTokenResponse()?.state;
+    const fence = storage?.getItem(this.getCleanupStorageKey());
+    const active = () =>
+      generation === this.sessionGeneration &&
+      !this.credentialCleanupPending &&
+      fence === storage?.getItem(this.getCleanupStorageKey()) &&
+      login === this.getStoredTokenResponse()?.state;
     const config = await this.getOidcConfiguration();
     const callbackIssuer = this.readCallbackParam(queryParams, hashParams, "iss");
     const callbackClientId = this.readCallbackParam(queryParams, hashParams, "client_id");
@@ -778,11 +819,9 @@ export class OidcClient<
       ...json,
       state: callbackState ?? json.state,
     });
-    if (generation !== this.sessionGeneration)
-      throw new OidcClientError("NO_ACCESS_TOKEN", "Session ended during callback");
+    if (!active()) throw new OidcClientError("NO_ACCESS_TOKEN", "Session ended during callback");
     await this.verifyProjectClient(clientId, tokenResponse.access_token);
-    if (generation !== this.sessionGeneration)
-      throw new OidcClientError("NO_ACCESS_TOKEN", "Session ended during callback");
+    if (!active()) throw new OidcClientError("NO_ACCESS_TOKEN", "Session ended during callback");
     if (onboarding || clientId !== knownClientId)
       this.rememberIssuedClient(clientId, config.issuer);
     this.rememberTokenResponse(tokenResponse);

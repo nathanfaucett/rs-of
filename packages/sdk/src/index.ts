@@ -15,7 +15,16 @@ import {
   type StorageConnection,
 } from "@ofsdk/storage-client";
 
+import type { watchSqlNamedSync } from "@ofsdk/sync-sdk/browser";
+
 import { ContextSocket } from "./storage.js";
+
+export type { SqlNamedSyncStatus } from "@ofsdk/sync-sdk/browser";
+
+export type AttachSqlDatabaseOptions = Omit<
+  Parameters<typeof watchSqlNamedSync>[3],
+  "databaseName" | "creationKey" | "signal"
+> & { database: Parameters<typeof watchSqlNamedSync>[0] };
 
 export type StorageAccess = Readonly<
   Pick<
@@ -55,6 +64,7 @@ export type Session = Readonly<{
   status: "initializing" | "unauthenticated" | "authenticated" | "ended" | "disposed";
   identity?: Identity;
   generation: number;
+  userEmail?: string;
 }>;
 
 export class ApplicationSdk {
@@ -69,6 +79,10 @@ export class ApplicationSdk {
   #epoch = 0;
   #controller = new AbortController();
   #restore: Promise<void> | undefined;
+  #loginState: string | undefined;
+  readonly #storageChanged = (event: StorageEvent) => {
+    if (this.#oidc.isStoredTokenEvent(event)) this.#checkStoredLogin();
+  };
   constructor(options: SdkOptions) {
     this.#options = structuredClone({ ...options, fetch: undefined });
     this.#fetch = options.fetch;
@@ -85,6 +99,7 @@ export class ApplicationSdk {
       ...(options.fetch ? { fetch: options.fetch } : {}),
       disableNativeRequests: options.disableNativeRequests ?? false,
     });
+    if (typeof window !== "undefined") window.addEventListener("storage", this.#storageChanged);
   }
   get session(): Session {
     return this.#session;
@@ -97,15 +112,31 @@ export class ApplicationSdk {
       this.#listeners.delete(listener);
     };
   }
-  #publish(status: Session["status"], identity?: Identity) {
+  #publish(
+    status: Session["status"],
+    identity?: Identity,
+    userEmail?: string,
+    beforeNotify?: () => void
+  ) {
     this.#session = Object.freeze({
       status,
-      identity: identity ?? undefined,
+      identity,
+      ...(userEmail !== undefined && { userEmail }),
       generation: this.#epoch,
     } as Session);
-    for (const listener of this.#listeners) listener(this.#session);
+    try {
+      beforeNotify?.();
+    } finally {
+      for (const listener of this.#listeners) listener(this.#session);
+    }
+  }
+  #checkStoredLogin() {
+    if (this.#session.status !== "authenticated") return;
+    const stored = this.#oidc.getStoredTokenResponse();
+    if (!stored || stored.state !== this.#loginState) this.#retire("ended");
   }
   #active(epoch = this.#epoch) {
+    if (epoch === this.#epoch) this.#checkStoredLogin();
     if (
       epoch !== this.#epoch ||
       this.#session.status === "disposed" ||
@@ -126,9 +157,12 @@ export class ApplicationSdk {
     const response = (error as { response?: Response } | null)?.response;
     return response?.status === 401 || response?.status === 400;
   }
-  async #identity(epoch: number) {
+  async #identity(epoch: number, signal = this.#controller.signal) {
+    this.#active(epoch);
+    const loginState = this.#oidc.getStoredTokenResponse()?.state;
     try {
-      const verified = await this.#oidc.getVerifiedIdentity();
+      const verified = await this.#oidc.getVerifiedIdentity(signal);
+      signal.throwIfAborted();
       this.#active(epoch);
       const clientId = this.#oidc.registeredClientId;
       if (!clientId) throw new Error("Missing issued OAuth Client ID");
@@ -148,22 +182,34 @@ export class ApplicationSdk {
         this.#end("ended");
         throw new Error("Identity changed; sign in again");
       }
-      if (!old) this.#publish("authenticated", identity);
+      if (!old) {
+        this.#loginState = verified.loginState;
+        const { email } = verified.userInfo;
+        this.#publish("authenticated", identity, typeof email === "string" ? email : undefined);
+      }
       this.#active(epoch);
       return verified.accessToken;
     } catch (error) {
-      if (epoch === this.#epoch && this.#terminal(error)) this.#end("ended");
+      if (epoch === this.#epoch && !signal.aborted) {
+        this.#checkStoredLogin();
+        if (epoch === this.#epoch) {
+          if (this.#oidc.getStoredTokenResponse()?.state !== loginState) this.#retire("ended");
+          else if (this.#terminal(error)) this.#end("ended");
+        }
+      }
       throw new Error("Unable to establish authenticated identity");
     }
   }
-  restore(): Promise<void> {
+  async restore(): Promise<void> {
+    this.#requireCleanup();
+    this.#checkStoredLogin();
+    if (this.#session.status === "ended") return;
     this.#active();
     if (!this.#restore) {
       const epoch = this.#epoch;
       this.#restore = (async () => {
         if (!this.#oidc.getStoredTokenResponse()) {
-          if (this.#session.status === "authenticated") this.#end("ended");
-          else this.#publish("unauthenticated");
+          this.#publish("unauthenticated");
           return;
         }
         await this.#identity(epoch);
@@ -174,26 +220,38 @@ export class ApplicationSdk {
     return this.#restore;
   }
   async handleSigninCallback(url: URL): Promise<void> {
-    this.#active();
-    const epoch = ++this.#epoch;
-    this.#controller.abort();
-    this.#controller = new AbortController();
-    this.#publish("initializing");
+    this.#beginSignin();
+    this.#retire("initializing");
+    const epoch = this.#epoch;
+    let completedState: string | undefined;
     try {
-      if (!(await this.#oidc.handleSigninCallback(url)))
-        throw new Error("Missing authorization code");
+      const response = await this.#oidc.handleSigninCallback(url);
+      if (!response) throw new Error("Missing authorization code");
+      completedState = response.state;
+      if (this.#oidc.getStoredTokenResponse()?.state !== completedState)
+        throw new Error("Login was replaced");
       this.#active(epoch);
       await this.#identity(epoch);
     } catch {
       if (epoch === this.#epoch && this.#session.status !== "authenticated") {
-        this.#oidc.clearStoredTokenResponse();
+        const current = this.#oidc.getStoredTokenResponse()?.state;
+        if (completedState !== undefined && current === completedState) {
+          try {
+            this.#oidc.clearStoredTokenResponse({ durable: true });
+          } catch {
+            this.#retire("ended");
+            throw new Error(
+              "Sign-in callback failed and credential cleanup is incomplete. Retry sign-out."
+            );
+          }
+        }
         this.#publish("unauthenticated");
       }
       throw new Error("Sign-in callback could not be completed");
     }
   }
   async getAuthorizationUrl(options?: SigninOptions): Promise<URL> {
-    this.#active();
+    this.#beginSignin();
     const epoch = this.#epoch;
     try {
       const url = await this.#oidc.getAuthorizationUrl(options);
@@ -204,7 +262,7 @@ export class ApplicationSdk {
     }
   }
   async signin(options?: SigninOptions): Promise<void> {
-    this.#active();
+    this.#beginSignin();
     try {
       await this.#oidc.signin(options);
     } catch {
@@ -212,12 +270,99 @@ export class ApplicationSdk {
     }
   }
   async startRegistration(options?: RegistrationOptions): Promise<void> {
-    this.#active();
+    this.#beginSignin();
     try {
       await this.#oidc.startRegistration(options);
     } catch {
       throw new Error("Unable to start registration");
     }
+  }
+  /** Synchronize a caller-owned database for the current login only. */
+  attachSqlDatabase({
+    database,
+    name,
+    records,
+    validate,
+    onStatus,
+    onLocalChange,
+  }: AttachSqlDatabaseOptions): { detach(): Promise<void> } {
+    this.#active();
+    const { identity } = this.#session;
+    const loginState = this.#loginState;
+    if (!identity || !loginState) throw new Error("Sign in before attaching a SQL database");
+    if (!name.trim()) throw new Error("A database name is required");
+    const epoch = this.#epoch;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([this.#controller.signal, controller.signal]);
+    const requireActive = () => {
+      signal.throwIfAborted();
+      this.#active(epoch);
+    };
+    const checkActive = () => {
+      try {
+        requireActive();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const storage = this.#options.storageBaseUrl;
+    const token = this.#tokenProvider();
+    const client = new StorageClient({
+      idpBaseUrl: this.#options.idpBaseUrl,
+      storageBaseUrl: storage,
+      clientId: identity.clientId,
+      async bearerToken(attempt) {
+        requireActive();
+        const value = await token(attempt ? AbortSignal.any([signal, attempt]) : signal);
+        requireActive();
+        return value;
+      },
+      fetch: (input, init) => {
+        requireActive();
+        return (this.#fetch ?? fetch)(input, { ...init, credentials: "omit", redirect: "error" });
+      },
+    });
+    const started = import("@ofsdk/sync-sdk/browser")
+      .then(({ watchSqlNamedSync }) => {
+        if (!checkActive()) return;
+        return watchSqlNamedSync(
+          database,
+          { ...identity, storage, loginState, checkActive },
+          client,
+          {
+            creationKey: name,
+            databaseName: name,
+            name,
+            records,
+            validate,
+            signal,
+            onStatus(next) {
+              if (!checkActive()) return;
+              onStatus?.(
+                next.status === "error"
+                  ? { status: "error", error: new Error("SQL sync failed") }
+                  : { status: next.status }
+              );
+            },
+            onLocalChange() {
+              if (checkActive()) onLocalChange?.();
+            },
+          }
+        );
+      })
+      .catch(() => {
+        if (checkActive())
+          onStatus?.({ status: "error", error: new Error("Could not start SQL sync") });
+      });
+    let closing: Promise<void> | undefined;
+    return {
+      detach() {
+        controller.abort();
+        closing ??= started.then((watch) => watch?.close());
+        return closing;
+      },
+    };
   }
   storage(): StorageAccess {
     this.#active();
@@ -233,7 +378,10 @@ export class ApplicationSdk {
       storageBaseUrl: this.#options.storageBaseUrl,
       clientId: this.#session.identity.clientId,
       bearerToken: this.#tokenProvider(),
-      ...(this.#fetch ? { fetch: this.#fetch } : {}),
+      fetch: (input, init) => {
+        active();
+        return (this.#fetch ?? fetch)(input, init);
+      },
     });
     async function result<T>(pending: () => Promise<T>): Promise<T> {
       active();
@@ -283,27 +431,51 @@ export class ApplicationSdk {
       },
     });
   }
-  #tokenProvider(): () => Promise<string> {
+  #tokenProvider(): (signal?: AbortSignal) => Promise<string> {
     this.#active();
     if (this.#session.status !== "authenticated") throw new Error("Sign in before using Storage");
     const epoch = this.#epoch;
-    return async () => {
+    const contextSignal = this.#controller.signal;
+    return async (signal) => {
       this.#active(epoch);
-      const token = await this.#identity(epoch);
+      const token = await this.#identity(
+        epoch,
+        signal ? AbortSignal.any([signal, contextSignal]) : contextSignal
+      );
       this.#active(epoch);
       return token;
     };
   }
-  #end(status: "ended" | "disposed") {
-    ++this.#epoch;
-    this.#controller.abort();
-    try {
-      this.#oidc.clearStoredTokenResponse();
-    } catch {
-      throw new Error("Unable to remove persisted credentials; clear browser site data");
-    } finally {
-      this.#publish(status);
+  #requireCleanup() {
+    if (this.#oidc.credentialCleanupPending) {
+      if (this.#session.status !== "disposed" && this.#session.status !== "ended")
+        this.#retire("ended");
+      throw new Error("Sign-out is incomplete. Retry sign-out before signing in.");
     }
+  }
+  #beginSignin() {
+    this.#requireCleanup();
+    if (this.#session.status === "ended") this.#retire("unauthenticated");
+    this.#active();
+  }
+  #retire(status: Session["status"], cleanup?: () => void) {
+    ++this.#epoch;
+    this.#loginState = undefined;
+    const previous = this.#controller;
+    this.#controller = new AbortController();
+    this.#publish(status, undefined, undefined, () => {
+      previous.abort();
+      cleanup?.();
+    });
+  }
+  #end(status: "ended" | "disposed") {
+    this.#retire(status, () => {
+      try {
+        this.#oidc.clearStoredTokenResponse({ durable: true });
+      } catch {
+        throw new Error("Sign-out is incomplete. Check browser storage and retry sign-out.");
+      }
+    });
   }
   async signout(
     options: { provider?: boolean; redirectUri?: string } = {}
@@ -320,10 +492,19 @@ export class ApplicationSdk {
   }
   dispose(): void {
     if (this.#session.status === "disposed") return;
+    if (typeof window !== "undefined") window.removeEventListener("storage", this.#storageChanged);
     try {
-      this.#end("disposed");
+      this.#checkStoredLogin();
+      if (this.#session.status === "ended") this.#retire("disposed");
+      else this.#end("disposed");
     } finally {
       this.#listeners.clear();
     }
   }
 }
+
+export {
+  type BrowserApplicationSdkOptions,
+  createBrowserApplicationSdk,
+  NodeSetupRequiredError,
+} from "./browser.js";
