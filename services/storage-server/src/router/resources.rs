@@ -1,8 +1,10 @@
-use of_model::server::storage::resources::CreateResourceRequest;
 use of_model::server::storage::resources::DatabaseDetailResponse;
 use of_model::server::storage::resources::EnsureDatabaseRequest;
 use of_model::server::storage::resources::FileSystemDetailResponse;
 use of_model::server::storage::resources::FileSystemResourceResponse;
+use of_model::server::storage::resources::{
+    CreateResourceRequest, StorageInventoryEntry, StorageInventoryQuery, StorageInventoryResponse,
+};
 use std::sync::Arc;
 
 use axum::{
@@ -14,7 +16,14 @@ use axum::{
 use file_system::resource::FileSystemId;
 use file_system::resource::FileSystemResource;
 use iroh::EndpointId;
+use of_model::contract::{
+    principal_type::PrincipalType, token_type::TokenType, token_use::TokenUse,
+};
 use of_model::id::Id;
+use of_model::idp::contract::permission_evaluation::{
+    IdentityAction, IdentityResource, MANAGEMENT_APPLICATION_URI, PermissionEvaluationRequest,
+    PermissionSubject, PermissionTarget,
+};
 use of_model::storage::database_resource::DatabaseId;
 use of_model::storage::database_resource::DatabaseResource;
 use storage_service::scoped_file_system::ScopedFileSystemRuntime;
@@ -111,6 +120,7 @@ pub fn resource_router(
         file_systems,
     };
     let mut router = Router::new()
+        .route("/storage/catalog/resources", get(list_storage_inventory))
         .route("/storage/databases/ensure", post(ensure_database))
         .route(
             "/storage/databases/by-creation-key",
@@ -271,6 +281,170 @@ pub async fn create_database(
         })?;
     authorize_response(&state, &headers, &scope, "storage:databases", true).await?;
     Ok((StatusCode::CREATED, Json(resource)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/storage/catalog/resources",
+    params(StorageInventoryQuery),
+    responses(
+        (status = 200, description = "Paginated Storage Resource metadata", body = StorageInventoryResponse),
+        (status = 400, description = "Invalid selectors or page bounds"),
+        (status = 401, description = "Invalid Management session"),
+        (status = 403, description = "Storage inventory permission denied"),
+        (status = 503, description = "Identity, Management, or Storage service unavailable")
+    ),
+    security(("authorization" = [])),
+    tag = "resources"
+)]
+pub async fn list_storage_inventory(
+    State(state): State<ResourceState>,
+    headers: HeaderMap,
+    Query(query): Query<StorageInventoryQuery>,
+) -> Result<Json<StorageInventoryResponse>, StatusCode> {
+    const MAX_LIMIT: u32 = 100;
+    if query.user_id.is_nil()
+        || query.application_id.is_nil()
+        || query.limit == 0
+        || query.limit > MAX_LIMIT
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let token = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|token| !token.is_empty())
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let idp_client = state
+        .router
+        .idp_client
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let response = idp_client
+        .inspect_identity(token)
+        .await
+        .map_err(|error| match error {
+            crate::IdpIntrospectionError::InvalidToken => StatusCode::UNAUTHORIZED,
+            crate::IdpIntrospectionError::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+        })?;
+    let claims = response.claims;
+    let actor = claims
+        .sub
+        .parse::<Id>()
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    if claims.r#type != TokenType::Bearer
+        || claims.r#use != TokenUse::Access
+        || claims.principal_type != PrincipalType::User
+        || claims.aud != MANAGEMENT_APPLICATION_URI
+        || response.application_id
+            != state
+                .router
+                .management_application_id
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+                .to_string()
+        || claims.nbf > unix_time_seconds()
+        || claims.exp <= unix_time_seconds()
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let management = state
+        .router
+        .management_service
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let allowed = management
+        .evaluate_permission(&PermissionEvaluationRequest {
+            request_id: Id::now_v7(),
+            subject: PermissionSubject::User { id: actor },
+            action: IdentityAction::StorageCatalogRead,
+            target: PermissionTarget::Installation {
+                resource: IdentityResource::StorageCatalog,
+            },
+        })
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !allowed {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let scope = StorageNamespace {
+        user_sub: query.user_id.to_string(),
+        application_id: query.application_id,
+    };
+    let mut resources = state
+        .databases
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+        .inventory(&scope)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .into_iter()
+        .map(|(resource, kv_enabled)| StorageInventoryEntry {
+            id: resource.id.to_string(),
+            name: resource.name,
+            resource_type: "sql",
+            capabilities: if kv_enabled == Some(true) {
+                vec!["sql", "kv"]
+            } else {
+                vec!["sql"]
+            },
+            kv_status: Some(match kv_enabled {
+                Some(true) => "available",
+                Some(false) => "not_enabled",
+                None => "unknown",
+            }),
+        })
+        .collect::<Vec<_>>();
+    resources.extend(
+        state
+            .file_systems
+            .as_ref()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+            .list_registered_resources(&scope)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .into_iter()
+            .map(|resource| StorageInventoryEntry {
+                id: resource.id.as_uuid().to_string(),
+                name: resource.name,
+                resource_type: "filesystem",
+                capabilities: vec!["filesystem"],
+                kv_status: None,
+            }),
+    );
+    resources.sort_by(|left, right| {
+        left.id
+            .cmp(&right.id)
+            .then_with(|| left.resource_type.cmp(right.resource_type))
+    });
+    let still_allowed = management
+        .evaluate_permission(&PermissionEvaluationRequest {
+            request_id: Id::now_v7(),
+            subject: PermissionSubject::User { id: actor },
+            action: IdentityAction::StorageCatalogRead,
+            target: PermissionTarget::Installation {
+                resource: IdentityResource::StorageCatalog,
+            },
+        })
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !still_allowed {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let start = usize::try_from(query.offset).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let limit = usize::try_from(query.limit).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let mut page = resources
+        .into_iter()
+        .skip(start)
+        .take(limit + 1)
+        .collect::<Vec<_>>();
+    let has_more = page.len() > limit;
+    page.truncate(limit);
+    Ok(Json(StorageInventoryResponse {
+        items: page,
+        offset: query.offset,
+        limit: query.limit,
+        has_more,
+    }))
 }
 
 #[utoipa::path(
@@ -657,6 +831,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inventory_requires_both_selectors_and_a_bounded_limit() {
+        for uri in [
+            "/storage/catalog/resources",
+            "/storage/catalog/resources?user_id=00000000-0000-0000-0000-000000000001&application_id=00000000-0000-0000-0000-000000000002&limit=101",
+        ] {
+            let response = router()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .method("GET")
+                        .body(Body::empty())
+                        .expect("valid request"),
+                )
+                .await
+                .expect("router response");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
     async fn fails_closed_when_idp_client_is_not_configured() {
         let response = router()
             .oneshot(
@@ -671,6 +865,12 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
+}
+
+fn unix_time_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs().min(i64::MAX as u64) as i64)
 }
 
 fn file_system_response(resource: FileSystemResource) -> FileSystemResourceResponse {

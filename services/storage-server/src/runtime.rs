@@ -4,7 +4,12 @@ use axum::Router;
 use db::adapters::EmbeddedDatabase;
 use iroh::{EndpointId, SecretKey};
 use iroh_chain::Server;
-use management_service::service::MANAGEMENT_APPLICATION_URI;
+use management_service::{
+    ManagementService,
+    ofdb::{DbPermissionRepo, DbRoleRepo},
+    service::MANAGEMENT_APPLICATION_URI,
+};
+use of_model::id::Id;
 use storage_service::{
     database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
 };
@@ -89,12 +94,62 @@ impl StorageRuntime {
 /// Returns an error for mismatched injected state or owner initialization failure.
 pub async fn build_local_runtime(
     data_dir: &Path,
+    port: u16,
+    idp_base: &str,
+    device_base: &str,
+    db: Option<Arc<ofdb_sql::Database>>,
+    shared_storage: Option<btree_redb::SharedDatabase>,
+    http_client: Option<reqwest::Client>,
+) -> io::Result<StorageRuntime> {
+    build_local_runtime_inner(
+        data_dir,
+        port,
+        idp_base,
+        device_base,
+        db,
+        shared_storage,
+        http_client,
+        None,
+    )
+    .await
+}
+
+/// Builds local Storage with the Management policy used by the seeded test composition.
+///
+/// # Errors
+/// Returns an error for mismatched injected state or owner initialization failure.
+pub async fn build_local_runtime_with_management(
+    data_dir: &Path,
+    port: u16,
+    idp_base: &str,
+    device_base: &str,
+    db: Option<Arc<ofdb_sql::Database>>,
+    shared_storage: Option<btree_redb::SharedDatabase>,
+    http_client: Option<reqwest::Client>,
+    management_application_id: Id,
+) -> io::Result<StorageRuntime> {
+    build_local_runtime_inner(
+        data_dir,
+        port,
+        idp_base,
+        device_base,
+        db,
+        shared_storage,
+        http_client,
+        Some(management_application_id),
+    )
+    .await
+}
+
+async fn build_local_runtime_inner(
+    data_dir: &Path,
     _port: u16,
     idp_base: &str,
     device_base: &str,
     db: Option<Arc<ofdb_sql::Database>>,
     shared_storage: Option<btree_redb::SharedDatabase>,
     http_client: Option<reqwest::Client>,
+    management_application_id: Option<Id>,
 ) -> io::Result<StorageRuntime> {
     let (client, storage) = match (db, shared_storage) {
         (Some(database), Some(storage)) => (database.client(), storage),
@@ -134,12 +189,21 @@ pub async fn build_local_runtime(
         ),
         None => (idp, device),
     };
-    let state = RouterState::new(
+    let mut state = RouterState::new(
         format!("{}/storage", idp_base.trim_end_matches("/idp")),
         peer.to_string(),
     )
     .with_idp_client(idp)
     .with_device_client(device);
+    if let Some(application_id) = management_application_id {
+        state = state.with_management_policy(
+            ManagementService::new(
+                DbPermissionRepo::new(client.clone()),
+                DbRoleRepo::new(client.clone()),
+            ),
+            application_id,
+        );
+    }
     build_runtime_inner(
         state,
         data_dir,

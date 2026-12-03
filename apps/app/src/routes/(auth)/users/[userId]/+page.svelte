@@ -10,6 +10,7 @@
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
     import Modal from "$lib/common/components/Modal.svelte";
+    import StorageInventory from "$lib/common/components/StorageInventory.svelte";
     import {
         type Consent,
         idpAdministration,
@@ -346,6 +347,8 @@
             </p>
             <p class="mb-0"><strong>Locale:</strong> {user.locale ?? "-"}</p>
         </Card>
+
+        <StorageInventory initialUserId={user.sub} />
 
         <UserSecurity {user} />
 

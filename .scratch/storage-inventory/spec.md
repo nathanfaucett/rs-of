@@ -1,6 +1,7 @@
 # Storage inventory in Management
 
 Status: ready-for-agent
+Work status: complete
 
 ## Problem Statement
 
@@ -51,4 +52,4 @@ Add a read-only **Storage** view to the Management Application. Open it from an 
 
 - This advances [M3: User/resource administration](../../docs/goal.md#m3--two-device-offline-use-and-administration), with the KV catalog work limited to inventory. It does not depend on broader Storage administration.
 - Dependencies: the Management Application identity and policy, the existing IdP User and Application selectors, and authoritative Storage catalog reads. KV metadata support is a delivery requirement, not a claim about the current public contract.
-- Current evidence: the public Storage contract has namespace-scoped database and filesystem lists, but no standalone KV list. The native database runtime opens KV under the same database Resource ID. No implementation or qualification runs were performed for this specification.
+- Current evidence: Storage catalogs SQL databases and filesystems by Resource Namespace. Native KV shares the database Resource ID; the inventory records KV evidence on that catalog entry and reports unknown for legacy rows. The Management Application exposes an explicit policy upgrade for retained Installations. The Management browser flow and focused owner tests cover the inventory and upgrade behavior.

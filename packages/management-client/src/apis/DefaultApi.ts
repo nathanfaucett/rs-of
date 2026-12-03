@@ -740,6 +740,29 @@ export interface DefaultApiInterface {
   ): Promise<RoleResponse>;
 
   /**
+   * Creates request options for upgradeStorageCatalogPermission without sending the request
+   * @throws {RequiredError}
+   * @memberof DefaultApiInterface
+   */
+  upgradeStorageCatalogPermissionRequestOpts(): Promise<runtime.RequestOpts>;
+
+  /**
+   *
+   * @param {*} [options] Override http request option.
+   * @throws {RequiredError}
+   * @memberof DefaultApiInterface
+   */
+  upgradeStorageCatalogPermissionRaw(
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<void>>;
+
+  /**
+   */
+  upgradeStorageCatalogPermission(
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<void>;
+
+  /**
    * Creates request options for version without sending the request
    * @throws {RequiredError}
    * @memberof DefaultApiInterface
@@ -1926,6 +1949,52 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
   ): Promise<RoleResponse> {
     const response = await this.updateRoleRaw(requestParameters, initOverrides);
     return await response.value();
+  }
+
+  /**
+   * Creates request options for upgradeStorageCatalogPermission without sending the request
+   */
+  async upgradeStorageCatalogPermissionRequestOpts(): Promise<runtime.RequestOpts> {
+    const queryParameters: any = {};
+
+    const headerParameters: runtime.HTTPHeaders = {};
+
+    if (this.configuration && this.configuration.accessToken) {
+      const token = this.configuration.accessToken;
+      const tokenString = await token("authorization", []);
+
+      if (tokenString) {
+        headerParameters["Authorization"] = `Bearer ${tokenString}`;
+      }
+    }
+
+    let urlPath = `/upgrades/storage-catalog`;
+
+    return {
+      path: urlPath,
+      method: "POST",
+      headers: headerParameters,
+      query: queryParameters,
+    };
+  }
+
+  /**
+   */
+  async upgradeStorageCatalogPermissionRaw(
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<void>> {
+    const requestOptions = await this.upgradeStorageCatalogPermissionRequestOpts();
+    const response = await this.request(requestOptions, initOverrides);
+
+    return new runtime.VoidApiResponse(response);
+  }
+
+  /**
+   */
+  async upgradeStorageCatalogPermission(
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<void> {
+    await this.upgradeStorageCatalogPermissionRaw(initOverrides);
   }
 
   /**

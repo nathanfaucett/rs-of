@@ -38,6 +38,32 @@ pub async fn build_seeded_router(
     storage: Option<btree_redb::SharedDatabase>,
     users: &[(String, String)],
 ) -> io::Result<Router> {
+    build_seeded_router_with_management_application(
+        data_dir,
+        base,
+        origin,
+        password_manager_origin,
+        db,
+        storage,
+        users,
+    )
+    .await
+    .map(|(router, _)| router)
+}
+
+/// Builds the seeded IdP fixture and returns its Management Application identity.
+///
+/// # Errors
+/// Returns an error if the fixture database, signer, or registrations cannot be initialized.
+pub async fn build_seeded_router_with_management_application(
+    data_dir: &std::path::Path,
+    base: &str,
+    origin: &str,
+    password_manager_origin: Option<&str>,
+    db: Option<Arc<ofdb_sql::Database>>,
+    storage: Option<btree_redb::SharedDatabase>,
+    users: &[(String, String)],
+) -> io::Result<(Router, Option<Id>)> {
     std::fs::create_dir_all(data_dir)?;
     let directory = std::fs::canonicalize(data_dir)?;
     let data_dir = directory.as_path();
@@ -83,7 +109,7 @@ pub async fn build_seeded_router(
     let permissions = LocalPermissions::new(engine.clone());
     let keys = PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?;
     let state = build_state_with_keys(&config, engine, None, None, Some(permissions), keys).await?;
-    seed(&state, origin, password_manager_origin).await?;
+    let management_application = seed(&state, origin, password_manager_origin).await?;
     for (username, password) in users {
         let user = of_model::id::Id::new_v5(
             &of_model::id::Id::NAMESPACE_URL,
@@ -91,7 +117,7 @@ pub async fn build_seeded_router(
         );
         seed_user(&state, user, username, password).await?;
     }
-    Ok(openapi_router(state, "/idp").into())
+    Ok((openapi_router(state, "/idp").into(), management_application))
 }
 
 async fn signer(
@@ -136,7 +162,7 @@ async fn seed(
     state: &RouterState,
     origin: &str,
     password_manager_origin: Option<&str>,
-) -> io::Result<()> {
+) -> io::Result<Option<Id>> {
     let oauth = &state.oauth2_service;
     let user = Id::new_v5(&Id::NAMESPACE_URL, b"of:local:admin");
     seed_user(state, user, "admin@local.test", "password").await?;
@@ -305,11 +331,14 @@ async fn seed(
         .application_id_for_uri(MANAGEMENT_UI_APPLICATION_URI)
         .await
     {
-        Ok(application) => provision_initial_operator(&state.engine, user, application)
-            .await
-            .map_err(io::Error::other),
+        Ok(application) => {
+            provision_initial_operator(&state.engine, user, application)
+                .await
+                .map_err(io::Error::other)?;
+            Ok(Some(application))
+        }
         Err(error) if error.error == of_model::idp::contract::error_code::ErrorCode::NotFound => {
-            Ok(())
+            Ok(None)
         }
         Err(error) => Err(io::Error::other(format!("{error:?}"))),
     }

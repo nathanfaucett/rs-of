@@ -33,6 +33,10 @@ import {
   type FileSystemResourceResponse,
   FileSystemResourceResponseFromJSON,
 } from "../models/FileSystemResourceResponse.js";
+import {
+  type StorageInventoryResponse,
+  StorageInventoryResponseFromJSON,
+} from "../models/StorageInventoryResponse.js";
 import * as runtime from "../runtime.js";
 
 export interface CreateDatabaseRequest {
@@ -89,6 +93,25 @@ export interface GetFileSystemRequest {
    * Filesystem resource ID
    */
   filesystemId: string;
+}
+
+export interface ListStorageInventoryRequest {
+  /**
+   *
+   */
+  userId: string;
+  /**
+   *
+   */
+  applicationId: string;
+  /**
+   *
+   */
+  offset?: number | undefined;
+  /**
+   *
+   */
+  limit?: number | undefined;
 }
 
 /**
@@ -367,6 +390,41 @@ export interface ResourcesApiInterface {
   listFileSystems(
     initOverrides?: RequestInit | runtime.InitOverrideFunction
   ): Promise<Array<FileSystemResourceResponse>>;
+
+  /**
+   * Creates request options for listStorageInventory without sending the request
+   * @param {string} userId
+   * @param {string} applicationId
+   * @param {number} [offset]
+   * @param {number} [limit]
+   * @throws {RequiredError}
+   * @memberof ResourcesApiInterface
+   */
+  listStorageInventoryRequestOpts(
+    requestParameters: ListStorageInventoryRequest
+  ): Promise<runtime.RequestOpts>;
+
+  /**
+   *
+   * @param {string} userId
+   * @param {string} applicationId
+   * @param {number} [offset]
+   * @param {number} [limit]
+   * @param {*} [options] Override http request option.
+   * @throws {RequiredError}
+   * @memberof ResourcesApiInterface
+   */
+  listStorageInventoryRaw(
+    requestParameters: ListStorageInventoryRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<StorageInventoryResponse>>;
+
+  /**
+   */
+  listStorageInventory(
+    requestParameters: ListStorageInventoryRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<StorageInventoryResponse>;
 }
 
 /**
@@ -971,6 +1029,89 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
     initOverrides?: RequestInit | runtime.InitOverrideFunction
   ): Promise<Array<FileSystemResourceResponse>> {
     const response = await this.listFileSystemsRaw(initOverrides);
+    return await response.value();
+  }
+
+  /**
+   * Creates request options for listStorageInventory without sending the request
+   */
+  async listStorageInventoryRequestOpts(
+    requestParameters: ListStorageInventoryRequest
+  ): Promise<runtime.RequestOpts> {
+    if (requestParameters["userId"] == null) {
+      throw new runtime.RequiredError(
+        "userId",
+        'Required parameter "userId" was null or undefined when calling listStorageInventory().'
+      );
+    }
+
+    if (requestParameters["applicationId"] == null) {
+      throw new runtime.RequiredError(
+        "applicationId",
+        'Required parameter "applicationId" was null or undefined when calling listStorageInventory().'
+      );
+    }
+
+    const queryParameters: any = {};
+
+    if (requestParameters["userId"] != null) {
+      queryParameters["userId"] = requestParameters["userId"];
+    }
+
+    if (requestParameters["applicationId"] != null) {
+      queryParameters["applicationId"] = requestParameters["applicationId"];
+    }
+
+    if (requestParameters["offset"] != null) {
+      queryParameters["offset"] = requestParameters["offset"];
+    }
+
+    if (requestParameters["limit"] != null) {
+      queryParameters["limit"] = requestParameters["limit"];
+    }
+
+    const headerParameters: runtime.HTTPHeaders = {};
+
+    if (this.configuration && this.configuration.accessToken) {
+      const token = this.configuration.accessToken;
+      const tokenString = await token("authorization", []);
+
+      if (tokenString) {
+        headerParameters["Authorization"] = `Bearer ${tokenString}`;
+      }
+    }
+
+    let urlPath = `/catalog/resources`;
+
+    return {
+      path: urlPath,
+      method: "GET",
+      headers: headerParameters,
+      query: queryParameters,
+    };
+  }
+
+  /**
+   */
+  async listStorageInventoryRaw(
+    requestParameters: ListStorageInventoryRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<StorageInventoryResponse>> {
+    const requestOptions = await this.listStorageInventoryRequestOpts(requestParameters);
+    const response = await this.request(requestOptions, initOverrides);
+
+    return new runtime.JSONApiResponse(response, (jsonValue) =>
+      StorageInventoryResponseFromJSON(jsonValue)
+    );
+  }
+
+  /**
+   */
+  async listStorageInventory(
+    requestParameters: ListStorageInventoryRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<StorageInventoryResponse> {
+    const response = await this.listStorageInventoryRaw(requestParameters, initOverrides);
     return await response.value();
   }
 }

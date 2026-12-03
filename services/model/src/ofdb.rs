@@ -27,6 +27,20 @@ pub async fn up_device(client: &Client) -> Result<(), QueryError> {
 /// Returns an error if the current SQL is invalid or the retained schema is incompatible.
 #[cfg(feature = "ofdb")]
 pub async fn up_storage_catalog(client: &Client) -> Result<(), QueryError> {
+    let schema = client.schema(&["databases"], None).await?;
+    if schema.tables.iter().any(|table| table.name == "databases")
+        && !schema.tables.iter().any(|table| {
+            table.name == "databases"
+                && table
+                    .columns
+                    .iter()
+                    .any(|column| column.name == "kv_enabled")
+        })
+    {
+        client
+            .execute_sql("ALTER TABLE databases ADD COLUMN kv_enabled BOOLEAN", None)
+            .await?;
+    }
     initialize(client, Some("storage_catalog")).await
 }
 
@@ -121,6 +135,57 @@ fn statements(schema: Option<&str>) -> Result<Vec<&'static str>, QueryError> {
         ));
     }
     Ok(statements)
+}
+
+#[cfg(all(test, feature = "ofdb"))]
+mod tests {
+    use super::up_storage_catalog;
+    use ofdb_sql::{Database, QueryParams, Value};
+
+    #[test]
+    fn storage_catalog_upgrade_adds_kv_evidence_without_losing_records() {
+        futures::executor::block_on(async {
+            let database = Database::in_memory();
+            let client = database.client();
+            client
+            .execute_sql(
+                "CREATE TABLE databases (id UUID PRIMARY KEY, owner_subject TEXT NOT NULL, application_id UUID NOT NULL, resource_id UUID NOT NULL, name TEXT, initializing BOOLEAN NOT NULL DEFAULT FALSE, deleted BOOLEAN NOT NULL DEFAULT FALSE); CREATE INDEX databases_scope ON databases (owner_subject, application_id, resource_id)",
+                None,
+            )
+            .await
+            .expect("create retained catalog schema");
+            let application = ofdb_sql::Uuid::now_v7();
+            let resource = ofdb_sql::Uuid::now_v7();
+            client
+            .execute_sql(
+                "INSERT INTO databases (owner_subject, application_id, resource_id, name, initializing, deleted) VALUES ($1, $2, $3, $4, FALSE, FALSE)",
+                Some(&QueryParams::Positional(vec![
+                    Value::Text("owner".into()),
+                    Value::Uuid(application),
+                    Value::Uuid(resource),
+                    Value::Text("retained".into()),
+                ])),
+            )
+            .await
+            .expect("insert retained catalog row");
+
+            for _ in 0..2 {
+                up_storage_catalog(&client)
+                    .await
+                    .expect("upgrade retained catalog schema idempotently");
+            }
+            let rows = client
+                .execute_sql(
+                    "SELECT name, kv_enabled FROM databases WHERE resource_id = $1",
+                    Some(&QueryParams::Positional(vec![Value::Uuid(resource)])),
+                )
+                .await
+                .expect("read upgraded catalog row");
+            assert!(
+                matches!(rows[0].rows[0].values.as_slice(), [Value::Text(name), Value::Null] if name == "retained")
+            );
+        });
+    }
 }
 
 #[cfg(feature = "ofdb")]

@@ -271,6 +271,13 @@ pub enum UpdateRoleError {
     UnknownValue(serde_json::Value),
 }
 
+/// struct for typed errors of method [`upgrade_storage_catalog_permission`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UpgradeStorageCatalogPermissionError {
+    UnknownValue(serde_json::Value),
+}
+
 /// struct for typed errors of method [`version`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -1131,6 +1138,43 @@ pub async fn update_role(
         }
     } else {
         let entity: Option<UpdateRoleError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent {
+            status,
+            content,
+            entity,
+        }))
+    }
+}
+
+/// # Errors
+/// Returns an error when the request or response cannot be processed.
+pub async fn upgrade_storage_catalog_permission(
+    configuration: &configuration::Configuration,
+) -> Result<(), Error<UpgradeStorageCatalogPermissionError>> {
+    let uri_str = format!("{}/upgrades/storage-catalog", configuration.base_path);
+    let mut req_builder = configuration
+        .client
+        .request(reqwest::Method::POST, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    }
+
+    let req = req_builder.build()?;
+    configuration::check_request(&req, configuration.request_limit)?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+
+    if status.as_u16() == 204 {
+        Ok(())
+    } else {
+        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
+        let entity: Option<UpgradeStorageCatalogPermissionError> =
+            serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,

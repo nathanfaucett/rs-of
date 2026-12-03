@@ -214,6 +214,54 @@ where
             .map_err(|error| error.to_string())
     }
 
+    /// Lists a registered filesystem catalog without registering or creating its namespace.
+    ///
+    /// # Errors
+    /// Returns an error if the namespace registry or catalog cannot be read.
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send is conditional on the caller's namespace type; preserve the public API"
+    )]
+    pub async fn list_registered_resources<S: StorageNamespace + Sync>(
+        &self,
+        scope: &S,
+    ) -> Result<Vec<FileSystemResource>, String> {
+        let id = storage_namespace_id(scope)?;
+        let cached = self
+            .catalogs
+            .lock()
+            .expect("filesystem catalog lock poisoned")
+            .get(&id)
+            .cloned();
+        if let Some(catalog) = cached {
+            return catalog.list().await.map_err(|error| error.to_string());
+        }
+        let catalog = match &self.shared {
+            Some(storage) => {
+                let name = Self::namespace_name(&id);
+                let registry = KvDatabase::open_shared(storage, "storage-filesystem-namespaces")
+                    .map_err(|error| error.to_string())?
+                    .client();
+                let key = format!("namespace:{name}");
+                let registered = run(async { registry.get(&key).await.map_err(error) })
+                    .map_err(|error| error.to_string())?;
+                if registered.is_none() {
+                    return Ok(Vec::new());
+                }
+                FileSystemCatalog::open_shared(storage, &name)
+            }
+            None => {
+                let root = namespace_root(&self.root, &id);
+                if !root.join("catalog.redb").is_file() {
+                    return Ok(Vec::new());
+                }
+                FileSystemCatalog::open(root)
+            }
+        }
+        .map_err(|error| error.to_string())?;
+        catalog.list().await.map_err(|error| error.to_string())
+    }
+
     /// Deletes a filesystem Resource and evicts its open handle.
     ///
     /// # Errors

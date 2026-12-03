@@ -246,6 +246,7 @@ CREATE TABLE IF NOT EXISTS databases (
     resource_id UUID NOT NULL,
     name TEXT,
     initializing BOOLEAN NOT NULL DEFAULT FALSE,
-    deleted BOOLEAN NOT NULL DEFAULT FALSE
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    kv_enabled BOOLEAN
 );
 CREATE INDEX IF NOT EXISTS databases_scope ON databases (owner_subject, application_id, resource_id);

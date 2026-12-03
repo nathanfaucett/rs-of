@@ -22,7 +22,7 @@ pub fn edit<R: Send>(
         let mut transaction = client.transaction().await.map_err(error)?;
         let rows = transaction
             .execute_sql(
-                "SELECT resource_id, name, initializing, deleted FROM databases WHERE owner_subject = $1 AND application_id = $2 ORDER BY id DESC",
+                "SELECT resource_id, name, initializing, deleted, kv_enabled FROM databases WHERE owner_subject = $1 AND application_id = $2 ORDER BY id DESC",
                 Some(&QueryParams::Positional(scope.to_vec())),
             )
             .await
@@ -33,18 +33,25 @@ pub fn edit<R: Send>(
             let name = decode(&row.values[1], "name").map_err(error)?;
             let initializing: bool = decode(&row.values[2], "initializing").map_err(error)?;
             let deleted: bool = decode(&row.values[3], "deleted").map_err(error)?;
+            let kv_enabled: Option<bool> = decode(&row.values[4], "kv_enabled").map_err(error)?;
             // Independent registrations have different Logical Row IDs. Keep all of
             // them visible so deletion is absorbing and cannot be shadowed by a new row.
             let record = catalog.records.entry(id).or_insert_with(|| CatalogRecord {
                 resource: DatabaseResource { id, name: None },
                 deleted: false,
                 initializing: true,
+                kv_enabled,
             });
             if record.resource.name.is_none() {
                 record.resource.name = name;
             }
             record.initializing &= initializing;
             record.deleted |= deleted;
+            record.kv_enabled = match (record.kv_enabled, kv_enabled) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            };
         }
         if !write {
             drop(transaction);
@@ -78,14 +85,19 @@ async fn persist(
                     .map_or(Value::Null, Value::Text),
                 Value::Bool(record.initializing),
                 Value::Bool(record.deleted),
+                record.kv_enabled.map_or(Value::Null, Value::Bool),
             ]);
-            "INSERT INTO databases (owner_subject, application_id, resource_id, name, initializing, deleted) VALUES ($1, $2, $3, $4, $5, $6)"
+            "INSERT INTO databases (owner_subject, application_id, resource_id, name, initializing, deleted, kv_enabled) VALUES ($1, $2, $3, $4, $5, $6, $7)"
         }
         Some(before) if !before.deleted && record.deleted => {
             "UPDATE databases SET deleted = TRUE WHERE owner_subject = $1 AND application_id = $2 AND resource_id = $3"
         }
         Some(before) if before.initializing && !record.initializing => {
             "UPDATE databases SET initializing = FALSE WHERE owner_subject = $1 AND application_id = $2 AND resource_id = $3"
+        }
+        Some(before) if before.kv_enabled != record.kv_enabled => {
+            params.push(record.kv_enabled.map_or(Value::Null, Value::Bool));
+            "UPDATE databases SET kv_enabled = $4 WHERE owner_subject = $1 AND application_id = $2 AND resource_id = $3"
         }
         Some(_) => return Ok(()),
     };

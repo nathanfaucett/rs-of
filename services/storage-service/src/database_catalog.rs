@@ -22,6 +22,7 @@ struct CatalogRecord {
     resource: DatabaseResource,
     deleted: bool,
     initializing: bool,
+    kv_enabled: Option<bool>,
 }
 
 #[derive(Default)]
@@ -125,6 +126,7 @@ impl DatabaseCatalog {
                     resource: resource.clone(),
                     deleted: false,
                     initializing: false,
+                    kv_enabled: Some(false),
                 },
             );
             Ok(resource)
@@ -155,6 +157,7 @@ impl DatabaseCatalog {
                     resource: resource.clone(),
                     deleted: false,
                     initializing: true,
+                    kv_enabled: Some(false),
                 },
             );
             Ok((resource, true))
@@ -174,6 +177,33 @@ impl DatabaseCatalog {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "database not found"))?;
             record.initializing = false;
             Ok(())
+        })
+    }
+
+    pub fn confirm_kv<S: StorageNamespace>(&self, scope: &S, id: DatabaseId) -> io::Result<()> {
+        self.with_catalog(scope, true, |catalog| {
+            let record = catalog
+                .records
+                .get_mut(&id)
+                .filter(|record| !record.deleted);
+            if let Some(record) = record {
+                record.kv_enabled = Some(true);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn inventory<S: StorageNamespace>(
+        &self,
+        scope: &S,
+    ) -> io::Result<Vec<(DatabaseResource, Option<bool>)>> {
+        self.with_catalog(scope, false, |catalog| {
+            Ok(catalog
+                .records
+                .values()
+                .filter(|record| !record.deleted && !record.initializing)
+                .map(|record| (record.resource.clone(), record.kv_enabled))
+                .collect())
         })
     }
 
@@ -215,6 +245,7 @@ impl DatabaseCatalog {
                     resource,
                     deleted: false,
                     initializing: false,
+                    kv_enabled: None,
                 },
             );
             Ok(true)
@@ -310,6 +341,7 @@ impl DatabaseCatalog {
                 resource: DatabaseResource { id, name: None },
                 deleted: true,
                 initializing: false,
+                kv_enabled: None,
             });
             record.deleted = true;
             Ok(())

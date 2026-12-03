@@ -63,7 +63,7 @@ pub use runtime::{
 };
 
 #[cfg(feature = "test-fixtures")]
-pub use seeded_fixture::build_seeded_router;
+pub use seeded_fixture::{build_seeded_router, build_seeded_router_with_management_application};
 
 pub mod local_provisioning;
 pub use server_common::LocalTls;

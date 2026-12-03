@@ -27,4 +27,6 @@ export * from "./SqlValueOneOf3.js";
 export * from "./SqlValueOneOf4.js";
 export * from "./SqlValueOneOf5.js";
 export * from "./SqlValueOneOf6.js";
+export * from "./StorageInventoryEntry.js";
+export * from "./StorageInventoryResponse.js";
 export * from "./VersionResponse.js";

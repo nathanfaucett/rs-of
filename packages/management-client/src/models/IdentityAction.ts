@@ -53,6 +53,7 @@ export const IdentityAction = {
   DevicePairingUpdate: "device_pairing_update",
   IdpSecuritySync: "idp_security_sync",
   ManagementSecuritySync: "management_security_sync",
+  StorageCatalogRead: "storage_catalog_read",
 } as const;
 export type IdentityAction = (typeof IdentityAction)[keyof typeof IdentityAction];
 

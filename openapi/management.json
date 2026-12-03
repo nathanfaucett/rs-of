@@ -88,7 +88,8 @@
           "device_pairing_read",
           "device_pairing_update",
           "idp_security_sync",
-          "management_security_sync"
+          "management_security_sync",
+          "storage_catalog_read"
         ],
         "type": "string"
       },
@@ -199,6 +200,16 @@
             "properties": {
               "type": {
                 "enum": ["managementSecurity"],
+                "type": "string"
+              }
+            },
+            "required": ["type"],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "enum": ["storageCatalog"],
                 "type": "string"
               }
             },
@@ -1066,6 +1077,21 @@
           },
           "503": {
             "description": "Identity or policy authority unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ]
+      }
+    },
+    "/upgrades/storage-catalog": {
+      "post": {
+        "operationId": "upgrade_storage_catalog_permission",
+        "responses": {
+          "204": {
+            "description": "Storage catalog permission upgrade applied"
           }
         },
         "security": [

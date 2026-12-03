@@ -400,6 +400,55 @@
           }
         ]
       },
+      "StorageInventoryEntry": {
+        "properties": {
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kvStatus": {
+            "type": ["string", "null"]
+          },
+          "name": {
+            "type": ["string", "null"]
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": ["id", "type", "capabilities"],
+        "type": "object"
+      },
+      "StorageInventoryResponse": {
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StorageInventoryEntry"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "offset": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["items", "offset", "limit", "hasMore"],
+        "type": "object"
+      },
       "VersionResponse": {
         "properties": {
           "build": {
@@ -522,6 +571,79 @@
           }
         },
         "tags": []
+      }
+    },
+    "/catalog/resources": {
+      "get": {
+        "operationId": "list_storage_inventory",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "applicationId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageInventoryResponse"
+                }
+              }
+            },
+            "description": "Paginated Storage Resource metadata"
+          },
+          "400": {
+            "description": "Invalid selectors or page bounds"
+          },
+          "401": {
+            "description": "Invalid Management session"
+          },
+          "403": {
+            "description": "Storage inventory permission denied"
+          },
+          "503": {
+            "description": "Identity, Management, or Storage service unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resources"]
       }
     },
     "/databases": {

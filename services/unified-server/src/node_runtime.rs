@@ -201,8 +201,12 @@ impl NodeRuntime {
         )
         .await
         .map_err(io::Error::other)?;
+        let storage_management = management_service::ManagementService::new(
+            management_service::ofdb::DbPermissionRepo::new(engine.clone()),
+            management_service::ofdb::DbRoleRepo::new(engine.clone()),
+        );
         let management = management_server::build_router(
-            engine,
+            engine.clone(),
             &format!("{}/management", self.base),
             "/management",
             plane,
@@ -210,6 +214,7 @@ impl NodeRuntime {
         .await
         .map_err(io::Error::other)?;
         let storage = storage_server::RouterState::new(&storage_base, endpoint.to_string())
+            .with_management_policy(storage_management, management_application)
             .with_idp_client(
                 storage_server::IdpClient::new(
                     &idp_base,

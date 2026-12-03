@@ -20,6 +20,9 @@ use super::routes::roles::{
     __path_list_user_roles, __path_revoke_role_from_user, __path_update_role, assign_role_to_user,
     create_role, delete_role, list_roles, list_user_roles, revoke_role_from_user, update_role,
 };
+use super::routes::upgrades::{
+    __path_upgrade_storage_catalog_permission, upgrade_storage_catalog_permission,
+};
 use super::routes::users::{
     __path_list_user_roles_across_applications, list_user_roles_across_applications,
 };
@@ -51,6 +54,7 @@ fn routes() -> OpenApiRouter<RouterState> {
         .routes(routes!(list_role_permissions))
         .routes(routes!(assign_permission_to_role))
         .routes(routes!(revoke_permission_from_role))
+        .routes(routes!(upgrade_storage_catalog_permission))
 }
 
 /// Builds the complete production API document without provisioning runtime state.
@@ -128,10 +132,10 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(
                 operations.len(),
-                18,
+                19,
                 "complete Management operation inventory"
             );
-            assert_eq!(operations.iter().collect::<BTreeSet<_>>().len(), 18);
+            assert_eq!(operations.iter().collect::<BTreeSet<_>>().len(), 19);
             assert!(document["paths"]["/openapi.json"]["get"]["operationId"].is_string());
             let mut registered_paths = paths.clone();
             registered_paths.remove("/openapi.json");

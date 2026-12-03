@@ -22,9 +22,64 @@ use of_model::server::management::roles::{CreateRoleRequest, ListRolesQuery, Rol
 
 use crate::router::{
     middleware::management_authorization::ManagementAuthorization,
-    routes::{permissions, roles, users},
+    routes::{permissions, roles, upgrades, users},
     state::RouterState,
 };
+
+#[tokio::test]
+async fn storage_catalog_upgrade_is_explicit_and_requires_policy_write() {
+    let engine = Arc::new(ofdb_sql::Database::in_memory());
+    up(&engine.client())
+        .await
+        .expect("initialize policy schema");
+    let administrator = Id::now_v7();
+    let management_application = Id::now_v7();
+    management_service::ofdb::provision_initial_operator(
+        &engine.client(),
+        administrator,
+        management_application,
+    )
+    .await
+    .expect("provision Management administrator");
+    let state = state(engine);
+    let role = state
+        .management_service
+        .list_user_roles_across_applications(administrator)
+        .await
+        .expect("list administrator roles")
+        .into_iter()
+        .find(|role| role.application_id == management_application && role.name == "admin")
+        .expect("Management admin role");
+    let inventory_permission = state
+        .management_service
+        .list_role_permissions(management_application, role.id)
+        .await
+        .expect("list administrator permissions")
+        .into_iter()
+        .find(|permission| permission.name == IdentityAction::StorageCatalogRead.permission())
+        .expect("inventory permission")
+        .id;
+    state
+        .management_service
+        .remove_permission_from_role(management_application, role.id, inventory_permission)
+        .await
+        .expect("simulate retained policy");
+    let mut operator = ManagementAuthorization::new(administrator, management_application);
+    operator.installation_policy_scope = true;
+    let response = upgrades::upgrade_storage_catalog_permission(State(state.clone()), operator)
+        .await
+        .expect("authorized explicit upgrade");
+    assert_eq!(response, axum::http::StatusCode::NO_CONTENT);
+
+    let unauthorized = ManagementAuthorization::new(Id::now_v7(), management_application);
+    assert_eq!(
+        upgrades::upgrade_storage_catalog_permission(State(state), unauthorized)
+            .await
+            .expect_err("User without policy-write grants denied")
+            .error,
+        ErrorCode::AccessDenied
+    );
+}
 
 #[tokio::test]
 async fn typed_evaluation_separates_application_and_installation_assignments() {

@@ -89,6 +89,19 @@ where
         }
     }
 
+    /// Upgrades the existing `admin` Role in a Management Application once.
+    ///
+    /// # Errors
+    /// Returns [`ManagementError`] if the Role is missing or the policy store fails.
+    pub async fn upgrade_storage_catalog_permission(
+        &self,
+        management_application: Id,
+    ) -> Result<(), ManagementError> {
+        self.role_repo
+            .upgrade_storage_catalog_permission(management_application)
+            .await
+    }
+
     /// # Errors
     ///
     /// Returns [`ManagementError`] when the role repository fails.
@@ -396,6 +409,7 @@ mod tests {
         );
         let administrator = Id::now_v7();
         let actions = &crate::INITIAL_ADMINISTRATOR_ACTIONS;
+
         crate::provision_initial_administrator(&engine.client(), administrator, actions)
             .await
             .expect("provision explicit administrator grants");
@@ -406,6 +420,7 @@ mod tests {
             .expect("list administrator roles");
         assert_eq!(roles.len(), 1);
         assert_eq!(roles[0].name, "admin");
+        assert!(!actions.contains(&IdentityAction::StorageCatalogRead));
         let grants = service
             .list_role_permissions(scope, roles[0].id)
             .await
@@ -547,7 +562,7 @@ mod tests {
         );
         let service = ManagementService::new(
             DbPermissionRepo::new(client.clone()),
-            DbRoleRepo::new(client),
+            DbRoleRepo::new(client.clone()),
         );
         let roles = service
             .list_user_roles_across_applications(administrator)
@@ -561,6 +576,7 @@ mod tests {
             .await
             .expect("list Management grants");
         for action in crate::INITIAL_ADMINISTRATOR_ACTIONS.iter().copied().chain([
+            IdentityAction::StorageCatalogRead,
             IdentityAction::ClientsRead,
             IdentityAction::ClientsCreate,
             IdentityAction::ClientsUpdate,
@@ -572,6 +588,19 @@ mod tests {
                 action.permission()
             );
         }
+        assert!(
+            service
+                .evaluate_permission(&PermissionEvaluationRequest {
+                    request_id: Id::now_v7(),
+                    subject: PermissionSubject::User { id: administrator },
+                    action: IdentityAction::StorageCatalogRead,
+                    target: PermissionTarget::Installation {
+                        resource: IdentityResource::StorageCatalog,
+                    },
+                })
+                .await
+                .expect("Storage inventory policy evaluation")
+        );
         let read = PermissionEvaluationRequest {
             request_id: Id::now_v7(),
             subject: PermissionSubject::User { id: administrator },
@@ -594,6 +623,85 @@ mod tests {
                 })
                 .await
                 .expect("User without grants denied")
+        );
+        let inventory_grant = grants
+            .iter()
+            .find(|grant| grant.name == IdentityAction::StorageCatalogRead.permission())
+            .expect("Storage inventory grant");
+        service
+            .remove_permission_from_role(management, roles[0].id, inventory_grant.id)
+            .await
+            .expect("simulate retained policy without inventory grant");
+        crate::ofdb::upgrade_storage_catalog_permission(&client, management)
+            .await
+            .expect("explicit upgrade adds permission to retained admin role");
+        assert!(
+            service
+                .evaluate_permission(&PermissionEvaluationRequest {
+                    request_id: Id::now_v7(),
+                    subject: PermissionSubject::User { id: administrator },
+                    action: IdentityAction::StorageCatalogRead,
+                    target: PermissionTarget::Installation {
+                        resource: IdentityResource::StorageCatalog,
+                    },
+                })
+                .await
+                .expect("upgraded inventory policy")
+        );
+        let inventory_grant = service
+            .list_role_permissions(management, roles[0].id)
+            .await
+            .expect("list upgraded Management grants")
+            .into_iter()
+            .find(|grant| grant.name == IdentityAction::StorageCatalogRead.permission())
+            .expect("upgraded permission");
+        service
+            .remove_permission_from_role(management, roles[0].id, inventory_grant.id)
+            .await
+            .expect("revoke after upgrade");
+        crate::ofdb::upgrade_storage_catalog_permission(&client, management)
+            .await
+            .expect("upgrade retry is safe");
+        assert!(
+            !service
+                .evaluate_permission(&PermissionEvaluationRequest {
+                    request_id: Id::now_v7(),
+                    subject: PermissionSubject::User { id: administrator },
+                    action: IdentityAction::StorageCatalogRead,
+                    target: PermissionTarget::Installation {
+                        resource: IdentityResource::StorageCatalog,
+                    },
+                })
+                .await
+                .expect("revoked permission remains denied")
+        );
+        service
+            .remove_role_from_user(management, administrator, roles[0].id)
+            .await
+            .expect("remove administrator assignment");
+        crate::ofdb::upgrade_storage_catalog_permission(&client, management)
+            .await
+            .expect("upgrade retry leaves deleted assignment absent");
+        assert!(
+            service
+                .list_user_roles(administrator, management)
+                .await
+                .expect("list roles after upgrade retry")
+                .is_empty()
+        );
+        service
+            .delete_role_by_id(management, roles[0].id)
+            .await
+            .expect("delete admin role");
+        crate::ofdb::upgrade_storage_catalog_permission(&client, management)
+            .await
+            .expect("upgrade retry leaves deleted role absent");
+        assert!(
+            service
+                .find_role_by_id(management, roles[0].id)
+                .await
+                .expect("find deleted admin role")
+                .is_none()
         );
     }
 

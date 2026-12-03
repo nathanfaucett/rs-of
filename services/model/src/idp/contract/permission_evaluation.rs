@@ -63,6 +63,7 @@ pub enum IdentityAction {
     DevicePairingUpdate,
     IdpSecuritySync,
     ManagementSecuritySync,
+    StorageCatalogRead,
 }
 
 impl IdentityAction {
@@ -105,6 +106,7 @@ impl IdentityAction {
             Self::DevicePairingUpdate => "management.device_pairing.update",
             Self::IdpSecuritySync => "idp.security.sync",
             Self::ManagementSecuritySync => "management.security.sync",
+            Self::StorageCatalogRead => "storage.catalog.read",
         }
     }
 
@@ -166,6 +168,7 @@ pub enum IdentityResource {
     DevicePairing,
     IdpSecurity,
     ManagementSecurity,
+    StorageCatalog,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -256,7 +259,8 @@ impl PermissionEvaluationRequest {
                 true
             }
             (A::IdpSecuritySync | A::KeysRotate, IdentityResource::IdpSecurity)
-            | (A::ManagementSecuritySync, IdentityResource::ManagementSecurity) => true,
+            | (A::ManagementSecuritySync, IdentityResource::ManagementSecurity)
+            | (A::StorageCatalogRead, IdentityResource::StorageCatalog) => true,
             _ => false,
         };
         if !valid {

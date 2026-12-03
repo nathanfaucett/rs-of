@@ -297,6 +297,13 @@ impl DatabaseRuntime {
         self.catalog.list(scope)
     }
 
+    pub fn inventory<S: StorageNamespace>(
+        &self,
+        scope: &S,
+    ) -> io::Result<Vec<(DatabaseResource, Option<bool>)>> {
+        self.catalog.inventory(scope)
+    }
+
     /// Gets a live database Resource from `scope`.
     ///
     /// # Errors
@@ -668,6 +675,7 @@ impl DatabaseRuntime {
         if !self.register_selected(scope, id)? {
             return Ok(None);
         }
+        self.catalog.confirm_kv(scope, id)?;
         let key = database_key(scope, id);
         if let Some(store) = open.get(&key) {
             let store = Arc::clone(store);

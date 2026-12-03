@@ -19,11 +19,7 @@ required-features = ["cli"]
 
 [features]
 default = ["cli", "completions"]
-independent = [
-    "network",
-    "dep:setup",
-    "server-common/independent",
-]
+independent = ["network", "dep:setup", "server-common/independent"]
 cli = [
     "independent",
     "network",
@@ -79,6 +75,7 @@ idp-service = { path = "../idp-service", default-features = false, features = [
     "std",
 ] }
 management-service = { path = "../management-service", default-features = false, features = [
+    "ofdb",
     "std",
 ] }
 key = { path = "../key", default-features = false, features = ["std"] }

@@ -12,7 +12,7 @@ use super::resources::{
     __path_create_database, __path_create_file_system, __path_delete_database,
     __path_delete_file_system, __path_ensure_database, __path_get_database,
     __path_get_database_by_creation_key, __path_get_file_system, __path_list_databases,
-    __path_list_file_systems,
+    __path_list_file_systems, __path_list_storage_inventory,
 };
 use super::routes::health::{__path_health, health};
 use super::routes::version::{__path_version, version};
@@ -20,7 +20,7 @@ use super::storage_socket::__path_upgrade_socket;
 use of_model::server::storage::residency::{ResidencyMode, ResourceResidency};
 use of_model::server::storage::resources::{
     CreateResourceRequest, DatabaseDetailResponse, FileSystemDetailResponse,
-    FileSystemResourceResponse,
+    FileSystemResourceResponse, StorageInventoryEntry, StorageInventoryResponse,
 };
 
 #[derive(OpenApi)]
@@ -30,6 +30,7 @@ use of_model::server::storage::resources::{
         ensure_database,
         execute_sql,
         list_databases,
+        list_storage_inventory,
         get_database,
         get_database_by_creation_key,
         delete_database,
@@ -44,6 +45,8 @@ use of_model::server::storage::resources::{
     components(schemas(
         CreateResourceRequest,
         DatabaseDetailResponse,
+        StorageInventoryEntry,
+        StorageInventoryResponse,
         FileSystemResourceResponse,
         FileSystemDetailResponse,
         ResidencyMode,
@@ -202,6 +205,7 @@ mod tests {
         for path in [
             "/storage/databases",
             "/storage/databases/{database_id}",
+            "/storage/catalog/resources",
             "/storage/filesystems",
             "/storage/filesystems/{filesystem_id}",
             "/storage/filesystems/{filesystem_id}/residency",

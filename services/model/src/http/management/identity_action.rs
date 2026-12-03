@@ -88,6 +88,8 @@ pub enum IdentityAction {
     IdpSecuritySync,
     #[serde(rename = "management_security_sync")]
     ManagementSecuritySync,
+    #[serde(rename = "storage_catalog_read")]
+    StorageCatalogRead,
 }
 
 impl fmt::Display for IdentityAction {
@@ -129,6 +131,7 @@ impl fmt::Display for IdentityAction {
             Self::DevicePairingUpdate => write!(f, "device_pairing_update"),
             Self::IdpSecuritySync => write!(f, "idp_security_sync"),
             Self::ManagementSecuritySync => write!(f, "management_security_sync"),
+            Self::StorageCatalogRead => write!(f, "storage_catalog_read"),
         }
     }
 }

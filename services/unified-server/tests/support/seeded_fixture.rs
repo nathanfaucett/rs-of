@@ -105,21 +105,22 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
     let device_base = format!("{base}/device");
     let storage_base = format!("{base}/storage");
     let port = config.listen_addr.port();
-    let idp = idp_server::build_seeded_router(
-        &config.data_dir,
-        &idp_base,
-        &config.origin,
-        config.password_manager_origin.as_deref(),
-        Some(Arc::new(shared_database.clone())),
-        Some(shared_db.storage.clone()),
-        &config.seed.as_ref().map_or_default(|seed| {
-            seed.users
-                .iter()
-                .map(|user| (user.username.clone(), user.password.clone()))
-                .collect::<Vec<_>>()
-        }),
-    )
-    .await?;
+    let (idp, management_application_id) =
+        idp_server::build_seeded_router_with_management_application(
+            &config.data_dir,
+            &idp_base,
+            &config.origin,
+            config.password_manager_origin.as_deref(),
+            Some(Arc::new(shared_database.clone())),
+            Some(shared_db.storage.clone()),
+            &config.seed.as_ref().map_or_default(|seed| {
+                seed.users
+                    .iter()
+                    .map(|user| (user.username.clone(), user.password.clone()))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .await?;
     let device = device_server::build_local_router(
         &config.data_dir.join("device"),
         port,
@@ -137,7 +138,9 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
         Some(http_client.clone()),
     )
     .await?;
-    let storage = storage_server::build_local_runtime(
+    let management_application_id = management_application_id
+        .ok_or_else(|| io::Error::other("seeded fixture has no Management Application"))?;
+    let storage = storage_server::build_local_runtime_with_management(
         &config.data_dir.join("storage"),
         port,
         &idp_base,
@@ -145,6 +148,7 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
         Some(Arc::new(shared_db.database.clone())),
         Some(shared_db.storage.clone()),
         Some(http_client),
+        management_application_id,
     )
     .await?;
     let app_origin: HeaderValue = origin
