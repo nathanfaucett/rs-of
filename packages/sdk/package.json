@@ -19,7 +19,8 @@
   },
   "dependencies": {
     "@ofsdk/oidc-client": "workspace:*",
-    "@ofsdk/storage-client": "workspace:*"
+    "@ofsdk/storage-client": "workspace:*",
+    "@ofsdk/sync-sdk": "workspace:*"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",

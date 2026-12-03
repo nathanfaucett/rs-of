@@ -1,30 +1,34 @@
 # @ofsdk/sync-sdk
 
-For an Application's complete named-database flow, use `createSqlNamedSync`.
-It looks up or creates the exact name in the current session's User/Application
-namespace, restores or merges local history when needed, and starts active sync.
-The local database stores no User, Application, or Resource binding.
+Use `watchSqlNamedSync` from `@ofsdk/sync-sdk/browser` to keep a named SQL
+database synchronized for one verified session. It returns a handle immediately.
 
 ```ts
-const { sync, restored } = await createSqlNamedSync(
-  database,
-  verifiedContext,
-  storage,
-  {
-    databaseName,
-    creationKey: databaseName,
-    name,
-    records,
-    validate,
-    signal,
-    onStatus,
-  },
-);
+const watch = watchSqlNamedSync(database, verifiedContext, storage, {
+  databaseName,
+  creationKey: databaseName,
+  name,
+  records,
+  validate,
+  signal,
+  onStatus,
+  onLocalChange,
+});
+
+// Detach before closing the app-owned database.
+await watch.close();
 ```
 
-If `sync` is absent, the local database is pristine and no remote database exists.
-Applications provide their history policy and validator; the SDK owns lookup,
-first upload, restore, merge, and transport setup.
+The watcher reports `connecting` during lookup and `idle` when both copies are
+empty. It retries on local commits and browser `online` events, not on a timer.
+After attachment, the Resource lifecycle drives exchanges. `onLocalChange`
+reports durable changes in the current WASM runtime, including incoming history
+applied locally. Abort or close stops sync without closing or deleting the database.
+
+Use `createSqlNamedSync` for a single attachment attempt. It looks up the exact
+creation key in the current User/Application namespace and runs first upload,
+restore, or merge before starting active sync. It returns no active sync when
+both copies are empty. Neither interface changes stored formats or the wire protocol.
 
 For lower-level, explicit first upload of a caller-owned persistent SQL `Database`, use
 `createSqlFirstUpload` from `@ofsdk/sync-sdk/browser`. Supply the verified sign-in

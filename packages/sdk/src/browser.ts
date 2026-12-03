@@ -1,0 +1,115 @@
+import { ApplicationSdk } from "./index.js";
+
+export type BrowserApplicationSdkOptions = {
+  nodeOrigin: string;
+  idpBaseUrl?: string;
+  storageBaseUrl?: string;
+  clientId?: string;
+  applicationUri?: string;
+  redirectUri: string;
+  name: string;
+  scopes?: string;
+};
+
+export class NodeSetupRequiredError extends Error {
+  override name = "NodeSetupRequiredError";
+
+  constructor() {
+    super("Finish Node setup before signing in.");
+  }
+}
+
+function serviceBase(value: unknown): string {
+  if (typeof value !== "string") throw new Error("Missing service URL");
+  const url = new URL(value);
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (
+    (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  )
+    throw new Error("Invalid service URL");
+  return url.href.replace(/\/+$/, "");
+}
+
+async function discover(nodeOrigin: string) {
+  try {
+    const node = serviceBase(nodeOrigin);
+    if (node !== new URL(node).origin) throw new Error("Expected a Node origin");
+    const response = await fetch(`${node}/setup/node`, {
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error("Node descriptor request failed");
+    const descriptor = await response.json();
+    switch (descriptor?.state) {
+      case "ready":
+        return { idp: serviceBase(descriptor.idp), storage: serviceBase(descriptor.storage) };
+      case "awaiting_choice":
+      case "starting":
+      case "creating":
+      case "joining":
+      case "blocked":
+        throw new NodeSetupRequiredError();
+      default:
+        throw new Error("Invalid Node descriptor");
+    }
+  } catch (error) {
+    if (error instanceof NodeSetupRequiredError) throw error;
+    throw new Error("Node is unavailable or returned an invalid setup descriptor.");
+  }
+}
+
+/** Resolve service endpoints and create a public browser OAuth Client. */
+export async function createBrowserApplicationSdk({
+  nodeOrigin,
+  idpBaseUrl,
+  storageBaseUrl,
+  clientId,
+  applicationUri,
+  redirectUri,
+  name,
+  scopes = "openid profile email storage",
+}: BrowserApplicationSdkOptions): Promise<ApplicationSdk> {
+  const redirect = new URL(redirectUri);
+  serviceBase(redirect.origin);
+  const selected =
+    idpBaseUrl === undefined || storageBaseUrl === undefined
+      ? await discover(nodeOrigin)
+      : undefined;
+  const fixed = clientId === undefined ? {} : { clientId };
+  return new ApplicationSdk({
+    idpBaseUrl: serviceBase(idpBaseUrl ?? selected?.idp),
+    storageBaseUrl: serviceBase(storageBaseUrl ?? selected?.storage),
+    disableNativeRequests: true,
+    client: {
+      ...fixed,
+      redirectUri,
+      responseType: "code",
+      requestTimeoutInSeconds: 10,
+      registration: {
+        application: { uri: applicationUri ?? redirect.origin },
+        ...fixed,
+        clientName: name,
+        scope: scopes,
+        redirectUris: [redirectUri],
+        postLogoutRedirectUris: [redirectUri.replace(/\/callback$/, "")],
+        grantTypes: clientId
+          ? ["authorization_code", "refresh_token"]
+          : [
+              "authorization_code",
+              "refresh_token",
+              "urn:ietf:params:oauth:grant-type:token-exchange",
+            ],
+        responseTypes: ["code"],
+        tokenEndpointAuthMethod: "none",
+        clientType: "public",
+        profile: "web_application",
+      },
+    },
+  });
+}
