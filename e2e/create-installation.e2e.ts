@@ -861,14 +861,19 @@ nodeTest(
     const syncUrl = `${storage.replace(/^https/, "wss")}/sync/ws`;
     let started = false;
     let cancelled = false;
-    await independent.routeWebSocket(syncUrl, (socket) => {
-      started = true;
-      socket.onClose(() => {
-        cancelled = true;
-      });
-    });
+    // Stall only the exchange under test; the next User must reach real Storage.
+    await independent.routeWebSocket(
+      (url) => url.href === syncUrl && !started,
+      (socket) => {
+        started = true;
+        socket.onClose(() => {
+          cancelled = true;
+        });
+      },
+    );
     await independent.reload();
     await expect.poll(() => started).toBe(true);
+    expect(cancelled).toBe(false);
     await peerTab
       .getByRole("button", { name: "Sign out", exact: true })
       .click();
