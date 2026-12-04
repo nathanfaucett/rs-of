@@ -30,12 +30,10 @@ export async function initializeVaultDatabase(database: Database): Promise<Clien
 }
 
 export async function getSharedClient(): Promise<Client> {
-  return navigator.locks.request(`${SHARED_DB_NAME}:schema`, async () => {
-    const database = await openSharedDatabase();
-    try {
-      return await initializeVaultDatabase(database);
-    } finally {
-      database.close();
-    }
-  });
+  const database = await openSharedDatabase();
+  try {
+    return await initializeVaultDatabase(database);
+  } finally {
+    database.close();
+  }
 }
