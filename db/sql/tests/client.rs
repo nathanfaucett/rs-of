@@ -498,7 +498,7 @@ async fn native_exchange_rejects_a_detached_replica() {
 
 #[cfg(all(unix, feature = "redb", feature = "validated-history"))]
 #[tokio::test]
-async fn native_exchange_stages_beside_each_replica_and_fails_on_write_denial() {
+async fn native_exchange_leaves_no_named_stage_and_fails_on_write_denial() {
     use std::{
         fs,
         os::unix::fs::PermissionsExt,
@@ -602,7 +602,10 @@ async fn native_exchange_stages_beside_each_replica_and_fails_on_write_denial() 
         )
         .await
         .expect("create history");
-    assert_eq!(exchange([&left, &right], paths, false).await, [true, true]);
+    assert_eq!(
+        exchange([&left, &right], paths, false).await,
+        [false, false]
+    );
     let before = right.history_manifest().await.expect("retained history");
     fs::set_permissions(paths[1], fs::Permissions::from_mode(0o500)).expect("deny stage creation");
     // A privileged test process can bypass Unix mode bits.
@@ -622,6 +625,21 @@ async fn native_exchange_stages_beside_each_replica_and_fails_on_write_denial() 
         assert_eq!(fs::read_dir(path).expect("Replica root").count(), 1);
         assert!(path.join("resource.redb").is_file());
     }
+    drop(right);
+    let unrelated = paths[1].join("operator-notes");
+    fs::write(&unrelated, b"keep").expect("unrelated local file");
+    let reopened = Database::open_existing(paths[1].join("resource.redb")).expect("reopen Replica");
+    assert_eq!(
+        reopened
+            .history_manifest()
+            .await
+            .expect("retained history after reopen"),
+        before
+    );
+    assert_eq!(
+        fs::read(unrelated).expect("unrelated file survives reopen"),
+        b"keep"
+    );
     assert_eq!(
         fs::read_dir(directory.path())
             .expect("test directory")

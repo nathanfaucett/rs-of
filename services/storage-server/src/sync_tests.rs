@@ -1347,6 +1347,77 @@ async fn ws_compare_publish_denied_while_writer_is_held_leaves_no_receipt() {
     );
 }
 
+#[tokio::test]
+async fn ws_retirement_fences_compare_waiting_to_publish_across_path_reuse() {
+    let fixture = Fixture::new().await;
+    let id = fixture.identity.store_id;
+    let target = fixture
+        .databases
+        .open_selected(&fixture.namespace, id)
+        .expect("open target")
+        .expect("selected target");
+    let source = ofdb_sql::Database::in_memory();
+    sql(&source, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('stale')").await;
+    let publication = HistoryPublication {
+        operation: uuid::Uuid::now_v7(),
+        expected: revision_of(&target).await,
+        candidate: revision_of(&source).await,
+    };
+    let socket = fixture.compare(publication).await;
+    let client = target.client();
+    let _writer = client.transaction().await.expect("hold destination writer");
+    let mut socket = stage_upload(&source, socket).await;
+
+    let other = WsNamespace {
+        subject: "bob".into(),
+        application_id: Id::now_v7(),
+    };
+    let other = fixture
+        .databases
+        .open_selected(&other, id)
+        .expect("open other namespace")
+        .expect("selected other Replica");
+    sql(&other, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('private')").await;
+    let selected = [(
+        fixture.namespace.subject.clone(),
+        fixture.namespace.application_id,
+        id,
+    )];
+    fixture
+        .databases
+        .reconcile_selected_copies(&selected)
+        .await
+        .expect("observe selection");
+    timeout(
+        Duration::from_secs(5),
+        fixture.databases.reconcile_selected_copies(&[]),
+    )
+    .await
+    .expect("retirement deadline")
+    .expect("retire deselected copy");
+    fixture
+        .databases
+        .reconcile_selected_copies(&selected)
+        .await
+        .expect("reselect");
+    let replacement = fixture
+        .databases
+        .open_selected(&fixture.namespace, id)
+        .expect("open replacement")
+        .expect("reselected Replica");
+    assert!(matches!(receive(&mut socket).await, SyncMessage::Abort(_)));
+    assert_eq!(revision_of(&replacement).await, publication.expected);
+    assert_eq!(
+        fixture.receipt(publication).await,
+        SyncMessage::PublicationStatus(false)
+    );
+    assert_eq!(
+        values(&other).await,
+        [ofdb_sql::Value::Text("private".into())]
+    );
+    assert!(target.history_manifest().await.is_err());
+}
+
 struct DisconnectBeforeRecovery {
     transport: ClientTransport,
 }

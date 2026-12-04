@@ -5192,6 +5192,7 @@ dependencies = [
  "ofdb-sql-engine",
  "ofdb-value",
  "postcard",
+ "rustix",
  "serde",
  "sha2 0.10.9",
  "tempfile",

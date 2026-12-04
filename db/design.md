@@ -96,6 +96,8 @@ SQL-specific crate directories use `sql-*`; their Cargo package names use `ofdb-
 
 ### Apply authorization and staging
 
-Database open, write and sync invocation require validated Installation tokens. `of` enforces token audience, scope and expiration; `ofdb` receives a caller-validated `Client` and executes without further policy checks. Native SQL Resource exchange, read-only delivery, and publication stage private temporary files beside the opened Replica. The caller does not supply a staging path. In-memory and browser SQL use bounded memory. A staging error fails the exchange without a fallback location.
+Database open, write and sync invocation require validated Installation tokens. `of` enforces token audience, scope and expiration; `ofdb` receives a caller-validated `Client` and executes without further policy checks. Native SQL Resource exchange, read-only delivery, and publication stage private temporary files beside the opened Replica. The caller does not supply a staging path. On Linux, the Replica filesystem must support `O_TMPFILE`: the kernel releases each unnamed stage when its handle closes, including on process exit. A reopen does not scan or delete sibling files. On other Unix systems the owner unlinks the temporary name at creation and fails the exchange if unlink fails. In-memory and browser SQL use bounded memory. A staging error fails the exchange without a fallback location.
+
+Retirement cancels admitted sessions and drains the backend before removing live persistence. A completed retirement handle cannot install another marker at a reused pathname. Publication receipts remain in the live database and are not part of stage cleanup.
 
 Shared SQL sync staging permits at most 128 live stages and pending cleanups per process. One worker removes tables when a stage cannot acquire writer admission immediately; dropping a stage does not wait for an authorizing writer.

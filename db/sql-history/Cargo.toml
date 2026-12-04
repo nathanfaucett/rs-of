@@ -14,7 +14,7 @@ rust-version.workspace = true
 name = "history"
 
 [features]
-native-stage = ["dep:tempfile"]
+native-stage = ["dep:rustix", "dep:tempfile"]
 shared-stage = ["native-stage", "dep:btree-redb", "dep:btree", "futures/std", "futures/executor", "uuid/std", "uuid/v7"]
 
 [dependencies.engine]
@@ -68,7 +68,13 @@ package = "ofdb-value"
 default-features = false
 features = []
 
-[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies.tempfile]
+[target.'cfg(target_os = "linux")'.dependencies.rustix]
+version = "1.1"
+default-features = false
+features = ["fs", "std"]
+optional = true
+
+[target.'cfg(not(any(target_os = "linux", all(target_arch = "wasm32", target_os = "unknown"))))'.dependencies.tempfile]
 version = "3.27"
 default-features = false
 features = []

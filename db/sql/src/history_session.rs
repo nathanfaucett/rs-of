@@ -23,19 +23,6 @@ fn sync_stage<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
 }
 
-#[cfg(all(feature = "redb", unix))]
-fn track_file_stages<R: Clone + Send + Sync>(
-    resource: &engine_redb::NativeResource<R>,
-    factory: history::FileSyncStageFactory,
-) -> history::FileSyncStageFactory {
-    let tracker = resource.stage_tracker();
-    let closed = tracker.clone();
-    factory.with_file_tracking(
-        move |path| tracker.track(path),
-        move |path| closed.forget(path),
-    )
-}
-
 #[cfg(feature = "redb")]
 fn replica_stage_factory<R: Clone + Send + Sync + 'static>(
     resource: &engine_redb::NativeResource<R>,
@@ -47,8 +34,6 @@ fn replica_stage_factory<R: Clone + Send + Sync + 'static>(
     let factory = history::FileSyncStageFactory::beside_replica(path, move || {
         owner.dedicated_path().map(|_| ())
     })?;
-    #[cfg(unix)]
-    let factory = track_file_stages(resource, factory);
     Ok(Some(factory))
 }
 

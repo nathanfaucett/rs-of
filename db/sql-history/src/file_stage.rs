@@ -1,14 +1,12 @@
 use alloc::vec::Vec;
 use std::{
-    ffi::OsString,
     fmt,
+    fs::File,
     future::ready,
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
-
-use tempfile::NamedTempFile;
 
 use crate::{SyncStage, SyncStageFactory};
 
@@ -16,32 +14,9 @@ use crate::{SyncStage, SyncStageFactory};
 #[derive(Clone)]
 pub struct FileSyncStageFactory {
     directory: PathBuf,
-    tracking: Option<Tracking>,
-    replica: ReplicaStage,
-}
-#[derive(Clone)]
-struct ReplicaStage {
-    prefix: OsString,
     check: Arc<dyn Fn() -> io::Result<()> + Send + Sync>,
 }
 
-type StageCreated = dyn Fn(&Path) -> io::Result<()> + Send + Sync;
-type StageClosed = dyn Fn(&Path) + Send + Sync;
-
-#[derive(Clone)]
-struct Tracking {
-    created: Arc<StageCreated>,
-    closed: Arc<StageClosed>,
-}
-
-impl fmt::Debug for Tracking {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Tracking")
-            .field("created", &"<callback>")
-            .field("closed", &"<callback>")
-            .finish()
-    }
-}
 impl fmt::Debug for FileSyncStageFactory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FileSyncStageFactory")
@@ -50,63 +25,50 @@ impl fmt::Debug for FileSyncStageFactory {
     }
 }
 impl FileSyncStageFactory {
-    /// Records exact owner-created filenames for resource retirement. Successful
-    /// close forgets them; failures remain recorded for durable cleanup retry.
-    #[must_use]
-    pub fn with_file_tracking(
-        mut self,
-        created: impl Fn(&Path) -> io::Result<()> + Send + Sync + 'static,
-        closed: impl Fn(&Path) + Send + Sync + 'static,
-    ) -> Self {
-        self.tracking = Some(Tracking {
-            created: Arc::new(created),
-            closed: Arc::new(closed),
-        });
-        self
-    }
-
-    /// Stages records in private, uniquely named siblings of an existing Replica.
+    /// Opens unnamed, private staging files beside an existing Replica.
     /// The location check runs before each creation; no directories are created.
     ///
     /// # Errors
     ///
-    /// Returns an error if the Replica path has no parent or filename.
+    /// Returns an error if the Replica path has no parent.
     pub fn beside_replica(
         path: &Path,
         check: impl Fn() -> io::Result<()> + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid Replica file path",
-            ));
-        };
-        let mut prefix = OsString::from(".");
-        prefix.push(name);
-        prefix.push(".sync-");
+        let directory = path.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid Replica file path")
+        })?;
         Ok(Self {
             directory: directory.to_path_buf(),
-            tracking: None,
-            replica: ReplicaStage {
-                prefix,
-                check: Arc::new(check),
-            },
+            check: Arc::new(check),
         })
     }
 
     fn create_sync(&self) -> io::Result<FileSyncStage> {
-        (self.replica.check)()?;
-        let file = tempfile::Builder::new()
-            .prefix(&self.replica.prefix)
-            .suffix(".stage")
-            .tempfile_in(&self.directory)?;
-        if let Some(tracking) = &self.tracking {
-            (tracking.created)(file.path())?;
-        }
+        (self.check)()?;
+        #[cfg(target_os = "linux")]
+        let file = {
+            use rustix::fs::{Mode, OFlags, open};
+
+            // Do not fall back to create-then-unlink: a crash between them leaks a stage.
+            open(
+                &self.directory,
+                OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC | OFlags::EXCL,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map(File::from)?
+        };
+        #[cfg(all(unix, not(target_os = "linux")))]
+        let file = {
+            let (file, path) = tempfile::NamedTempFile::new_in(&self.directory)?.into_parts();
+            path.close()?;
+            file
+        };
+        #[cfg(not(unix))]
+        let file = tempfile::tempfile_in(&self.directory)?;
         Ok(FileSyncStage {
-            file: Some(file),
+            file,
             finished: false,
-            tracking: self.tracking.clone(),
         })
     }
 }
@@ -120,9 +82,8 @@ impl SyncStageFactory for FileSyncStageFactory {
 
 #[derive(Debug)]
 pub struct FileSyncStage {
-    file: Option<NamedTempFile>,
+    file: File,
     finished: bool,
-    tracking: Option<Tracking>,
 }
 impl FileSyncStage {
     fn append_sync(&mut self, record: &[u8]) -> io::Result<()> {
@@ -135,13 +96,13 @@ impl FileSyncStage {
         let length = u64::try_from(record.len()).map_err(|_error| {
             io::Error::new(io::ErrorKind::InvalidInput, "record length overflow")
         })?;
-        let file = self.file.as_mut().expect("stage owns file");
+        let file = &mut self.file;
         file.write_all(&length.to_be_bytes())?;
         file.write_all(record)
     }
     fn finish_sync(&mut self) -> io::Result<()> {
         if !self.finished {
-            let file = self.file.as_mut().expect("stage owns file");
+            let file = &mut self.file;
             file.flush()?;
             file.rewind()?;
             self.finished = true;
@@ -155,7 +116,7 @@ impl FileSyncStage {
                 "sync stage is not finished",
             ));
         }
-        let file = self.file.as_mut().expect("stage owns file");
+        let file = &mut self.file;
         let mut prefix = [0; 8];
         if file.read(&mut prefix[..1])? == 0 {
             return Ok(None);
@@ -163,7 +124,6 @@ impl FileSyncStage {
         file.read_exact(&mut prefix[1..])?;
         let length = u64::from_be_bytes(prefix);
         let remaining = file
-            .as_file()
             .metadata()?
             .len()
             .saturating_sub(file.stream_position()?);
@@ -185,26 +145,6 @@ impl FileSyncStage {
         file.read_exact(&mut record)?;
         Ok(Some(record))
     }
-
-    /// Closes the handle and removes the file, reporting cleanup failure explicitly.
-    /// Drop also attempts cleanup and reports errors to stderr, without masking a session error.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if closing or removing the temporary file fails.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the stage no longer owns its temporary file.
-    pub fn close(mut self) -> io::Result<()> {
-        let file = self.file.take().expect("stage owns file");
-        let path = file.path().to_path_buf();
-        file.close()?;
-        if let Some(tracking) = &self.tracking {
-            (tracking.closed)(&path);
-        }
-        Ok(())
-    }
 }
 impl SyncStage for FileSyncStage {
     type Error = io::Error;
@@ -218,20 +158,5 @@ impl SyncStage for FileSyncStage {
 
     fn next_record(&mut self) -> impl Future<Output = io::Result<Option<Vec<u8>>>> + Send {
         ready(self.next_record_sync())
-    }
-}
-impl Drop for FileSyncStage {
-    fn drop(&mut self) {
-        if let Some(file) = self.file.take() {
-            let path = file.path().to_path_buf();
-            match file.close() {
-                Ok(()) => {
-                    if let Some(tracking) = &self.tracking {
-                        (tracking.closed)(&path);
-                    }
-                }
-                Err(error) => std::eprintln!("ofdb sync stage cleanup failed: {error}"),
-            }
-        }
     }
 }

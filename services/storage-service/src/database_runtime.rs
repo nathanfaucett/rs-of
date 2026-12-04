@@ -1916,7 +1916,6 @@ mod tests {
                 .is_tombstoned(&scope, retired.id)
                 .expect("not global deletion")
         );
-        drop(handle);
         drop(other_handle);
         drop(runtime);
         let reopened = standalone_runtime(&root);
@@ -1938,6 +1937,8 @@ mod tests {
             .translate_and_execute("CREATE TABLE fresh (id UUID PRIMARY KEY)", &SqlTranslator)
             .await
             .expect("fresh generation works");
+        assert!(handle.retire_and_remove().await.is_err());
+        drop(handle);
         drop(fresh);
         reopened
             .reconcile_kv_selected_copies(&selected)
@@ -1972,6 +1973,14 @@ mod tests {
                 .is_some()
         );
         drop(reopened);
+        let restarted = standalone_runtime(&root);
+        assert!(
+            restarted
+                .open(&scope, retired.id)
+                .expect("stale retirement must not fence the replacement")
+                .is_some()
+        );
+        drop(restarted);
         fs::remove_dir_all(root).expect("remove fixture");
     }
 

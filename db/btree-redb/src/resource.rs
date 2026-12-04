@@ -1,21 +1,16 @@
 use core::fmt;
 use std::{
-    ffi::OsString,
     fs,
     io::{self, Write},
     ops::{Deref, DerefMut},
     path::{Component, Path, PathBuf, absolute},
-    str::from_utf8,
     sync::{Arc, Mutex as StdMutex, Weak},
 };
 
 use async_lock::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use futures::future::{AbortHandle, Abortable};
 
-use crate::{
-    SharedNamespace,
-    stage_cleanup::{NativeStageTracker, OwnedFile},
-};
+use crate::SharedNamespace;
 
 #[derive(Clone)]
 pub struct NativeResource<R> {
@@ -32,7 +27,7 @@ impl<R> fmt::Debug for NativeResource<R> {
 
 struct Inner<R> {
     location: Location,
-    stages: NativeStageTracker,
+    removal_complete: Mutex<bool>,
     backend: RwLock<Option<R>>,
     state: StdMutex<State>,
 }
@@ -41,7 +36,6 @@ impl<R> fmt::Debug for Inner<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Inner")
             .field("location", &self.location)
-            .field("stages", &self.stages)
             .finish_non_exhaustive()
     }
 }
@@ -164,72 +158,22 @@ pub fn file_identity(path: &Path) -> io::Result<String> {
     }
 }
 
-pub fn remove_owned_file(file: &OwnedFile) -> io::Result<()> {
-    match file_identity(&file.path) {
-        Ok(actual) if actual == file.identity => fs::remove_file(&file.path)?,
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "owned file identity changed",
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return match sync_parent(&file.path) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                result => result,
-            };
-        }
-        Err(error) => return Err(error),
-    }
-    sync_parent(&file.path)
-}
-
-fn read_record(path: &Path) -> io::Result<(String, Vec<OwnedFile>)> {
+fn read_record(path: &Path) -> io::Result<String> {
     let marker_path = marker(path);
-    if !fs::symlink_metadata(&marker_path)?.is_file()
-        || fs::symlink_metadata(&marker_path)?.file_type().is_symlink()
-    {
+    if !fs::symlink_metadata(&marker_path)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "retirement marker must be a regular file",
         ));
     }
-    let bytes = fs::read(marker_path)?;
-    let mut fields = bytes.split(|byte| *byte == 0);
-    let header = from_utf8(fields.next().expect("record contains header"))
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let header = fs::read_to_string(marker_path)?;
     if !header.starts_with("ofdb-retired-v1 ") || header.split_whitespace().count() != 3 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid retirement marker",
         ));
     }
-    let mut stages = Vec::new();
-    while let Some(identity) = fields.next() {
-        let identity = from_utf8(identity)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
-            .to_owned();
-        let path = fields.next().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "truncated retirement marker")
-        })?;
-        #[cfg(unix)]
-        let path = {
-            use std::os::unix::ffi::OsStringExt;
-            PathBuf::from(OsString::from_vec(path.to_vec()))
-        };
-        #[cfg(not(unix))]
-        let path = PathBuf::from(
-            from_utf8(path).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
-        );
-        if !path.is_absolute() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "stage pathname must be absolute",
-            ));
-        }
-        stages.push(OwnedFile { path, identity });
-    }
-    Ok((header.to_owned(), stages))
+    Ok(header)
 }
 
 /// Resumes exact-file cleanup. A native lock probe refuses cleanup while another
@@ -245,15 +189,12 @@ fn read_record(path: &Path) -> io::Result<(String, Vec<OwnedFile>)> {
 pub fn remove_retired(path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
     let _namespace = NAMESPACE.lock().expect("native namespace lock");
-    let (identity, stages) = read_record(path)?;
-    let persistence = OwnedFile {
-        path: path.to_path_buf(),
-        identity,
-    };
+    let identity = read_record(path)?;
     match file_identity(path) {
-        Ok(actual) if actual == persistence.identity => {
+        Ok(actual) if actual == identity => {
             let probe = redb::Database::open(path).map_err(io::Error::other)?;
             drop(probe);
+            fs::remove_file(path)?;
         }
         Ok(_) => {
             return Err(io::Error::new(
@@ -264,10 +205,7 @@ pub fn remove_retired(path: impl AsRef<Path>) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    for stage in stages {
-        remove_owned_file(&stage)?;
-    }
-    remove_owned_file(&persistence)
+    sync_parent(path)
 }
 
 impl<R: Clone + Send + Sync> NativeResource<R> {
@@ -287,7 +225,7 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
         Ok(Self {
             inner: Arc::new(Inner {
                 location: Location::File { path, identity },
-                stages: NativeStageTracker::default(),
+                removal_complete: Mutex::new(false),
                 backend: RwLock::new(Some(backend)),
                 state: StdMutex::new(State::default()),
             }),
@@ -355,11 +293,6 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
             .try_read()
             .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "resource is retiring"))?;
         backend.as_ref().map(read).ok_or_else(retired_error)
-    }
-
-    #[must_use]
-    pub fn stage_tracker(&self) -> NativeStageTracker {
-        self.inner.stages.clone()
     }
 
     /// Admits a read operation while the resource remains active.
@@ -527,6 +460,10 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
         let Location::File { path, identity } = &self.inner.location else {
             unreachable!()
         };
+        let mut removal_complete = self.inner.removal_complete.lock().await;
+        if *removal_complete {
+            return Err(retired_error());
+        }
         if identity.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -567,8 +504,9 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
         drop(state);
         backend.take();
         drop(backend);
-        self.inner.stages.cleanup()?;
-        remove_retired(path)
+        remove_retired(path)?;
+        *removal_complete = true;
+        Ok(())
     }
 
     fn persist_retirement(&self) -> io::Result<()> {
@@ -580,9 +518,8 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
         let identity = identity
             .as_ref()
             .expect("retirement requires native file identity");
-        let stages = self.inner.stages.retire();
         match read_record(path) {
-            Ok((expected, _)) if &expected == identity => {
+            Ok(expected) if &expected == identity => {
                 fs::File::open(&marker_path)?.sync_all()?;
             }
             Ok(_) => {
@@ -592,15 +529,12 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
                 ));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if file_identity(path)? != *identity {
+                    return Err(retired_error());
+                }
                 let parent = marker_path.parent().expect("resource has parent");
                 let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
                 temporary.write_all(identity.as_bytes())?;
-                for stage in stages {
-                    temporary.write_all(&[0])?;
-                    temporary.write_all(stage.identity.as_bytes())?;
-                    temporary.write_all(&[0])?;
-                    temporary.write_all(stage.path.as_os_str().as_encoded_bytes())?;
-                }
                 temporary.as_file().sync_all()?;
                 temporary
                     .persist_noclobber(&marker_path)
@@ -708,7 +642,7 @@ impl<R: Clone + Send + Sync + 'static> NativeResource<R> {
     pub fn new_shared(namespace: SharedNamespace, backend: R) -> io::Result<Self> {
         let inner = namespace.clone().owner(|| Inner {
             location: Location::Shared(namespace),
-            stages: NativeStageTracker::default(),
+            removal_complete: Mutex::new(false),
             backend: RwLock::new(Some(backend)),
             state: StdMutex::new(State::default()),
         })?;
