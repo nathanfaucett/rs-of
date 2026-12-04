@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: open
+Work status: resolved
 
 Parent: [M2 spec](../spec.md)
 
@@ -12,11 +12,15 @@ Parent: [M2 spec](../spec.md)
 
 ## Acceptance checks
 
-- [ ] Opening and listing a fresh store leaves no retained SQL history. Listing it again still returns an empty list.
-- [ ] The first offline write initializes the schema and saves the vault atomically. A failed create does not return an unlocked handle. Enable or replace the skipped authentication test.
-- [ ] If an incoming restore and a first local write overlap, revision checks prevent restore from overwriting committed local data. Reuse the public SQL history tests to verify this case.
-- [ ] In real-backend Chromium, visit the empty vault list before sign-in, restore the remote vault, and unlock it with the existing password.
+- [x] Opening and listing a fresh store leaves no retained SQL history. Listing it again still returns an empty list.
+- [x] The first offline write initializes the schema and saves the vault atomically. A failed create does not return an unlocked handle. Enable or replace the skipped authentication test.
+- [x] If an incoming restore and a first local write overlap, revision checks prevent restore from overwriting committed local data. Reuse the public SQL history tests to verify this case.
+- [x] In real-backend Chromium, visit the empty vault list before sign-in, restore the remote vault, and unlock it with the existing password.
 
 ## Qualification limits
 
-The source review found a schema write on the app's initialization path. The proposed behavior has not been tested.
+Full SQL package-wide Biome lint remains blocked by existing findings in `browser-tests/select.test.ts` and unrelated portions of `src/database.ts` and `src/schema.ts`. The changed SQL browser tests pass the focused check.
+
+## Comments
+
+- 2026-12-04: Implemented safe SQL schema checks and atomic first writes, plus app and browser restore coverage. SQL browser tests (76), Password Manager tests (178 passed, 3 skipped), app build/check/lint, E2E TypeScript check, the real-backend Chromium restore scenario, and the SQL type check passed.

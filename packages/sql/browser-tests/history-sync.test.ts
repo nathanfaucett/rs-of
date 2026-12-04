@@ -257,8 +257,11 @@ test("restore refuses retained history from another IndexedDB handle during exch
             async send(bytes: Uint8Array) {
               if (first) {
                 first = false;
-                await writer.executeRaw("CREATE TABLE local_items (id INTEGER PRIMARY KEY)");
-                await writer.executeRaw("DROP TABLE local_items");
+                await otherHandle.withSchemaTransaction(
+                  "CREATE TABLE local_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+                  (transaction) =>
+                    transaction.executeRaw("INSERT INTO local_items VALUES (1, 'local vault')")
+                );
               }
               await pull.send(bytes);
             },
@@ -269,9 +272,14 @@ test("restore refuses retained history from another IndexedDB handle during exch
         source.synchronizeHistory(new JsSqlSyncTransport(serve), SqlHistoryRole.Responder),
       ]);
       const tables = await writer.execute("SELECT name FROM tables", (row) => row.name);
+      const localRows = await writer.execute("SELECT id, name FROM local_items", (row) => ({
+        id: row.id,
+        name: row.name,
+      }));
       return {
         error: restored.status === "rejected" ? String(restored.reason) : null,
         tables,
+        localRows,
         eligible: await destination.initialRestoreIsEligible(),
         tag: (await destination.initialRestoreTag()) ?? null,
       };
@@ -285,8 +293,14 @@ test("restore refuses retained history from another IndexedDB handle during exch
       source.close();
     }
   });
-  expect(result.error).toContain("destination already has retained history");
-  expect(result.tables).toEqual([]);
+  expect(result.error).toMatch(/destination (already has retained history|history changed)/);
+  expect(result.tables).toEqual([{ type: "text", value: "local_items" }]);
+  expect(result.localRows).toEqual([
+    {
+      id: { type: "integer", value: "1" },
+      name: { type: "text", value: "local vault" },
+    },
+  ]);
   expect(result.eligible).toBe(false);
   expect(result.tag).toBeNull();
 });

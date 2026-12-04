@@ -26,6 +26,8 @@ a build: retain its checksum. No database format migration is provided.
 ```ts
 Database.open(name: string): Promise<Database>
 database.client(): Client
+database.isSchemaInitialized(sql: string): Promise<boolean>
+database.withSchemaTransaction<T>(sql: string, action: (transaction: Transaction) => Promise<T>): Promise<T>
 database.close(): void
 
 database.synchronizeHistory(transport: JsSqlSyncTransport, role?: SqlHistoryRole, canApply?: () => boolean): Promise<SqlHistoryResult>
@@ -51,6 +53,13 @@ interface Result { columns: string[]; rows: DbValue[][] }
 type Row = Readonly<Record<string, DbValue>>
 // RowParser<T> accepts Row and returns a synchronous T, not a PromiseLike.
 ```
+
+`database.isSchemaInitialized(sql)` returns false only when the store has no
+retained catalog history. It rejects retained history that does not match the
+supplied schema. `database.withSchemaTransaction(sql, action)` runs the action
+in one transaction, applying the schema first only for a pristine store. Use it
+for a first local write so schema and data commit together; a failed or stale
+transaction does not overwrite a restore or another local commit.
 
 `database.stageHistory(other, records)` returns a disposable in-memory database
 for checking a candidate against application rules. It does not write either

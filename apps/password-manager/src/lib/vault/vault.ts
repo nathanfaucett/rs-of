@@ -1,30 +1,44 @@
-import type { Client } from "@ofsdk/sql";
+import type { Client, Database } from "@ofsdk/sql";
 import {
   createEncryptedVault,
   unlockEncryptedVault,
   type VaultDatabase,
   type VaultHandle,
 } from "./encrypted-vault";
-import { dbParams, parseVaultRow, sharedEncryptedRows } from "./storage/schema";
-import { getSharedClient, openSharedDatabase } from "./storage/shared-database";
+import { dbParams, parseVaultRow, sharedEncryptedRows, VAULT_SCHEMA } from "./storage/schema";
+import { openSharedDatabase } from "./storage/shared-database";
 import { createVaultRegistry, type VaultIdentity } from "./storage/VaultRegistry";
 
-export function localDatabase(client: Client, ownsClient = false): VaultDatabase {
+export function localDatabase(
+  client: Client,
+  ownsClient = false,
+  initializeWithDatabase?: Database
+): VaultDatabase {
+  let schemaInitialized = initializeWithDatabase === undefined;
+  async function writeBatch(statements: { sql: string; params: string[] }[]) {
+    if (!schemaInitialized && initializeWithDatabase) {
+      await initializeWithDatabase.withSchemaTransaction(VAULT_SCHEMA, async (transaction) => {
+        for (const { sql, params } of statements) {
+          await transaction.executeRaw(sql, dbParams(...params));
+        }
+      });
+      schemaInitialized = true;
+      return;
+    }
+    const tx = await client.transaction();
+    try {
+      for (const { sql, params } of statements) await tx.executeRaw(sql, dbParams(...params));
+      await tx.commit();
+    } catch (error) {
+      await tx.rollback();
+      throw error;
+    }
+  }
+
   return {
     read: (sql, parse, params) => client.execute(sql, parse, dbParams(...params)),
-    async write(sql, params) {
-      await client.executeRaw(sql, dbParams(...params));
-    },
-    async writeBatch(statements) {
-      const tx = await client.transaction();
-      try {
-        for (const { sql, params } of statements) await tx.executeRaw(sql, dbParams(...params));
-        await tx.commit();
-      } catch (error) {
-        await tx.rollback();
-        throw error;
-      }
-    },
+    write: (sql, params) => writeBatch([{ sql, params }]),
+    writeBatch,
     parseMeta: parseVaultRow,
     encryptedRows: sharedEncryptedRows,
     async verifyExists(id) {
@@ -37,23 +51,33 @@ export function localDatabase(client: Client, ownsClient = false): VaultDatabase
 }
 
 export async function createVault(password: string, name: string): Promise<VaultHandle> {
-  const database = localDatabase(await getSharedClient(), true);
+  const database = await openSharedDatabase();
+  const client = database.client();
+  const vaultDatabase = localDatabase(client, true, database);
   try {
-    return await createEncryptedVault(database, password, name);
+    const vault = await createEncryptedVault(vaultDatabase, password, name);
+    database.close();
+    return vault;
   } catch (error) {
-    await database.close();
+    await vaultDatabase.close();
+    database.close();
     throw error;
   }
 }
 
 export async function unlockVault(password: string, id: string): Promise<VaultHandle> {
-  const database = localDatabase(await getSharedClient(), true);
+  const database = await openSharedDatabase();
+  let client: Client | undefined;
   try {
-    const vault = await unlockEncryptedVault(database, password, id);
+    if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) throw new Error("Vault not found");
+    client = database.client();
+    const vault = await unlockEncryptedVault(localDatabase(client, true), password, id);
     if (!vault) throw new Error("Vault not found");
+    database.close();
     return vault;
   } catch (error) {
-    await database.close();
+    client?.close();
+    database.close();
     throw error;
   }
 }
@@ -61,16 +85,15 @@ export async function unlockVault(password: string, id: string): Promise<VaultHa
 export async function listVaults(): Promise<VaultIdentity[]> {
   const database = await openSharedDatabase();
   try {
-    // Merely opening the selector must not create independent catalog history.
-    if (await database.initialRestoreIsEligible()) return [];
+    if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) return [];
+    const client = database.client();
+    try {
+      return await createVaultRegistry(client).listVaultIdentities();
+    } finally {
+      client.close();
+    }
   } finally {
     database.close();
-  }
-  const client = await getSharedClient();
-  try {
-    return await createVaultRegistry(client).listVaultIdentities();
-  } finally {
-    client.close();
   }
 }
 

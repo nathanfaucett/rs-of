@@ -5,8 +5,9 @@ import {
 } from "../pkg/ofdb_wasm.js";
 import { Client } from "./client.js";
 import { SqlError, wrapError } from "./error.js";
-import { matchesSchema } from "./schema.js";
 import { Handle } from "./handle.js";
+import { matchesSchema } from "./schema.js";
+import type { Transaction } from "./transaction.js";
 import type { WasmSqlDatabase } from "./wasm.js";
 import { loadWasm } from "./wasm.js";
 
@@ -78,6 +79,44 @@ export class Database {
       actualClient.close();
       expectedClient.close();
       expected.close();
+    }
+  }
+
+  /** Return false for a pristine store; reject retained stores with a different schema. */
+  async isSchemaInitialized(sql: string): Promise<boolean> {
+    if (await this.initialRestoreIsEligible()) return false;
+    if (!(await this.matchesSchema(sql))) {
+      throw new SqlError("query", "Database has retained history with an unsupported schema.");
+    }
+    return true;
+  }
+
+  /** Run a transaction with `sql` applied first only when the database is pristine. */
+  async withSchemaTransaction<T>(
+    sql: string,
+    action: (transaction: Transaction) => Promise<T>
+  ): Promise<T> {
+    const initialized = await this.isSchemaInitialized(sql);
+    const client = this.client();
+    let transaction: Transaction | undefined;
+    try {
+      transaction = await client.transaction();
+      if (!initialized) await transaction.executeRaw(sql);
+      const result = await action(transaction);
+      await transaction.commit();
+      return result;
+    } catch (error) {
+      if (transaction) {
+        try {
+          await transaction.rollback();
+        } catch {
+          // Commit may have consumed the transaction before reporting its outcome.
+        }
+      }
+      throw wrapError(error, SqlError);
+    } finally {
+      transaction?.close();
+      client.close();
     }
   }
 

@@ -150,6 +150,11 @@ test("a first vault syncs after an empty start and opens in a fresh browser", as
 
   const fresh = await browser.newPage();
   try {
+    await fresh.goto(passwordManagerURL);
+    await expect(
+      fresh.getByRole("button", { name: "Create new vault", exact: true }),
+    ).toBeVisible();
+    await expect(fresh.getByRole("button", { name: new RegExp(name) })).toHaveCount(0);
     await signInWithConsentIfNeeded(fresh);
     await fresh.getByRole("button", { name: new RegExp(name) }).click();
     await fresh.getByLabel("Master password", { exact: true }).fill(password);
