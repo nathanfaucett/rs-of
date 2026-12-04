@@ -319,24 +319,27 @@ impl DatabaseRuntime {
         self.catalog.get_by_creation_key(scope, key)
     }
 
-    /// Records logical deletion. Local retirement drains any open owners.
+    /// Records logical deletion. Fences sync on any open copy.
     ///
     /// # Errors
     ///
     /// Returns an error if the catalog or runtime locks cannot be updated.
     pub fn delete<S: StorageNamespace>(&self, scope: &S, id: DatabaseId) -> io::Result<bool> {
-        let _open = self
+        let open = self
             .open
             .lock()
             .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
         let deleted = self.catalog.delete(scope, id)?;
         if deleted {
+            if let Some(database) = open.get(&database_key(scope, id)) {
+                database.fence_history_sync();
+            }
             self.changes.send_replace(());
         }
         Ok(deleted)
     }
 
-    /// Applies a deletion Tombstone. Local retirement drains any open owners.
+    /// Applies a deletion Tombstone. Fences sync on any open copy.
     ///
     /// # Errors
     ///
@@ -346,12 +349,15 @@ impl DatabaseRuntime {
         scope: &S,
         id: DatabaseId,
     ) -> io::Result<()> {
-        let _open = self
+        let open = self
             .open
             .lock()
             .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
         let deleted = self.catalog.is_tombstoned(scope, id)?;
         self.catalog.apply_tombstone(scope, id)?;
+        if let Some(database) = open.get(&database_key(scope, id)) {
+            database.fence_history_sync();
+        }
         if !deleted {
             self.changes.send_replace(());
         }

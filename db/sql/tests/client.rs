@@ -1,6 +1,8 @@
 #![cfg(all(any(feature = "in-memory", feature = "redb"), feature = "sql"))]
 
 use core::future::pending;
+#[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
+use std::path::Path;
 use std::time::Duration;
 
 use futures::executor::block_on;
@@ -374,7 +376,7 @@ fn fresh_replica_retains_generated_uuid_keys_from_history() {
 #[tokio::test]
 async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
     use history_transport::{Channel, unbounded_channel};
-    use ofdb_sql::history::{SessionConfig, SyncRole};
+    use ofdb_sql::history::{SessionConfig, SyncError, SyncManifest, SyncRole};
     use tokio::time::timeout;
 
     let a = Database::in_memory();
@@ -398,8 +400,16 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
     );
     let params = QueryParams::Positional(key.values.clone());
     let config = SessionConfig::default();
-    for label in ["original", "updated"] {
-        if label == "updated" {
+    for label in [None, Some("original"), Some("updated")] {
+        let receiver_config = SessionConfig {
+            max_session_bytes: if label.is_none() {
+                1
+            } else {
+                config.max_session_bytes
+            },
+            ..config
+        };
+        if label == Some("updated") {
             b.client()
                 .execute_sql(
                     "UPDATE items SET label = 'updated' WHERE id = $1",
@@ -428,7 +438,7 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
                     let mut transport = right;
                     b.exchange_resource_history(
                         &mut transport,
-                        &config,
+                        &receiver_config,
                         SyncRole::Responder,
                         || async { Ok(()) },
                     )
@@ -438,6 +448,18 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
         })
         .await
         .expect("peer session completes");
+        let Some(label) = label else {
+            assert!(
+                matches!(b_sync, Err(SyncError::SessionTooLarge { max: 1, .. })),
+                "{b_sync:?}"
+            );
+            assert!(a_sync.is_err(), "the peer cannot report success");
+            assert_eq!(
+                b.history_manifest().await.expect("unchanged destination"),
+                SyncManifest::default()
+            );
+            continue;
+        };
         assert!(a_sync.is_ok() && b_sync.is_ok(), "{a_sync:?}; {b_sync:?}");
         for peer in [&a, &b] {
             let rows = peer
@@ -656,6 +678,207 @@ async fn native_exchange_leaves_no_named_stage_and_fails_on_write_denial() {
             .count(),
         2
     );
+}
+
+#[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
+#[tokio::test]
+async fn native_exchange_rejects_root_symlinked_after_protocol_starts() {
+    use std::{fs, os::unix::fs::symlink};
+
+    use history_transport::{Channel, unbounded_channel};
+    use ofdb_sql::history::{SessionConfig, SyncError, SyncManifest, SyncRole, SyncTransport};
+    use tokio::time::timeout;
+
+    struct SwapRoot<'a> {
+        channel: Channel,
+        root: &'a Path,
+        moved: &'a Path,
+        outside: &'a Path,
+    }
+
+    impl SyncTransport for SwapRoot<'_> {
+        type Error = &'static str;
+
+        async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
+            if !self.moved.exists() {
+                fs::rename(self.root, self.moved).expect("move original root");
+                symlink(self.outside, self.root).expect("redirect the configured root outside");
+            }
+            self.channel.send(frame).await
+        }
+
+        async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
+            self.channel.receive().await
+        }
+    }
+
+    let directory = tempfile::tempdir().expect("test directory");
+    let root = directory.path().join("replicas");
+    let moved = directory.path().join("detached");
+    let outside = directory.path().join("outside");
+    fs::create_dir(&outside).expect("create unrelated directory");
+    fs::create_dir(&root).expect("create Replica root");
+    let target = Database::open(root.join("resource.redb")).expect("open Replica");
+    // Even a link to the original file must not make the unrelated root valid.
+    fs::hard_link(root.join("resource.redb"), outside.join("resource.redb"))
+        .expect("link existing Replica file");
+    let source = Database::in_memory();
+    source
+        .client()
+        .execute_sql(
+            "CREATE TABLE items (id UUID PRIMARY KEY); INSERT INTO items DEFAULT VALUES",
+            None,
+        )
+        .await
+        .expect("outgoing history");
+    let (to_target, target_rx) = unbounded_channel();
+    let (to_source, source_rx) = unbounded_channel();
+    let mut receiver = SwapRoot {
+        channel: Channel(to_source, target_rx),
+        root: &root,
+        moved: &moved,
+        outside: &outside,
+    };
+    let mut sender = Channel(to_target, source_rx);
+    let config = SessionConfig::default();
+    let error = timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            result = target.exchange_resource_history(&mut receiver, &config, SyncRole::Responder, || async { Ok(()) }) => result.expect_err("escaping root must fail"),
+            result = source.exchange_resource_history(&mut sender, &config, SyncRole::Initiator, || async { Ok(()) }) => panic!("source exited before the destination denied the swap: {result:?}"),
+        }
+    }).await.expect("exchange deadline");
+    assert!(matches!(error, SyncError::Staging(_)), "{error:?}");
+    assert!(moved.is_dir(), "swap occurred during the protocol");
+    for path in [&moved, &outside] {
+        assert_eq!(fs::read_dir(path).expect("list directory").count(), 1);
+    }
+    assert_eq!(
+        target.history_manifest().await.expect("unchanged history"),
+        SyncManifest::default()
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
+async fn wait_for_owner_kill(root: &Path) -> ! {
+    use std::{fs, os::unix::fs::MetadataExt};
+
+    use history_transport::{Channel, unbounded_channel};
+    use ofdb_sql::history::{SessionConfig, SyncRole, SyncTransport};
+
+    struct PauseWithStagedRecords<'a>(Channel, &'a Path);
+
+    impl SyncTransport for PauseWithStagedRecords<'_> {
+        type Error = &'static str;
+
+        async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
+            self.0.send(frame).await
+        }
+
+        async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
+            let staged_records = fs::read_dir("/proc/self/fd")
+                .expect("inspect open Linux descriptors")
+                .flatten()
+                .any(|entry| {
+                    let path = entry.path();
+                    fs::read_link(&path).is_ok_and(|link| link.parent() == Some(self.1))
+                        && fs::metadata(path)
+                            .is_ok_and(|meta| meta.is_file() && meta.nlink() == 0 && meta.len() > 0)
+                });
+            if staged_records {
+                let parent = self.1.parent().expect("test directory");
+                fs::write(parent.join("ready"), b"staged records").expect("signal parent");
+                pending().await
+            } else {
+                self.0.receive().await
+            }
+        }
+    }
+
+    const INTERRUPTED: &str =
+        "CREATE TABLE interrupted (id UUID PRIMARY KEY); INSERT INTO interrupted DEFAULT VALUES";
+
+    let target = Database::open_existing(root.join("resource.redb")).expect("open child Replica");
+    let source = Database::in_memory();
+    source
+        .client()
+        .execute_sql(INTERRUPTED, None)
+        .await
+        .expect("outgoing history");
+    let (to_target, target_rx) = unbounded_channel();
+    let (to_source, source_rx) = unbounded_channel();
+    let mut receiver = PauseWithStagedRecords(Channel(to_source, target_rx), root);
+    let mut sender = Channel(to_target, source_rx);
+    let config = SessionConfig::default();
+    tokio::select! {
+        result = target.exchange_resource_history(&mut receiver, &config, SyncRole::Responder, || async { Ok(()) }) => panic!("target exited before kill: {result:?}"),
+        result = source.exchange_resource_history(&mut sender, &config, SyncRole::Initiator, || async { Ok(()) }) => panic!("source exited before kill: {result:?}"),
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
+#[tokio::test]
+async fn native_stage_disappears_on_sigkill_and_replica_reopens() {
+    use std::{env, fs, os::unix::process::ExitStatusExt, process::Command, thread, time::Instant};
+
+    const ROOT: &str = "OFDB_SQL_KILL_TEST_ROOT";
+    const RETAINED: &str = "CREATE TABLE items (id UUID PRIMARY KEY, label TEXT); INSERT INTO items (label) VALUES ('retained')";
+    if let Some(root) = env::var_os(ROOT) {
+        wait_for_owner_kill(Path::new(&root)).await;
+    }
+
+    let directory = tempfile::tempdir().expect("test directory");
+    let root = directory.path().join("owning-replica");
+    fs::create_dir(&root).expect("create Replica directory");
+    let path = root.join("resource.redb");
+    let target = Database::open(&path).expect("create target");
+    target
+        .client()
+        .execute_sql(RETAINED, None)
+        .await
+        .expect("retained history");
+    let before = target.history_manifest().await.expect("retained manifest");
+    drop(target);
+    let notes = root.join("operator-notes");
+    fs::write(&notes, b"keep").expect("unrelated file");
+    let entries = || fs::read_dir(&root).expect("list Replica directory").count();
+
+    let mut child = Command::new(env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "native_stage_disappears_on_sigkill_and_replica_reopens",
+        ])
+        .env(ROOT, &root)
+        .spawn()
+        .expect("start SQL owner process");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let ready = directory.path().join("ready");
+    let staged = loop {
+        if ready.is_file() {
+            break true;
+        }
+        if child.try_wait().expect("poll child status").is_some() || Instant::now() >= deadline {
+            break false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let live_entries = staged.then(entries);
+    let _ = child.kill();
+    let status = child.wait().expect("reap SQL owner");
+    assert!(staged, "child never staged records: {status}");
+    assert_eq!(status.signal(), Some(9), "owner must exit via SIGKILL");
+    assert_eq!(live_entries, Some(2), "no named stage while syncing");
+    assert_eq!(entries(), 2, "no named stage left after kill");
+
+    let reopened = Database::open_existing(path).expect("reopen after abrupt process exit");
+    assert_eq!(
+        reopened.history_manifest().await.expect("reopened history"),
+        before
+    );
+    assert_eq!(
+        fs::read(notes).expect("unrelated file survives reopen"),
+        b"keep"
+    );
+    assert_eq!(entries(), 2, "reopen does not remove unrelated files");
 }
 
 #[cfg(all(feature = "in-memory", feature = "validated-history"))]

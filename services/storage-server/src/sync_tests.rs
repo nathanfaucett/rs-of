@@ -129,6 +129,7 @@ struct Fixture {
     url: String,
     identity: StoreIdentity,
     namespace: WsNamespace,
+    other_application: Id,
     policy: Arc<Mutex<Value>>,
     expires_at: Arc<AtomicI64>,
     authorization_details: Arc<Mutex<Option<Value>>>,
@@ -147,6 +148,7 @@ impl Fixture {
     async fn with_storage(shared: bool) -> Self {
         let directory = TestDirectory::new();
         let application = Id::now_v7();
+        let other_application = Id::now_v7();
         let identity = StoreIdentity {
             store_id: uuid::Uuid::now_v7(),
             replica_id: uuid::Uuid::now_v7(),
@@ -252,14 +254,19 @@ impl Fixture {
             { "type": "storage", "actions": ["read", "write"] }
         ]))));
         let details = authorization_details.clone();
-        let idp = IdpClient::local(move |_| {
+        let idp = IdpClient::local(move |token| {
+            let (subject, application) = if token == "other-user-token" {
+                ("bob", other_application)
+            } else {
+                ("alice", application)
+            };
             let exp = expiry.load(Ordering::Relaxed);
             let details = details.lock().expect("authorization details lock").clone();
             async move {
                 let mut response = json!({
                     "claims": { "type": "Bearer", "use": "Access", "exp": exp, "iat": 0, "nbf": 0,
                         "iss": "https://idp.example", "aud": "storage:sync", "resource": "storage:sync",
-                        "client_id": "client", "sub": "alice", "principal_type": "user", "scope": "" },
+                        "client_id": "client", "sub": subject, "principal_type": "user", "scope": "" },
                     "applicationId": application.to_string()
                 });
                 if let Some(details) = details {
@@ -289,6 +296,7 @@ impl Fixture {
                 subject: "alice".into(),
                 application_id: application,
             },
+            other_application,
             policy,
             expires_at,
             authorization_details,
@@ -1070,13 +1078,22 @@ impl Fixture {
     }
 
     async fn compare(&self, publication: HistoryPublication) -> Socket {
+        self.compare_with(
+            self.publication_request(AttachDirection::Bidirectional),
+            publication,
+        )
+        .await
+    }
+
+    async fn compare_with(
+        &self,
+        request: AttachRequest,
+        publication: HistoryPublication,
+    ) -> Socket {
         let mut socket = self.hello().await;
         send(
             &mut socket,
-            SyncMessage::ComparePublish(
-                self.publication_request(AttachDirection::Bidirectional),
-                publication,
-            ),
+            SyncMessage::ComparePublish(request, publication),
         )
         .await;
         assert!(
@@ -1416,6 +1433,156 @@ async fn ws_retirement_fences_compare_waiting_to_publish_across_path_reuse() {
         [ofdb_sql::Value::Text("private".into())]
     );
     assert!(target.history_manifest().await.is_err());
+}
+
+#[tokio::test]
+async fn ws_deletion_fences_pending_publish_while_other_namespace_publishes() {
+    use std::fs;
+
+    let fixture = Fixture::with_storage(true).await;
+    let id = fixture.identity.store_id;
+    let other = WsNamespace {
+        subject: "bob".into(),
+        application_id: fixture.other_application,
+    };
+    let [target, other_target] = [&fixture.namespace, &other].map(|scope| {
+        fixture
+            .databases
+            .open_selected(scope, id)
+            .expect("open named Replica")
+            .expect("selected Replica")
+    });
+    let source = ofdb_sql::Database::in_memory();
+    let other_source = ofdb_sql::Database::in_memory();
+    sql(&target, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('accepted')").await;
+    let expected = fixture.revisioned_pull(&source).await;
+    sql(&source, "INSERT INTO documents (value) VALUES ('stale')").await;
+    sql(&other_source, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('other-namespace-content-marker')").await;
+    let operation = uuid::Uuid::now_v7();
+    let publication = HistoryPublication {
+        operation,
+        expected,
+        candidate: revision_of(&source).await,
+    };
+    let other_publication = HistoryPublication {
+        operation,
+        expected: revision_of(&other_target).await,
+        candidate: revision_of(&other_source).await,
+    };
+    let socket = fixture.compare(publication).await;
+    let mut other_request = fixture.publication_request(AttachDirection::Bidirectional);
+    other_request.auth_token = AuthToken(b"other-user-token".to_vec());
+    let other_socket = fixture
+        .compare_with(other_request.clone(), other_publication)
+        .await;
+    let client = target.client();
+    let other_client = other_target.client();
+    let writer = client.transaction().await.expect("hold first writer");
+    let other_writer = other_client
+        .transaction()
+        .await
+        .expect("hold second writer");
+    let (mut socket, mut other_socket) = tokio::join!(
+        Box::pin(stage_upload(&source, socket)),
+        Box::pin(stage_upload(&other_source, other_socket))
+    );
+
+    assert!(
+        fixture
+            .databases
+            .delete(&fixture.namespace, id)
+            .expect("record deletion")
+    );
+    other_writer.rollback().await.expect("release other writer");
+    assert_eq!(
+        receive(&mut other_socket).await,
+        SyncMessage::ComparePublished(other_publication)
+    );
+    writer.rollback().await.expect("release deleted writer");
+    assert_eq!(
+        receive(&mut socket).await,
+        SyncMessage::Abort(AbortReason::Unauthorized)
+    );
+    assert_eq!(revision_of(&target).await, publication.expected);
+    assert_eq!(
+        values(&target).await,
+        [ofdb_sql::Value::Text("accepted".into())]
+    );
+    assert_eq!(
+        fixture.receipt(publication).await,
+        SyncMessage::Abort(AbortReason::BackendUnavailable)
+    );
+    assert_eq!(
+        fixture
+            .publication_outcome(SyncMessage::CheckPublication(
+                other_request,
+                other_publication
+            ))
+            .await,
+        SyncMessage::PublicationStatus(true)
+    );
+    assert_eq!(
+        values(&other_target).await,
+        [ofdb_sql::Value::Text(
+            "other-namespace-content-marker".into()
+        )]
+    );
+    assert!(
+        fixture
+            .databases
+            .open_selected(&fixture.namespace, id)
+            .expect("check deleted selection")
+            .is_none()
+    );
+    let node_store = fixture.directory.0.join("server");
+    assert!(!fixture.directory.0.join("sync-staging").exists());
+    assert!(!node_store.join("sync-staging").exists());
+    let control = fs::read(node_store.join("unified.redb")).expect("read Node control store");
+    let marker = b"other-namespace-content-marker";
+    assert!(!control.windows(marker.len()).any(|bytes| bytes == marker));
+}
+
+#[tokio::test]
+async fn ws_detached_root_fences_compare_waiting_for_writer() {
+    use std::fs;
+
+    let fixture = Fixture::new().await;
+    let target = fixture
+        .databases
+        .open_selected(&fixture.namespace, fixture.identity.store_id)
+        .expect("open target")
+        .expect("selected target");
+    let source = ofdb_sql::Database::in_memory();
+    sql(&source, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('candidate')").await;
+    let publication = HistoryPublication {
+        operation: uuid::Uuid::now_v7(),
+        expected: revision_of(&target).await,
+        candidate: revision_of(&source).await,
+    };
+    let socket = fixture.compare(publication).await;
+    let client = target.client();
+    let writer = client.transaction().await.expect("hold destination writer");
+    let mut socket = stage_upload(&source, socket).await;
+    let root = fixture.directory.0.join("replicas");
+    let moved = fixture.directory.0.join("detached");
+    fs::rename(&root, &moved).expect("detach Device Replica root");
+    writer.rollback().await.expect("release destination writer");
+    assert_eq!(
+        receive(&mut socket).await,
+        SyncMessage::Abort(AbortReason::Unauthorized)
+    );
+    assert!(!root.exists(), "sync did not recreate the root");
+    fs::rename(moved, &root).expect("restore the original root");
+    assert_eq!(revision_of(&target).await, publication.expected);
+    assert_eq!(
+        fixture.receipt(publication).await,
+        SyncMessage::PublicationStatus(false)
+    );
+    let mut retry = stage_upload(&source, fixture.compare(publication).await).await;
+    assert_eq!(
+        receive(&mut retry).await,
+        SyncMessage::ComparePublished(publication)
+    );
 }
 
 struct DisconnectBeforeRecovery {

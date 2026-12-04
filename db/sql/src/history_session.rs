@@ -330,11 +330,16 @@ impl Database {
         let DatabaseBackend::File(resource) = &self.backend else {
             return Err(engine::EngineError::Unsupported("native history publication").into());
         };
-        let engine = resource
-            .read()
+        resource
+            .session(sync_stage(|| async {
+                let engine = resource
+                    .read()
+                    .await
+                    .map_err(|error| SyncError::PreApply(error.to_string()))?;
+                history::check_history_publication_for(&*engine, publication).await
+            }))
             .await
-            .map_err(|error| SyncError::PreApply(error.to_string()))?;
-        history::check_history_publication_for(&*engine, publication).await
+            .map_err(|error| SyncError::PreApply(error.to_string()))?
     }
 
     /// Resolves the exact publication without sending history. A false result permanently
@@ -354,11 +359,16 @@ impl Database {
         let DatabaseBackend::File(resource) = &self.backend else {
             return Err(engine::EngineError::Unsupported("native history publication").into());
         };
-        let engine = resource
-            .read()
+        resource
+            .session(sync_stage(|| async {
+                let engine = resource
+                    .read()
+                    .await
+                    .map_err(|error| SyncError::PreApply(error.to_string()))?;
+                history::resolve_history_publication_for(&*engine, publication, check).await
+            }))
             .await
-            .map_err(|error| SyncError::PreApply(error.to_string()))?;
-        sync_stage(|| history::resolve_history_publication_for(&*engine, publication, check)).await
+            .map_err(|error| SyncError::PreApply(error.to_string()))?
     }
 
     /// Receives a complete candidate into a private stage and compares, publishes and records
@@ -430,6 +440,13 @@ impl Database {
                     .read()
                     .await
                     .map_err(|error| SyncError::PreApply(error.to_string()))?;
+                let publish = || async {
+                    publish().await?;
+                    resource
+                        .dedicated_stage_directory()
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                };
                 if let Some(publication) = publication {
                     sync_stage(|| {
                         history::compare_publish_history_for(
