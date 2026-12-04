@@ -55,9 +55,21 @@ enum Location {
 #[derive(Default)]
 struct State {
     retired: bool,
+    sessions_fenced: bool,
     hosted: bool,
     transactions: Vec<Weak<dyn Erase + Send + Sync>>,
     sessions: Vec<Weak<AbortHandle>>,
+}
+
+impl State {
+    fn fence_sessions(&mut self) {
+        self.sessions_fenced = true;
+        for session in self.sessions.drain(..) {
+            if let Some(session) = session.upgrade() {
+                session.abort();
+            }
+        }
+    }
 }
 
 trait Erase {
@@ -446,6 +458,19 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
         self.admit().await
     }
 
+    /// Cancels active sessions and denies new sessions on this handle without removing data.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the resource state lock is poisoned.
+    pub fn fence_sessions(&self) {
+        self.inner
+            .state
+            .lock()
+            .expect("resource state lock")
+            .fence_sessions();
+    }
+
     #[allow(
         clippy::map_err_ignore,
         reason = "an aborted session has one stable retirement error"
@@ -464,7 +489,7 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
         let handle = Arc::new(handle);
         {
             let mut state = self.inner.state.lock().expect("resource state lock");
-            if state.retired {
+            if state.sessions_fenced {
                 return Err(retired_error());
             }
             state.sessions.retain(|session| session.strong_count() != 0);
@@ -497,11 +522,7 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
                     ));
                 }
                 state.retired = true;
-                for session in &state.sessions {
-                    if let Some(session) = session.upgrade() {
-                        session.abort();
-                    }
-                }
+                state.fence_sessions();
                 for transaction in &state.transactions {
                     if let Some(transaction) = transaction.upgrade() {
                         transaction.erase();
@@ -544,11 +565,7 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
                 ));
             }
             state.retired = true;
-            for session in &state.sessions {
-                if let Some(session) = session.upgrade() {
-                    session.abort();
-                }
-            }
+            state.fence_sessions();
             self.persist_retirement()?;
             for transaction in &state.transactions {
                 if let Some(transaction) = transaction.upgrade() {

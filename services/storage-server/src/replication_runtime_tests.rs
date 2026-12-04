@@ -45,6 +45,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        #[cfg(feature = "cli")]
         let _ = env_logger::try_init();
         let directory = TestDirectory::new();
         let lookup = MemoryLookup::new();
@@ -1049,6 +1050,7 @@ fn invalidation_and_feed_closure_fence_sessions_while_configuration_is_blocked()
                 .await
                 .expect("configure stalled while old worker is live");
             assert!(Arc::strong_count(&files[0]) > 2);
+            let mut policy_notice = fixture.runtimes[0].changes.subscribe();
             if close_feed {
                 fixture
                     .policy
@@ -1059,6 +1061,10 @@ fn invalidation_and_feed_closure_fence_sessions_while_configuration_is_blocked()
                 fixture.allowed.store(false, Ordering::SeqCst);
                 fixture.policy_changed().await;
             }
+            tokio::time::timeout(Duration::from_secs(5), policy_notice.changed())
+                .await
+                .expect("policy watcher fences admission")
+                .expect("runtime still holds the policy sender");
             until(|| async {
                 Arc::strong_count(&files[0]) == 2 && Arc::strong_count(&files[1]) == 2
             })

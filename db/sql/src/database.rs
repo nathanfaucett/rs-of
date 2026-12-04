@@ -305,6 +305,20 @@ macro_rules! database_call {
 }
 
 impl Database {
+    /// Fences history exchange and publication on an issued native handle, without
+    /// removing its data or revoking existing query clients. The Resource owner
+    /// must prevent new opens after logical deletion.
+    #[cfg(feature = "redb")]
+    pub fn fence_history_sync(&self) {
+        match &self.backend {
+            DatabaseBackend::File(resource) => resource.fence_sessions(),
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(_) => (),
+            #[cfg(feature = "in-memory")]
+            DatabaseBackend::InMemory(_) => (),
+        }
+    }
+
     /// Shared hosts permanently fence and remove only the selected namespace, never the host file.
     /// Dedicated files permanently fence issued handles and opens, drain admitted operations,
     /// cancels sessions, rolls back idle transactions, then removes this dedicated file.

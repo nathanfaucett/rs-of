@@ -18,7 +18,6 @@ mod data_protocol;
 mod database_protocol;
 #[cfg(feature = "network")]
 mod database_sessions;
-#[cfg(feature = "network")]
 mod device_client;
 #[cfg(all(test, feature = "network"))]
 mod execution_test_support;
