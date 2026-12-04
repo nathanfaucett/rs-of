@@ -1,4 +1,5 @@
 // @vitest-environment playwright
+import { Database } from "@ofsdk/sql";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { clearStorage, getStorageClient } from "../../test/utils";
 import { fixturePassword, fixturePlaintext } from "./authentication-fixtures";
@@ -111,6 +112,15 @@ it("fails closed on malformed, unsupported, truncated, tampered, and mismatched 
   }
 }, 15000);
 
-it.skip("does not return an unlocked handle when creation cannot persist authentication", async () => {
-  // This test requires mocking IndexedDB internals which doesn't work in browser environment
+it("does not return an unlocked handle when creation cannot persist authentication", async () => {
+  const transaction = vi
+    .spyOn(Database.prototype, "withSchemaTransaction")
+    .mockImplementation(async () => {
+      throw new Error("IndexedDB commit failed");
+    });
+
+  await expect(createVault(fixturePassword, "Failed creation")).rejects.toThrow(
+    "IndexedDB commit failed"
+  );
+  expect(transaction).toHaveBeenCalledTimes(1);
 }, 15000);

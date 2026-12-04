@@ -1,6 +1,7 @@
 // @vitest-environment playwright
 import { afterEach, expect, it } from "vitest";
 import { clearStorage } from "../../test/utils";
+import { VAULT_SCHEMA } from "./storage/schema";
 import { openSharedDatabase } from "./storage/shared-database";
 import { listVaults } from "./vault";
 
@@ -8,8 +9,21 @@ afterEach(async () => {
   await clearStorage();
 });
 
-it("serializes concurrent schema initialization", async () => {
+it("lists an empty store repeatedly without retaining SQL history", async () => {
+  const database = await openSharedDatabase();
+  const before = Array.from(await database.historyRevision());
+  expect(await database.isSchemaInitialized(VAULT_SCHEMA)).toBe(false);
+  database.close();
+
   await expect(Promise.all([listVaults(), listVaults()])).resolves.toEqual([[], []]);
+
+  const reopened = await openSharedDatabase();
+  try {
+    expect(await reopened.isSchemaInitialized(VAULT_SCHEMA)).toBe(false);
+    expect(Array.from(await reopened.historyRevision())).toEqual(before);
+  } finally {
+    reopened.close();
+  }
 });
 
 it("rejects an unsupported versioned store without modifying it", async () => {

@@ -55,11 +55,6 @@ async function validateVaultRows(database: Database) {
   }
 }
 
-export async function validateVaultSchema(database: Database) {
-  if (!(await database.matchesSchema(VAULT_SCHEMA)))
-    throw new Error("Unsupported Password Manager vault schema.");
-}
-
 export async function validateVaultDatabase(database: Database) {
   const reference = await Database.inMemory();
   const client = reference.client();
