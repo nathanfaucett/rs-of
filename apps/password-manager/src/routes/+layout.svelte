@@ -43,6 +43,4 @@ $effect(() => {
 
 <OfflineStatus />
 {@render children()}
-{#if application.isAuthenticated}
-  <Notifications />
-{/if}
+<Notifications />
