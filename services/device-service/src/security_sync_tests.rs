@@ -155,7 +155,6 @@ async fn exchange_history() {
         management_a.clone(),
         idp_a.clone(),
         INSTALLATION.into(),
-        root.join("a-stage"),
         cancellation.clone(),
     );
     let protocol_b = SecurityProtocol::new(
@@ -164,7 +163,6 @@ async fn exchange_history() {
         management_b.clone(),
         idp_b.clone(),
         INSTALLATION.into(),
-        root.join("b-stage"),
         cancellation.clone(),
     );
     let receiver = protocol_b.clone();

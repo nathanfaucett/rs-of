@@ -191,15 +191,9 @@ fn validate_root(root: &Path) -> io::Result<()> {
     }
     for entry in read_dir(root)? {
         let name = entry?.file_name();
-        if ![
-            ADMISSION,
-            DATABASE,
-            "sync-staging",
-            "replicas",
-            "device.yaml",
-        ]
-        .iter()
-        .any(|allowed| name == *allowed)
+        if ![ADMISSION, DATABASE, "replicas", "device.yaml"]
+            .iter()
+            .any(|allowed| name == *allowed)
         {
             return Err(io::Error::other(
                 "unsupported retained state; preserve it and choose a fresh setup data root",

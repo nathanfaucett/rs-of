@@ -1,7 +1,6 @@
 #[cfg(feature = "redb")]
 use core::convert::Infallible;
 use core::{fmt::Display, pin::Pin};
-use std::path::Path;
 
 #[cfg(not(feature = "std"))]
 use alloc::{
@@ -19,11 +18,6 @@ use history::{
     SyncTransport,
 };
 use value::Value;
-#[cfg(feature = "redb")]
-type NativeStageFactory = history::NativeSyncStageFactory;
-#[cfg(not(feature = "redb"))]
-type NativeStageFactory = history::FileSyncStageFactory;
-
 #[inline(never)]
 fn sync_stage<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
@@ -40,6 +34,34 @@ fn track_file_stages<R: Clone + Send + Sync>(
         move |path| tracker.track(path),
         move |path| closed.forget(path),
     )
+}
+
+#[cfg(feature = "redb")]
+fn replica_stage_factory<R: Clone + Send + Sync + 'static>(
+    resource: &engine_redb::NativeResource<R>,
+) -> std::io::Result<Option<history::FileSyncStageFactory>> {
+    let Some(path) = resource.dedicated_path()? else {
+        return Ok(None);
+    };
+    let owner = resource.clone();
+    let factory = history::FileSyncStageFactory::beside_replica(path, move || {
+        owner.dedicated_path().map(|_| ())
+    })?;
+    #[cfg(unix)]
+    let factory = track_file_stages(resource, factory);
+    Ok(Some(factory))
+}
+
+#[cfg(feature = "redb")]
+fn native_stage_factory<R: Clone + Send + Sync + 'static>(
+    resource: &engine_redb::NativeResource<R>,
+) -> std::io::Result<history::NativeSyncStageFactory> {
+    if let Some(namespace) = resource.shared_namespace() {
+        return Ok(history::NativeSyncStageFactory::shared(namespace));
+    }
+    replica_stage_factory(resource)?
+        .map(Into::into)
+        .ok_or_else(|| std::io::Error::other("missing dedicated Replica location"))
 }
 
 impl Database {
@@ -179,8 +201,7 @@ impl Database {
                         .read()
                         .await
                         .map_err(|error| SyncError::PreApply(error.to_string()))?;
-                    let Some(path) = resource
-                        .dedicated_path()
+                    let Some(factory) = replica_stage_factory(resource)
                         .map_err(|error| SyncError::Staging(error.to_string()))?
                     else {
                         return sync_stage(|| {
@@ -190,13 +211,6 @@ impl Database {
                         })
                         .await;
                     };
-                    let owner = resource.clone();
-                    let factory = history::FileSyncStageFactory::beside_replica(path, move || {
-                        owner.dedicated_path().map(|_| ())
-                    })
-                    .map_err(|error| SyncError::Staging(error.to_string()))?;
-                    #[cfg(unix)]
-                    let factory = track_file_stages(resource, factory);
                     history::synchronize_with_stage_factory_checked(
                         &*engine, transport, config, role, &factory, check,
                     )
@@ -215,13 +229,12 @@ impl Database {
         &self,
         transport: &mut T,
         config: &SessionConfig,
-        directory: impl AsRef<Path>,
     ) -> Result<SyncResult, SyncError<T::Error>>
     where
         T: SyncTransport + platform::MaybeSend,
         T::Error: Display + platform::MaybeSend,
     {
-        self.serve_revisioned_resource_history(transport, config, directory)
+        self.serve_revisioned_resource_history(transport, config)
             .await
             .map(|(result, _)| result)
     }
@@ -235,7 +248,6 @@ impl Database {
         &self,
         transport: &mut T,
         config: &SessionConfig,
-        directory: impl AsRef<Path>,
     ) -> Result<(SyncResult, HistoryRevision), SyncError<T::Error>>
     where
         T: SyncTransport + platform::MaybeSend,
@@ -244,9 +256,10 @@ impl Database {
         let DatabaseBackend::File(resource) = &self.backend else {
             return Err(engine::EngineError::Unsupported("native history serving").into());
         };
-        let factory = self.native_stage_factory(directory);
         resource
             .session(sync_stage(|| async {
+                let factory = native_stage_factory(resource)
+                    .map_err(|error| SyncError::Staging(error.to_string()))?;
                 let engine = resource
                     .read()
                     .await
@@ -306,7 +319,6 @@ impl Database {
         &self,
         transport: &mut T,
         config: &SessionConfig,
-        directory: impl AsRef<Path>,
         check: Q,
         publish: P,
     ) -> Result<(), SyncError<T::Error>>
@@ -318,7 +330,7 @@ impl Database {
         P: FnOnce() -> V + platform::MaybeSend,
         V: Future<Output = Result<(), String>> + platform::MaybeSend,
     {
-        self.receive_private_publication(transport, config, directory, check, publish, None)
+        self.receive_private_publication(transport, config, check, publish, None)
             .await
     }
 
@@ -373,7 +385,6 @@ impl Database {
         &self,
         transport: &mut T,
         config: &SessionConfig,
-        directory: impl AsRef<Path>,
         publication: HistoryPublication,
         check: Q,
         publish: P,
@@ -386,15 +397,8 @@ impl Database {
         P: FnOnce() -> V + platform::MaybeSend,
         V: Future<Output = Result<(), String>> + platform::MaybeSend,
     {
-        self.receive_private_publication(
-            transport,
-            config,
-            directory,
-            check,
-            publish,
-            Some(publication),
-        )
-        .await
+        self.receive_private_publication(transport, config, check, publish, Some(publication))
+            .await
     }
 
     #[cfg(feature = "redb")]
@@ -402,7 +406,6 @@ impl Database {
         &self,
         transport: &mut T,
         config: &SessionConfig,
-        directory: impl AsRef<Path>,
         mut check: Q,
         publish: P,
         publication: Option<HistoryPublication>,
@@ -418,9 +421,10 @@ impl Database {
         let DatabaseBackend::File(resource) = &self.backend else {
             return Err(engine::EngineError::Unsupported("native first upload").into());
         };
-        let factory = self.native_stage_factory(directory);
         resource
             .session(sync_stage(|| async {
+                let factory = native_stage_factory(resource)
+                    .map_err(|error| SyncError::Staging(error.to_string()))?;
                 let staged = engine::Engine::new(
                     engine::InMemoryKernel::new(),
                     engine_automerge::AutomergeRowCodec::new(),
@@ -468,30 +472,6 @@ impl Database {
             .map_err(|error| SyncError::PreApply(error.to_string()))?
     }
 
-    fn native_stage_factory(&self, directory: impl AsRef<Path>) -> NativeStageFactory {
-        let factory = history::FileSyncStageFactory::new(directory);
-        match &self.backend {
-            #[cfg(feature = "redb")]
-            DatabaseBackend::File(resource) => {
-                if let Some(namespace) = resource.shared_namespace() {
-                    return history::NativeSyncStageFactory::shared(namespace);
-                }
-                #[cfg(unix)]
-                {
-                    track_file_stages(resource, factory).into()
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = resource;
-                    factory.into()
-                }
-            }
-            #[cfg(all(feature = "in-memory", feature = "redb"))]
-            DatabaseBackend::InMemory(_) => factory.into(),
-            #[cfg(all(feature = "in-memory", not(feature = "redb")))]
-            DatabaseBackend::InMemory(_) => factory,
-        }
-    }
     /// Exchanges validated table history with admission checks.
     ///
     /// # Errors
@@ -502,7 +482,6 @@ impl Database {
         transport: &mut T,
         config: &SessionConfig,
         role: SyncRole,
-        directory: impl AsRef<Path>,
         tables: &[&str],
         validate: V,
         validate_candidate: C,
@@ -516,13 +495,14 @@ impl Database {
         Q: FnMut() -> U + platform::MaybeSend,
         U: Future<Output = Result<(), String>> + platform::MaybeSend,
     {
-        let factory = self.native_stage_factory(directory);
-        let factory = &factory;
+        let memory = history::MemorySyncStageFactory::new(config.max_session_bytes);
         match &self.backend {
             #[cfg(feature = "redb")]
-            DatabaseBackend::File(engine) => engine
+            DatabaseBackend::File(resource) => resource
                 .session(sync_stage(|| async {
-                    let engine = engine
+                    let factory = native_stage_factory(resource)
+                        .map_err(|error| SyncError::Staging(error.to_string()))?;
+                    let engine = resource
                         .read()
                         .await
                         .map_err(|error| SyncError::PreApply(error.to_string()))?;
@@ -533,7 +513,7 @@ impl Database {
                             transport,
                             config,
                             role,
-                            factory,
+                            &factory,
                             tables,
                             validate,
                             &validate_candidate,
@@ -552,7 +532,7 @@ impl Database {
                         transport,
                         config,
                         role,
-                        factory,
+                        &memory,
                         tables,
                         validate,
                         &validate_candidate,
@@ -569,7 +549,7 @@ impl Database {
                         transport,
                         config,
                         role,
-                        factory,
+                        &memory,
                         tables,
                         validate,
                         &validate_candidate,

@@ -3,7 +3,6 @@ use core::fmt;
 #[cfg(feature = "ofdb")]
 use crate::security_policy::SecurityContext;
 use std::io;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::security_policy::{SecurityHistory, SecuritySync};
@@ -52,7 +51,6 @@ pub struct SecurityProtocol {
     device_repo: DbDeviceRepo,
     permissions: LocalPermissions,
     installation: String,
-    staging_directory: PathBuf,
     cancellation: CancellationToken,
 }
 
@@ -74,7 +72,6 @@ impl SecurityProtocol {
         management: Arc<Database>,
         policy: Arc<Database>,
         installation: String,
-        staging_directory: PathBuf,
         cancellation: CancellationToken,
     ) -> Self {
         let idp_identity = LocalIdentity::new(idp.client());
@@ -89,7 +86,6 @@ impl SecurityProtocol {
             device_repo,
             permissions,
             installation,
-            staging_directory,
             cancellation,
         }
     }
@@ -290,7 +286,6 @@ impl SecurityProtocol {
                     &mut authorized,
                     &SessionConfig::default(),
                     role,
-                    self.staging_directory.join(history.name()),
                     &tables,
                     |table, column, value| {
                         history.validate_value(table, column, value, &self.installation)

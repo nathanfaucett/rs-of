@@ -1702,7 +1702,6 @@ mod tests {
                         &mut channel,
                         config,
                         role,
-                        std::env::temp_dir(),
                         tables,
                         |table, column, value| {
                             owner.validate_value(table, column, value, "fixture")

@@ -183,11 +183,12 @@ async function launchNode(root: string) {
   const port = await freePort();
   const data = resolve(root, "node");
   const replicas = resolve(root, "replicas");
-  await mkdir(replicas);
-  await mkdir(data, { recursive: true });
+  await mkdir(replicas, { mode: 0o700 });
+  await mkdir(data, { recursive: true, mode: 0o700 });
   await writeFile(
     resolve(data, "device.yaml"),
     `replica_root: ${JSON.stringify(replicas)}\n`,
+    { mode: 0o600 },
   );
   const env = { ...process.env };
   for (const name of Object.keys(env)) {
@@ -514,7 +515,7 @@ nodeTest(
     await expect(page).toHaveURL(`${app}/signin`, { timeout: 60_000 });
     expect(streams).toBe(1);
     expect(snapshots).toBeLessThanOrEqual(2);
-    expect((await readdir(data)).sort()).toEqual(["unified.redb"]);
+    expect((await readdir(data)).sort()).toEqual(["device.yaml", "unified.redb"]);
     expect(await descriptor(page, base)).toEqual({
       state: "ready",
       idp,
@@ -683,6 +684,7 @@ nodeTest(
       query("SELECT vault_id, ciphertext, nonce FROM secrets ORDER BY id");
     await expect.poll(async () => (await remote()).status).toBe(200);
     const saved = await remote();
+    expect(await readdir(data)).not.toContain("sync-staging");
     const replicaEntries = await readdir(resolve(node.replicas, "databases"), {
       recursive: true,
     });

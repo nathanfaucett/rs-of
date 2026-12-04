@@ -2,7 +2,6 @@
 
 use std::{
     io,
-    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -290,20 +289,14 @@ fn authorize_direction(
 pub struct SyncState {
     pub router_state: RouterState,
     pub databases: Arc<DatabaseRuntime>,
-    pub staging_dir: PathBuf,
 }
 
-pub fn sync_router(
-    state: RouterState,
-    databases: Arc<DatabaseRuntime>,
-    staging_dir: PathBuf,
-) -> Router {
+pub fn sync_router(state: RouterState, databases: Arc<DatabaseRuntime>) -> Router {
     Router::new()
         .route("/storage/sync/ws", get(sync_ws_handler))
         .with_state(Arc::new(SyncState {
             router_state: state,
             databases,
-            staging_dir,
         }))
 }
 
@@ -663,7 +656,6 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
             compare: matches!(intent, Intent::Compare(_)),
         },
         &database,
-        &state.staging_dir,
         intent,
     );
     if matches!(intent, Intent::Compare(_) | Intent::RevisionedPull) {
@@ -685,7 +677,6 @@ async fn check_publish(authorization: &SessionAuthorization<'_>) -> Result<(), S
 async fn exchange_attached_history(
     mut transport: WebSocketTransport<'_>,
     database: &Database,
-    staging_dir: &Path,
     intent: Intent,
 ) -> Result<(), AbortReason> {
     let authorization = transport.authorization;
@@ -700,14 +691,9 @@ async fn exchange_attached_history(
     let config = SessionConfig::default();
     if let Intent::Compare(publication) = intent {
         database
-            .receive_history_publication(
-                &mut transport,
-                &config,
-                staging_dir,
-                publication,
-                check,
-                || check_publish(authorization),
-            )
+            .receive_history_publication(&mut transport, &config, publication, check, || {
+                check_publish(authorization)
+            })
             .await
             .map_err(exchange_abort)?;
         transport
@@ -717,7 +703,7 @@ async fn exchange_attached_history(
             .map_err(|_| AbortReason::BackendUnavailable)?;
     } else if matches!(intent, Intent::FirstUpload) {
         database
-            .receive_first_upload(&mut transport, &config, staging_dir, check, || {
+            .receive_first_upload(&mut transport, &config, check, || {
                 check_publish(authorization)
             })
             .await
@@ -729,7 +715,7 @@ async fn exchange_attached_history(
             .map_err(|_| AbortReason::BackendUnavailable)?;
     } else if authorization.expected.direction == AttachDirection::Pull {
         let (_, revision) = database
-            .serve_revisioned_resource_history(&mut transport, &config, staging_dir)
+            .serve_revisioned_resource_history(&mut transport, &config)
             .await
             .map_err(exchange_abort)?;
         if matches!(intent, Intent::RevisionedPull) {

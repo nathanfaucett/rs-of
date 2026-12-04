@@ -793,7 +793,7 @@ async fn first_upload_rechecks_authorization_after_waiting_for_destination_write
     let (result, ()) = timeout(Duration::from_secs(10), async {
         tokio::join!(
             biased;
-            target.receive_first_upload(&mut responder, &config, directory.path(), check, check),
+            target.receive_first_upload(&mut responder, &config, check, check),
             async {
                 source.exchange_resource_history(&mut initiator, &config, SyncRole::Initiator, || ready(Ok(()))).await.expect("SQL exchange with staged destination");
                 // The responder runs first and the channel sends never suspend. Once SQL
@@ -817,6 +817,13 @@ async fn first_upload_rechecks_authorization_after_waiting_for_destination_write
     assert_eq!(
         source.history_manifest().await.expect("source manifest"),
         before
+    );
+    assert_eq!(
+        std::fs::read_dir(directory.path())
+            .expect("destination directory")
+            .count(),
+        1,
+        "rejected publication leaves only the Replica file"
     );
 }
 
@@ -856,7 +863,6 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
         }
     }
 
-    let directory = tempfile::tempdir().expect("shared upload directory");
     let host = SharedDatabase::in_memory().expect("shared host");
     let control = Database::open_shared(&host, "control").expect("control namespace");
     let winner = Database::open_shared(&host, "winner").expect("writer namespace");
@@ -909,7 +915,6 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
         source: &Database,
         target: &Database,
         done: &AtomicUsize,
-        directory: &std::path::Path,
         check: Q,
     ) -> Result<(), SyncError<&'static str>>
     where
@@ -925,48 +930,35 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
             source.exchange_resource_history(&mut initiator, &config, SyncRole::Initiator, || {
                 ready(Ok(()))
             }),
-            target.receive_first_upload(&mut responder, &config, directory, check, check),
+            target.receive_first_upload(&mut responder, &config, check, check),
         );
         exchange.expect("SQL exchange with private candidate");
         publish
     }
-    let mut waiting_upload = Box::pin(upload(
-        &source,
-        &waiting,
-        &waiting_done,
-        directory.path(),
-        || async {
-            if waiting_done.load(Ordering::Relaxed) == 2
-                && checked.fetch_add(1, Ordering::Relaxed) == 0
-            {
-                staged.notify_one();
-                allow_publish.notified().await;
-            }
-            control_read().await;
-            if waiting_allowed.load(Ordering::Relaxed) {
-                Ok(())
-            } else {
-                Err("revoked".into())
-            }
-        },
-    ));
-    let winner_checks = AtomicUsize::new(0);
-    let mut winner_upload = Box::pin(upload(
-        &source,
-        &winner,
-        &winner_done,
-        directory.path(),
-        || async {
-            if winner_done.load(Ordering::Relaxed) == 2
-                && winner_checks.fetch_add(1, Ordering::Relaxed) == 1
-            {
-                control_read().await;
-                winner_at_commit.notify_one();
-                release_winner.notified().await;
-            }
+    let mut waiting_upload = Box::pin(upload(&source, &waiting, &waiting_done, || async {
+        if waiting_done.load(Ordering::Relaxed) == 2 && checked.fetch_add(1, Ordering::Relaxed) == 0
+        {
+            staged.notify_one();
+            allow_publish.notified().await;
+        }
+        control_read().await;
+        if waiting_allowed.load(Ordering::Relaxed) {
             Ok(())
-        },
-    ));
+        } else {
+            Err("revoked".into())
+        }
+    }));
+    let winner_checks = AtomicUsize::new(0);
+    let mut winner_upload = Box::pin(upload(&source, &winner, &winner_done, || async {
+        if winner_done.load(Ordering::Relaxed) == 2
+            && winner_checks.fetch_add(1, Ordering::Relaxed) == 1
+        {
+            control_read().await;
+            winner_at_commit.notify_one();
+            release_winner.notified().await;
+        }
+        Ok(())
+    }));
 
     timeout(Duration::from_secs(10), async {
         tokio::select! {
@@ -1018,7 +1010,8 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
     let directory = tempfile::tempdir().expect("publication directory");
     let path = directory.path().join("publication.redb");
     let target = Database::open(&path).expect("remote destination");
-    let source = Database::in_memory();
+    let source_root = tempfile::tempdir().expect("source Replica root");
+    let source = Database::open(source_root.path().join("source.redb")).expect("source Replica");
     target
         .client()
         .execute_sql(
@@ -1091,7 +1084,6 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
         target.receive_history_publication(
             &mut responder,
             &config,
-            directory.path(),
             publication,
             || ready(Ok(())),
             || ready(Ok(()))
@@ -1099,6 +1091,13 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
     );
     sent.expect("owner exchange completed");
     received.expect("guarded publication committed");
+    for root in [source_root.path(), directory.path()] {
+        assert_eq!(
+            std::fs::read_dir(root).expect("Replica directory").count(),
+            1,
+            "completed exchange leaves only its Replica file"
+        );
+    }
     drop(target);
     let reopened = Database::open_existing(path).expect("reopen physical destination");
     assert!(

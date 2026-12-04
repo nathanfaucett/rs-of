@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use std::{
     ffi::OsString,
-    fmt, fs,
+    fmt,
     future::ready,
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -17,7 +17,7 @@ use crate::{SyncStage, SyncStageFactory};
 pub struct FileSyncStageFactory {
     directory: PathBuf,
     tracking: Option<Tracking>,
-    replica: Option<ReplicaStage>,
+    replica: ReplicaStage,
 }
 #[derive(Clone)]
 struct ReplicaStage {
@@ -65,14 +65,6 @@ impl FileSyncStageFactory {
         self
     }
 
-    pub fn new(directory: impl AsRef<Path>) -> Self {
-        Self {
-            directory: directory.as_ref().to_path_buf(),
-            tracking: None,
-            replica: None,
-        }
-    }
-
     /// Stages records in private, uniquely named siblings of an existing Replica.
     /// The location check runs before each creation; no directories are created.
     ///
@@ -95,23 +87,19 @@ impl FileSyncStageFactory {
         Ok(Self {
             directory: directory.to_path_buf(),
             tracking: None,
-            replica: Some(ReplicaStage {
+            replica: ReplicaStage {
                 prefix,
                 check: Arc::new(check),
-            }),
+            },
         })
     }
 
     fn create_sync(&self) -> io::Result<FileSyncStage> {
-        let mut builder = tempfile::Builder::new();
-        if let Some(replica) = &self.replica {
-            (replica.check)()?;
-            builder.prefix(&replica.prefix);
-        } else {
-            fs::create_dir_all(&self.directory)?;
-            builder.prefix("ofdb-sync-");
-        }
-        let file = builder.suffix(".stage").tempfile_in(&self.directory)?;
+        (self.replica.check)()?;
+        let file = tempfile::Builder::new()
+            .prefix(&self.replica.prefix)
+            .suffix(".stage")
+            .tempfile_in(&self.directory)?;
         if let Some(tracking) = &self.tracking {
             (tracking.created)(file.path())?;
         }

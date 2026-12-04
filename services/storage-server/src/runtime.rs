@@ -427,11 +427,7 @@ fn build_runtime_inner(
         .merge(resource_routes);
 
     #[cfg(feature = "sync")]
-    let router = router.merge(sync_router(
-        state,
-        Arc::clone(&databases),
-        data_dir.join("sync-staging"),
-    ));
+    let router = router.merge(sync_router(state, Arc::clone(&databases)));
 
     Ok(StorageRuntime {
         router,

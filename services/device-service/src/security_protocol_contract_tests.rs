@@ -26,7 +26,6 @@ async fn owner_rejects_unreviewed_public_schema() {
         devices.clone(),
         idp,
         "https://installation.example".into(),
-        std::env::temp_dir(),
         CancellationToken::new(),
     );
     protocol

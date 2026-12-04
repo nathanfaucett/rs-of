@@ -271,11 +271,7 @@ impl Fixture {
         let state = RouterState::new("http://localhost", "test-endpoint")
             .with_idp_client(idp)
             .with_device_client(device);
-        let router = sync_router(
-            state.clone(),
-            databases.clone(),
-            directory.0.join("staging"),
-        );
+        let router = sync_router(state.clone(), databases.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("WS listener");
@@ -967,6 +963,8 @@ async fn stage_upload(source: &ofdb_sql::Database, socket: Socket) -> Socket {
 async fn ws_first_upload_publishes_history_and_refuses_replay_on_same_resource() {
     for shared in [false, true] {
         let fixture = Fixture::with_storage(shared).await;
+        let unrelated = fixture.directory.0.join("staging");
+        std::fs::write(&unrelated, b"unrelated local data").expect("unrelated local file");
         let source = ofdb_sql::Database::in_memory();
         sql(&source, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); CREATE INDEX by_value ON documents (value); INSERT INTO documents (value) VALUES ('kept'), ('deleted'); DELETE FROM documents WHERE value = 'deleted'").await;
         let before = source.history_manifest().await.expect("source history");
@@ -998,6 +996,10 @@ async fn ws_first_upload_publishes_history_and_refuses_replay_on_same_resource()
             SyncMessage::Abort(AbortReason::DestinationHasHistory)
         );
         assert_eq!(target.history_manifest().await.expect("no replay"), before);
+        assert_eq!(
+            std::fs::read(unrelated).expect("untouched local file"),
+            b"unrelated local data"
+        );
     }
 }
 

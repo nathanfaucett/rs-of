@@ -265,7 +265,6 @@ impl Pair {
             management_a.clone(),
             idp_a.clone(),
             INSTALLATION.into(),
-            root.join("a-stage"),
             cancellation.clone(),
         );
         let protocol_b = SecurityProtocol::new(
@@ -274,7 +273,6 @@ impl Pair {
             management_b.clone(),
             idp_b.clone(),
             INSTALLATION.into(),
-            root.join("b-stage"),
             cancellation.clone(),
         );
         Self {
@@ -353,7 +351,6 @@ impl Pair {
                                 &mut transport,
                                 &SessionConfig::default(),
                                 SyncRole::Responder,
-                                std::env::temp_dir(),
                                 &history.tables(),
                                 |_, _, _| Ok(()),
                                 |_| Ok(()),
@@ -515,7 +512,6 @@ async fn sync_fixture_context(a: &Database, b: &Database, context: SecurityConte
             &mut left,
             &config,
             SyncRole::Initiator,
-            std::env::temp_dir(),
             &tables,
             |_, _, _| Ok(()),
             |_| Ok(()),
@@ -525,7 +521,6 @@ async fn sync_fixture_context(a: &Database, b: &Database, context: SecurityConte
             &mut right,
             &config,
             SyncRole::Responder,
-            std::env::temp_dir(),
             &tables,
             |_, _, _| Ok(()),
             |_| Ok(()),
@@ -575,7 +570,6 @@ async fn unvalidated_initiate_context(
                 &mut transport,
                 &SessionConfig::default(),
                 SyncRole::Initiator,
-                std::env::temp_dir(),
                 &history.tables(),
                 |_, _, _| Ok(()),
                 |_| Ok(()),

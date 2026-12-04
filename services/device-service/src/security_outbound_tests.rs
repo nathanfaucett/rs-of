@@ -111,7 +111,6 @@ impl Fixture {
             management,
             idp,
             INSTALLATION.into(),
-            root.join("stage"),
             CancellationToken::new(),
         );
         Self {
@@ -346,7 +345,6 @@ async fn peer_exchange(
                     &mut transport,
                     &SessionConfig::default(),
                     peer_role,
-                    std::env::temp_dir(),
                     &tables,
                     |_, _, _| Ok(()),
                     |_| Ok(()),
