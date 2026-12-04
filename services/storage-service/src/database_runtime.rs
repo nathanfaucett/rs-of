@@ -150,7 +150,7 @@ impl DatabaseRuntime {
         let resource = self.catalog.create(scope, name)?;
         let database = self.copy_path(scope, resource.id).and_then(|path| {
             create_replica_parent(self.root.path(), &path)?;
-            Database::open(&path).map_err(io::Error::other)
+            self.open_sql_replica(&path, true)
         });
         match database {
             Ok(database) => {
@@ -199,8 +199,7 @@ impl DatabaseRuntime {
         }
         let key = database_key(scope, resource.id);
         if let Entry::Vacant(entry) = open.entry(key) {
-            let database = Database::open_existing(&path)
-                .map_err(|_error| io::Error::other("database unavailable"))?;
+            let database = self.open_sql_replica(&path, false)?;
             self.local_copies
                 .set_sql_initializing(scope, resource.id, false)?;
             entry.insert(Arc::new(database));
@@ -282,7 +281,7 @@ impl DatabaseRuntime {
         if let Some(database) = open.get(&key) {
             return Ok(Some(Arc::clone(database)));
         }
-        let database = Arc::new(Database::open_existing(path).map_err(error)?);
+        let database = Arc::new(self.open_sql_replica(&path, false)?);
         open.insert(key, Arc::clone(&database));
         Ok(Some(database))
     }
@@ -461,8 +460,7 @@ impl DatabaseRuntime {
             // No ready or selected handle can be issued for an initializing resource.
             remove_initializing_file(&path)?;
         } else if path.exists() {
-            Database::open_existing(&path)
-                .map_err(|error| io::Error::other(error.to_string()))?
+            self.open_sql_replica(&path, false)?
                 .retire_and_remove()
                 .await?;
         }
@@ -530,6 +528,11 @@ impl DatabaseRuntime {
         self.catalog.register_selected(scope, id)
     }
 
+    fn open_sql_replica(&self, path: &Path, create: bool) -> io::Result<Database> {
+        let root = self.root.clone();
+        Database::open_replica(path, create, move || root.require_available()).map_err(error)
+    }
+
     fn copy_path(&self, scope: &impl StorageNamespace, id: DatabaseId) -> io::Result<PathBuf> {
         self.root.require_available()?;
         database_path(self.root.path(), scope, id)
@@ -569,10 +572,7 @@ impl DatabaseRuntime {
         if self.local_copies.sql_initializing(scope, id)? {
             initialize_database(self.root.path(), &path)?;
         }
-        let database = Arc::new(
-            Database::open_existing(path)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?,
-        );
+        let database = Arc::new(self.open_sql_replica(&path, false)?);
         self.local_copies.set_sql_initializing(scope, id, false)?;
         open.insert(key, Arc::clone(&database));
         drop(open);
@@ -899,10 +899,7 @@ impl DatabaseRuntime {
                 "database content unavailable",
             ));
         }
-        let database = Arc::new(
-            Database::open_existing(path)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?,
-        );
+        let database = Arc::new(self.open_sql_replica(&path, false)?);
         self.local_copies.set_sql_initializing(scope, id, false)?;
         open.insert(key, Arc::clone(&database));
         drop(open);
@@ -1122,6 +1119,71 @@ mod tests {
         let replica_root = root.join("replicas");
         fs::create_dir_all(&replica_root).expect("test Replica root");
         DatabaseRuntime::new(root.join("control"), replica_root).expect("standalone runtime")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn issued_sql_replica_rejects_replacement_root_with_original_subtree() {
+        use std::future::{Future, ready};
+
+        use ofdb_sql::history::{SessionConfig, SyncError, SyncTransport};
+
+        #[derive(Default)]
+        struct StopTransport(usize);
+
+        impl SyncTransport for StopTransport {
+            type Error = &'static str;
+
+            fn send(&mut self, _frame: Vec<u8>) -> impl Future<Output = Result<(), Self::Error>> {
+                self.0 += 1;
+                ready(Err("stop after staging"))
+            }
+
+            fn receive(&mut self) -> impl Future<Output = Result<Vec<u8>, Self::Error>> {
+                self.0 += 1;
+                ready(Err("stop after staging"))
+            }
+        }
+
+        let root = env::temp_dir().join(format!("replaced-sql-root-{}", Id::now_v7()));
+        let runtime = standalone_runtime(&root);
+        let scope = Scope {
+            subject: "owner",
+            application: Id::now_v7(),
+        };
+        let (resource, sql) = runtime.create(&scope, None).expect("SQL Replica");
+        let path = runtime
+            .copy_path(&scope, resource.id)
+            .expect("Replica path");
+        let configured = root.join("replicas");
+        let original = root.join("original");
+        fs::rename(&configured, &original).expect("detach configured root");
+        fs::create_dir(&configured).expect("replace root");
+        fs::rename(original.join("databases"), configured.join("databases"))
+            .expect("restore the original file and parent under the replacement root");
+        assert!(path.is_file());
+
+        let mut transport = StopTransport::default();
+        let error = sql
+            .serve_resource_history(&mut transport, &SessionConfig::default())
+            .await
+            .expect_err("replacement root must be rejected");
+        assert!(
+            matches!(error, SyncError::Staging(message) if message.contains("Device Replica root"))
+        );
+        assert_eq!(transport.0, 0);
+
+        fs::rename(configured.join("databases"), original.join("databases"))
+            .expect("return subtree");
+        fs::remove_dir(&configured).expect("remove replacement root");
+        fs::rename(original, configured).expect("restore original root");
+        let _ = sql
+            .serve_resource_history(&mut transport, &SessionConfig::default())
+            .await;
+        assert_eq!(transport.0, 1, "restored root permits staging and delivery");
+        drop(sql);
+        drop(runtime);
+        fs::remove_dir_all(root).expect("remove test root");
     }
 
     fn shared_runtime(database: &EmbeddedDatabase, replica_root: &Path) -> DatabaseRuntime {

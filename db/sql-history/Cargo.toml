@@ -14,7 +14,7 @@ rust-version.workspace = true
 name = "history"
 
 [features]
-native-stage = ["dep:rustix", "dep:tempfile"]
+native-stage = ["dep:rustix"]
 shared-stage = ["native-stage", "dep:btree-redb", "dep:btree", "futures/std", "futures/executor", "uuid/std", "uuid/v7"]
 
 [dependencies.engine]
@@ -74,11 +74,10 @@ default-features = false
 features = ["fs", "std"]
 optional = true
 
-[target.'cfg(not(any(target_os = "linux", all(target_arch = "wasm32", target_os = "unknown"))))'.dependencies.tempfile]
+[target.'cfg(target_os = "linux")'.dev-dependencies.tempfile]
 version = "3.27"
 default-features = false
 features = []
-optional = true
 
 [dev-dependencies.engine]
 version = "0.1"

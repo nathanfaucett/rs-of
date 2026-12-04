@@ -519,7 +519,7 @@ impl Database {
     /// Returns an error if the database cannot be opened or initialized.
     #[cfg(feature = "redb")]
     pub fn open(path: impl AsRef<Path>) -> SqlResult<Self> {
-        Self::open_native(path.as_ref(), true)
+        Self::open_native(path.as_ref(), true, None)
     }
 
     /// Validates and opens existing native persistence without creating or initializing it.
@@ -529,19 +529,41 @@ impl Database {
     /// Returns an error if the existing database cannot be validated or opened.
     #[cfg(feature = "redb")]
     pub fn open_existing(path: impl AsRef<Path>) -> SqlResult<Self> {
-        Self::open_native(path.as_ref(), false)
+        Self::open_native(path.as_ref(), false, None)
+    }
+
+    /// Opens a managed Replica with an owner check that also runs before dedicated staging.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the owner location check or native database open fails.
+    #[cfg(feature = "redb")]
+    pub fn open_replica(
+        path: impl AsRef<Path>,
+        create: bool,
+        check: impl Fn() -> io::Result<()> + Send + Sync + 'static,
+    ) -> SqlResult<Self> {
+        Self::open_native(path.as_ref(), create, Some(Box::new(check)))
     }
 
     #[cfg(feature = "redb")]
-    fn open_native(path: &Path, create: bool) -> SqlResult<Self> {
+    fn open_native(
+        path: &Path,
+        create: bool,
+        check: Option<Box<dyn Fn() -> io::Result<()> + Send + Sync>>,
+    ) -> SqlResult<Self> {
+        if let Some(check) = &check {
+            check().map_err(native_error)?;
+        }
         let database = engine_redb::open_unretired(path, create).map_err(native_error)?;
         let database = engine_redb::RedbDatabase::new(Arc::new(database));
-        let resource = engine_redb::NativeResource::new(
+        let resource = engine_redb::NativeResource::new_checked(
             path,
             Engine::new(
                 RedbKernel::from_database(database),
                 AutomergeRowCodec::new(),
             ),
+            check,
         )
         .map_err(native_error)?;
         #[cfg(feature = "sync")]

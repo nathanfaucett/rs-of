@@ -1,10 +1,11 @@
+#[cfg(target_os = "linux")]
+use alloc::format;
 use alloc::vec::Vec;
 use std::{
     fmt,
     fs::File,
     future::ready,
     io::{self, Read, Seek, Write},
-    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -13,7 +14,7 @@ use crate::{SyncStage, SyncStageFactory};
 /// Native temporary records. Operations do not suspend while a file is being mutated.
 #[derive(Clone)]
 pub struct FileSyncStageFactory {
-    directory: PathBuf,
+    directory: Arc<File>,
     check: Arc<dyn Fn() -> io::Result<()> + Send + Sync>,
 }
 
@@ -26,50 +27,43 @@ impl fmt::Debug for FileSyncStageFactory {
 }
 impl FileSyncStageFactory {
     /// Opens unnamed, private staging files beside an existing Replica.
-    /// The location check runs before each creation; no directories are created.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Replica path has no parent.
+    /// The location check runs before each creation. The parent is never reopened by path.
     pub fn beside_replica(
-        path: &Path,
+        directory: Arc<File>,
         check: impl Fn() -> io::Result<()> + Send + Sync + 'static,
-    ) -> io::Result<Self> {
-        let directory = path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "invalid Replica file path")
-        })?;
-        Ok(Self {
-            directory: directory.to_path_buf(),
+    ) -> Self {
+        Self {
+            directory,
             check: Arc::new(check),
-        })
+        }
     }
 
     fn create_sync(&self) -> io::Result<FileSyncStage> {
         (self.check)()?;
         #[cfg(target_os = "linux")]
-        let file = {
-            use rustix::fs::{Mode, OFlags, open};
+        {
+            use rustix::fs::{Mode, OFlags, openat};
 
-            // Do not fall back to create-then-unlink: a crash between them leaks a stage.
-            open(
-                &self.directory,
+            let file = openat(
+                &*self.directory,
+                ".",
                 OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC | OFlags::EXCL,
                 Mode::RUSR | Mode::WUSR,
             )
-            .map(File::from)?
-        };
-        #[cfg(all(unix, not(target_os = "linux")))]
-        let file = {
-            let (file, path) = tempfile::NamedTempFile::new_in(&self.directory)?.into_parts();
-            path.close()?;
-            file
-        };
-        #[cfg(not(unix))]
-        let file = tempfile::tempfile_in(&self.directory)?;
-        Ok(FileSyncStage {
-            file,
-            finished: false,
-        })
+            .map_err(|error| {
+                let error = io::Error::from(error);
+                io::Error::new(error.kind(), format!("cannot create unnamed SQL stage (Replica filesystem must support O_TMPFILE): {error}"))
+            })?;
+            Ok(FileSyncStage {
+                file: File::from(file),
+                finished: false,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "dedicated SQL staging requires Linux O_TMPFILE",
+        ))
     }
 }
 impl SyncStageFactory for FileSyncStageFactory {
@@ -158,5 +152,47 @@ impl SyncStage for FileSyncStage {
 
     fn next_record(&mut self) -> impl Future<Output = io::Result<Option<Vec<u8>>>> + Send {
         ready(self.next_record_sync())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use alloc::string::ToString;
+    use std::{fs, sync::Arc};
+
+    use super::FileSyncStageFactory;
+
+    #[test]
+    fn stage_uses_held_directory_after_location_check() {
+        let root = tempfile::tempdir().expect("stage test directory");
+        let parent = root.path().join("replica");
+        let detached = root.path().join("detached");
+        fs::create_dir(&parent).expect("Replica parent");
+        let directory = Arc::new(fs::File::open(&parent).expect("open Replica parent"));
+        let old_path = parent.clone();
+        let moved_path = detached.clone();
+        let factory = FileSyncStageFactory::beside_replica(directory, move || {
+            fs::rename(&old_path, &moved_path)?;
+            fs::write(&old_path, b"replacement")
+        });
+        let stage = factory
+            .create_sync()
+            .expect("use held directory, not replaced path");
+        assert_eq!(fs::read_dir(&detached).expect("detached parent").count(), 0);
+        assert_eq!(
+            fs::read(parent).expect("replacement untouched"),
+            b"replacement"
+        );
+        drop(stage);
+    }
+
+    #[test]
+    fn unsupported_replica_filesystem_fails_without_fallback() {
+        let directory = Arc::new(fs::File::open("/proc/self").expect("open procfs directory"));
+        let factory = FileSyncStageFactory::beside_replica(directory, || Ok(()));
+        let error = factory
+            .create_sync()
+            .expect_err("procfs cannot create O_TMPFILE files");
+        assert!(error.to_string().contains("O_TMPFILE"));
     }
 }

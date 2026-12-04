@@ -31,4 +31,16 @@ Rust build and test commands used `CARGO_TARGET_DIR=.tmp/cargo CARGO_PROFILE_DEV
 - `pnpm install --offline --frozen-lockfile --ignore-scripts`, `pnpm e2e:prepare` (on retry), `pnpm test:e2e:check`, and `cargo build --locked -p unified-server --features test-fixtures` passed. `E2E_BACKEND_BIN=./.tmp/cargo/debug/unified-server pnpm test:e2e --project=password-manager e2e/password-manager.e2e.ts` passed (4 Chromium tests).
 - `E2E_BACKEND_BIN=./.tmp/cargo/debug/unified-server pnpm exec playwright test --config e2e/create.playwright.config.ts -g 'default Create retains'` failed (exit 1, 1 failed): timed out after 10 seconds waiting for `/setup/node`. The fresh Create offline, restart, and reconnect assertions were not reached.
 
-Unchecked: abrupt process-kill/reopen was not injected; Linux uses unnamed stages and requires `O_TMPFILE`. Other Unix platforms can still leave a temporary name if killed between creation and unlink. Shared Redb namespace staging (not used by managed Storage Replicas) was not changed. Deletion during in-flight publication, end-to-end concurrent sync sessions in two namespaces, and the full interruption matrix remain unqualified. The namespace test overlaps one publication with another namespace's SQL write, not a second exchange. Workspace-wide powerset/CRAP and broader browser or platform checks were not run.
+Unchecked: abrupt process-kill/reopen was not injected; Linux uses unnamed stages and requires `O_TMPFILE`. At this validation tip, other Unix platforms could still leave a temporary name if killed between creation and unlink. Shared Redb namespace staging (not used by managed Storage Replicas) was not changed. Deletion during in-flight publication, end-to-end concurrent sync sessions in two namespaces, and the full interruption matrix remain unqualified. The namespace test overlaps one publication with another namespace's SQL write, not a second exchange. Workspace-wide powerset/CRAP and broader browser or platform checks were not run.
+
+
+## Review follow-up
+
+- [x] Linux staging uses the held parent directory after a pathname swap. A different parent containing the original file identity is rejected.
+- [x] An issued Storage SQL Replica rejects a replacement Device root that contains the original subtree. Delivery can start again after restoring the original root.
+- [x] Retirement refuses a live owner and preserves a replacement installed after the lock probe. A retry removes only the recorded file and keeps the retirement marker.
+- [x] The test filesystem supports unnamed stages. A stage attempt on procfs fails with an `O_TMPFILE` diagnostic and no fallback.
+
+The focused owner, history, client, and Storage service run passed (96 passed, one ignored). Storage WebSocket tests passed (20), as did all seven SQL feature combinations and formatting. Focused Clippy passed with warnings. The history crate compiled for `aarch64-apple-ios` with `native-stage`; no iOS runtime test ran. SQL client coverage tests passed (17 passed, one ignored), but CRAP failed (26 of 175 functions above 30, three source files missing from the LCOV scope).
+
+Dedicated SQL file staging is now unsupported outside Linux; non-Unix Storage roots fail closed. No persisted data or wire change. Process kill, full cross-platform runtime tests, and the remaining interruption and namespace matrix were not tested in this follow-up.

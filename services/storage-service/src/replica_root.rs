@@ -1,19 +1,27 @@
 use std::{
-    fs::{self, Metadata},
+    fs::{self, File, Metadata},
     io,
     path::{Component, Path, PathBuf, absolute},
+    sync::Arc,
 };
 
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
+#[derive(Clone)]
 pub struct ReplicaRoot {
     path: PathBuf,
-    original: Metadata,
+    original: Arc<File>,
 }
 
 impl ReplicaRoot {
     pub fn open(path: &Path) -> io::Result<Self> {
+        if !cfg!(unix) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Device Replica roots require Unix directory identity",
+            ));
+        }
         if path.as_os_str().is_empty() || path.components().any(|part| part == Component::ParentDir)
         {
             return Err(io::Error::new(
@@ -21,7 +29,7 @@ impl ReplicaRoot {
                 "invalid Device Replica root",
             ));
         }
-        let path = absolute(path)?;
+        let path: PathBuf = absolute(path)?.components().collect();
         for ancestor in path.ancestors() {
             if !fs::symlink_metadata(ancestor)?.is_dir() {
                 return Err(io::Error::new(
@@ -30,9 +38,10 @@ impl ReplicaRoot {
                 ));
             }
         }
-        let path = path.canonicalize()?;
-        let original = fs::symlink_metadata(&path)?;
-        Ok(Self { path, original })
+        let original = Arc::new(File::open(&path)?);
+        let root = Self { path, original };
+        root.require_available()?;
+        Ok(root)
     }
 
     pub fn path(&self) -> &Path {
@@ -43,7 +52,7 @@ impl ReplicaRoot {
         let current = fs::symlink_metadata(&self.path)?;
         if !current.is_dir()
             || self.path.canonicalize()? != self.path
-            || !same_directory(&current, &self.original)
+            || !same_directory(&current, &self.original.metadata()?)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -61,10 +70,7 @@ fn same_directory(current: &Metadata, original: &Metadata) -> bool {
     }
     #[cfg(not(unix))]
     {
-        current
-            .created()
-            .ok()
-            .zip(original.created().ok())
-            .is_some_and(|(current, original)| current == original)
+        let _ = (current, original);
+        false
     }
 }

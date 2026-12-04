@@ -453,7 +453,7 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
     }
 }
 
-#[cfg(all(unix, feature = "redb", feature = "validated-history"))]
+#[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
 #[tokio::test]
 async fn native_exchange_rejects_a_detached_replica() {
     use std::{fs, os::unix::fs::symlink};
@@ -467,7 +467,12 @@ async fn native_exchange_rejects_a_detached_replica() {
     fs::create_dir(&root).expect("create Replica root");
     let database = Database::open(root.join("resource.redb")).expect("open Replica");
     fs::rename(&root, &moved).expect("detach Replica root");
-    for state in ["missing", "symlink", "replaced"] {
+    for state in [
+        "missing",
+        "symlink",
+        "replaced",
+        "original file in new parent",
+    ] {
         match state {
             "symlink" => symlink(&moved, &root).expect("symlink to original Replica"),
             "replaced" => {
@@ -475,6 +480,11 @@ async fn native_exchange_rejects_a_detached_replica() {
                 fs::create_dir(&root).expect("replace Replica root");
                 fs::write(root.join("resource.redb"), b"replacement")
                     .expect("replace Replica file");
+            }
+            "original file in new parent" => {
+                fs::remove_file(root.join("resource.redb")).expect("remove replacement file");
+                fs::hard_link(moved.join("resource.redb"), root.join("resource.redb"))
+                    .expect("same file identity in the replacement parent");
             }
             _ => {}
         }
@@ -496,7 +506,7 @@ async fn native_exchange_rejects_a_detached_replica() {
     }
 }
 
-#[cfg(all(unix, feature = "redb", feature = "validated-history"))]
+#[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
 #[tokio::test]
 async fn native_exchange_leaves_no_named_stage_and_fails_on_write_denial() {
     use std::{

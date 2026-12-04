@@ -27,6 +27,7 @@ impl<R> fmt::Debug for NativeResource<R> {
 
 struct Inner<R> {
     location: Location,
+    location_check: Option<Box<dyn Fn() -> io::Result<()> + Send + Sync>>,
     removal_complete: Mutex<bool>,
     backend: RwLock<Option<R>>,
     state: StdMutex<State>,
@@ -45,6 +46,8 @@ enum Location {
     File {
         path: PathBuf,
         identity: Option<String>,
+        #[cfg(target_os = "linux")]
+        directory: Arc<fs::File>,
     },
     Shared(SharedNamespace),
 }
@@ -187,25 +190,38 @@ fn read_record(path: &Path) -> io::Result<String> {
 ///
 /// Panics if the process-wide namespace lock is poisoned.
 pub fn remove_retired(path: impl AsRef<Path>) -> io::Result<()> {
-    let path = path.as_ref();
+    remove_retired_with_probe(path.as_ref(), |path| {
+        redb::Database::open(path)
+            .map(drop)
+            .map_err(io::Error::other)
+    })
+}
+
+fn remove_retired_with_probe(
+    path: &Path,
+    probe: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let _namespace = NAMESPACE.lock().expect("native namespace lock");
     let identity = read_record(path)?;
-    match file_identity(path) {
-        Ok(actual) if actual == identity => {
-            let probe = redb::Database::open(path).map_err(io::Error::other)?;
-            drop(probe);
+    if matches_file(path, &identity)? {
+        probe(path)?;
+        if matches_file(path, &identity)? {
             fs::remove_file(path)?;
         }
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "resource file identity changed",
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
     }
     sync_parent(path)
+}
+
+fn matches_file(path: &Path, identity: &str) -> io::Result<bool> {
+    match file_identity(path) {
+        Ok(actual) if actual == identity => Ok(true),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "resource file identity changed",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 impl<R: Clone + Send + Sync> NativeResource<R> {
@@ -215,16 +231,41 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
     ///
     /// Returns an error when the path or file identity cannot be inspected.
     pub fn new(path: impl AsRef<Path>, backend: R) -> io::Result<Self> {
-        let path = path.as_ref().to_path_buf();
+        Self::new_checked(path, backend, None)
+    }
+
+    /// Creates a native resource with an optional owner location check for staging.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the owner check or file inspection fails.
+    pub fn new_checked(
+        path: impl AsRef<Path>,
+        backend: R,
+        location_check: Option<Box<dyn Fn() -> io::Result<()> + Send + Sync>>,
+    ) -> io::Result<Self> {
         let path = absolute(path)?;
+        #[cfg(target_os = "linux")]
+        let directory = Arc::new(fs::File::open(path.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid Replica file path")
+        })?)?);
         let identity = match file_identity(&path) {
             Ok(identity) => Some(identity),
             Err(error) if error.kind() == io::ErrorKind::Unsupported => None,
             Err(error) => return Err(error),
         };
+        if let Some(check) = &location_check {
+            check()?;
+        }
         Ok(Self {
             inner: Arc::new(Inner {
-                location: Location::File { path, identity },
+                location: Location::File {
+                    path,
+                    identity,
+                    #[cfg(target_os = "linux")]
+                    directory,
+                },
+                location_check,
                 removal_complete: Mutex::new(false),
                 backend: RwLock::new(Some(backend)),
                 state: StdMutex::new(State::default()),
@@ -240,16 +281,19 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
         }
     }
 
-    /// Returns the checked path of a dedicated Replica, or `None` for shared storage.
+    /// Returns the checked directory handle of a dedicated Replica, or `None` for shared storage.
     ///
     /// # Errors
     ///
-    /// Returns an error if the file or one of its directories is unavailable,
-    /// symlinked, or no longer refers to the opened file.
-    pub fn dedicated_path(&self) -> io::Result<Option<&Path>> {
-        let Location::File { path, identity } = &self.inner.location else {
+    /// Returns an error if dedicated staging is unsupported or the owner, directory,
+    /// or file is no longer available at its opened location.
+    pub fn dedicated_stage_directory(&self) -> io::Result<Option<Arc<fs::File>>> {
+        let Location::File { path, identity, .. } = &self.inner.location else {
             return Ok(None);
         };
+        if let Some(check) = &self.inner.location_check {
+            check()?;
+        }
         if path.components().any(|part| part == Component::ParentDir) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -265,20 +309,41 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
                 ));
             }
         }
-        if let Some(identity) = identity {
-            if file_identity(path)? != *identity {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Replica file identity changed",
-                ));
-            }
-        } else if !fs::symlink_metadata(path)?.is_file() {
+        if let Some(identity) = identity
+            && !matches_file(path, identity)?
+        {
             return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
+                io::ErrorKind::NotFound,
                 "Replica file is unavailable",
             ));
         }
-        Ok(Some(path))
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+
+            let Location::File { directory, .. } = &self.inner.location else {
+                unreachable!()
+            };
+            let original = directory.metadata()?;
+            let parent = path.parent().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid Replica file path")
+            })?;
+            let current = fs::symlink_metadata(parent)?;
+            if !current.is_dir()
+                || (original.dev(), original.ino()) != (current.dev(), current.ino())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Replica parent identity changed",
+                ));
+            }
+            Ok(Some(Arc::clone(directory)))
+        }
+        #[cfg(not(target_os = "linux"))]
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "dedicated SQL staging requires Linux O_TMPFILE",
+        ))
     }
 
     /// Inspects an available backend without waiting for retirement.
@@ -457,7 +522,7 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
             drop(backend);
             return Ok(());
         }
-        let Location::File { path, identity } = &self.inner.location else {
+        let Location::File { path, identity, .. } = &self.inner.location else {
             unreachable!()
         };
         let mut removal_complete = self.inner.removal_complete.lock().await;
@@ -510,7 +575,7 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
     }
 
     fn persist_retirement(&self) -> io::Result<()> {
-        let Location::File { path, identity } = &self.inner.location else {
+        let Location::File { path, identity, .. } = &self.inner.location else {
             unreachable!()
         };
         let _namespace = NAMESPACE.lock().expect("native namespace lock");
@@ -642,6 +707,7 @@ impl<R: Clone + Send + Sync + 'static> NativeResource<R> {
     pub fn new_shared(namespace: SharedNamespace, backend: R) -> io::Result<Self> {
         let inner = namespace.clone().owner(|| Inner {
             location: Location::Shared(namespace),
+            location_check: None,
             removal_complete: Mutex::new(false),
             backend: RwLock::new(Some(backend)),
             state: StdMutex::new(State::default()),
@@ -650,5 +716,48 @@ impl<R: Clone + Send + Sync + 'static> NativeResource<R> {
             return Err(retired_error());
         }
         Ok(Self { inner })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{fs, io};
+
+    use super::{file_identity, marker, remove_retired, remove_retired_with_probe};
+
+    #[test]
+    fn retirement_preserves_live_owner_and_replacement_after_probe() {
+        let root = tempfile::tempdir().expect("retirement test directory");
+        let path = root.path().join("resource.redb");
+        let detached = root.path().join("original.redb");
+        let database = redb::Database::create(&path).expect("live database");
+        fs::write(marker(&path), file_identity(&path).expect("file identity"))
+            .expect("retirement marker");
+        assert!(
+            remove_retired(&path).is_err(),
+            "the live owner holds the lock"
+        );
+        assert!(path.is_file());
+        drop(database);
+
+        let error = remove_retired_with_probe(&path, |path| {
+            drop(redb::Database::open(path).map_err(io::Error::other)?);
+            fs::rename(path, &detached)?;
+            fs::write(path, b"replacement")
+        })
+        .expect_err("identity must be checked again after the probe");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            fs::read(&path).expect("replacement remains"),
+            b"replacement"
+        );
+        assert!(detached.is_file());
+        assert!(marker(&path).is_file());
+
+        fs::rename(detached, &path).expect("restore retired file");
+        remove_retired(&path).expect("only the exact retired file is removed");
+        assert!(!path.exists());
+        assert!(marker(&path).is_file());
+        remove_retired(&path).expect("retirement retry is idempotent");
     }
 }

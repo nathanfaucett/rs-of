@@ -27,13 +27,13 @@ fn sync_stage<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
 fn replica_stage_factory<R: Clone + Send + Sync + 'static>(
     resource: &engine_redb::NativeResource<R>,
 ) -> std::io::Result<Option<history::FileSyncStageFactory>> {
-    let Some(path) = resource.dedicated_path()? else {
+    let Some(directory) = resource.dedicated_stage_directory()? else {
         return Ok(None);
     };
     let owner = resource.clone();
-    let factory = history::FileSyncStageFactory::beside_replica(path, move || {
-        owner.dedicated_path().map(|_| ())
-    })?;
+    let factory = history::FileSyncStageFactory::beside_replica(directory, move || {
+        owner.dedicated_stage_directory().map(|_| ())
+    });
     Ok(Some(factory))
 }
 

@@ -8,7 +8,7 @@ Storage has separate native and WebSocket transports over owner synchronization 
 
 The native Storage runtime reacts to trusted policy, catalog, and peer-inventory changes. SQL, KV, and filesystems use separate Resource identities and owner protocols. Storage supplies authorization and transport; it does not copy database files, mount the Device Replica root, or expose disk paths in synchronization or catalog contracts.
 
-- The SQL `Database` stages native and WebSocket history exchange, delivery, and publication beside the opened Replica under the Device-configured root. A staging error fails the exchange without a fallback. Browser and in-memory SQL use bounded memory. See [database staging](../../../db/design.md#apply-authorization-and-staging) for native filesystem requirements and cleanup.
+- The SQL `Database` stages native and WebSocket history exchange, delivery, and publication beside the opened Replica under the original Device-configured root. Device Replica roots require Unix directory identity. Dedicated SQL synchronization requires Linux and `O_TMPFILE` support on the Replica filesystem. A staging error fails the exchange without a fallback. Browser and in-memory SQL use bounded memory. See [database staging](../../../db/design.md#apply-authorization-and-staging) for native filesystem requirements and cleanup.
 - KV exchanges its own history, including generations and deletions, without SQL staging or an external file spool.
 - Filesystem sessions synchronize metadata. Content retrieval and Residency use separate authorized paths. `offs` stages incoming Content Revisions within the owning filesystem Replica and publishes complete revisions there.
 
