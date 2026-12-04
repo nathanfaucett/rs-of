@@ -36,7 +36,6 @@ export interface VaultDatabase {
   parseMeta: RowParser<VaultAuthentication>;
   encryptedRows: EncryptedRowParsers;
   verifyExists?(id: string): Promise<void>;
-  withItemLock?<T>(id: string, action: () => Promise<T>): Promise<T>;
   close(): Promise<void>;
 }
 
@@ -60,54 +59,46 @@ export class VaultHandle implements VaultHandleLike {
     return this.unlockedKey;
   }
 
-  private withItemLock<T>(action: () => Promise<T>): Promise<T> {
-    return this.database.withItemLock ? this.database.withItemLock(this.id, action) : action();
-  }
-
-  loadSecrets(): Promise<Secret[]> {
-    return this.withItemLock(async () => {
-      await this.database.verifyExists?.(this.id);
-      const rows = await this.database.read(
-        `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ?`,
-        this.database.encryptedRows.parseItemRow,
-        [this.id]
-      );
-      return Promise.all(
-        rows.map(async (secret) => {
-          const plaintext = await decrypt(this.key, secret.ciphertext, secret.nonce);
-          const parsed = v.parse(SecretSchema, JSON.parse(plaintext));
-          if (parsed.id !== secret.id) {
-            throw new Error(
-              "Malformed vault snapshot. No partial records or folders were loaded. Check the complete backup; do not clear browser data."
-            );
-          }
-          return parsed;
-        })
-      );
-    });
+  async loadSecrets(): Promise<Secret[]> {
+    await this.database.verifyExists?.(this.id);
+    const rows = await this.database.read(
+      `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ?`,
+      this.database.encryptedRows.parseItemRow,
+      [this.id]
+    );
+    return Promise.all(
+      rows.map(async (secret) => {
+        const plaintext = await decrypt(this.key, secret.ciphertext, secret.nonce);
+        const parsed = v.parse(SecretSchema, JSON.parse(plaintext));
+        if (parsed.id !== secret.id) {
+          throw new Error(
+            "Malformed vault snapshot. No partial records or folders were loaded. Check the complete backup; do not clear browser data."
+          );
+        }
+        return parsed;
+      })
+    );
   }
 
   async loadFolders(): Promise<Folder[]> {
-    return this.withItemLock(async () => {
-      await this.database.verifyExists?.(this.id);
-      const rows = await this.database.read(
-        `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ?`,
-        this.database.encryptedRows.parseItemRow,
-        [this.id]
-      );
-      return Promise.all(
-        rows.map(async (folderRow) => {
-          const plaintext = await decrypt(this.key, folderRow.ciphertext, folderRow.nonce);
-          const folder = v.parse(FolderSchema, JSON.parse(plaintext));
-          if (folder.id !== folderRow.id) {
-            throw new Error(
-              "Malformed vault snapshot. No partial records or folders were loaded. Check the complete backup; do not clear browser data."
-            );
-          }
-          return folder;
-        })
-      );
-    });
+    await this.database.verifyExists?.(this.id);
+    const rows = await this.database.read(
+      `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ?`,
+      this.database.encryptedRows.parseItemRow,
+      [this.id]
+    );
+    return Promise.all(
+      rows.map(async (folderRow) => {
+        const plaintext = await decrypt(this.key, folderRow.ciphertext, folderRow.nonce);
+        const folder = v.parse(FolderSchema, JSON.parse(plaintext));
+        if (folder.id !== folderRow.id) {
+          throw new Error(
+            "Malformed vault snapshot. No partial records or folders were loaded. Check the complete backup; do not clear browser data."
+          );
+        }
+        return folder;
+      })
+    );
   }
 
   private async itemSnapshot(): Promise<ItemSnapshot> {
@@ -286,34 +277,30 @@ export class VaultHandle implements VaultHandleLike {
   }
 
   async loadLockSettings(): Promise<LockSettings> {
-    return this.withItemLock(async () => {
-      await this.database.verifyExists?.(this.id);
-      const results = await this.database.read(
-        `SELECT vault_id, ciphertext, nonce, updated_at FROM lock_settings WHERE vault_id = ?`,
-        this.database.encryptedRows.parseLockSettingsRow,
-        [this.id]
-      );
-      const saved = results[0];
-      return decryptLockSettings(
-        this.key,
-        this.id,
-        saved ? JSON.stringify({ ciphertext: saved.ciphertext, nonce: saved.nonce }) : null
-      );
-    });
+    await this.database.verifyExists?.(this.id);
+    const results = await this.database.read(
+      `SELECT vault_id, ciphertext, nonce, updated_at FROM lock_settings WHERE vault_id = ?`,
+      this.database.encryptedRows.parseLockSettingsRow,
+      [this.id]
+    );
+    const saved = results[0];
+    return decryptLockSettings(
+      this.key,
+      this.id,
+      saved ? JSON.stringify({ ciphertext: saved.ciphertext, nonce: saved.nonce }) : null
+    );
   }
 
   async saveLockSettings(settings: LockSettings): Promise<LockSettings> {
-    return this.withItemLock(async () => {
-      await this.database.verifyExists?.(this.id);
-      const encryptedJson = await encryptLockSettings(this.key, this.id, settings);
-      const encrypted = JSON.parse(encryptedJson);
-      await this.database.write(
-        `INSERT INTO lock_settings (vault_id, ciphertext, nonce, updated_at) VALUES (?, ?, ?, ?)
-           ON CONFLICT(vault_id) DO UPDATE SET ciphertext = excluded.ciphertext, nonce = excluded.nonce, updated_at = excluded.updated_at`,
-        [this.id, encrypted.ciphertext, encrypted.nonce, new Date().toISOString()]
-      );
-      return settings;
-    });
+    await this.database.verifyExists?.(this.id);
+    const encryptedJson = await encryptLockSettings(this.key, this.id, settings);
+    const encrypted = JSON.parse(encryptedJson);
+    await this.database.write(
+      `INSERT INTO lock_settings (vault_id, ciphertext, nonce, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(vault_id) DO UPDATE SET ciphertext = excluded.ciphertext, nonce = excluded.nonce, updated_at = excluded.updated_at`,
+      [this.id, encrypted.ciphertext, encrypted.nonce, new Date().toISOString()]
+    );
+    return settings;
   }
 
   close(): Promise<void> {

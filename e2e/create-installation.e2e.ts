@@ -419,6 +419,12 @@ async function choose(
   return nodeCode;
 }
 
+async function disableWebLocks(page: Page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, "locks", { value: undefined });
+  });
+}
+
 nodeTest(
   "default Create retains the Installation and supports guarded vault upload, restore, and commit-driven sync",
   async ({ node }, testInfo) => {
@@ -428,6 +434,7 @@ nodeTest(
     const storage = `${base}/storage`;
     const page = await browser.newPage();
     const pmPage = await browser.newPage();
+    await disableWebLocks(pmPage);
     const vaultId = await passwordManagerWhileWaiting(pmPage, pm, base, app);
     const nodeCode = await choose(page, node, "create");
     await expect(
@@ -751,6 +758,7 @@ nodeTest(
     await pmPage.context().setOffline(true);
     await node.restart();
     const restored = await browser.newPage();
+    await disableWebLocks(restored);
     await passwordManagerSignin(restored, auth);
     await expect(complete(restored)).toBeVisible();
     await unlock(restored);
@@ -787,6 +795,7 @@ nodeTest(
 
     const independentContext = await browser.newContext();
     const independent = await independentContext.newPage();
+    await disableWebLocks(independent);
     const otherVault = "Independent vault";
     await independent.goto(pm);
     await independent.getByRole("button", { name: "Create new vault" }).click();
@@ -854,6 +863,7 @@ nodeTest(
         .map((name) => [{ type: "text", value: name }]),
     );
     const peerTab = await independentContext.newPage();
+    await disableWebLocks(peerTab);
     await peerTab.goto(pm);
     await expect(
       peerTab.getByRole("button", { name: "Sign out", exact: true }),

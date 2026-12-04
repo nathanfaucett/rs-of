@@ -19,11 +19,11 @@ export declare function createSqlMerge(context: VerifiedSqlSyncContext, storageA
     /** Inspect an isolated SQL snapshot. Do not modify it or keep its handle. */
     validate: (stage: Database) => Promise<unknown>;
 }): {
-    pending(): {
+    pending(): Promise<{
         readonly status: "pending-merge";
         readonly committed: boolean;
         readonly canRetry: boolean;
-    } | undefined;
+    } | undefined>;
     review(database: Database, signal?: AbortSignal): Promise<SqlMergeApproval | undefined>;
     retry(database: Database, signal?: AbortSignal): Promise<void>;
 };

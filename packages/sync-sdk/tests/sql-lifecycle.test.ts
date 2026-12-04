@@ -21,7 +21,6 @@ import {
   createSqlResourceSync,
   createSqlRestore,
   sqlSyncNamespace,
-  startSqlResourceSync,
 } from "../src/browser";
 import type { SyncConfig, SyncSDK } from "../src/core";
 import { NodeSyncSDK } from "../src/node";
@@ -167,52 +166,6 @@ it("keeps the original destination and token provider when caller inputs change"
   }
 });
 
-it("cancels a scheduled exchange waiting for the owner's lock without requesting a token", async () => {
-  vi.stubGlobal("indexedDB", indexedDB);
-  const database = await Database.open("scheduled-exchange-lock");
-  const tokenProvider = vi.fn(() => "must not be used");
-  let entered: () => void = () => {};
-  const waiting = new Promise<void>((resolve) => {
-    entered = resolve;
-  });
-  let cancelled = false;
-  const sync = startSqlResourceSync(
-    database,
-    {
-      storeId: "11111111-1111-1111-1111-111111111111",
-      replicaId: "22222222-2222-2222-2222-222222222222",
-      creationEpoch: 0n,
-      schemaFingerprint: new Uint8Array(32),
-    },
-    {
-      storageApiUrl: "https://node.test/storage",
-      tokenProvider,
-      async runExclusive(run, signal) {
-        entered();
-        await new Promise<void>((resolve) =>
-          signal.addEventListener("abort", () => resolve(), { once: true })
-        );
-        // Even if a scheduler dispatches as cancellation arrives, the exchange must not start.
-        try {
-          await run();
-        } finally {
-          cancelled = true;
-        }
-      },
-    }
-  );
-  try {
-    await waiting;
-    await sync.close();
-    expect(cancelled).toBe(true);
-    expect(tokenProvider).not.toHaveBeenCalled();
-  } finally {
-    await sync.close();
-    database.close();
-    vi.unstubAllGlobals();
-  }
-});
-
 it("reviews without network and refuses a denied lookup or unrelated Resource with the same name", async () => {
   vi.stubGlobal("indexedDB", indexedDB);
   const catalog = {
@@ -223,11 +176,6 @@ it("reviews without network and refuses a denied lookup or unrelated Resource wi
     ensureDatabase: vi.fn(),
     getStorageToken: vi.fn(),
   };
-  vi.stubGlobal("navigator", {
-    locks: {
-      request: async (_key: string, _options: unknown, run: () => unknown) => run(),
-    },
-  });
   vi.stubGlobal("localStorage", { getItem: () => null });
   const database = await Database.open("guarded-upload-review");
   const client = database.client();
@@ -257,7 +205,7 @@ it("reviews without network and refuses a denied lookup or unrelated Resource wi
     });
     expect(catalog.findSqlDatabaseByCreationKey).not.toHaveBeenCalled();
     await expect(upload.approve(database)).rejects.toThrow("Catalog denied");
-    expect(catalog.findSqlDatabaseByCreationKey).toHaveBeenCalledWith(
+    expect(catalog.findSqlDatabaseByCreationKey).toHaveBeenCalledExactlyOnceWith(
       "exact-key",
       expect.any(AbortSignal)
     );
@@ -292,11 +240,6 @@ function supportBindingWrites(failWrite: (name: string) => boolean = () => false
 
 it("resolves the named Resource from the current namespace without trusting local bindings", async () => {
   vi.stubGlobal("indexedDB", indexedDB);
-  vi.stubGlobal("navigator", {
-    locks: {
-      request: async (_key: string, _options: unknown, run: () => unknown) => run(),
-    },
-  });
   const bindingWrite = supportBindingWrites();
   const name = "established-binding-reopen";
   const context = {
@@ -364,9 +307,6 @@ it("resolves the named Resource from the current namespace without trusting loca
       {
         ...extra,
         creationKey: "vault-name",
-        onStatus: ({ status }) => {
-          if (status === "syncing" && !current) storage.getStorageToken.mockClear();
-        },
       }
     );
     try {
@@ -390,6 +330,7 @@ it("resolves the named Resource from the current namespace without trusting loca
         expect.any(AbortSignal)
       );
       current = false;
+      storage.getStorageToken.mockClear();
       await expect(sync.sync()).rejects.toMatchObject({ code: "cancelled" });
       expect(storage.getStorageToken).not.toHaveBeenCalled();
       current = true;
@@ -432,11 +373,13 @@ it("serializes activations and cancels a late token when the verified context en
       .mockResolvedValue({ id: "11111111-1111-1111-1111-111111111111" }),
     getStorageToken: vi.fn(() => token),
   };
+  const denied = new Error("Storage denied");
+  const exchangeStatus = vi.fn();
   const second = {
     findSqlDatabaseByCreationKey: vi
       .fn()
       .mockResolvedValue({ id: "11111111-1111-1111-1111-111111111111" }),
-    getStorageToken: vi.fn().mockRejectedValue(new Error("Storage denied")),
+    getStorageToken: vi.fn().mockRejectedValue(denied),
   };
   let active: Awaited<ReturnType<typeof activateSqlSync>> | undefined;
   let queued: typeof active;
@@ -461,12 +404,14 @@ it("serializes activations and cancels a late token when the verified context en
     await vi.waitFor(() => expect(first.getStorageToken).toHaveBeenCalledOnce());
     queued = await activateSqlSync(database, context, second, {
       creationKey: "key",
+      onStatus: exchangeStatus,
     });
-    const retry = expect(queued.sync()).rejects.toThrow("Could not obtain sync access token");
+    const retry = expect(queued.sync()).rejects.toBe(denied);
     expect(second.getStorageToken).not.toHaveBeenCalled();
     ended.abort();
     await interrupted;
     await retry;
+    expect(exchangeStatus.mock.lastCall?.[0].error).toBe(denied);
     expect(second.getStorageToken).toHaveBeenCalledOnce();
     releaseToken("stale-token");
     await active.close();
@@ -491,11 +436,6 @@ it("serializes activations and cancels a late token when the verified context en
 it("does not connect or guess another Resource when the merge key is absent", async () => {
   vi.stubGlobal("indexedDB", indexedDB);
   vi.stubGlobal("localStorage", { getItem: () => null });
-  vi.stubGlobal("navigator", {
-    locks: {
-      request: (_key: string, _options: unknown, run: () => unknown) => run(),
-    },
-  });
   const database = await Database.open("merge-catalog");
   const catalog = {
     findSqlDatabaseByCreationKey: vi.fn(async () => undefined),
@@ -534,8 +474,57 @@ it("does not connect or guess another Resource when the merge key is absent", as
   }
 });
 
+it("does not serialize independent named SQL reviews", async () => {
+  vi.stubGlobal("indexedDB", indexedDB);
+  vi.stubGlobal("localStorage", { getItem: () => null });
+  const databaseName = "overlapping-merge-reviews";
+  const database = await Database.open(databaseName);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const catalog = {
+    findSqlDatabaseByCreationKey: vi.fn(async () => {
+      await gate;
+      return undefined;
+    }),
+    getStorageToken: vi.fn(),
+  };
+  const context = {
+    issuer: "https://node.test/idp",
+    storage: "https://node.test/storage",
+    subject: "user",
+    application: "application",
+    clientId: "oauth-client",
+    loginState: "login",
+    checkActive: () => true,
+  };
+  const options = {
+    creationKey: "key",
+    databaseName,
+    records: [],
+    validate: vi.fn(),
+  };
+  let reviews: Promise<unknown>[] = [];
+  try {
+    reviews = [
+      createSqlMerge(context, catalog, options).review(database),
+      createSqlMerge(context, catalog, options).review(database),
+    ];
+    await vi.waitFor(() => expect(catalog.findSqlDatabaseByCreationKey).toHaveBeenCalledTimes(2));
+    release();
+    await expect(Promise.all(reviews)).resolves.toEqual([undefined, undefined]);
+  } finally {
+    release();
+    await Promise.allSettled(reviews);
+    database.close();
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each([
   "lost receipt",
+  "overlapping approvals",
   "receipt absent",
   "changed local revision",
   "changed Resource",
@@ -548,11 +537,6 @@ it.each([
     setItem: (key: string, value: string) => metadata.set(key, value),
     removeItem: (key: string) => metadata.delete(key),
   });
-  vi.stubGlobal("navigator", {
-    locks: {
-      request: async (_key: string, _options: unknown, run: () => unknown) => run(),
-    },
-  });
   vi.stubGlobal("indexedDB", indexedDB);
   const databaseName = `sdk-merge-${fault}`;
   let local = await Database.open(databaseName);
@@ -563,11 +547,25 @@ it.each([
   if (fault === "failed local save")
     publishLocal.mockRejectedValueOnce(new Error("Injected write failure"));
   const storeId = "11111111-1111-1111-1111-111111111111";
+  let gateApprovals = false;
+  let approvalLookups = 0;
+  let releaseApprovalLookups!: () => void;
+  const approvalLookupGate = new Promise<void>((resolve) => {
+    releaseApprovalLookups = resolve;
+  });
+  let bothApprovalLookups!: () => void;
+  const bothApprovalLookupsStarted = new Promise<void>((resolve) => {
+    bothApprovalLookups = resolve;
+  });
   const catalog = {
-    findSqlDatabaseByCreationKey: vi.fn(async () => ({
-      id: storeId,
-      name: "Owner label",
-    })),
+    findSqlDatabaseByCreationKey: vi.fn(async () => {
+      if (gateApprovals) {
+        approvalLookups++;
+        if (approvalLookups === 2) bothApprovalLookups();
+        await approvalLookupGate;
+      }
+      return { id: storeId, name: "Owner label" };
+    }),
     getStorageToken: vi.fn(async () => "scoped-storage-token"),
   };
   const context = {
@@ -651,7 +649,11 @@ it.each([
           .synchronizeHistory(
             new JsSqlSyncTransport({
               send: async (payload: Uint8Array) => {
-                if (intent === 11 && fault === "edit during compare handshake" && !releaseCompare) {
+                if (
+                  intent === 11 &&
+                  (fault === "edit during compare handshake" || fault === "lost receipt") &&
+                  !releaseCompare
+                ) {
                   await new Promise<void>((resolve) => {
                     releaseCompare = resolve;
                     gotHello();
@@ -721,6 +723,33 @@ it.each([
 
     const approved = await merge.review(local);
     if (!approved) throw new Error("Expected merge approval");
+    if (fault === "overlapping approvals") {
+      const contender = await newMerge().review(local);
+      if (!contender) throw new Error("Expected competing merge approval");
+      gateApprovals = true;
+      const attempts = [approved.approve(local), contender.approve(local)];
+      try {
+        await bothApprovalLookupsStarted;
+        releaseApprovalLookups();
+        const results = await Promise.allSettled(attempts);
+        expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+        expect(compares).toHaveLength(1);
+        expect(await newMerge().pending()).toMatchObject({
+          status: "pending-merge",
+          committed: false,
+          canRetry: true,
+        });
+        expect(await values(local)).toEqual(["local"]);
+        await expect(newMerge().retry(local)).resolves.toBeUndefined();
+        expect(await values(local)).toEqual(["local", "remote"]);
+        expect(compares).toHaveLength(1);
+        expect(outcomes).toEqual([compares[0]]);
+      } finally {
+        releaseApprovalLookups();
+        await Promise.allSettled(attempts);
+      }
+      return;
+    }
     if (fault === "edit during compare handshake") {
       const approval = approved.approve(local);
       const rejected = expect(approval).rejects.toThrow("Local history changed");
@@ -741,23 +770,39 @@ it.each([
       expect(await local.initialRestoreTag()).toBeUndefined();
       await expect(newMerge().retry(local)).rejects.toThrow(/receipt/i);
       expect(intents).toEqual([9, 9, 9, 11, 13]);
-      expect(newMerge().pending()).toBeDefined();
+      expect(await newMerge().pending()).toBeDefined();
       return;
     }
-    await expect(approved.approve(local)).rejects.toThrow();
+    if (fault === "lost receipt") {
+      const rejected = expect(approved.approve(local)).rejects.toThrow();
+      await hello;
+      const other = await Database.open(databaseName);
+      const exchange = await activateSqlSync(other, context, catalog, settings);
+      try {
+        const blocked = expect(exchange.sync()).rejects.toThrow(/pending merge/i);
+        releaseCompare?.();
+        await rejected;
+        await blocked;
+      } finally {
+        await exchange.close();
+        other.close();
+      }
+    } else {
+      await expect(approved.approve(local)).rejects.toThrow();
+    }
     expect(await values(local)).toEqual(["local"]);
     expect(await local.initialRestoreTag()).toBeUndefined();
     local.close();
     local = await Database.open(databaseName);
     const fresh = newMerge({ loginState: "fresh" });
-    expect(fresh.pending()).toMatchObject({
+    expect(await fresh.pending()).toMatchObject({
       canRetry: false,
       committed: fault === "failed local save",
     });
     const other = { ...context, subject: "other" };
-    expect(newMerge(other).pending()).toBeUndefined();
+    expect(await newMerge(other).pending()).toBeUndefined();
     const otherKey = { ...settings, creationKey: "other-key" };
-    expect(createSqlMerge(context, catalog, otherKey).pending()).toBeUndefined();
+    expect(await createSqlMerge(context, catalog, otherKey).pending()).toBeUndefined();
     // A replacement login must not send history or cancel the retained operation.
     await expect(fresh.retry(local)).rejects.toThrow("cannot retry");
     await expect(fresh.review(local)).rejects.toThrow("Resolve the pending merge first");
@@ -771,7 +816,10 @@ it.each([
     expect(intents).toEqual([9, 9, 9, 11]);
     if (fault === "lost receipt") {
       await expect(
-        createSqlFirstUpload(context, namedStorage, { ...settings, name: "label" }).approve(local)
+        createSqlFirstUpload(context, namedStorage, {
+          ...settings,
+          name: "label",
+        }).approve(local)
       ).rejects.toThrow(/pending merge/i);
       await expect(createSqlRestore(context, catalog, settings).review()).rejects.toThrow(
         /pending merge/i
@@ -793,7 +841,7 @@ it.each([
       }
       await expect(newMerge().retry(local)).rejects.toThrow(/browser changed/i);
       expect(await values(local)).toEqual(["local", "new edit"]);
-      expect(newMerge().pending()).toBeDefined();
+      expect(await newMerge().pending()).toBeDefined();
     } else if (fault === "changed Resource") {
       catalog.findSqlDatabaseByCreationKey.mockResolvedValueOnce({
         id: "22222222-2222-2222-2222-222222222222",
@@ -801,7 +849,7 @@ it.each([
       });
       await expect(newMerge().retry(local)).rejects.toThrow(/Resource changed/i);
       expect(await values(local)).toEqual(["local"]);
-      expect(newMerge().pending()).toBeDefined();
+      expect(await newMerge().pending()).toBeDefined();
       expect(intents).toEqual([9, 9, 9, 11]);
       const otherStorage = {
         ...namedStorage,
@@ -819,17 +867,17 @@ it.each([
       expect(compares).toHaveLength(2);
       expect(compares[1]).not.toEqual(compares[0]);
       expect(outcomes).toEqual([]);
-      expect(newMerge().pending()).toBeDefined();
+      expect(await newMerge().pending()).toBeDefined();
       return;
     } else if (fault === "receipt absent") {
       await expect(newMerge().retry(local)).rejects.toThrow(
         /blocked until Storage confirms the receipt/
       );
       expect(await values(local)).toEqual(["local"]);
-      expect(newMerge().pending()).toBeDefined();
+      expect(await newMerge().pending()).toBeDefined();
     } else {
       await expect(newMerge().retry(local)).resolves.toBeUndefined();
-      expect(newMerge().pending()).toBeUndefined();
+      expect(await newMerge().pending()).toBeUndefined();
       expect(await values(local)).toEqual(["local", "remote"]);
       expect(await values(compared)).toEqual(["local", "remote"]);
       await expect(local.initialRestoreTag()).resolves.toBeUndefined();
@@ -846,12 +894,8 @@ it.each([
 });
 
 it("reviews only the captured creation key and distinguishes errors from absence", async () => {
+  vi.stubGlobal("indexedDB", indexedDB);
   vi.stubGlobal("localStorage", { getItem: () => null });
-  vi.stubGlobal("navigator", {
-    locks: {
-      request: (_key: string, _options: unknown, run: () => unknown) => run(),
-    },
-  });
   const catalog = {
     findSqlDatabaseByCreationKey: vi
       .fn()
@@ -907,11 +951,6 @@ it.each([
   ["wrong grant", "Storage did not grant a read-only restore"],
 ] as const)("restore refuses %s without saving history or a binding", async (scenario, error) => {
   vi.stubGlobal("indexedDB", indexedDB);
-  vi.stubGlobal("navigator", {
-    locks: {
-      request: async (_key: string, _options: unknown, run: () => unknown) => run(),
-    },
-  });
   StalledSocket.instances = [];
   vi.stubGlobal("WebSocket", StalledSocket);
   vi.stubGlobal("localStorage", { getItem: () => null });
@@ -1196,20 +1235,6 @@ it.each([
       setItem: (key: string, value: string) => metadata.set(key, value),
       removeItem: (key: string) => metadata.delete(key),
     });
-    let tail = Promise.resolve<unknown>(undefined);
-    vi.stubGlobal("navigator", {
-      locks: {
-        request(key: string, { signal }: { signal?: AbortSignal }, run: () => unknown) {
-          if (key !== `${source.storageName}:storage-binding`) return run();
-          const result = tail.then(() => {
-            signal?.throwIfAborted();
-            return run();
-          });
-          tail = result.catch(() => {});
-          return result;
-        },
-      },
-    });
     const resource = { id: identity.storeId, name: "owner label" };
     let registered = false;
     const catalog = {
@@ -1318,7 +1343,7 @@ it.each([
     await expect(local.executeRaw("SELECT value FROM items")).resolves.toMatchObject([
       { rows: [[{ type: "text", value: "local data" }]] },
     ]);
-    expect(open).not.toHaveBeenCalled();
+    expect(open.mock.calls.map(([name]) => name)).not.toContain(`ofdb:sql:${source.storageName}`);
   } finally {
     bindingWrite.mockRestore();
     open.mockRestore();

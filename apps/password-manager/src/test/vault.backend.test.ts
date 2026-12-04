@@ -47,6 +47,7 @@ async function signIn() {
 }
 
 test("attached vault writes and deletes ciphertext in real Storage", async () => {
+  Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
   const sdk = await signIn();
   const storage = sdk.storage();
   const database = await openSharedDatabase();

@@ -1,3 +1,4 @@
+import { sqlSyncError, wasCancelled } from "./sql-error";
 import { createSqlNamedSync, } from "./sql-established-sync";
 import { listenForSqlWake } from "./sql-wake";
 /** Watch a named database for one verified session without taking ownership of the database. */
@@ -26,8 +27,8 @@ export function watchSqlNamedSync(database, context, storage, { signal, onStatus
                         report({ status: "idle" });
                 }
                 catch (cause) {
-                    const error = cause instanceof Error ? cause : new Error("SQL synchronization failed");
-                    report({ status: "error", error });
+                    if (!wasCancelled(cause))
+                        report({ status: "error", error: sqlSyncError(cause) });
                 }
             }
         }

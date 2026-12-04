@@ -1,5 +1,6 @@
 import { JsSqlSyncTransport } from "@ofsdk/sql";
-import { SyncClient, SyncError, } from "@ofsdk/storage-sync-client";
+import { SyncError, } from "@ofsdk/storage-sync-client";
+import { sqlSyncClient, sqlSyncError } from "./sql-error";
 const ATTACH_TIMEOUT_MS = 10_000;
 const INACTIVITY_TIMEOUT_MS = 30_000;
 /** Bind an already-open database to one Resource without starting sync or taking ownership. */
@@ -7,7 +8,8 @@ export function createSqlResourceSync(database, identity, options) {
     const { mode } = options;
     if (mode !== "first-upload" && mode !== "first-restore" && mode !== "established")
         throw new SyncError("protocol", "Unknown SQL Resource sync mode");
-    return new SqlSyncLifecycle(database, new SyncClient(options), identity, undefined, mode, options.mode === "first-restore" ? new Uint8Array(options.localTag) : undefined, options.checkActive);
+    const { client, error } = sqlSyncClient(options);
+    return new SqlSyncLifecycle(database, client, identity, undefined, mode, options.mode === "first-restore" ? new Uint8Array(options.localTag) : undefined, options.checkActive, error);
 }
 /** Owns one handle's attach, transport, deadline, and close lifecycle. */
 export class SqlSyncLifecycle {
@@ -19,8 +21,9 @@ export class SqlSyncLifecycle {
     callbacks;
     mode;
     localTag;
+    error;
     checkActive;
-    constructor(database, client, identity, callbacks, mode = "established", localTag, checkActive) {
+    constructor(database, client, identity, callbacks, mode = "established", localTag, checkActive, error = sqlSyncError) {
         this.database = database;
         this.client = client;
         this.identity = {
@@ -30,6 +33,7 @@ export class SqlSyncLifecycle {
         this.mode = mode;
         this.localTag = localTag;
         this.checkActive = checkActive;
+        this.error = error;
         this.callbacks = callbacks;
     }
     sync() {
@@ -114,7 +118,7 @@ export class SqlSyncLifecycle {
                     return value;
                 }
                 catch (error) {
-                    transportFailure = error;
+                    transportFailure = { cause: error };
                     throw error;
                 }
             };
@@ -150,17 +154,12 @@ export class SqlSyncLifecycle {
                 sqlCause.destinationHasHistory === true;
             const failure = localHistory
                 ? new SyncError("destination-has-history", "Merge required: this browser has local history. No data was changed.")
-                : (session?.failure ??
-                    (this.mode !== "established" && transportFailure instanceof SyncError
-                        ? transportFailure
-                        : cause));
+                : (session?.failure ?? (transportFailure ? transportFailure.cause : cause));
             const error = timeout
                 ? new SyncError("transport", timeout === "attach" ? "Sync attach timed out" : "Sync receive timed out")
                 : denied || controller.signal.aborted
                     ? new SyncError("cancelled", "Sync session cancelled")
-                    : failure instanceof Error
-                        ? failure
-                        : new Error("SQL synchronization failed");
+                    : this.error(failure);
             this.callbacks?.failed(error);
             throw error;
         }

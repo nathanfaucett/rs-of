@@ -1,5 +1,6 @@
 import { type Database } from "@ofsdk/sql";
-import { type AttachOptions, type StoreIdentity, SyncClient, type SyncClientOptions } from "@ofsdk/storage-sync-client";
+import { type AttachOptions, type StoreIdentity, type SyncClient, type SyncClientOptions } from "@ofsdk/storage-sync-client";
+import { sqlSyncError } from "./sql-error";
 interface LifecycleCallbacks {
     connecting(): void;
     synced(): void;
@@ -31,8 +32,9 @@ export declare class SqlSyncLifecycle implements SqlResourceSync {
     private readonly callbacks;
     private readonly mode;
     private readonly localTag;
+    private readonly error;
     private readonly checkActive;
-    constructor(database: Database, client: SyncClient, identity: StoreIdentity, callbacks: LifecycleCallbacks | undefined, mode?: SqlResourceSyncOptions["mode"], localTag?: Uint8Array, checkActive?: AttachOptions["checkActive"]);
+    constructor(database: Database, client: SyncClient, identity: StoreIdentity, callbacks: LifecycleCallbacks | undefined, mode?: SqlResourceSyncOptions["mode"], localTag?: Uint8Array, checkActive?: AttachOptions["checkActive"], error?: typeof sqlSyncError);
     sync(): Promise<void>;
     close(): Promise<void>;
     private run;

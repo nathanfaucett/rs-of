@@ -1,0 +1,1 @@
+{"version":3,"file":"sql-error.d.ts","sourceRoot":"","sources":["../src/sql-error.ts"],"names":[],"mappings":"AAAA,OAAO,EAAE,UAAU,EAAE,KAAK,iBAAiB,EAAa,MAAM,4BAA4B,CAAC;AAE3F,wBAAgB,YAAY,CAAC,KAAK,EAAE,OAAO,GAAG,KAAK,CAElD;AAED,wBAAgB,YAAY,CAAC,KAAK,EAAE,OAAO,GAAG,OAAO,CAEpD;AAED,oGAAoG;AACpG,wBAAgB,aAAa,CAAC,OAAO,EAAE,iBAAiB;;iBAevC,OAAO,GAAG,KAAK;EAQ/B"}

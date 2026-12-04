@@ -2,6 +2,7 @@ import { Database } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
 import { SyncError } from "@ofsdk/storage-sync-client";
 import type { SqlSyncDestination, VerifiedSqlSyncContext } from "./sql-binding";
+
 import { pendingKey, requireNoPendingMerge } from "./sql-pending";
 import { createSqlResourceSync } from "./sql-sync-lifecycle";
 
@@ -38,7 +39,6 @@ export function createSqlRestore(
   const { issuer, storage, application, subject, checkActive } = context;
   const source = { issuer, storage, application, subject };
   const key = pendingKey(databaseName, context, creationKey);
-  const replicaLock = `${databaseName}:storage-binding`;
 
   function requireActive(signal?: AbortSignal) {
     if (signal?.aborted || !checkActive())
@@ -54,11 +54,9 @@ export function createSqlRestore(
 
   return {
     async review(signal?: AbortSignal): Promise<SqlRestoreApproval | undefined> {
-      const resource = await navigator.locks.request(replicaLock, signal ? { signal } : {}, () => {
-        requireActive(signal);
-        requireNoPendingMerge(key);
-        return find(signal);
-      });
+      requireActive(signal);
+      await requireNoPendingMerge(databaseName, key);
+      const resource = await find(signal);
       if (!resource) return;
       const { id, name } = resource;
       return {
@@ -66,57 +64,55 @@ export function createSqlRestore(
         async approve(database: Database, signal = new AbortController().signal): Promise<void> {
           if (database.storageName !== databaseName)
             throw new Error("This authorization is for a different local database.");
-          await navigator.locks.request(replicaLock, { signal }, async () => {
-            requireActive(signal);
-            await requirePristine(database);
-            requireNoPendingMerge(key);
-            if ((await find(signal))?.id !== id)
-              throw new Error("The remote Resource changed. Find it again before restoring.");
+          requireActive(signal);
+          await requirePristine(database);
+          await requireNoPendingMerge(databaseName, key);
+          if ((await find(signal))?.id !== id)
+            throw new Error("The remote Resource changed. Find it again before restoring.");
 
-            const canApply = () => !signal.aborted && checkActive();
-            const restoreMarker = new TextEncoder().encode("of:sql:restored");
-            const stage = await Database.inMemory();
-            const sync = createSqlResourceSync(
-              stage,
-              {
-                storeId: id,
-                replicaId: crypto.randomUUID(),
-                creationEpoch: 0n,
-                schemaFingerprint: new Uint8Array(32),
-              },
-              {
-                mode: "first-restore",
-                localTag: restoreMarker,
-                storageApiUrl: storage,
-                checkActive: canApply,
-                tokenProvider: (attempt) =>
-                  storageAccess.getStorageToken("storage:sync", ["read"], attempt),
-              }
-            );
-            const cancel = () => void sync.close();
-            signal.addEventListener("abort", cancel, { once: true });
-            try {
-              // Use a known-empty revision, not a local snapshot that might already contain writes.
-              const empty = await stage.historyRevision();
-              requireActive(signal);
-              await sync.sync();
-              const restored = await stage.historyRevision();
-              requireActive(signal);
-              await validate?.(stage);
-              requireActive(signal);
-              try {
-                await database.publishLocalHistory(stage, empty, restored, undefined, canApply);
-              } catch (cause) {
-                requireActive(signal);
-                await requirePristine(database);
-                throw cause;
-              }
-            } finally {
-              signal.removeEventListener("abort", cancel);
-              await sync.close();
-              stage.close();
+          const canApply = () => !signal.aborted && checkActive();
+          const restoreMarker = new TextEncoder().encode("of:sql:restored");
+          const stage = await Database.inMemory();
+          const sync = createSqlResourceSync(
+            stage,
+            {
+              storeId: id,
+              replicaId: crypto.randomUUID(),
+              creationEpoch: 0n,
+              schemaFingerprint: new Uint8Array(32),
+            },
+            {
+              mode: "first-restore",
+              localTag: restoreMarker,
+              storageApiUrl: storage,
+              checkActive: canApply,
+              tokenProvider: (attempt) =>
+                storageAccess.getStorageToken("storage:sync", ["read"], attempt),
             }
-          });
+          );
+          const cancel = () => void sync.close();
+          signal.addEventListener("abort", cancel, { once: true });
+          try {
+            // Use a known-empty revision, not a local snapshot that might already contain writes.
+            const empty = await stage.historyRevision();
+            requireActive(signal);
+            await sync.sync();
+            const restored = await stage.historyRevision();
+            requireActive(signal);
+            await validate?.(stage);
+            requireActive(signal);
+            try {
+              await database.publishLocalHistory(stage, empty, restored, undefined, canApply);
+            } catch (cause) {
+              requireActive(signal);
+              await requirePristine(database);
+              throw cause;
+            }
+          } finally {
+            signal.removeEventListener("abort", cancel);
+            await sync.close();
+            stage.close();
+          }
         },
       };
     },

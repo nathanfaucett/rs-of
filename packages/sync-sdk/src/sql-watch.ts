@@ -1,5 +1,6 @@
 import type { Database } from "@ofsdk/sql";
 import type { VerifiedSqlSyncContext } from "./sql-binding";
+import { sqlSyncError, wasCancelled } from "./sql-error";
 import {
   createSqlNamedSync,
   type NamedSqlSyncStorage,
@@ -48,8 +49,7 @@ export function watchSqlNamedSync(
           }));
           if (!sync && !pending) report({ status: "idle" });
         } catch (cause) {
-          const error = cause instanceof Error ? cause : new Error("SQL synchronization failed");
-          report({ status: "error", error });
+          if (!wasCancelled(cause)) report({ status: "error", error: sqlSyncError(cause) });
         }
       }
     } finally {

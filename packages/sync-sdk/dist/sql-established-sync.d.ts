@@ -19,12 +19,11 @@ export type SqlResourceSyncStatus = {
  * Start commit-driven exchange for a Resource resolved from the current session.
  * The caller owns the database and must close sync on teardown or a session change.
  */
-export declare function startSqlResourceSync(database: Database, identity: StoreIdentity, options: Omit<SqlResourceSyncOptions, "mode"> & {
+type EstablishedOptions = Omit<SqlResourceSyncOptions, "mode"> & {
     onStatus?(state: SqlResourceSyncStatus): void;
     signal?: AbortSignal;
-    /** Let the owner serialize each exchange with other operations on the same replica. */
-    runExclusive?(run: () => Promise<void>, signal: AbortSignal): Promise<void>;
-}): SqlResourceSync;
+};
+export declare function startSqlResourceSync(database: Database, identity: StoreIdentity, options: EstablishedOptions): SqlResourceSync;
 export type NamedSqlSyncStorage = Pick<StorageClient, "findSqlDatabaseByCreationKey" | "ensureDatabase" | "getStorageToken">;
 export declare function createSqlNamedSync(database: Database, context: VerifiedSqlSyncContext, storage: NamedSqlSyncStorage, { creationKey, databaseName, name, records, validate, signal, onStatus, }: {
     creationKey: string;
@@ -38,4 +37,5 @@ export declare function createSqlNamedSync(database: Database, context: Verified
     sync?: SqlResourceSync;
     restored: boolean;
 }>;
+export {};
 //# sourceMappingURL=sql-established-sync.d.ts.map

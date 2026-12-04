@@ -2,11 +2,13 @@ import { type Database, JsSqlSyncTransport } from "@ofsdk/sql";
 import {
   type AttachOptions,
   type StoreIdentity,
-  SyncClient,
+  type SyncClient,
   type SyncClientOptions,
   SyncError,
   type SyncSession,
 } from "@ofsdk/storage-sync-client";
+
+import { sqlSyncClient, sqlSyncError } from "./sql-error";
 
 const ATTACH_TIMEOUT_MS = 10_000;
 const INACTIVITY_TIMEOUT_MS = 30_000;
@@ -39,14 +41,16 @@ export function createSqlResourceSync(
   const { mode } = options;
   if (mode !== "first-upload" && mode !== "first-restore" && mode !== "established")
     throw new SyncError("protocol", "Unknown SQL Resource sync mode");
+  const { client, error } = sqlSyncClient(options);
   return new SqlSyncLifecycle(
     database,
-    new SyncClient(options),
+    client,
     identity,
     undefined,
     mode,
     options.mode === "first-restore" ? new Uint8Array(options.localTag) : undefined,
-    options.checkActive
+    options.checkActive,
+    error
   );
 }
 
@@ -65,6 +69,7 @@ export class SqlSyncLifecycle implements SqlResourceSync {
   private readonly callbacks: LifecycleCallbacks | undefined;
   private readonly mode: SqlResourceSyncOptions["mode"];
   private readonly localTag: Uint8Array | undefined;
+  private readonly error: (cause: unknown) => Error;
   private readonly checkActive: AttachOptions["checkActive"];
 
   constructor(
@@ -74,7 +79,8 @@ export class SqlSyncLifecycle implements SqlResourceSync {
     callbacks: LifecycleCallbacks | undefined,
     mode: SqlResourceSyncOptions["mode"] = "established",
     localTag?: Uint8Array,
-    checkActive?: AttachOptions["checkActive"]
+    checkActive?: AttachOptions["checkActive"],
+    error = sqlSyncError
   ) {
     this.database = database;
     this.client = client;
@@ -85,6 +91,7 @@ export class SqlSyncLifecycle implements SqlResourceSync {
     this.mode = mode;
     this.localTag = localTag;
     this.checkActive = checkActive;
+    this.error = error;
     this.callbacks = callbacks;
   }
 
@@ -123,7 +130,7 @@ export class SqlSyncLifecycle implements SqlResourceSync {
         kind === "attach" ? ATTACH_TIMEOUT_MS : INACTIVITY_TIMEOUT_MS
       );
     };
-    let transportFailure: unknown;
+    let transportFailure: { cause: unknown } | undefined;
     let denied = false;
     const checkActive = () => {
       if (session?.failure) return false;
@@ -168,7 +175,7 @@ export class SqlSyncLifecycle implements SqlResourceSync {
           arm("inactivity");
           return value;
         } catch (error) {
-          transportFailure = error;
+          transportFailure = { cause: error };
           throw error;
         }
       };
@@ -209,10 +216,7 @@ export class SqlSyncLifecycle implements SqlResourceSync {
             "destination-has-history",
             "Merge required: this browser has local history. No data was changed."
           )
-        : (session?.failure ??
-          (this.mode !== "established" && transportFailure instanceof SyncError
-            ? transportFailure
-            : cause));
+        : (session?.failure ?? (transportFailure ? transportFailure.cause : cause));
       const error = timeout
         ? new SyncError(
             "transport",
@@ -220,9 +224,7 @@ export class SqlSyncLifecycle implements SqlResourceSync {
           )
         : denied || controller.signal.aborted
           ? new SyncError("cancelled", "Sync session cancelled")
-          : failure instanceof Error
-            ? failure
-            : new Error("SQL synchronization failed");
+          : this.error(failure);
       this.callbacks?.failed(error);
       throw error;
     } finally {

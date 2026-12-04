@@ -350,11 +350,7 @@ export class ApplicationSdk {
             signal,
             onStatus(next) {
               if (!checkActive()) return;
-              onStatus?.(
-                next.status === "error"
-                  ? { status: "error", error: new Error("SQL sync failed") }
-                  : { status: next.status }
-              );
+              onStatus?.(next);
             },
             onLocalChange() {
               if (checkActive()) onLocalChange?.();
@@ -362,9 +358,12 @@ export class ApplicationSdk {
           }
         );
       })
-      .catch(() => {
-        if (checkActive())
-          onStatus?.({ status: "error", error: new Error("Could not start SQL sync") });
+      .catch((cause: unknown) => {
+        if (checkActive()) {
+          const error =
+            cause instanceof Error ? cause : new Error("Could not start SQL sync", { cause });
+          onStatus?.({ status: "error", error });
+        }
       });
     let closing: Promise<void> | undefined;
     return {

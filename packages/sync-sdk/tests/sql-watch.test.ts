@@ -23,9 +23,7 @@ const browser = new EventTarget();
 beforeEach(() => {
   vi.stubGlobal("indexedDB", indexedDB);
   vi.stubGlobal("localStorage", { getItem: () => null });
-  vi.stubGlobal("navigator", {
-    locks: { request: async (_key: string, _options: object, run: () => unknown) => run() },
-  });
+  vi.stubGlobal("navigator", {});
   vi.stubGlobal("addEventListener", browser.addEventListener.bind(browser));
   vi.stubGlobal("removeEventListener", browser.removeEventListener.bind(browser));
 });
@@ -188,3 +186,22 @@ it("wakes on foreground events only while attached", async () => {
     removeDocumentListener.mockRestore();
   }
 });
+
+it.each([new Error("Catalog unavailable"), { reason: "Catalog unavailable" }])(
+  "reports the original startup failure: %s",
+  async (cause) => {
+    const { database, storage, options } = await open(`watch-cause-${crypto.randomUUID()}`);
+    storage.findSqlDatabaseByCreationKey.mockRejectedValue(cause);
+    const watch = watchSqlNamedSync(database, context, storage, options);
+    try {
+      await vi.waitFor(() => {
+        const state = options.onStatus.mock.lastCall?.[0];
+        expect(state?.status).toBe("error");
+        expect(cause instanceof Error ? state.error : state.error.cause).toBe(cause);
+      });
+    } finally {
+      await watch.close();
+      database.close();
+    }
+  }
+);

@@ -30,9 +30,6 @@ export function localDatabase(client: Client, ownsClient = false): VaultDatabase
     async verifyExists(id) {
       await createVaultRegistry(client).findVault(id);
     },
-    async withItemLock(id, action) {
-      return navigator.locks.request(`password-manager-items-${id}`, action);
-    },
     async close() {
       if (ownsClient) client.close();
     },

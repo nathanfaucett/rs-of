@@ -1,12 +1,14 @@
 import { Database, type HistoryRecord, JsSqlSyncTransport } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
-import { SyncClient, SyncError, type SyncSession } from "@ofsdk/storage-sync-client";
+import { SyncError, type SyncSession } from "@ofsdk/storage-sync-client";
 import {
   type SqlSyncDestination,
   sqlSyncNamespace,
   type VerifiedSqlSyncContext,
 } from "./sql-binding";
-import { type Pending, pendingKey, readPending } from "./sql-pending";
+import { sqlSyncClient } from "./sql-error";
+
+import { type Pending, pendingKey, readPending, removePending, savePending } from "./sql-pending";
 
 type MergeStorage = Pick<StorageClient, "findSqlDatabaseByCreationKey" | "getStorageToken">;
 
@@ -68,13 +70,12 @@ export function createSqlMerge(
   const destination = { issuer, storage, application, subject };
   const namespace = sqlSyncNamespace(destination);
   const key = pendingKey(databaseName, destination, creationKey);
-  const lock = `${databaseName}:storage-binding`;
 
   const matches = (pending: Pending) =>
     pending.namespace === namespace && pending.creationKey === creationKey;
   const owns = (pending: Pending) =>
     matches(pending) && pending.loginState === loginState && pending.clientId === clientId;
-  const save = (pending: Pending) => localStorage.setItem(key, JSON.stringify(pending));
+  const save = (pending: Pending) => savePending(databaseName, key, pending);
   const active = (signal?: AbortSignal) => !signal?.aborted && checkActive();
   const requireActive = (signal?: AbortSignal) => {
     if (!active(signal)) throw new SyncError("cancelled", "Sign-in session ended");
@@ -90,14 +91,12 @@ export function createSqlMerge(
   async function run<T>(
     database: Database,
     signal: AbortSignal | undefined,
-    action: () => Promise<T>
+    action: (signal?: AbortSignal) => Promise<T>
   ) {
     if (database.storageName !== databaseName)
       throw new Error("This merge is for a different local database.");
-    return navigator.locks.request(lock, signal ? { signal } : {}, async () => {
-      requireActive(signal);
-      return action();
-    });
+    requireActive(signal);
+    return action(signal);
   }
 
   function connection(id: string, write: boolean, cancellation?: AbortSignal) {
@@ -105,7 +104,7 @@ export function createSqlMerge(
     const timeout = AbortSignal.timeout(135_000);
     const signal = cancellation ? AbortSignal.any([cancellation, timeout]) : timeout;
     return {
-      client: new SyncClient({
+      ...sqlSyncClient({
         storageApiUrl: storage,
         tokenProvider: (attempt) =>
           storageAccess.getStorageToken(
@@ -134,8 +133,10 @@ export function createSqlMerge(
   ) {
     const snapshot = await Database.inMemory();
     try {
-      const { client, attach } = connection(id, false, signal);
-      const session = await client.attachRevisionedPull(attach);
+      const { client, attach, error } = connection(id, false, signal);
+      const session = await client.attachRevisionedPull(attach).catch((cause) => {
+        throw error(cause);
+      });
       try {
         await exchangeHistory(snapshot, session, attach.checkActive);
         const pinned = encode(await session.waitForSnapshotRevision());
@@ -185,7 +186,7 @@ export function createSqlMerge(
         () => active(signal)
       );
       requireActive(signal);
-      save(pending);
+      await save(pending);
       retained = true;
     } finally {
       saved.close();
@@ -222,17 +223,21 @@ export function createSqlMerge(
   async function confirmReceipt(pending: Pending, signal?: AbortSignal) {
     if ((await find(signal))?.id !== pending.id)
       throw new Error("The remote Resource changed. The saved merge candidate was kept.");
-    const { client, attach } = connection(pending.id, true, signal);
-    const committed = await client.checkPublication({
-      ...attach,
-      publication: publication(pending),
-    });
+    const { client, attach, error } = connection(pending.id, true, signal);
+    const committed = await client
+      .checkPublication({
+        ...attach,
+        publication: publication(pending),
+      })
+      .catch((cause) => {
+        throw error(cause);
+      });
     requireActive(attach.signal);
     if (!committed)
       throw new Error(
         "Storage did not confirm the exact merge receipt. The candidate was kept. Sync to this destination is blocked until Storage confirms the receipt."
       );
-    if (!pending.committed) save({ ...pending, committed });
+    await save({ ...pending, committed: pending.committed || committed });
   }
 
   async function publishRemote(
@@ -241,11 +246,15 @@ export function createSqlMerge(
     database: Database,
     signal?: AbortSignal
   ) {
-    const { client, attach } = connection(pending.id, true, signal);
-    const session = await client.attachComparePublish({
-      ...attach,
-      publication: publication(pending),
-    });
+    const { client, attach, error } = connection(pending.id, true, signal);
+    const session = await client
+      .attachComparePublish({
+        ...attach,
+        publication: publication(pending),
+      })
+      .catch((cause) => {
+        throw error(cause);
+      });
     try {
       const sendReviewed = await database.fenceHistorySends(() =>
         requireLocal(database, pending.local)
@@ -258,7 +267,7 @@ export function createSqlMerge(
       );
       await session.waitForPublish();
       requireActive(attach.signal);
-      save({ ...pending, committed: true });
+      await save({ ...pending, committed: true });
     } finally {
       session.close();
     }
@@ -270,31 +279,34 @@ export function createSqlMerge(
     stage: Database,
     signal?: AbortSignal
   ) {
-    await requireLocal(database, pending.local, true);
-    requireActive(signal);
-    try {
-      await database.publishLocalHistory(
-        stage,
-        decode(pending.local),
-        decode(pending.candidate),
-        undefined,
-        () => active(signal)
-      );
-    } catch (cause) {
-      requireActive(signal);
+    if (encode(await database.historyRevision()) !== pending.candidate) {
       await requireLocal(database, pending.local, true);
-      throw new Error(
-        "Storage committed the merge, but the local merge was not saved. Retry the pending merge.",
-        { cause }
-      );
+      requireActive(signal);
+      try {
+        await database.publishLocalHistory(
+          stage,
+          decode(pending.local),
+          decode(pending.candidate),
+          undefined,
+          () => active(signal)
+        );
+      } catch (cause) {
+        requireActive(signal);
+        await requireLocal(database, pending.local, true);
+        throw new Error(
+          "Storage committed the merge, but the local merge was not saved. Retry the pending merge.",
+          { cause }
+        );
+      }
     }
-    localStorage.removeItem(key);
+    requireActive(signal);
+    await removePending(databaseName, key, pending.operation);
     indexedDB.deleteDatabase(`ofdb:sql:${candidateName(key, pending.operation)}`);
   }
 
   return {
-    pending() {
-      const pending = readPending(key);
+    async pending() {
+      const pending = await readPending(databaseName, key);
       if (!pending) return;
       return {
         status: "pending-merge",
@@ -303,8 +315,9 @@ export function createSqlMerge(
       } as const;
     },
     async review(database: Database, signal?: AbortSignal): Promise<SqlMergeApproval | undefined> {
-      return run(database, signal, async () => {
-        if (readPending(key)) throw new Error("Resolve the pending merge first.");
+      return run(database, signal, async (signal) => {
+        if (await readPending(databaseName, key))
+          throw new Error("Resolve the pending merge first.");
         const resource = await find(signal);
         if (!resource) return;
         const { id, name } = resource;
@@ -331,8 +344,9 @@ export function createSqlMerge(
                 if (!stage) throw new Error("Review the merge again before approving.");
                 reviewed = undefined;
                 try {
-                  await run(database, signal, async () => {
-                    if (readPending(key)) throw new Error("Resolve the pending merge first.");
+                  await run(database, signal, async (signal) => {
+                    if (await readPending(databaseName, key))
+                      throw new Error("Resolve the pending merge first.");
                     await requireLocal(database, local);
                     await requireRemote(id, remote, signal);
                     await requireLocal(database, local);
@@ -370,8 +384,8 @@ export function createSqlMerge(
       });
     },
     async retry(database: Database, signal?: AbortSignal) {
-      await run(database, signal, async () => {
-        const pending = readPending(key);
+      await run(database, signal, async (signal) => {
+        const pending = await readPending(databaseName, key);
         if (!pending || !owns(pending))
           throw new Error("This sign-in cannot retry the pending merge.");
         await confirmReceipt(pending, signal);

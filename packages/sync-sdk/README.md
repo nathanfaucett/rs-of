@@ -19,7 +19,8 @@ const watch = watchSqlNamedSync(database, verifiedContext, storage, {
 await watch.close();
 ```
 
-The watcher reports `connecting` during lookup and `idle` when both copies are
+Failures report the original `Error`, or an `Error` with the thrown value as its `cause`.
+Cancellation is not a failure. The watcher reports `connecting` during lookup and `idle` when both copies are
 empty. Local commits, `online`, `focus`, `pageshow`, and visibility changes to
 `visible` wake sync before and after attachment. There is no timer. `onLocalChange`
 reports durable changes in the current WASM runtime, including incoming history
@@ -75,10 +76,10 @@ Call `approve(database, signal)` with application consent,
 or call `decline()` to release the review. Neither review nor decline sends local
 history or changes the live databases.
 
-Approval checks the reviewed Resource and revisions before guarded compare-publish.
+Approval checks the reviewed Resource and revisions before compare-publish.
 Each candidate send is fenced against later local IndexedDB commits, including from another tab.
 Only the exact Storage receipt and the original local history revision permit
-local publication. Use `pending()` to inspect the outcome and `retry()` to check
+local publication. Use `await pending()` to inspect the outcome and `retry()` to check
 the receipt and finish the local save for the same login and Resource. Recovery
 never resends history. A replacement login cannot replay or clear the operation.
 If Storage cannot confirm the receipt or local history has changed, the SDK
@@ -86,17 +87,20 @@ reports an error and keeps the candidate. If the exact receipt never becomes
 available, the affected destination remains blocked. There is no supported
 retirement or resend: a missing receipt does not prove Storage rejected the
 publication. Local data and sync to other named destinations remain available.
-The SDK does not read, migrate, or delete old recovery records or staged
-candidates. Merge never activates sync or closes the caller's database.
+New recovery records use an IndexedDB journal. On retry, the SDK migrates the
+previous version’s destination-scoped record and candidate. It ignores retired
+unscoped records. Close old app tabs before upgrading because they still use
+Web Locks and can exchange concurrently with this version. Merge never activates
+sync or closes the caller's database.
 
 `createSqlResourceSync` remains available as the lower-level exchange lifecycle
 for callers that already have a Resource identity. It opens no local database
 and does not start until `sync()`.
 
 - An attach response or completed SQL exchange is not proof of publication.
-  If the receipt is lost, publication is unknown. A retry uses the same Resource
-  and guarded mode. A history rejection is not proof that a previous upload
-  succeeded. There is no automatic fallback or retry.
+  If the receipt is lost, publication is unknown. A retry checks the exact receipt
+  on the same Resource and does not resend history. A history rejection is not
+  proof that a previous upload succeeded. There is no automatic fallback or retry.
 - Use `mode: "established"` only after resolving an existing Resource identity.
   It uses normal bidirectional exchange and must not bypass a first-upload rejection.
 - Concurrent calls to `sync()` on one lifecycle share one exchange. `close()`
@@ -114,10 +118,10 @@ Storage client, and the same `creationKey`. The SDK resolves that key under the
 current session's namespace; it does not read or save a local User or Resource
 binding or accept a Resource ID from the Application.
 
-The SDK reports status through `onStatus` and serializes exchanges on the same
-local replica. It exchanges on activation,
-after local commits, and on browser `online` events or `sync()`. Commits during an
-exchange schedule a follow-up. Failure leaves local history available; there is
+The SDK reports status through `onStatus`. It does not require Web Locks or an
+application-level mutex. It exchanges on activation, after local commits, and on
+browser `online` events or `sync()`. Commits during an exchange schedule a
+follow-up. Failure leaves local history available; there is
 no polling. On page teardown, sign-out, or context replacement, close the lifecycle or
 abort its signal. This stops sync and removes listeners without closing the
 database or deleting local data.

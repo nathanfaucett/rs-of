@@ -1,4 +1,5 @@
 import { SyncError } from "@ofsdk/storage-sync-client";
+import { sqlSyncError, wasCancelled } from "./sql-error";
 import { createSqlFirstUpload } from "./sql-first-upload";
 import { createSqlMerge } from "./sql-merge";
 import { pendingKey, requireNoPendingMerge } from "./sql-pending";
@@ -19,7 +20,7 @@ export async function activateSqlSync(database, context, storageAccess, { creati
     requireActive();
     if (!resource)
         throw new Error("No Storage database exists for this name in the current namespace.");
-    return startSqlResourceSync(database, {
+    return startExchange(database, {
         storeId: resource.id,
         replicaId: crypto.randomUUID(),
         creationEpoch: 0n,
@@ -30,25 +31,24 @@ export async function activateSqlSync(database, context, storageAccess, { creati
         ...(signal && { signal }),
         ...(onStatus && { onStatus }),
         tokenProvider: (signal) => storageAccess.getStorageToken("storage:sync", ["read", "write"], signal),
-        async runExclusive(run, signal) {
-            await navigator.locks.request(`${databaseName}:storage-binding`, { signal }, async () => {
-                if (recoveryKey !== undefined)
-                    requireNoPendingMerge(recoveryKey);
-                await run();
-            });
-        },
-    });
+    }, databaseName !== undefined && recoveryKey !== undefined
+        ? { databaseName, recoveryKey }
+        : undefined);
 }
-/**
- * Start commit-driven exchange for a Resource resolved from the current session.
- * The caller owns the database and must close sync on teardown or a session change.
- */
 export function startSqlResourceSync(database, identity, options) {
+    return startExchange(database, identity, options);
+}
+function startExchange(database, identity, options, binding) {
     const exchange = createSqlResourceSync(database, identity, {
         ...options,
         mode: "established",
     });
-    const { onStatus: report, runExclusive, signal } = options;
+    const { onStatus, signal } = options;
+    const active = () => !closed && !signal?.aborted && (options.checkActive?.() ?? true);
+    const report = (state) => {
+        if (active())
+            onStatus?.(state);
+    };
     const controller = new AbortController();
     let closed = false;
     let pending = false;
@@ -57,25 +57,22 @@ export function startSqlResourceSync(database, identity, options) {
         try {
             while (pending && !closed) {
                 pending = false;
-                report?.({ status: "syncing" });
+                report({ status: "syncing" });
                 if (closed)
                     break;
                 try {
-                    if (runExclusive)
-                        await runExclusive(() => {
-                            controller.signal.throwIfAborted();
-                            return exchange.sync();
-                        }, controller.signal);
-                    else
-                        await exchange.sync();
+                    controller.signal.throwIfAborted();
+                    if (binding) {
+                        await requireNoPendingMerge(binding.databaseName, binding.recoveryKey);
+                        controller.signal.throwIfAborted();
+                    }
+                    await exchange.sync();
                     if (!closed && !pending)
-                        report?.({ status: "synced" });
+                        report({ status: "synced" });
                 }
                 catch (cause) {
-                    if (!closed) {
-                        const error = cause instanceof Error ? cause : new Error("SQL synchronization failed");
-                        report?.({ status: "error", error });
-                    }
+                    if (!wasCancelled(cause))
+                        report({ status: "error", error: sqlSyncError(cause) });
                     if (!pending)
                         throw cause;
                 }
@@ -110,7 +107,7 @@ export function startSqlResourceSync(database, identity, options) {
     async function close() {
         if (!closed) {
             closed = true;
-            controller.abort();
+            controller.abort(new SyncError("cancelled", "Sync lifecycle closed"));
             unsubscribe();
             unlisten();
             signal?.removeEventListener("abort", cancel);
@@ -132,9 +129,13 @@ export async function createSqlNamedSync(database, context, storage, { creationK
     };
     active();
     const options = { creationKey, databaseName, validate };
-    const upload = createSqlFirstUpload(context, storage, { ...options, name, allowExisting: true });
+    const upload = createSqlFirstUpload(context, storage, {
+        ...options,
+        name,
+        allowExisting: true,
+    });
     const merge = createSqlMerge(context, storage, { ...options, records });
-    const pending = merge.pending();
+    const pending = await merge.pending();
     let restored = false;
     if (pending) {
         await merge.retry(database, signal);
