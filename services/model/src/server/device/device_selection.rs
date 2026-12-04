@@ -6,7 +6,7 @@ use alloc::string::String;
 use serde::Deserialize;
 
 use crate::id::Id;
-use crate::storage::resource_catalog::ResourceKind;
+pub use crate::storage::resource_catalog::ResourceKind as SelectionKind;
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
@@ -30,40 +30,6 @@ impl fmt::Debug for SelectionRequest {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum SelectionKind {
-    Database,
-    Filesystem,
-}
-
-impl SelectionKind {
-    #[must_use]
-    pub const fn resource_kind(&self) -> ResourceKind {
-        match self {
-            Self::Database => ResourceKind::Database,
-            Self::Filesystem => ResourceKind::FileSystem,
-        }
-    }
-
-    #[must_use]
-    pub const fn storage_audience(&self) -> &'static str {
-        match self {
-            Self::Database => "storage:databases",
-            Self::Filesystem => "storage:filesystems",
-        }
-    }
-
-    #[must_use]
-    pub const fn policy_kind(&self) -> &'static str {
-        match self {
-            Self::Database => "database",
-            Self::Filesystem => "filesystem",
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[cfg(not(feature = "std"))]
@@ -75,7 +41,7 @@ mod tests {
     fn selection_request_debug_omits_the_storage_access_token() {
         let request = SelectionRequest {
             application_id: Id::from_u128(1),
-            kind: SelectionKind::Database,
+            kind: SelectionKind::Sql,
             id: Id::from_u128(2),
             storage_access_token: "selection-access-secret".into(),
         };
@@ -84,7 +50,7 @@ mod tests {
         assert!(output.contains("SelectionRequest"));
         assert!(output.contains("00000000-0000-0000-0000-000000000001"));
         assert!(output.contains("00000000-0000-0000-0000-000000000002"));
-        assert!(output.contains("Database"));
+        assert!(output.contains("Sql"));
         assert!(!output.contains("selection-access-secret"));
         assert!(!output.contains("storage_access_token"));
     }

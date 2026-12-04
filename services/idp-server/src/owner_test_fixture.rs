@@ -188,6 +188,16 @@ pub(crate) async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
 }
 
 pub(crate) async fn user_token(fixture: &OwnerFixture, audience: &str) -> String {
+    user_token_with_details(fixture, audience, None).await
+}
+
+pub(crate) async fn user_token_with_details(
+    fixture: &OwnerFixture,
+    audience: &str,
+    authorization_details: Option<
+        Vec<of_model::contract::authorization_details::AuthorizationDetail>,
+    >,
+) -> String {
     let token = fixture
         .state
         .oauth2_service
@@ -222,7 +232,7 @@ pub(crate) async fn user_token(fixture: &OwnerFixture, audience: &str) -> String
                     actor_token_type: None,
                     resource: Some(audience.into()),
                     audience: None,
-                    authorization_details: None,
+                    authorization_details,
                     scope: None,
                     requested_token_type: None,
                 },

@@ -36,30 +36,77 @@ class TestSocket extends EventTarget {
 }
 
 describe("StorageClient", () => {
-  it("rejects unsupported KV catalog operations without authorizing or sending requests", async () => {
-    const fetch = vi.fn();
-    const bearerToken = vi.fn();
-    const client = new StorageClient({
-      idpBaseUrl: "https://idp.example/idp",
-      storageBaseUrl: "https://storage.example/storage",
-      clientId: "example-client",
-      bearerToken,
-      fetch,
-    });
-    const results = await Promise.allSettled([
-      client.createKvStore("Example"),
-      client.openKvStore("store-id"),
-      client.listKvStores(),
-    ]);
-    expect(results.map((result) => result.status)).toEqual(["rejected", "rejected", "rejected"]);
-    for (const result of results) {
-      if (result.status === "rejected") {
-        expect(result.reason).toMatchObject({ message: "Remote KV stores are not supported" });
-      }
+  it.each([
+    {
+      method: "POST",
+      path: "/kv/create",
+      action: "write",
+      run: (client: StorageClient, signal: AbortSignal) => client.createKvStore("Example", signal),
+      result: { id: "store-id", name: "Example" },
+      status: 201,
+    },
+    {
+      method: "GET",
+      path: "/kv",
+      action: "read",
+      run: (client: StorageClient, signal: AbortSignal) => client.listKvStores(signal),
+      result: [{ id: "store-id", name: "Example" }],
+      status: 200,
+    },
+    {
+      method: "GET",
+      path: "/kv/store-id",
+      action: "read",
+      run: (client: StorageClient, signal: AbortSignal) => client.openKvStore("store-id", signal),
+      result: { id: "store-id", name: "Example", applicationId: "app-id" },
+      status: 200,
+    },
+    {
+      method: "DELETE",
+      path: "/kv/store-id",
+      action: "write",
+      run: (client: StorageClient, signal: AbortSignal) => client.deleteKvStore("store-id", signal),
+      result: undefined,
+      status: 204,
+    },
+  ])(
+    "uses the KV catalog for $method $path",
+    async ({ method, path, action, run, result, status }) => {
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(Response.json({ access_token: "kv-token" }))
+        .mockResolvedValueOnce(
+          result === undefined ? new Response(null, { status }) : Response.json(result, { status })
+        );
+      const client = new StorageClient({
+        idpBaseUrl: "https://idp.example/idp",
+        storageBaseUrl: "https://storage.example/storage",
+        clientId: "example-client",
+        bearerToken: () => "user-token",
+        fetch,
+      });
+      const { signal } = new AbortController();
+      await expect(run(client, signal)).resolves.toEqual(result);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      const [exchange, resource] = fetch.mock.calls;
+      expect(exchange?.[0]).toBe("https://idp.example/idp/oauth2/token");
+      expect(exchange?.[1]?.signal).toBe(signal);
+      const body = new URLSearchParams(String(exchange?.[1]?.body));
+      expect(body.get("resource")).toBe("storage:kv");
+      expect(body.get("authorization_details")).toBe(
+        JSON.stringify([{ type: "storage", actions: [action] }])
+      );
+      expect(resource?.[0]).toBe(`https://storage.example/storage${path}`);
+      expect(resource?.[1]).toMatchObject({
+        method,
+        signal,
+        headers: { Authorization: "Bearer kv-token" },
+      });
+      expect(resource?.[1]?.body).toBe(
+        method === "POST" ? JSON.stringify({ name: "Example" }) : undefined
+      );
     }
-    expect(bearerToken).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
-  });
+  );
 
   it.each(["list", "create"])(
     "%s cancellation while obtaining the bearer sends no exchange or resource request",

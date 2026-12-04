@@ -9,13 +9,14 @@ license = "MIT OR Apache-2.0"
 default = ["native"]
 native = [
     "dep:tokio",
+    "dep:reqwest",
     "dep:ofdb-sql",
     "dep:ofdb-kv",
     "dep:file-system",
     "storage-sync-client/native",
 ]
-browser = ["storage-sync-client/browser"]
-wasm = ["browser", "dep:ofdb-sql", "dep:ofdb-kv", "dep:file-system"]
+browser = ["storage-sync-client/browser", "dep:web-sys"]
+wasm = ["browser", "dep:ofdb-sql", "dep:ofdb-kv", "ofdb-kv/indexeddb", "dep:file-system"]
 
 [dependencies]
 # Generated HTTP client (OpenAPI)
@@ -40,6 +41,7 @@ ofdb-kv = { package = "ofdb-kv", path = "../../db/kv", default-features = false,
 file-system = { path = "../../fs/file-system", default-features = false, optional = true }
 
 # Dependencies
+reqwest = { version = "0.12", default-features = false, features = ["json"], optional = true }
 ofdb-value = { package = "ofdb-value", path = "../../db/value", default-features = false }
 iroh = { version = "1.4", default-features = false }
 
@@ -72,6 +74,7 @@ thiserror = { version = "2.0", default-features = false }
 log = { version = "0.4", default-features = false, features = ["std"] }
 
 # WASM
+web-sys = { version = "0.3", default-features = false, features = ["Headers", "Request", "RequestInit", "RequestMode", "Response", "Window"], optional = true }
 #[cfg(target_arch = "wasm32")]
 wasm-bindgen = { version = "0.2", default-features = false, features = ["std"] }
 #[cfg(target_arch = "wasm32")]

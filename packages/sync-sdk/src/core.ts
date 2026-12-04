@@ -101,11 +101,11 @@ export interface SyncSDK {
     /** List databases */
     list(): Promise<{ id: string; name: string | null }[]>;
   };
-  /** Remote KV stores are not supported. These methods always reject. */
+  /** Remote KV catalog access only. These methods do not synchronize content. */
   kv: {
-    open(storeId: string): Promise<never>;
-    create(name: string): Promise<never>;
-    list(): Promise<never>;
+    open: import("@ofsdk/storage-client").StorageClient["openKvStore"];
+    create: import("@ofsdk/storage-client").StorageClient["createKvStore"];
+    list: import("@ofsdk/storage-client").StorageClient["listKvStores"];
   };
   /** Remote filesystem catalog access only. */
   fs: {

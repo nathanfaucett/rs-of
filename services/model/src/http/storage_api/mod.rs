@@ -22,6 +22,8 @@ pub mod registration;
 pub use self::registration::Registration;
 pub mod residency_mode;
 pub use self::residency_mode::ResidencyMode;
+pub mod resource_kind;
+pub use self::resource_kind::ResourceKind;
 pub mod resource_residency;
 pub use self::resource_residency::ResourceResidency;
 pub mod sql_request;

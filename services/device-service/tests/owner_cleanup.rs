@@ -187,7 +187,7 @@ async fn original_owner_return_keeps_retirement_pending_after_stopped_reopen() {
                 device_id: device,
                 owner_subject: old.clone(),
                 application_id: Some(Id::now_v7()),
-                selected_kind: Some("database".into()),
+                selected_kind: Some("sql".into()),
                 selected_id: Some(Id::now_v7()),
                 admin_allowed: true,
             })

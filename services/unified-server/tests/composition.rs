@@ -1204,7 +1204,7 @@ async fn device_selection_is_scoped_and_deselection_preserves_the_resource() {
                 .await
                 .expect("grant role");
         }
-        let body = json!({"applicationId": app, "kind": "database", "id": resource, "storageAccessToken": read});
+        let body = json!({"applicationId": app, "kind": "sql", "id": resource, "storageAccessToken": read});
         let response = client
             .put(&selection)
             .bearer_auth(token)

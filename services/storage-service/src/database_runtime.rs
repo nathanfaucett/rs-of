@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     io,
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use of_model::{
@@ -32,10 +32,13 @@ pub struct DatabaseRuntime {
     root: ReplicaRoot,
     kv_copies: KvClient,
     catalog: DatabaseCatalog,
+    kv_catalog: DatabaseCatalog,
+    kv_local_copies: LocalCopyPolicy,
     local_copies: LocalCopyPolicy,
     open: Mutex<BTreeMap<DatabaseKey, Arc<Database>>>,
     kv_open: Mutex<KvStores>,
     cleanup: AsyncMutex<()>,
+    kv_cleanup: AsyncMutex<()>,
     changes: watch::Sender<()>,
 }
 
@@ -60,12 +63,15 @@ impl DatabaseRuntime {
             .client();
         Ok(Self {
             root: replica_root,
-            kv_copies,
+            kv_catalog: catalog.kv(),
             catalog,
+            kv_local_copies: LocalCopyPolicy::with_store(kv_copies.clone()),
+            kv_copies,
             local_copies,
             open: Mutex::new(BTreeMap::new()),
             kv_open: Mutex::new(BTreeMap::new()),
             cleanup: AsyncMutex::new(()),
+            kv_cleanup: AsyncMutex::new(()),
             changes: watch::channel(()).0,
         })
     }
@@ -87,14 +93,20 @@ impl DatabaseRuntime {
         let replica_root = ReplicaRoot::open(&replica_root)?;
         let policy =
             KvDatabase::open_shared(&storage, "storage-database-copy-policy").map_err(error)?;
+        let kv_policy =
+            KvDatabase::open_shared(&storage, "storage-kv-copy-policy").map_err(error)?;
+        let catalog = DatabaseCatalog::with_client(client);
         Ok(Self {
             root: replica_root,
-            kv_copies: policy.client(),
-            catalog: DatabaseCatalog::with_client(client),
+            kv_copies: kv_policy.client(),
+            kv_catalog: catalog.kv(),
+            catalog,
+            kv_local_copies: LocalCopyPolicy::with_store(kv_policy.client()),
             local_copies: LocalCopyPolicy::with_store(policy.client()),
             open: Mutex::new(BTreeMap::new()),
             kv_open: Mutex::new(BTreeMap::new()),
             cleanup: AsyncMutex::new(()),
+            kv_cleanup: AsyncMutex::new(()),
             changes: watch::channel(()).0,
         })
     }
@@ -284,13 +296,6 @@ impl DatabaseRuntime {
         self.catalog.list(scope)
     }
 
-    pub fn inventory<S: StorageNamespace>(
-        &self,
-        scope: &S,
-    ) -> io::Result<Vec<(DatabaseResource, Option<bool>)>> {
-        self.catalog.inventory(scope)
-    }
-
     /// Gets a live database Resource from `scope`.
     ///
     /// # Errors
@@ -365,21 +370,6 @@ impl DatabaseRuntime {
         id: DatabaseId,
     ) -> io::Result<bool> {
         self.catalog.is_tombstoned(scope, id)
-    }
-
-    fn evict<S: StorageNamespace>(
-        &self,
-        scope: &S,
-        id: DatabaseId,
-        open: &mut BTreeMap<DatabaseKey, Arc<Database>>,
-    ) -> io::Result<()> {
-        let key = database_key(scope, id);
-        open.remove(&key);
-        self.kv_open
-            .lock()
-            .map_err(|_error| io::Error::other("database KV runtime lock poisoned"))?
-            .remove(&key);
-        Ok(())
     }
 
     /// Requires the current trusted local Device selection, not handshake claims.
@@ -476,45 +466,11 @@ impl DatabaseRuntime {
                 .retire_and_remove()
                 .await?;
         }
-        let kv_path = self.kv_copy_path(scope, id)?;
-        let kv_marker = retirement_marker(&kv_path);
-        let kv_key = kv_copy_key(scope, id);
-        let kv = self
-            .kv_open
+        self.open
             .lock()
-            .map_err(|_error| io::Error::other("database KV runtime lock poisoned"))?
-            .get(&key)
-            .cloned();
-        let kv_retained = self.kv_retained(&kv_key)?;
-        if let Some(kv) = kv {
-            kv.retire_and_remove().await?;
-        } else if kv_retained.is_some() {
-            validate_replica_path(self.root.path(), &kv_marker)?;
-            if kv_marker.try_exists()? {
-                KvDatabase::remove_retired(&kv_path)?;
-            } else if kv_path.try_exists()? {
-                KvDatabase::open_existing(&kv_path)
-                    .map_err(error)?
-                    .retire_and_remove()
-                    .await?;
-            }
-        }
-        if kv_retained == Some(false) {
-            remove_initializing_file(&kv_path.with_extension("initializing.redb"))?;
-        }
-        {
-            let mut open = self
-                .open
-                .lock()
-                .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
-            self.evict(scope, id, &mut open)?;
-        };
-        // Keep the copy fenced until both owner cleanup phases and marker removal finish.
+            .map_err(|_error| io::Error::other("database runtime lock poisoned"))?
+            .remove(&key);
         remove_initializing_file(&retirement_marker(&path))?;
-        if kv_retained.is_some() {
-            remove_initializing_file(&kv_marker)?;
-            run(async { self.kv_copies.delete(&kv_key).await.map_err(error) })?;
-        }
         self.local_copies.set_sql_initializing(scope, id, true)?;
         self.local_copies.complete(scope, id)
     }
@@ -525,7 +481,8 @@ impl DatabaseRuntime {
     ///
     /// Returns an error if the local copy policy cannot be updated.
     pub fn activate_owner(&self, owner: &str) -> io::Result<()> {
-        self.local_copies.set_owner_retired(owner, false)
+        self.local_copies.set_owner_retired(owner, false)?;
+        self.kv_local_copies.set_owner_retired(owner, false)
     }
 
     /// Retires and removes all managed local database copies for an owner.
@@ -534,7 +491,7 @@ impl DatabaseRuntime {
     ///
     /// Returns an error if owner retirement or any copy removal fails.
     pub async fn remove_owner_copies(&self, owner: &str) -> io::Result<()> {
-        let resources = {
+        let (resources, kv_resources) = {
             let _open = self
                 .open
                 .lock()
@@ -544,12 +501,22 @@ impl DatabaseRuntime {
                 .lock()
                 .map_err(|_error| io::Error::other("database KV runtime lock poisoned"))?;
             self.local_copies.set_owner_retired(owner, true)?;
-            self.catalog.owner_resources(owner)?
+            self.kv_local_copies.set_owner_retired(owner, true)?;
+            (
+                self.catalog.owner_resources(owner)?,
+                self.kv_catalog.owner_resources(owner)?,
+            )
         };
         let mut result = Ok(());
         for (app, id) in resources {
             let removal = self
                 .remove_local_copy(&CopyScope(owner.to_owned(), app), id)
+                .await;
+            result = result.and(removal);
+        }
+        for (app, id) in kv_resources {
+            let removal = self
+                .remove_kv_local_copy(&CopyScope(owner.to_owned(), app), id)
                 .await;
             result = result.and(removal);
         }
@@ -569,9 +536,8 @@ impl DatabaseRuntime {
     }
 
     fn kv_copy_path(&self, scope: &impl StorageNamespace, id: DatabaseId) -> io::Result<PathBuf> {
-        let path = self.copy_path(scope, id)?.with_extension("kv.redb");
-        validate_replica_path(self.root.path(), &path)?;
-        Ok(path)
+        self.root.require_available()?;
+        resource_path(self.root.path(), scope, id, "kv.redb")
     }
 
     /// Opens a selected SQL database copy.
@@ -614,38 +580,160 @@ impl DatabaseRuntime {
         Ok(Some(database))
     }
 
-    /// Opens a selected KV database copy.
+    /// Creates and provisions an independent KV Resource.
     ///
     /// # Errors
+    /// Returns an error if the local copy or catalog cannot be updated.
+    pub fn create_kv<S: StorageNamespace>(
+        &self,
+        scope: &S,
+        name: Option<String>,
+    ) -> io::Result<(DatabaseResource, Arc<KvDatabase>)> {
+        let mut open = self.lock_kv()?;
+        self.kv_local_copies.require_owner(scope.user_sub())?;
+        self.root.require_available()?;
+        let resource = self.kv_catalog.create(scope, name)?;
+        match self.open_kv_copy(scope, resource.id, &mut open, true) {
+            Ok(store) => {
+                self.changes.send_replace(());
+                Ok((resource, store))
+            }
+            Err(error) => {
+                self.kv_catalog.delete(scope, resource.id)?;
+                Err(error)
+            }
+        }
+    }
+
+    /// # Errors
+    /// Returns an error if the namespace or KV catalog cannot be read.
+    pub fn list_kv<S: StorageNamespace>(&self, scope: &S) -> io::Result<Vec<DatabaseResource>> {
+        self.kv_catalog.list(scope)
+    }
+
+    /// # Errors
+    /// Returns an error if the namespace or KV catalog cannot be read.
+    pub fn get_kv<S: StorageNamespace>(
+        &self,
+        scope: &S,
+        id: DatabaseId,
+    ) -> io::Result<Option<DatabaseResource>> {
+        self.kv_catalog.get(scope, id)
+    }
+
+    /// # Errors
+    /// Returns an error if the KV catalog or runtime lock cannot be updated.
+    pub fn delete_kv<S: StorageNamespace>(&self, scope: &S, id: DatabaseId) -> io::Result<bool> {
+        let _open = self.lock_kv()?;
+        let deleted = self.kv_catalog.delete(scope, id)?;
+        if deleted {
+            self.changes.send_replace(());
+        }
+        Ok(deleted)
+    }
+
+    /// # Errors
+    /// Returns an error if the KV catalog or runtime lock cannot be updated.
+    pub fn apply_kv_tombstone<S: StorageNamespace>(
+        &self,
+        scope: &S,
+        id: DatabaseId,
+    ) -> io::Result<()> {
+        let _open = self.lock_kv()?;
+        let already_deleted = self.kv_catalog.is_tombstoned(scope, id)?;
+        self.kv_catalog.apply_tombstone(scope, id)?;
+        if !already_deleted {
+            self.changes.send_replace(());
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    /// Returns an error if the namespace or KV catalog cannot be read.
+    pub fn is_kv_tombstoned<S: StorageNamespace>(
+        &self,
+        scope: &S,
+        id: DatabaseId,
+    ) -> io::Result<bool> {
+        self.kv_catalog.is_tombstoned(scope, id)
+    }
+
+    fn lock_kv(&self) -> io::Result<MutexGuard<'_, KvStores>> {
+        self.kv_open
+            .lock()
+            .map_err(|_error| io::Error::other("database KV runtime lock poisoned"))
+    }
+
+    /// # Errors
+    /// Returns an error if the namespace is invalid or local KV cleanup is incomplete.
+    pub fn require_kv_local_copy<S: StorageNamespace>(
+        &self,
+        scope: &S,
+        id: DatabaseId,
+    ) -> io::Result<()> {
+        self.kv_copy_path(scope, id)?;
+        self.kv_local_copies.require_available(scope, id)
+    }
+
+    /// Opens a live, provisioned KV copy without registering or creating it.
     ///
-    /// Returns an error if the namespace, selection, local copy, or database is invalid or unavailable.
+    /// # Errors
+    /// Returns an error if the local copy is fenced or unavailable.
+    pub fn open_kv_existing<S: StorageNamespace>(
+        &self,
+        scope: &S,
+        id: DatabaseId,
+    ) -> io::Result<Option<Arc<KvDatabase>>> {
+        let mut open = self.lock_kv()?;
+        self.require_kv_local_copy(scope, id)?;
+        if self.kv_catalog.get(scope, id)?.is_none() {
+            return Ok(None);
+        }
+        self.open_kv_copy(scope, id, &mut open, false).map(Some)
+    }
+
+    /// Provisions a selected KV copy without changing the SQL catalog.
     ///
-    /// # Panics
-    ///
-    /// Panics if an internal database copy path has no parent.
+    /// # Errors
+    /// Returns an error if the namespace, selection, or local copy is unavailable.
     pub fn open_kv_selected<S: StorageNamespace>(
         &self,
         scope: &S,
         id: DatabaseId,
     ) -> io::Result<Option<Arc<KvDatabase>>> {
-        self.require_local_copy(scope, id)?;
-        let _sql_open = self
-            .open
-            .lock()
-            .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
-        let mut open = self
-            .kv_open
-            .lock()
-            .map_err(|_error| io::Error::other("database KV runtime lock poisoned"))?;
-        self.require_local_copy(scope, id)?;
-        let path = self.kv_copy_path(scope, id)?;
-        if !self.register_selected(scope, id)? {
+        let mut open = self.lock_kv()?;
+        self.require_kv_local_copy(scope, id)?;
+        let registered = self.kv_catalog.lifecycle(scope, id)?.is_some();
+        if !self.kv_catalog.register_selected(scope, id)? {
             return Ok(None);
         }
+        let was_open = open.contains_key(&database_key(scope, id));
+        let result = self.open_kv_copy(scope, id, &mut open, true);
+        drop(open);
+        if !registered || (!was_open && result.is_ok()) {
+            self.changes.send_replace(());
+        }
+        result.map(Some)
+    }
+
+    fn open_kv_copy(
+        &self,
+        scope: &impl StorageNamespace,
+        id: DatabaseId,
+        open: &mut KvStores,
+        provision: bool,
+    ) -> io::Result<Arc<KvDatabase>> {
+        let path = self.kv_copy_path(scope, id)?;
         let key = database_key(scope, id);
         let copy_key = kv_copy_key(scope, id);
         let retained = self.kv_retained(&copy_key)?;
         if retained != Some(true) {
+            if !provision {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "KV content unavailable",
+                ));
+            }
             let marker = retirement_marker(&path);
             validate_replica_path(self.root.path(), &marker)?;
             if marker.try_exists()? {
@@ -679,9 +767,7 @@ impl DatabaseRuntime {
             ));
         }
         if let Some(store) = open.get(&key) {
-            let store = Arc::clone(store);
-            drop(open);
-            return Ok(Some(store));
+            return Ok(Arc::clone(store));
         }
         let store = Arc::new(KvDatabase::open_existing(path).map_err(error)?);
         if retained != Some(true) {
@@ -692,11 +778,89 @@ impl DatabaseRuntime {
                     .map_err(error)
             })?;
         }
-        self.catalog.confirm_kv(scope, id)?;
         open.insert(key, Arc::clone(&store));
-        drop(open);
-        self.changes.send_replace(());
-        Ok(Some(store))
+        Ok(store)
+    }
+
+    /// Retires deselected KV copies without touching SQL copies or recording Tombstones.
+    ///
+    /// # Errors
+    /// Returns an error if the policy or a pending local copy cannot be reconciled.
+    pub async fn reconcile_kv_selected_copies(
+        &self,
+        selected: &[(String, Id, DatabaseId)],
+    ) -> io::Result<()> {
+        match self.kv_local_copies.reconcile_selected(selected) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
+            Err(error) => return Err(error),
+        }
+        for (owner, app, id) in self.kv_local_copies.pending()? {
+            let scope = CopyScope(owner, app);
+            if self.kv_catalog.lifecycle(&scope, id)?.is_none() {
+                self.kv_local_copies.complete(&scope, id)?;
+            } else {
+                self.remove_kv_local_copy(&scope, id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Retires and removes only the managed KV copy.
+    ///
+    /// # Errors
+    /// Returns an error if the Resource is unknown or local retirement fails.
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send is conditional on the namespace type"
+    )]
+    pub async fn remove_kv_local_copy<S: StorageNamespace>(
+        &self,
+        scope: &S,
+        id: DatabaseId,
+    ) -> io::Result<()> {
+        let _cleanup = self.kv_cleanup.lock().await;
+        let kv_path = self.kv_copy_path(scope, id)?;
+        let key = database_key(scope, id);
+        let kv = {
+            let open = self.lock_kv()?;
+            if self.kv_catalog.lifecycle(scope, id)?.is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "unknown local KV resource",
+                ));
+            }
+            self.kv_local_copies.retire(scope, id)?;
+            open.get(&key).cloned()
+        };
+        if !self.kv_local_copies.pending()?.contains(&key) {
+            return Ok(());
+        }
+        let kv_marker = retirement_marker(&kv_path);
+        let kv_key = kv_copy_key(scope, id);
+        let kv_retained = self.kv_retained(&kv_key)?;
+        if let Some(kv) = kv {
+            kv.retire_and_remove().await?;
+        } else if kv_retained.is_some() {
+            validate_replica_path(self.root.path(), &kv_marker)?;
+            if kv_marker.try_exists()? {
+                KvDatabase::remove_retired(&kv_path)?;
+            } else if kv_path.try_exists()? {
+                KvDatabase::open_existing(&kv_path)
+                    .map_err(error)?
+                    .retire_and_remove()
+                    .await?;
+            }
+        }
+        if kv_retained == Some(false) {
+            remove_initializing_file(&kv_path.with_extension("initializing.redb"))?;
+        }
+        self.lock_kv()?.remove(&key);
+        if kv_retained.is_some() {
+            remove_initializing_file(&kv_marker)?;
+            run(async { self.kv_copies.delete(&kv_key).await.map_err(error) })?;
+        }
+        self.kv_local_copies.complete(scope, id)
     }
 
     /// Opens a live SQL database copy.
@@ -804,6 +968,15 @@ fn database_path(
     scope: &impl StorageNamespace,
     id: DatabaseId,
 ) -> io::Result<PathBuf> {
+    resource_path(root, scope, id, "redb")
+}
+
+fn resource_path(
+    root: &Path,
+    scope: &impl StorageNamespace,
+    id: DatabaseId,
+    extension: &str,
+) -> io::Result<PathBuf> {
     if scope.user_sub().is_empty()
         || matches!(scope.user_sub(), "." | "..")
         || !scope
@@ -821,7 +994,7 @@ fn database_path(
         .join("databases")
         .join(scope.user_sub())
         .join(scope.application_id().to_string())
-        .join(format!("{id}.redb"));
+        .join(format!("{id}.{extension}"));
     validate_replica_path(root, &path)?;
     Ok(path)
 }
@@ -1032,19 +1205,6 @@ mod tests {
             .execute_sql("SELECT * FROM notes", None)
             .await
             .unwrap_err();
-        let fresh_kv = runtime
-            .open_kv_selected(scope, resource.id)
-            .expect("fresh KV")
-            .expect("same resource identity");
-        assert!(
-            fresh_kv
-                .client()
-                .get("saved")
-                .await
-                .expect("fresh generation")
-                .is_none()
-        );
-        drop(fresh_kv);
         drop(fresh);
         drop(runtime);
         drop(database);
@@ -1479,6 +1639,17 @@ mod tests {
             .execute_sql("SELECT * FROM notes", None)
             .await
             .unwrap_err();
+        assert_eq!(
+            kv.client()
+                .get("saved")
+                .await
+                .expect("SQL retirement leaves KV live"),
+            Some(KvValue::Text("durable".into()))
+        );
+        runtime
+            .remove_kv_local_copy(&scope, resource.id)
+            .await
+            .expect("retire KV only");
         kv.client().get("saved").await.unwrap_err();
         database
             .client()
@@ -1512,6 +1683,7 @@ mod tests {
                 .expect("KV-first fresh admission")
                 .expect("KV"),
         );
+        assert!(runtime.get(&scope, id).expect("SQL lookup").is_none());
         drop(runtime);
         let runtime = standalone_runtime(&root);
         let owner = runtime
@@ -1555,14 +1727,15 @@ mod tests {
                 .expect("remote logical resource");
             let target = root.join("target");
             let runtime = standalone_runtime(&target);
-            drop(
+            assert!(
                 runtime
-                    .open_kv_selected(&scope, resource.id)
-                    .expect("admit fresh selected resource")
-                    .expect("KV"),
+                    .register_selected(&scope, resource.id)
+                    .expect("register SQL selection")
             );
             let path = super::database_path(&target.join("replicas"), &scope, resource.id)
                 .expect("selected copy path");
+            super::create_replica_parent(&target.join("replicas"), &path)
+                .expect("create replica parent");
             drop(
                 Database::open(&path)
                     .expect("simulate published SQL before initialization acknowledgement"),
@@ -1707,6 +1880,21 @@ mod tests {
                 .is_err(),
             "old owner handle is revoked"
         );
+        assert_eq!(
+            kv.client()
+                .get("old")
+                .await
+                .expect("KV unaffected by SQL deselection"),
+            Some(KvValue::Integer(1))
+        );
+        runtime
+            .reconcile_kv_selected_copies(&selected)
+            .await
+            .expect("observe KV selection");
+        runtime
+            .reconcile_kv_selected_copies(&[])
+            .await
+            .expect("deselect KV");
         assert!(
             kv.client().get("old").await.is_err(),
             "issued KV client revoked"
@@ -1714,7 +1902,12 @@ mod tests {
         let old_path =
             super::database_path(&root.join("replicas"), &scope, retired.id).expect("old path");
         assert!(!old_path.exists());
-        assert!(!old_path.with_extension("kv.redb").exists());
+        assert!(
+            !runtime
+                .kv_copy_path(&scope, retired.id)
+                .expect("KV path")
+                .exists()
+        );
         runtime.open(&scope, retired.id).unwrap_err();
         runtime.open_selected(&scope, retired.id).unwrap_err();
         runtime.open_kv_selected(&scope, retired.id).unwrap_err();
@@ -1746,11 +1939,20 @@ mod tests {
             .await
             .expect("fresh generation works");
         drop(fresh);
+        reopened
+            .reconcile_kv_selected_copies(&selected)
+            .await
+            .expect("reselect KV independently");
         let fresh_kv = reopened
             .open_kv_selected(&scope, retired.id)
             .expect("fresh KV")
             .expect("same Resource ID");
-        assert!(old_path.with_extension("kv.redb").is_file());
+        assert!(
+            reopened
+                .kv_copy_path(&scope, retired.id)
+                .expect("KV path")
+                .is_file()
+        );
         assert!(
             kv.client()
                 .set("old", KvValue::Integer(2), None)
@@ -1823,7 +2025,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sql_phase_survives_kv_owner_failure_and_restart_retry() {
+    async fn kv_retirement_failure_keeps_sql_live_and_retries_after_restart() {
         let root = env::temp_dir().join(format!("phase-retry-{}", Id::now_v7()));
         let scope = Scope {
             subject: "owner",
@@ -1833,7 +2035,7 @@ mod tests {
         let (resource, sql) = runtime.create(&scope, None).expect("SQL copy");
         let sql_path = super::database_path(&root.join("replicas"), &scope, resource.id)
             .expect("dedicated SQL path");
-        let kv_path = sql_path.with_extension("kv.redb");
+        let kv_path = runtime.kv_copy_path(&scope, resource.id).expect("KV path");
         drop(
             runtime
                 .open_kv_selected(&scope, resource.id)
@@ -1850,47 +2052,47 @@ mod tests {
             .expect("reopen SQL")
             .expect("SQL owner");
         runtime
-            .reconcile_selected_copies(&[("owner".into(), scope.application, resource.id)])
+            .reconcile_kv_selected_copies(&[("owner".into(), scope.application, resource.id)])
             .await
             .expect("observe");
         runtime
-            .reconcile_selected_copies(&[])
+            .reconcile_kv_selected_copies(&[])
             .await
             .expect_err("KV live native owner prevents completion");
+        assert!(sql_path.exists());
         assert!(
-            !sql_path.exists(),
-            "successful SQL phase is not rolled back"
+            kv_path.exists(),
+            "failed KV retirement does not remove the copy"
         );
-        assert!(kv_path.exists(), "failed KV phase is not falsely removed");
-        runtime.open(&scope, resource.id).unwrap_err();
+        runtime.open_kv_existing(&scope, resource.id).unwrap_err();
         sql.client()
-            .translate_and_execute("CREATE TABLE denied (id UUID PRIMARY KEY)", &SqlTranslator)
+            .translate_and_execute("CREATE TABLE allowed (id UUID PRIMARY KEY)", &SqlTranslator)
             .await
-            .unwrap_err();
+            .expect("SQL stays live");
         runtime
-            .reconcile_selected_copies(&[("owner".into(), scope.application, resource.id)])
+            .reconcile_kv_selected_copies(&[("owner".into(), scope.application, resource.id)])
             .await
             .expect_err("reselection while KV cleanup is pending");
         runtime
-            .reconcile_selected_copies(&[])
+            .reconcile_kv_selected_copies(&[])
             .await
             .expect_err("newer deselection wins pending reselection");
         drop(sql);
         drop(runtime);
         drop(foreign_kv);
         let reopened = standalone_runtime(&root);
-        reopened.open(&scope, resource.id).unwrap_err();
+        reopened.open_kv_existing(&scope, resource.id).unwrap_err();
         reopened
-            .reconcile_selected_copies(&[])
+            .reconcile_kv_selected_copies(&[])
             .await
             .expect("owner-only retry completes remaining phase");
         assert!(!kv_path.exists());
         assert!(
-            reopened.open(&scope, resource.id).is_err(),
+            reopened.open_kv_existing(&scope, resource.id).is_err(),
             "pending reselection cancelled by newer deselection cannot reactivate"
         );
         reopened
-            .reconcile_selected_copies(&[("owner".into(), scope.application, resource.id)])
+            .reconcile_kv_selected_copies(&[("owner".into(), scope.application, resource.id)])
             .await
             .expect("later selection after retry");
         let fresh = reopened
@@ -1950,6 +2152,47 @@ mod tests {
     }
 
     #[test]
+    fn learned_kv_tombstone_blocks_late_selection_without_blocking_sql() {
+        let root = env::temp_dir().join(format!("learned-kv-deletion-{}", Id::now_v7()));
+        let scope = Scope {
+            subject: "owner",
+            application: Id::now_v7(),
+        };
+        let id = Id::now_v7();
+        let runtime = standalone_runtime(&root);
+        runtime
+            .apply_kv_tombstone(&scope, id)
+            .expect("learn deletion before registration");
+        runtime
+            .apply_kv_tombstone(&scope, id)
+            .expect("repeat deletion");
+        drop(runtime);
+
+        let runtime = standalone_runtime(&root);
+        assert!(
+            runtime
+                .is_kv_tombstoned(&scope, id)
+                .expect("tombstone survives restart")
+        );
+        assert!(runtime.get_kv(&scope, id).expect("KV lookup").is_none());
+        assert!(
+            runtime
+                .open_kv_selected(&scope, id)
+                .expect("late KV selection")
+                .is_none()
+        );
+        assert!(
+            runtime
+                .open_selected(&scope, id)
+                .expect("SQL selection")
+                .is_some()
+        );
+        assert!(!runtime.kv_copy_path(&scope, id).expect("KV path").exists());
+        drop(runtime);
+        fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
     fn selected_kv_does_not_recreate_a_missing_retained_copy() {
         let root = env::temp_dir().join(format!("missing-kv-{}", Id::now_v7()));
         let scope = Scope {
@@ -1958,13 +2201,10 @@ mod tests {
         };
         let runtime = standalone_runtime(&root);
         let (resource, sql) = runtime.create(&scope, None).expect("SQL owner");
-        let path = root
-            .join("replicas/databases/owner")
-            .join(scope.application.to_string())
-            .join(format!("{}.kv.redb", resource.id));
+        let path = runtime.kv_copy_path(&scope, resource.id).expect("KV path");
         assert_eq!(
-            runtime.inventory(&scope).expect("inventory"),
-            [(resource.clone(), Some(false))]
+            runtime.list_kv(&scope).expect("KV catalog"),
+            [] as [DatabaseResource; 0]
         );
         assert!(!path.exists(), "catalog reads do not provision KV");
         drop(
@@ -2016,7 +2256,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_catalog_kv_capability_does_not_mean_this_device_has_a_copy() {
+    async fn a_kv_catalog_entry_does_not_mean_this_device_has_a_copy() {
         let root = env::temp_dir().join(format!("kv-capability-{}", Id::now_v7()));
         let scope = Scope {
             subject: "owner",
@@ -2026,16 +2266,10 @@ mod tests {
             .await
             .expect("source control store");
         let source = shared_runtime(&left, &root.join("left-root"));
-        let (resource, sql) = source
-            .create(&scope, None)
-            .expect("SQL creates the Resource ID");
-        let kv = source
-            .open_kv_selected(&scope, resource.id)
-            .expect("source KV")
-            .expect("KV owner");
+        let (resource, kv) = source.create_kv(&scope, None).expect("create KV");
         assert_eq!(
-            source.inventory(&scope).expect("source inventory"),
-            [(resource.clone(), Some(true))]
+            source.list(&scope).expect("SQL catalog"),
+            [] as [DatabaseResource; 0]
         );
         let right = EmbeddedDatabase::open(root.join("right"))
             .await
@@ -2051,31 +2285,45 @@ mod tests {
                     .expect("share catalog history"),
             )
             .await
-            .expect("learn catalog capability");
+            .expect("learn KV catalog");
         assert_eq!(
-            target.inventory(&scope).expect("target inventory"),
-            [(resource.clone(), Some(true))]
+            target
+                .list_kv(&scope)
+                .expect("target KV catalog")
+                .as_slice(),
+            std::slice::from_ref(&resource)
+        );
+        assert_eq!(
+            target.list(&scope).expect("target SQL catalog"),
+            [] as [DatabaseResource; 0]
         );
         assert!(
-            !target_root.join("databases").exists(),
-            "catalog history does not create a local Replica"
+            !target
+                .kv_copy_path(&scope, resource.id)
+                .expect("KV path")
+                .exists()
+        );
+        assert_eq!(
+            target
+                .open_kv_existing(&scope, resource.id)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
         );
         let copy = target
             .open_kv_selected(&scope, resource.id)
             .expect("first authorized target open")
             .expect("KV owner");
         assert!(
-            target_root
-                .join("databases/owner")
-                .join(scope.application.to_string())
-                .join(format!("{}.kv.redb", resource.id))
+            target
+                .kv_copy_path(&scope, resource.id)
+                .expect("KV path")
                 .is_file()
         );
         drop(copy);
         drop(target);
         drop(right);
         drop(kv);
-        drop(sql);
         drop(source);
         drop(left);
         fs::remove_dir_all(root).expect("cleanup fixture");
@@ -2097,13 +2345,9 @@ mod tests {
             application: Id::now_v7(),
         };
         let runtime = standalone_runtime(&root);
-        let (resource, _database) = runtime
-            .create(&scope, Some("with-kv".into()))
-            .expect("database creates");
-        let kv_store = runtime
-            .open_kv_selected(&scope, resource.id)
-            .expect("KV Replica opens")
-            .expect("created resource remains available");
+        let (resource, kv_store) = runtime
+            .create_kv(&scope, Some("KV".into()))
+            .expect("KV creates");
         let mut transaction = kv_store
             .client()
             .transaction()
@@ -2119,7 +2363,7 @@ mod tests {
 
         let runtime = standalone_runtime(&root);
         let kv_store = runtime
-            .open_kv_selected(&scope, resource.id)
+            .open_kv_existing(&scope, resource.id)
             .expect("persisted KV Replica opens")
             .expect("resource remains selected");
         let mut transaction = kv_store
@@ -2137,13 +2381,34 @@ mod tests {
             .expect("read transaction rolls back");
         assert!(
             runtime
-                .delete(&scope, resource.id)
+                .delete_kv(&scope, resource.id)
                 .expect("resource tombstones")
         );
+        let sql = runtime
+            .open_selected(&scope, resource.id)
+            .expect("SQL selection")
+            .expect("independent SQL");
+        assert!(
+            !runtime
+                .is_tombstoned(&scope, resource.id)
+                .expect("SQL is not tombstoned")
+        );
+        drop(sql);
         drop(kv_store);
         drop(runtime);
 
         let runtime = standalone_runtime(&root);
+        assert!(
+            runtime
+                .is_kv_tombstoned(&scope, resource.id)
+                .expect("KV tombstone persists")
+        );
+        assert!(
+            runtime
+                .get(&scope, resource.id)
+                .expect("SQL survives")
+                .is_some()
+        );
         assert!(
             runtime
                 .open_kv_selected(&scope, resource.id)

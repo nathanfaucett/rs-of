@@ -2,8 +2,11 @@
 
 #[cfg(feature = "browser")]
 use {
+    crate::handle::kv_info,
     alloc::{string::String, vec::Vec},
+    of_model::server::storage::resources::{CreateResourceRequest, DatabaseDetailResponse},
     of_model::storage::{
+        database_resource::DatabaseResource,
         sdk::{
             DatabaseId, DatabaseInfo, FilesystemId, FilesystemInfo, KvStoreId, KvStoreInfo,
             ResourceId,
@@ -22,6 +25,7 @@ use {
         TokenProvider, browser::browser::BrowserSyncTransport, protocol::StoreIdentity,
     },
     uuid::Uuid,
+    wasm_bindgen::JsCast,
     wasm_bindgen_futures::spawn_local,
 };
 
@@ -40,7 +44,7 @@ type BrowserTokenProvider = Box<
 #[derive(Clone)]
 pub struct StorageSdk {
     base_url: String,
-    token_provider: BrowserTokenProvider,
+    token_provider: Arc<BrowserTokenProvider>,
     application_id: String,
     user_sub: String,
     device_id: DeviceId,
@@ -49,6 +53,7 @@ pub struct StorageSdk {
 #[cfg(feature = "browser")]
 impl StorageSdk {
     /// Create a new storage SDK for browser/WASM.
+    /// KV requests require the provider to return a `storage:kv` access token.
     pub fn new(
         base_url: impl Into<String>,
         token_provider: BrowserTokenProvider,
@@ -58,7 +63,7 @@ impl StorageSdk {
     ) -> Self {
         Self {
             base_url: base_url.into(),
-            token_provider,
+            token_provider: Arc::new(token_provider),
             application_id: application_id.into(),
             user_sub: user_sub.into(),
             device_id,
@@ -68,7 +73,7 @@ impl StorageSdk {
     async fn http_post<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
-        body: &serde_json::Value,
+        body: &impl serde::Serialize,
     ) -> StorageSdkResult<T> {
         let url = format!("{}{}", self.base_url, path);
         let token = (self.token_provider)().await?;
@@ -119,17 +124,33 @@ impl StorageSdk {
             .map_err(|_| StorageSdkError::other("JSON future failed"))?;
 
         let result: T = serde_wasm_bindgen::from_value(json_value)
-            .map_err(|e| StorageSdkError::Serialization(e.into()))?;
+            .map_err(|e| StorageSdkError::other(e.to_string()))?;
 
         Ok(result)
     }
 
     async fn http_get<T: serde::de::DeserializeOwned>(&self, path: &str) -> StorageSdkResult<T> {
+        let response = self.http_without_body("GET", path).await?;
+        let json_promise = response
+            .json()
+            .map_err(|_| StorageSdkError::other("Failed to parse JSON"))?;
+        let json_value = wasm_bindgen_futures::JsFuture::from(json_promise)
+            .await
+            .map_err(|_| StorageSdkError::other("JSON future failed"))?;
+        serde_wasm_bindgen::from_value(json_value)
+            .map_err(|e| StorageSdkError::other(e.to_string()))
+    }
+
+    async fn http_without_body(
+        &self,
+        method: &str,
+        path: &str,
+    ) -> StorageSdkResult<web_sys::Response> {
         let url = format!("{}{}", self.base_url, path);
         let token = (self.token_provider)().await?;
 
         let mut opts = web_sys::RequestInit::new();
-        opts.method("GET");
+        opts.method(method);
         opts.mode(web_sys::RequestMode::Cors);
 
         let headers = web_sys::Headers::new()
@@ -159,17 +180,7 @@ impl StorageSdk {
             )));
         }
 
-        let json_promise = response
-            .json()
-            .map_err(|_| StorageSdkError::other("Failed to parse JSON"))?;
-        let json_value = wasm_bindgen_futures::JsFuture::from(json_promise)
-            .await
-            .map_err(|_| StorageSdkError::other("JSON future failed"))?;
-
-        let result: T = serde_wasm_bindgen::from_value(json_value)
-            .map_err(|e| StorageSdkError::Serialization(e.into()))?;
-
-        Ok(result)
+        Ok(response)
     }
 
     /// Create a new SQL database.
@@ -224,56 +235,48 @@ impl StorageSdk {
             .collect())
     }
 
-    /// Create a new KV store.
+    /// Create a KV resource and open its local store.
     pub async fn create_kv_store(&self, name: &str) -> StorageSdkResult<KvStoreHandle> {
-        let request = serde_json::json!({ "name": name });
-        let info: of_storage_api_client::models::FileSystemResourceResponse =
-            self.http_post("/storage/kv/create", &request).await?;
-
-        let kv_store = self.open_local_kv_store(&info.id).await?;
-
-        Ok(KvStoreHandle {
-            sdk: self.clone(),
-            info: KvStoreInfo {
-                id: info.id,
-                name: info.name.unwrap_or_default(),
-                application_id: self.application_id.clone(),
-            },
-            kv_store,
-        })
+        let request = CreateResourceRequest {
+            name: Some(name.into()),
+        };
+        let resource: DatabaseResource = self.http_post("/storage/kv/create", &request).await?;
+        self.kv_handle(kv_info(resource, self.application_id.clone()))
+            .await
     }
 
-    /// Open an existing KV store by ID.
+    /// Get KV resource details and open its local store.
     pub async fn open_kv_store(&self, id: KvStoreId) -> StorageSdkResult<KvStoreHandle> {
-        let info: of_storage_api_client::models::FileSystemResourceResponse =
-            self.http_get(&format!("/storage/kv/{}", id)).await?;
-
-        let kv_store = self.open_local_kv_store(&id).await?;
-
-        Ok(KvStoreHandle {
-            sdk: self.clone(),
-            info: KvStoreInfo {
-                id: info.id,
-                name: info.name.unwrap_or_default(),
-                application_id: self.application_id.clone(),
+        let detail: DatabaseDetailResponse = self.http_get(&format!("/storage/kv/{id}")).await?;
+        self.kv_handle(kv_info(
+            DatabaseResource {
+                id: detail.id,
+                name: detail.name,
             },
-            kv_store,
-        })
+            detail.application_id,
+        ))
+        .await
     }
 
-    /// List all KV stores.
+    /// List KV resources in the current namespace.
     pub async fn list_kv_stores(&self) -> StorageSdkResult<Vec<KvStoreInfo>> {
-        let stores: Vec<of_storage_api_client::models::FileSystemResourceResponse> =
-            self.http_get("/storage/kv").await?;
-
-        Ok(stores
+        let resources: Vec<DatabaseResource> = self.http_get("/storage/kv").await?;
+        Ok(resources
             .into_iter()
-            .map(|f| KvStoreInfo {
-                id: f.id,
-                name: f.name.unwrap_or_default(),
-                application_id: self.application_id.clone(),
-            })
+            .map(|resource| kv_info(resource, self.application_id.clone()))
             .collect())
+    }
+
+    /// Delete a KV resource from the remote catalog.
+    pub async fn delete_kv_store(&self, id: KvStoreId) -> StorageSdkResult<()> {
+        self.http_without_body("DELETE", &format!("/storage/kv/{id}"))
+            .await?;
+        Ok(())
+    }
+
+    async fn kv_handle(&self, info: KvStoreInfo) -> StorageSdkResult<KvStoreHandle> {
+        let kv_store = self.open_local_kv_store(&info.id).await?;
+        Ok(KvStoreHandle { info, kv_store })
     }
 
     /// Create a new filesystem.
@@ -338,13 +341,13 @@ impl StorageSdk {
         Ok(database)
     }
 
-    async fn open_local_kv_store(&self, id: &KvStoreId) -> StorageSdkResult<ofdb_kv::KvStore> {
+    async fn open_local_kv_store(&self, id: &KvStoreId) -> StorageSdkResult<ofdb_kv::Client> {
         let db_name = format!("ofkv-{}", id);
-        let kv_store = ofdb_kv::KvStore::open_indexeddb(&db_name)
+        let database = ofdb_kv::Database::open_indexeddb(&db_name)
             .await
             .map_err(|e| StorageSdkError::kv_store(e.to_string()))?;
 
-        Ok(kv_store)
+        Ok(database.client())
     }
 
     async fn open_local_filesystem(
@@ -445,12 +448,11 @@ impl SqlDatabaseHandle {
     }
 }
 
-/// Handle for a KV store with built-in sync transport (browser/WASM).
+/// Handle for the local store of a KV resource (browser/WASM).
 #[cfg(feature = "browser")]
 pub struct KvStoreHandle {
-    sdk: StorageSdk,
     info: KvStoreInfo,
-    kv_store: ofdb_kv::KvStore,
+    kv_store: ofdb_kv::Client,
 }
 
 #[cfg(feature = "browser")]
@@ -467,7 +469,7 @@ impl KvStoreHandle {
         &self.info.application_id
     }
 
-    pub fn kv_store(&self) -> &ofdb_kv::KvStore {
+    pub fn kv_store(&self) -> &ofdb_kv::Client {
         &self.kv_store
     }
 
@@ -479,7 +481,7 @@ impl KvStoreHandle {
             .get(&key_str)
             .await
             .map_err(|e| StorageSdkError::kv_store(e.to_string()))?;
-        Ok(result.map(|v| v.as_bytes().to_vec()))
+        Ok(result.map(value_to_bytes))
     }
 
     pub async fn set(&self, key: &[u8], value: &[u8]) -> StorageSdkResult<()> {

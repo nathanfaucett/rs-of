@@ -226,6 +226,10 @@
         "enum": ["full", "passthrough"],
         "type": "string"
       },
+      "ResourceKind": {
+        "enum": ["sql", "kv", "filesystem"],
+        "type": "string"
+      },
       "ResourceResidency": {
         "additionalProperties": false,
         "properties": {
@@ -402,26 +406,17 @@
       },
       "StorageInventoryEntry": {
         "properties": {
-          "capabilities": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "id": {
             "type": "string"
-          },
-          "kvStatus": {
-            "type": ["string", "null"]
           },
           "name": {
             "type": ["string", "null"]
           },
           "type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ResourceKind"
           }
         },
-        "required": ["id", "type", "capabilities"],
+        "required": ["id", "type"],
         "type": "object"
       },
       "StorageInventoryResponse": {
@@ -1358,6 +1353,166 @@
             "description": "Server is healthy"
           }
         }
+      }
+    },
+    "/kv": {
+      "get": {
+        "operationId": "list_kv",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DatabaseResource"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Namespace KV Resources"
+          },
+          "401": {
+            "description": "Invalid storage authorization"
+          },
+          "403": {
+            "description": "Token does not permit reads"
+          },
+          "503": {
+            "description": "Storage runtime or IdP unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resources"]
+      }
+    },
+    "/kv/create": {
+      "post": {
+        "operationId": "create_kv",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateResourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseResource"
+                }
+              }
+            },
+            "description": "KV Resource created"
+          },
+          "401": {
+            "description": "Invalid storage authorization"
+          },
+          "403": {
+            "description": "Token does not permit writes"
+          },
+          "503": {
+            "description": "Storage runtime or IdP unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resources"]
+      }
+    },
+    "/kv/{id}": {
+      "delete": {
+        "operationId": "delete_kv",
+        "parameters": [
+          {
+            "description": "KV Resource ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "KV Resource tombstoned"
+          },
+          "401": {
+            "description": "Invalid storage authorization"
+          },
+          "403": {
+            "description": "Token does not permit writes"
+          },
+          "404": {
+            "description": "KV Resource not found"
+          },
+          "503": {
+            "description": "Storage runtime or IdP unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resources"]
+      },
+      "get": {
+        "operationId": "get_kv",
+        "parameters": [
+          {
+            "description": "KV Resource ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseDetailResponse"
+                }
+              }
+            },
+            "description": "KV Resource"
+          },
+          "401": {
+            "description": "Invalid storage authorization"
+          },
+          "403": {
+            "description": "Token does not permit reads"
+          },
+          "404": {
+            "description": "KV Resource not found"
+          },
+          "503": {
+            "description": "Storage runtime or IdP unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resources"]
       }
     },
     "/openapi.json": {

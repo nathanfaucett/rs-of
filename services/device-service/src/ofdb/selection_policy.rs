@@ -356,7 +356,7 @@ impl DbSelectionPolicyRepo {
     ) -> DeviceResult<bool> {
         if local_public_key == remote_public_key
             || owner_subject.trim().is_empty()
-            || !matches!(kind, "database" | "filesystem")
+            || !matches!(kind, "sql" | "kv" | "filesystem")
         {
             return Ok(false);
         }
@@ -521,7 +521,10 @@ impl DbSelectionPolicyRepo {
                         )
                     || selection.application_id.is_nil()
                     || selection.selected_id.is_nil()
-                    || !matches!(selection.selected_kind.as_str(), "database" | "filesystem")
+                    || !matches!(
+                        selection.selected_kind.as_str(),
+                        "sql" | "kv" | "filesystem"
+                    )
                 {
                     return Err(invalid("invalid resource selection binding"));
                 }
@@ -1370,7 +1373,11 @@ mod tests {
                 .await
                 .expect("Management schema");
             let repo = DbSelectionPolicyRepo::new(engine.client());
-            for (kind, resource) in [("database", database), ("filesystem", filesystem)] {
+            for (kind, resource) in [
+                ("sql", database),
+                ("kv", database),
+                ("filesystem", filesystem),
+            ] {
                 repo.set_prevalidated(SelectionPolicy {
                     device_id: device,
                     owner_subject: owner.clone(),
@@ -1406,15 +1413,22 @@ mod tests {
                         device_id: device,
                         owner_subject: owner.clone(),
                         application_id: application,
-                        kind: "database".into(),
+                        kind: "filesystem".into(),
+                        resource_id: filesystem
+                    },
+                    SelectedResource {
+                        device_id: device,
+                        owner_subject: owner.clone(),
+                        application_id: application,
+                        kind: "kv".into(),
                         resource_id: database
                     },
                     SelectedResource {
                         device_id: device,
                         owner_subject: owner.clone(),
                         application_id: application,
-                        kind: "filesystem".into(),
-                        resource_id: filesystem
+                        kind: "sql".into(),
+                        resource_id: database
                     },
                 ]
             );
@@ -1487,7 +1501,7 @@ mod tests {
             device_id: device,
             owner_subject: "owner".into(),
             application_id: Some(Uuid::now_v7()),
-            selected_kind: Some("database".into()),
+            selected_kind: Some("sql".into()),
             selected_id: Some(Uuid::now_v7()),
             admin_allowed: true,
         };
@@ -1566,7 +1580,7 @@ mod tests {
             device_id: Uuid::now_v7(),
             owner_subject: "owner".into(),
             application_id: Some(Uuid::now_v7()),
-            selected_kind: Some("database".into()),
+            selected_kind: Some("sql".into()),
             selected_id: Some(Uuid::now_v7()),
             admin_allowed: true,
         };
@@ -1581,7 +1595,7 @@ mod tests {
                 policy.device_id,
                 "owner",
                 policy.application_id.expect("application"),
-                "database",
+                "sql",
                 policy.selected_id.expect("resource")
             )
             .await
@@ -1624,7 +1638,7 @@ mod tests {
                     policy.device_id,
                     "owner",
                     policy.application_id.expect("application"),
-                    "database",
+                    "sql",
                     policy.selected_id.expect("resource")
                 )
                 .await
@@ -1860,7 +1874,7 @@ mod tests {
             device_id,
             owner_subject: "owner".into(),
             application_id: Some(application_id),
-            selected_kind: Some("database".into()),
+            selected_kind: Some("sql".into()),
             selected_id: Some(resource_id),
             admin_allowed: true,
         };
@@ -1877,7 +1891,7 @@ mod tests {
                 "remote-key",
                 "owner",
                 application_id,
-                "database",
+                "sql",
                 resource_id,
             )
         };
@@ -1895,9 +1909,7 @@ mod tests {
                 .await
                 .expect("list selected resources")
                 .iter()
-                .any(|resource| {
-                    resource.kind == "database" && resource.resource_id == resource_id
-                })
+                .any(|resource| { resource.kind == "sql" && resource.resource_id == resource_id })
         );
         let filesystem_id = ofdb_sql::Uuid::now_v7();
         for device in [&local, &remote] {
@@ -1929,15 +1941,10 @@ mod tests {
                 .expect("filesystem selected on both peers")
         );
         for (owner, application, kind, id) in [
-            ("other", application_id, "database", resource_id),
-            ("owner", ofdb_sql::Uuid::now_v7(), "database", resource_id),
+            ("other", application_id, "sql", resource_id),
+            ("owner", ofdb_sql::Uuid::now_v7(), "sql", resource_id),
             ("owner", application_id, "filesystem", resource_id),
-            (
-                "owner",
-                application_id,
-                "database",
-                ofdb_sql::Uuid::now_v7(),
-            ),
+            ("owner", application_id, "sql", ofdb_sql::Uuid::now_v7()),
         ] {
             assert!(!matches!(
                 policies
@@ -1962,7 +1969,7 @@ mod tests {
                     "unknown",
                     "owner",
                     application_id,
-                    "database",
+                    "sql",
                     resource_id,
                 )
                 .await
@@ -1994,9 +2001,7 @@ mod tests {
                 .await
                 .expect("list restricted device selections")
                 .iter()
-                .any(|resource| {
-                    resource.kind == "database" && resource.resource_id == resource_id
-                })
+                .any(|resource| { resource.kind == "sql" && resource.resource_id == resource_id })
         );
         assert!(!admitted().await.expect("restricted peer denied"));
         policies
@@ -2056,7 +2061,7 @@ mod tests {
                     device_id: device.id,
                     owner_subject: "owner".into(),
                     application_id: Some(application_id),
-                    selected_kind: Some("database".into()),
+                    selected_kind: Some("sql".into()),
                     selected_id: Some(resource_id),
                     admin_allowed: true,
                 })
@@ -2075,7 +2080,7 @@ mod tests {
                     "remote-key",
                     "owner",
                     application_id,
-                    "database",
+                    "sql",
                     resource_id,
                 )
                 .await
@@ -2094,7 +2099,7 @@ mod tests {
                     "remote-key",
                     "owner",
                     application_id,
-                    "database",
+                    "sql",
                     resource_id,
                 )
                 .await
@@ -2110,7 +2115,7 @@ mod tests {
                     "remote-key",
                     "owner",
                     application_id,
-                    "database",
+                    "sql",
                     resource_id,
                 )
                 .await
@@ -2133,7 +2138,7 @@ mod tests {
             device_id,
             owner_subject: "owner".into(),
             application_id: Some(application_id),
-            selected_kind: Some("database".into()),
+            selected_kind: Some("sql".into()),
             selected_id: Some(ofdb_sql::Uuid::now_v7()),
             admin_allowed: true,
         };
@@ -2250,7 +2255,7 @@ mod tests {
                     device_id,
                     owner_subject: "owner".into(),
                     application_id: Some(application_id),
-                    selected_kind: Some("database".into()),
+                    selected_kind: Some("sql".into()),
                     selected_id: Some(ofdb_sql::Uuid::now_v7()),
                     admin_allowed: true,
                 })
@@ -2290,7 +2295,7 @@ mod tests {
                 device_id,
                 owner_subject: old.clone(),
                 application_id: Some(app),
-                selected_kind: Some("database".into()),
+                selected_kind: Some("sql".into()),
                 selected_id: Some(ofdb_sql::Uuid::now_v7()),
                 admin_allowed: true,
             })
@@ -2361,7 +2366,7 @@ mod tests {
             device_id: device,
             owner_subject: old.clone(),
             application_id: Some(ofdb_sql::Uuid::now_v7()),
-            selected_kind: Some("database".into()),
+            selected_kind: Some("sql".into()),
             selected_id: Some(ofdb_sql::Uuid::now_v7()),
             admin_allowed: true,
         })
@@ -2466,7 +2471,7 @@ mod tests {
             device_id,
             owner_subject: "owner".into(),
             application_id: Some(application_id),
-            selected_kind: Some("database".into()),
+            selected_kind: Some("sql".into()),
             selected_id: Some(ofdb_sql::Uuid::now_v7()),
             admin_allowed: true,
         };
@@ -2501,7 +2506,7 @@ mod tests {
                     "remote-key",
                     "owner",
                     application_id,
-                    "database",
+                    "sql",
                     selected.selected_id.expect("selected resource"),
                 )
                 .await
@@ -2551,7 +2556,7 @@ mod tests {
                         "remote-key",
                         "owner",
                         application_id,
-                        "database",
+                        "sql",
                         selected.selected_id.expect("selected resource"),
                     )
                     .await
@@ -2600,7 +2605,7 @@ mod tests {
             device_id,
             owner_subject: "owner".into(),
             application_id: Some(application_id),
-            selected_kind: Some("database".into()),
+            selected_kind: Some("sql".into()),
             selected_id: Some(ofdb_sql::Uuid::now_v7()),
             admin_allowed: true,
         };
@@ -2702,7 +2707,7 @@ mod tests {
             device_id,
             owner_subject: "owner".into(),
             application_id: Some(application_id),
-            selected_kind: Some("database".into()),
+            selected_kind: Some("sql".into()),
             selected_id: Some(selected_id),
             admin_allowed: false,
         };
@@ -2743,7 +2748,7 @@ mod tests {
             device_id,
             owner_subject: "owner".into(),
             application_id: Some(application_id),
-            selected_kind: Some("database".into()),
+            selected_kind: Some("sql".into()),
             selected_id: Some(ofdb_sql::Uuid::now_v7()),
             admin_allowed: false,
         };
@@ -2821,7 +2826,7 @@ mod tests {
         assert!(
             repo.set_prevalidated(SelectionPolicy {
                 application_id: Some(app_a),
-                selected_kind: Some("database".into()),
+                selected_kind: Some("sql".into()),
                 selected_id: Some(ofdb_sql::Uuid::now_v7()),
                 ..policy.clone()
             })
@@ -2833,7 +2838,7 @@ mod tests {
             .expect("lift restriction");
         policy.admin_allowed = true;
         policy.application_id = Some(app_a);
-        policy.selected_kind = Some("database".into());
+        policy.selected_kind = Some("sql".into());
         policy.selected_id = Some(ofdb_sql::Uuid::now_v7());
         repo.set_prevalidated(policy.clone())
             .await
@@ -2855,7 +2860,7 @@ mod tests {
                 device_id,
                 "owner",
                 app_a,
-                "database",
+                "sql",
                 policy.selected_id.expect("app A resource")
             )
             .await
@@ -2881,7 +2886,7 @@ mod tests {
         assert_eq!(selected.len(), 3);
         assert!(selected.iter().any(|resource| {
             resource.application_id == app_a
-                && resource.kind == "database"
+                && resource.kind == "sql"
                 && resource.resource_id == app_a_resource
         }));
         assert!(selected.iter().any(|resource| {
@@ -2901,7 +2906,7 @@ mod tests {
             .expect("deselect only app A filesystem")
         );
         assert!(
-            repo.resource_selected(device_id, "owner", app_a, "database", app_a_resource)
+            repo.resource_selected(device_id, "owner", app_a, "sql", app_a_resource)
                 .await
                 .expect("database remains selected")
         );
@@ -2943,7 +2948,7 @@ mod tests {
         );
         assert!(
             !repo
-                .resource_selected(device_id, "owner", app_a, "database", app_a_resource)
+                .resource_selected(device_id, "owner", app_a, "sql", app_a_resource)
                 .await
                 .expect("app A was deselected")
         );
@@ -2954,7 +2959,7 @@ mod tests {
                 .expect("app A filesystem was deselected")
         );
         assert!(
-            repo.resource_selected(device_id, "owner", app_b, "database", app_b_resource)
+            repo.resource_selected(device_id, "owner", app_b, "sql", app_b_resource)
                 .await
                 .expect("app B remains selected")
         );

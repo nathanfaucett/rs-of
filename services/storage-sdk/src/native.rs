@@ -2,8 +2,13 @@
 
 #[cfg(feature = "native")]
 use {
+    crate::handle::kv_info,
     alloc::{string::String, vec::Vec},
+    of_model::server::storage::resources::{
+        CreateResourceRequest as CreateKvRequest, DatabaseDetailResponse,
+    },
     of_model::storage::{
+        database_resource::DatabaseResource,
         sdk::{
             DatabaseId, DatabaseInfo, FilesystemId, FilesystemInfo, KvStoreId, KvStoreInfo,
             ResourceId,
@@ -11,7 +16,7 @@ use {
         sdk_sync::{DeviceId, SyncResult},
         sync::SyncDirection as ClientSyncDirection,
     },
-    of_storage_api_client::apis::configuration::Configuration,
+    of_storage_api_client::apis::configuration::{Configuration, bounded_text, check_request},
     of_storage_api_client::apis::resources_api::{
         GetDatabaseParams, GetFileSystemParams, create_database, create_file_system,
         delete_database, get_database, get_file_system, list_databases, list_file_systems,
@@ -61,7 +66,8 @@ pub struct StorageSdk {
 
 #[cfg(feature = "native")]
 impl StorageSdk {
-    /// Create a new storage SDK.
+    /// Create a new storage SDK with the Storage owner base URL.
+    /// KV requests require the provider to return a `storage:kv` access token.
     pub fn new(
         base_url: impl Into<String>,
         token_provider: impl Fn() -> std::pin::Pin<
@@ -171,25 +177,91 @@ impl StorageSdk {
             .collect())
     }
 
-    /// Create a new KV store.
-    pub async fn create_kv_store(&self, _name: &str) -> StorageSdkResult<KvStoreHandle> {
-        Err(StorageSdkError::other(
-            "KV store not yet implemented in generated client",
-        ))
+    /// Create a KV resource and open its local store.
+    pub async fn create_kv_store(&self, name: &str) -> StorageSdkResult<KvStoreHandle> {
+        let body = CreateKvRequest {
+            name: Some(name.into()),
+        };
+        let (response, limit) = self
+            .kv_request(reqwest::Method::POST, "/kv/create", Some(&body))
+            .await?;
+        let resource: DatabaseResource =
+            serde_json::from_str(&bounded_text(response, limit).await?)?;
+        self.kv_handle(kv_info(resource, self.application_id.clone()))
+            .await
     }
 
-    /// Open an existing KV store by ID.
-    pub async fn open_kv_store(&self, _id: KvStoreId) -> StorageSdkResult<KvStoreHandle> {
-        Err(StorageSdkError::other(
-            "KV store not yet implemented in generated client",
+    /// Get KV resource details and open its local store.
+    pub async fn open_kv_store(&self, id: KvStoreId) -> StorageSdkResult<KvStoreHandle> {
+        let (response, limit) = self
+            .kv_request(reqwest::Method::GET, &format!("/kv/{id}"), None)
+            .await?;
+        let detail: DatabaseDetailResponse =
+            serde_json::from_str(&bounded_text(response, limit).await?)?;
+        self.kv_handle(kv_info(
+            DatabaseResource {
+                id: detail.id,
+                name: detail.name,
+            },
+            detail.application_id,
         ))
+        .await
     }
 
-    /// List all KV stores.
+    /// List KV resources in the current namespace.
     pub async fn list_kv_stores(&self) -> StorageSdkResult<Vec<KvStoreInfo>> {
-        Err(StorageSdkError::other(
-            "KV store not yet implemented in generated client",
-        ))
+        let (response, limit) = self.kv_request(reqwest::Method::GET, "/kv", None).await?;
+        let resources: Vec<DatabaseResource> =
+            serde_json::from_str(&bounded_text(response, limit).await?)?;
+        Ok(resources
+            .into_iter()
+            .map(|resource| kv_info(resource, self.application_id.clone()))
+            .collect())
+    }
+
+    /// Delete a KV resource from the remote catalog.
+    pub async fn delete_kv_store(&self, id: KvStoreId) -> StorageSdkResult<()> {
+        self.kv_request(reqwest::Method::DELETE, &format!("/kv/{id}"), None)
+            .await?;
+        Ok(())
+    }
+
+    async fn kv_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&CreateKvRequest>,
+    ) -> StorageSdkResult<(reqwest::Response, usize)> {
+        let token = (self.token_provider)().await?;
+        let config = self.with_config(|config| config.clone()).await;
+        let mut request = config
+            .client
+            .request(
+                method,
+                format!("{}{path}", config.base_path.trim_end_matches('/')),
+            )
+            .bearer_auth(token);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let request = request.build().map_err(kv_http_error)?;
+        check_request(&request, config.request_limit)?;
+        let response = config
+            .client
+            .execute(request)
+            .await
+            .map_err(kv_http_error)?
+            .error_for_status()
+            .map_err(kv_http_error)?;
+        Ok((response, config.response_limit))
+    }
+
+    async fn kv_handle(&self, info: KvStoreInfo) -> StorageSdkResult<KvStoreHandle> {
+        let kv_store = self.open_local_kv_store(&info.id).await?;
+        Ok(KvStoreHandle {
+            info,
+            kv_store: Arc::new(TokioMutex::new(Some(kv_store))),
+        })
     }
 
     /// Create a new filesystem.
@@ -275,9 +347,9 @@ impl StorageSdk {
         Ok(database)
     }
 
-    async fn _open_local_kv_store(&self, id: &KvStoreId) -> StorageSdkResult<ofdb_kv::Client> {
+    async fn open_local_kv_store(&self, id: &KvStoreId) -> StorageSdkResult<ofdb_kv::Client> {
         let path = format!("./data/kv/{}.redb", id);
-        std::fs::create_dir_all("./data/kv").ok();
+        std::fs::create_dir_all("./data/kv")?;
 
         let database =
             ofdb_kv::Database::open(&path).map_err(|e| StorageSdkError::kv_store(e.to_string()))?;
@@ -393,10 +465,13 @@ impl SqlDatabaseHandle {
     }
 }
 
-/// Handle for a KV store with built-in sync transport.
+fn kv_http_error(error: reqwest::Error) -> StorageSdkError {
+    StorageSdkError::Http(Box::new(error))
+}
+
+/// Handle for the local store of a KV resource.
 #[cfg(feature = "native")]
 pub struct KvStoreHandle {
-    sdk: StorageSdk,
     info: KvStoreInfo,
     kv_store: Arc<TokioMutex<Option<ofdb_kv::Client>>>,
 }

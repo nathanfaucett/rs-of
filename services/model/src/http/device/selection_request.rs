@@ -21,7 +21,7 @@ pub struct SelectionRequest {
     #[serde(rename = "id")]
     pub id: String,
     #[serde(rename = "kind")]
-    pub kind: models::SelectionKind,
+    pub kind: models::ResourceKind,
     #[serde(rename = "storageAccessToken")]
     pub storage_access_token: String,
 }
@@ -31,7 +31,7 @@ impl SelectionRequest {
     pub const fn new(
         application_id: String,
         id: String,
-        kind: models::SelectionKind,
+        kind: models::ResourceKind,
         storage_access_token: String,
     ) -> Self {
         Self {

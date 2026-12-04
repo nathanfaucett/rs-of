@@ -6,8 +6,9 @@ use serde::Serialize;
 
 use crate::id::Id;
 use crate::storage::database_resource::DatabaseId;
+use crate::storage::resource_catalog::ResourceKind;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct CreateResourceRequest {
     pub name: Option<String>,
@@ -31,7 +32,7 @@ pub struct FileSystemResourceResponse {
     pub name: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseDetailResponse {
@@ -68,9 +69,7 @@ pub struct StorageInventoryEntry {
     pub id: String,
     pub name: Option<String>,
     #[serde(rename = "type")]
-    pub resource_type: &'static str,
-    pub capabilities: Vec<&'static str>,
-    pub kv_status: Option<&'static str>,
+    pub resource_type: ResourceKind,
 }
 
 #[derive(Debug, Serialize)]

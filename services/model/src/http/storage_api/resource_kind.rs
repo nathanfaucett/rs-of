@@ -1,8 +1,8 @@
 use core::fmt;
 /*
- * LIDP Device API
+ * Storage Server
  *
- * Device API server for LIDP
+ * Local first storage server
  *
  * The version of the OpenAPI document: 0.1.0
  *
@@ -14,18 +14,21 @@ use serde::{Deserialize, Serialize};
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, Default,
 )]
-pub enum SelectionKind {
-    #[serde(rename = "database")]
+pub enum ResourceKind {
+    #[serde(rename = "sql")]
     #[default]
-    Database,
+    Sql,
+    #[serde(rename = "kv")]
+    Kv,
     #[serde(rename = "filesystem")]
     Filesystem,
 }
 
-impl fmt::Display for SelectionKind {
+impl fmt::Display for ResourceKind {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Self::Database => write!(f, "database"),
+            Self::Sql => write!(f, "sql"),
+            Self::Kv => write!(f, "kv"),
             Self::Filesystem => write!(f, "filesystem"),
         }
     }

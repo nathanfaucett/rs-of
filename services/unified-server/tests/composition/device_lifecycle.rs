@@ -333,7 +333,7 @@ async fn assert_revocation_blocks_replication(
             .bearer_auth(storage_token)
             .json(&json!({
                 "sourceEndpointId": first_key, "targetEndpointId": second_key, "applicationId": app,
-                "kind": "database", "resourceId": resource_id, "operation": "synchronize",
+                "kind": "sql", "resourceId": resource_id, "operation": "synchronize",
             }))
     };
     let target_selections = || {
@@ -344,9 +344,12 @@ async fn assert_revocation_blocks_replication(
             .bearer_auth(storage_token)
     };
     let selection = |id: &str, token: &str| {
-        client.put(format!("{device}/devices/{id}/selection")).bearer_auth(actor_token).json(&json!({
-        "applicationId": app, "id": resource_id, "kind": "database", "storageAccessToken": token,
-    }))
+        client
+            .put(format!("{device}/devices/{id}/selection"))
+            .bearer_auth(actor_token)
+            .json(&json!({
+                "applicationId": app, "id": resource_id, "kind": "sql", "storageAccessToken": token,
+            }))
     };
     assert_status(admission(), StatusCode::FORBIDDEN).await;
     assert_status(selection(second_id, &read), StatusCode::FORBIDDEN).await;

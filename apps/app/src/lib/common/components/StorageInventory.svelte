@@ -1,6 +1,7 @@
 <script lang="ts">
     import {
         Configuration,
+        ResourceKind,
         ResourcesApi,
         type StorageInventoryResponse,
     } from "@ofsdk/storage-client/generated";
@@ -39,6 +40,11 @@
     let upgradeFailed = $state(false);
     let generation = 0;
     const pageSize = 50;
+    const typeLabels = {
+        [ResourceKind.Sql]: "SQL database",
+        [ResourceKind.Kv]: "KV store",
+        [ResourceKind.Filesystem]: "Filesystem",
+    } satisfies Record<ResourceKind, string>;
 
     const api = new ResourcesApi(
         new Configuration({
@@ -280,24 +286,7 @@
                             <td>{item.id}</td><td>
                                 {item.name ?? "Unnamed"}
                             </td><td>
-                                {item.capabilities
-                                    .map((capability) =>
-                                        capability === "sql"
-                                            ? "SQL"
-                                            : capability === "kv"
-                                              ? "KV"
-                                              : "Filesystem",
-                                    )
-                                    .join(", ")}
-                                {#if item.kvStatus}
-                                    <span class="block text-sm opacity-70">
-                                        {item.kvStatus === "enabled"
-                                            ? "KV enabled"
-                                            : item.kvStatus === "not_enabled"
-                                              ? "KV not enabled"
-                                              : "KV status unknown"}
-                                    </span>
-                                {/if}
+                                {typeLabels[item.type]}
                             </td>
                         </tr>
                     {/each}

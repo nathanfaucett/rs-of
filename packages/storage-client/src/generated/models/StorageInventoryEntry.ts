@@ -12,6 +12,9 @@
  * Do not edit the class manually.
  */
 
+import type { ResourceKind } from "./ResourceKind.js";
+import { ResourceKindFromJSON, ResourceKindToJSON } from "./ResourceKind.js";
+
 /**
  *
  * @export
@@ -21,15 +24,7 @@ export interface StorageInventoryEntry {
   /**
    *
    */
-  capabilities: Array<string>;
-  /**
-   *
-   */
   id: string;
-  /**
-   *
-   */
-  kvStatus?: (string | null) | undefined;
   /**
    *
    */
@@ -37,14 +32,13 @@ export interface StorageInventoryEntry {
   /**
    *
    */
-  type: string;
+  type: ResourceKind;
 }
 
 /**
  * Check if a given object implements the StorageInventoryEntry interface.
  */
 export function instanceOfStorageInventoryEntry(value: object): value is StorageInventoryEntry {
-  if (!("capabilities" in value) || value["capabilities"] === undefined) return false;
   if (!("id" in value) || value["id"] === undefined) return false;
   if (!("type" in value) || value["type"] === undefined) return false;
   return true;
@@ -62,16 +56,9 @@ export function StorageInventoryEntryFromJSONTyped(
     return json;
   }
   return {
-    capabilities: json["capabilities"],
     id: json["id"],
-    kvStatus:
-      json["kvStatus"] === undefined
-        ? undefined
-        : json["kvStatus"] === null
-          ? null
-          : json["kvStatus"],
     name: json["name"] === undefined ? undefined : json["name"] === null ? null : json["name"],
-    type: json["type"],
+    type: ResourceKindFromJSON(json["type"]),
   };
 }
 
@@ -88,10 +75,8 @@ export function StorageInventoryEntryToJSONTyped(
   }
 
   return {
-    capabilities: value["capabilities"],
     id: value["id"],
-    kvStatus: value["kvStatus"],
     name: value["name"],
-    type: value["type"],
+    type: ResourceKindToJSON(value["type"]),
   };
 }

@@ -14,6 +14,7 @@ export * from "./IndependentOwnerPublic.js";
 export * from "./OwnerSetupStatus.js";
 export * from "./Registration.js";
 export * from "./ResidencyMode.js";
+export * from "./ResourceKind.js";
 export * from "./ResourceResidency.js";
 export * from "./SqlRequest.js";
 export * from "./SqlResponse.js";

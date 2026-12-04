@@ -15,6 +15,7 @@ test("Storage inventory page enforces policy and lists Resources", async ({
   );
   const storage = storageClient(clientId, frontend.access_token);
   const database = await storage.createDatabase("Inventory SQL");
+  const kv = await storage.createKvStore("Inventory KV");
   const filesystem = await storage.createFileSystem("Inventory filesystem");
 
   const policyScope = "management.policy.administer";
@@ -127,11 +128,16 @@ test("Storage inventory page enforces policy and lists Resources", async ({
   expect((await upgradeResponse).status()).toBe(204);
   expect((await upgradedInventory).status()).toBe(200);
   await expect(userSelector.locator("option")).toHaveCount(3);
-  await expect(page.getByRole("cell", { name: database.id })).toBeVisible();
-  await expect(page.getByRole("cell", { name: filesystem.id })).toBeVisible();
-  const inventoryTable = page.locator("table").first();
-  await expect(inventoryTable).toContainText("SQL");
-  await expect(inventoryTable).toContainText("Filesystem");
+  for (const [id, name, kind] of [
+    [database.id, "Inventory SQL", "SQL database"],
+    [kv.id, "Inventory KV", "KV store"],
+    [filesystem.id, "Inventory filesystem", "Filesystem"],
+  ] as const) {
+    const row = page.getByRole("row").filter({
+      has: page.getByRole("cell", { name: id, exact: true }),
+    });
+    await expect(row.getByRole("cell")).toHaveText([id, name, kind]);
+  }
   const otherUserId = await userSelector
     .locator("option")
     .evaluateAll(

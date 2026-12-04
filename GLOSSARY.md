@@ -52,7 +52,7 @@ An approved Installation endpoint that can retain authorized Resource replicas. 
 A uniquely identified network participant. Endpoint identity alone does not establish Device approval or Resource access.
 
 **Resource**:
-A database or filesystem with stable identity in one `(User subject, Application)` namespace.
+A SQL database, KV store, or filesystem with a stable, kind-specific identity in one `(User subject, Application)` namespace.
 
 **Replica**:
 A Device-local copy of a Resource.

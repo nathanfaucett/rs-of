@@ -123,7 +123,7 @@ pub fn permits_device_value(table: &str, column: &str, value: &Value) -> bool {
                 return !id.is_nil();
             }
             ("selected_kind", Value::Text(kind)) => {
-                return matches!(kind.as_str(), "database" | "filesystem");
+                return matches!(kind.as_str(), "sql" | "kv" | "filesystem");
             }
             ("admin_allowed" | "selected", Value::Bool(_)) => return true,
             ("device_key", Value::Text(key)) => {

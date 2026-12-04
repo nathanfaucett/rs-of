@@ -102,7 +102,7 @@ async fn native_selection_fixture(select: bool) {
             }
         }
     });
-    for kind in ["database", "filesystem"] {
+    for kind in ["sql", "kv", "filesystem"] {
         let resource = SelectedResource {
             owner_subject: owner.to_string(),
             application_id: Id::now_v7().to_string(),

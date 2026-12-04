@@ -108,19 +108,17 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
         .create(&selected, Some("First".into()))
         .expect("first selected database");
     let (kv_database, _) = databases
-        .create(&selected, Some("SQL and KV".into()))
-        .expect("database with KV capability");
+        .create_kv(&selected, Some("Independent KV".into()))
+        .expect("KV Resource");
     databases
         .create(&selected, None)
-        .expect("unnamed selected database");
+        .expect("unnamed selected SQL Resource");
     databases
-        .open_kv_selected(&selected, kv_database.id)
-        .expect("open selected KV")
-        .expect("KV store");
-    let legacy_id = of_model::storage::database_resource::DatabaseId::now_v7();
-    databases
-        .open_selected(&selected, legacy_id)
-        .expect("selected legacy SQL")
+        .open_selected(
+            &selected,
+            of_model::storage::database_resource::DatabaseId::now_v7(),
+        )
+        .expect("project selected SQL Resource")
         .expect("SQL database");
     databases
         .create(&other_application, Some("Other application".into()))
@@ -231,7 +229,7 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
             .iter()
             .filter(|item| item["type"] == "sql")
             .count(),
-        4
+        3
     );
     assert_eq!(
         selected_items
@@ -241,26 +239,24 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
         1
     );
     assert!(selected_items.iter().any(|item| item["name"].is_null()));
-    assert!(
+    assert_eq!(
         selected_items
             .iter()
-            .any(|item| item["name"] == "SQL and KV")
+            .filter(|item| item["type"] == "kv")
+            .count(),
+        1
     );
     assert!(
         selected_items
             .iter()
-            .any(|item| item["kvStatus"] == "available"
-                && item["capabilities"] == serde_json::json!(["sql", "kv"]))
+            .any(|item| item["id"] == kv_database.id.to_string()
+                && item["name"] == "Independent KV"
+                && item["type"] == "kv")
     );
     assert!(
         selected_items
             .iter()
-            .any(|item| item["kvStatus"] == "not_enabled")
-    );
-    assert!(
-        selected_items
-            .iter()
-            .any(|item| item["kvStatus"] == "unknown")
+            .all(|item| item.get("capabilities").is_none() && item.get("kvStatus").is_none())
     );
     assert_eq!(second["hasMore"], false);
 
@@ -394,4 +390,121 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
     drop(app);
     drop(embedded);
     fs::remove_dir_all(root).expect("remove test database");
+}
+
+#[tokio::test]
+async fn kv_catalog_routes_require_kv_audience_and_keep_sql_separate() {
+    use axum::http::StatusCode;
+    use of_model::contract::authorization_details::{
+        AuthorizationDetail, StorageAuthorizationAction, StorageAuthorizationDetail,
+    };
+
+    let root = env::temp_dir().join(format!("storage-kv-routes-{}", Id::now_v7()));
+    let replicas = root.join("replicas");
+    fs::create_dir_all(&replicas).expect("Replica root");
+    let databases =
+        Arc::new(DatabaseRuntime::new(root.join("control"), replicas).expect("Storage runtime"));
+    let user = Id::now_v7();
+    let application = Id::now_v7();
+    let scope = Namespace {
+        user: user.to_string(),
+        application,
+    };
+    let (sql, _) = databases.create(&scope, None).expect("SQL Resource");
+    let other_application = Id::now_v7();
+    let idp = IdpClient::local(move |token| async move {
+        let (audience, application, write) = match token.as_str() {
+            "kv" => ("storage:kv", application, true),
+            "kv-read" => ("storage:kv", application, false),
+            "sql" => ("storage:databases", application, true),
+            "other-app" => ("storage:kv", other_application, false),
+            _ => return Err(storage_server::IdpIntrospectionError::InvalidToken),
+        };
+        let mut identity = management_identity(user, application, audience);
+        identity.claims.resource = Some(audience.into());
+        let mut actions = vec![StorageAuthorizationAction::Read];
+        if write {
+            actions.push(StorageAuthorizationAction::Write);
+        }
+        identity.claims.authorization_details = Some(vec![AuthorizationDetail::Storage(
+            StorageAuthorizationDetail { actions },
+        )]);
+        Ok(identity)
+    });
+    let state = RouterState::new(
+        "https://storage.example",
+        iroh::SecretKey::generate().public().to_string(),
+    )
+    .with_idp_client(idp);
+    let app = resource_router(state, Some(databases.clone()), None);
+    let send = |method, path: String, token| {
+        app.clone().oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"KV only"}"#))
+                .expect("KV request"),
+        )
+    };
+    let json = |response: axum::response::Response| async move {
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .expect("KV body");
+        serde_json::from_slice::<Value>(&body).expect("KV JSON")
+    };
+    let create = send("POST", "/storage/kv/create".into(), "kv")
+        .await
+        .expect("create response");
+    assert_eq!(create.status(), StatusCode::CREATED);
+    let created = json(create).await;
+    let id = created["id"].as_str().expect("KV ID");
+    let path = format!("/storage/kv/{id}");
+    let detail = send("GET", path.clone(), "kv-read")
+        .await
+        .expect("detail response");
+    assert_eq!(detail.status(), StatusCode::OK);
+    assert_eq!(json(detail).await["applicationId"], application.to_string());
+    let list = send("GET", "/storage/kv".into(), "kv-read")
+        .await
+        .expect("list response");
+    assert_eq!(json(list).await, serde_json::json!([created]));
+    for (method, path, token, expected) in [
+        ("GET", path.clone(), "sql", StatusCode::UNAUTHORIZED),
+        ("GET", path.clone(), "other-app", StatusCode::NOT_FOUND),
+        (
+            "GET",
+            format!("/storage/kv/{}", sql.id),
+            "kv",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "GET",
+            format!("/storage/databases/{id}"),
+            "sql",
+            StatusCode::NOT_FOUND,
+        ),
+        ("DELETE", path.clone(), "kv-read", StatusCode::FORBIDDEN),
+        ("DELETE", path.clone(), "kv", StatusCode::NO_CONTENT),
+        ("GET", path, "kv", StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            send(method, path.clone(), token)
+                .await
+                .expect("KV response")
+                .status(),
+            expected,
+            "{method} {path} as {token}"
+        );
+    }
+    assert!(
+        databases
+            .get(&scope, sql.id)
+            .expect("SQL catalog")
+            .is_some()
+    );
+    drop(app);
+    drop(databases);
+    fs::remove_dir_all(root).expect("remove test state");
 }

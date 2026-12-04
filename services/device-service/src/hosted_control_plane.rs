@@ -31,7 +31,7 @@ use of_model::idp::contract::introspection_response::IntrospectionResponse;
 use of_model::idp::contract::jwks::Jwks;
 use of_model::storage::resource_catalog::ResourceKind;
 use of_storage_api_client::apis::{
-    configuration::Configuration as StorageConfiguration,
+    configuration::{Configuration as StorageConfiguration, bounded_text, check_request},
     resources_api::{GetDatabaseParams, GetFileSystemParams, get_database, get_file_system},
 };
 use reqwest::{Client, Url, redirect::Policy};
@@ -579,7 +579,7 @@ impl HostedControlPlane {
             ..Default::default()
         };
         let (returned_id, application_id) = match kind {
-            ResourceKind::Database => {
+            ResourceKind::Sql => {
                 let resource = get_database(
                     &configuration,
                     GetDatabaseParams {
@@ -588,6 +588,37 @@ impl HostedControlPlane {
                 )
                 .await
                 .map_err(|error| error.to_string())?;
+                (resource.id, resource.application_id)
+            }
+            ResourceKind::Kv => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct KvIdentity {
+                    id: String,
+                    application_id: String,
+                }
+
+                let request = configuration
+                    .client
+                    .get(format!("{}/kv/{id}", configuration.base_path))
+                    .bearer_auth(read_token)
+                    .build()
+                    .map_err(|error| error.to_string())?;
+                check_request(&request, configuration.request_limit)
+                    .map_err(|error| error.to_string())?;
+                let response = configuration
+                    .client
+                    .execute(request)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if response.status() != reqwest::StatusCode::OK {
+                    return Err(format!("KV resource lookup returned {}", response.status()));
+                }
+                let body = bounded_text(response, configuration.response_limit)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let resource: KvIdentity =
+                    serde_json::from_str(&body).map_err(|error| error.to_string())?;
                 (resource.id, resource.application_id)
             }
             ResourceKind::FileSystem => {
@@ -1203,7 +1234,8 @@ mod tests {
     #[tokio::test]
     async fn lookup_uses_kind_specific_get_and_returns_application_id() {
         for (kind, path) in [
-            (ResourceKind::Database, "databases"),
+            (ResourceKind::Sql, "databases"),
+            (ResourceKind::Kv, "kv"),
             (ResourceKind::FileSystem, "filesystems"),
         ] {
             let (result, request) = lookup_with_response(
@@ -1233,8 +1265,14 @@ mod tests {
             format!(r#"{{"id":"{ID}"}}"#),
             format!(r#"{{"id":"{ID}","applicationId":"not-a-uuid"}}"#),
         ] {
-            let (result, _) = lookup_with_response(ResourceKind::Database, "200 OK", &body).await;
-            assert!(result.is_err(), "unexpectedly accepted: {body}");
+            for kind in [
+                ResourceKind::Sql,
+                ResourceKind::Kv,
+                ResourceKind::FileSystem,
+            ] {
+                let (result, _) = lookup_with_response(kind, "200 OK", &body).await;
+                assert!(result.is_err(), "{kind} unexpectedly accepted: {body}");
+            }
         }
         let (result, _) =
             lookup_with_response(ResourceKind::FileSystem, "404 Not Found", "{}").await;
@@ -1250,7 +1288,7 @@ mod tests {
                 .lookup_storage_resource(
                     "secret",
                     APP_ID.parse().expect("valid application ID"),
-                    ResourceKind::Database,
+                    ResourceKind::Sql,
                     "../filesystems/id"
                 )
                 .await
@@ -1261,7 +1299,7 @@ mod tests {
                 .lookup_storage_resource(
                     "secret",
                     APP_ID.parse().expect("valid application ID"),
-                    ResourceKind::Database,
+                    ResourceKind::Sql,
                     ID
                 )
                 .await

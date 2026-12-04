@@ -551,7 +551,7 @@ mod tests {
         let resource = SelectedResource {
             owner_subject: owner.clone(),
             application_id: Id::now_v7().to_string(),
-            kind: "database".into(),
+            kind: "sql".into(),
             resource_id: Id::now_v7().to_string(),
         };
         let local_device = Id::now_v7().to_string();
@@ -993,7 +993,7 @@ mod tests {
                 &source_server,
                 &connection,
                 "00000000-0000-0000-0000-000000000001",
-                "database",
+                "sql",
                 "00000000-0000-0000-0000-000000000002",
             )
             .await
@@ -1003,7 +1003,7 @@ mod tests {
                 &target_server,
                 &reverse_connection,
                 "00000000-0000-0000-0000-000000000001",
-                "database",
+                "sql",
                 "00000000-0000-0000-0000-000000000002",
             )
             .await

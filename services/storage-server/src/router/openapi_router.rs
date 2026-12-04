@@ -7,6 +7,7 @@ use crate::RouterState;
 
 use super::openapi::{__path_openapi_json, openapi_json};
 use super::residency::{__path_get_file_system_residency, __path_put_file_system_residency};
+use super::resources::kv::{__path_create_kv, __path_delete_kv, __path_get_kv, __path_list_kv};
 use super::resources::sql::__path_execute_sql;
 use super::resources::{
     __path_create_database, __path_create_file_system, __path_delete_database,
@@ -34,6 +35,10 @@ use of_model::server::storage::resources::{
         get_database,
         get_database_by_creation_key,
         delete_database,
+        create_kv,
+        list_kv,
+        get_kv,
+        delete_kv,
         create_file_system,
         list_file_systems,
         get_file_system,
@@ -46,6 +51,7 @@ use of_model::server::storage::resources::{
         CreateResourceRequest,
         DatabaseDetailResponse,
         StorageInventoryEntry,
+        of_model::storage::resource_catalog::ResourceKind,
         StorageInventoryResponse,
         FileSystemResourceResponse,
         FileSystemDetailResponse,
@@ -206,6 +212,9 @@ mod tests {
             "/storage/databases",
             "/storage/databases/{database_id}",
             "/storage/catalog/resources",
+            "/storage/kv/create",
+            "/storage/kv",
+            "/storage/kv/{id}",
             "/storage/filesystems",
             "/storage/filesystems/{filesystem_id}",
             "/storage/filesystems/{filesystem_id}/residency",

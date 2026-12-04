@@ -26,11 +26,11 @@ export declare class BrowserSyncSDK implements SyncSDK {
         }[]>;
     };
     private openOwnedSqlHandle;
-    /** Remote KV stores are not supported. */
+    /** Remote KV catalog access only. */
     kv: {
-        open: (storeId: string) => Promise<never>;
-        create: (name: string) => Promise<never>;
-        list: () => Promise<never>;
+        open: (storeId: string, signal?: AbortSignal) => Promise<import("@ofsdk/storage-client").DatabaseDetailResponse>;
+        create: (name?: string, signal?: AbortSignal) => Promise<import("@ofsdk/storage-client").DatabaseResource>;
+        list: (signal?: AbortSignal) => Promise<import("@ofsdk/storage-client").DatabaseResource[]>;
     };
     /** Remote filesystem catalog access only. */
     fs: {

@@ -24,6 +24,12 @@ pub struct CreateFileSystemParams {
     pub create_resource_request: models::CreateResourceRequest,
 }
 
+/// struct for passing parameters to the method [`create_kv`]
+#[derive(Clone, Debug)]
+pub struct CreateKvParams {
+    pub create_resource_request: models::CreateResourceRequest,
+}
+
 /// struct for passing parameters to the method [`delete_database`]
 #[derive(Clone, Debug)]
 pub struct DeleteDatabaseParams {
@@ -36,6 +42,13 @@ pub struct DeleteDatabaseParams {
 pub struct DeleteFileSystemParams {
     /// Filesystem resource ID
     pub filesystem_id: String,
+}
+
+/// struct for passing parameters to the method [`delete_kv`]
+#[derive(Clone, Debug)]
+pub struct DeleteKvParams {
+    /// KV Resource ID
+    pub id: String,
 }
 
 /// struct for passing parameters to the method [`ensure_database`]
@@ -63,6 +76,13 @@ pub struct GetDatabaseByCreationKeyParams {
 pub struct GetFileSystemParams {
     /// Filesystem resource ID
     pub filesystem_id: String,
+}
+
+/// struct for passing parameters to the method [`get_kv`]
+#[derive(Clone, Debug)]
+pub struct GetKvParams {
+    /// KV Resource ID
+    pub id: String,
 }
 
 /// struct for passing parameters to the method [`list_storage_inventory`]
@@ -94,6 +114,16 @@ pub enum CreateFileSystemError {
     UnknownValue(serde_json::Value),
 }
 
+/// struct for typed errors of method [`create_kv`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CreateKvError {
+    Status401(),
+    Status403(),
+    Status503(),
+    UnknownValue(serde_json::Value),
+}
+
 /// struct for typed errors of method [`delete_database`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -109,6 +139,17 @@ pub enum DeleteDatabaseError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum DeleteFileSystemError {
+    Status401(),
+    Status403(),
+    Status404(),
+    Status503(),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`delete_kv`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DeleteKvError {
     Status401(),
     Status403(),
     Status404(),
@@ -165,6 +206,17 @@ pub enum GetFileSystemError {
     UnknownValue(serde_json::Value),
 }
 
+/// struct for typed errors of method [`get_kv`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GetKvError {
+    Status401(),
+    Status403(),
+    Status404(),
+    Status503(),
+    UnknownValue(serde_json::Value),
+}
+
 /// struct for typed errors of method [`list_databases`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -179,6 +231,16 @@ pub enum ListDatabasesError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ListFileSystemsError {
+    Status401(),
+    Status403(),
+    Status503(),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`list_kv`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ListKvError {
     Status401(),
     Status403(),
     Status503(),
@@ -308,6 +370,61 @@ pub async fn create_file_system(
 
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
+pub async fn create_kv(
+    configuration: &configuration::Configuration,
+    params: CreateKvParams,
+) -> Result<models::DatabaseResource, Error<CreateKvError>> {
+    let uri_str = format!("{}/kv/create", configuration.base_path);
+    let mut req_builder = configuration
+        .client
+        .request(reqwest::Method::POST, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    }
+    req_builder = req_builder.json(&params.create_resource_request);
+
+    let req = req_builder.build()?;
+    configuration::check_request(&req, configuration.request_limit)?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
+
+    if status.as_u16() == 201 {
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => Err(Error::from(serde_json::Error::custom(
+                "Received `text/plain` content type response that cannot be converted to `models::DatabaseResource`",
+            ))),
+            ContentType::Unsupported(unknown_type) => {
+                Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::DatabaseResource`"
+                ))))
+            }
+        }
+    } else {
+        let entity: Option<CreateKvError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent {
+            status,
+            content,
+            entity,
+        }))
+    }
+}
+
+/// # Errors
+/// Returns an error when the request or response cannot be processed.
 pub async fn delete_database(
     configuration: &configuration::Configuration,
     params: DeleteDatabaseParams,
@@ -380,6 +497,47 @@ pub async fn delete_file_system(
     } else {
         let content = configuration::bounded_text(resp, configuration.response_limit).await?;
         let entity: Option<DeleteFileSystemError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent {
+            status,
+            content,
+            entity,
+        }))
+    }
+}
+
+/// # Errors
+/// Returns an error when the request or response cannot be processed.
+pub async fn delete_kv(
+    configuration: &configuration::Configuration,
+    params: DeleteKvParams,
+) -> Result<(), Error<DeleteKvError>> {
+    let uri_str = format!(
+        "{}/kv/{id}",
+        configuration.base_path,
+        id = crate::apis::urlencode(params.id)
+    );
+    let mut req_builder = configuration
+        .client
+        .request(reqwest::Method::DELETE, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    }
+
+    let req = req_builder.build()?;
+    configuration::check_request(&req, configuration.request_limit)?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+
+    if status.as_u16() == 204 {
+        Ok(())
+    } else {
+        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
+        let entity: Option<DeleteKvError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,
@@ -610,6 +768,62 @@ pub async fn get_file_system(
 
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
+pub async fn get_kv(
+    configuration: &configuration::Configuration,
+    params: GetKvParams,
+) -> Result<models::DatabaseDetailResponse, Error<GetKvError>> {
+    let uri_str = format!(
+        "{}/kv/{id}",
+        configuration.base_path,
+        id = crate::apis::urlencode(params.id)
+    );
+    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    }
+
+    let req = req_builder.build()?;
+    configuration::check_request(&req, configuration.request_limit)?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
+
+    if status.as_u16() == 200 {
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => Err(Error::from(serde_json::Error::custom(
+                "Received `text/plain` content type response that cannot be converted to `models::DatabaseDetailResponse`",
+            ))),
+            ContentType::Unsupported(unknown_type) => {
+                Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::DatabaseDetailResponse`"
+                ))))
+            }
+        }
+    } else {
+        let entity: Option<GetKvError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent {
+            status,
+            content,
+            entity,
+        }))
+    }
+}
+
+/// # Errors
+/// Returns an error when the request or response cannot be processed.
 pub async fn list_databases(
     configuration: &configuration::Configuration,
 ) -> Result<Vec<models::DatabaseResource>, Error<ListDatabasesError>> {
@@ -702,6 +916,57 @@ pub async fn list_file_systems(
         }
     } else {
         let entity: Option<ListFileSystemsError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent {
+            status,
+            content,
+            entity,
+        }))
+    }
+}
+
+/// # Errors
+/// Returns an error when the request or response cannot be processed.
+pub async fn list_kv(
+    configuration: &configuration::Configuration,
+) -> Result<Vec<models::DatabaseResource>, Error<ListKvError>> {
+    let uri_str = format!("{}/kv", configuration.base_path);
+    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    }
+
+    let req = req_builder.build()?;
+    configuration::check_request(&req, configuration.request_limit)?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
+
+    if status.as_u16() == 200 {
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => Err(Error::from(serde_json::Error::custom(
+                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::DatabaseResource&gt;`",
+            ))),
+            ContentType::Unsupported(unknown_type) => {
+                Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::DatabaseResource&gt;`"
+                ))))
+            }
+        }
+    } else {
+        let entity: Option<ListKvError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,

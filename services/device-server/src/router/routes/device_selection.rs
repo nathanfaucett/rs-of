@@ -57,7 +57,7 @@ pub(crate) async fn put_device_selection(
             &owner,
             body.kind.storage_audience(),
             body.application_id,
-            body.kind.resource_kind(),
+            body.kind,
             &body.id.to_string(),
         )
         .await
@@ -164,30 +164,32 @@ mod tests {
     #[test]
     fn selection_request_accepts_only_supported_kinds() {
         let id = "00000000-0000-0000-0000-000000000001";
-        for kind in ["database", "filesystem"] {
+        for kind in [
+            SelectionKind::Sql,
+            SelectionKind::Kv,
+            SelectionKind::FileSystem,
+        ] {
             let body = format!(
                 r#"{{"applicationId":"{id}","kind":"{kind}","id":"{id}","storageAccessToken":"storage-token"}}"#
             );
             let parsed: SelectionRequest = serde_json::from_str(&body).expect("supported kind");
-            assert!(matches!(
-                parsed.kind,
-                of_model::server::device::device_selection::SelectionKind::Database
-                    | of_model::server::device::device_selection::SelectionKind::Filesystem
-            ));
+            assert_eq!(parsed.kind, kind);
         }
-        let body = format!(
-            r#"{{"applicationId":"{id}","kind":"unknown","id":"{id}","storageAccessToken":"storage-token"}}"#
-        );
-        assert!(serde_json::from_str::<SelectionRequest>(&body).is_err());
+        for kind in ["database", "unknown"] {
+            let body = format!(
+                r#"{{"applicationId":"{id}","kind":"{kind}","id":"{id}","storageAccessToken":"storage-token"}}"#
+            );
+            assert!(serde_json::from_str::<SelectionRequest>(&body).is_err());
+        }
     }
 
     #[test]
     fn selection_request_requires_storage_access_token_as_data() {
         let id = "00000000-0000-0000-0000-000000000001";
-        let without_token = format!(r#"{{"applicationId":"{id}","kind":"database","id":"{id}"}}"#);
+        let without_token = format!(r#"{{"applicationId":"{id}","kind":"sql","id":"{id}"}}"#);
         assert!(serde_json::from_str::<SelectionRequest>(&without_token).is_err());
         let with_token = format!(
-            r#"{{"applicationId":"{id}","kind":"database","id":"{id}","storageAccessToken":"token"}}"#
+            r#"{{"applicationId":"{id}","kind":"sql","id":"{id}","storageAccessToken":"token"}}"#
         );
         let parsed: SelectionRequest =
             serde_json::from_str(&with_token).expect("token is request data");

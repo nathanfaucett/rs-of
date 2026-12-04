@@ -111,7 +111,7 @@ pub(crate) async fn replication_admission(
         .resource_id
         .parse::<Id>()
         .map_err(|_| ErrorResponse::new(ErrorCode::InvalidRequest))?;
-    if !matches!(request.kind.as_str(), "database" | "filesystem")
+    if !matches!(request.kind.as_str(), "sql" | "kv" | "filesystem")
         || request.operation != "synchronize"
     {
         return Err(denied());
@@ -477,7 +477,7 @@ mod tests {
                 device_id: device,
                 owner_subject: owner.clone(),
                 application_id: Some(application),
-                selected_kind: Some("database".into()),
+                selected_kind: Some("sql".into()),
                 selected_id: Some(resource),
                 admin_allowed: true,
             })
@@ -630,7 +630,7 @@ mod tests {
             if let Some(selected) = policy.resources.first() {
                 assert_eq!(selected.owner_subject, owner);
                 assert_eq!(selected.application_id, application.to_string());
-                assert_eq!(selected.kind, "database");
+                assert_eq!(selected.kind, "sql");
                 assert_eq!(selected.resource_id, resource.to_string());
             }
         }
@@ -721,7 +721,7 @@ mod tests {
             device_id,
             owner_subject: "owner".to_owned(),
             application_id,
-            kind: "database".to_owned(),
+            kind: "sql".to_owned(),
             resource_id,
         }];
 
@@ -730,7 +730,7 @@ mod tests {
             device_id,
             "owner",
             application_id,
-            "database",
+            "sql",
             resource_id,
         ));
         assert!(!resource_is_selected(
@@ -738,7 +738,7 @@ mod tests {
             device_id,
             "other-owner",
             application_id,
-            "database",
+            "sql",
             resource_id,
         ));
         assert!(!resource_is_selected(

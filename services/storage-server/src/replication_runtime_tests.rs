@@ -183,14 +183,8 @@ impl Fixture {
         }
     }
 
-    async fn database(
-        &self,
-    ) -> (
-        SelectedResource,
-        [Arc<ofdb_sql::Database>; 2],
-        [Arc<ofdb_kv::Database>; 2],
-    ) {
-        let resource = self.resource("database", Id::now_v7());
+    async fn database(&self) -> (SelectedResource, [Arc<ofdb_sql::Database>; 2]) {
+        let resource = self.resource("sql", Id::now_v7());
         let scope = ResourceScope(&resource);
         let id = resource.resource_id.parse().expect("database ID");
         let sql = [
@@ -203,6 +197,17 @@ impl Fixture {
                 .expect("SQL")
                 .expect("selected SQL"),
         ];
+        self.selected
+            .lock()
+            .expect("selection")
+            .push(resource.clone());
+        (resource, sql)
+    }
+
+    async fn kv(&self) -> (SelectedResource, [Arc<ofdb_kv::Database>; 2]) {
+        let resource = self.resource("kv", Id::now_v7());
+        let scope = ResourceScope(&resource);
+        let id = resource.resource_id.parse().expect("KV ID");
         let kv = [
             self.databases[0]
                 .open_kv_selected(&scope, id)
@@ -217,7 +222,7 @@ impl Fixture {
             .lock()
             .expect("selection")
             .push(resource.clone());
-        (resource, sql, kv)
+        (resource, kv)
     }
 
     async fn filesystem(
@@ -318,7 +323,8 @@ async fn has_row(database: &ofdb_sql::Database, value: &str) -> bool {
 fn database_changes_from_higher_id_and_new_peers_catch_up_then_stay_idle() {
     on_two_mib_workers(async {
         let mut fixture = Fixture::new().await;
-        let (_, databases, kv) = fixture.database().await;
+        let (_, databases) = fixture.database().await;
+        let (_, kv) = fixture.kv().await;
         fixture.start();
         sql(&databases[1], "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('initial')").await;
         fixture.peers(true);
@@ -339,7 +345,14 @@ fn database_changes_from_higher_id_and_new_peers_catch_up_then_stay_idle() {
                 == Some(ofdb_kv::Value::Integer(42))
         })
         .await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The independent workers can still acknowledge transfers and retry collisions
+        // after the remote value becomes visible.
+        until(|| async {
+            let before = fixture.calls.load(Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            fixture.calls.load(Ordering::SeqCst) == before
+        })
+        .await;
         let calls = fixture.calls.load(Ordering::SeqCst);
         fixture.peers(true);
         tokio::time::sleep(Duration::from_secs(11)).await;
@@ -355,7 +368,7 @@ fn database_changes_from_higher_id_and_new_peers_catch_up_then_stay_idle() {
 #[tokio::test]
 async fn failed_job_reconnects_without_a_new_write_or_inventory_notification() {
     let mut fixture = Fixture::new().await;
-    let (_, databases, _) = fixture.database().await;
+    let (_, databases) = fixture.database().await;
     sql(&databases[1], "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('retry')").await;
     for accepting in &fixture.accepting {
         accepting.store(false, Ordering::SeqCst);
@@ -398,10 +411,15 @@ async fn failed_job_reconnects_without_a_new_write_or_inventory_notification() {
 #[tokio::test]
 async fn policy_deselection_cleans_local_copies_without_peers_and_reselection_is_fresh() {
     let mut fixture = Fixture::new().await;
-    let (resource, databases, _) = fixture.database().await;
+    let (resource, databases) = fixture.database().await;
+    let (kv_resource, kv) = fixture.kv().await;
     fixture.start();
     until(|| async { fixture.calls.load(Ordering::SeqCst) >= 2 }).await;
-    fixture.selected.lock().expect("selection").clear();
+    fixture
+        .selected
+        .lock()
+        .expect("selection")
+        .retain(|selected| selected.kind == "kv");
     fixture.policy_changed().await;
     let scope = ResourceScope(&resource);
     let id = resource.resource_id.parse().expect("database ID");
@@ -412,6 +430,13 @@ async fn policy_deselection_cleans_local_copies_without_peers_and_reselection_is
             .all(|runtime| runtime.require_local_copy(&scope, id).is_err())
     })
     .await;
+    let kv_scope = ResourceScope(&kv_resource);
+    let kv_id = kv_resource.resource_id.parse().expect("KV ID");
+    let retained = fixture.databases[0]
+        .open_kv_existing(&kv_scope, kv_id)
+        .expect("KV copy remains available")
+        .expect("selected KV remains registered");
+    assert!(Arc::ptr_eq(&retained, &kv[0]));
     let old = databases[0]
         .sync_changes()
         .expect("old generation subscription");
@@ -551,7 +576,7 @@ async fn filesystem_resources_have_independent_persistent_sessions() {
 #[tokio::test]
 async fn closed_policy_feed_cancels_workers() {
     let mut fixture = Fixture::new().await;
-    let (_, _, kv) = fixture.database().await;
+    let (_, kv) = fixture.kv().await;
     fixture.peers(true);
     fixture.start();
     kv[1]
@@ -603,7 +628,8 @@ async fn closed_policy_feed_cancels_workers() {
 async fn never_opened_selections_can_be_cleaned_without_peers() {
     let fixture = Fixture::new().await;
     let selections = [
-        fixture.resource("database", Id::now_v7()),
+        fixture.resource("sql", Id::now_v7()),
+        fixture.resource("kv", Id::now_v7()),
         fixture.resource("filesystem", Id::now_v7()),
     ];
     fixture
@@ -634,7 +660,7 @@ async fn never_opened_selections_can_be_cleaned_without_peers() {
 #[tokio::test]
 async fn cloned_peer_store_add_remove_reconfigures_without_host_notifications() {
     let mut fixture = Fixture::new().await;
-    let (_, _, kv) = fixture.database().await;
+    let (_, kv) = fixture.kv().await;
     let peers = fixture
         .servers
         .iter()
@@ -778,7 +804,7 @@ async fn wait_for_kv(store: &ofdb_kv::Database, key: &str, expected: ofdb_kv::Va
 #[tokio::test]
 async fn policy_invalidation_after_catalog_wake_clears_finished_workers_before_readmission() {
     let mut fixture = Fixture::new().await;
-    let (resource, _, kv) = fixture.database().await;
+    let (resource, kv) = fixture.kv().await;
     let catalog_wake = crate::execution_test_support::Gate::default();
     fixture.runtimes[1].catalog_wake = Some(catalog_wake.clone());
     // The lower-ID outbound path remains unavailable, so only the higher-ID job can replicate.
@@ -846,7 +872,7 @@ async fn finished_jobs_restart_unless_their_tombstone_was_delivered() {
     let mut keys = Vec::new();
     let mut task_ids = Vec::new();
     for (index, deleted) in [false, false, true, true].into_iter().enumerate() {
-        let resource = fixture.resource("database", Id::now_v7());
+        let resource = fixture.resource("sql", Id::now_v7());
         let key = (
             peer,
             resource.owner_subject.clone(),

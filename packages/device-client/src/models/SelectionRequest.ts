@@ -12,8 +12,8 @@
  * Do not edit the class manually.
  */
 
-import type { SelectionKind } from "./SelectionKind.js";
-import { SelectionKindFromJSON, SelectionKindToJSON } from "./SelectionKind.js";
+import type { ResourceKind } from "./ResourceKind.js";
+import { ResourceKindFromJSON, ResourceKindToJSON } from "./ResourceKind.js";
 
 /**
  *
@@ -32,7 +32,7 @@ export interface SelectionRequest {
   /**
    *
    */
-  kind: SelectionKind;
+  kind: ResourceKind;
   /**
    *
    */
@@ -72,7 +72,7 @@ export function SelectionRequestFromJSONTyped(
   return {
     applicationId: json["applicationId"],
     id: json["id"],
-    kind: SelectionKindFromJSON(json["kind"]),
+    kind: ResourceKindFromJSON(json["kind"]),
     storageAccessToken: json["storageAccessToken"],
   };
 }
@@ -92,7 +92,7 @@ export function SelectionRequestToJSONTyped(
   return {
     applicationId: value["applicationId"],
     id: value["id"],
-    kind: SelectionKindToJSON(value["kind"]),
+    kind: ResourceKindToJSON(value["kind"]),
     storageAccessToken: value["storageAccessToken"],
   };
 }

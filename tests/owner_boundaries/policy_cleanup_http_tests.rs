@@ -375,7 +375,7 @@ async fn real_policy_http_chain_retires_copies_reselects_generation_and_gates_tr
     let database_token = fixture
         .token("storage:databases", vec![StorageAuthorizationAction::Read])
         .await;
-    require_success(fixture.http.put(&selection_url).bearer_auth(&actor).json(&serde_json::json!({"applicationId": fixture.scope.application_id, "kind": "database", "id": database_resource.id, "storageAccessToken": database_token})).send().await.expect("same Management service selects the database kind")).await;
+    require_success(fixture.http.put(&selection_url).bearer_auth(&actor).json(&serde_json::json!({"applicationId": fixture.scope.application_id, "kind": "sql", "id": database_resource.id, "storageAccessToken": database_token})).send().await.expect("same Management service selects the database kind")).await;
     let new_owner = DbUserRepo::new(fixture.idp.client(), Default::default())
         .create_user_with_password("next-owner", "next-password")
         .await

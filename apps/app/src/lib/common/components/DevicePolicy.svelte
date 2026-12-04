@@ -1,8 +1,5 @@
 <script lang="ts">
-    import {
-        type DeviceInfo,
-        SelectionKind,
-    } from "@ofsdk/device-client";
+    import { type DeviceInfo, ResourceKind } from "@ofsdk/device-client";
     import * as v from "valibot";
     import { deviceApi } from "$lib/common/state/deviceClient.svelte";
     import {
@@ -18,7 +15,7 @@
     let deviceId = $state("");
     let applicationId = $state("");
     let resourceId = $state("");
-    let kind = $state<SelectionKind>(SelectionKind.Database);
+    let kind = $state<ResourceKind>(ResourceKind.Sql);
     let storageAccessToken = $state("");
     let adminAllowed = $state<boolean | null>();
     let busy = $state(false);
@@ -36,13 +33,18 @@
         statusMessage = "";
         try {
             v.parse(uuid, deviceId);
-            const restriction = await deviceApi.getDeviceRestriction({ deviceId });
+            const restriction = await deviceApi.getDeviceRestriction({
+                deviceId,
+            });
             adminAllowed = restriction.adminAllowed;
         } catch (cause) {
             if (managementPolicyStatus(cause) === 404) {
                 adminAllowed = null;
             } else {
-                error = managementPolicyError(cause, "read the replication policy");
+                error = managementPolicyError(
+                    cause,
+                    "read the replication policy",
+                );
             }
         } finally {
             busy = false;
@@ -68,7 +70,10 @@
             statusMessage =
                 "Replication policy updated. This does not grant access to resources or confirm local-copy cleanup.";
         } catch (cause) {
-            error = managementPolicyError(cause, "update the replication policy");
+            error = managementPolicyError(
+                cause,
+                "update the replication policy",
+            );
         } finally {
             busy = false;
         }
@@ -121,9 +126,9 @@
 <Card title="Device selections and restrictions">
     <div class="flex flex-col gap-3">
         <p>
-            These operations use the Device API. Each request
-            independently enforces its exact User permission and Device/resource
-            owner binding; signing in or enrolling a Device does not grant access.
+            These operations use the Device API. Each request independently
+            enforces its exact User permission and Device/resource owner
+            binding; signing in or enrolling a Device does not grant access.
         </p>
         <Field label="Device">
             {#snippet children({
@@ -158,26 +163,36 @@
             class="btn btn-secondary btn-md"
             type="button"
             onclick={readRestriction}
-            disabled={busy || !deviceId}>Read current restriction</button
+            disabled={busy || !deviceId}
         >
+            Read current restriction
+        </button>
         {#if adminAllowed === null}
             <p>No replication policy is set for this Device.</p>
         {:else if adminAllowed !== undefined}
-            <p>Current administrative replication permission: {adminAllowed ? "allowed" : "restricted"}.</p>
+            <p>
+                Current administrative replication permission: {adminAllowed
+                    ? "allowed"
+                    : "restricted"}.
+            </p>
         {/if}
         <div class="flex gap-2">
             <button
                 class="btn btn-secondary btn-md"
                 type="button"
                 onclick={() => updateRestriction(false)}
-                disabled={busy || !deviceId}>Restrict replication</button
+                disabled={busy || !deviceId}
             >
+                Restrict replication
+            </button>
             <button
                 class="btn btn-secondary btn-md"
                 type="button"
                 onclick={() => updateRestriction(true)}
-                disabled={busy || !deviceId}>Allow replication policy</button
+                disabled={busy || !deviceId}
             >
+                Allow replication policy
+            </button>
         </div>
         <form
             class="flex flex-col gap-3"
@@ -235,10 +250,11 @@
                         bind:value={kind}
                         disabled={busy}
                     >
-                        <option value={SelectionKind.Database}>Database</option>
-                        <option value={SelectionKind.Filesystem}
-                            >Filesystem</option
-                        >
+                        <option value={ResourceKind.Sql}>SQL database</option>
+                        <option value={ResourceKind.Kv}>KV store</option>
+                        <option value={ResourceKind.Filesystem}>
+                            Filesystem
+                        </option>
                     </select>
                 {/snippet}
             </Field>
@@ -271,8 +287,9 @@
                     class="btn btn-primary btn-md"
                     type="submit"
                     disabled={busy || !deviceId}
-                    >Select authorized resource</button
                 >
+                    Select authorized resource
+                </button>
                 <button
                     class="btn btn-secondary btn-md"
                     type="button"
@@ -280,11 +297,13 @@
                     disabled={busy ||
                         !deviceId ||
                         !applicationId ||
-                        !resourceId}>Deselect exact resource</button
+                        !resourceId}
                 >
+                    Deselect exact resource
+                </button>
             </div>
         </form>
-        {#if kind === SelectionKind.Filesystem}
+        {#if kind === ResourceKind.Filesystem}
             <ResourceResidency filesystemId={resourceId} />
         {:else}
             <p>{residencyScopeText}</p>

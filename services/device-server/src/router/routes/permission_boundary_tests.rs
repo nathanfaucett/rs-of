@@ -248,7 +248,7 @@ async fn deselection_cannot_use_stale_policy_owner_when_idp_binding_is_unavailab
             device_id: device,
             owner_subject: owner.to_string(),
             application_id: Some(app),
-            selected_kind: Some("database".into()),
+            selected_kind: Some("sql".into()),
             selected_id: Some(resource),
             admin_allowed: true,
         })
@@ -259,7 +259,7 @@ async fn deselection_cannot_use_stale_policy_owner_when_idp_binding_is_unavailab
         Path((
             device,
             app,
-            of_model::server::device::device_selection::SelectionKind::Database,
+            of_model::server::device::device_selection::SelectionKind::Sql,
             resource,
         )),
         DeviceAuthorization::new(owner, app),

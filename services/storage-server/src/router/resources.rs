@@ -26,6 +26,7 @@ use of_model::idp::contract::permission_evaluation::{
 };
 use of_model::storage::database_resource::DatabaseId;
 use of_model::storage::database_resource::DatabaseResource;
+use of_model::storage::resource_catalog::ResourceKind;
 use storage_service::scoped_file_system::ScopedFileSystemRuntime;
 
 use crate::router::{
@@ -36,6 +37,8 @@ use crate::router::{
     },
 };
 
+#[path = "kv.rs"]
+pub(super) mod kv;
 #[path = "sql.rs"]
 pub mod sql;
 
@@ -121,6 +124,9 @@ pub fn resource_router(
     };
     let mut router = Router::new()
         .route("/storage/catalog/resources", get(list_storage_inventory))
+        .route("/storage/kv/create", post(kv::create_kv))
+        .route("/storage/kv", get(kv::list_kv))
+        .route("/storage/kv/{id}", get(kv::get_kv).delete(kv::delete_kv))
         .route("/storage/databases/ensure", post(ensure_database))
         .route(
             "/storage/databases/by-creation-key",
@@ -371,29 +377,26 @@ pub async fn list_storage_inventory(
         user_sub: query.user_id.to_string(),
         application_id: query.application_id,
     };
-    let mut resources = state
+    let databases = state
         .databases
         .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .inventory(&scope)
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .into_iter()
-        .map(|(resource, kv_enabled)| StorageInventoryEntry {
-            id: resource.id.to_string(),
-            name: resource.name,
-            resource_type: "sql",
-            capabilities: if kv_enabled == Some(true) {
-                vec!["sql", "kv"]
-            } else {
-                vec!["sql"]
-            },
-            kv_status: Some(match kv_enabled {
-                Some(true) => "available",
-                Some(false) => "not_enabled",
-                None => "unknown",
-            }),
-        })
-        .collect::<Vec<_>>();
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut resources = Vec::new();
+    for (kind, catalog) in [
+        (ResourceKind::Sql, databases.list(&scope)),
+        (ResourceKind::Kv, databases.list_kv(&scope)),
+    ] {
+        resources.extend(
+            catalog
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                .into_iter()
+                .map(|resource| StorageInventoryEntry {
+                    id: resource.id.to_string(),
+                    name: resource.name,
+                    resource_type: kind,
+                }),
+        );
+    }
     resources.extend(
         state
             .file_systems
@@ -406,15 +409,13 @@ pub async fn list_storage_inventory(
             .map(|resource| StorageInventoryEntry {
                 id: resource.id.as_uuid().to_string(),
                 name: resource.name,
-                resource_type: "filesystem",
-                capabilities: vec!["filesystem"],
-                kv_status: None,
+                resource_type: ResourceKind::FileSystem,
             }),
     );
     resources.sort_by(|left, right| {
         left.id
             .cmp(&right.id)
-            .then_with(|| left.resource_type.cmp(right.resource_type))
+            .then_with(|| left.resource_type.cmp(&right.resource_type))
     });
     let still_allowed = management
         .evaluate_permission(&PermissionEvaluationRequest {

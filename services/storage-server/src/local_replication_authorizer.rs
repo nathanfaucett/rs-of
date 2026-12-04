@@ -277,7 +277,7 @@ impl LocalReplicationAuthorizer {
 }
 
 fn valid_resource(resource: &SelectedResource) -> bool {
-    matches!(resource.kind.as_str(), "database" | "filesystem")
+    matches!(resource.kind.as_str(), "sql" | "kv" | "filesystem")
         && [
             &resource.owner_subject,
             &resource.application_id,
@@ -304,7 +304,7 @@ mod tests {
         let local = iroh::SecretKey::generate().public();
         let remote = iroh::SecretKey::generate().public();
         let owner = Id::now_v7().to_string();
-        for kind in ["database", "filesystem"] {
+        for kind in ["sql", "kv", "filesystem"] {
             let resource = SelectedResource {
                 owner_subject: owner.clone(),
                 application_id: Id::now_v7().to_string(),
@@ -383,7 +383,7 @@ mod tests {
         let resource = SelectedResource {
             owner_subject: Id::now_v7().to_string(),
             application_id: Id::now_v7().to_string(),
-            kind: "database".into(),
+            kind: "sql".into(),
             resource_id: Id::now_v7().to_string(),
         };
         let selected = resource.clone();

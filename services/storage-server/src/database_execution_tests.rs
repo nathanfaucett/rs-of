@@ -21,6 +21,7 @@ struct Fixture {
     databases: [Arc<ofdb_sql::Database>; 2],
     kv: [Arc<ofdb_kv::Database>; 2],
     resource: SelectedResource,
+    kv_resource: SelectedResource,
     _directory: TestDirectory,
 }
 async fn open_database_owner(node: &DomainNode, shared: bool) -> Arc<DatabaseRuntime> {
@@ -65,22 +66,29 @@ impl Fixture {
             .open_selected(&scope, catalog.id)
             .expect("selected resource")
             .expect("right database");
+        let kv_id = of_model::storage::database_resource::DatabaseId::now_v7();
         let kv = [
-            left.open_kv_selected(&scope, catalog.id)
+            left.open_kv_selected(&scope, kv_id)
                 .expect("left KV")
                 .expect("KV"),
             right
-                .open_kv_selected(&scope, catalog.id)
+                .open_kv_selected(&scope, kv_id)
                 .expect("right KV")
                 .expect("KV"),
         ];
         let resource = SelectedResource {
             owner_subject: scope.owner_subject,
             application_id: scope.application_id.to_string(),
-            kind: "database".into(),
+            kind: "sql".into(),
             resource_id: catalog.id.to_string(),
         };
+        let kv_resource = SelectedResource {
+            kind: "kv".into(),
+            resource_id: kv_id.to_string(),
+            ..resource.clone()
+        };
         nodes[0].select(&resource).await;
+        nodes[0].select(&kv_resource).await;
         nodes[1]
             .management
             .import_history(
@@ -99,35 +107,39 @@ impl Fixture {
             databases: [a, b],
             kv,
             resource,
+            kv_resource,
             _directory: directory,
         }
     }
     fn authorize(&self, side: usize) -> FrameAuthorizer {
+        self.authorize_kind(side, &self.resource)
+    }
+    fn authorize_kind(&self, side: usize, resource: &SelectedResource) -> FrameAuthorizer {
         let owner = self.nodes[side].authorizer();
         let local = self.peers.ids()[side];
         let remote = self.peers.connections[side].remote_id();
-        let resource = self.resource.clone();
+        let resource = resource.clone();
         Arc::new(move || {
             let owner = owner.clone();
             let resource = resource.clone();
             Box::pin(async move { owner.authorize(local, remote, &resource).await })
         })
     }
-    async fn transports(&self) -> [AuthorizedTransport; 2] {
+    async fn transports(&self, resource: &SelectedResource) -> [AuthorizedTransport; 2] {
         let [left, right] = self.peers.streams().await;
         [
             AuthorizedTransport {
                 transport: left,
-                authorize: self.authorize(0),
+                authorize: self.authorize_kind(0, resource),
             },
             AuthorizedTransport {
                 transport: right,
-                authorize: self.authorize(1),
+                authorize: self.authorize_kind(1, resource),
             },
         ]
     }
     async fn sync_sql(&self, role: ofdb_sql::history::SyncRole) {
-        let [mut source, mut target] = self.transports().await;
+        let [mut source, mut target] = self.transports(&self.resource).await;
         let config = ofdb_sql::history::SessionConfig::default();
         let (a, b) = tokio::join!(
             Box::pin(self.databases[0].exchange_resource_history(
@@ -149,7 +161,7 @@ impl Fixture {
         b.expect("authorized target SQL sync");
     }
     async fn retry_kv(&self, receiver_role: ofdb_kv::history::SyncRole) {
-        let [mut left, mut right] = self.transports().await;
+        let [mut left, mut right] = self.transports(&self.kv_resource).await;
         let config = ofdb_kv::history::Config {
             max_snapshots_per_batch: 1,
             ..Default::default()
@@ -162,10 +174,13 @@ impl Fixture {
         };
         let (a, b) = tokio::join!(
             self.kv[0].exchange_history(&mut left_kv, opposite(receiver_role), config, || {
-                check_apply(self.authorize(0), CancellationToken::new())
+                check_apply(
+                    self.authorize_kind(0, &self.kv_resource),
+                    CancellationToken::new(),
+                )
             }),
             self.kv[1].exchange_history(&mut right_kv, receiver_role, config, || check_apply(
-                self.authorize(1),
+                self.authorize_kind(1, &self.kv_resource),
                 CancellationToken::new()
             )),
         );
@@ -210,19 +225,9 @@ async fn production_session_claim(
     source: usize,
     resource: &SelectedResource,
 ) -> std::io::Result<()> {
-    tokio::try_join!(
-        production_phase(fixture, source, resource, super::DatabasePhase::Sql),
-        production_phase(fixture, source, resource, super::DatabasePhase::Kv)
-    )?;
-    Ok(())
-}
-
-async fn production_phase(
-    fixture: &Fixture,
-    source: usize,
-    resource: &SelectedResource,
-    phase: super::DatabasePhase,
-) -> std::io::Result<()> {
+    let descriptor = super::descriptor(resource).expect("database descriptor");
+    let kind = descriptor.kind;
+    let authorize = fixture.authorize_kind(source, resource);
     let (mut send, mut recv) = fixture.peers.connections[source]
         .open_bi()
         .await
@@ -233,8 +238,7 @@ async fn production_phase(
     super::write_frame(
         &mut send,
         &serde_json::to_vec(&super::DatabaseSyncHandshake {
-            phase,
-            resource: super::descriptor(resource),
+            resource: descriptor,
             deleted: false,
         })
         .map_err(std::io::Error::other)?,
@@ -245,28 +249,28 @@ async fn production_phase(
     }
     let mut transport = AuthorizedTransport {
         transport: db::database_transport::DatabaseTransport::new(send, recv),
-        authorize: fixture.authorize(source),
+        authorize: authorize.clone(),
     };
-    match phase {
-        super::DatabasePhase::Sql => fixture.databases[source]
+    match kind {
+        super::DatabaseKind::Sql => fixture.databases[source]
             .exchange_resource_history(
                 &mut transport,
                 &ofdb_sql::history::SessionConfig::default(),
                 ofdb_sql::history::SyncRole::Initiator,
                 fixture.nodes[source].root.join("staging"),
-                || check_apply(fixture.authorize(source), CancellationToken::new()),
+                || check_apply(authorize.clone(), CancellationToken::new()),
             )
             .await
             .map(|_| ())
             .map_err(super::sql_sync_error),
-        super::DatabasePhase::Kv => fixture.kv[source]
+        super::DatabaseKind::Kv => fixture.kv[source]
             .exchange_history(
                 &mut KvAuthorizedTransport {
                     transport: &mut transport,
                 },
                 ofdb_kv::history::SyncRole::Initiator,
                 ofdb_kv::history::Config::default(),
-                || check_apply(fixture.authorize(source), CancellationToken::new()),
+                || check_apply(authorize.clone(), CancellationToken::new()),
             )
             .await
             .map_err(super::kv_sync_error),
@@ -299,17 +303,16 @@ async fn assert_native_replica_workflow(shared: bool) {
         fixture.kv[1].client().set("from-right", ofdb_kv::Value::Text("device-right-retained-KV".into()), None).await.expect("local right KV write");
         eprintln!("DATA: first selected session");
         production_session(&fixture).await.expect("actual handler allows locally selected resource without remote authority");
-        eprintln!("DATA: initial SQL/KV session completed");
+        assert!(fixture.kv[0].client().get("from-right").await.expect("read KV").is_none());
         let (mut stalled_send, mut stalled_recv) = fixture.peers.connections[0].open_bi().await.expect("stalled SQL stream");
         stalled_send.write_all(&[crate::data_protocol::DATABASE_STREAM_KIND]).await.expect("database stream kind");
         super::write_frame(&mut stalled_send, &serde_json::to_vec(&super::DatabaseSyncHandshake {
-            phase: super::DatabasePhase::Sql,
-            resource: super::descriptor(&fixture.resource),
+            resource: super::descriptor(&fixture.resource).expect("SQL descriptor"),
             deleted: false,
         }).expect("SQL handshake")).await.expect("send SQL handshake");
         assert_eq!(super::read_frame(&mut stalled_recv, 4096).await.expect("SQL admitted"), b"OK");
         fixture.kv[0].client().set("independent", ofdb_kv::Value::Integer(42), None).await.expect("KV write while SQL is stalled");
-        tokio::time::timeout(std::time::Duration::from_secs(10), production_phase(&fixture, 0, &fixture.resource, super::DatabasePhase::Kv))
+        tokio::time::timeout(std::time::Duration::from_secs(10), production_session_claim(&fixture, 0, &fixture.kv_resource))
             .await.expect("KV cannot wait for stalled SQL").expect("independent KV transfer");
         assert_eq!(fixture.kv[1].client().get("independent").await.expect("replicated KV"), Some(ofdb_kv::Value::Integer(42)));
         assert_eq!(fixture.kv[0].client().get("from-right").await.expect("reverse KV"), Some(ofdb_kv::Value::Text("device-right-retained-KV".into())));
@@ -332,34 +335,53 @@ async fn assert_native_replica_workflow(shared: bool) {
             resource_id: unregistered.id.to_string(),
             ..fixture.resource.clone()
         };
-        assert!(production_phase(&fixture, 0, &selected, super::DatabasePhase::Kv).await.is_err(), "an unselected Resource cannot open KV");
         for node in &fixture.nodes {
             node.select(&selected).await;
         }
         let receiver = &fixture.runtimes[1];
+        let unselected_kv = SelectedResource { kind: "kv".into(), ..selected.clone() };
+        assert!(production_session_claim(&fixture, 0, &unselected_kv).await.is_err(), "SQL selection cannot authorize the same ID as KV");
+        assert!(receiver.get_kv(&scope, unregistered.id).expect("KV catalog lookup").is_none());
         assert!(receiver.get(&scope, unregistered.id).expect("receiver lookup").is_none());
         assert!(!receiver.is_tombstoned(&scope, unregistered.id).expect("receiver lifecycle"));
         assert!(fixture.runtimes[0].delete(&scope, unregistered.id).expect("source deletion"));
         let (mut send, mut recv) = fixture.peers.connections[0].open_bi().await.expect("deletion stream");
         send.write_all(&[crate::data_protocol::DATABASE_STREAM_KIND]).await.expect("database stream kind");
         super::write_frame(&mut send, &serde_json::to_vec(&super::DatabaseSyncHandshake {
-            phase: super::DatabasePhase::Sql,
-            resource: super::descriptor(&selected),
+            resource: super::descriptor(&selected).expect("SQL descriptor"),
             deleted: true,
         }).expect("deletion handshake")).await.expect("send deletion");
         assert_eq!(super::read_frame(&mut recv, 4096).await.expect("deletion acknowledged"), b"OK");
         assert!(receiver.is_tombstoned(&scope, unregistered.id).expect("learned deletion"));
         assert!(receiver.open_existing(&scope, unregistered.id).expect("lookup deleted Resource").is_none());
         assert!(receiver.open_selected(&scope, unregistered.id).expect("deny SQL provisioning").is_none());
-        assert!(receiver.open_kv_selected(&scope, unregistered.id).expect("deny KV provisioning").is_none());
+        assert!(!receiver.is_kv_tombstoned(&scope, unregistered.id).expect("SQL deletion did not tombstone KV"));
         drop(send);
         drop(recv);
         let id = fixture.resource.resource_id.parse().expect("Resource ID");
+        let same_id_kv = SelectedResource { kind: "kv".into(), ..fixture.resource.clone() };
+        for node in &fixture.nodes {
+            node.select(&same_id_kv).await;
+        }
+        let (mut send, mut recv) = fixture.peers.connections[0].open_bi().await.expect("KV deletion stream");
+        send.write_all(&[crate::data_protocol::DATABASE_STREAM_KIND]).await.expect("database stream kind");
+        super::write_frame(&mut send, &serde_json::to_vec(&super::DatabaseSyncHandshake {
+            resource: super::descriptor(&same_id_kv).expect("KV descriptor"),
+            deleted: true,
+        }).expect("KV deletion handshake")).await.expect("send KV deletion");
+        assert_eq!(super::read_frame(&mut recv, 4096).await.expect("KV deletion acknowledged"), b"OK");
+        assert!(receiver.is_kv_tombstoned(&scope, id).expect("learned KV deletion"));
+        assert!(receiver.open_kv_selected(&scope, id).expect("KV copy lookup").is_none());
+        assert!(receiver.get(&scope, id).expect("SQL lookup").is_some());
+        drop(send);
+        drop(recv);
+        let kv_id = fixture.kv_resource.resource_id.parse().expect("KV Resource ID");
         for node in &fixture.nodes {
             let namespace = node.root.join("replicas/databases").join(&scope.owner_subject).join(scope.application_id.to_string());
             assert!(namespace.join(format!("{id}.redb")).is_file());
-            assert!(namespace.join(format!("{id}.kv.redb")).is_file());
-            assert!(!namespace.join(format!("{}.kv.redb", unregistered.id)).exists());
+            assert!(namespace.join(format!("{kv_id}.kv.redb")).is_file());
+            assert!(!namespace.join(format!("{id}.kv.redb")).exists());
+            assert!(!namespace.join(format!("{kv_id}.redb")).exists());
         }
         cancellation.cancel(); task.await.expect("DATA handler joins").expect("clean handler shutdown");
         let Fixture { peers, nodes, runtimes, databases, kv, _directory, .. } = fixture;
@@ -371,7 +393,7 @@ async fn assert_native_replica_workflow(shared: bool) {
             let runtime = open_database_owner(node, shared).await;
             let sql = runtime.open_existing(&scope, id).expect("reopen SQL Replica").expect("SQL owner");
             assert_eq!(values(&sql).await, [ofdb_sql::Value::Text("denied".into()), ofdb_sql::Value::Text("kept".into())]);
-            let kv = runtime.open_kv_selected(&scope, id).expect("reopen KV Replica").expect("KV owner");
+            let kv = runtime.open_kv_existing(&scope, kv_id).expect("reopen KV Replica").expect("KV owner");
             assert_eq!(kv.client().get("independent").await.expect("read retained pull"), Some(ofdb_kv::Value::Integer(42)));
             assert_eq!(kv.client().get("from-right").await.expect("read retained push"), Some(ofdb_kv::Value::Text("device-right-retained-KV".into())));
             drop(kv);
@@ -434,7 +456,7 @@ async fn delayed_http_policy_cannot_release_database_frame_after_local_denial() 
                 Server::new(fixture.peers.endpoints[0].clone(), { let peers = EndpointIdStore::default(); peers.add(fixture.peers.ids()[1]); peers }),
                 policy, fixture.runtimes[0].clone(), fixture.nodes[0].root.join("staging"), cancellation.clone(),
             );
-            let resource = super::descriptor(&fixture.resource);
+            let resource = super::descriptor(&fixture.resource).expect("SQL descriptor");
             let connection = fixture.peers.connections[0].clone();
             let authorize: FrameAuthorizer = Arc::new(move || {
                 let handler = handler.clone(); let resource = resource.clone(); let connection = connection.clone();
@@ -452,7 +474,7 @@ async fn delayed_http_policy_cannot_release_database_frame_after_local_denial() 
             };
             let id = fixture.resource.resource_id.parse().expect("database ID");
             match denial {
-                "resource" => fixture.runtimes[0].remove_local_copy(&scope, id).await.expect("retire database and KV copy"),
+                "resource" => fixture.runtimes[0].remove_local_copy(&scope, id).await.expect("retire SQL copy"),
                 "owner" => fixture.runtimes[0].remove_owner_copies(&scope.owner_subject).await.expect("retire owner copies"),
                 _ => cancellation.cancel(),
             }
@@ -529,7 +551,7 @@ async fn real_production_database_retirement_denies_existing_connection_with_sel
         fixture.runtimes[1]
             .remove_local_copy(&scope, id)
             .await
-            .expect("both owner retirement phases complete");
+            .expect("SQL copy retirement completes");
         assert!(
             production_session(&fixture).await.is_err(),
             "pending cleanup denies DATA even with unchanged allowed selections"
@@ -575,7 +597,8 @@ async fn real_production_database_admission_checks_identity_both_selections_and_
             let connection = fixture.peers.connections[receiver].clone();
             let task = tokio::spawn(async move { handler.accept(connection).await });
 
-            production_session_claim(&fixture, source, &fixture.resource).await.expect("current native state permits SQL/KV with remote HTTP services unreachable");
+            production_session_claim(&fixture, source, &fixture.resource).await.expect("current native state permits SQL without HTTP");
+            production_session_claim(&fixture, source, &fixture.kv_resource).await.expect("current native state permits KV without HTTP");
             eprintln!("admission receiver {receiver}: positive {:?}", started.elapsed());
             for field in 0..3 {
                 let mut claimed = fixture.resource.clone();
@@ -589,7 +612,7 @@ async fn real_production_database_admission_checks_identity_both_selections_and_
                 let resource_id: Id = fixture.resource.resource_id.parse().expect("database ID");
                 let owner = &fixture.resource.owner_subject;
                 let policies = device_service::ofdb::DbSelectionPolicyRepo::new(peer.management.client());
-                assert!(policies.deselect_resource_owned(peer.devices[device], owner, application_id, "database", resource_id).await.expect("exact Device deselection"));
+                assert!(policies.deselect_resource_owned(peer.devices[device], owner, application_id, "sql", resource_id).await.expect("exact Device deselection"));
                 assert!(fixture.authorize(receiver)().await, "receiver has not learned deselection yet");
                 node.management.import_history(peer.management.export_history().await.expect("deselection history")).await.expect("learn deselection on receiver");
                 assert!(!fixture.authorize(receiver)().await, "receiver denies the learned deselection");
@@ -686,7 +709,8 @@ async fn real_selected_sql_and_kv_queued_payloads_recheck_native_sender_policy_o
                     sql(&fixture.databases[sender], "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('source')").await;
                 }
                 let manifest = fixture.databases[receiver].history_manifest().await.expect("recipient baseline");
-                let [left, right] = fixture.transports().await;
+                let resource = if kv { &fixture.kv_resource } else { &fixture.resource };
+                let [left, right] = fixture.transports(resource).await;
                 let (source, mut target) = if sender == 0 { (left, right) } else { (right, left) };
                 let gate = Gate::default();
                 let mut source = QueuedPayload { transport: source, gate: gate.clone(), paused: false };
@@ -694,8 +718,8 @@ async fn real_selected_sql_and_kv_queued_payloads_recheck_native_sender_policy_o
                     if kv {
                         let source_role = if sender == 0 { ofdb_kv::history::SyncRole::Initiator } else { ofdb_kv::history::SyncRole::Responder };
                         let (a, b) = tokio::join!(
-                            async { let result = fixture.kv[sender].exchange_history(&mut source, source_role, ofdb_kv::history::Config::default(), || check_apply(fixture.authorize(sender), CancellationToken::new())).await; drop(source); result },
-                            async { let result = fixture.kv[receiver].exchange_history(&mut KvAuthorizedTransport { transport: &mut target }, opposite(source_role), ofdb_kv::history::Config::default(), || check_apply(fixture.authorize(receiver), CancellationToken::new())).await; drop(target); result },
+                            async { let result = fixture.kv[sender].exchange_history(&mut source, source_role, ofdb_kv::history::Config::default(), || check_apply(fixture.authorize_kind(sender, resource), CancellationToken::new())).await; drop(source); result },
+                            async { let result = fixture.kv[receiver].exchange_history(&mut KvAuthorizedTransport { transport: &mut target }, opposite(source_role), ofdb_kv::history::Config::default(), || check_apply(fixture.authorize_kind(receiver, resource), CancellationToken::new())).await; drop(target); result },
                         );
                         assert!(matches!(a, Err(ofdb_kv::history::Error::Transport(ref error)) if error.kind() == std::io::ErrorKind::PermissionDenied), "native sender denies its already-prepared KV payload: {a:?}");
                         assert!(b.is_err());
@@ -703,8 +727,8 @@ async fn real_selected_sql_and_kv_queued_payloads_recheck_native_sender_policy_o
                         let source_role = if sender == 0 { ofdb_sql::history::SyncRole::Initiator } else { ofdb_sql::history::SyncRole::Responder };
                         let config = ofdb_sql::history::SessionConfig::default();
                         let (a, b) = tokio::join!(
-                            async { let result = fixture.databases[sender].exchange_resource_history(&mut source, &config, source_role, fixture.nodes[sender].root.join("staging"), || check_apply(fixture.authorize(sender), CancellationToken::new())).await; drop(source); result },
-                            async { let result = fixture.databases[receiver].exchange_resource_history(&mut target, &config, sql_opposite(source_role), fixture.nodes[receiver].root.join("staging"), || check_apply(fixture.authorize(receiver), CancellationToken::new())).await; drop(target); result },
+                            async { let result = fixture.databases[sender].exchange_resource_history(&mut source, &config, source_role, fixture.nodes[sender].root.join("staging"), || check_apply(fixture.authorize_kind(sender, resource), CancellationToken::new())).await; drop(source); result },
+                            async { let result = fixture.databases[receiver].exchange_resource_history(&mut target, &config, sql_opposite(source_role), fixture.nodes[receiver].root.join("staging"), || check_apply(fixture.authorize_kind(receiver, resource), CancellationToken::new())).await; drop(target); result },
                         );
                         assert!(matches!(a, Err(ofdb_sql::history::SyncError::Transport(ref error)) if error.kind() == std::io::ErrorKind::PermissionDenied), "native sender denies its already-prepared SQL payload: {a:?}");
                         b.unwrap_err();
@@ -714,7 +738,7 @@ async fn real_selected_sql_and_kv_queued_payloads_recheck_native_sender_policy_o
                 assert_eq!(fixture.databases[receiver].history_manifest().await.expect("no SQL import before release"), manifest);
                 assert_eq!(fixture.kv[receiver].client().scan_all().await.expect("no KV import before release"), [] as [(std::string::String, ofdb_kv::Value); 0]);
                 fixture.nodes[sender].restrict(if kv { sender } else { receiver }, false).await;
-                assert!(fixture.authorize(receiver)().await, "independent recipient still permits its own local view");
+                assert!(fixture.authorize_kind(receiver, resource)().await, "independent recipient still permits its own local view");
                 gate.release(); run.await;
                 assert_eq!(fixture.databases[receiver].history_manifest().await.expect("denied SQL payload absent"), manifest);
                 assert_eq!(fixture.kv[receiver].client().scan_all().await.expect("denied KV payload absent"), [] as [(std::string::String, ofdb_kv::Value); 0]);
@@ -804,7 +828,7 @@ async fn real_selected_sql_denies_received_apply_and_retries_on_existing_connect
             fixture.sync_sql(role).await;
             eprintln!("SQL {role:?}: baseline synchronized {:?}", started.elapsed());
             sql(&fixture.databases[0], "INSERT INTO documents (value) VALUES ('denied')").await;
-            let [mut source, mut target] = fixture.transports().await;
+            let [mut source, mut target] = fixture.transports(&fixture.resource).await;
             let gate = Gate::default(); let hook_gate = gate.clone();
             let authorize = fixture.authorize(1);
             let config = ofdb_sql::history::SessionConfig::default();
@@ -854,16 +878,16 @@ async fn real_selected_kv_first_commit_survives_learned_denial_and_same_connecti
                 let mut fixture = Fixture::new().await;
                 for (key, value) in [("a", 1), ("b", 2), ("c", 3)] { fixture.kv[0].client().set(key, ofdb_kv::Value::Integer(value), None).await.expect("source write"); }
                 let config = ofdb_kv::history::Config { max_snapshots_per_batch: 1, ..Default::default() };
-                let [mut source, mut target] = fixture.transports().await;
+                let [mut source, mut target] = fixture.transports(&fixture.kv_resource).await;
                 let gate = Gate::default();
                 let hook_gate = gate.clone();
-                let target_authorize = fixture.authorize(1);
+                let target_authorize = fixture.authorize_kind(1, &fixture.kv_resource);
                 let mut calls = 0;
                 let mut run = Box::pin(async {
                     tokio::join!(
                         async {
                             let mut source_kv = KvAuthorizedTransport { transport: &mut source };
-                            let result = fixture.kv[0].exchange_history(&mut source_kv, opposite(role), config, || check_apply(fixture.authorize(0), CancellationToken::new())).await;
+                            let result = fixture.kv[0].exchange_history(&mut source_kv, opposite(role), config, || check_apply(fixture.authorize_kind(0, &fixture.kv_resource), CancellationToken::new())).await;
                             drop(source_kv); drop(source); result
                         },
                         async {
@@ -882,7 +906,7 @@ async fn real_selected_kv_first_commit_survives_learned_denial_and_same_connecti
                 // The pre-commit guard holds the KV writer; observe retained commits after rollback.
                 eprintln!("KV: second batch blocked before commit, learning denial");
                 fixture.nodes[1].restrict(device, false).await;
-                assert!(fixture.authorize(0)().await, "independent source Node still has its earlier locally trusted view");
+                assert!(fixture.authorize_kind(0, &fixture.kv_resource)().await, "independent source Node still has its earlier locally trusted view");
                 gate.release();
                 let (_, result) = run.await;
                 eprintln!("KV: denied session ended: {result:?}");

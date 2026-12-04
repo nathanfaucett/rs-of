@@ -22,7 +22,6 @@ struct CatalogRecord {
     resource: DatabaseResource,
     deleted: bool,
     initializing: bool,
-    kv_enabled: Option<bool>,
 }
 
 #[derive(Default)]
@@ -30,8 +29,24 @@ struct Catalog {
     records: BTreeMap<DatabaseId, CatalogRecord>,
 }
 
+#[derive(Clone, Copy)]
+enum CatalogTable {
+    Sql,
+    Kv,
+}
+
+impl CatalogTable {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Sql => "databases",
+            Self::Kv => "kv_databases",
+        }
+    }
+}
+
 pub struct DatabaseCatalog {
     client: Client,
+    table: CatalogTable,
     lock: Mutex<()>,
 }
 
@@ -70,6 +85,17 @@ impl DatabaseCatalog {
     pub const fn with_client(client: Client) -> Self {
         Self {
             client,
+            table: CatalogTable::Sql,
+            lock: Mutex::new(()),
+        }
+    }
+
+    /// Uses the independent KV catalog in the same Storage host.
+    #[must_use]
+    pub fn kv(&self) -> Self {
+        Self {
+            client: self.client.clone(),
+            table: CatalogTable::Kv,
             lock: Mutex::new(()),
         }
     }
@@ -93,6 +119,7 @@ impl DatabaseCatalog {
             .map_err(|_error| io::Error::other("database catalog lock poisoned"))?;
         sql_catalog::edit(
             &self.client,
+            self.table.name(),
             scope.user_sub(),
             scope.application_id(),
             write,
@@ -102,7 +129,7 @@ impl DatabaseCatalog {
 
     pub(crate) fn owner_resources(&self, owner: &str) -> io::Result<Vec<(Id, DatabaseId)>> {
         validate_subject(owner)?;
-        sql_catalog::owner_resources(&self.client, owner)
+        sql_catalog::owner_resources(&self.client, self.table.name(), owner)
     }
 
     /// Creates a database Resource in `scope`.
@@ -126,7 +153,6 @@ impl DatabaseCatalog {
                     resource: resource.clone(),
                     deleted: false,
                     initializing: false,
-                    kv_enabled: Some(false),
                 },
             );
             Ok(resource)
@@ -139,7 +165,15 @@ impl DatabaseCatalog {
         key: &str,
         name: Option<String>,
     ) -> io::Result<(DatabaseResource, bool)> {
-        let id = creation_id(scope, key)?;
+        let id = match self.table {
+            CatalogTable::Sql => creation_id(scope, key)?,
+            CatalogTable::Kv => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "creation keys are SQL only",
+                ));
+            }
+        };
         self.with_catalog(scope, true, |catalog| {
             if let Some(record) = catalog.records.get(&id) {
                 if record.deleted {
@@ -157,7 +191,6 @@ impl DatabaseCatalog {
                     resource: resource.clone(),
                     deleted: false,
                     initializing: true,
-                    kv_enabled: Some(false),
                 },
             );
             Ok((resource, true))
@@ -177,33 +210,6 @@ impl DatabaseCatalog {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "database not found"))?;
             record.initializing = false;
             Ok(())
-        })
-    }
-
-    pub fn confirm_kv<S: StorageNamespace>(&self, scope: &S, id: DatabaseId) -> io::Result<()> {
-        self.with_catalog(scope, true, |catalog| {
-            let record = catalog
-                .records
-                .get_mut(&id)
-                .filter(|record| !record.deleted);
-            if let Some(record) = record {
-                record.kv_enabled = Some(true);
-            }
-            Ok(())
-        })
-    }
-
-    pub fn inventory<S: StorageNamespace>(
-        &self,
-        scope: &S,
-    ) -> io::Result<Vec<(DatabaseResource, Option<bool>)>> {
-        self.with_catalog(scope, false, |catalog| {
-            Ok(catalog
-                .records
-                .values()
-                .filter(|record| !record.deleted && !record.initializing)
-                .map(|record| (record.resource.clone(), record.kv_enabled))
-                .collect())
         })
     }
 
@@ -245,7 +251,6 @@ impl DatabaseCatalog {
                     resource,
                     deleted: false,
                     initializing: false,
-                    kv_enabled: None,
                 },
             );
             Ok(true)
@@ -289,7 +294,15 @@ impl DatabaseCatalog {
         scope: &S,
         key: &str,
     ) -> io::Result<Option<DatabaseResource>> {
-        let id = creation_id(scope, key)?;
+        let id = match self.table {
+            CatalogTable::Sql => creation_id(scope, key)?,
+            CatalogTable::Kv => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "creation keys are SQL only",
+                ));
+            }
+        };
         self.with_catalog(scope, false, |catalog| match catalog.records.get(&id) {
             Some(record) if !record.deleted && record.initializing => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -341,7 +354,6 @@ impl DatabaseCatalog {
                 resource: DatabaseResource { id, name: None },
                 deleted: true,
                 initializing: false,
-                kv_enabled: None,
             });
             record.deleted = true;
             Ok(())
@@ -381,7 +393,11 @@ impl ResourceCatalog for DatabaseCatalog {
         namespace: &dyn StorageNamespace,
         resource: &ResourceIdentity,
     ) -> Result<bool, String> {
-        if resource.kind != ResourceKind::Database {
+        let kind = match self.table {
+            CatalogTable::Sql => ResourceKind::Sql,
+            CatalogTable::Kv => ResourceKind::Kv,
+        };
+        if resource.kind != kind {
             return Ok(false);
         }
         let Ok(id) = resource.id.parse::<DatabaseId>() else {
@@ -505,7 +521,7 @@ mod tests {
             .expect("second resource is created");
         assert_ne!(first.id, second.id);
         let first_identity = ResourceIdentity {
-            kind: ResourceKind::Database,
+            kind: ResourceKind::Sql,
             id: first.id.to_string(),
         };
         assert!(

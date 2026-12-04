@@ -321,18 +321,24 @@ impl ReplicationHost {
             .selected_resources(local)
             .await
             .map_err(io::Error::other)?;
-        let databases = selected
-            .iter()
-            .filter(|resource| resource.kind == "database")
-            .filter_map(|resource| {
-                Some((
-                    resource.owner_subject.clone(),
-                    resource.application_id.parse().ok()?,
-                    resource.resource_id.parse().ok()?,
-                ))
-            })
-            .collect::<Vec<_>>();
-        self.databases.reconcile_selected_copies(&databases).await?;
+        for kind in ["sql", "kv"] {
+            let copies = selected
+                .iter()
+                .filter(|resource| resource.kind == kind)
+                .filter_map(|resource| {
+                    Some((
+                        resource.owner_subject.clone(),
+                        resource.application_id.parse().ok()?,
+                        resource.resource_id.parse().ok()?,
+                    ))
+                })
+                .collect::<Vec<_>>();
+            if kind == "sql" {
+                self.databases.reconcile_selected_copies(&copies).await?;
+            } else {
+                self.databases.reconcile_kv_selected_copies(&copies).await?;
+            }
+        }
         let filesystems = selected
             .iter()
             .filter(|resource| resource.kind == "filesystem")
@@ -358,20 +364,25 @@ impl ReplicationHost {
                     continue;
                 }
                 let scope = ResourceScope(resource);
-                let deleted = if resource.kind == "database" {
-                    self.databases.is_tombstoned(
+                let deleted = match resource.kind.as_str() {
+                    "sql" => self.databases.is_tombstoned(
                         &scope,
                         resource.resource_id.parse().map_err(io::Error::other)?,
-                    )?
-                } else {
-                    self.file_systems
+                    )?,
+                    "kv" => self.databases.is_kv_tombstoned(
+                        &scope,
+                        resource.resource_id.parse().map_err(io::Error::other)?,
+                    )?,
+                    "filesystem" => self
+                        .file_systems
                         .is_tombstoned(
                             &scope,
                             file_system::FileSystemId::parse(&resource.resource_id)
                                 .map_err(io::Error::other)?,
                         )
                         .await
-                        .map_err(io::Error::other)?
+                        .map_err(io::Error::other)?,
+                    _ => continue,
                 };
                 if resource.kind == "filesystem"
                     && !deleted
@@ -446,23 +457,23 @@ impl ReplicationHost {
         resource: SelectedResource,
         deleted: bool,
     ) -> bool {
-        let mut subscription = if resource.kind == "database" && !deleted {
-            self.database
-                .sync_changes(&crate::database_protocol::descriptor(&resource))
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
+        let database = crate::database_protocol::descriptor(&resource);
+        let mut subscription = database
+            .as_ref()
+            .filter(|_| !deleted)
+            .and_then(|descriptor| self.database.sync_changes(descriptor).ok().flatten());
         let mut retry = Duration::from_millis(100);
         loop {
-            let result = if resource.kind == "database" {
-                let descriptor = crate::database_protocol::descriptor(&resource);
-                self.database.synchronize_peer(peer, descriptor).await
-            } else {
+            let result = if let Some(descriptor) = &database {
+                self.database
+                    .synchronize_peer(peer, descriptor.clone())
+                    .await
+            } else if resource.kind == "filesystem" {
                 self.file_system
                     .synchronize_peer(peer, crate::storage_protocol::descriptor(&resource))
                     .await
+            } else {
+                return false;
             };
             if result.is_ok() && deleted {
                 return true;

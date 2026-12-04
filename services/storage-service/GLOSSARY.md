@@ -1,7 +1,7 @@
 # Storage glossary
 
 **Storage Resource**:
-A database or filesystem with a stable, kind-specific identity in one `(User subject, Application)` namespace.
+A SQL database, KV database, or filesystem with a stable, kind-specific identity in one `(User subject, Application)` namespace.
 
 **Resource Namespace**:
 The `(User subject, Application)` boundary that contains a Resource. OAuth Clients of the same Application share a User's namespace; other subjects and Applications do not.
@@ -19,7 +19,7 @@ An IdP access token whose audience and actions authorize Storage API requests. I
 The stable identity of a filesystem Resource, independent of any local root path.
 
 **Database ID**:
-The stable identity of a database Resource, distinct from every Filesystem ID and control-plane record.
+The stable ID of a SQL or KV Resource. The Resource kind distinguishes the two catalogs.
 
 **Residency**:
 Device-local policy for filesystem content. Full retains local content; Passthrough retains metadata and requires an authorized Full peer for reads. Residency is not Resource Selection or synchronized ownership.

@@ -193,6 +193,7 @@ async fn seed(
         state.api_base_uri.trim_end_matches("/idp").to_owned() + "/storage",
         management_service::service::MANAGEMENT_APPLICATION_URI.into(),
         "storage:databases".into(),
+        "storage:kv".into(),
         "storage:filesystems".into(),
         "storage:sync".into(),
     ];

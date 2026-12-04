@@ -2105,7 +2105,7 @@ mod tests {
                 .contains(
                     &namespace,
                     &ResourceIdentity {
-                        kind: ResourceKind::Database,
+                        kind: ResourceKind::Sql,
                         id: identity.id.clone(),
                     },
                 )

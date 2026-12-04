@@ -126,7 +126,7 @@ async fn check_snapshot() {
             device_id: record.device.expect("provisioned Device"),
             owner_subject: record.user.to_string(),
             application_id: Some(application),
-            selected_kind: Some("database".into()),
+            selected_kind: Some("sql".into()),
             selected_id: Some(resource),
             admin_allowed: true,
         })

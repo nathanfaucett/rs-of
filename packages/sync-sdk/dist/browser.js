@@ -70,11 +70,11 @@ export class BrowserSyncSDK {
         this.databases.set(cacheKey, dbHandle);
         return dbHandle;
     }
-    /** Remote KV stores are not supported. */
+    /** Remote KV catalog access only. */
     kv = {
-        open: (storeId) => this.storageClient.openKvStore(storeId),
-        create: (name) => this.storageClient.createKvStore(name),
-        list: () => this.storageClient.listKvStores(),
+        open: (storeId, signal) => this.storageClient.openKvStore(storeId, signal),
+        create: (name, signal) => this.storageClient.createKvStore(name, signal),
+        list: (signal) => this.storageClient.listKvStores(signal),
     };
     /** Remote filesystem catalog access only. */
     fs = {

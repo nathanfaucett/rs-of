@@ -86,3 +86,28 @@ async fn cancellation_releases_pending_apply_authorization_without_a_timer() {
     cancellation.cancel();
     assert!(task.await.expect("join apply check").is_err());
 }
+
+#[test]
+fn handshake_requires_one_database_kind_and_rejects_legacy_phases() {
+    let mut handshake = serde_json::json!({
+        "resource": { "owner_subject": "owner", "application_id": "app", "database_id": "id" },
+        "deleted": false,
+    });
+    assert!(serde_json::from_value::<super::DatabaseSyncHandshake>(handshake.clone()).is_err());
+    for (wire_kind, expected) in [
+        ("sql", super::DatabaseKind::Sql),
+        ("kv", super::DatabaseKind::Kv),
+    ] {
+        handshake["resource"]["kind"] = wire_kind.into();
+        let decoded = serde_json::from_value::<super::DatabaseSyncHandshake>(handshake.clone())
+            .expect("typed database handshake");
+        assert_eq!(decoded.resource.kind, expected);
+    }
+    for invalid in ["database", "filesystem"] {
+        handshake["resource"]["kind"] = invalid.into();
+        assert!(serde_json::from_value::<super::DatabaseSyncHandshake>(handshake.clone()).is_err());
+    }
+    handshake["resource"]["kind"] = "sql".into();
+    handshake["phase"] = "kv".into();
+    assert!(serde_json::from_value::<super::DatabaseSyncHandshake>(handshake).is_err());
+}

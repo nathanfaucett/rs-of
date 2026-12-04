@@ -125,12 +125,11 @@ export declare class StorageClient {
     openSqlDatabase(databaseId: string): Promise<SqlDatabaseHandle>;
     listSqlDatabases(signal?: AbortSignal): Promise<DatabaseResource[]>;
     findSqlDatabaseByCreationKey(creationKey: string, signal?: AbortSignal): Promise<DatabaseResource | undefined>;
-    /** Remote KV stores are not supported. */
-    createKvStore(_name?: string): Promise<never>;
-    /** Remote KV stores are not supported. */
-    openKvStore(_storeId: string): Promise<never>;
-    /** Remote KV stores are not supported. */
-    listKvStores(_signal?: AbortSignal): Promise<never>;
+    createKvStore(name?: string, signal?: AbortSignal): Promise<DatabaseResource>;
+    /** Read KV catalog metadata without opening a content or sync session. */
+    openKvStore(storeId: string, signal?: AbortSignal): Promise<DatabaseDetailResponse>;
+    listKvStores(signal?: AbortSignal): Promise<DatabaseResource[]>;
+    deleteKvStore(storeId: string, signal?: AbortSignal): Promise<void>;
     createFilesystem(name?: string): Promise<FilesystemHandle>;
     openFilesystem(filesystemId: string): Promise<FilesystemHandle>;
     ensureDatabase(request: EnsureDatabaseRequest, signal?: AbortSignal): Promise<DatabaseResource>;

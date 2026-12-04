@@ -29,11 +29,12 @@ pub(crate) struct DatabaseResourceDescriptor {
     pub(crate) owner_subject: String,
     pub(crate) application_id: String,
     pub(crate) database_id: String,
+    pub(crate) kind: DatabaseKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DatabasePhase {
+pub enum DatabaseKind {
     Sql,
     Kv,
 }
@@ -41,7 +42,6 @@ pub enum DatabasePhase {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct DatabaseSyncHandshake {
-    phase: DatabasePhase,
     resource: DatabaseResourceDescriptor,
     deleted: bool,
 }
@@ -83,12 +83,20 @@ impl DatabaseProtocolHandler {
         peer: EndpointId,
         resource: DatabaseResourceDescriptor,
     ) -> io::Result<()> {
-        tokio::try_join!(
-            self.synchronize_phase(peer, resource.clone(), DatabasePhase::Sql),
-            self.synchronize_phase(peer, resource, DatabasePhase::Kv)
-        )?;
-        Ok(())
+        tokio::select! {
+            biased;
+            () = self.cancellation_token.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "database sync cancelled")),
+            result = async {
+                let permit = self.sessions.outbound(peer, &resource).await;
+                tokio::select! {
+                    biased;
+                    () = permit.cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "simultaneous database session yielded to lower-ID initiator")),
+                    result = self.synchronize_peer_active(peer, resource) => result,
+                }
+            } => result,
+        }
     }
+
     pub fn sync_changes(
         &self,
         resource: &DatabaseResourceDescriptor,
@@ -98,33 +106,17 @@ impl DatabaseProtocolHandler {
             application_id: resource.application_id.parse().map_err(io::Error::other)?,
         };
         let id = resource.database_id.parse().map_err(io::Error::other)?;
-        let Some(sql) = self.databases.open_selected(&scope, id)? else {
-            return Ok(None);
-        };
-        let kv = self
-            .databases
-            .open_kv_selected(&scope, id)?
-            .ok_or_else(|| io::Error::other("selected KV resource missing"))?;
-        Ok(Some(sql.sync_changes()?.merge(kv.sync_changes()?)))
-    }
-
-    async fn synchronize_phase(
-        &self,
-        peer: EndpointId,
-        resource: DatabaseResourceDescriptor,
-        phase: DatabasePhase,
-    ) -> io::Result<()> {
-        tokio::select! {
-            biased;
-            () = self.cancellation_token.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "database sync cancelled")),
-            result = async {
-                let permit = self.sessions.outbound(peer, &resource, phase).await;
-                tokio::select! {
-                    biased;
-                    () = permit.cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "simultaneous database session yielded to lower-ID initiator")),
-                    result = self.synchronize_peer_active(peer, resource, phase) => result,
-                }
-            } => result,
+        match resource.kind {
+            DatabaseKind::Sql => self
+                .databases
+                .open_selected(&scope, id)?
+                .map(|database| database.sync_changes())
+                .transpose(),
+            DatabaseKind::Kv => self
+                .databases
+                .open_kv_selected(&scope, id)?
+                .map(|database| database.sync_changes())
+                .transpose(),
         }
     }
 
@@ -132,7 +124,6 @@ impl DatabaseProtocolHandler {
         &self,
         peer: EndpointId,
         resource: DatabaseResourceDescriptor,
-        phase: DatabasePhase,
     ) -> io::Result<()> {
         let connection = self
             .server
@@ -148,7 +139,10 @@ impl DatabaseProtocolHandler {
             owner_subject: resource.owner_subject.clone(),
             application_id: resource.application_id.parse().map_err(io::Error::other)?,
         };
-        let deleted = self.databases.is_tombstoned(&namespace, database_id)?;
+        let deleted = match resource.kind {
+            DatabaseKind::Sql => self.databases.is_tombstoned(&namespace, database_id)?,
+            DatabaseKind::Kv => self.databases.is_kv_tombstoned(&namespace, database_id)?,
+        };
         let (mut send, mut recv) = connection.open_bi().await.map_err(io::Error::other)?;
         self.require_authorized(&resource, &connection).await?;
         send.write_all(&[DATABASE_STREAM_KIND])
@@ -158,7 +152,6 @@ impl DatabaseProtocolHandler {
         write_frame(
             &mut send,
             &serde_json::to_vec(&DatabaseSyncHandshake {
-                phase,
                 resource: resource.clone(),
                 deleted,
             })
@@ -174,7 +167,7 @@ impl DatabaseProtocolHandler {
         if deleted {
             return Ok(());
         }
-        self.exchange(connection, resource, send, recv, phase, SyncRole::Initiator)
+        self.exchange(connection, resource, send, recv, SyncRole::Initiator)
             .await
     }
 
@@ -199,11 +192,11 @@ impl DatabaseProtocolHandler {
             owner_subject: resource.owner_subject.clone(),
             application_id,
         };
-        if self
-            .databases
-            .require_local_copy(&scope, database_id)
-            .is_err()
-        {
+        let require_copy = || match resource.kind {
+            DatabaseKind::Sql => self.databases.require_local_copy(&scope, database_id),
+            DatabaseKind::Kv => self.databases.require_kv_local_copy(&scope, database_id),
+        };
+        if require_copy().is_err() {
             return false;
         }
         self.authorizer
@@ -213,7 +206,11 @@ impl DatabaseProtocolHandler {
                 &SelectedResource {
                     owner_subject: resource.owner_subject.clone(),
                     application_id: resource.application_id.clone(),
-                    kind: "database".into(),
+                    kind: match resource.kind {
+                        DatabaseKind::Sql => "sql",
+                        DatabaseKind::Kv => "kv",
+                    }
+                    .into(),
                     resource_id: resource.database_id.clone(),
                 },
             )
@@ -221,10 +218,7 @@ impl DatabaseProtocolHandler {
             && !self.cancellation_token.is_cancelled()
             && self.admission.allows()
             && self.server.peers().contains(connection.remote_id())
-            && self
-                .databases
-                .require_local_copy(&scope, database_id)
-                .is_ok()
+            && require_copy().is_ok()
     }
 
     async fn require_authorized(
@@ -255,18 +249,21 @@ impl DatabaseProtocolHandler {
             result = async {
                 let handshake: DatabaseSyncHandshake = serde_json::from_slice(&read_frame(&mut recv, MAX_HANDSHAKE_BYTES).await?).map_err(io::Error::other)?;
                 self.require_authorized(&handshake.resource, &connection).await?;
-                let _permit = self.sessions.inbound(self.server.endpoint().id(), connection.remote_id(), &handshake.resource, handshake.phase).await;
+                let _permit = self.sessions.inbound(self.server.endpoint().id(), connection.remote_id(), &handshake.resource).await;
                 let database_id = handshake.resource.database_id.parse::<DatabaseId>().map_err(io::Error::other)?;
                 let namespace = Namespace { owner_subject: handshake.resource.owner_subject.clone(), application_id: handshake.resource.application_id.parse().map_err(io::Error::other)? };
                 if handshake.deleted {
                     self.require_authorized(&handshake.resource, &connection).await?;
-                    self.databases.apply_tombstone(&namespace, database_id)?;
+                    match handshake.resource.kind {
+                        DatabaseKind::Sql => self.databases.apply_tombstone(&namespace, database_id)?,
+                        DatabaseKind::Kv => self.databases.apply_kv_tombstone(&namespace, database_id)?,
+                    }
                     self.require_authorized(&handshake.resource, &connection).await?;
                     return write_frame(&mut send, b"OK").await;
                 }
                 self.require_authorized(&handshake.resource, &connection).await?;
                 write_frame(&mut send, b"OK").await?;
-                self.exchange(connection, handshake.resource, send, recv, handshake.phase, SyncRole::Responder).await
+                self.exchange(connection, handshake.resource, send, recv, SyncRole::Responder).await
             } => result,
         };
         if let Err(error) = result {
@@ -281,7 +278,6 @@ impl DatabaseProtocolHandler {
         resource: DatabaseResourceDescriptor,
         send: iroh::endpoint::SendStream,
         recv: iroh::endpoint::RecvStream,
-        phase: DatabasePhase,
         role: SyncRole,
     ) -> io::Result<()> {
         self.require_authorized(&resource, &connection).await?;
@@ -290,6 +286,7 @@ impl DatabaseProtocolHandler {
             owner_subject: resource.owner_subject.clone(),
             application_id: resource.application_id.parse().map_err(io::Error::other)?,
         };
+        let kind = resource.kind;
         let handler = self.clone();
         let authorize: FrameAuthorizer = Arc::new(move || {
             let handler = handler.clone();
@@ -301,8 +298,8 @@ impl DatabaseProtocolHandler {
             transport: DatabaseTransport::new(send, recv),
             authorize: authorize.clone(),
         };
-        match phase {
-            DatabasePhase::Sql => {
+        match kind {
+            DatabaseKind::Sql => {
                 let sql = self
                     .databases
                     .open_selected(&scope, id)?
@@ -318,7 +315,7 @@ impl DatabaseProtocolHandler {
                 .map(|_| ())
                 .map_err(sql_sync_error)
             }
-            DatabasePhase::Kv => {
+            DatabaseKind::Kv => {
                 let kv = self
                     .databases
                     .open_kv_selected(&scope, id)?
@@ -371,12 +368,18 @@ impl ProtocolHandler for DatabaseProtocolHandler {
     }
 }
 
-pub(crate) fn descriptor(resource: &SelectedResource) -> DatabaseResourceDescriptor {
-    DatabaseResourceDescriptor {
+pub(crate) fn descriptor(resource: &SelectedResource) -> Option<DatabaseResourceDescriptor> {
+    let kind = match resource.kind.as_str() {
+        "sql" => DatabaseKind::Sql,
+        "kv" => DatabaseKind::Kv,
+        _ => return None,
+    };
+    Some(DatabaseResourceDescriptor {
+        kind,
         owner_subject: resource.owner_subject.clone(),
         application_id: resource.application_id.clone(),
         database_id: resource.resource_id.clone(),
-    }
+    })
 }
 
 struct AuthorizedTransport<T = DatabaseTransport> {

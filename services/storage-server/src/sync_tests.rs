@@ -155,7 +155,7 @@ impl Fixture {
         };
         let policy = Arc::new(Mutex::new(json!({
             "deviceId": "device", "endpointId": "test-endpoint", "ownerSubject": "alice", "adminAllowed": true,
-            "resources": [{ "ownerSubject": "alice", "applicationId": application.to_string(), "kind": "database", "resourceId": identity.store_id.to_string() }]
+            "resources": [{ "ownerSubject": "alice", "applicationId": application.to_string(), "kind": "sql", "resourceId": identity.store_id.to_string() }]
         })));
         let replica_root = directory.0.join("replicas");
         std::fs::create_dir(&replica_root).expect("test Replica root");

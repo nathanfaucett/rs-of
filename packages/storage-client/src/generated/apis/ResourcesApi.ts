@@ -53,6 +53,13 @@ export interface CreateFileSystemRequest {
   createResourceRequest: CreateResourceRequest;
 }
 
+export interface CreateKvRequest {
+  /**
+   *
+   */
+  createResourceRequest: CreateResourceRequest;
+}
+
 export interface DeleteDatabaseRequest {
   /**
    * Database resource ID
@@ -65,6 +72,13 @@ export interface DeleteFileSystemRequest {
    * Filesystem resource ID
    */
   filesystemId: string;
+}
+
+export interface DeleteKvRequest {
+  /**
+   * KV Resource ID
+   */
+  id: string;
 }
 
 export interface EnsureDatabaseOperationRequest {
@@ -93,6 +107,13 @@ export interface GetFileSystemRequest {
    * Filesystem resource ID
    */
   filesystemId: string;
+}
+
+export interface GetKvRequest {
+  /**
+   * KV Resource ID
+   */
+  id: string;
 }
 
 export interface ListStorageInventoryRequest {
@@ -178,6 +199,33 @@ export interface ResourcesApiInterface {
   ): Promise<FileSystemResourceResponse>;
 
   /**
+   * Creates request options for createKv without sending the request
+   * @param {CreateResourceRequest} createResourceRequest
+   * @throws {RequiredError}
+   * @memberof ResourcesApiInterface
+   */
+  createKvRequestOpts(requestParameters: CreateKvRequest): Promise<runtime.RequestOpts>;
+
+  /**
+   *
+   * @param {CreateResourceRequest} createResourceRequest
+   * @param {*} [options] Override http request option.
+   * @throws {RequiredError}
+   * @memberof ResourcesApiInterface
+   */
+  createKvRaw(
+    requestParameters: CreateKvRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<DatabaseResource>>;
+
+  /**
+   */
+  createKv(
+    requestParameters: CreateKvRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<DatabaseResource>;
+
+  /**
    * Creates request options for deleteDatabase without sending the request
    * @param {string} databaseId Database resource ID
    * @throws {RequiredError}
@@ -230,6 +278,33 @@ export interface ResourcesApiInterface {
    */
   deleteFileSystem(
     requestParameters: DeleteFileSystemRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<void>;
+
+  /**
+   * Creates request options for deleteKv without sending the request
+   * @param {string} id KV Resource ID
+   * @throws {RequiredError}
+   * @memberof ResourcesApiInterface
+   */
+  deleteKvRequestOpts(requestParameters: DeleteKvRequest): Promise<runtime.RequestOpts>;
+
+  /**
+   *
+   * @param {string} id KV Resource ID
+   * @param {*} [options] Override http request option.
+   * @throws {RequiredError}
+   * @memberof ResourcesApiInterface
+   */
+  deleteKvRaw(
+    requestParameters: DeleteKvRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<void>>;
+
+  /**
+   */
+  deleteKv(
+    requestParameters: DeleteKvRequest,
     initOverrides?: RequestInit | runtime.InitOverrideFunction
   ): Promise<void>;
 
@@ -346,6 +421,33 @@ export interface ResourcesApiInterface {
   ): Promise<FileSystemDetailResponse>;
 
   /**
+   * Creates request options for getKv without sending the request
+   * @param {string} id KV Resource ID
+   * @throws {RequiredError}
+   * @memberof ResourcesApiInterface
+   */
+  getKvRequestOpts(requestParameters: GetKvRequest): Promise<runtime.RequestOpts>;
+
+  /**
+   *
+   * @param {string} id KV Resource ID
+   * @param {*} [options] Override http request option.
+   * @throws {RequiredError}
+   * @memberof ResourcesApiInterface
+   */
+  getKvRaw(
+    requestParameters: GetKvRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<DatabaseDetailResponse>>;
+
+  /**
+   */
+  getKv(
+    requestParameters: GetKvRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<DatabaseDetailResponse>;
+
+  /**
    * Creates request options for listDatabases without sending the request
    * @throws {RequiredError}
    * @memberof ResourcesApiInterface
@@ -390,6 +492,29 @@ export interface ResourcesApiInterface {
   listFileSystems(
     initOverrides?: RequestInit | runtime.InitOverrideFunction
   ): Promise<Array<FileSystemResourceResponse>>;
+
+  /**
+   * Creates request options for listKv without sending the request
+   * @throws {RequiredError}
+   * @memberof ResourcesApiInterface
+   */
+  listKvRequestOpts(): Promise<runtime.RequestOpts>;
+
+  /**
+   *
+   * @param {*} [options] Override http request option.
+   * @throws {RequiredError}
+   * @memberof ResourcesApiInterface
+   */
+  listKvRaw(
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<Array<DatabaseResource>>>;
+
+  /**
+   */
+  listKv(
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<Array<DatabaseResource>>;
 
   /**
    * Creates request options for listStorageInventory without sending the request
@@ -558,6 +683,67 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
   }
 
   /**
+   * Creates request options for createKv without sending the request
+   */
+  async createKvRequestOpts(requestParameters: CreateKvRequest): Promise<runtime.RequestOpts> {
+    if (requestParameters["createResourceRequest"] == null) {
+      throw new runtime.RequiredError(
+        "createResourceRequest",
+        'Required parameter "createResourceRequest" was null or undefined when calling createKv().'
+      );
+    }
+
+    const queryParameters: any = {};
+
+    const headerParameters: runtime.HTTPHeaders = {};
+
+    headerParameters["Content-Type"] = "application/json";
+
+    if (this.configuration && this.configuration.accessToken) {
+      const token = this.configuration.accessToken;
+      const tokenString = await token("authorization", []);
+
+      if (tokenString) {
+        headerParameters["Authorization"] = `Bearer ${tokenString}`;
+      }
+    }
+
+    let urlPath = `/kv/create`;
+
+    return {
+      path: urlPath,
+      method: "POST",
+      headers: headerParameters,
+      query: queryParameters,
+      body: CreateResourceRequestToJSON(requestParameters["createResourceRequest"]),
+    };
+  }
+
+  /**
+   */
+  async createKvRaw(
+    requestParameters: CreateKvRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<DatabaseResource>> {
+    const requestOptions = await this.createKvRequestOpts(requestParameters);
+    const response = await this.request(requestOptions, initOverrides);
+
+    return new runtime.JSONApiResponse(response, (jsonValue) =>
+      DatabaseResourceFromJSON(jsonValue)
+    );
+  }
+
+  /**
+   */
+  async createKv(
+    requestParameters: CreateKvRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<DatabaseResource> {
+    const response = await this.createKvRaw(requestParameters, initOverrides);
+    return await response.value();
+  }
+
+  /**
    * Creates request options for deleteDatabase without sending the request
    */
   async deleteDatabaseRequestOpts(
@@ -677,6 +863,62 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
     initOverrides?: RequestInit | runtime.InitOverrideFunction
   ): Promise<void> {
     await this.deleteFileSystemRaw(requestParameters, initOverrides);
+  }
+
+  /**
+   * Creates request options for deleteKv without sending the request
+   */
+  async deleteKvRequestOpts(requestParameters: DeleteKvRequest): Promise<runtime.RequestOpts> {
+    if (requestParameters["id"] == null) {
+      throw new runtime.RequiredError(
+        "id",
+        'Required parameter "id" was null or undefined when calling deleteKv().'
+      );
+    }
+
+    const queryParameters: any = {};
+
+    const headerParameters: runtime.HTTPHeaders = {};
+
+    if (this.configuration && this.configuration.accessToken) {
+      const token = this.configuration.accessToken;
+      const tokenString = await token("authorization", []);
+
+      if (tokenString) {
+        headerParameters["Authorization"] = `Bearer ${tokenString}`;
+      }
+    }
+
+    let urlPath = `/kv/{id}`;
+    urlPath = urlPath.replace("{id}", encodeURIComponent(String(requestParameters["id"])));
+
+    return {
+      path: urlPath,
+      method: "DELETE",
+      headers: headerParameters,
+      query: queryParameters,
+    };
+  }
+
+  /**
+   */
+  async deleteKvRaw(
+    requestParameters: DeleteKvRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<void>> {
+    const requestOptions = await this.deleteKvRequestOpts(requestParameters);
+    const response = await this.request(requestOptions, initOverrides);
+
+    return new runtime.VoidApiResponse(response);
+  }
+
+  /**
+   */
+  async deleteKv(
+    requestParameters: DeleteKvRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<void> {
+    await this.deleteKvRaw(requestParameters, initOverrides);
   }
 
   /**
@@ -935,6 +1177,65 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
   }
 
   /**
+   * Creates request options for getKv without sending the request
+   */
+  async getKvRequestOpts(requestParameters: GetKvRequest): Promise<runtime.RequestOpts> {
+    if (requestParameters["id"] == null) {
+      throw new runtime.RequiredError(
+        "id",
+        'Required parameter "id" was null or undefined when calling getKv().'
+      );
+    }
+
+    const queryParameters: any = {};
+
+    const headerParameters: runtime.HTTPHeaders = {};
+
+    if (this.configuration && this.configuration.accessToken) {
+      const token = this.configuration.accessToken;
+      const tokenString = await token("authorization", []);
+
+      if (tokenString) {
+        headerParameters["Authorization"] = `Bearer ${tokenString}`;
+      }
+    }
+
+    let urlPath = `/kv/{id}`;
+    urlPath = urlPath.replace("{id}", encodeURIComponent(String(requestParameters["id"])));
+
+    return {
+      path: urlPath,
+      method: "GET",
+      headers: headerParameters,
+      query: queryParameters,
+    };
+  }
+
+  /**
+   */
+  async getKvRaw(
+    requestParameters: GetKvRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<DatabaseDetailResponse>> {
+    const requestOptions = await this.getKvRequestOpts(requestParameters);
+    const response = await this.request(requestOptions, initOverrides);
+
+    return new runtime.JSONApiResponse(response, (jsonValue) =>
+      DatabaseDetailResponseFromJSON(jsonValue)
+    );
+  }
+
+  /**
+   */
+  async getKv(
+    requestParameters: GetKvRequest,
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<DatabaseDetailResponse> {
+    const response = await this.getKvRaw(requestParameters, initOverrides);
+    return await response.value();
+  }
+
+  /**
    * Creates request options for listDatabases without sending the request
    */
   async listDatabasesRequestOpts(): Promise<runtime.RequestOpts> {
@@ -1029,6 +1330,55 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
     initOverrides?: RequestInit | runtime.InitOverrideFunction
   ): Promise<Array<FileSystemResourceResponse>> {
     const response = await this.listFileSystemsRaw(initOverrides);
+    return await response.value();
+  }
+
+  /**
+   * Creates request options for listKv without sending the request
+   */
+  async listKvRequestOpts(): Promise<runtime.RequestOpts> {
+    const queryParameters: any = {};
+
+    const headerParameters: runtime.HTTPHeaders = {};
+
+    if (this.configuration && this.configuration.accessToken) {
+      const token = this.configuration.accessToken;
+      const tokenString = await token("authorization", []);
+
+      if (tokenString) {
+        headerParameters["Authorization"] = `Bearer ${tokenString}`;
+      }
+    }
+
+    let urlPath = `/kv`;
+
+    return {
+      path: urlPath,
+      method: "GET",
+      headers: headerParameters,
+      query: queryParameters,
+    };
+  }
+
+  /**
+   */
+  async listKvRaw(
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<runtime.ApiResponse<Array<DatabaseResource>>> {
+    const requestOptions = await this.listKvRequestOpts();
+    const response = await this.request(requestOptions, initOverrides);
+
+    return new runtime.JSONApiResponse(response, (jsonValue) =>
+      jsonValue.map(DatabaseResourceFromJSON)
+    );
+  }
+
+  /**
+   */
+  async listKv(
+    initOverrides?: RequestInit | runtime.InitOverrideFunction
+  ): Promise<Array<DatabaseResource>> {
+    const response = await this.listKvRaw(initOverrides);
     return await response.value();
   }
 

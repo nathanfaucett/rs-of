@@ -122,6 +122,9 @@ impl SetupRelationship {
                     idp.into(),
                     MANAGEMENT_APPLICATION_URI.into(),
                     "storage:databases".into(),
+                    of_model::storage::resource_catalog::ResourceKind::Kv
+                        .storage_audience()
+                        .into(),
                     "storage:filesystems".into(),
                 ],
                 _ => vec![audience.into()],
@@ -142,6 +145,22 @@ impl SetupRelationship {
 mod tests {
     use super::SetupRelationship;
     use of_model::id::Id;
+
+    #[test]
+    fn storage_introspection_client_is_allowed_to_inspect_kv_tokens() {
+        let registration = SetupRelationship::StorageIdp.registration(
+            Id::nil(),
+            "https://node.test/idp",
+            "https://node.test/device",
+            "https://node.test/storage",
+        );
+        assert!(
+            registration
+                .allowed_audiences
+                .iter()
+                .any(|audience| audience == "storage:kv")
+        );
+    }
 
     #[test]
     fn applications_use_service_names_and_base_uris() {

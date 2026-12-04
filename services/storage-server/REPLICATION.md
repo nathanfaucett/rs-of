@@ -6,9 +6,9 @@ This document describes source-checked native replication behavior. It is not a 
 
 Storage has no periodic full-database reconciliation scan. Policy changes, catalog/open events, and peer-inventory changes rebuild admission.
 
-Each admitted peer/database has one worker for SQL and KV owner exchanges. The sync owner handles initial reconciliation, committed-change coalescing, writes arriving during a pass, and retries. Transport failure retries within that worker without reloading the whole selected-resource inventory.
+Each admitted peer and selected Resource has its own worker. A SQL or KV exchange uses only that Resource’s catalog, local copy, and history. The sync owner handles initial reconciliation, committed-change coalescing, writes arriving during a pass, and retries. Transport failure retries within that worker without reloading the whole selected-resource inventory.
 
-A per-peer/Resource session gate serializes incoming and outgoing database sessions. Simultaneous initiation yields to the lower endpoint ID. Incoming work queues rather than being rejected merely because outbound work is active.
+A per-peer, kind, and Resource ID session gate serializes incoming and outgoing database sessions. Simultaneous initiation yields to the lower endpoint ID. Incoming work queues rather than being rejected merely because outbound work is active.
 
 Each filesystem Resource has a persistent metadata-sync task. Filesystem content and Residency reads use separate authorized paths. Tombstone delivery is a separate one-shot job. Metadata completion alone does not prove that all content is present locally.
 

@@ -110,7 +110,7 @@ test("Device selected resources requires and round-trips the current device poli
       {
         ownerSubject: "owner-one",
         applicationId: "application-one",
-        kind: "database",
+        kind: "sql",
         resourceId: "resource-one",
       },
     ],
