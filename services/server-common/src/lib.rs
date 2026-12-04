@@ -7,6 +7,7 @@ pub use of_model::config::{Environment, ServerConfig};
 pub use serve::{serve, serve_listener};
 
 pub mod canonical_openapi;
+pub use canonical_openapi::{canonical_openapi, canonical_openapi_router};
 pub mod http_client;
 
 // Re-export all setup types from setup crate
@@ -18,10 +19,10 @@ pub use setup::{
     IndependentCreateIntent, IndependentCreateRequest, IndependentOwnerPublic,
     IndependentRegistrar, IndependentReset, IndependentSecretLoader, IndependentSetupHost,
     LocalTls, LocalTlsConfig, SetupAdmission, SetupAdmissionError, SetupAdmissionHistory,
-    SetupScope, TlsListener, absolute, canonical_openapi, canonical_openapi_router,
-    create_private_directory, present, private_options, random_capability, read_private,
-    require_absent, require_private, routes, serve_setup, setup_admission_middleware, setup_files,
-    setup_origin, setup_origin_guard, setup_router, sync_ancestry, uninstall_local_ca,
+    SetupScope, TlsListener, absolute, create_private_directory, present, private_options,
+    random_capability, read_private, require_absent, require_private, routes, serve_setup,
+    setup_admission_middleware, setup_files, setup_origin, setup_origin_guard, setup_router,
+    sync_ancestry, uninstall_local_ca,
 };
 
 #[cfg(all(unix, feature = "independent", feature = "testing"))]

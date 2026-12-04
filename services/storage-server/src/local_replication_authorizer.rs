@@ -37,6 +37,7 @@ impl LocalReplicationAuthorizer {
         Self::device_policy(client, None)
     }
 
+    /// The caller retains the Storage runtimes for the lifetime of the authorizer.
     pub fn with_device_cleanup(
         client: crate::device_client::DeviceClient,
         local_endpoint: EndpointId,
@@ -55,6 +56,15 @@ impl LocalReplicationAuthorizer {
         )>,
     ) -> Self {
         let acknowledge = client.clone();
+        // The filesystem runtime owns a content reader that calls this authorizer.
+        let local = local.map(|(endpoint, copies, cancellation)| {
+            (
+                endpoint,
+                Arc::downgrade(&copies.databases),
+                Arc::downgrade(&copies.file_systems),
+                cancellation,
+            )
+        });
         Self::from_callbacks(
             move |endpoint| {
                 let client = client.clone();
@@ -66,11 +76,16 @@ impl LocalReplicationAuthorizer {
             },
             local
                 .as_ref()
-                .map(|(endpoint, _, cancellation)| (*endpoint, cancellation.clone())),
+                .map(|(endpoint, _, _, cancellation)| (*endpoint, cancellation.clone())),
             move || {
                 local
                     .as_ref()
-                    .map(|(_, copies, _)| copies.clone())
+                    .and_then(|(_, databases, file_systems, _)| {
+                        Some(crate::copy_retirement::StorageCopyRetirement::new(
+                            databases.upgrade()?,
+                            file_systems.upgrade()?,
+                        ))
+                    })
                     .ok_or_else(|| "Storage cleanup is not ready".into())
             },
         )

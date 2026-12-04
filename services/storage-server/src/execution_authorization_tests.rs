@@ -58,8 +58,8 @@ async fn queued_write_fixture(in_flight: bool) {
         let idp = Arc::new(Database::open(root.join("idp.redb")).expect("open IdP"));
         let management = Arc::new(Database::open(root.join("management.redb")).expect("open Management"));
         db::ofdb::up(&idp.client()).await.expect("IdP schema");
-        device_service::ofdb::schema::up(&management).await.expect("Device schema");
         db::ofdb::up(&management.client()).await.expect("Management policy schema");
+        device_service::ofdb::schema::up(&management).await.expect("Device schema");
         let actor = insert_owner(&idp).await;
         insert_device(&management, actor, incoming.remote_id()).await;
         management_service::provision_initial_administrator(&management.client(), actor, &[IdentityAction::DevicePairingRead, IdentityAction::DevicePairingUpdate, IdentityAction::IdpSecuritySync]).await.expect("explicit actor grant");

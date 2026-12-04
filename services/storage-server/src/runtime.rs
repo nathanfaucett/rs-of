@@ -445,6 +445,9 @@ mod tests {
     };
 
     use axum::{body::Body, http::Request};
+    use of_model::contract::authorization_details::{
+        AuthorizationDetail, StorageAuthorizationAction, StorageAuthorizationDetail,
+    };
     use tower::ServiceExt;
 
     use crate::router::state::RouterState;
@@ -484,7 +487,7 @@ mod tests {
             "/storage",
             "",
             Some(server.clone()),
-            cancellation.clone(),
+            cancellation.child_token(),
         )
         .expect("runtime without local policy");
         assert!(remote_policy.data_handler().is_some());
@@ -510,12 +513,16 @@ mod tests {
                         iat: 0,
                         nbf: 0,
                         iss: "https://idp.example".into(),
-                        aud: "https://storage.example".into(),
+                        aud: "storage:filesystems".into(),
                         client_id: "application-client".into(),
                         sub: of_model::id::Id::now_v7().to_string(),
                         principal_type: of_model::contract::principal_type::PrincipalType::User,
-                        resource: None,
-                        authorization_details: None,
+                        resource: Some("storage:filesystems".into()),
+                        authorization_details: Some(vec![AuthorizationDetail::Storage(
+                            StorageAuthorizationDetail {
+                                actions: vec![StorageAuthorizationAction::Read],
+                            },
+                        )]),
                         scope: vec![],
                     },
                     application_id: of_model::id::Id::now_v7().to_string(),
@@ -535,7 +542,7 @@ mod tests {
             "/storage",
             "",
             Some(server.clone()),
-            cancellation.clone(),
+            cancellation.child_token(),
         )
         .expect("runtime needs local policy, not remote credentials");
         assert!(runtime.data_handler().is_some());
@@ -543,7 +550,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
-                    .uri("/storage/databases")
+                    .uri("/storage/filesystems")
                     .header(axum::http::header::AUTHORIZATION, "Bearer user-token")
                     .body(Body::empty())
                     .expect("request with current local policy"),
