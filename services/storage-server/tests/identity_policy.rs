@@ -204,7 +204,7 @@ async fn shared_http_runtime_lists_sql_without_device_policy_or_resource_sidecar
         .with_device_client(device);
     let shutdown = CancellationToken::new();
     let replica_root = data_dir.join("replicas");
-    std::fs::create_dir(&replica_root).expect("test Replica root");
+    fs::create_dir_all(&replica_root).expect("test Replica root");
     let runtime = build_shared_http_runtime(
         state,
         &data_dir,
@@ -436,9 +436,10 @@ async fn database_list_rechecks_token_before_returning_success() {
 #[tokio::test]
 async fn initializing_creation_key_is_unavailable_only_in_the_owner_namespace() {
     let root = env::temp_dir().join(format!("storage-initializing-key-{}", Id::now_v7()));
-    std::fs::create_dir_all(root.join("replicas")).expect("test Replica root");
+    let replica_root = root.join("replicas");
+    fs::create_dir_all(&replica_root).expect("test Replica root");
     let runtime = Arc::new(
-        DatabaseRuntime::new(root.join("control"), root.join("replicas"))
+        DatabaseRuntime::new(root.join("control"), replica_root.clone())
             .expect("isolated database catalog"),
     );
     let mut owner = identity("owner");
@@ -493,8 +494,10 @@ async fn initializing_creation_key_is_unavailable_only_in_the_owner_namespace() 
         lookup("owner").await.expect("missing key").status(),
         StatusCode::NOT_FOUND
     );
-    let blocked = root.join("databases");
-    fs::write(&blocked, b"obstruct standalone copy creation").expect("block copy creation");
+    let databases = replica_root.join("databases");
+    fs::create_dir(&databases).expect("create Replica database directory");
+    let blocked = databases.join("owner");
+    fs::write(&blocked, b"obstruct owner copy creation").expect("block copy creation");
     assert_eq!(
         ensure().await.expect("failed initialization").status(),
         StatusCode::SERVICE_UNAVAILABLE
