@@ -6,7 +6,6 @@ import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { checkBackupRestore } from "./check-backup.mjs";
 import { checkCard, checkCardReopened } from "./check-card.mjs";
-import { checkGenerator, checkGeneratorReopened } from "./check-generator.mjs";
 import { createIdentity, verifyIdentity } from "./check-identity.mjs";
 import { checkSearch } from "./check-search.mjs";
 import { createSshKey, verifySshKey } from "./check-ssh-key.mjs";
@@ -118,29 +117,16 @@ try {
   await page.getByLabel(/^Master password/).fill("synthetic-master-19");
   await page.getByLabel(/^Confirm password/).fill("synthetic-master-19");
   await page.getByRole("button", { name: "Create vault", exact: true }).click();
-  const generated = await checkGenerator(page);
   await page.getByRole("button", { name: "New item", exact: true }).click();
   await page.getByLabel(/^Name/).fill("Synthetic offline Login");
   await page.getByLabel("Username", { exact: true }).fill("synthetic-user-19");
   await page.getByLabel(/^Password/).fill("synthetic-secret-19");
   await page.getByLabel(/^Confirm password/).fill("synthetic-secret-19");
-  await page
-    .getByLabel("Authenticator key (TOTP)", { exact: true })
-    .fill("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByText("Saved.", { exact: true }).waitFor();
   await checkSearch(page);
   await createSshKey(page);
   await page.getByRole("button", { name: "Synthetic offline Login", exact: true }).click();
-  await page.clock.setFixedTime(new Date(59000));
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await page.getByLabel("TOTP code", { exact: true }).filter({ hasText: "287082" }).waitFor();
-  assert.equal(await page.getByRole("timer").textContent(), "1 second remaining");
-  await page.clock.setFixedTime(new Date(60000));
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await page.getByLabel("TOTP code", { exact: true }).filter({ hasText: "359152" }).waitFor();
-  assert.equal(await page.getByRole("timer").textContent(), "30 seconds remaining");
-  assert.ok(!(await page.content()).includes("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"));
   assert.equal(await page.locator("form").count(), 0);
   assert.equal(await page.getByText("synthetic-secret-19", { exact: true }).count(), 0);
   await page.getByRole("button", { name: "Edit", exact: true }).press("Enter");
@@ -177,12 +163,10 @@ try {
   await page.reload();
   await page.close();
   const reopened = await context.newPage();
-  await reopened.clock.setFixedTime(new Date(59000));
   await reopened.goto(origin);
   await reopened.getByRole("button", { name: `offline-test ${vaultId}`, exact: true }).click();
   await reopened.getByLabel(/^Master password/).fill("synthetic-master-19");
   await reopened.getByRole("button", { name: "Unlock", exact: true }).click();
-  await checkGeneratorReopened(reopened, generated);
   await checkCardReopened(reopened, "Synthetic offline Card");
   await verifySshKey(reopened);
   await reopened.getByRole("button", { name: "Synthetic offline Login", exact: true }).click();
@@ -190,8 +174,6 @@ try {
     await reopened.getByText("edited-user-19", { exact: true }).last().textContent(),
     "edited-user-19"
   );
-  await reopened.getByLabel("TOTP code", { exact: true }).filter({ hasText: "287082" }).waitFor();
-  assert.ok(!(await reopened.content()).includes("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"));
   assert.equal(await reopened.locator("form").count(), 0);
   assert.equal(await reopened.getByText("synthetic-secret-19", { exact: true }).count(), 0);
   await reopened.getByText("Password history (1)", { exact: true }).waitFor();
@@ -200,7 +182,7 @@ try {
   await reopened.getByText("synthetic-replacement-06", { exact: true }).waitFor();
   assert.equal(serverRequests, before, "Offline flow must not reach the server");
   console.log(
-    "PASS: built app offline reload, create, read-only detail, keyboard edit/reveal, protected dated history, local TOTP boundary/countdown and reopen, lock, cold start, unlock and persisted Login; zero server requests"
+    "PASS: built app offline reload, create, read-only detail, keyboard edit/reveal, protected dated history, lock, cold start, unlock and persisted Login; zero server requests"
   );
   await reopened
     .getByRole("button", { name: "Synthetic offline Note", exact: true })

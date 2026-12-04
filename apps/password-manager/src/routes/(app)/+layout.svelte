@@ -7,7 +7,7 @@ import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { LayoutProps } from "./$types";
 import NavSidebar from "./layout/NavSidebar.svelte";
 
-type NavigationView = "vault" | "generator" | "settings" | "trash";
+type NavigationView = "vault" | "settings" | "trash";
 
 let { children }: LayoutProps = $props();
 let vaultData = $derived(vaultStateModule.vaultData);
@@ -24,8 +24,7 @@ onMount(() => {
 $effect(() => {
     const isProtected = page.url.pathname.startsWith("/vault") ||
         page.url.pathname.startsWith("/settings") ||
-        page.url.pathname.startsWith("/trash") ||
-        page.url.pathname.startsWith("/generator");
+        page.url.pathname.startsWith("/trash");
     if (!isProtected) return;
     // Don't redirect while loading - wait for vault to initialize
     if (vaultStatus === "loading") return;

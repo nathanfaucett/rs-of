@@ -9,21 +9,76 @@ test.beforeEach(async ({ page }) => {
   await page.getByLabel(/^Confirm password/).fill("synthetic-details-password");
   await page.getByRole("button", { name: "Create vault", exact: true }).click();
   await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page
-    .getByLabel("Personal JSON file")
-    .setInputFiles(
-      new URL(
-        "../apps/password-manager/src/test/fixtures/password-manager/export-expected.json",
-        import.meta.url
-      ).pathname
-    );
-  await page.getByRole("button", { name: "Validate import" }).click();
-  await page.getByRole("button", { name: "Import all as new" }).click();
-  await expect(
-    page.getByText("Import verified. All accepted items and folders were added.")
-  ).toBeFocused();
-  await page.getByRole("button", { name: "Vault", exact: true }).click();
+  await page.getByRole("button", { name: "New item", exact: true }).click();
+  await page.getByRole("menuitem", { name: "New login", exact: true }).click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill(loginName);
+  await page.getByLabel("Username", { exact: true }).fill("synthetic@example.invalid");
+  await page.getByLabel("Password", { exact: true }).fill("SYNTHETIC-NOT-A-CREDENTIAL");
+  await page.getByLabel("Confirm password", { exact: true }).fill("SYNTHETIC-NOT-A-CREDENTIAL");
+
+  const websites = [
+    "https://default.example.invalid/",
+    "https://domain.example.invalid/",
+    "https://host.example.invalid:8443/",
+    "https://prefix.example.invalid/path/",
+    "https://exact.example.invalid/path?q=1",
+    "^https://[a-z]+\\.example\\.invalid/",
+    "androidapp://invalid.example.synthetic",
+  ];
+  for (const [index, website] of websites.entries()) {
+    await page.getByRole("button", { name: "Add website" }).click();
+    await page.getByRole("textbox", { name: `Website ${index + 1}`, exact: true }).fill(website);
+  }
+  for (const [index, match] of [
+    null,
+    "domain",
+    "host",
+    "startsWith",
+    "exact",
+    "regex",
+    "never",
+  ].entries()) {
+    if (match) {
+      await page
+        .getByRole("combobox", { name: `Match rule ${index + 1}`, exact: true })
+        .selectOption(match);
+    }
+  }
+
+  await page.getByRole("button", { name: "Add custom field" }).click();
+  await page.getByLabel("Field name 1", { exact: true }).fill("label");
+  await page.getByLabel("Field value 1", { exact: true }).fill("synthetic text");
+  await page.getByRole("button", { name: "Add custom field" }).click();
+  await page.getByLabel("Field name 2", { exact: true }).fill("hidden");
+  await page.getByLabel("Field type 2", { exact: true }).selectOption({ label: "Hidden" });
+  await page.getByLabel("Field value 2", { exact: true }).fill("NOT-A-REAL-SECRET");
+  await page.getByRole("button", { name: "Create item", exact: true }).click();
+  await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
+
+  await page.getByRole("button", { name: "New folder", exact: true }).click();
+  await page.getByRole("textbox", { name: "Folder name", exact: true }).fill("Details folder");
+  await page.getByRole("button", { name: "Save folder", exact: true }).click();
+  await expect(page.getByText("Folder created.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: loginName, exact: true }).click();
+  const initialDetails = page.getByRole("region", { name: "Item details" });
+  await initialDetails
+    .getByRole("combobox", { name: "Move to folder" })
+    .selectOption({ label: "Details folder" });
+  await initialDetails.getByRole("button", { name: "Move item", exact: true }).click();
+  await expect(page.getByText("Item moved.", { exact: true })).toBeVisible();
+  await initialDetails.getByRole("button", { name: "Close details", exact: true }).click();
+
+  for (const password of ["SYNTHETIC-PRIOR-ONE", "SYNTHETIC-CURRENT"]) {
+    await page.getByRole("button", { name: loginName, exact: true }).click();
+    await page
+      .getByRole("region", { name: "Item details" })
+      .getByRole("button", { name: "Edit", exact: true })
+      .click();
+    await page.getByLabel("Password", { exact: true }).fill(password);
+    await page.getByLabel("Confirm password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Save changes", exact: true }).click();
+    await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
+  }
 });
 
 test.afterEach(async ({ page }) => {
@@ -102,16 +157,17 @@ test.describe("localized details", () => {
   test("displays local dates but preserves the exact timestamps", async ({ page }) => {
     await page.getByRole("button", { name: loginName, exact: true }).click();
     const details = page.getByRole("region", { name: "Item details" });
-    const samples = [
-      ["Created:", "2025-01-01T00:00:00.000Z", "31 Dec 2024, 19:00"],
-      ["Updated:", "2025-03-01T00:00:00.000Z", "28 Feb 2025, 19:00"],
-      ["Password changed at", "2025-01-02T03:04:05.000Z", "1 Jan 2025, 22:04"],
-      ["Password changed at", "2025-02-03T04:05:06.000Z", "2 Feb 2025, 23:05"],
-    ] as const;
-    for (const [label, instant, localDate] of samples) {
-      const time = details.locator(`time[datetime="${instant}"]`);
-      await expect(time).toHaveText(localDate);
-      await expect(details.getByText(`${label} ${localDate}`, { exact: true })).toBeVisible();
+    const times = details.locator("time");
+    await expect(times).toHaveCount(4);
+    const format = new Intl.DateTimeFormat("en-GB", {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: "America/New_York",
+    });
+    for (const time of await times.all()) {
+      const instant = await time.getAttribute("datetime");
+      expect(instant).not.toBeNull();
+      await expect(time).toHaveText(format.format(new Date(instant as string)));
     }
   });
 });

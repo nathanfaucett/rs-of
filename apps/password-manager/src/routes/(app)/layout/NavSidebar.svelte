@@ -1,5 +1,5 @@
 <script lang="ts">
-import { ChevronLeft, ChevronRight, Key, Lock, LogIn, Menu, Settings, Trash2, Vault, X } from "@lucide/svelte";
+import { ChevronLeft, ChevronRight, Lock, LogIn, Menu, Settings, Trash2, Vault, X } from "@lucide/svelte";
 import { onMount, tick } from "svelte";
 import { afterNavigate } from "$app/navigation";
 import { resolve } from "$app/paths";
@@ -9,13 +9,12 @@ import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 import NavSidebarItem from "./NavSidebarItem.svelte";
 
-type NavigationView = "vault" | "generator" | "settings" | "trash";
+type NavigationView = "vault" | "settings" | "trash";
 
 let { onNavigate }: { onNavigate: (view: NavigationView) => void } = $props();
 
 const destinations = [
 	{ view: "vault", label: "Vault", icon: vaultIcon },
-	{ view: "generator", label: "Generator", icon: generatorIcon },
 	{ view: "settings", label: "Settings", icon: settingsIcon },
 	{ view: "trash", label: "Trash", icon: trashIcon },
 ] as const;
@@ -96,7 +95,6 @@ function wrapDrawerTab(event: KeyboardEvent) {
 </script>
 
 {#snippet vaultIcon()}<Vault class="w-5 h-5" />{/snippet}
-{#snippet generatorIcon()}<Key class="w-5 h-5" />{/snippet}
 {#snippet settingsIcon()}<Settings class="w-5 h-5" />{/snippet}
 {#snippet trashIcon()}<Trash2 class="w-5 h-5" />{/snippet}
 

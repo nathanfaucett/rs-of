@@ -45,7 +45,7 @@ test("mobile navigation contains focus and closes by keyboard, pointer, route, o
   await expect(vault).toBeFocused();
 
   await page.keyboard.press("ArrowDown");
-  await expect(dialog.getByRole("button", { name: "Generator" })).toBeFocused();
+  await expect(settings).toBeFocused();
   await page.keyboard.press("End");
   await expect(dialog.getByRole("button", { name: "Trash" })).toBeFocused();
   await page.keyboard.press("ArrowUp");

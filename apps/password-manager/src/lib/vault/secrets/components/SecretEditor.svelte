@@ -4,7 +4,6 @@ import { beforeNavigate } from "$app/navigation";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { Alert, Card, Field, type FieldControl } from "$lib/ui";
 import type { VaultHandleLike } from "$lib/vault/types";
-import GeneratorDialog from "../generator/GeneratorDialog.svelte";
 import type { EditableKind } from "../secret-draft";
 import { createLocalSecretWorkflow } from "../workflow.svelte";
 import CardFields from "./CardFields.svelte";
@@ -92,10 +91,7 @@ async function handleSave() {
                     </Field>
                     <Field id="secret" label="Password">
                         {#snippet children(control: FieldControl)}
-                            <div class="flex flex-wrap gap-2">
-                                <PasswordInput {...control} label="Password" bind:value={loginDraft.secret} autocomplete="new-password" disabled={!workflow.canEdit} />
-                                <GeneratorDialog onuse={(value) => { if (workflow.canEdit && editor.draft.kind === "login") { editor.draft.secret = value; editor.confirmPassword = value; } }} />
-                            </div>
+                            <PasswordInput {...control} label="Password" bind:value={loginDraft.secret} autocomplete="new-password" disabled={!workflow.canEdit} />
                         {/snippet}
                     </Field>
                     {#if loginDraft.secret}
@@ -105,11 +101,6 @@ async function handleSave() {
                             {/snippet}
                         </Field>
                     {/if}
-                    <Field id="totp" label="Authenticator key (TOTP)" description="Store a Base32 key or otpauth TOTP URI. View local codes in item details.">
-                        {#snippet children(control: FieldControl)}
-                            <PasswordInput {...control} label="Authenticator key (TOTP)" bind:value={draft.totp} disabled={!workflow.canEdit} />
-                        {/snippet}
-                    </Field>
                     <fieldset class="flex min-w-0 flex-col gap-3" disabled={!workflow.canEdit}>
                         <legend class="text-sm font-medium">Websites</legend>
                         {#each draft.uris as uri, i (uri)}

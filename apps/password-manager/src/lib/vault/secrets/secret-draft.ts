@@ -24,7 +24,6 @@ export type LoginDraft = CommonDraft &
   Pick<Login, "kind" | "uris"> & {
     secret: string;
     username: string;
-    totp: string;
   };
 export type SecureNoteDraft = CommonDraft & Pick<SecureNote, "kind" | "type">;
 const cardKeys = ["cardholderName", "brand", "number", "expMonth", "expYear", "code"] as const;
@@ -95,7 +94,6 @@ export function createSecretDraft(
     kind: "login",
     secret: login?.secret ?? "",
     username: login?.username ?? "",
-    totp: login?.totp ?? "",
     uris: login?.uris.map((uri) => ({ ...uri })) ?? [],
   };
 }
@@ -175,7 +173,7 @@ export function constructSecret(
   return v.safeParse(LoginSchema, {
     ...common,
     ...Object.fromEntries(
-      (["secret", "username", "totp"] as const).map((key) => [
+      (["secret", "username"] as const).map((key) => [
         key,
         login && draft[key] === (login[key] ?? "") ? login[key] : draft[key],
       ])

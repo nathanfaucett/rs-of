@@ -220,7 +220,6 @@ function navigate(action: () => void) {
                 {#if !workflow.hasItems}
                     <div class="mt-3 flex flex-wrap gap-2">
                         <a class="btn btn-primary btn-md" href={resolve("/vault/new?kind=login")}>New login</a>
-                        <a class="btn btn-secondary btn-md" href={`${resolve("/settings")}#import-json`}>Import items</a>
                     </div>
                 {/if}
             {:else}
