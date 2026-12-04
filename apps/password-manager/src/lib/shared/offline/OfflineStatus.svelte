@@ -1,43 +1,52 @@
 <script lang="ts">
-import { onMount } from "svelte";
+import { isOnline, prepareOffline } from "@ofsdk/svelte-headless";
+import { onMount, untrack } from "svelte";
 import { dev } from "$app/environment";
+import { base } from "$app/paths";
 import { notifications } from "../state/notifications.svelte";
-import { offlineError, prepareOffline } from "./offline";
-
-let status = $state<string | null>(null);
-
-let online = $state(true);
+import { checkOfflineAssets, offlineError } from "./offline";
 
 async function check() {
-
-	try {
-		if (!dev) {
-			status = await prepareOffline();
-		}
-	} catch (cause) {
-		if (!dev) status = offlineError(cause);
-	} finally {
-
-	}
+    const result = await prepareOffline(
+        `${base}/service-worker.js`,
+        { type: "module", scope: `${base}/` },
+        checkOfflineAssets,
+    );
+    switch (result.status) {
+        case "ready":
+            notifications.add("Offline ready", "info");
+            break;
+        case "unsupported":
+            notifications.add("Offline startup is unavailable. Use a current browser with service workers and HTTPS. Private browsing can restrict storage.", "warning");
+            break;
+        case "update-ready":
+            notifications.add("Offline update ready. Lock your vault and close all app tabs, then reopen to use the complete new version.", "info");
+            break;
+        case "incomplete":
+            notifications.add("Offline assets are missing. Connect and retry. If this continues, install the latest deployment after closing all app tabs. Do not clear vault storage.", "warning");
+            break;
+        case "failed":
+            notifications.add(offlineError(result.error), "error");
+            break;
+    }
 }
 
-onMount(() => { void check(); });
-
-$effect(() => {
-	if (dev) return;
-	if (status) {
-		notifications.add(status, "info");
-	}
+onMount(() => {
+    if (!dev) void check();
 });
 
+let wasOnline: boolean | undefined;
 $effect(() => {
-	if (dev) return;
-	if (!online) {
-		notifications.add("Network is offline. Local vault operations do not need a server.", "info");
-	} else if (online) {
-		notifications.add("Back online", "success");
-	}
+    if (dev) return;
+    const online = isOnline();
+    const previous = wasOnline;
+    wasOnline = online;
+    untrack(() => {
+        if (!online) {
+            notifications.add("Network is offline. Local vault operations do not need a server.", "info");
+        } else if (previous === false) {
+            notifications.add("Back online", "success");
+        }
+    });
 });
 </script>
-
-<svelte:window bind:online />
