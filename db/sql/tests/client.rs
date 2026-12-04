@@ -477,6 +477,101 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
 
 #[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
 #[tokio::test]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "retirement must revoke the still-live transaction"
+)]
+async fn sql_history_fence_cancels_sync_without_retiring_the_replica() {
+    use std::fs;
+
+    use futures::poll;
+    use history_transport::{Channel, unbounded_channel};
+    use ofdb_sql::history::{HistoryPublication, SessionConfig, SyncError, SyncRole};
+    use tokio::time::timeout;
+
+    let directory = tempfile::tempdir().expect("Replica directory");
+    let path = directory.path().join("resource.redb");
+    let unrelated = directory.path().join("operator-notes");
+    fs::write(&unrelated, b"keep").expect("unrelated file");
+    let database = Database::open(&path).expect("open Replica");
+    let issued = database.clone();
+    let client = issued.client();
+    client
+        .execute_sql(
+            "CREATE TABLE items (id UUID PRIMARY KEY); INSERT INTO items DEFAULT VALUES",
+            None,
+        )
+        .await
+        .expect("commit initial history");
+    let revision = issued.history_revision().await.expect("committed history");
+    let publication = HistoryPublication {
+        operation: uuid::Uuid::now_v7(),
+        expected: revision,
+        candidate: revision,
+    };
+
+    let (send, outbound) = unbounded_channel();
+    let (_peer, recv) = unbounded_channel();
+    let mut transport = Channel(send, recv);
+    let config = SessionConfig::default();
+    let mut active = Box::pin(issued.exchange_resource_history(
+        &mut transport,
+        &config,
+        SyncRole::Initiator,
+        || async { Ok(()) },
+    ));
+    assert!(poll!(&mut active).is_pending());
+    assert!(
+        !outbound.is_empty(),
+        "the issued handle started an exchange"
+    );
+    database.fence_history_sync();
+    assert!(matches!(
+        timeout(Duration::from_secs(5), active)
+            .await
+            .expect("fence releases the blocked exchange"),
+        Err(SyncError::PreApply(_))
+    ));
+    assert!(matches!(
+        issued.check_history_publication(publication).await,
+        Err(SyncError::PreApply(_))
+    ));
+    assert!(matches!(
+        issued
+            .resolve_history_publication(publication, || async { Ok(()) })
+            .await,
+        Err(SyncError::PreApply(_))
+    ));
+    assert_eq!(
+        issued.history_revision().await.expect("retained history"),
+        revision
+    );
+
+    let writer = client
+        .transaction()
+        .await
+        .expect("query client remains usable");
+    timeout(Duration::from_secs(5), database.retire_and_remove())
+        .await
+        .expect("retirement releases the idle writer")
+        .expect("retire fenced Replica");
+    writer
+        .commit()
+        .await
+        .expect_err("retirement revoked the issued writer");
+    assert!(!path.exists(), "retirement removes the owning Replica");
+    assert!(
+        database.retire_and_remove().await.is_err(),
+        "the completed owner cannot retire again"
+    );
+    assert_eq!(
+        fs::read(unrelated).expect("unrelated file survives"),
+        b"keep"
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
+#[tokio::test]
 async fn native_exchange_rejects_a_detached_replica() {
     use std::{fs, os::unix::fs::symlink};
 
