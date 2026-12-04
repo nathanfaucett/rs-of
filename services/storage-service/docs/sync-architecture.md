@@ -6,7 +6,7 @@ Storage has separate native and WebSocket transports over owner synchronization 
 
 ### Native DATA replication
 
-The native Storage runtime reacts to trusted policy, catalog, and peer-inventory changes. Database workers carry SQL and KV owner exchanges. Filesystem tasks synchronize metadata; content retrieval and Residency use separate authorized paths.
+The native Storage runtime reacts to trusted policy, catalog, and peer-inventory changes. Database workers carry SQL and KV owner exchanges. Ordinary SQL exchange stages temporary records beside the opened SQL Replica under the Device-configured Replica root. Storage does not supply a staging path for this exchange. Filesystem tasks synchronize metadata; content retrieval and Residency use separate authorized paths.
 
 Policy invalidation fences both directions. Execution checks protect later reads, sends, receives, and applies on existing connections. See [native replication lifecycle](../../storage-server/REPLICATION.md).
 

@@ -745,13 +745,7 @@ async fn exchange_attached_history(
         }
     } else {
         database
-            .exchange_resource_history(
-                &mut transport,
-                &config,
-                SyncRole::Responder,
-                staging_dir,
-                check,
-            )
+            .exchange_resource_history(&mut transport, &config, SyncRole::Responder, check)
             .await
             .map_err(exchange_abort)?;
     }

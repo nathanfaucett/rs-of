@@ -421,7 +421,6 @@ async fn ws_sql_replica_in_shared_control_runtime_retires_without_leaving_stage_
             &mut transport,
             &SessionConfig::default(),
             SyncRole::Initiator,
-            fixture.directory.0.join("source-stage"),
             || async { Ok(()) },
         )
         .await
@@ -457,13 +456,13 @@ async fn ws_sql_replica_in_shared_control_runtime_retires_without_leaving_stage_
             .count(),
         1
     );
+    assert!(!fixture.directory.0.join("staging").exists());
+    let parent = replica.parent().expect("Replica parent");
     assert_eq!(
-        std::fs::read_dir(fixture.directory.0.join("staging"))
-            .expect("file-backed Replica staging directory")
-            .count(),
-        0
+        std::fs::read_dir(parent).expect("Replica parent").count(),
+        0,
+        "retirement leaves no staging files"
     );
-    assert!(!fixture.directory.0.join("source-stage").exists());
 }
 
 #[tokio::test]
@@ -495,7 +494,6 @@ async fn ws_real_typed_sql_exchange_is_scoped_and_retries_after_revocation() {
             &mut transport,
             &SessionConfig::default(),
             SyncRole::Initiator,
-            fixture.directory.0.join("source-stage"),
             || async { Ok(()) },
         )
         .await
@@ -535,7 +533,6 @@ async fn ws_real_typed_sql_exchange_is_scoped_and_retries_after_revocation() {
             &mut transport,
             &SessionConfig::default(),
             SyncRole::Initiator,
-            fixture.directory.0.join("source-stage"),
             || async { Ok(()) },
         )
         .await
@@ -616,7 +613,6 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
                         &mut transport,
                         &config,
                         SyncRole::Initiator,
-                        fixture.directory.0.join("source-stage"),
                         || async { Ok(()) },
                     )
                     .await
@@ -631,7 +627,6 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
                         &mut transport,
                         &config,
                         SyncRole::Responder,
-                        fixture.directory.0.join("target-stage"),
                         || async {
                             gate.pause().await;
                             authorization
@@ -808,7 +803,6 @@ async fn ws_pull_needs_read_and_never_accepts_incoming_sql_history() {
             &mut ClientTransport(socket),
             &SessionConfig::default(),
             SyncRole::Initiator,
-            fixture.directory.0.join("stage"),
             || async { Ok(()) },
         )
         .await;
@@ -952,7 +946,7 @@ async fn ws_first_upload_rejects_even_dropped_remote_schema_without_changing_his
     );
 }
 
-async fn stage_upload(fixture: &Fixture, source: &ofdb_sql::Database, socket: Socket) -> Socket {
+async fn stage_upload(source: &ofdb_sql::Database, socket: Socket) -> Socket {
     let mut transport = ClientTransport(socket);
     timeout(
         Duration::from_secs(15),
@@ -960,7 +954,6 @@ async fn stage_upload(fixture: &Fixture, source: &ofdb_sql::Database, socket: So
             &mut transport,
             &SessionConfig::default(),
             SyncRole::Initiator,
-            fixture.directory.0.join("source-stage"),
             || async { Ok(()) },
         ),
     )
@@ -984,7 +977,7 @@ async fn ws_first_upload_publishes_history_and_refuses_replay_on_same_resource()
             .expect("selected target");
         let (socket, response) = fixture.first_upload().await;
         assert!(matches!(response, SyncMessage::AttachResponse(response) if response.accepted));
-        let receipt = receive(&mut stage_upload(&fixture, &source, socket).await).await;
+        let receipt = receive(&mut stage_upload(&source, socket).await).await;
         assert_eq!(receipt.encode().expect("publish receipt"), [8]);
         assert_eq!(
             values(&target).await,
@@ -1035,7 +1028,7 @@ async fn ws_first_upload_loses_to_sql_write_after_attach_without_merging_either_
             let socket = if shared {
                 socket
             } else {
-                stage_upload(&fixture, &source, socket).await
+                stage_upload(&source, socket).await
             };
             timeout(Duration::from_secs(5), writer.commit())
                 .await
@@ -1045,7 +1038,7 @@ async fn ws_first_upload_loses_to_sql_write_after_attach_without_merging_either_
         };
         let remote = target.history_manifest().await.expect("competing history");
         let mut socket = if shared {
-            stage_upload(&fixture, &source, socket).await
+            stage_upload(&source, socket).await
         } else {
             socket
         };
@@ -1194,7 +1187,7 @@ async fn ws_compare_publish_rejects_stale_revision_and_checks_lost_receipt() {
                 .await,
             SyncMessage::Abort(AbortReason::PublicationAlreadyUsed)
         );
-        let mut delayed = stage_upload(&fixture, &source, in_flight).await;
+        let mut delayed = stage_upload(&source, in_flight).await;
         assert_eq!(
             receive(&mut delayed).await,
             SyncMessage::Abort(AbortReason::PublicationAlreadyUsed)
@@ -1205,7 +1198,7 @@ async fn ws_compare_publish_rejects_stale_revision_and_checks_lost_receipt() {
         sql(&target, "INSERT INTO documents (value) VALUES ('concurrent'); DELETE FROM documents WHERE value = 'concurrent'").await;
         let changed = revision_of(&target).await;
         assert_ne!(changed, expected);
-        let mut socket = stage_upload(&fixture, &source, socket).await;
+        let mut socket = stage_upload(&source, socket).await;
         assert_eq!(
             receive(&mut socket).await,
             SyncMessage::Abort(AbortReason::DestinationChanged)
@@ -1241,7 +1234,7 @@ async fn ws_compare_publish_rejects_stale_revision_and_checks_lost_receipt() {
             expected,
             candidate: revision_of(&source).await,
         };
-        let socket = stage_upload(&fixture, &source, fixture.compare(publication).await).await;
+        let socket = stage_upload(&source, fixture.compare(publication).await).await;
         // A control-plane response was lost to the caller. Wait for commit without reading it.
         timeout(Duration::from_secs(10), async {
             while revision_of(&target).await != publication.candidate {
@@ -1275,7 +1268,7 @@ async fn ws_compare_publish_rejects_stale_revision_and_checks_lost_receipt() {
             fixture.resolve(publication).await,
             SyncMessage::PublicationResolved(true)
         );
-        let mut replay = stage_upload(&fixture, &source, fixture.compare(publication).await).await;
+        let mut replay = stage_upload(&source, fixture.compare(publication).await).await;
         assert_eq!(
             receive(&mut replay).await,
             SyncMessage::Abort(AbortReason::PublicationAlreadyUsed)
@@ -1286,8 +1279,7 @@ async fn ws_compare_publish_rejects_stale_revision_and_checks_lost_receipt() {
             expected: publication.candidate,
             candidate: publication.candidate,
         };
-        let mut confirmed =
-            stage_upload(&fixture, &source, fixture.compare(same_history).await).await;
+        let mut confirmed = stage_upload(&source, fixture.compare(same_history).await).await;
         assert_eq!(
             receive(&mut confirmed).await,
             SyncMessage::ComparePublished(same_history)
@@ -1333,7 +1325,7 @@ async fn ws_compare_publish_denied_while_writer_is_held_leaves_no_receipt() {
         .transaction()
         .await
         .expect("hold writer until after SQL exchange");
-    let mut socket = stage_upload(&fixture, &source, socket).await;
+    let mut socket = stage_upload(&source, socket).await;
     fixture
         .expires_at
         .store(super::unix_time_seconds() - 1, Ordering::Relaxed);
@@ -1403,7 +1395,6 @@ async fn ws_first_upload_disconnect_before_completion_can_retry_same_resource() 
             },
             &SessionConfig::default(),
             SyncRole::Initiator,
-            fixture.directory.0.join("source-stage"),
             || async { Ok(()) },
         )
         .await
@@ -1423,7 +1414,7 @@ async fn ws_first_upload_disconnect_before_completion_can_retry_same_resource() 
     let (socket, response) = fixture.first_upload().await;
     assert!(matches!(response, SyncMessage::AttachResponse(response) if response.accepted));
     assert_eq!(
-        receive(&mut stage_upload(&fixture, &source, socket).await).await,
+        receive(&mut stage_upload(&source, socket).await).await,
         SyncMessage::FirstUploadPublished
     );
     assert_eq!(
@@ -1537,7 +1528,7 @@ async fn ws_first_upload_ignores_device_selection_and_publishes_user_history() {
     let (socket, response) = fixture.first_upload().await;
     assert!(matches!(response, SyncMessage::AttachResponse(response) if response.accepted));
     assert_eq!(
-        receive(&mut stage_upload(&fixture, &source, socket).await).await,
+        receive(&mut stage_upload(&source, socket).await).await,
         SyncMessage::FirstUploadPublished
     );
     assert_eq!(
@@ -1580,7 +1571,7 @@ async fn ws_first_upload_rechecks_token_expiration_before_publish() {
         .transaction()
         .await
         .expect("hold empty destination writer");
-    let mut socket = stage_upload(&fixture, &source, socket).await;
+    let mut socket = stage_upload(&source, socket).await;
     fixture.expires_at.store(0, Ordering::Relaxed);
     writer
         .rollback()

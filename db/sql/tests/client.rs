@@ -379,7 +379,6 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
 
     let a = Database::in_memory();
     let b = Database::in_memory();
-    let staging = tempfile::tempdir().expect("session staging directory");
     let inserted = a
         .client()
         .execute_sql(
@@ -421,7 +420,6 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
                         &mut transport,
                         &config,
                         SyncRole::Initiator,
-                        staging.path(),
                         || async { Ok(()) },
                     )
                     .await
@@ -432,7 +430,6 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
                         &mut transport,
                         &config,
                         SyncRole::Responder,
-                        staging.path(),
                         || async { Ok(()) },
                     )
                     .await
@@ -454,6 +451,183 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
             );
         }
     }
+}
+
+#[cfg(all(unix, feature = "redb", feature = "validated-history"))]
+#[tokio::test]
+async fn native_exchange_rejects_a_detached_replica() {
+    use std::{fs, os::unix::fs::symlink};
+
+    use history_transport::{Channel, unbounded_channel};
+    use ofdb_sql::history::{SessionConfig, SyncError, SyncRole};
+
+    let directory = tempfile::tempdir().expect("test directory");
+    let root = directory.path().join("replicas");
+    let moved = directory.path().join("moved");
+    fs::create_dir(&root).expect("create Replica root");
+    let database = Database::open(root.join("resource.redb")).expect("open Replica");
+    fs::rename(&root, &moved).expect("detach Replica root");
+    for state in ["missing", "symlink", "replaced"] {
+        match state {
+            "symlink" => symlink(&moved, &root).expect("symlink to original Replica"),
+            "replaced" => {
+                fs::remove_file(&root).expect("remove symlink");
+                fs::create_dir(&root).expect("replace Replica root");
+                fs::write(root.join("resource.redb"), b"replacement")
+                    .expect("replace Replica file");
+            }
+            _ => {}
+        }
+        let (send, sent) = unbounded_channel();
+        let (peer, recv) = unbounded_channel();
+        drop(peer);
+        let error = database
+            .exchange_resource_history(
+                &mut Channel(send, recv),
+                &SessionConfig::default(),
+                SyncRole::Initiator,
+                || async { Ok(()) },
+            )
+            .await
+            .expect_err("detached Replica must fail");
+        assert!(matches!(error, SyncError::Staging(_)), "{state}: {error:?}");
+        assert_eq!(sent.len(), 0, "{state}: no protocol frames sent");
+        assert_eq!(fs::read_dir(&moved).expect("original root").count(), 1);
+    }
+}
+
+#[cfg(all(unix, feature = "redb", feature = "validated-history"))]
+#[tokio::test]
+async fn native_exchange_stages_beside_each_replica_and_fails_on_write_denial() {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+    };
+    use tokio::time::timeout;
+
+    use history_transport::{Channel, unbounded_channel};
+    use ofdb_sql::history::{SessionConfig, SyncError, SyncRole, SyncTransport};
+
+    struct Observed<'a> {
+        channel: Channel,
+        root: &'a Path,
+        staged: bool,
+    }
+
+    impl SyncTransport for Observed<'_> {
+        type Error = &'static str;
+
+        async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
+            self.channel.send(frame).await
+        }
+
+        async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
+            self.staged |= fs::read_dir(self.root).expect("Replica root").count() > 1;
+            self.channel.receive().await
+        }
+    }
+
+    async fn exchange<'a>(
+        databases: [&Database; 2],
+        roots: [&'a Path; 2],
+        write_denied: bool,
+    ) -> [bool; 2] {
+        let (left, left_recv) = unbounded_channel();
+        let (right, right_recv) = unbounded_channel();
+        let config = SessionConfig::default();
+        let peer = |database: &Database, channel, root: &'a Path, role| {
+            let mut transport = Observed {
+                channel,
+                root,
+                staged: false,
+            };
+            let database = database.clone();
+            let config = &config;
+            async move {
+                let result = database
+                    .exchange_resource_history(&mut transport, config, role, || async { Ok(()) })
+                    .await;
+                let Observed {
+                    channel, staged, ..
+                } = transport;
+                drop(channel);
+                (result, staged)
+            }
+        };
+        let [a, b] = roots;
+        let ((left, staged_left), (right, staged_right)) =
+            timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    peer(
+                        databases[0],
+                        Channel(left, right_recv),
+                        a,
+                        SyncRole::Initiator
+                    ),
+                    peer(
+                        databases[1],
+                        Channel(right, left_recv),
+                        b,
+                        SyncRole::Responder
+                    ),
+                )
+            })
+            .await
+            .expect("both peers finish");
+        if write_denied {
+            assert!(matches!(right, Err(SyncError::Staging(_))), "{right:?}");
+            assert!(left.is_err(), "the other peer cannot complete");
+        } else {
+            left.expect("left exchange");
+            right.expect("right exchange");
+        }
+        [staged_left, staged_right]
+    }
+
+    let directory = tempfile::tempdir().expect("test directory");
+    let roots = [
+        directory.path().join("left"),
+        directory.path().join("right"),
+    ];
+    let paths = roots.each_ref().map(PathBuf::as_path);
+    let [left, right] = roots.each_ref().map(|root| {
+        fs::create_dir(root).expect("create Replica root");
+        Database::open(root.join("resource.redb")).expect("open Replica")
+    });
+    left.client()
+        .execute_sql(
+            "CREATE TABLE items (id UUID PRIMARY KEY); INSERT INTO items DEFAULT VALUES",
+            None,
+        )
+        .await
+        .expect("create history");
+    assert_eq!(exchange([&left, &right], paths, false).await, [true, true]);
+    let before = right.history_manifest().await.expect("retained history");
+    fs::set_permissions(paths[1], fs::Permissions::from_mode(0o500)).expect("deny stage creation");
+    // A privileged test process can bypass Unix mode bits.
+    let denied = tempfile::tempfile_in(paths[1]).is_err();
+    if denied {
+        assert!(!exchange([&left, &right], paths, true).await[1]);
+    }
+    fs::set_permissions(paths[1], fs::Permissions::from_mode(0o700)).expect("restore permissions");
+    assert_eq!(
+        right
+            .history_manifest()
+            .await
+            .expect("history after write denial"),
+        before
+    );
+    for path in paths {
+        assert_eq!(fs::read_dir(path).expect("Replica root").count(), 1);
+        assert!(path.join("resource.redb").is_file());
+    }
+    assert_eq!(
+        fs::read_dir(directory.path())
+            .expect("test directory")
+            .count(),
+        2
+    );
 }
 
 #[cfg(all(feature = "in-memory", feature = "validated-history"))]
@@ -518,7 +692,6 @@ async fn initial_restore_refuses_history_written_during_exchange() {
         .await
         .expect("seed remote history");
     let config = SessionConfig::default();
-    let directory = tempfile::tempdir().expect("stage directory");
     let (a_send, a_recv) = unbounded_channel();
     let (b_send, b_recv) = unbounded_channel();
     let mut pull = Channel(a_send, b_recv);
@@ -557,7 +730,6 @@ async fn initial_restore_refuses_history_written_during_exchange() {
                     &mut Channel(serve.0, recv),
                     &config,
                     SyncRole::Responder,
-                    directory.path(),
                     || ready(Ok(())),
                 )
                 .await;
@@ -623,7 +795,7 @@ async fn first_upload_rechecks_authorization_after_waiting_for_destination_write
             biased;
             target.receive_first_upload(&mut responder, &config, directory.path(), check, check),
             async {
-                source.exchange_resource_history(&mut initiator, &config, SyncRole::Initiator, directory.path(), || ready(Ok(()))).await.expect("SQL exchange with staged destination");
+                source.exchange_resource_history(&mut initiator, &config, SyncRole::Initiator, || ready(Ok(()))).await.expect("SQL exchange with staged destination");
                 // The responder runs first and the channel sends never suspend. Once SQL
                 // finishes here, publish has already yielded on the held destination writer.
                 allowed.store(false, Ordering::Relaxed);
@@ -750,13 +922,9 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
         let mut initiator = Channel(source_send, source_receive);
         let mut responder = UploadTransport(Channel(target_send, target_receive), done);
         let (exchange, publish) = tokio::join!(
-            source.exchange_resource_history(
-                &mut initiator,
-                &config,
-                SyncRole::Initiator,
-                directory,
-                || ready(Ok(()))
-            ),
+            source.exchange_resource_history(&mut initiator, &config, SyncRole::Initiator, || {
+                ready(Ok(()))
+            }),
             target.receive_first_upload(&mut responder, &config, directory, check, check),
         );
         exchange.expect("SQL exchange with private candidate");
@@ -917,13 +1085,9 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
     let mut initiator = Channel(send_source, receive_source);
     let mut responder = Channel(send_target, receive_target);
     let (sent, received) = tokio::join!(
-        source.exchange_resource_history(
-            &mut initiator,
-            &config,
-            SyncRole::Initiator,
-            directory.path(),
-            || ready(Ok(()))
-        ),
+        source.exchange_resource_history(&mut initiator, &config, SyncRole::Initiator, || ready(
+            Ok(())
+        )),
         target.receive_history_publication(
             &mut responder,
             &config,

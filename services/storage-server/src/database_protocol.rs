@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf, pin::Pin, sync::Arc};
+use std::{io, pin::Pin, sync::Arc};
 
 use iroh::{
     EndpointId,
@@ -51,7 +51,6 @@ pub(crate) struct DatabaseProtocolHandler {
     server: Server,
     authorizer: LocalReplicationAuthorizer,
     databases: Arc<DatabaseRuntime>,
-    staging_directory: PathBuf,
     sessions: Arc<crate::database_sessions::DatabaseSessions>,
     pub(crate) admission: crate::replication_admission::ReplicationAdmission,
     cancellation_token: CancellationToken,
@@ -62,14 +61,12 @@ impl DatabaseProtocolHandler {
         server: Server,
         authorizer: LocalReplicationAuthorizer,
         databases: Arc<DatabaseRuntime>,
-        staging_directory: PathBuf,
         cancellation_token: CancellationToken,
     ) -> Self {
         Self {
             server,
             authorizer,
             databases,
-            staging_directory,
             sessions: Arc::default(),
             admission: crate::replication_admission::ReplicationAdmission::new(
                 cancellation_token.clone(),
@@ -308,7 +305,6 @@ impl DatabaseProtocolHandler {
                     &mut transport,
                     &SessionConfig::default(),
                     role,
-                    &self.staging_directory,
                     || check_apply(authorize.clone(), self.cancellation_token.clone()),
                 )
                 .await

@@ -29,6 +29,19 @@ fn sync_stage<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
 }
 
+#[cfg(all(feature = "redb", unix))]
+fn track_file_stages<R: Clone + Send + Sync>(
+    resource: &engine_redb::NativeResource<R>,
+    factory: history::FileSyncStageFactory,
+) -> history::FileSyncStageFactory {
+    let tracker = resource.stage_tracker();
+    let closed = tracker.clone();
+    factory.with_file_tracking(
+        move |path| tracker.track(path),
+        move |path| closed.forget(path),
+    )
+}
+
 impl Database {
     /// Returns the synchronization manifest for this database.
     ///
@@ -131,7 +144,8 @@ impl Database {
             }
         }
     }
-    /// Exchanges history for one resource with admission checks.
+    /// Exchanges history for one resource with admission checks. Dedicated Replicas
+    /// stage records beside their database files. Other backends stage in bounded memory.
     ///
     /// # Errors
     ///
@@ -141,7 +155,6 @@ impl Database {
         transport: &mut T,
         config: &SessionConfig,
         role: SyncRole,
-        directory: impl AsRef<Path>,
         check: Q,
     ) -> Result<SyncResult, SyncError<T::Error>>
     where
@@ -150,12 +163,12 @@ impl Database {
         Q: FnMut() -> U + platform::MaybeSend,
         U: Future<Output = Result<(), String>> + platform::MaybeSend,
     {
-        let factory = self.native_stage_factory(directory);
+        let memory = history::MemorySyncStageFactory::new(config.max_session_bytes);
         match &self.backend {
             #[cfg(feature = "in-memory")]
             DatabaseBackend::InMemory(engine) => {
                 history::synchronize_with_stage_factory_checked(
-                    engine, transport, config, role, &factory, check,
+                    engine, transport, config, role, &memory, check,
                 )
                 .await
             }
@@ -166,6 +179,24 @@ impl Database {
                         .read()
                         .await
                         .map_err(|error| SyncError::PreApply(error.to_string()))?;
+                    let Some(path) = resource
+                        .dedicated_path()
+                        .map_err(|error| SyncError::Staging(error.to_string()))?
+                    else {
+                        return sync_stage(|| {
+                            history::synchronize_with_stage_factory_checked(
+                                &*engine, transport, config, role, &memory, check,
+                            )
+                        })
+                        .await;
+                    };
+                    let owner = resource.clone();
+                    let factory = history::FileSyncStageFactory::beside_replica(path, move || {
+                        owner.dedicated_path().map(|_| ())
+                    })
+                    .map_err(|error| SyncError::Staging(error.to_string()))?;
+                    #[cfg(unix)]
+                    let factory = track_file_stages(resource, factory);
                     history::synchronize_with_stage_factory_checked(
                         &*engine, transport, config, role, &factory, check,
                     )
@@ -447,14 +478,7 @@ impl Database {
                 }
                 #[cfg(unix)]
                 {
-                    let tracker = resource.stage_tracker();
-                    let closed = tracker.clone();
-                    factory
-                        .with_file_tracking(
-                            move |path| tracker.track(path),
-                            move |path| closed.forget(path),
-                        )
-                        .into()
+                    track_file_stages(resource, factory).into()
                 }
                 #[cfg(not(unix))]
                 {

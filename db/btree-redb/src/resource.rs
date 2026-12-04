@@ -4,7 +4,7 @@ use std::{
     fs,
     io::{self, Write},
     ops::{Deref, DerefMut},
-    path::{Path, PathBuf, absolute},
+    path::{Component, Path, PathBuf, absolute},
     str::from_utf8,
     sync::{Arc, Mutex as StdMutex, Weak},
 };
@@ -300,6 +300,47 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
             Location::Shared(namespace) => Some(namespace.clone()),
             Location::File { .. } => None,
         }
+    }
+
+    /// Returns the checked path of a dedicated Replica, or `None` for shared storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file or one of its directories is unavailable,
+    /// symlinked, or no longer refers to the opened file.
+    pub fn dedicated_path(&self) -> io::Result<Option<&Path>> {
+        let Location::File { path, identity } = &self.inner.location else {
+            return Ok(None);
+        };
+        if path.components().any(|part| part == Component::ParentDir) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Replica path must not contain parent traversal",
+            ));
+        }
+        check_not_retired(path)?;
+        for directory in path.ancestors().skip(1) {
+            if !fs::symlink_metadata(directory)?.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Replica parent must be a directory without symlinks",
+                ));
+            }
+        }
+        if let Some(identity) = identity {
+            if file_identity(path)? != *identity {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Replica file identity changed",
+                ));
+            }
+        } else if !fs::symlink_metadata(path)?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Replica file is unavailable",
+            ));
+        }
+        Ok(Some(path))
     }
 
     /// Inspects an available backend without waiting for retirement.

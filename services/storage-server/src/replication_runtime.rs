@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
 use futures::{future::FutureExt, stream::StreamExt};
 use iroh::EndpointId;
@@ -96,7 +96,6 @@ impl StorageReplicationRuntime {
         authorizer: LocalReplicationAuthorizer,
         databases: Arc<DatabaseRuntime>,
         file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
-        staging_directory: PathBuf,
         cancellation_token: CancellationToken,
     ) -> Self {
         let lifetime = cancellation_token.child_token();
@@ -106,7 +105,6 @@ impl StorageReplicationRuntime {
             server.clone(),
             authorizer.clone(),
             databases.clone(),
-            staging_directory,
             lifetime.clone(),
         );
         database.admission = admission.clone();

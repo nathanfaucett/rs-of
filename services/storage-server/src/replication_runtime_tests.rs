@@ -130,7 +130,6 @@ impl Fixture {
                 authorizer,
                 db.clone(),
                 fs.clone(),
-                directory.0.join(format!("stage-{index}")),
                 cancellation.clone(),
             );
             runtime.set_policy_changes(policy.sync_changes().expect("policy subscription"));

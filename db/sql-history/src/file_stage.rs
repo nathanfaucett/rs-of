@@ -1,5 +1,6 @@
 use alloc::vec::Vec;
 use std::{
+    ffi::OsString,
     fmt, fs,
     future::ready,
     io::{self, Read, Seek, Write},
@@ -16,7 +17,14 @@ use crate::{SyncStage, SyncStageFactory};
 pub struct FileSyncStageFactory {
     directory: PathBuf,
     tracking: Option<Tracking>,
+    replica: Option<ReplicaStage>,
 }
+#[derive(Clone)]
+struct ReplicaStage {
+    prefix: OsString,
+    check: Arc<dyn Fn() -> io::Result<()> + Send + Sync>,
+}
+
 type StageCreated = dyn Fn(&Path) -> io::Result<()> + Send + Sync;
 type StageClosed = dyn Fn(&Path) + Send + Sync;
 
@@ -61,15 +69,49 @@ impl FileSyncStageFactory {
         Self {
             directory: directory.as_ref().to_path_buf(),
             tracking: None,
+            replica: None,
         }
     }
 
+    /// Stages records in private, uniquely named siblings of an existing Replica.
+    /// The location check runs before each creation; no directories are created.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Replica path has no parent or filename.
+    pub fn beside_replica(
+        path: &Path,
+        check: impl Fn() -> io::Result<()> + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid Replica file path",
+            ));
+        };
+        let mut prefix = OsString::from(".");
+        prefix.push(name);
+        prefix.push(".sync-");
+        Ok(Self {
+            directory: directory.to_path_buf(),
+            tracking: None,
+            replica: Some(ReplicaStage {
+                prefix,
+                check: Arc::new(check),
+            }),
+        })
+    }
+
     fn create_sync(&self) -> io::Result<FileSyncStage> {
-        fs::create_dir_all(&self.directory)?;
-        let file = tempfile::Builder::new()
-            .prefix("ofdb-sync-")
-            .suffix(".stage")
-            .tempfile_in(&self.directory)?;
+        let mut builder = tempfile::Builder::new();
+        if let Some(replica) = &self.replica {
+            (replica.check)()?;
+            builder.prefix(&replica.prefix);
+        } else {
+            fs::create_dir_all(&self.directory)?;
+            builder.prefix("ofdb-sync-");
+        }
+        let file = builder.suffix(".stage").tempfile_in(&self.directory)?;
         if let Some(tracking) = &self.tracking {
             (tracking.created)(file.path())?;
         }

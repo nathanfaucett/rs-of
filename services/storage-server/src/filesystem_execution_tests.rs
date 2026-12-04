@@ -416,7 +416,6 @@ async fn real_passthrough_read_uses_authorized_reachable_full_peer_without_local
                 )
                 .expect("runtime"),
             ),
-            fixture.nodes[1].root.join("staging"),
             cancellation.clone(),
         );
         let data = crate::data_protocol::DataProtocolHandler::new(
@@ -542,7 +541,6 @@ async fn real_selected_filesystem_parent_cancellation_releases_admitted_session(
                 )
                 .expect("database runtime"),
             ),
-            fixture.nodes[1].root.join("stage"),
             cancellation.clone(),
         );
         let filesystem = crate::storage_protocol::StorageProtocolHandler::new(

@@ -404,7 +404,6 @@ fn build_runtime_inner(
                 authorizer,
                 Arc::clone(&databases),
                 file_systems,
-                data_dir.join("sync-staging"),
                 cancellation_token.clone(),
             ))
         }

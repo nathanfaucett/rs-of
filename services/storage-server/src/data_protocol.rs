@@ -189,7 +189,6 @@ mod tests {
             server.clone(),
             authorizer.clone(),
             databases,
-            root.join("sync-staging"),
             cancellation_token.clone(),
         );
         let file_system = StorageProtocolHandler::new(

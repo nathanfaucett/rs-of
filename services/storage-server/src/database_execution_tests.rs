@@ -146,14 +146,12 @@ impl Fixture {
                 &mut source,
                 &config,
                 sql_opposite(role),
-                self.nodes[0].root.join("staging"),
                 || check_apply(self.authorize(0), CancellationToken::new())
             )),
             Box::pin(self.databases[1].exchange_resource_history(
                 &mut target,
                 &config,
                 role,
-                self.nodes[1].root.join("staging"),
                 || check_apply(self.authorize(1), CancellationToken::new())
             )),
         );
@@ -257,7 +255,6 @@ async fn production_session_claim(
                 &mut transport,
                 &ofdb_sql::history::SessionConfig::default(),
                 ofdb_sql::history::SyncRole::Initiator,
-                fixture.nodes[source].root.join("staging"),
                 || check_apply(authorize.clone(), CancellationToken::new()),
             )
             .await
@@ -294,7 +291,7 @@ async fn assert_native_replica_workflow(shared: bool) {
         let server = Server::new(fixture.peers.endpoints[1].clone(), peers);
         let authorizer = fixture.nodes[1].authorizer();
         let cancellation = CancellationToken::new();
-        let database = super::DatabaseProtocolHandler::new(server.clone(), authorizer.clone(), fixture.runtimes[1].clone(), fixture.nodes[1].root.join("staging"), cancellation.clone());
+        let database = super::DatabaseProtocolHandler::new(server.clone(), authorizer.clone(), fixture.runtimes[1].clone(), cancellation.clone());
         let filesystem = crate::storage_protocol::StorageProtocolHandler::new(server, authorizer, Arc::new(storage_service::scoped_file_system::ScopedFileSystemRuntime::new(fixture.nodes[1].root.join("unused-filesystems"), fixture.nodes[1].root.join("replicas"), fixture.peers.ids()[1]).expect("filesystem runtime")), cancellation.clone());
         let handler = crate::data_protocol::DataProtocolHandler::new(database, filesystem, cancellation.clone());
         let connection = fixture.peers.connections[1].clone();
@@ -358,6 +355,23 @@ async fn assert_native_replica_workflow(shared: bool) {
         assert!(!receiver.is_kv_tombstoned(&scope, unregistered.id).expect("SQL deletion did not tombstone KV"));
         drop(send);
         drop(recv);
+        sql(&fixture.databases[0], "INSERT INTO documents (value) VALUES ('offline-left')").await;
+        sql(&fixture.databases[1], "INSERT INTO documents (value) VALUES ('offline-right')").await;
+        let right_root = fixture.nodes[1].root.join("replicas");
+        let detached = fixture.nodes[1].root.join("detached-replicas");
+        fs::rename(&right_root, &detached).expect("detach Device Replica root");
+        assert!(production_session(&fixture).await.is_err(), "DATA must reject the unavailable root");
+        assert!(!right_root.exists(), "failed sync must not recreate the Replica root");
+        assert!(!fixture.nodes[0].root.join("staging").exists());
+        assert!(!fixture.nodes[1].root.join("staging").exists());
+        fs::rename(detached, right_root).expect("restore original Replica root");
+        let expected = ["denied", "kept", "offline-left", "offline-right"]
+            .map(|value| ofdb_sql::Value::Text(value.into()));
+        assert_eq!(values(&fixture.databases[0]).await, [&expected[0], &expected[1], &expected[2]].map(Clone::clone));
+        assert_eq!(values(&fixture.databases[1]).await, [&expected[0], &expected[1], &expected[3]].map(Clone::clone));
+        production_session(&fixture).await.expect("exchange concurrent offline writes");
+        assert_eq!(values(&fixture.databases[0]).await, expected);
+        assert_eq!(values(&fixture.databases[1]).await, expected);
         let id = fixture.resource.resource_id.parse().expect("Resource ID");
         let same_id_kv = SelectedResource { kind: "kv".into(), ..fixture.resource.clone() };
         for node in &fixture.nodes {
@@ -392,7 +406,7 @@ async fn assert_native_replica_workflow(shared: bool) {
         for node in &nodes {
             let runtime = open_database_owner(node, shared).await;
             let sql = runtime.open_existing(&scope, id).expect("reopen SQL Replica").expect("SQL owner");
-            assert_eq!(values(&sql).await, [ofdb_sql::Value::Text("denied".into()), ofdb_sql::Value::Text("kept".into())]);
+            assert_eq!(values(&sql).await, expected);
             let kv = runtime.open_kv_existing(&scope, kv_id).expect("reopen KV Replica").expect("KV owner");
             assert_eq!(kv.client().get("independent").await.expect("read retained pull"), Some(ofdb_kv::Value::Integer(42)));
             assert_eq!(kv.client().get("from-right").await.expect("read retained push"), Some(ofdb_kv::Value::Text("device-right-retained-KV".into())));
@@ -454,7 +468,7 @@ async fn delayed_http_policy_cannot_release_database_frame_after_local_denial() 
             let cancellation = CancellationToken::new();
             let handler = super::DatabaseProtocolHandler::new(
                 Server::new(fixture.peers.endpoints[0].clone(), { let peers = EndpointIdStore::default(); peers.add(fixture.peers.ids()[1]); peers }),
-                policy, fixture.runtimes[0].clone(), fixture.nodes[0].root.join("staging"), cancellation.clone(),
+                policy, fixture.runtimes[0].clone(), cancellation.clone(),
             );
             let resource = super::descriptor(&fixture.resource).expect("SQL descriptor");
             let connection = fixture.peers.connections[0].clone();
@@ -502,7 +516,6 @@ async fn real_production_database_retirement_denies_existing_connection_with_sel
             server.clone(),
             authorizer.clone(),
             fixture.runtimes[1].clone(),
-            fixture.nodes[1].root.join("staging"),
             cancellation.clone(),
         );
         let filesystem = crate::storage_protocol::StorageProtocolHandler::new(
@@ -591,7 +604,7 @@ async fn real_production_database_admission_checks_identity_both_selections_and_
             assert!(server.peers().ids().contains(&fixture.peers.ids()[source]));
             let authorizer = fixture.nodes[receiver].authorizer();
             let cancellation = CancellationToken::new();
-            let database = super::DatabaseProtocolHandler::new(server.clone(), authorizer.clone(), fixture.runtimes[receiver].clone(), fixture.nodes[receiver].root.join("staging"), cancellation.clone());
+            let database = super::DatabaseProtocolHandler::new(server.clone(), authorizer.clone(), fixture.runtimes[receiver].clone(), cancellation.clone());
             let filesystem = crate::storage_protocol::StorageProtocolHandler::new(server, authorizer, Arc::new(storage_service::scoped_file_system::ScopedFileSystemRuntime::new(fixture.nodes[receiver].root.join("unused-files"), fixture.nodes[receiver].root.join("replicas"), fixture.peers.ids()[receiver]).expect("filesystem runtime")), cancellation.clone());
             let handler = crate::data_protocol::DataProtocolHandler::new(database, filesystem, cancellation.clone());
             let connection = fixture.peers.connections[receiver].clone();
@@ -727,8 +740,8 @@ async fn real_selected_sql_and_kv_queued_payloads_recheck_native_sender_policy_o
                         let source_role = if sender == 0 { ofdb_sql::history::SyncRole::Initiator } else { ofdb_sql::history::SyncRole::Responder };
                         let config = ofdb_sql::history::SessionConfig::default();
                         let (a, b) = tokio::join!(
-                            async { let result = fixture.databases[sender].exchange_resource_history(&mut source, &config, source_role, fixture.nodes[sender].root.join("staging"), || check_apply(fixture.authorize_kind(sender, resource), CancellationToken::new())).await; drop(source); result },
-                            async { let result = fixture.databases[receiver].exchange_resource_history(&mut target, &config, sql_opposite(source_role), fixture.nodes[receiver].root.join("staging"), || check_apply(fixture.authorize_kind(receiver, resource), CancellationToken::new())).await; drop(target); result },
+                            async { let result = fixture.databases[sender].exchange_resource_history(&mut source, &config, source_role, || check_apply(fixture.authorize_kind(sender, resource), CancellationToken::new())).await; drop(source); result },
+                            async { let result = fixture.databases[receiver].exchange_resource_history(&mut target, &config, sql_opposite(source_role), || check_apply(fixture.authorize_kind(receiver, resource), CancellationToken::new())).await; drop(target); result },
                         );
                         assert!(matches!(a, Err(ofdb_sql::history::SyncError::Transport(ref error)) if error.kind() == std::io::ErrorKind::PermissionDenied), "native sender denies its already-prepared SQL payload: {a:?}");
                         b.unwrap_err();
@@ -836,11 +849,11 @@ async fn real_selected_sql_denies_received_apply_and_retries_on_existing_connect
             let mut run = Box::pin(async {
                 tokio::join!(
                     async {
-                        let result = fixture.databases[0].exchange_resource_history(&mut source, &config, sql_opposite(role), fixture.nodes[0].root.join("staging"), || check_apply(fixture.authorize(0), CancellationToken::new())).await;
+                        let result = fixture.databases[0].exchange_resource_history(&mut source, &config, sql_opposite(role), || check_apply(fixture.authorize(0), CancellationToken::new())).await;
                         drop(source); result
                     },
                     async {
-                        let result = fixture.databases[1].exchange_resource_history(&mut target, &config, role, fixture.nodes[1].root.join("staging"), || {
+                        let result = fixture.databases[1].exchange_resource_history(&mut target, &config, role, || {
                             calls += 1; let pause = calls == 1; let gate = hook_gate.clone(); let authorize = authorize.clone();
                             async move { if pause { gate.pause().await; } check_apply(authorize, CancellationToken::new()).await }
                         }).await;

@@ -6,12 +6,18 @@
 
 **Status:** ready-for-agent
 
-- [ ] The high-level native SQL history-exchange operation no longer accepts a staging directory. The opened `Database` derives a private, attempt-unique stage from its exact Resource Replica under the configured Device root.
-- [ ] Storage's native SQL adapter supplies only the authorized Resource, transport, session role, limits, and execution checks. It does not choose a staging path for ordinary history exchange.
-- [ ] Two selected SQL Replicas with different roots converge concurrent offline edits through SQL history, retain the results after restart, and preserve the canonical per-Resource SQL files.
+- [x] The high-level native SQL history-exchange operation no longer accepts a staging directory. The opened `Database` derives a private, attempt-unique stage from its exact Resource Replica under the configured Device root.
+- [x] Storage's native SQL adapter supplies only the authorized Resource, transport, session role, limits, and execution checks. It does not choose a staging path for ordinary history exchange.
+- [x] Two selected SQL Replicas with different roots converge concurrent offline edits through SQL history, retain the results after restart, and preserve the canonical per-Resource SQL files.
 - [ ] An unavailable, replaced, escaping, symlinked, or unwritable root fails the session explicitly. No stage or Resource content is written to a service-data directory, another Resource, a shared Node store, or a fallback temporary location.
 - [ ] In-memory and browser SQL retain bounded memory staging and expose no native path. Existing authorization rechecks, per-Resource serialization, history validation, Tombstones, and sync-wire behavior remain unchanged.
-- [ ] Focused public `ofdb-sql` and real native Storage tests cover path-free exchange, different roots, restart, concurrent edits, and unavailable roots. Tests observe public behavior and operator-visible writes rather than private stage filenames or engine tables.
-- [ ] No migration, compatibility overload, persisted-format version, wire version, legacy warning, or old staging-directory handling is added.
+- [x] Focused public `ofdb-sql` and real native Storage tests cover path-free exchange, different roots, restart, concurrent edits, and unavailable roots. Tests observe public behavior and operator-visible writes rather than private stage filenames or engine tables.
+- [x] No migration, compatibility overload, persisted-format version, wire version, legacy warning, or old staging-directory handling is added.
 
 Advances M2: Single-Node encrypted synchronization and M3: Two-Device offline use and administration.
+
+## Qualification
+
+- The public SQL tests observed temporary files beside both Replicas, verified cleanup, and rejected missing, symlinked, replaced, and unwritable locations. The real DATA workflow rejected an unavailable root, merged offline edits, and reopened both canonical files. Escaping paths under concurrent filesystem changes were not tested.
+- The in-memory exchange and Storage WebSocket tests passed. The browser sync WASM build passed; the real-browser flow was not run. No delivery or publication staging change is included.
+- The full Storage library run passed 112 tests, failed three (two Management schema setup failures and one database lock failure), and ignored three. The SQL facade CRAP report flagged 14 functions above threshold and reported a coverage-scope mismatch.
