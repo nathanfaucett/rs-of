@@ -66,13 +66,17 @@ impl Fixture {
             .open_selected(&scope, catalog.id)
             .expect("selected resource")
             .expect("right database");
+        let kv_scope = Namespace {
+            owner_subject: scope.owner_subject.clone(),
+            application_id: Id::now_v7(),
+        };
         let kv_id = of_model::storage::database_resource::DatabaseId::now_v7();
         let kv = [
-            left.open_kv_selected(&scope, kv_id)
+            left.open_kv_selected(&kv_scope, kv_id)
                 .expect("left KV")
                 .expect("KV"),
             right
-                .open_kv_selected(&scope, kv_id)
+                .open_kv_selected(&kv_scope, kv_id)
                 .expect("right KV")
                 .expect("KV"),
         ];
@@ -85,7 +89,8 @@ impl Fixture {
         let kv_resource = SelectedResource {
             kind: "kv".into(),
             resource_id: kv_id.to_string(),
-            ..resource.clone()
+            owner_subject: kv_scope.owner_subject,
+            application_id: kv_scope.application_id.to_string(),
         };
         nodes[0].select(&resource).await;
         nodes[0].select(&kv_resource).await;
@@ -285,7 +290,7 @@ async fn real_sql_and_kv_replicas_use_device_roots_with_shared_node_control() {
 }
 
 async fn assert_native_replica_workflow(shared: bool) {
-    tokio::time::timeout(std::time::Duration::from_secs(240), async {
+    tokio::time::timeout(std::time::Duration::from_secs(240), Box::pin(async {
         let fixture = Fixture::with_control(shared).await;
         let peers = EndpointIdStore::default(); peers.add(fixture.peers.ids()[0]);
         let server = Server::new(fixture.peers.endpoints[1].clone(), peers);
@@ -296,9 +301,8 @@ async fn assert_native_replica_workflow(shared: bool) {
         let handler = crate::data_protocol::DataProtocolHandler::new(database, filesystem, cancellation.clone());
         let connection = fixture.peers.connections[1].clone();
         let task = tokio::spawn(async move { handler.accept(connection).await });
-        sql(&fixture.databases[0], "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('kept')").await;
+        sql(&fixture.databases[0], "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('kept'), ('removed-offline'), ('retained-sql-payload')").await;
         fixture.kv[1].client().set("from-right", ofdb_kv::Value::Text("device-right-retained-KV".into()), None).await.expect("local right KV write");
-        eprintln!("DATA: first selected session");
         production_session(&fixture).await.expect("actual handler allows locally selected resource without remote authority");
         assert!(fixture.kv[0].client().get("from-right").await.expect("read KV").is_none());
         let (mut stalled_send, mut stalled_recv) = fixture.peers.connections[0].open_bi().await.expect("stalled SQL stream");
@@ -313,14 +317,14 @@ async fn assert_native_replica_workflow(shared: bool) {
             .await.expect("KV cannot wait for stalled SQL").expect("independent KV transfer");
         assert_eq!(fixture.kv[1].client().get("independent").await.expect("replicated KV"), Some(ofdb_kv::Value::Integer(42)));
         assert_eq!(fixture.kv[0].client().get("from-right").await.expect("reverse KV"), Some(ofdb_kv::Value::Text("device-right-retained-KV".into())));
-        drop(stalled_send);
+        stalled_send.reset(0u32.into()).expect("interrupt admitted SQL");
         drop(stalled_recv);
+        assert_eq!(fixture.kv[1].client().get("independent").await.expect("KV after SQL interruption"), Some(ofdb_kv::Value::Integer(42)));
         fixture.nodes[1].restrict(0, false).await;
         sql(&fixture.databases[0], "INSERT INTO documents (value) VALUES ('denied')").await;
         assert!(production_session(&fixture).await.is_err(), "actual handler rejects the next stream on its already-open connection");
-        assert_eq!(values(&fixture.databases[1]).await, [ofdb_sql::Value::Text("kept".into())]);
+        assert_eq!(values(&fixture.databases[1]).await, ["kept", "removed-offline", "retained-sql-payload"].map(|value| ofdb_sql::Value::Text(value.into())));
         fixture.nodes[1].restrict(0, true).await;
-        eprintln!("DATA: restriction denied; retrying");
         production_session(&fixture).await.expect("same connection retries when local policy permits");
         assert_eq!(values(&fixture.databases[0]).await, values(&fixture.databases[1]).await);
         let scope = Namespace {
@@ -355,20 +359,18 @@ async fn assert_native_replica_workflow(shared: bool) {
         assert!(!receiver.is_kv_tombstoned(&scope, unregistered.id).expect("SQL deletion did not tombstone KV"));
         drop(send);
         drop(recv);
-        sql(&fixture.databases[0], "INSERT INTO documents (value) VALUES ('offline-left')").await;
+        sql(&fixture.databases[0], "DELETE FROM documents WHERE value = 'removed-offline'; INSERT INTO documents (value) VALUES ('offline-left')").await;
         sql(&fixture.databases[1], "INSERT INTO documents (value) VALUES ('offline-right')").await;
         let right_root = fixture.nodes[1].root.join("replicas");
         let detached = fixture.nodes[1].root.join("detached-replicas");
         fs::rename(&right_root, &detached).expect("detach Device Replica root");
         assert!(production_session(&fixture).await.is_err(), "DATA must reject the unavailable root");
         assert!(!right_root.exists(), "failed sync must not recreate the Replica root");
-        assert!(!fixture.nodes[0].root.join("staging").exists());
-        assert!(!fixture.nodes[1].root.join("staging").exists());
         fs::rename(detached, right_root).expect("restore original Replica root");
-        let expected = ["denied", "kept", "offline-left", "offline-right"]
+        let expected = ["denied", "kept", "offline-left", "offline-right", "retained-sql-payload"]
             .map(|value| ofdb_sql::Value::Text(value.into()));
-        assert_eq!(values(&fixture.databases[0]).await, [&expected[0], &expected[1], &expected[2]].map(Clone::clone));
-        assert_eq!(values(&fixture.databases[1]).await, [&expected[0], &expected[1], &expected[3]].map(Clone::clone));
+        assert_eq!(values(&fixture.databases[0]).await, ["denied", "kept", "offline-left", "retained-sql-payload"].map(|value| ofdb_sql::Value::Text(value.into())));
+        assert_eq!(values(&fixture.databases[1]).await, ["denied", "kept", "offline-right", "removed-offline", "retained-sql-payload"].map(|value| ofdb_sql::Value::Text(value.into())));
         production_session(&fixture).await.expect("exchange concurrent offline writes");
         assert_eq!(values(&fixture.databases[0]).await, expected);
         assert_eq!(values(&fixture.databases[1]).await, expected);
@@ -390,10 +392,29 @@ async fn assert_native_replica_workflow(shared: bool) {
         drop(send);
         drop(recv);
         let kv_id = fixture.kv_resource.resource_id.parse().expect("KV Resource ID");
+        let kv_scope = Namespace {
+            owner_subject: fixture.kv_resource.owner_subject.clone(),
+            application_id: fixture.kv_resource.application_id.parse().expect("KV Application"),
+        };
+        let left_kv = fixture.kv[0].client();
+        left_kv.delete("from-right").await.expect("offline KV deletion");
+        left_kv.delete("independent").await.expect("retire the old generation");
+        left_kv.set("independent", ofdb_kv::Value::Integer(43), None).await.expect("recreate the key offline");
+        drop(left_kv);
+        fixture.kv[1].client().set("right-offline", ofdb_kv::Value::Integer(7), None).await.expect("offline KV write");
+        assert!(fixture.kv[0].client().get("right-offline").await.expect("left offline state").is_none());
+        assert!(fixture.kv[1].client().get("from-right").await.expect("right stale state").is_some());
+        assert_eq!(fixture.kv[1].client().get("independent").await.expect("right stale generation"), Some(ofdb_kv::Value::Integer(42)));
+        production_session_claim(&fixture, 0, &fixture.kv_resource).await.expect("reconcile KV history");
         for node in &fixture.nodes {
             let namespace = node.root.join("replicas/databases").join(&scope.owner_subject).join(scope.application_id.to_string());
             assert!(namespace.join(format!("{id}.redb")).is_file());
-            assert!(namespace.join(format!("{kv_id}.kv.redb")).is_file());
+            let kv_namespace = node.root.join("replicas/databases").join(&kv_scope.owner_subject).join(kv_scope.application_id.to_string());
+            assert!(kv_namespace.join(format!("{kv_id}.kv.redb")).is_file());
+            assert!(!namespace.join(format!("{kv_id}.kv.redb")).exists());
+            assert!(!kv_namespace.join(format!("{id}.redb")).exists());
+            assert!(!node.root.join("sync-staging").exists());
+            assert!(!node.root.join("storage/sync-staging").exists());
             assert!(!namespace.join(format!("{id}.kv.redb")).exists());
             assert!(!namespace.join(format!("{kv_id}.redb")).exists());
         }
@@ -407,19 +428,21 @@ async fn assert_native_replica_workflow(shared: bool) {
             let runtime = open_database_owner(node, shared).await;
             let sql = runtime.open_existing(&scope, id).expect("reopen SQL Replica").expect("SQL owner");
             assert_eq!(values(&sql).await, expected);
-            let kv = runtime.open_kv_existing(&scope, kv_id).expect("reopen KV Replica").expect("KV owner");
-            assert_eq!(kv.client().get("independent").await.expect("read retained pull"), Some(ofdb_kv::Value::Integer(42)));
-            assert_eq!(kv.client().get("from-right").await.expect("read retained push"), Some(ofdb_kv::Value::Text("device-right-retained-KV".into())));
+            let kv = runtime.open_kv_existing(&kv_scope, kv_id).expect("reopen KV Replica").expect("KV owner");
+            assert_eq!(kv.client().get("independent").await.expect("retained new generation"), Some(ofdb_kv::Value::Integer(43)));
+            assert_eq!(kv.client().get("right-offline").await.expect("retained offline KV write"), Some(ofdb_kv::Value::Integer(7)));
+            assert!(kv.client().get("from-right").await.expect("retained KV deletion").is_none());
             drop(kv);
             drop(sql);
             drop(runtime);
             if shared {
                 let host = fs::read(node.root.join("storage/unified.redb")).expect("Node control store");
-                let content = b"device-right-retained-KV";
-                assert!(!host.windows(content.len()).any(|bytes| bytes == content), "KV content is not stored in the Node host");
+                for content in [b"device-right-retained-KV".as_slice(), b"retained-sql-payload"] {
+                    assert!(!host.windows(content.len()).any(|bytes| bytes == content), "Resource content is not stored in the Node host");
+                }
             }
         }
-    }).await.expect("production DATA callback integration completes");
+    })).await.expect("production DATA callback integration completes");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

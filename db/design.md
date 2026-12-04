@@ -100,4 +100,6 @@ Database open, write and sync invocation require validated Installation tokens. 
 
 Retirement cancels admitted sessions and drains the backend before removing live persistence. A completed retirement handle cannot install another marker at a reused pathname. Publication receipts remain in the live database and are not part of stage cleanup.
 
+KV exchanges generations and values through its own history protocol. It does not use SQL stages or replicate live database files.
+
 Shared SQL sync staging permits at most 128 live stages and pending cleanups per process. One worker removes tables when a stage cannot acquire writer admission immediately; dropping a stage does not wait for an authorizing writer.

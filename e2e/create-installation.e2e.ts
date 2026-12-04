@@ -286,7 +286,7 @@ async function launchNode(root: string) {
       PUBLIC_URL: app,
     });
     launch("pnpm", ["--filter", "@ofsdk/password-manager", "dev"], {
-      ...nodeEnv,
+      PUBLIC_UNIFIED_ORIGIN: base,
       PUBLIC_URL: pm,
       PUBLIC_NODE_SETUP_URL: `${app}/setup`,
     });
@@ -785,7 +785,8 @@ nodeTest(
       changedAgain,
     );
 
-    const independent = await browser.newPage();
+    const independentContext = await browser.newContext();
+    const independent = await independentContext.newPage();
     const otherVault = "Independent vault";
     await independent.goto(pm);
     await independent.getByRole("button", { name: "Create new vault" }).click();
@@ -852,7 +853,7 @@ nodeTest(
         .sort()
         .map((name) => [{ type: "text", value: name }]),
     );
-    const peerTab = await independent.context().newPage();
+    const peerTab = await independentContext.newPage();
     await peerTab.goto(pm);
     await expect(
       peerTab.getByRole("button", { name: "Sign out", exact: true }),

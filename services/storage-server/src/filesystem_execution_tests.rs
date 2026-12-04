@@ -667,15 +667,32 @@ async fn real_selected_filesystem_denies_fetched_content_publication_then_reconn
         assert_eq!(fixture.files[0].read("nested/remote.txt").await.expect("source retained"), b"complete source content");
         left.close(); right.close(); task.await.expect("source task joins").expect("source stream released"); drop(right_sync);
         fixture.nodes[1].restrict(0, true).await;
+        fixture.files[1].write("from-right.txt", b"right offline content").await.expect("independent offline write");
+        assert!(matches!(fixture.files[0].entry("from-right.txt").await, Err(file_system::Error::NotFound)));
+        let right_revision = fixture.files[1].entry("from-right.txt").await.expect("source revision").meta.revision;
         fixture.peers.reconnect().await;
         let [left, right] = fixture.transports().await;
+        let right_task = serve_side(&fixture, 1, right.clone(), fixture.control(1, None)).await;
+        let left_sync = fixture.files[0].metadata_sync(left.clone()).with_operation_control(fixture.control(0, None));
         let right_sync = fixture.files[1].metadata_sync(right.clone()).with_operation_control(fixture.control(1, None));
         let task = serve(&fixture, left.clone(), fixture.control(0, None)).await;
         right_sync.fetch("nested/remote.txt").await.expect("authorized retry publishes complete content");
         assert_eq!(fixture.files[1].read("nested/remote.txt").await.expect("retried content"), b"complete source content");
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Ok(entry) = fixture.files[0].entry("from-right.txt").await {
+                    assert_eq!(entry.meta.revision, right_revision);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("reverse metadata reconciles");
+        left_sync.fetch("from-right.txt").await.expect("fetch exact right Content Revision");
         fixture.nodes[1].revoke(1).await;
         assert!(right.open(fixture.peers.ids()[0], OpenRequest { path: "nested/remote.txt".into(), revision: None }).await.is_err(), "learned local Device revocation denies next existing-connection request");
         left.close(); right.close(); task.await.expect("retry task joins").expect("retry stream released"); drop(right_sync);
+        drop(left_sync);
+        right_task.await.expect("reverse task joins").expect("reverse stream released");
         let id = file_system::FileSystemId::parse(&fixture.resource.resource_id).expect("filesystem ID");
         let scope = Scope {
             owner: fixture.resource.owner_subject.clone(),
@@ -691,6 +708,8 @@ async fn real_selected_filesystem_denies_fetched_content_publication_then_reconn
             let files = reopened.open_resource(&scope, id).await.expect("reopen selected Replica");
             assert_eq!(files.entry("nested").await.expect("retained directory").meta.kind, file_system::FileKind::Directory);
             assert_eq!(files.read("nested/remote.txt").await.expect("retained nested bytes"), b"complete source content");
+            assert_eq!(files.entry("from-right.txt").await.expect("reopened right revision").meta.revision, right_revision);
+            assert_eq!(files.read("from-right.txt").await.expect("retained reverse content"), b"right offline content");
         }
         fixture.peers.close().await;
     })).await.expect("content domain acceptance completes");

@@ -6,7 +6,13 @@ Storage has separate native and WebSocket transports over owner synchronization 
 
 ### Native DATA replication
 
-The native Storage runtime reacts to trusted policy, catalog, and peer-inventory changes. Database workers carry SQL and KV owner exchanges. The SQL Database stages temporary records for native and WebSocket history exchange, delivery, and publication beside the opened Replica under the Device-configured Replica root. Storage supplies no staging path and creates no shared staging directory. Filesystem tasks synchronize metadata; content retrieval and Residency use separate authorized paths.
+The native Storage runtime reacts to trusted policy, catalog, and peer-inventory changes. SQL, KV, and filesystems use separate Resource identities and owner protocols. Storage supplies authorization and transport; it does not copy database files, mount the Device Replica root, or expose disk paths in synchronization or catalog contracts.
+
+- The SQL `Database` stages native and WebSocket history exchange, delivery, and publication beside the opened Replica under the Device-configured root. A staging error fails the exchange without a fallback. Browser and in-memory SQL use bounded memory. See [database staging](../../../db/design.md#apply-authorization-and-staging) for native filesystem requirements and cleanup.
+- KV exchanges its own history, including generations and deletions, without SQL staging or an external file spool.
+- Filesystem sessions synchronize metadata. Content retrieval and Residency use separate authorized paths. `offs` stages incoming Content Revisions within the owning filesystem Replica and publishes complete revisions there.
+
+Staging is transient work, not a Resource or a second Replica. Storage creates no shared staging directory and does not place Resource content in the Node control store.
 
 Policy invalidation fences both directions. Execution checks protect later reads, sends, receives, and applies on existing connections. See [native replication lifecycle](../../storage-server/REPLICATION.md).
 
