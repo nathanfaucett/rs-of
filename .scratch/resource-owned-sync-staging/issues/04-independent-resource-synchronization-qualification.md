@@ -12,7 +12,7 @@
 - [x] Filesystem content staging remains within the owning filesystem Replica. KV uses its owner-managed exchange without a SQL stage. SQL uses only its Resource-owned staging under the configured root.
 - [x] Concurrent Resources in separate User/Application namespaces remain isolated. A failed attempt or unavailable root in one does not write, clean, block, or report success for another.
 - [x] No global staging directory is created, Resource contents do not enter the shared Node control store, and no staging or Replica disk path appears in a public HTTP, SDK, catalog, or sync contract.
-- [ ] Existing `ofdb-kv` history and `offs` synchronization and staged-content regressions pass. The affected Password Manager real-backend browser regression remains green.
+- [x] Existing `ofdb-kv` history and `offs` synchronization and staged-content regressions pass. The affected Password Manager real-backend browser regression remains green.
 - [x] Obsolete staging guidance and tests are deleted. Current owner and Storage documentation describe one path-free, Resource-owned contract without legacy migration or compatibility instructions.
 - [x] Run focused owner and Storage tests, applicable Rust feature-powerset and Clippy checks, and the affected browser checks. Record actual results and qualification limits; do not claim unrun checks.
 
@@ -36,3 +36,7 @@ Base and integration tip: `ca2e80888f9eeb63e7965773b1fe4dc29ee28e86`. Ticket 04 
 - **Placement and contracts:** The concurrent WebSocket test checks that no global stage path is created and the published marker does not enter the shared Node control store. The prior native shared-control workflow checks this for SQL and KV payloads. The filesystem workflow checks content publication and reopen under the owning Replica. No OpenAPI, SDK, catalog payload, or sync-wire format changed; the root failure uses an existing abort reason.
 - **Owner regressions:** `cargo test --offline --locked -p ofdb-kv -p file-system --features ofdb-kv/in-memory,ofdb-kv/redb,ofdb-kv/sync` passed (KV: 20 tests plus two doctests, two pre-existing ignores; filesystem: 80 tests). The combined owner/browser checkbox stays open pending browser-owner evidence.
 - **Qualification limit:** The real Storage filesystem content test passed. The native shared-control SQL/KV rerun timed out waiting for KV while SQL was stalled; it did not reach the root and no-fallback assertions in that run. The longer combined native suite was stopped after several minutes. No broad or browser fixtures were changed by the owner follow-up.
+
+## Merge qualification
+
+Work status: resolved. On combined code commit 42e3a094, Storage all-targets passed (171 passed, 3 ignored, two test threads). All 34 Storage library feature combinations and the network-only all-targets check passed before the final fixture-only fixes. KV and filesystem owner suites and both Chromium flows passed. The matched focused CRAP comparison improved from 44 to 39 functions above 30; strict focused CRAP still fails on both revisions. Workspace coverage timed out during compilation on both revisions and is not qualified.

@@ -27,3 +27,7 @@ Advances M2: Single-Node encrypted synchronization and M3: Two-Device offline us
 - The SQL client suite passed (19, one pre-existing ignore). It rejects missing, replaced, symlinked, and unwritable roots. `native_exchange_rejects_root_symlinked_after_protocol_starts` redirects the root after negotiation starts, with the original file linked into the unrelated destination. It gets a staging error, leaves both directory listings unchanged, and applies no history. The owner tests also cover a held-directory swap and lack of `O_TMPFILE` support.
 - `ws_detached_root_fences_compare_waiting_for_writer` returned `ComparePublished` before the fix. It now aborts, does not recreate the root, and leaves history and the receipt unchanged. Restoring the same root permits the same operation to publish.
 - The in-memory receiver enforces its session byte limit without applying history; a normal retry still converges. `cargo check --offline --locked -p ofdb-sql --lib --target wasm32-unknown-unknown --features indexeddb,wasm,sql` passed. The browser owner still owns the live Chromium qualification in ticket 04.
+
+## Merge qualification
+
+Work status: resolved. Root replacement and detachment during exchange and publication fail without applying staged history. The bounded in-memory test and browser WASM build passed.

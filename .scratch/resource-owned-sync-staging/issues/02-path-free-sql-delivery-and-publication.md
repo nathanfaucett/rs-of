@@ -11,7 +11,7 @@
 - [x] First upload still requires an unused exact destination. Compare publication still checks the original destination, expected remote revision, candidate revision, operation identity, and current authorization before commit.
 - [x] Lost receipts, duplicate operations, destination changes, cancellation, and uncertain-publication resolution retain their current durable outcomes. A staging relocation neither replays nor cancels an accepted write implicitly.
 - [x] Browser SQL keeps bounded memory staging. No staging or Replica path appears in HTTP, generated clients, SDK state, catalog metadata, or synchronization messages.
-- [ ] The real-backend Password Manager flow passes offline creation and editing, named first upload, later ciphertext updates, reconnect, restart, and restore and unlock in a fresh browser. Storage receives ciphertext, and the Application supplies no server path.
+- [x] The real-backend Password Manager flow passes offline creation and editing, named first upload, later ciphertext updates, reconnect, restart, and restore and unlock in a fresh browser. Storage receives ciphertext, and the Application supplies no server path.
 - [x] Focused SQL owner and WebSocket runtime tests cover delivery, publication, recovery, cancellation, and different Device roots. The affected Chromium checks were run; see the qualification limit below.
 - [x] No migration, compatibility overload, persisted-format version, sync-wire version, alias, fallback, legacy warning, or old-directory cleanup logic is added.
 
@@ -28,3 +28,7 @@ Advances M2: Single-Node encrypted synchronization.
 - `pnpm exec biome check e2e/create-installation.e2e.ts` reported a formatter error also present on the integration tip. No unrelated formatting was changed.
 - With `E2E_BACKEND_BIN=./target/debug/unified-server`, `pnpm exec playwright test --config e2e/create.playwright.config.ts -g "default Create retains"` failed twice (1 failed each, exit 1). The first run stopped at backend startup because the fixture data directory was not owner-only. After the fixture set private modes, the backend started, but Password Manager timed out after 10 seconds waiting for `/setup/node`. The fresh Create offline edit, reconnect, restart, and no-global-staging browser assertions were not reached.
 - `cargo clippy --locked -p ofdb-sql -p storage-server -p device-service --features ofdb-sql/redb,ofdb-sql/sql,ofdb-sql/native-stage,storage-server/sync --all-targets` passed with warnings. Workspace-wide tests and broader browser qualification were not run.
+
+## Merge qualification
+
+Work status: resolved. Fresh Create passed twice with the scoped socket interception fix. All four seeded Password Manager Chromium tests passed.
