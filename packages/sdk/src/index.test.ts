@@ -1090,7 +1090,80 @@ it("blocks restore after failed cleanup and allows sign-out to be retried after 
   }
 });
 
-it("binds named SQL attachment to one login and awaits detach without closing the database", async () => {
+it.each([new Error("startup failed"), { reason: "startup failed" }])(
+  "reports named SQL startup failures through the SDK callback: %s",
+  async (cause) => {
+    const onSyncStatus = vi.fn();
+    const watch = vi.fn<typeof import("@ofsdk/sync-sdk/browser").watchSqlNamedSync>(() => {
+      throw cause;
+    });
+    vi.doMock("@ofsdk/sync-sdk/browser", () => ({ watchSqlNamedSync: watch }));
+    try {
+      const sdk = new ApplicationSdk({ ...options(), onSyncStatus });
+      await sdk.handleSigninCallback(await callback(sdk));
+      const database = { storageName: "vault" } as unknown as Parameters<typeof watch>[0];
+      const attachment = sdk.attachSqlDatabase({ database });
+      await vi.waitFor(() => expect(onSyncStatus).toHaveBeenCalledOnce());
+      const reported = onSyncStatus.mock.calls[0]?.[0];
+      expect(reported).toMatchObject({ status: "error", databaseName: "vault" });
+      if (reported?.status !== "error") throw new Error("Missing sync error status");
+      expect(cause instanceof Error ? reported.error : reported.error.cause).toBe(cause);
+      await attachment.detach();
+    } finally {
+      vi.doUnmock("@ofsdk/sync-sdk/browser");
+    }
+  }
+);
+
+it("reports named SQL exchange failures and suppresses late status after detach or login replacement", async () => {
+  const onSyncStatus = vi.fn();
+  const cause = new Error("exchange failed");
+  let settings: Parameters<typeof import("@ofsdk/sync-sdk/browser").watchSqlNamedSync>[3] | undefined;
+  const close = vi.fn(async () => {});
+  const watch = vi.fn<typeof import("@ofsdk/sync-sdk/browser").watchSqlNamedSync>((_database, _context, _storage, options) => {
+    settings = options;
+    queueMicrotask(() => options.onStatus?.({ status: "error", error: cause }));
+    return { close };
+  });
+  vi.doMock("@ofsdk/sync-sdk/browser", () => ({ watchSqlNamedSync: watch }));
+  try {
+    const sdk = new ApplicationSdk({ ...options(), onSyncStatus });
+    await sdk.handleSigninCallback(await callback(sdk));
+    const database = { storageName: "vault" } as unknown as Parameters<typeof watch>[0];
+    const attachment = sdk.attachSqlDatabase({ database });
+    await vi.waitFor(() => expect(onSyncStatus).toHaveBeenCalledOnce());
+    const reported = onSyncStatus.mock.calls[0]?.[0];
+    expect(reported).toMatchObject({ status: "error", databaseName: "vault", error: cause });
+    expect(reported.error).toBe(cause);
+
+    const replacement = new ApplicationSdk(options());
+    await replacement.handleSigninCallback(await callback(replacement));
+    dispatchStoredTokenChange();
+    settings?.onStatus?.({ status: "error", error: new Error("late after replacement") });
+    await attachment.detach();
+    settings?.onStatus?.({ status: "error", error: new Error("late after detach") });
+    expect(onSyncStatus).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    vi.doUnmock("@ofsdk/sync-sdk/browser");
+  }
+});
+
+it("rejects an in-memory Database for named SQL attachment", async () => {
+  const watch = vi.fn<typeof import("@ofsdk/sync-sdk/browser").watchSqlNamedSync>();
+  vi.doMock("@ofsdk/sync-sdk/browser", () => ({ watchSqlNamedSync: watch }));
+  try {
+    const sdk = new ApplicationSdk(options());
+    await sdk.handleSigninCallback(await callback(sdk));
+    const database = { storageName: undefined } as unknown as Parameters<typeof watch>[0];
+    expect(() => sdk.attachSqlDatabase({ database })).toThrow("Attach a persistent SQL database");
+    expect(watch).not.toHaveBeenCalled();
+  } finally {
+    vi.doUnmock("@ofsdk/sync-sdk/browser");
+  }
+});
+
+it("attaches the caller-owned persistent Database by its storage name and awaits detach without closing it", async () => {
   const close = vi.fn(async () => {});
   const watch = vi.fn<typeof import("@ofsdk/sync-sdk/browser").watchSqlNamedSync>(() => ({
     close,
@@ -1100,10 +1173,9 @@ it("binds named SQL attachment to one login and awaits detach without closing th
     const sdk = new ApplicationSdk(options());
     await sdk.handleSigninCallback(await callback(sdk));
     const closeDatabase = vi.fn();
-    const database = { close: closeDatabase } as unknown as Parameters<typeof watch>[0];
+    const database = { storageName: "vault", close: closeDatabase } as unknown as Parameters<typeof watch>[0];
     const attachment = sdk.attachSqlDatabase({
       database,
-      name: "vault",
       records: [],
       validate: async () => {},
     });

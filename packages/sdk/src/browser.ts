@@ -1,4 +1,4 @@
-import { ApplicationSdk } from "./index.js";
+import { ApplicationSdk, type ApplicationSyncStatus } from "./index.js";
 
 export type BrowserApplicationSdkOptions = {
   nodeOrigin: string;
@@ -9,6 +9,7 @@ export type BrowserApplicationSdkOptions = {
   redirectUri: string;
   name: string;
   scopes?: string;
+  onSyncStatus?: (status: ApplicationSyncStatus) => void;
 };
 
 export class NodeSetupRequiredError extends Error {
@@ -74,6 +75,7 @@ export async function createBrowserApplicationSdk({
   redirectUri,
   name,
   scopes = "openid profile email storage",
+  onSyncStatus,
 }: BrowserApplicationSdkOptions): Promise<ApplicationSdk> {
   const redirect = new URL(redirectUri);
   serviceBase(redirect.origin);
@@ -86,6 +88,7 @@ export async function createBrowserApplicationSdk({
     idpBaseUrl: serviceBase(idpBaseUrl ?? selected?.idp),
     storageBaseUrl: serviceBase(storageBaseUrl ?? selected?.storage),
     disableNativeRequests: true,
+    ...(onSyncStatus === undefined ? {} : { onSyncStatus }),
     client: {
       ...fixed,
       redirectUri,

@@ -538,7 +538,7 @@ it.each([
     removeItem: (key: string) => metadata.delete(key),
   });
   vi.stubGlobal("indexedDB", indexedDB);
-  const databaseName = `sdk-merge-${fault}`;
+  const databaseName = `sdk-merge-${fault.replaceAll(" ", "-")}`;
   let local = await Database.open(databaseName);
   const remote = await Database.inMemory();
   const compared = await Database.inMemory();
@@ -954,7 +954,7 @@ it.each([
   StalledSocket.instances = [];
   vi.stubGlobal("WebSocket", StalledSocket);
   vi.stubGlobal("localStorage", { getItem: () => null });
-  const databaseName = `sdk-restore-${scenario}`;
+  const databaseName = `sdk-restore-${scenario.replaceAll(" ", "-")}`;
   const database = await Database.open(databaseName);
   const client = database.client();
   try {
@@ -1157,8 +1157,9 @@ it.each([
   "cancelled",
 ] as const)("first upload on the already-open database: %s", async (result) => {
   vi.stubGlobal("indexedDB", indexedDB);
-  const source = await Database.open(`sdk-first-upload-source-${result}`);
-  const stage = await Database.open(`sdk-first-upload-stage-${result}`);
+  const name = result.replaceAll(" ", "-");
+  const source = await Database.open(`sdk-first-upload-source-${name}`);
+  const stage = await Database.open(`sdk-first-upload-stage-${name}`);
   const local = source.client();
   const staged = stage.client();
   const open = vi.spyOn(indexedDB, "open");
@@ -1258,7 +1259,7 @@ it.each([
     const settings = {
       creationKey: "key",
       name: "label",
-      databaseName: `sdk-first-upload-source-${result}`,
+      databaseName: `sdk-first-upload-source-${name}`,
     };
     const upload = createSqlFirstUpload(context, catalog, settings);
     const uuid = vi

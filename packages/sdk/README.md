@@ -45,9 +45,9 @@ Browser storage must be available for this redirect policy. Credentials are plai
 
 ## Named SQL sync
 
-After authentication and app consent, call `sdk.attachSqlDatabase({ database, name, records, validate, onStatus })`. The name is the exact Storage key in the verified User/Application namespace. This interface does not resolve retired keys or migrate Resources. The sync package owns exchange and internal commit wakeups. The app owns its data format, the open database handle, and any `Database.onCommit` subscription for its local view.
+After authentication and app consent, call `sdk.attachSqlDatabase({ database, records?, validate? })` with the same persistent handle returned by `Database.open(name)`. The SDK reads `database.storageName` and uses that exact name as the Storage creation key and label in the verified User/Application namespace. It rejects in-memory databases. The app does not pass a second name, a creation key, or a Resource ID. This interface does not resolve retired keys or migrate Resources. The sync package owns exchange and internal commit wakeups. The app owns its data format, the open database handle, and any `Database.onCommit` subscription for its local view.
 
-The returned `detach()` stops and awaits the attachment without signing out or closing the database. Await it before closing the database. An attachment does not follow another login. Status notifications do not expose credentials or Resource IDs.
+Set the optional `onSyncStatus` callback once in SDK options. Each status includes `databaseName`; failure status includes the original `Error`, or an `Error` whose `cause` is the original non-Error value. Expected cancellation and late failures after detach or login replacement are not reported. The app owns status display and notices. The returned `detach()` stops and awaits the attachment without signing out or closing the database. Await it before closing the database. An attachment does not follow another login.
 
 ## Context-bound Storage and ownership
 

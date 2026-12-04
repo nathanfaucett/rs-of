@@ -11,6 +11,54 @@ import type { Transaction } from "./transaction.js";
 import type { WasmSqlDatabase } from "./wasm.js";
 import { loadWasm } from "./wasm.js";
 
+const databaseSlug = /^[A-Za-z0-9](?:[A-Za-z0-9._~-]*[A-Za-z0-9])?$/;
+const legacyPendingCandidateName =
+  /^[A-Za-z0-9](?:[A-Za-z0-9._~-]*[A-Za-z0-9])?:storage-binding:pending-merge:[A-Za-z0-9](?:[A-Za-z0-9._~-]*[A-Za-z0-9])?$/;
+const pendingCandidatePrefix = "of:sql:publication:";
+const operationId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+
+function isPendingCandidateName(name: string): boolean {
+  if (!name.startsWith(pendingCandidatePrefix)) return false;
+  const operationSeparator = name.lastIndexOf(":");
+  if (!operationId.test(name.slice(operationSeparator + 1))) return false;
+
+  try {
+    const serializedKey = name.slice(
+      pendingCandidatePrefix.length,
+      operationSeparator,
+    );
+    const key: unknown = JSON.parse(serializedKey);
+    if (
+      !Array.isArray(key) ||
+      key.length !== 3 ||
+      !key.every((part) => typeof part === "string" && part.length > 0) ||
+      JSON.stringify(key) !== serializedKey
+    )
+      return false;
+
+    const namespace: unknown = JSON.parse(key[1]);
+    return (
+      Array.isArray(namespace) &&
+      namespace.length === 4 &&
+      namespace.every((part) => typeof part === "string" && part.length > 0) &&
+      JSON.stringify(namespace) === key[1]
+    );
+  } catch {
+    return false;
+  }
+}
+
+function assertDatabaseName(name: string): void {
+  if (
+    typeof name === "string" &&
+    (databaseSlug.test(name) ||
+      legacyPendingCandidateName.test(name) ||
+      isPendingCandidateName(name))
+  )
+    return;
+  throw new TypeError("Database name must be a non-empty URI-safe ASCII slug.");
+}
+
 /** Record policy for a private initial-history stage. */
 export interface HistoryRecord {
   readonly table: string;
@@ -35,6 +83,7 @@ export class Database {
 
   /** Open a persistent SQL database backed by IndexedDB. */
   static async open(name: string): Promise<Database> {
+    assertDatabaseName(name);
     try {
       const { SqlDatabase: WasmSqlDatabase } = await loadWasm();
       const wasm = await WasmSqlDatabase.open(name);

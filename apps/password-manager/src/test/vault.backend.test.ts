@@ -57,7 +57,6 @@ test("attached vault writes and deletes ciphertext in real Storage", async () =>
   const vault = await createVault(password, "Browser vault");
   const attachment = sdk.attachSqlDatabase({
     database,
-    name: SHARED_DB_NAME,
     records: vaultHistoryRecords,
     validate: validateVaultDatabase,
   });
