@@ -14,6 +14,16 @@ test.beforeEach(async ({ page }) => {
   await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
 });
 
+test("product-only vault tools are not offered", async ({ page }) => {
+  const navigation = page.getByRole("navigation", { name: "Main navigation" });
+  await expect(navigation.getByRole("button", { name: "Generator", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Import items", exact: true })).toHaveCount(0);
+
+  await navigation.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(page.getByLabel("Personal JSON file", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /import|export|generator/i })).toHaveCount(0);
+});
+
 test("desktop search combines with filters and Clear resets both", async ({ page }) => {
   const search = page.getByRole("searchbox", { name: "Search items" });
   await expect(search).toHaveCount(1);
@@ -23,7 +33,10 @@ test("desktop search combines with filters and Clear resets both", async ({ page
   await page.getByLabel("Username", { exact: true }).fill("example-user");
   await page.getByRole("button", { name: "Create item", exact: true }).click();
   await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
-  const item = page.getByRole("button", { name: "Synthetic login", exact: true });
+  const item = page.getByRole("button", {
+    name: "Synthetic login",
+    exact: true,
+  });
   await search.fill("no-match-for-this-query");
   await expect(item).toHaveCount(0);
   await search.fill("example-user");
@@ -41,41 +54,29 @@ test("desktop search combines with filters and Clear resets both", async ({ page
   await expect(item).toBeVisible();
 });
 
-test("Login details expose TOTP and history and retain a literal folder after reload", async ({
-  page,
-}) => {
-  await page
-    .getByRole("navigation", { name: "Main navigation" })
-    .getByRole("button", { name: "Settings" })
-    .click();
-  await page
-    .getByLabel("Personal JSON file")
-    .setInputFiles(
-      new URL(
-        "../apps/password-manager/src/test/fixtures/password-manager/export-expected.json",
-        import.meta.url
-      ).pathname
-    );
-  await page.getByRole("button", { name: "Validate import" }).click();
-  await page.getByRole("button", { name: "Import all as new" }).click();
-  await expect(
-    page.getByText("Import verified. All accepted items and folders were added.")
-  ).toBeVisible();
-  await page
-    .getByRole("navigation", { name: "Main navigation" })
-    .getByRole("button", { name: "Vault", exact: true })
-    .click();
-
+test("Login details protect history and retain a literal folder after reload", async ({ page }) => {
   const name = "SYNTHETIC Login café 日本語 🔐";
+  await page.getByRole("link", { name: "New login", exact: true }).click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+  await page.getByLabel("Password", { exact: true }).fill("SYNTHETIC-PRIOR-ONE");
+  await page.getByLabel("Confirm password", { exact: true }).fill("SYNTHETIC-PRIOR-ONE");
+  await page.getByRole("button", { name: "Create item", exact: true }).click();
+  await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
   const item = page.getByRole("button", { name, exact: true });
   const details = page.getByRole("region", { name: "Item details" });
   await item.press("Enter");
   await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
   await expect(details.getByRole("heading", { name })).toBeFocused();
-  await expect(details.getByRole("button", { name: "Copy TOTP code" })).toBeEnabled();
-  await expect(details.getByText("SYNTHETIC-NOT-A-CREDENTIAL")).toHaveCount(0);
+  await expect(details.getByText("SYNTHETIC-PRIOR-ONE")).toHaveCount(0);
   await details.getByRole("button", { name: "Close details" }).click();
   await expect(item).toBeFocused();
+
+  await item.click();
+  await details.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByLabel("Password", { exact: true }).fill("SYNTHETIC-CURRENT");
+  await page.getByLabel("Confirm password", { exact: true }).fill("SYNTHETIC-CURRENT");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
 
   for (let i = 0; i < 2; i++) {
     await page.getByRole("button", { name: "New folder" }).click();
@@ -85,7 +86,7 @@ test("Login details expose TOTP and history and retain a literal folder after re
   }
 
   await item.click();
-  await expect(details.getByRole("heading", { name: "Password history (2)" })).toBeVisible();
+  await expect(details.getByRole("heading", { name: "Password history (1)" })).toBeVisible();
   await details.getByRole("button", { name: "Show History password 1" }).click();
   await expect(details.getByText("SYNTHETIC-PRIOR-ONE")).toBeVisible();
   const destination = details.getByRole("combobox", { name: "Move to folder" });
@@ -144,9 +145,6 @@ test("items and details fit narrow viewports with one search and one filter pres
   page,
 }) => {
   await expect(page.getByText("No items yet.")).toBeVisible();
-  await page.getByRole("link", { name: "Import items" }).click();
-  await expect(page.getByRole("heading", { name: "Import Bitwarden JSON" })).toBeFocused();
-  await page.goBack();
   await page.getByRole("link", { name: "New login", exact: true }).click();
   const name = `Synthetic-${"longname".repeat(14)}`;
   const website = `https://example.invalid/${"longpath".repeat(20)}`;

@@ -20,7 +20,6 @@ export class StaleItemMutationError extends Error {
 }
 
 export interface ItemMutation {
-  expectedSnapshot?: ItemSnapshot;
   expectedItems?: { id: string; record: Secret | null }[];
   upsert?: Secret[];
   deleteIds?: string[];

@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: open
+Work status: resolved
 
 Parent: [M2 spec](../spec.md)
 
@@ -19,4 +19,8 @@ Parent: [M2 spec](../spec.md)
 
 ## Qualification limits
 
-The current app includes the tools listed above. The reduced app has not been tested.
+Core CRUD, lock/unlock, and encrypted-file backup/recovery browser flows pass. The `test:offline` readiness probe still times out before its offline CRUD checks; ticket 05 owns offline readiness.
+
+## Comments
+
+- 2026-12-04: Removed the generator/dictionary, Bitwarden JSON import/export, and TOTP workflows while keeping `password-manager-v1` records readable. App check, lint, tests, backend test, and 18 affected Playwright tests pass. `test:offline` builds but stops at its offline-readiness timeout; ticket 05 owns that behavior.

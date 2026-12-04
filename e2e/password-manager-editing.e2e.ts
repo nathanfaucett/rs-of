@@ -4,7 +4,6 @@ import { passwordManagerURL } from "./backend.mjs";
 const vaultName = "Safe editing vault";
 const masterPassword = "synthetic-master-password";
 const password = "synthetic-item-password";
-const totp = "JBSWY3DPEHPK3PXP";
 const item = "Example login";
 
 async function createVault(page: Page) {
@@ -27,12 +26,20 @@ async function openNew(page: Page) {
   await page.getByRole("menuitem", { name: "New login" }).click();
 }
 
+async function createItem(page: Page, kind: string, name: string, fillFields: () => Promise<void>) {
+  await page.getByRole("button", { name: "New item", exact: true }).click();
+  await page.getByRole("menuitem", { name: kind, exact: true }).click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+  await fillFields();
+  await page.getByRole("button", { name: "Create item", exact: true }).click();
+  await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
+}
+
 async function createLogin(page: Page) {
   await openNew(page);
   await page.getByRole("textbox", { name: "Name", exact: true }).fill(item);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByLabel("Confirm password", { exact: true }).fill(password);
-  await page.getByLabel("Authenticator key (TOTP)", { exact: true }).fill(totp);
   await page.getByRole("button", { name: "Create item" }).click();
   await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
 }
@@ -155,25 +162,24 @@ test("details and editor mask secrets independently", async ({ page, context }) 
   await createVault(page);
   await createLogin(page);
   await page.getByRole("button", { name: item, exact: true }).click();
+  await expect(page.getByLabel("Authenticator key (TOTP)", { exact: true })).toHaveCount(0);
+  const details = page.getByRole("region", { name: "Item details" });
+  await expect(details.getByRole("button", { name: "Copy TOTP code", exact: true })).toHaveCount(0);
   await expect(page.getByText(password, { exact: true })).toHaveCount(0);
-  await expect(page.getByText(totp, { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Copy Password", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "Copied." })).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(password);
   await page.getByRole("button", { name: "Show Password", exact: true }).click();
   await expect(page.getByText(password, { exact: true })).toBeVisible();
-  await expect(page.getByText(totp, { exact: true })).toHaveCount(0);
   await page
     .getByRole("region", { name: "Item details" })
     .getByRole("button", { name: "Edit", exact: true })
     .click();
   await expect(page).toHaveTitle("Edit item | Password Manager");
+  await expect(page.getByLabel("Authenticator key (TOTP)", { exact: true })).toHaveCount(0);
   const passwordInput = page.getByLabel("Password", { exact: true });
-  const totpInput = page.getByLabel("Authenticator key (TOTP)", {
-    exact: true,
-  });
   const confirmation = page.getByLabel("Confirm password", { exact: true });
-  for (const input of [passwordInput, totpInput, confirmation]) {
+  for (const input of [passwordInput, confirmation]) {
     await expect(input).toHaveAttribute("type", "password");
   }
   await page.getByRole("button", { name: "Show Password", exact: true }).click();
@@ -182,7 +188,6 @@ test("details and editor mask secrets independently", async ({ page, context }) 
     "true"
   );
   await expect(passwordInput).toHaveAttribute("type", "text");
-  await expect(totpInput).toHaveAttribute("type", "password");
   await expect(confirmation).toHaveAttribute("type", "password");
 });
 
@@ -289,43 +294,38 @@ for (const lock of ["manual", "inactivity"] as const) {
 
 test("card, identity, SSH, and hidden custom secrets open masked", async ({ page }) => {
   await createVault(page);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(page).toHaveTitle("Settings | Password Manager");
-  await page
-    .getByLabel("Personal JSON file")
-    .setInputFiles(
-      new URL(
-        "../apps/password-manager/src/test/fixtures/password-manager/export-expected.json",
-        import.meta.url
-      ).pathname
-    );
-  await page.getByRole("button", { name: "Validate import" }).click();
-  await page.getByRole("button", { name: "Import all as new" }).click();
-  await expect(
-    page.getByText("Import verified. All accepted items and folders were added.")
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Vault", exact: true }).click();
+
+  const card = "SYNTHETIC Card (not usable)";
+  const identity = "SYNTHETIC Identity";
+  const login = "SYNTHETIC Login café 日本語 🔐";
+  const sshKey = "SYNTHETIC SSH (text storage only)";
+  await createItem(page, "New card", card, async () => {
+    await page.getByLabel("Card number", { exact: true }).fill("0000000000000000");
+  });
+  await createItem(page, "New identity", identity, async () => {
+    await page.getByLabel("Social security number", { exact: true }).fill("SYNTHETIC-NOT-AN-SSN");
+  });
+  await createItem(page, "New login", login, async () => {
+    await page.getByRole("button", { name: "Add custom field" }).click();
+    await page.getByLabel("Field name 1", { exact: true }).fill("label");
+    await page.getByLabel("Field value 1", { exact: true }).fill("synthetic text");
+    await page.getByRole("button", { name: "Add custom field" }).click();
+    await page.getByLabel("Field name 2", { exact: true }).fill("hidden");
+    await page.getByLabel("Field type 2", { exact: true }).selectOption({ label: "Hidden" });
+    await page.getByLabel("Field value 2", { exact: true }).fill("NOT-A-REAL-SECRET");
+  });
+  await createItem(page, "New SSH key", sshKey, async () => {
+    await page.getByRole("button", { name: "Show Private key", exact: true }).click();
+    await page
+      .getByLabel("Private key", { exact: true })
+      .fill("SYNTHETIC PRIVATE KEY TEXT\nNot an SSH key.\n");
+  });
 
   const samples = [
-    ["SYNTHETIC Card (not usable)", "Card number", "Card number", "0000000000000000"],
-    [
-      "SYNTHETIC Identity",
-      "Social security number",
-      "Social security number",
-      "SYNTHETIC-NOT-AN-SSN",
-    ],
-    [
-      "SYNTHETIC Login café 日本語 🔐",
-      "Custom field 2: hidden",
-      "Field value 2",
-      "NOT-A-REAL-SECRET",
-    ],
-    [
-      "SYNTHETIC SSH (text storage only)",
-      "Private key",
-      "Private key",
-      "SYNTHETIC PRIVATE KEY TEXT\nNot an SSH key.\n",
-    ],
+    [card, "Card number", "Card number", "0000000000000000"],
+    [identity, "Social security number", "Social security number", "SYNTHETIC-NOT-AN-SSN"],
+    [login, "Custom field 2: hidden", "Field value 2", "NOT-A-REAL-SECRET"],
+    [sshKey, "Private key", "Private key", "SYNTHETIC PRIVATE KEY TEXT\nNot an SSH key.\n"],
   ] as const;
   for (const [record, detailLabel, editorLabel, value] of samples) {
     await page.getByRole("button", { name: record, exact: true }).click();

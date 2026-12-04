@@ -2,8 +2,6 @@
 import { Lock } from "@lucide/svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { Alert } from "$lib/ui";
-import JsonExport from "$lib/vault/export/JsonExport.svelte";
-import ImportJson from "$lib/vault/import/ImportJson.svelte";
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
 
 
@@ -51,8 +49,6 @@ async function downloadBackup() {
 		{#if notice}<p role="status">{notice}</p>{/if}
 		{#if vaultData}
 		            <LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
-		            <JsonExport vault={vaultData.vault} isActive={() => !vaultData.inactivity.check()} />
-		            <ImportJson vault={vaultData.vault} active={() => !vaultData.inactivity.check()} />
 		            <div class="flex gap-2">
 		                <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => void downloadBackup()}>{busy ? "Preparing backup…" : "Download encrypted backup"}</button>
 		            </div>

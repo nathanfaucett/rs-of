@@ -1,4 +1,3 @@
-import { fileURLToPath } from "node:url";
 import adapter from "@sveltejs/adapter-static";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 
@@ -20,9 +19,6 @@ const config = {
     paths: {
       base: VITE_BASE_PATH,
       relative: false,
-    },
-    alias: {
-      $fixtures: fileURLToPath(new URL("./src/test/fixtures", import.meta.url)),
     },
   },
 };

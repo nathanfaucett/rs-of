@@ -23,10 +23,10 @@ const record = v.parse(LoginSchema, {
 });
 
 describe("secret drafts", () => {
-  it("loads existing records without new optional login fields", () => {
+  it("does not expose retired authenticator data in the edit draft", () => {
     const draft = createSecretDraft(record);
     expect(draft.username).toBe("");
-    expect(draft.totp).toBe("");
+    expect(draft).not.toHaveProperty("totp");
     expect(draft.uris).toEqual(record.uris);
   });
 
@@ -44,21 +44,21 @@ describe("secret drafts", () => {
     expect(record.fields[0].value).toBe("1234");
   });
 
-  it("saves all login fields and URLs, removes blank URLs, and retains history", () => {
+  it("saves login draft fields without discarding legacy data or history", () => {
     const draft = createSecretDraft(record);
     draft.username = "user@example.com";
-    draft.totp = "test-authenticator-key";
+    const legacy = { ...record, totp: "test-authenticator-key" };
     draft.secret = "new password";
     draft.uris.push({ uri: "  ", match: "domain" });
     draft.fields.push({ name: "Enabled", value: "false", type: "boolean" });
     draft.notes = "Login notes";
     draft.favorite = true;
-    const result = constructSecret(record, draft, id, now);
+    const result = constructSecret(legacy, draft, id, now);
     expect(result.success).toBe(true);
     if (!result.success) throw new Error("Expected a valid login");
     expect(result.output).toMatchObject({
       username: draft.username,
-      totp: draft.totp,
+      totp: legacy.totp,
       secret: draft.secret,
       uris: record.uris,
       fields: draft.fields,
