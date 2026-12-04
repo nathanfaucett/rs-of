@@ -218,11 +218,16 @@ impl Database {
         Self::open_with_table(path, "ofdb-kv")
     }
 
+    /// Opens an existing durable KV database without creating a file or table.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database is missing, retired, or invalid.
     #[cfg(feature = "redb")]
-    #[allow(
-        clippy::map_err_ignore,
-        reason = "an incompatible existing table has one stable schema error"
-    )]
+    pub fn open_existing(path: impl AsRef<Path>) -> Result<Self, Error> {
+        Self::open_native(path.as_ref(), "ofdb-kv".into(), false)
+    }
+
     /// Opens a durable KV database with a specific table name.
     ///
     /// # Errors
@@ -233,13 +238,30 @@ impl Database {
         path: impl AsRef<Path>,
         table: impl Into<String>,
     ) -> Result<Self, Error> {
-        let table = table.into();
         let path = path.as_ref();
-        let existed = path.exists();
-        let db = open_unretired(path, !existed)
+        Self::open_native(path, table.into(), !path.exists())
+    }
+
+    #[cfg(feature = "redb")]
+    #[allow(
+        clippy::map_err_ignore,
+        reason = "an incompatible existing table has one stable schema error"
+    )]
+    fn open_native(path: &Path, table: String, create: bool) -> Result<Self, Error> {
+        let db = open_unretired(path, create)
             .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
         let definition = table_definition::<Bytes, Vec<u8>>(&table);
-        if existed {
+        if create {
+            let transaction = db
+                .begin_write()
+                .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
+            transaction
+                .open_table(definition)
+                .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
+            transaction
+                .commit()
+                .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
+        } else {
             use redb::ReadableDatabase;
 
             let transaction = db
@@ -252,15 +274,6 @@ impl Database {
                     message: "unsupported metadata store schema".into(),
                 })?;
         }
-        let transaction = db
-            .begin_write()
-            .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
-        transaction
-            .open_table(definition)
-            .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
-        transaction
-            .commit()
-            .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
         let tree = RedbByteBTree::new(Arc::new(db), table.clone());
         let store = KvStore::new(tree, uuid_timestamp);
         #[cfg(feature = "sync")]

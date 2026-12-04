@@ -29,6 +29,10 @@ struct CopyPolicy {
     generations: Vec<(String, Id, Id, u64)>,
     #[serde(default)]
     reselected: BTreeSet<(String, Id, Id)>,
+    #[serde(default)]
+    filesystem_initializing: BTreeSet<(String, Id, Id)>,
+    #[serde(default)]
+    filesystem_ready: BTreeSet<(String, Id, Id)>,
 }
 
 pub struct LocalCopyPolicy {
@@ -205,6 +209,23 @@ impl LocalCopyPolicy {
     }
 
     pub(crate) fn complete(&self, scope: &impl StorageNamespace, resource: Id) -> io::Result<()> {
+        self.complete_copy(scope, resource, false)
+    }
+
+    pub(crate) fn complete_filesystem(
+        &self,
+        scope: &impl StorageNamespace,
+        resource: Id,
+    ) -> io::Result<()> {
+        self.complete_copy(scope, resource, true)
+    }
+
+    fn complete_copy(
+        &self,
+        scope: &impl StorageNamespace,
+        resource: Id,
+        filesystem: bool,
+    ) -> io::Result<()> {
         let _guard = self
             .lock
             .lock()
@@ -222,12 +243,56 @@ impl LocalCopyPolicy {
             } else {
                 policy.generations.push((key.0.clone(), key.1, key.2, 1));
             }
+            if filesystem && policy.filesystem_ready.remove(&key) {
+                policy.filesystem_initializing.insert(key.clone());
+            }
             if !policy.reselected.remove(&key) {
                 policy.removed.insert(key);
             }
             self.write(&policy)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn filesystem_ready(
+        &self,
+        scope: &impl StorageNamespace,
+        resource: Id,
+    ) -> io::Result<Option<bool>> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_error| io::Error::other("local copy policy lock poisoned"))?;
+        let policy = self.read()?;
+        let key = key(scope, resource);
+        Ok(if policy.filesystem_ready.contains(&key) {
+            Some(true)
+        } else if policy.filesystem_initializing.contains(&key) {
+            Some(false)
+        } else {
+            None
+        })
+    }
+
+    pub(crate) fn set_filesystem_ready(
+        &self,
+        scope: &impl StorageNamespace,
+        resource: Id,
+        ready: bool,
+    ) -> io::Result<()> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_error| io::Error::other("local copy policy lock poisoned"))?;
+        let mut policy = self.read()?;
+        let key = key(scope, resource);
+        if ready {
+            policy.filesystem_initializing.remove(&key);
+            policy.filesystem_ready.insert(key);
+        } else {
+            policy.filesystem_initializing.insert(key);
+        }
+        self.write(&policy)
     }
 
     pub(crate) fn sql_initializing(

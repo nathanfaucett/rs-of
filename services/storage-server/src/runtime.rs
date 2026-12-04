@@ -88,13 +88,13 @@ impl StorageRuntime {
     }
 }
 
-/// Builds local Storage with all resource state inside the shared embedded host.
+/// Builds local Storage with shared control state and a Device-configured Replica root.
 ///
 /// # Errors
 /// Returns an error for mismatched injected state or owner initialization failure.
 pub async fn build_local_runtime(
     data_dir: &Path,
-    port: u16,
+    replica_root: &Path,
     idp_base: &str,
     device_base: &str,
     db: Option<Arc<ofdb_sql::Database>>,
@@ -103,7 +103,7 @@ pub async fn build_local_runtime(
 ) -> io::Result<StorageRuntime> {
     build_local_runtime_inner(
         data_dir,
-        port,
+        replica_root,
         idp_base,
         device_base,
         db,
@@ -120,7 +120,7 @@ pub async fn build_local_runtime(
 /// Returns an error for mismatched injected state or owner initialization failure.
 pub async fn build_local_runtime_with_management(
     data_dir: &Path,
-    port: u16,
+    replica_root: &Path,
     idp_base: &str,
     device_base: &str,
     db: Option<Arc<ofdb_sql::Database>>,
@@ -130,7 +130,7 @@ pub async fn build_local_runtime_with_management(
 ) -> io::Result<StorageRuntime> {
     build_local_runtime_inner(
         data_dir,
-        port,
+        replica_root,
         idp_base,
         device_base,
         db,
@@ -143,7 +143,7 @@ pub async fn build_local_runtime_with_management(
 
 async fn build_local_runtime_inner(
     data_dir: &Path,
-    _port: u16,
+    replica_root: &Path,
     idp_base: &str,
     device_base: &str,
     db: Option<Arc<ofdb_sql::Database>>,
@@ -207,6 +207,7 @@ async fn build_local_runtime_inner(
     build_runtime_inner(
         state,
         data_dir,
+        replica_root,
         "/storage",
         "",
         None,
@@ -245,6 +246,7 @@ fn local_peer(client: ofdb_sql::Client) -> io::Result<EndpointId> {
 pub fn build_runtime(
     state: RouterState,
     data_dir: &Path,
+    replica_root: &Path,
     api_prefix: &str,
     resource_prefix: &str,
     server: Option<Server>,
@@ -254,6 +256,7 @@ pub fn build_runtime(
     build_runtime_inner(
         state,
         data_dir,
+        replica_root,
         api_prefix,
         resource_prefix,
         server,
@@ -271,6 +274,7 @@ pub fn build_runtime(
 pub fn build_http_runtime(
     state: RouterState,
     data_dir: &Path,
+    replica_root: &Path,
     api_prefix: &str,
     management_endpoint: EndpointId,
     cancellation_token: CancellationToken,
@@ -278,6 +282,7 @@ pub fn build_http_runtime(
     build_runtime_inner(
         state,
         data_dir,
+        replica_root,
         api_prefix,
         "",
         None,
@@ -295,6 +300,7 @@ pub fn build_http_runtime(
 pub fn build_shared_http_runtime(
     state: RouterState,
     data_dir: &Path,
+    replica_root: &Path,
     api_prefix: &str,
     management_endpoint: EndpointId,
     database: &EmbeddedDatabase,
@@ -303,6 +309,7 @@ pub fn build_shared_http_runtime(
     build_runtime_inner(
         state,
         data_dir,
+        replica_root,
         api_prefix,
         "",
         None,
@@ -316,6 +323,7 @@ pub fn build_shared_http_runtime(
 fn build_runtime_inner(
     mut state: RouterState,
     data_dir: &Path,
+    replica_root: &Path,
     api_prefix: &str,
     resource_prefix: &str,
     server: Option<Server>,
@@ -326,17 +334,28 @@ fn build_runtime_inner(
 ) -> io::Result<StorageRuntime> {
     let (databases, shared_storage) = match shared {
         Some((storage, client)) => (
-            DatabaseRuntime::with_shared(storage.clone(), client)?,
+            DatabaseRuntime::with_shared_control(storage.clone(), client, replica_root.to_owned())?,
             Some(storage),
         ),
-        None => (DatabaseRuntime::new(data_dir.join("databases"))?, None),
+        None => (
+            DatabaseRuntime::new(data_dir.join("databases"), replica_root.to_owned())?,
+            None,
+        ),
     };
     let databases = Arc::new(databases);
     let file_systems = endpoint
         .map(|endpoint| {
             match shared_storage {
-                Some(storage) => ScopedFileSystemRuntime::with_shared(storage.clone(), endpoint),
-                None => ScopedFileSystemRuntime::new(data_dir.join("filesystems"), endpoint),
+                Some(storage) => ScopedFileSystemRuntime::with_shared(
+                    storage.clone(),
+                    replica_root.to_owned(),
+                    endpoint,
+                ),
+                None => ScopedFileSystemRuntime::new(
+                    data_dir.join("filesystems"),
+                    replica_root.to_owned(),
+                    endpoint,
+                ),
             }
             .map(Arc::new)
         })
@@ -447,6 +466,8 @@ mod tests {
             "storage-local-policy-{}",
             of_model::id::Id::now_v7()
         ));
+        let replica_root = data_dir.join("device-replicas");
+        fs::create_dir_all(&replica_root).expect("test Replica root");
         let cancellation = tokio_util::sync::CancellationToken::new();
         let remote = crate::device_client::DeviceClient::new(
             "https://device.example",
@@ -464,6 +485,7 @@ mod tests {
             )
             .with_device_client(remote.clone()),
             &data_dir,
+            &replica_root,
             "/storage",
             "",
             Some(server.clone()),
@@ -514,6 +536,7 @@ mod tests {
             .with_idp_client(idp)
             .with_local_replication_authorizer(policy.clone()),
             &data_dir,
+            &replica_root,
             "/storage",
             "",
             Some(server.clone()),
@@ -542,6 +565,7 @@ mod tests {
             )
             .with_local_replication_authorizer(policy),
             &data_dir,
+            &replica_root,
             "/storage",
             "",
             Some(server.clone()),
@@ -566,12 +590,27 @@ mod tests {
             .as_nanos();
         let data_dir =
             std::env::temp_dir().join(format!("storage-runtime-{}-{unique}", std::process::id()));
+        let replica_root = data_dir.join("device-replicas");
+        let missing = build_runtime(
+            RouterState::new("http://storage.local", ""),
+            &data_dir,
+            &replica_root,
+            "/storage",
+            "",
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .expect_err("missing Replica root must fail");
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        assert!(!data_dir.exists());
+        fs::create_dir_all(&replica_root).expect("test Replica root");
         let runtime = build_runtime(
             RouterState::new(
                 "http://storage.local",
                 iroh::SecretKey::generate().public().to_string(),
             ),
             &data_dir,
+            &replica_root,
             "/storage",
             "",
             None,

@@ -43,12 +43,14 @@ impl NativeRoot {
         if self.lease.is_some() {
             return Ok(());
         }
+        let path = self.marker.with_extension("lease");
+        check_type(&path, false, true)?;
         let lease = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.marker.with_extension("lease"))?;
+            .open(path)?;
         lease.try_lock().map_err(io::Error::from)?;
         self.lease = Some(lease);
         Ok(())
@@ -56,16 +58,26 @@ impl NativeRoot {
 }
 
 impl Root for NativeRoot {
+    fn check_available(&self) -> Result<(), Error> {
+        if self.root.canonicalize()? != self.root {
+            return Err(Error::InvalidPath);
+        }
+        check_type(&self.root.join(".data"), true, false)?;
+        check_type(&self.root.join("metadata.redb"), false, false)?;
+        Ok(())
+    }
+
     fn prepare(&mut self) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async { self.acquire_lease() })
     }
 
     fn retired(&self) -> BoxFuture<'_, Result<bool, Error>> {
-        Box::pin(async { Ok(self.marker.try_exists()?) })
+        Box::pin(async { check_type(&self.marker, false, true) })
     }
 
     fn retire(&self) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
+            check_type(&self.marker, false, true)?;
             let marker = OpenOptions::new()
                 .write(true)
                 .create(true)
@@ -79,20 +91,14 @@ impl Root for NativeRoot {
 
     fn remove(&mut self) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            self.lease = None;
-            let lease = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(self.marker.with_extension("lease"))?;
-            lease.try_lock().map_err(io::Error::from)?;
+            self.acquire_lease()?;
             match fs::remove_dir_all(&self.root) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
             File::open(self.root.parent().expect("root parent"))?.sync_all()?;
+            self.lease = None;
             Ok(())
         })
     }
@@ -105,10 +111,8 @@ struct NativeContent {
 }
 
 impl NativeContent {
-    fn path(&self, file_id: Uuid, revision: Uuid) -> PathBuf {
-        self.content_root
-            .join(file_id.to_string())
-            .join(revision.to_string())
+    fn path(&self, file_id: Uuid, revision: Uuid) -> Result<PathBuf, Error> {
+        content_path(&self.content_root, file_id, revision)
     }
 }
 
@@ -122,19 +126,19 @@ pub fn read_error(error: io::Error) -> Error {
 
 impl ContentStore for NativeContent {
     fn has(&self, file_id: Uuid, revision: Uuid) -> BoxFuture<'_, Result<bool, Error>> {
-        Box::pin(async move { Ok(self.path(file_id, revision).is_file()) })
+        Box::pin(async move { Ok(self.path(file_id, revision)?.is_file()) })
     }
 
     fn content_len(&self, file_id: Uuid, revision: Uuid) -> BoxFuture<'_, Result<u64, Error>> {
         Box::pin(async move {
-            fs::metadata(self.path(file_id, revision))
+            fs::metadata(self.path(file_id, revision)?)
                 .map(|metadata| metadata.len())
                 .map_err(read_error)
         })
     }
 
     fn read(&self, file_id: Uuid, revision: Uuid) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
-        Box::pin(async move { fs::read(self.path(file_id, revision)).map_err(read_error) })
+        Box::pin(async move { fs::read(self.path(file_id, revision)?).map_err(read_error) })
     }
 
     fn read_range(
@@ -145,7 +149,7 @@ impl ContentStore for NativeContent {
         length: u32,
     ) -> BoxFuture<'_, Result<Bytes, Error>> {
         Box::pin(async move {
-            let mut file = File::open(self.path(file_id, revision)).map_err(read_error)?;
+            let mut file = File::open(self.path(file_id, revision)?).map_err(read_error)?;
             file.seek(SeekFrom::Start(offset))?;
             let mut chunk = vec![0; length as usize];
             let read = file.read(&mut chunk)?;
@@ -161,16 +165,17 @@ impl ContentStore for NativeContent {
     ) -> BoxFuture<'_, Result<Box<dyn StagedObject>, Error>> {
         let content_root = self.content_root.clone();
         Box::pin(async move {
-            let destination = content_root
-                .join(file_id.to_string())
-                .join(revision.to_string());
+            let destination = content_path(&content_root, file_id, revision)?;
             Ok(Box::new(StagedContent::new(content_root, destination)?) as Box<dyn StagedObject>)
         })
     }
 
     fn remove(&self, file_id: Uuid) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            match fs::remove_dir_all(self.content_root.join(file_id.to_string())) {
+            let path = self.content_root.join(file_id.to_string());
+            checked_content_root(&self.content_root)?;
+            check_type(&path, true, true)?;
+            match fs::remove_dir_all(path) {
                 Ok(()) => Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                 Err(error) => Err(error.into()),
@@ -181,7 +186,29 @@ impl ContentStore for NativeContent {
 
 /// Opens the native managed copy for a filesystem root.
 pub async fn open(root: &Path) -> Result<Arc<ManagedCopy>, Error> {
-    let copy = locate(root).await?;
+    open_inner(root, true, true).await
+}
+
+pub async fn open_replica(root: &Path) -> Result<Arc<ManagedCopy>, Error> {
+    open_inner(root, true, false).await
+}
+
+pub async fn open_existing(root: &Path) -> Result<Arc<ManagedCopy>, Error> {
+    open_inner(root, false, false).await
+}
+
+async fn open_inner(
+    root: &Path,
+    create: bool,
+    create_parents: bool,
+) -> Result<Arc<ManagedCopy>, Error> {
+    check_type(root, true, create)?;
+    let root = canonical_root(root, create_parents)?;
+    let content_root = root.join(".data");
+    let metadata = root.join("metadata.redb");
+    check_type(&content_root, true, create)?;
+    check_type(&metadata, false, create)?;
+    let copy = locate(&root).await?;
     copy.observe_retirement().await?;
     copy.check()?;
     if copy.storage_is_open() {
@@ -194,19 +221,18 @@ pub async fn open(root: &Path) -> Result<Arc<ManagedCopy>, Error> {
     drop(native_root);
     let mut storage = copy.try_storage()?;
     copy.check()?;
-    let opened = storage.is_none();
-    if opened {
-        fs::create_dir_all(root)?;
-        let content_root = root.join(".data");
-        fs::create_dir_all(&content_root)?;
-        let database = Database::open_with_table(root.join("metadata.redb"), "metadata")
+    if storage.is_none() {
+        if create {
+            create_directory(&root)?;
+            create_directory(&content_root)?;
+        }
+        let database = Database::open_with_table(metadata, "metadata")
             .map_err(|error| Error::Metadata(error.to_string()))?;
         let client = database.client();
         *storage = Some(Storage {
             metadata: database,
             client,
             content: Arc::new(NativeContent { content_root }),
-            local_state: None,
         });
     }
     drop(storage);
@@ -215,20 +241,90 @@ pub async fn open(root: &Path) -> Result<Arc<ManagedCopy>, Error> {
 
 /// Permanently retires and removes the native managed copy at a filesystem root.
 pub async fn remove_root(root: &Path) -> Result<(), Error> {
-    locate(root).await?.remove().await
+    let root = canonical_root(root, true)?;
+    locate(&root).await?.remove().await
+}
+
+pub async fn remove_replica(root: &Path) -> Result<(), Error> {
+    let root = canonical_root(root, false)?;
+    let key = root.to_string_lossy();
+    let copy = locate(&root).await?;
+    copy.remove().await?;
+    let mut native = NativeRoot::new(root.clone());
+    native.acquire_lease()?;
+    fs::remove_file(&native.marker)?;
+    File::open(root.parent().expect("root parent"))?.sync_all()?;
+    ManagedCopy::forget(&key, &copy);
+    Ok(())
+}
+
+fn create_directory(path: &Path) -> Result<(), Error> {
+    match fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            check_type(path, true, false)?;
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn checked_content_root(root: &Path) -> Result<(), Error> {
+    if root.canonicalize().map_err(read_error)? != root {
+        return Err(Error::InvalidPath);
+    }
+    check_type(root, true, false)?;
+    Ok(())
+}
+
+pub fn content_path(root: &Path, file_id: Uuid, revision: Uuid) -> Result<PathBuf, Error> {
+    checked_content_root(root)?;
+    let directory = root.join(file_id.to_string());
+    check_type(&directory, true, true)?;
+    let path = directory.join(revision.to_string());
+    check_type(&path, false, true)?;
+    Ok(path)
+}
+
+fn check_type(path: &Path, directory: bool, allow_missing: bool) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata)
+            if if directory {
+                metadata.is_dir()
+            } else {
+                metadata.is_file()
+            } =>
+        {
+            Ok(true)
+        }
+        Ok(_) => Err(Error::InvalidPath),
+        Err(error) if allow_missing && error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn canonical_root(root: &Path, create_parents: bool) -> Result<PathBuf, Error> {
+    let root = absolute(root)?;
+    let parent = root.parent().ok_or(Error::InvalidPath)?;
+    if create_parents {
+        fs::create_dir_all(parent)?;
+    }
+    let canonical_parent = parent.canonicalize()?;
+    if !create_parents && parent != canonical_parent {
+        return Err(Error::InvalidPath);
+    }
+    let root = canonical_parent.join(root.file_name().ok_or(Error::InvalidPath)?);
+    match fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(Error::InvalidPath),
+        Ok(_) => Ok(root),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(root),
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn locate(root: &Path) -> Result<Arc<ManagedCopy>, Error> {
-    let root = absolute(root)?;
-    let parent = root.parent().ok_or(Error::InvalidPath)?;
-    fs::create_dir_all(parent)?;
-    let root = parent
-        .canonicalize()?
-        .join(root.file_name().ok_or(Error::InvalidPath)?);
-    if fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        return Err(Error::InvalidPath);
-    }
-    ManagedCopy::shared(root.to_string_lossy().into_owned(), move |key| {
+    let key = root.to_str().ok_or(Error::InvalidPath)?.to_owned();
+    ManagedCopy::shared(key, move |key| {
         let root = PathBuf::from(key);
         Box::pin(async move { Ok(Box::new(NativeRoot::new(root)) as Box<dyn RootObject>) })
     })

@@ -24,7 +24,12 @@ impl DesktopConfig {
                 .parse()
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
         } else {
-            if setup_files::present(root)? && std::fs::read_dir(root)?.next().is_some() {
+            if setup_files::present(root)?
+                && std::fs::read_dir(root)?.try_fold(false, |found, entry| {
+                    let entry = entry?;
+                    Ok::<_, io::Error>(found || entry.file_name() != "device.yaml")
+                })?
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "retained desktop state has no listen address; restore exact state or explicitly reset",
@@ -44,6 +49,22 @@ impl DesktopConfig {
             .to_str()
             .map_err(io::Error::other)?
             .to_owned();
+        let mut device = device_server::AppConfig::try_from(root.join("device.yaml").as_path())
+            .map_err(io::Error::other)?;
+        if matches!(
+            &device.replica_storage,
+            device_server::device::ReplicaStorage::Managed(_)
+        ) {
+            device.replica_storage =
+                device_server::device::ReplicaStorage::Managed(root.join("replicas"));
+        }
+        device.data_dir = root.join("device").to_string_lossy().into_owned();
+        device.server = ServerConfig {
+            prefix: Some("/device".into()),
+            setup_ui_origin: Some(origin.clone()),
+            ..Default::default()
+        };
+        device.api_public_uri = format!("{base}/device");
         let mut idp = idp_server::AppConfig {
             data_dir: root.join("idp").to_string_lossy().into_owned(),
             server: ServerConfig {
@@ -59,18 +80,9 @@ impl DesktopConfig {
             listen_addr,
             endpoint_data_dir: root.join("endpoint"),
             idp,
-            device: device_server::AppConfig {
-                data_dir: root.join("device").to_string_lossy().into_owned(),
-                server: ServerConfig {
-                    prefix: Some("/device".into()),
-                    setup_ui_origin: Some(origin.clone()),
-                    ..Default::default()
-                },
-                api_public_uri: format!("{base}/device"),
-                ..Default::default()
-            },
             storage: storage_server::AppConfig {
                 data_dir: root.join("storage").to_string_lossy().into_owned(),
+                replica_storage: device.replica_storage.clone(),
                 server: ServerConfig {
                     prefix: Some("/storage".into()),
                     setup_ui_origin: Some(origin),
@@ -79,6 +91,7 @@ impl DesktopConfig {
                 api_public_uri: format!("{base}/storage"),
                 ..Default::default()
             },
+            device,
             management: management_server::AppConfig {
                 data_dir: root.join("management").to_string_lossy().into_owned(),
                 server: ServerConfig {

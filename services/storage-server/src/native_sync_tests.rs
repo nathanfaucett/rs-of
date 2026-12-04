@@ -2,19 +2,31 @@ use std::sync::Arc;
 
 use of_model::idp::contract::introspection_response::IntrospectionResponse;
 
-use of_model::id::Id;
 use iroh_chain::{EndpointIdStore, Server};
 use of_model::contract::replication::SelectedResource;
-use storage_service::{database_runtime::{DatabaseRuntime}, scoped_file_system::{ScopedFileSystemRuntime}};
+use of_model::id::Id;
+use storage_service::{
+    database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
+};
 use tokio_util::sync::CancellationToken;
 
-use crate::{StorageSyncDirection, StorageSyncRequest, idp_client::{IdpClient}, replication_runtime::{StorageReplicationRuntime}};
 use crate::execution_test_support::{DomainNode, IrohPair, TestDirectory, sql};
+use crate::{
+    StorageSyncDirection, StorageSyncRequest, idp_client::IdpClient,
+    replication_runtime::StorageReplicationRuntime,
+};
 
-struct Namespace { owner: String, application: Id }
+struct Namespace {
+    owner: String,
+    application: Id,
+}
 impl of_model::storage::namespace::StorageNamespace for Namespace {
-    fn user_sub(&self) -> &str { &self.owner }
-    fn application_id(&self) -> Id { self.application }
+    fn user_sub(&self) -> &str {
+        &self.owner
+    }
+    fn application_id(&self) -> Id {
+        self.application
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -26,7 +38,11 @@ async fn user_driven_native_sync_persists_sql_and_kv_at_reopened_destination() {
         let owner = nodes[0].owner;
         let scope = Namespace { owner: owner.to_string(), application: Id::now_v7() };
         let paths = [root.0.join("data-left"), root.0.join("data-right")];
-        let databases = paths.each_ref().map(|path| Arc::new(DatabaseRuntime::new(path.clone()).expect("persistent owner")));
+        let databases = paths.each_ref().map(|path| {
+            let replica_root = path.join("replicas");
+            std::fs::create_dir_all(&replica_root).expect("test Replica root");
+            Arc::new(DatabaseRuntime::new(path.join("control"), replica_root).expect("persistent owner"))
+        });
         let (resource, source) = databases[0].create(&scope, Some("Notes".into())).expect("source database");
         let selection = SelectedResource { owner_subject: scope.owner.clone(), application_id: scope.application.to_string(), kind: "database".into(), resource_id: resource.id.to_string() };
         for node in &nodes { node.select(&selection).await; }
@@ -40,7 +56,7 @@ async fn user_driven_native_sync_persists_sql_and_kv_at_reopened_destination() {
             let peers = EndpointIdStore::default(); peers.add(pair.ids()[1-side]);
             let server = Server::new(pair.endpoints[side].clone(), peers);
             let mut runtime = StorageReplicationRuntime::start(server.clone(), nodes[side].authorizer(), databases[side].clone(),
-                Arc::new(ScopedFileSystemRuntime::new(root.0.join(format!("files-{side}")), pair.ids()[side]).expect("file owner")),
+                Arc::new(ScopedFileSystemRuntime::new(root.0.join(format!("files-{side}")), paths[side].join("replicas"), pair.ids()[side]).expect("file owner")),
                 root.0.join(format!("stage-{side}")), stop.clone());
             runtime.set_policy_changes(nodes[side].idp.sync_changes().expect("IdP events").merge(nodes[side].management.sync_changes().expect("Device events")));
             runtime.prepare().await.expect("current policy projection");
@@ -87,7 +103,7 @@ async fn user_driven_native_sync_persists_sql_and_kv_at_reopened_destination() {
         for runtime in runtimes { runtime.shutdown().await.expect("stop policy workers"); }
         for router in routers { router.shutdown().await.expect("stop iroh DATA"); }
         drop(source_kv); drop(source); drop(databases);
-        let reopened = DatabaseRuntime::new(paths[1].clone()).expect("reopen destination owner");
+        let reopened = DatabaseRuntime::new(paths[1].join("control"), paths[1].join("replicas")).expect("reopen destination owner");
         let sql_owner = reopened.open_selected(&scope, resource.id).expect("reopen selected SQL").expect("SQL exists");
         let rows = sql_owner.client().translate_and_execute("SELECT value FROM documents ORDER BY value", &ofdb_sql::SqlTranslator).await.expect("read reopened SQL");
         assert_eq!(rows[0].rows.iter().map(|row| row.values[0].clone()).collect::<Vec<_>>(), [ofdb_sql::Value::Text("native-kept".into()), ofdb_sql::Value::Text("right-kept".into())]);

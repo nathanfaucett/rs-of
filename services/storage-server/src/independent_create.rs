@@ -116,6 +116,7 @@ pub async fn run_owner_setup(
     Ok(())
 }
 fn existing(config: &AppConfig) -> io::Result<()> {
+    config.replica_storage.prepare(false)?;
     for child in ["databases", "filesystems"] {
         if !Path::new(&config.data_dir).join(child).is_dir() {
             return Err(io::Error::other("attempted Storage root missing"));
@@ -283,6 +284,7 @@ fn build(
             .with_idp_client(idp)
             .with_device_client(device),
         Path::new(&config.data_dir),
+        config.replica_storage.root(),
         config.server.prefix(),
         endpoint,
         shutdown.child_token(),
@@ -365,6 +367,7 @@ async fn provision(
             if Path::new(&config.data_dir).exists() {
                 return Err(io::Error::other("unattempted Storage root exists"));
             }
+            config.replica_storage.prepare(true)?;
             record.domain_attempted = true;
             control.write_record(&record)?;
         } else {

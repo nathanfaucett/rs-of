@@ -58,6 +58,14 @@ fn existing_named_table_transactions_reopen_without_conversion() {
 }
 
 #[test]
+fn existing_open_does_not_create_a_missing_database() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let path = directory.path().join("missing.redb");
+    Database::open_existing(&path).expect_err("existing-only open rejects a missing file");
+    assert!(!path.exists());
+}
+
+#[test]
 fn unsupported_named_table_is_not_replaced() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let path = directory.path().join("unsupported.redb");
@@ -110,7 +118,7 @@ fn redb_client_shares_storage_and_survives_database_drop() {
     drop(client);
 
     block_on(async {
-        let reopened = Database::open(&path).expect("reopen persisted database");
+        let reopened = Database::open_existing(&path).expect("reopen persisted database");
         assert_eq!(
             reopened
                 .client()

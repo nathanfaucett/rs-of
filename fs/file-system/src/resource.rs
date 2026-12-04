@@ -8,7 +8,7 @@ use std::{
 };
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{native::remove_root, shared::remove};
+use crate::native::remove_root;
 #[cfg(not(target_arch = "wasm32"))]
 use ofdb_kv::Database;
 #[cfg(all(target_arch = "wasm32", feature = "browser"))]
@@ -88,7 +88,7 @@ pub struct FileSystemCatalog {
 #[cfg(not(target_arch = "wasm32"))]
 enum CatalogStorage {
     Native(PathBuf),
-    Shared(ofdb_kv::SharedDatabase, String),
+    MetadataOnly,
 }
 
 impl fmt::Debug for FileSystemCatalog {
@@ -108,7 +108,7 @@ impl FileSystemCatalog {
         let database =
             Database::open_shared(host, &format!("{name}:catalog")).map_err(metadata_error)?;
         Ok(Self {
-            storage: CatalogStorage::Shared(host.clone(), name.to_owned()),
+            storage: CatalogStorage::MetadataOnly,
             client: database.client(),
         })
     }
@@ -120,12 +120,27 @@ impl FileSystemCatalog {
     /// Returns an error for directory or catalog database failures.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(namespace_root: impl AsRef<Path>) -> Result<Self, Error> {
-        let root = namespace_root.as_ref().to_owned();
-        fs::create_dir_all(&root)?;
+        let root = namespace_root.as_ref();
+        Self::open_native(root, CatalogStorage::Native(root.join("filesystems")))
+    }
+
+    /// Opens only the catalog. Replica placement is managed by the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for directory or catalog database failures.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_metadata(namespace_root: impl AsRef<Path>) -> Result<Self, Error> {
+        Self::open_native(namespace_root.as_ref(), CatalogStorage::MetadataOnly)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_native(root: &Path, storage: CatalogStorage) -> Result<Self, Error> {
+        fs::create_dir_all(root)?;
         let database = Database::open_with_table(root.join("catalog.redb"), CATALOG_TABLE)
             .map_err(metadata_error)?;
         Ok(Self {
-            storage: CatalogStorage::Native(root.join("filesystems")),
+            storage,
             client: database.client(),
         })
     }
@@ -194,9 +209,7 @@ impl FileSystemCatalog {
                 CatalogStorage::Native(root) => {
                     crate::FileSystem::open(root.join(id.0.to_string()), node_id).await
                 }
-                CatalogStorage::Shared(host, name) => {
-                    crate::FileSystem::open_shared(host, &format!("{name}:{}", id.0), node_id).await
-                }
+                CatalogStorage::MetadataOnly => Err(Error::PermissionDenied),
             }
         }
         #[cfg(all(target_arch = "wasm32", feature = "browser"))]
@@ -328,9 +341,7 @@ impl FileSystemCatalog {
                 CatalogStorage::Native(root) => {
                     remove_root(&root.join(id.0.to_string())).await?;
                 }
-                CatalogStorage::Shared(host, name) => {
-                    remove(host, &format!("{name}:{}", id.0)).await?;
-                }
+                CatalogStorage::MetadataOnly => return Err(Error::PermissionDenied),
             }
         }
         #[cfg(all(target_arch = "wasm32", feature = "browser"))]
@@ -338,6 +349,15 @@ impl FileSystemCatalog {
             let root = format!("{}:{}", self.namespace, id.0);
             crate::browser::remove_root(root).await?;
         }
+        self.mark_projected_removed(id).await
+    }
+
+    /// Records completed local removal without changing the Resource's catalog entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the projection transaction fails.
+    pub async fn mark_projected_removed(&self, id: FileSystemId) -> Result<(), Error> {
         let mut transaction = self.client.transaction().await.map_err(metadata_error)?;
         let key = id.projected_key();
         if transaction

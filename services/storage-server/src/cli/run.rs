@@ -236,6 +236,10 @@ pub async fn run() -> io::Result<()> {
     }
 
     let prefix = app_config.server.prefix();
+    let data_dir = Path::new(&app_config.data_dir);
+    let replica_root = app_config
+        .replica_storage
+        .prepare(!data_dir.try_exists()?)?;
     let mut storage_runtime = if router_state.device_client.is_some() {
         let endpoint = app_config.device_endpoint_id.as_deref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
@@ -244,7 +248,8 @@ pub async fn run() -> io::Result<()> {
                 "invalid STORAGE_DEVICE_ENDPOINT_ID"))?;
         build_http_runtime(
             router_state,
-            Path::new(&app_config.data_dir),
+            data_dir,
+            replica_root,
             prefix,
             endpoint,
             cancellation_token.clone(),
@@ -252,7 +257,8 @@ pub async fn run() -> io::Result<()> {
     } else {
         build_runtime(
             router_state,
-            Path::new(&app_config.data_dir),
+            data_dir,
+            replica_root,
             prefix,
             prefix,
             None,

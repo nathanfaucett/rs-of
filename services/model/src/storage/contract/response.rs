@@ -32,4 +32,5 @@ pub enum StorageResponse {
 pub enum StorageErrorCode {
     InvalidRequest,
     OperationFailed,
+    ContentUnavailable,
 }

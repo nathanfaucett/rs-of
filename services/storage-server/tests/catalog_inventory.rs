@@ -80,11 +80,18 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
         .await
         .expect("Management administrator policy");
 
-    let databases = DatabaseRuntime::with_shared(embedded.storage.clone(), client.clone())
-        .expect("Storage database catalog");
+    let replica_root = root.join("replicas");
+    std::fs::create_dir(&replica_root).expect("test Replica root");
+    let databases = DatabaseRuntime::with_shared_control(
+        embedded.storage.clone(),
+        client.clone(),
+        replica_root.clone(),
+    )
+    .expect("Storage database catalog");
     let endpoint = iroh::SecretKey::generate().public();
-    let file_systems = ScopedFileSystemRuntime::with_shared(embedded.storage.clone(), endpoint)
-        .expect("Storage filesystem catalog");
+    let file_systems =
+        ScopedFileSystemRuntime::with_shared(embedded.storage.clone(), replica_root, endpoint)
+            .expect("Storage filesystem catalog");
     let selected = Namespace {
         user: administrator.to_string(),
         application: application_a,

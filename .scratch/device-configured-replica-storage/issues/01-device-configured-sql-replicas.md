@@ -8,8 +8,12 @@ Status: ready-for-agent
 
 - [ ] In either deployment, an authorized SQL upload or native sync writes only the canonical per-Resource SQL file, outside the shared Node store. A restart reopens the same copy. Two authorized Devices can use different roots for the same Resource.
 - [ ] The path uses validated User subject, Application ID, and Resource ID. Catalog reads, denied requests, and invalid paths do not create a Replica. An unavailable root or missing retained copy returns an error without writes to another location.
-- [ ] Remove shared-host SQL Replica opens, standalone SQL placement, and generation-based SQL paths from the current flow. Preserve cleanup and stale-handle fencing on deselection, deletion, and reselection. Keep control state separate.
+- [x] Remove shared-host SQL Replica opens, standalone SQL placement, and generation-based SQL paths from the current flow. Preserve cleanup and stale-handle fencing on deselection, deletion, and reselection. Keep control state separate.
 - [ ] Fresh stores only. Reject recognized incompatible state without changing it. No migration, version selector, fallback, or change to browser vault data, Resource identity, or sync protocol.
 - [ ] Verify both deployment modes through the owner contracts. Run the real-backend Password Manager flow with a configured root: offline use, first upload, ciphertext on the server, restart, and restore and unlock in a fresh browser.
 
-Advances M2: Single-Node encrypted synchronization. The Device-configured path is not current behavior.
+Advances M2: Single-Node encrypted synchronization.
+
+## Comments
+
+Work status: in progress. Storage owner tests and the focused shared-control native test passed. The Create browser test timed out at `/setup/node` before vault sync. The runtime rejects a replaced root while running; it does not bind the root to a persistent volume identity across restarts.

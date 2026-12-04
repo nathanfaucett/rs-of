@@ -212,6 +212,7 @@ async fn public_residency_read_reports_durable_mode_after_native_reopen() {
     fixture.files = Arc::new(
         ScopedFileSystemRuntime::new(
             fixture._directory.0.join("files"),
+            fixture._directory.0.join("replicas"),
             fixture.identity.endpoint().id(),
         )
         .expect("native Storage reopen"),
@@ -336,6 +337,7 @@ async fn overlapping_residency_puts_serialize_only_the_exact_copy_and_reopen_con
     fixture.files = Arc::new(
         ScopedFileSystemRuntime::new(
             fixture._directory.0.join("files"),
+            fixture._directory.0.join("replicas"),
             fixture.identity.endpoint().id(),
         )
         .expect("reopen native copies"),

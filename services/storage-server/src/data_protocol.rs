@@ -172,10 +172,15 @@ mod tests {
             "storage-active-shutdown-{}",
             of_model::id::Id::now_v7()
         ));
-        let databases = Arc::new(DatabaseRuntime::new(root.join("databases")).expect("open DB"));
+        let replica_root = root.join("replicas");
+        std::fs::create_dir_all(&replica_root).expect("test Replica root");
+        let databases = Arc::new(
+            DatabaseRuntime::new(root.join("databases"), replica_root.clone()).expect("open DB"),
+        );
         let file_systems = Arc::new(
             ScopedFileSystemRuntime::<iroh::EndpointId>::new(
                 root.join("filesystems"),
+                replica_root,
                 server.endpoint().id(),
             )
             .expect("open filesystems"),

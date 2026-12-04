@@ -30,6 +30,8 @@ mod device_identity;
 pub mod device_repo;
 #[cfg(feature = "std")]
 pub mod hosted_control_plane;
+#[cfg(feature = "std")]
+mod replica_storage;
 
 #[cfg(feature = "std")]
 pub use device_enrollment::DeviceEnrollmentService;
@@ -43,6 +45,8 @@ pub use device_repo::DeviceRepo;
 #[cfg(feature = "std")]
 pub use hosted_control_plane::HostedControlPlane;
 pub use of_model::device_error::{DeviceError, DeviceResult};
+#[cfg(feature = "std")]
+pub use replica_storage::ReplicaStorage;
 
 #[cfg(feature = "ofdb")]
 pub mod security_candidates;

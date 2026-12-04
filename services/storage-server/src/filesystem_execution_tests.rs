@@ -68,13 +68,24 @@ impl Fixture {
             owner: owner.to_string(),
             application: Id::now_v7(),
         };
+        for node in &nodes {
+            std::fs::create_dir(node.root.join("replicas")).expect("test Replica root");
+        }
         let left = Arc::new(
-            ScopedFileSystemRuntime::new(nodes[0].root.join("storage"), peers.ids()[0])
-                .expect("left Storage"),
+            ScopedFileSystemRuntime::new(
+                nodes[0].root.join("storage"),
+                nodes[0].root.join("replicas"),
+                peers.ids()[0],
+            )
+            .expect("left Storage"),
         );
         let right = Arc::new(
-            ScopedFileSystemRuntime::new(nodes[1].root.join("storage"), peers.ids()[1])
-                .expect("right Storage"),
+            ScopedFileSystemRuntime::new(
+                nodes[1].root.join("storage"),
+                nodes[1].root.join("replicas"),
+                peers.ids()[1],
+            )
+            .expect("right Storage"),
         );
         let catalog = left
             .create_resource(&scope, None)
@@ -319,10 +330,19 @@ async fn delayed_http_policy_cannot_release_queued_filesystem_content_after_loca
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_passthrough_read_uses_authorized_reachable_full_peer_without_local_content() {
+    use of_model::storage::{
+        contract::{StorageErrorCode, StorageRequest, StorageResponse},
+        session::StorageSession,
+    };
+
     tokio::time::timeout(Duration::from_secs(120), async {
         let fixture = Fixture::new().await;
         fixture.files[1]
-            .write("remote.txt", b"authorized Full content")
+            .create_dir("nested")
+            .await
+            .expect("source directory");
+        fixture.files[1]
+            .write("nested/remote.txt", b"authorized Full content")
             .await
             .expect("source Full");
         let scope = Scope {
@@ -339,6 +359,35 @@ async fn real_passthrough_read_uses_authorized_reachable_full_peer_without_local
             .set_resource_residency(&scope, id, file_system::Residency::Passthrough)
             .await
             .expect("local Passthrough");
+        let [local, provider] = fixture.transports().await;
+        let mut local_sync = fixture.files[0]
+            .metadata_sync(local.clone())
+            .with_operation_control(fixture.control(0, None));
+        let mut received = local.subscribe();
+        fixture.files[1]
+            .metadata_sync(provider.clone())
+            .with_operation_control(fixture.control(1, None))
+            .announce()
+            .await
+            .expect("announce provider metadata");
+        while !matches!(
+            received.recv().await.expect("metadata delta"),
+            (_, SyncMessage::SnapshotDelta { .. })
+        ) {}
+        local_sync.pump().await.expect("apply provider metadata");
+        assert_eq!(
+            fixture.files[0]
+                .revision("nested/remote.txt")
+                .await
+                .expect("nested local metadata"),
+            fixture.files[1]
+                .revision("nested/remote.txt")
+                .await
+                .expect("provider metadata")
+        );
+        drop(local_sync);
+        local.close();
+        provider.close();
         let cancellation = CancellationToken::new();
         let handlers = (0..2)
             .map(|side| {
@@ -361,7 +410,11 @@ async fn real_passthrough_read_uses_authorized_reachable_full_peer_without_local
             ),
             fixture.nodes[1].authorizer(),
             Arc::new(
-                DatabaseRuntime::new(fixture.nodes[1].root.join("unused-sql")).expect("runtime"),
+                DatabaseRuntime::new(
+                    fixture.nodes[1].root.join("unused-sql"),
+                    fixture.nodes[1].root.clone(),
+                )
+                .expect("runtime"),
             ),
             fixture.nodes[1].root.join("staging"),
             cancellation.clone(),
@@ -384,45 +437,47 @@ async fn real_passthrough_read_uses_authorized_reachable_full_peer_without_local
         )
         .await
         .expect("scoped Passthrough");
-        let read = || of_model::storage::contract::request::StorageRequest::Read {
-            path: "remote.txt".into(),
+        let read = || StorageRequest::Read {
+            path: "nested/remote.txt".into(),
         };
-        let result = session.execute(read()).await;
-        if result.is_err() {
-            eprintln!(
-                "remote read failure: {result:?}; source read: {:?}",
-                fixture.files[1].read("remote.txt").await
-            );
-            let source_handle = fixture.files[1]
-                .open_handle(OpenRequest {
-                    path: "remote.txt".into(),
-                    revision: None,
-                })
-                .await;
-            match source_handle {
-                Ok(mut handle) => eprintln!(
-                    "source public handle Read: {:?}",
-                    handle.read(0, file_system::MAX_FILE_READ_LENGTH).await
-                ),
-                Err(error) => eprintln!("source public handle Open: {error:?}"),
-            }
-        }
-        assert_eq!(
-            result.expect("real authorized DATA content"),
-            of_model::storage::contract::response::StorageResponse::Read {
-                content: b"authorized Full content".to_vec()
-            }
-        );
+        let expected = StorageResponse::Read {
+            content: b"authorized Full content".to_vec(),
+        };
+        assert_eq!(session.execute_session(read()).await, expected);
         assert!(
-            fixture.files[0].read("remote.txt").await.is_err(),
+            fixture.files[0].read("nested/remote.txt").await.is_err(),
             "remote read does not materialize a Full copy"
         );
-        fixture.nodes[0].restrict(1, false).await;
         assert!(
-            session.execute(read()).await.is_err(),
+            session
+                .execute(StorageRequest::Write {
+                    path: "nested/remote.txt".into(),
+                    content: b"denied write".to_vec(),
+                })
+                .await
+                .is_err(),
+            "Passthrough denies writes"
+        );
+        let unavailable = StorageResponse::Error {
+            code: StorageErrorCode::ContentUnavailable,
+        };
+        fixture.nodes[0].restrict(1, false).await;
+        assert_eq!(
+            session.execute_session(read()).await,
+            unavailable,
             "learned native permission denies existing peer"
         );
         fixture.nodes[0].restrict(1, true).await;
+        assert_eq!(session.execute_session(read()).await, expected);
+        fixture.files[1]
+            .write("nested/remote.txt", b"unannounced newer revision")
+            .await
+            .expect("new provider revision");
+        assert_eq!(
+            session.execute_session(read()).await,
+            unavailable,
+            "a newer provider revision must not replace the revision in local metadata"
+        );
         fixture.runtimes[1]
             .set_resource_residency(
                 &Scope {
@@ -438,8 +493,9 @@ async fn real_passthrough_read_uses_authorized_reachable_full_peer_without_local
             )
             .await
             .expect("provider no longer Full");
-        assert!(
-            session.execute(read()).await.is_err(),
+        assert_eq!(
+            session.execute_session(read()).await,
+            unavailable,
             "reachable Passthrough peer cannot provide content"
         );
         cancellation.cancel();
@@ -460,28 +516,8 @@ async fn real_selected_filesystem_parent_cancellation_releases_admitted_session(
             EndpointIdStore::default(),
         );
         server.peers().add(fixture.peers.ids()[0]);
-        let runtime = Arc::new(
-            ScopedFileSystemRuntime::new(
-                fixture.nodes[1].root.join("production-files"),
-                fixture.peers.ids()[1],
-            )
-            .expect("production filesystem runtime"),
-        );
-        let scope = Scope {
-            owner: fixture.resource.owner_subject.clone(),
-            application: fixture
-                .resource
-                .application_id
-                .parse()
-                .expect("Application"),
-        };
-        let id =
-            file_system::FileSystemId::parse(&fixture.resource.resource_id).expect("resource ID");
-        runtime
-            .register_selected_resource(&scope, id)
-            .await
-            .expect("real selected resource");
-        let file = runtime.open_resource(&scope, id).await.expect("resource");
+        let runtime = Arc::clone(&fixture.runtimes[1]);
+        let file = &fixture.files[1];
         file.write("retained.txt", b"source retained")
             .await
             .expect("content");
@@ -500,8 +536,11 @@ async fn real_selected_filesystem_parent_cancellation_releases_admitted_session(
             server.clone(),
             policy.clone(),
             Arc::new(
-                DatabaseRuntime::new(fixture.nodes[1].root.join("unused-databases"))
-                    .expect("database runtime"),
+                DatabaseRuntime::new(
+                    fixture.nodes[1].root.join("unused-databases"),
+                    fixture.nodes[1].root.clone(),
+                )
+                .expect("database runtime"),
             ),
             fixture.nodes[1].root.join("stage"),
             cancellation.clone(),
@@ -608,7 +647,8 @@ async fn serve(
 async fn real_selected_filesystem_denies_fetched_content_publication_then_reconnects() {
     tokio::time::timeout(Duration::from_secs(300), Box::pin(async {
         let mut fixture = Fixture::new().await;
-        fixture.files[0].write("remote.txt", b"complete source content").await.expect("source write");
+        fixture.files[0].create_dir("nested").await.expect("source directory");
+        fixture.files[0].write("nested/remote.txt", b"complete source content").await.expect("source write");
         let [left, right] = fixture.transports().await;
         let gate = Gate::default();
         let left_sync = fixture.files[0].metadata_sync(left.clone()).with_operation_control(fixture.control(0, None));
@@ -617,27 +657,43 @@ async fn real_selected_filesystem_denies_fetched_content_publication_then_reconn
         left_sync.announce().await.expect("authorized metadata");
         while !matches!(delivered.recv().await.expect("received metadata"), (_, SyncMessage::SnapshotDelta { .. })) {}
         right_sync.pump().await.expect("authorized metadata apply");
-        fixture.files[1].entry("remote.txt").await.expect("metadata applied before content fetch");
+        fixture.files[1].entry("nested/remote.txt").await.expect("metadata applied before content fetch");
         drop(left_sync);
         let task = serve(&fixture, left.clone(), fixture.control(0, None)).await;
-        let mut fetch = Box::pin(right_sync.fetch("remote.txt"));
+        let mut fetch = Box::pin(right_sync.fetch("nested/remote.txt"));
         tokio::select! { result = &mut fetch => panic!("content did not reach publication gate: {result:?}"), () = gate.reached() => {} }
         fixture.nodes[1].restrict(0, false).await;
         gate.release();
         assert!(matches!(fetch.await, Err(file_system::Error::PermissionDenied)), "received/staged content cannot authorize its own publication");
-        assert!(fixture.files[1].read("remote.txt").await.is_err(), "denied content was not published");
-        assert_eq!(fixture.files[0].read("remote.txt").await.expect("source retained"), b"complete source content");
+        assert!(fixture.files[1].read("nested/remote.txt").await.is_err(), "denied content was not published");
+        assert_eq!(fixture.files[0].read("nested/remote.txt").await.expect("source retained"), b"complete source content");
         left.close(); right.close(); task.await.expect("source task joins").expect("source stream released"); drop(right_sync);
         fixture.nodes[1].restrict(0, true).await;
         fixture.peers.reconnect().await;
         let [left, right] = fixture.transports().await;
         let right_sync = fixture.files[1].metadata_sync(right.clone()).with_operation_control(fixture.control(1, None));
         let task = serve(&fixture, left.clone(), fixture.control(0, None)).await;
-        right_sync.fetch("remote.txt").await.expect("authorized retry publishes complete content");
-        assert_eq!(fixture.files[1].read("remote.txt").await.expect("retried content"), b"complete source content");
+        right_sync.fetch("nested/remote.txt").await.expect("authorized retry publishes complete content");
+        assert_eq!(fixture.files[1].read("nested/remote.txt").await.expect("retried content"), b"complete source content");
         fixture.nodes[1].revoke(1).await;
-        assert!(right.open(fixture.peers.ids()[0], OpenRequest { path: "remote.txt".into(), revision: None }).await.is_err(), "learned local Device revocation denies next existing-connection request");
+        assert!(right.open(fixture.peers.ids()[0], OpenRequest { path: "nested/remote.txt".into(), revision: None }).await.is_err(), "learned local Device revocation denies next existing-connection request");
         left.close(); right.close(); task.await.expect("retry task joins").expect("retry stream released"); drop(right_sync);
+        let id = file_system::FileSystemId::parse(&fixture.resource.resource_id).expect("filesystem ID");
+        let scope = Scope {
+            owner: fixture.resource.owner_subject.clone(),
+            application: fixture.resource.application_id.parse().expect("Application"),
+        };
+        let controls = fixture.nodes.each_ref().map(|node| node.root.clone());
+        let ids = fixture.peers.ids();
+        drop(fixture.files);
+        drop(fixture.runtimes);
+        for (root, endpoint) in controls.into_iter().zip(ids) {
+            let reopened = ScopedFileSystemRuntime::new(root.join("storage"), root.join("replicas"), endpoint)
+                .expect("restart filesystem owner");
+            let files = reopened.open_resource(&scope, id).await.expect("reopen selected Replica");
+            assert_eq!(files.entry("nested").await.expect("retained directory").meta.kind, file_system::FileKind::Directory);
+            assert_eq!(files.read("nested/remote.txt").await.expect("retained nested bytes"), b"complete source content");
+        }
         fixture.peers.close().await;
     })).await.expect("content domain acceptance completes");
 }
@@ -992,12 +1048,20 @@ fn real_mounted_full_replicas_converge_offline_edits_and_shutdown_cleanly() {
                 drop(runtimes);
                 let runtimes = [
                     Arc::new(
-                        ScopedFileSystemRuntime::new(nodes[0].root.join("storage"), peers.ids()[0])
-                            .expect("reopen left Storage"),
+                        ScopedFileSystemRuntime::new(
+                            nodes[0].root.join("storage"),
+                            nodes[0].root.join("replicas"),
+                            peers.ids()[0],
+                        )
+                        .expect("reopen left Storage"),
                     ),
                     Arc::new(
-                        ScopedFileSystemRuntime::new(nodes[1].root.join("storage"), peers.ids()[1])
-                            .expect("reopen right Storage"),
+                        ScopedFileSystemRuntime::new(
+                            nodes[1].root.join("storage"),
+                            nodes[1].root.join("replicas"),
+                            peers.ids()[1],
+                        )
+                        .expect("reopen right Storage"),
                     ),
                 ];
                 let scope = Scope {

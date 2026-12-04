@@ -14,6 +14,8 @@ pub(crate) fn load_config(path: &Path) -> io::Result<AppConfig> {
     let mut config: AppConfig = raw
         .try_deserialize()
         .map_err(|_| io::Error::other("invalid Storage configuration"))?;
+    config.replica_storage = crate::config::app_config::replica_storage_from_file(path)
+        .map_err(|_| io::Error::other("invalid Storage Replica root configuration"))?;
     let domain = Path::new(&config.data_dir);
     if !explicit_port
         && (!domain.try_exists()? || domain.with_extension("setup-host").try_exists()?)

@@ -455,7 +455,6 @@ pub(crate) async fn open(root: String) -> Result<Arc<ManagedCopy>, Error> {
         *storage = Some(Storage {
             metadata: database,
             client,
-            local_state: None,
             content: Arc::new(BrowserContent { root: content_root }),
         });
     }

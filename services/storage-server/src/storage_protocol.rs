@@ -53,7 +53,7 @@ impl StorageProtocolHandler {
         let authorizer = self.authorizer.clone();
         let cancellation = self.cancellation_token.clone();
         let admission = self.admission.clone();
-        self.file_systems.set_content_reader(move |owner, app, id, path: String| {
+        self.file_systems.set_content_reader(move |owner, app, id, request: OpenRequest| {
             let files = files.clone(); let server = server.clone(); let authorizer = authorizer.clone(); let cancellation_token = cancellation.clone(); let admission = admission.clone();
             async move {
                 let handler = Self { server, authorizer, file_systems: files.upgrade().ok_or("Storage runtime is unavailable")?, cancellation_token, admission };
@@ -62,18 +62,18 @@ impl StorageProtocolHandler {
                 for peer in handler.server.peers().ids() {
                     let connected = tokio::select! { () = handler.cancellation_token.cancelled() => return Err("Storage is shutting down".into()), result = handler.server.connect_direct_with_alpn(peer, DATA_ALPN) => result };
                     let connection = match connected { Ok(connection) => connection, Err(error) => { failure = format!("peer connection failed: {error}"); continue; } };
-                    match handler.read_remote_connection(&connection, resource.clone(), &path).await { Ok(content) => return Ok(content), Err(error) => failure = format!("peer content denied/unavailable: {error}") }
+                    match handler.read_remote_connection(&connection, resource.clone(), request.clone()).await { Ok(content) => return Ok(content), Err(error) => failure = format!("peer content denied/unavailable: {error}") }
                 }
                 Err(format!("no authorized reachable Full peer supplies this content: {failure}"))
             }
         })
     }
 
-    pub(crate) async fn read_remote_connection(
+    async fn read_remote_connection(
         &self,
         connection: &Connection,
         resource: IrohResourceDescriptor,
-        path: &str,
+        request: OpenRequest,
     ) -> std::io::Result<Vec<u8>> {
         self.require_authorized(&resource, connection).await?;
         let handler = self.clone();
@@ -85,13 +85,7 @@ impl StorageProtocolHandler {
         })
         .await?;
         let mut handle = transport
-            .open(
-                connection.remote_id(),
-                OpenRequest {
-                    path: path.to_owned(),
-                    revision: None,
-                },
-            )
+            .open(connection.remote_id(), request)
             .await
             .map_err(|error| {
                 std::io::Error::new(

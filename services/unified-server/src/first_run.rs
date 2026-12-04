@@ -122,7 +122,18 @@ pub async fn serve(
                 Choice::Create => {
                     let (create, commands) = NodeCreate::open(node.clone(), store).await?;
                     published.send_replace(Some(node.router(create.router()).merge(create.owner_routes())));
+                    let mut device_config =
+                        device_server::AppConfig::try_from(root.join("device.yaml").as_path())
+                            .map_err(io::Error::other)?;
+                    if matches!(
+                        &device_config.replica_storage,
+                        device_service::ReplicaStorage::Managed(_)
+                    ) {
+                        device_config.replica_storage =
+                            device_service::ReplicaStorage::Managed(root.join("replicas"));
+                    }
                     jobs.spawn(create.run(NodeRuntime {
+                        replica_storage: device_config.replica_storage,
                         root: root.clone(), base: public_origin, ui: ui_origin, pm: pm_origin, client, database,
                     }, commands, shutdown.clone()));
                 }
@@ -180,9 +191,15 @@ fn validate_root(root: &Path) -> io::Result<()> {
     }
     for entry in read_dir(root)? {
         let name = entry?.file_name();
-        if ![ADMISSION, DATABASE, "sync-staging"]
-            .iter()
-            .any(|allowed| name == *allowed)
+        if ![
+            ADMISSION,
+            DATABASE,
+            "sync-staging",
+            "replicas",
+            "device.yaml",
+        ]
+        .iter()
+        .any(|allowed| name == *allowed)
         {
             return Err(io::Error::other(
                 "unsupported retained state; preserve it and choose a fresh setup data root",

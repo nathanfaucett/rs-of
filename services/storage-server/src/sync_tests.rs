@@ -157,6 +157,8 @@ impl Fixture {
             "deviceId": "device", "endpointId": "test-endpoint", "ownerSubject": "alice", "adminAllowed": true,
             "resources": [{ "ownerSubject": "alice", "applicationId": application.to_string(), "kind": "database", "resourceId": identity.store_id.to_string() }]
         })));
+        let replica_root = directory.0.join("replicas");
+        std::fs::create_dir(&replica_root).expect("test Replica root");
         let (databases, control) = if shared {
             use db::adapters::EmbeddedDatabase;
             let database = EmbeddedDatabase::open(directory.0.join("server"))
@@ -165,17 +167,21 @@ impl Fixture {
             let client = database.client();
             client.execute_sql("CREATE TABLE snapshot_control (id UUID PRIMARY KEY); INSERT INTO snapshot_control DEFAULT VALUES", None).await.expect("read-only owner fixture");
             (
-                storage_service::database_runtime::DatabaseRuntime::with_shared(
+                storage_service::database_runtime::DatabaseRuntime::with_shared_control(
                     database.storage(),
                     client.clone(),
+                    replica_root,
                 )
                 .expect("shared runtime"),
                 Some(client),
             )
         } else {
             (
-                storage_service::database_runtime::DatabaseRuntime::new(directory.0.join("server"))
-                    .expect("server databases"),
+                storage_service::database_runtime::DatabaseRuntime::new(
+                    directory.0.join("server"),
+                    replica_root,
+                )
+                .expect("server databases"),
                 None,
             )
         };
@@ -397,7 +403,7 @@ impl SyncTransport for ClientTransport {
 }
 
 #[tokio::test]
-async fn ws_shared_resource_sync_and_retirement_create_no_staging_or_sidecars() {
+async fn ws_sql_replica_in_shared_control_runtime_retires_without_leaving_stage_files() {
     let fixture = Fixture::with_storage(true).await;
     *fixture.policy.lock().expect("policy lock") = Value::Null;
     let source_host = ofdb_sql::SharedDatabase::create(fixture.directory.0.join("source.redb"))
@@ -424,11 +430,19 @@ async fn ws_shared_resource_sync_and_retirement_create_no_staging_or_sidecars() 
         values(&target).await,
         [ofdb_sql::Value::Text("kept".into())]
     );
+    let replica = fixture
+        .directory
+        .0
+        .join("replicas/databases/alice")
+        .join(fixture.namespace.application_id.to_string())
+        .join(format!("{}.redb", fixture.identity.store_id));
+    assert!(replica.is_file());
     fixture
         .databases
         .remove_local_copy(&fixture.namespace, fixture.identity.store_id)
         .await
         .expect("resource retirement");
+    assert!(!replica.exists());
     assert!(
         target
             .client()
@@ -443,7 +457,12 @@ async fn ws_shared_resource_sync_and_retirement_create_no_staging_or_sidecars() 
             .count(),
         1
     );
-    assert!(!fixture.directory.0.join("staging").exists());
+    assert_eq!(
+        std::fs::read_dir(fixture.directory.0.join("staging"))
+            .expect("file-backed Replica staging directory")
+            .count(),
+        0
+    );
     assert!(!fixture.directory.0.join("source-stage").exists());
 }
 

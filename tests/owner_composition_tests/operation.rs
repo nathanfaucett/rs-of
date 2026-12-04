@@ -408,6 +408,7 @@ fn operation_runtime(
             .with_idp_client(idp)
             .with_device_client(device),
         data,
+        &root.join("replicas"),
         "/storage",
         endpoint.parse().expect("approved endpoint"),
         shutdown,
@@ -472,6 +473,7 @@ async fn delayed_authority_reopen(
     let shutdown = CancellationToken::new();
     let mut config = storage_server::AppConfig {
         data_dir: root.join("storage").to_string_lossy().into_owned(),
+        replica_storage: device_service::ReplicaStorage::Managed(root.join("replicas")),
         ..Default::default()
     };
     config.server.prefix = Some("/storage".into());

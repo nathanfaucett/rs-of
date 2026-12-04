@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{fs, sync::Arc};
+
+use db::adapters::EmbeddedDatabase;
+use device_service::ReplicaStorage;
 
 use iroh::protocol::ProtocolHandler;
 use iroh_chain::{EndpointIdStore, Server};
@@ -20,8 +23,30 @@ struct Fixture {
     resource: SelectedResource,
     _directory: TestDirectory,
 }
+async fn open_database_owner(node: &DomainNode, shared: bool) -> Arc<DatabaseRuntime> {
+    let replica_storage = ReplicaStorage::Explicit(node.root.join("replicas"));
+    let replica_root = replica_storage
+        .prepare(false)
+        .expect("Device Replica root")
+        .to_owned();
+    let control = node.root.join("storage");
+    Arc::new(if shared {
+        let host = Box::pin(EmbeddedDatabase::open(&control))
+            .await
+            .expect("Node control store");
+        DatabaseRuntime::with_shared_control(host.storage(), host.client(), replica_root)
+            .expect("shared-control Storage owner")
+    } else {
+        DatabaseRuntime::new(control, replica_root).expect("standalone Storage owner")
+    })
+}
+
 impl Fixture {
     async fn new() -> Self {
+        Self::with_control(false).await
+    }
+
+    async fn with_control(shared: bool) -> Self {
         let directory = TestDirectory::new();
         let peers = IrohPair::new().await;
         let nodes = DomainNode::pair(&directory.0, peers.ids()).await;
@@ -30,10 +55,11 @@ impl Fixture {
             owner_subject: owner.to_string(),
             application_id: Id::now_v7(),
         };
-        let left =
-            Arc::new(DatabaseRuntime::new(nodes[0].root.join("storage")).expect("left Storage"));
-        let right =
-            Arc::new(DatabaseRuntime::new(nodes[1].root.join("storage")).expect("right Storage"));
+        for node in &nodes {
+            fs::create_dir(node.root.join("replicas")).expect("test Replica root");
+        }
+        let left = open_database_owner(&nodes[0], shared).await;
+        let right = open_database_owner(&nodes[1], shared).await;
         let (catalog, a) = left.create(&scope, None).expect("actual resource");
         let b = right
             .open_selected(&scope, catalog.id)
@@ -249,18 +275,28 @@ async fn production_phase(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_selected_production_data_handler_uses_injected_local_policy_on_existing_connection() {
+    assert_native_replica_workflow(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_sql_and_kv_replicas_use_device_roots_with_shared_node_control() {
+    assert_native_replica_workflow(true).await;
+}
+
+async fn assert_native_replica_workflow(shared: bool) {
     tokio::time::timeout(std::time::Duration::from_secs(240), async {
-        let fixture = Fixture::new().await;
+        let fixture = Fixture::with_control(shared).await;
         let peers = EndpointIdStore::default(); peers.add(fixture.peers.ids()[0]);
         let server = Server::new(fixture.peers.endpoints[1].clone(), peers);
         let authorizer = fixture.nodes[1].authorizer();
         let cancellation = CancellationToken::new();
         let database = super::DatabaseProtocolHandler::new(server.clone(), authorizer.clone(), fixture.runtimes[1].clone(), fixture.nodes[1].root.join("staging"), cancellation.clone());
-        let filesystem = crate::storage_protocol::StorageProtocolHandler::new(server, authorizer, Arc::new(storage_service::scoped_file_system::ScopedFileSystemRuntime::new(fixture.nodes[1].root.join("unused-filesystems"), fixture.peers.ids()[1]).expect("filesystem runtime")), cancellation.clone());
+        let filesystem = crate::storage_protocol::StorageProtocolHandler::new(server, authorizer, Arc::new(storage_service::scoped_file_system::ScopedFileSystemRuntime::new(fixture.nodes[1].root.join("unused-filesystems"), fixture.nodes[1].root.join("replicas"), fixture.peers.ids()[1]).expect("filesystem runtime")), cancellation.clone());
         let handler = crate::data_protocol::DataProtocolHandler::new(database, filesystem, cancellation.clone());
         let connection = fixture.peers.connections[1].clone();
         let task = tokio::spawn(async move { handler.accept(connection).await });
         sql(&fixture.databases[0], "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('kept')").await;
+        fixture.kv[1].client().set("from-right", ofdb_kv::Value::Text("device-right-retained-KV".into()), None).await.expect("local right KV write");
         eprintln!("DATA: first selected session");
         production_session(&fixture).await.expect("actual handler allows locally selected resource without remote authority");
         eprintln!("DATA: initial SQL/KV session completed");
@@ -275,7 +311,8 @@ async fn real_selected_production_data_handler_uses_injected_local_policy_on_exi
         fixture.kv[0].client().set("independent", ofdb_kv::Value::Integer(42), None).await.expect("KV write while SQL is stalled");
         tokio::time::timeout(std::time::Duration::from_secs(10), production_phase(&fixture, 0, &fixture.resource, super::DatabasePhase::Kv))
             .await.expect("KV cannot wait for stalled SQL").expect("independent KV transfer");
-        assert_eq!(fixture.kv[1].client().scan_all().await.expect("replicated KV"), vec![("independent".into(), ofdb_kv::Value::Integer(42))]);
+        assert_eq!(fixture.kv[1].client().get("independent").await.expect("replicated KV"), Some(ofdb_kv::Value::Integer(42)));
+        assert_eq!(fixture.kv[0].client().get("from-right").await.expect("reverse KV"), Some(ofdb_kv::Value::Text("device-right-retained-KV".into())));
         drop(stalled_send);
         drop(stalled_recv);
         fixture.nodes[1].restrict(0, false).await;
@@ -295,6 +332,7 @@ async fn real_selected_production_data_handler_uses_injected_local_policy_on_exi
             resource_id: unregistered.id.to_string(),
             ..fixture.resource.clone()
         };
+        assert!(production_phase(&fixture, 0, &selected, super::DatabasePhase::Kv).await.is_err(), "an unselected Resource cannot open KV");
         for node in &fixture.nodes {
             node.select(&selected).await;
         }
@@ -316,8 +354,35 @@ async fn real_selected_production_data_handler_uses_injected_local_policy_on_exi
         assert!(receiver.open_kv_selected(&scope, unregistered.id).expect("deny KV provisioning").is_none());
         drop(send);
         drop(recv);
+        let id = fixture.resource.resource_id.parse().expect("Resource ID");
+        for node in &fixture.nodes {
+            let namespace = node.root.join("replicas/databases").join(&scope.owner_subject).join(scope.application_id.to_string());
+            assert!(namespace.join(format!("{id}.redb")).is_file());
+            assert!(namespace.join(format!("{id}.kv.redb")).is_file());
+            assert!(!namespace.join(format!("{}.kv.redb", unregistered.id)).exists());
+        }
         cancellation.cancel(); task.await.expect("DATA handler joins").expect("clean handler shutdown");
-        fixture.peers.close().await;
+        let Fixture { peers, nodes, runtimes, databases, kv, _directory, .. } = fixture;
+        peers.close().await;
+        drop(kv);
+        drop(databases);
+        drop(runtimes);
+        for node in &nodes {
+            let runtime = open_database_owner(node, shared).await;
+            let sql = runtime.open_existing(&scope, id).expect("reopen SQL Replica").expect("SQL owner");
+            assert_eq!(values(&sql).await, [ofdb_sql::Value::Text("denied".into()), ofdb_sql::Value::Text("kept".into())]);
+            let kv = runtime.open_kv_selected(&scope, id).expect("reopen KV Replica").expect("KV owner");
+            assert_eq!(kv.client().get("independent").await.expect("read retained pull"), Some(ofdb_kv::Value::Integer(42)));
+            assert_eq!(kv.client().get("from-right").await.expect("read retained push"), Some(ofdb_kv::Value::Text("device-right-retained-KV".into())));
+            drop(kv);
+            drop(sql);
+            drop(runtime);
+            if shared {
+                let host = fs::read(node.root.join("storage/unified.redb")).expect("Node control store");
+                let content = b"device-right-retained-KV";
+                assert!(!host.windows(content.len()).any(|bytes| bytes == content), "KV content is not stored in the Node host");
+            }
+        }
     }).await.expect("production DATA callback integration completes");
 }
 
@@ -424,6 +489,7 @@ async fn real_production_database_retirement_denies_existing_connection_with_sel
             Arc::new(
                 storage_service::scoped_file_system::ScopedFileSystemRuntime::new(
                     fixture.nodes[1].root.join("unused-filesystems"),
+                    fixture.nodes[1].root.join("replicas"),
                     fixture.peers.ids()[1],
                 )
                 .expect("filesystem runtime"),
@@ -504,7 +570,7 @@ async fn real_production_database_admission_checks_identity_both_selections_and_
             let authorizer = fixture.nodes[receiver].authorizer();
             let cancellation = CancellationToken::new();
             let database = super::DatabaseProtocolHandler::new(server.clone(), authorizer.clone(), fixture.runtimes[receiver].clone(), fixture.nodes[receiver].root.join("staging"), cancellation.clone());
-            let filesystem = crate::storage_protocol::StorageProtocolHandler::new(server, authorizer, Arc::new(storage_service::scoped_file_system::ScopedFileSystemRuntime::new(fixture.nodes[receiver].root.join("unused-files"), fixture.peers.ids()[receiver]).expect("filesystem runtime")), cancellation.clone());
+            let filesystem = crate::storage_protocol::StorageProtocolHandler::new(server, authorizer, Arc::new(storage_service::scoped_file_system::ScopedFileSystemRuntime::new(fixture.nodes[receiver].root.join("unused-files"), fixture.nodes[receiver].root.join("replicas"), fixture.peers.ids()[receiver]).expect("filesystem runtime")), cancellation.clone());
             let handler = crate::data_protocol::DataProtocolHandler::new(database, filesystem, cancellation.clone());
             let connection = fixture.peers.connections[receiver].clone();
             let task = tokio::spawn(async move { handler.accept(connection).await });

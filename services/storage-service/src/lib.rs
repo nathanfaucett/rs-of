@@ -8,6 +8,7 @@ pub mod database_catalog;
 pub mod database_runtime;
 mod local_copy;
 mod persistence;
+mod replica_root;
 pub mod scoped_file_system;
 pub mod service;
 

@@ -11,6 +11,10 @@ impl<T: ?Sized + Root + MaybeSend + MaybeSync> RootObject for T {}
 /// Internal port for exclusive ownership, durable retirement, and root removal of one
 /// filesystem identity. The boundary is internal to the library.
 pub trait Root: MaybeSend + MaybeSync {
+    fn check_available(&self) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Whether a durable retirement record exists.
     fn retired(&self) -> BoxFuture<'_, Result<bool, Error>>;
 

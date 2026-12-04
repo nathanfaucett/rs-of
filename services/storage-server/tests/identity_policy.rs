@@ -203,9 +203,12 @@ async fn shared_http_runtime_lists_sql_without_device_policy_or_resource_sidecar
         }))
         .with_device_client(device);
     let shutdown = CancellationToken::new();
+    let replica_root = data_dir.join("replicas");
+    std::fs::create_dir(&replica_root).expect("test Replica root");
     let runtime = build_shared_http_runtime(
         state,
         &data_dir,
+        &replica_root,
         "/storage",
         endpoint,
         &database,
@@ -371,6 +374,7 @@ async fn database_list_rechecks_token_before_returning_success() {
         }
     });
     let root = env::temp_dir().join(format!("storage-response-policy-{}", Id::now_v7()));
+    std::fs::create_dir_all(root.join("replicas")).expect("test Replica root");
     let app = resource_router(
         RouterState::new(
             "http://storage.local",
@@ -378,7 +382,8 @@ async fn database_list_rechecks_token_before_returning_success() {
         )
         .with_idp_client(client),
         Some(Arc::new(
-            DatabaseRuntime::new(root.clone()).expect("isolated database catalog"),
+            DatabaseRuntime::new(root.join("control"), root.join("replicas"))
+                .expect("isolated database catalog"),
         )),
         None,
     );
@@ -431,7 +436,11 @@ async fn database_list_rechecks_token_before_returning_success() {
 #[tokio::test]
 async fn initializing_creation_key_is_unavailable_only_in_the_owner_namespace() {
     let root = env::temp_dir().join(format!("storage-initializing-key-{}", Id::now_v7()));
-    let runtime = Arc::new(DatabaseRuntime::new(root.clone()).expect("isolated database catalog"));
+    std::fs::create_dir_all(root.join("replicas")).expect("test Replica root");
+    let runtime = Arc::new(
+        DatabaseRuntime::new(root.join("control"), root.join("replicas"))
+            .expect("isolated database catalog"),
+    );
     let mut owner = identity("owner");
     owner.claims.authorization_details = Some(vec![AuthorizationDetail::Storage(
         StorageAuthorizationDetail {

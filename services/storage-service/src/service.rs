@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use file_system::{Entry, FileKind, FileSystem};
+use file_system::{Entry, FileKind, FileSystem, OpenRequest};
 use of_model::storage::{
     contract::{
         request::StorageRequest,
@@ -92,7 +92,7 @@ where
     async fn execute_session(&self, request: StorageRequest) -> StorageResponse {
         self.execute(request)
             .await
-            .unwrap_or_else(|_error| StorageServiceError::response())
+            .unwrap_or_else(StorageServiceError::response)
     }
 }
 
@@ -188,15 +188,26 @@ where
                 .ok_or(StorageServiceError::FileSystem(
                     file_system::Error::ContentUnavailable,
                 ))?;
+            let revision = self
+                .file_system
+                .revision(path)
+                .await
+                .map_err(StorageServiceError::FileSystem)?;
             let content = reader(
                 self.scope.user_sub().to_owned(),
                 self.scope.application_id(),
                 self.resource_id,
-                path.clone(),
+                OpenRequest {
+                    path: path.clone(),
+                    revision: Some(revision),
+                },
             )
             .await
-            .map_err(StorageServiceError::Scope)?;
+            .map_err(|_| StorageServiceError::FileSystem(file_system::Error::ContentUnavailable))?;
             self.require_local_copy()?;
+            self.file_system
+                .residency(path)
+                .map_err(StorageServiceError::FileSystem)?;
             return Ok(StorageResponse::Read { content });
         }
         execute(&self.file_system, request).await
@@ -238,7 +249,7 @@ where
     async fn execute_session(&self, request: StorageRequest) -> StorageResponse {
         self.execute(request)
             .await
-            .unwrap_or_else(|_error| StorageServiceError::response())
+            .unwrap_or_else(StorageServiceError::response)
     }
 }
 
@@ -441,10 +452,14 @@ pub enum StorageServiceError {
 }
 
 impl StorageServiceError {
-    const fn response() -> StorageResponse {
-        StorageResponse::Error {
-            code: StorageErrorCode::OperationFailed,
-        }
+    fn response(self) -> StorageResponse {
+        let code = match self {
+            Self::FileSystem(file_system::Error::ContentUnavailable) => {
+                StorageErrorCode::ContentUnavailable
+            }
+            _ => StorageErrorCode::OperationFailed,
+        };
+        StorageResponse::Error { code }
     }
 }
 

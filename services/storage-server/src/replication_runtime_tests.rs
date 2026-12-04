@@ -108,13 +108,19 @@ impl Fixture {
                     })
                 }
             });
+            let replica_root = directory.0.join(format!("replicas-{index}"));
+            std::fs::create_dir(&replica_root).expect("test Replica root");
             let db = Arc::new(
-                DatabaseRuntime::new(directory.0.join(format!("db-{index}")))
-                    .expect("database runtime"),
+                DatabaseRuntime::new(
+                    directory.0.join(format!("db-{index}")),
+                    replica_root.clone(),
+                )
+                .expect("database runtime"),
             );
             let fs = Arc::new(
                 ScopedFileSystemRuntime::new(
                     directory.0.join(format!("fs-{index}")),
+                    replica_root,
                     endpoint.id(),
                 )
                 .expect("filesystem runtime"),
@@ -437,41 +443,74 @@ async fn policy_deselection_cleans_local_copies_without_peers_and_reselection_is
 async fn filesystem_resources_have_independent_persistent_sessions() {
     let mut fixture = Fixture::new().await;
     let mut pairs = Vec::new();
-    for _ in 0..2 {
-        let placeholder = fixture.resource("filesystem", Id::now_v7());
-        let scope = ResourceScope(&placeholder);
-        let resource = fixture.filesystems[0]
-            .create_resource(&scope, None)
+    let mut resources = Vec::new();
+    for label in ["first", "second"] {
+        let (resource, [left, right]) = fixture.filesystem().await;
+        left.create_dir("nested").await.expect("nested directory");
+        left.write("nested/item.txt", label.as_bytes())
             .await
-            .expect("filesystem catalog create");
-        let selection = fixture.resource("filesystem", resource.id.as_uuid());
-        fixture
-            .selected
-            .lock()
-            .expect("selection")
-            .push(selection.clone());
-        fixture.filesystems[1]
-            .register_selected_resource(&scope, resource.id)
-            .await
-            .expect("right selected");
-        let left = fixture.filesystems[0]
-            .open_resource(&scope, resource.id)
-            .await
-            .expect("left filesystem");
-        let right = fixture.filesystems[1]
-            .open_resource(&scope, resource.id)
-            .await
-            .expect("right filesystem");
-        left.write("initial.txt", b"initial")
-            .await
-            .expect("local content");
+            .expect("nested content");
         pairs.push((left, right));
+        resources.push(resource);
     }
+    let scope = ResourceScope(&resources[0]);
+    let local_only = fixture.filesystems[0]
+        .create_resource(&scope, None)
+        .await
+        .expect("local-only Resource");
+    fixture.filesystems[0]
+        .open_resource(&scope, local_only.id)
+        .await
+        .expect("local-only Replica");
     fixture.peers(true);
     fixture.start();
-    for (_, right) in &pairs {
-        until(|| async { right.entry("initial.txt").await.is_ok() }).await;
+    for (left, right) in &pairs {
+        until(|| async { right.entry("nested/item.txt").await.is_ok() }).await;
+        assert_eq!(
+            right
+                .entry("nested/item.txt")
+                .await
+                .expect("remote entry")
+                .meta
+                .file_id,
+            left.entry("nested/item.txt")
+                .await
+                .expect("source entry")
+                .meta
+                .file_id,
+        );
+        assert_eq!(
+            right
+                .entry("nested")
+                .await
+                .expect("synced directory")
+                .meta
+                .kind,
+            file_system::FileKind::Directory
+        );
     }
+    let replica_path = |side: usize, id| {
+        fixture
+            ._directory
+            .0
+            .join(format!("replicas-{side}/databases"))
+            .join(&resources[0].owner_subject)
+            .join(&resources[0].application_id)
+            .join(format!("{id}.fs"))
+    };
+    for resource in &resources {
+        let id = resource.resource_id.parse::<Id>().expect("Resource ID");
+        assert!(replica_path(0, id).is_dir());
+        assert!(replica_path(1, id).is_dir());
+    }
+    assert!(replica_path(0, local_only.id.as_uuid()).is_dir());
+    assert!(!replica_path(1, local_only.id.as_uuid()).exists());
+    assert!(
+        fixture.filesystems[1]
+            .open_resource(&scope, local_only.id)
+            .await
+            .is_err()
+    );
     for (left, right) in &pairs {
         left.write("later.txt", b"later")
             .await

@@ -8,7 +8,8 @@ use std::{
 };
 
 use file_system::{
-    CatalogEntry, FileSystem, FileSystemCatalog, FileSystemId, FileSystemResource, Residency,
+    CatalogEntry, FileSystem, FileSystemCatalog, FileSystemId, FileSystemResource, OpenRequest,
+    Residency,
 };
 use of_model::{
     id::Id,
@@ -24,6 +25,7 @@ use tokio::sync::{Mutex, watch};
 use crate::{
     local_copy::{CopyScope, LocalCopyPolicy},
     persistence::{error, run},
+    replica_root::ReplicaRoot,
 };
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize, Serialize)]
@@ -46,7 +48,7 @@ pub(crate) type ContentReader = Arc<
             String,
             Id,
             FileSystemId,
-            String,
+            OpenRequest,
         ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send>>
         + Send
         + Sync,
@@ -63,6 +65,7 @@ where
 {
     changes: watch::Sender<()>,
     root: PathBuf,
+    replica_root: ReplicaRoot,
     shared: Option<KvSharedDatabase>,
     local_peer: PeerId,
     pub(crate) local_copies: Arc<LocalCopyPolicy>,
@@ -71,8 +74,6 @@ where
     catalogs: StdMutex<BTreeMap<StorageNamespaceId, Arc<FileSystemCatalog>>>,
     resources: Mutex<ScopedResources<PeerId>>,
     residency_updates: StdMutex<ResidencyUpdates>,
-    copy_catalogs:
-        StdMutex<BTreeMap<(StorageNamespaceId, FileSystemId, u64), Arc<FileSystemCatalog>>>,
 }
 
 impl<PeerId> Debug for ScopedFileSystemRuntime<PeerId>
@@ -93,37 +94,46 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error if the runtime root cannot be created.
-    pub fn new(root: PathBuf, local_peer: PeerId) -> io::Result<Self> {
-        fs::create_dir_all(&root)?;
-        Self::build(root, local_peer, None)
+    /// Returns an error if the catalog directory or Device Replica root is unavailable.
+    pub fn new(root: PathBuf, replica_root: PathBuf, local_peer: PeerId) -> io::Result<Self> {
+        Self::build(root, replica_root, local_peer, None)
     }
 
     /// Opens a filesystem runtime in a shared Storage host.
     ///
     /// # Errors
     ///
-    /// Returns an error if the shared local copy policy cannot be opened.
-    pub fn with_shared(storage: KvSharedDatabase, local_peer: PeerId) -> io::Result<Self> {
-        Self::build(PathBuf::new(), local_peer, Some(storage))
+    /// Returns an error if the copy policy or Device Replica root is unavailable.
+    pub fn with_shared(
+        storage: KvSharedDatabase,
+        replica_root: PathBuf,
+        local_peer: PeerId,
+    ) -> io::Result<Self> {
+        Self::build(PathBuf::new(), replica_root, local_peer, Some(storage))
     }
 
     fn build(
         root: PathBuf,
+        replica_root: PathBuf,
         local_peer: PeerId,
         shared: Option<KvSharedDatabase>,
     ) -> io::Result<Self> {
+        let replica_root = ReplicaRoot::open(&replica_root)?;
         let local_copies = match &shared {
             Some(storage) => LocalCopyPolicy::with_store(
                 KvDatabase::open_shared(storage, "storage-filesystem-copy-policy")
                     .map_err(error)?
                     .client(),
             ),
-            None => LocalCopyPolicy::new(root.join("filesystem-local-copies.json")),
+            None => {
+                fs::create_dir_all(&root)?;
+                LocalCopyPolicy::new(root.join("filesystem-local-copies.json"))
+            }
         };
         Ok(Self {
             changes: watch::channel(()).0,
             root,
+            replica_root,
             shared,
             local_peer,
             local_copies: Arc::new(local_copies),
@@ -131,7 +141,6 @@ where
             catalogs: StdMutex::new(BTreeMap::new()),
             resources: Mutex::new(BTreeMap::new()),
             residency_updates: StdMutex::new(BTreeMap::new()),
-            copy_catalogs: StdMutex::new(BTreeMap::new()),
         })
     }
 
@@ -146,14 +155,14 @@ where
         self.changes.subscribe()
     }
 
-    /// Installs the authorized Passthrough content reader.
+    /// Installs the authorized Passthrough content reader for an exact revision.
     ///
     /// # Errors
     ///
     /// Returns an error if the content reader lock is poisoned.
     pub fn set_content_reader<F, U>(&self, reader: F) -> Result<(), String>
     where
-        F: Fn(String, Id, FileSystemId, String) -> U + Send + Sync + 'static,
+        F: Fn(String, Id, FileSystemId, OpenRequest) -> U + Send + Sync + 'static,
         U: Future<Output = Result<Vec<u8>, String>> + Send + 'static,
     {
         *self
@@ -185,9 +194,19 @@ where
         self.local_copies
             .require_owner(scope.user_sub())
             .map_err(|error| error.to_string())?;
-        let resource = self
-            .catalog(&id)?
-            .create(name)
+        let resource = FileSystemResource {
+            id: FileSystemId::new(),
+            name,
+        };
+        self.replica_path(&id, resource.id)?;
+        self.local_copies
+            .set_filesystem_ready(scope, resource.id.as_uuid(), false)
+            .map_err(|error| error.to_string())?;
+        self.catalog(&id)?
+            .import_snapshot(&[CatalogEntry {
+                resource: resource.clone(),
+                deleted: false,
+            }])
             .await
             .map_err(|error| error.to_string())?;
         self.changes.send_replace(());
@@ -255,7 +274,7 @@ where
                 if !root.join("catalog.redb").is_file() {
                     return Ok(Vec::new());
                 }
-                FileSystemCatalog::open(root)
+                FileSystemCatalog::open_metadata(root)
             }
         }
         .map_err(|error| error.to_string())?;
@@ -305,12 +324,14 @@ where
         resource_id: FileSystemId,
     ) -> Result<(), String> {
         let id = storage_namespace_id(scope)?;
+        let mut resources = self.resources.lock().await;
         let deleted = self.is_tombstoned(scope, resource_id).await?;
         self.catalog(&id)?
             .apply_tombstone(resource_id)
             .await
             .map_err(|error| error.to_string())?;
-        self.resources.lock().await.remove(&(id, resource_id));
+        resources.remove(&(id, resource_id));
+        drop(resources);
         if !deleted {
             self.changes.send_replace(());
         }
@@ -351,7 +372,8 @@ where
         scope: &S,
         resource_id: FileSystemId,
     ) -> Result<(), String> {
-        storage_namespace_id(scope)?;
+        let namespace = storage_namespace_id(scope)?;
+        self.replica_path(&namespace, resource_id)?;
         self.local_copies
             .require_available(scope, resource_id.as_uuid())
             .map_err(|error| error.to_string())
@@ -372,8 +394,9 @@ where
         resource_id: FileSystemId,
     ) -> Result<(), String> {
         let namespace = storage_namespace_id(scope)?;
-        if !self
-            .catalog(&namespace)?
+        let mut resources = self.resources.lock().await;
+        let catalog = self.catalog(&namespace)?;
+        if !catalog
             .snapshot()
             .await
             .map_err(|error| error.to_string())?
@@ -397,29 +420,28 @@ where
         {
             return Ok(());
         }
-        let mut resources = self.resources.lock().await;
-        if !self
+        let path = self.replica_path(&namespace, resource_id)?;
+        let ready = self
             .local_copies
-            .pending()
-            .map_err(|error| error.to_string())?
-            .contains(&(
-                namespace.user_sub.clone(),
-                namespace.application_id,
-                resource_id.as_uuid(),
-            ))
+            .filesystem_ready(scope, resource_id.as_uuid())
+            .map_err(|error| error.to_string())?;
+        if ready == Some(true) || (ready == Some(false) && path.parent().is_some_and(Path::is_dir))
         {
-            return Ok(());
+            FileSystem::<PeerId>::remove_replica(path)
+                .await
+                .map_err(|error| error.to_string())?;
         }
-        self.copy_catalog(&namespace, resource_id)
-            .await?
-            .remove_managed_copy(resource_id)
+        catalog
+            .mark_projected_removed(resource_id)
             .await
             .map_err(|error| error.to_string())?;
         resources.remove(&(namespace, resource_id));
+        let result = self
+            .local_copies
+            .complete_filesystem(scope, resource_id.as_uuid())
+            .map_err(|error| error.to_string());
         drop(resources);
-        self.local_copies
-            .complete(scope, resource_id.as_uuid())
-            .map_err(|error| error.to_string())
+        result
     }
 
     /// Permits new local copies for an owner.
@@ -499,6 +521,9 @@ where
                 Ok(())
             };
         }
+        self.local_copies
+            .set_filesystem_ready(scope, resource_id.as_uuid(), false)
+            .map_err(|error| error.to_string())?;
         catalog
             .import_snapshot(&[CatalogEntry {
                 resource: FileSystemResource {
@@ -640,17 +665,32 @@ where
             self.residency_updates
                 .lock()
                 .map_err(|_error| E::from("residency update locks poisoned".to_owned()))?
-                .entry(key)
+                .entry(key.clone())
                 .or_default(),
         );
         let _update = update.lock().await;
+        let generation = self
+            .local_copies
+            .generation(scope, resource_id.as_uuid())
+            .map_err(|error| E::from(error.to_string()))?;
+        check().await?;
+        self.local_copies
+            .require_generation(scope, resource_id.as_uuid(), generation)
+            .map_err(|error| E::from(error.to_string()))?;
         let filesystem = self
             .open_resource(scope, resource_id)
             .await
             .map_err(E::from)?;
-        check().await?;
-        self.require_local_copy(scope, resource_id)
-            .map_err(E::from)?;
+        let resources = self.resources.lock().await;
+        self.local_copies
+            .require_generation(scope, resource_id.as_uuid(), generation)
+            .map_err(|error| E::from(error.to_string()))?;
+        if !resources
+            .get(&key)
+            .is_some_and(|cached| Arc::ptr_eq(cached, &filesystem))
+        {
+            return Err(E::from("filesystem Replica was retired".to_owned()));
+        }
         self.local_copies
             .set_passthrough(
                 scope,
@@ -658,6 +698,7 @@ where
                 residency == Residency::Passthrough,
             )
             .map_err(|error| E::from(error.to_string()))?;
+        drop(resources);
         filesystem
             .set_residency("", residency)
             .await
@@ -678,22 +719,40 @@ where
         scope: &S,
         resource_id: FileSystemId,
     ) -> Result<Arc<ScopedFileSystem<PeerId>>, String> {
-        self.require_local_copy(scope, resource_id)?;
         let id = storage_namespace_id(scope)?;
         let mut resources = self.resources.lock().await;
-        self.require_local_copy(scope, resource_id)?;
-        if let Some(file_system) = resources.get(&(id.clone(), resource_id)) {
-            let file_system = Arc::clone(file_system);
-            drop(resources);
-            return Ok(file_system);
+        self.local_copies
+            .require_available(scope, resource_id.as_uuid())
+            .map_err(|error| error.to_string())?;
+        let path = self.replica_path(&id, resource_id)?;
+        if !self
+            .catalog(&id)?
+            .list()
+            .await
+            .map_err(|error| error.to_string())?
+            .iter()
+            .any(|resource| resource.id == resource_id)
+        {
+            return Err("unknown filesystem identity".to_owned());
         }
-        let file_system = Arc::new(
-            self.copy_catalog(&id, resource_id)
-                .await?
-                .open_filesystem(resource_id, self.local_peer.clone())
-                .await
-                .map_err(|error| error.to_string())?,
-        );
+        if let Some(cached) = resources.get(&(id.clone(), resource_id)) {
+            cached.residency("").map_err(|error| error.to_string())?;
+            return Ok(Arc::clone(cached));
+        }
+        let ready = self
+            .local_copies
+            .filesystem_ready(scope, resource_id.as_uuid())
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "filesystem Replica is unavailable".to_owned())?;
+        let file_system = if ready {
+            FileSystem::open_existing(path, self.local_peer.clone()).await
+        } else {
+            create_replica_parents(self.replica_root.path(), &path)
+                .map_err(|error| error.to_string())?;
+            FileSystem::open_replica(path, self.local_peer.clone()).await
+        }
+        .map_err(|error| error.to_string())?;
+        let file_system = Arc::new(file_system);
         let residency = if self
             .local_copies
             .passthrough(scope, resource_id.as_uuid())
@@ -707,81 +766,45 @@ where
             .set_residency("", residency)
             .await
             .map_err(|error| error.to_string())?;
+        if !ready {
+            self.local_copies
+                .set_filesystem_ready(scope, resource_id.as_uuid(), true)
+                .map_err(|error| error.to_string())?;
+        }
         resources.insert((id, resource_id), Arc::clone(&file_system));
         drop(resources);
         self.changes.send_replace(());
         Ok(file_system)
     }
 
-    async fn copy_catalog(
+    fn replica_path(
         &self,
         namespace: &StorageNamespaceId,
         resource_id: FileSystemId,
-    ) -> Result<Arc<FileSystemCatalog>, String> {
-        let generation = self
-            .local_copies
-            .generation(namespace, resource_id.as_uuid())
+    ) -> Result<PathBuf, String> {
+        self.replica_root
+            .require_available()
             .map_err(|error| error.to_string())?;
-        if generation == 0 {
-            return self.catalog(namespace);
+        let mut path = self.replica_root.path().to_owned();
+        for component in [
+            "databases",
+            &namespace.user_sub,
+            &namespace.application_id.to_string(),
+            &format!("{}.fs", resource_id.as_uuid()),
+        ] {
+            path.push(component);
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => {
+                    return Err(
+                        "filesystem Replica path must be a directory without symlinks".into(),
+                    );
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
         }
-        let key = (namespace.clone(), resource_id, generation);
-        let entry = self
-            .catalog(namespace)?
-            .snapshot()
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .find(|entry| entry.resource.id == resource_id)
-            .ok_or_else(|| "unknown filesystem identity".to_owned())?;
-        let existing = {
-            let catalogs = self
-                .copy_catalogs
-                .lock()
-                .map_err(|_error| "copy catalog lock poisoned".to_owned())?;
-            catalogs.get(&key).map(Arc::clone)
-        };
-        if let Some(catalog) = existing {
-            catalog
-                .import_snapshot(&[entry])
-                .await
-                .map_err(|error| error.to_string())?;
-            return Ok(catalog);
-        }
-        let root = namespace_root(&self.root, namespace)
-            .join("copies")
-            .join(resource_id.as_uuid().to_string())
-            .join(generation.to_string());
-        let catalog = Arc::new(
-            self.shared
-                .as_ref()
-                .map_or_else(
-                    || FileSystemCatalog::open(root),
-                    |storage| {
-                        FileSystemCatalog::open_shared(
-                            storage,
-                            &format!(
-                                "{}:copy:{}:{generation}",
-                                Self::namespace_name(namespace),
-                                resource_id.as_uuid()
-                            ),
-                        )
-                    },
-                )
-                .map_err(|error| error.to_string())?,
-        );
-        catalog
-            .import_snapshot(&[entry])
-            .await
-            .map_err(|error| error.to_string())?;
-        {
-            let mut catalogs = self
-                .copy_catalogs
-                .lock()
-                .map_err(|_error| "copy catalog lock poisoned".to_owned())?;
-            catalogs.insert(key, Arc::clone(&catalog))
-        };
-        Ok(catalog)
+        Ok(path)
     }
 
     fn catalogs_on_disk(
@@ -889,7 +912,7 @@ where
                     .map_err(|error| error.to_string())?;
                     FileSystemCatalog::open_shared(storage, &name)
                 }
-                None => FileSystemCatalog::open(namespace_root(&self.root, id)),
+                None => FileSystemCatalog::open_metadata(namespace_root(&self.root, id)),
             }
             .map_err(|error| error.to_string())?,
         );
@@ -941,6 +964,31 @@ impl StorageNamespace for NamespaceRef<'_> {
     }
 }
 
+fn create_replica_parents(root: &Path, path: &Path) -> io::Result<()> {
+    let parent = path.parent().expect("Replica parent");
+    let relative = parent
+        .strip_prefix(root)
+        .expect("path under Device Replica root");
+    let mut current = root.to_owned();
+    for component in relative {
+        if current.canonicalize()? != current {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "symlink in Replica path",
+            ));
+        }
+        current.push(component);
+        match fs::create_dir(&current) {
+            Ok(()) => {}
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && fs::symlink_metadata(&current)?.is_dir() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn namespace_root(root: &Path, id: &StorageNamespaceId) -> PathBuf {
     root.join("filesystems")
         .join(&id.user_sub)
@@ -968,7 +1016,11 @@ fn storage_namespace_id(scope: &impl StorageNamespace) -> Result<StorageNamespac
 
 #[cfg(test)]
 mod tests {
-    use std::{env, fs, path::Path, process};
+    use std::{
+        env, fs, io,
+        path::{Path, PathBuf},
+        process, slice,
+    };
 
     use db::adapters::EmbeddedDatabase;
     use of_model::{
@@ -1000,8 +1052,150 @@ mod tests {
         }
     }
 
+    fn standalone(root: &Path) -> io::Result<ScopedFileSystemRuntime<u8>> {
+        let replicas = root.join("replicas");
+        fs::create_dir_all(&replicas)?;
+        ScopedFileSystemRuntime::new(root.join("control"), replicas, 1_u8)
+    }
+
+    fn replica_directory(
+        root: &Path,
+        scope: &Namespace,
+        resource: file_system::FileSystemId,
+    ) -> PathBuf {
+        root.join("replicas/databases")
+            .join(scope.user_sub)
+            .join(scope.application_id.to_string())
+            .join(format!("{}.fs", resource.as_uuid()))
+    }
+
+    #[tokio::test]
+    async fn unavailable_device_root_does_not_get_recreated_by_an_open_handle() {
+        let scope = Namespace {
+            user_sub: "local-user",
+            application_id: Id::now_v7(),
+        };
+        let root = env::temp_dir().join(format!("missing-fs-volume-{}", scope.application_id));
+        let runtime = standalone(&root).expect("runtime");
+        let resource = runtime
+            .create_resource(&scope, None)
+            .await
+            .expect("catalog create");
+        let replicas = root.join("replicas");
+        assert_eq!(
+            runtime.list_resources(&scope).await.expect("catalog"),
+            slice::from_ref(&resource)
+        );
+        assert_eq!(
+            fs::read_dir(&replicas).expect("empty Replica root").count(),
+            0
+        );
+        let handle = runtime
+            .open_resource(&scope, resource.id)
+            .await
+            .expect("open Replica");
+        handle
+            .write("saved.txt", b"before")
+            .await
+            .expect("write retained content");
+        let offline = root.join("offline-volume");
+        fs::rename(&replicas, &offline).expect("remove configured volume");
+        runtime
+            .open_resource(&scope, resource.id)
+            .await
+            .expect_err("invalid Replica root or path");
+        runtime
+            .create_resource(&scope, None)
+            .await
+            .expect_err("unavailable root blocks creation");
+        handle
+            .write("new.txt", b"must not persist")
+            .await
+            .expect_err("unavailable root blocks writes");
+        assert!(!replicas.exists());
+        fs::create_dir(&replicas).expect("directory underlying the unavailable volume");
+        runtime
+            .create_resource(&scope, None)
+            .await
+            .expect_err("a replacement directory is not the configured volume");
+        assert_eq!(
+            fs::read_dir(&replicas).expect("replacement root").count(),
+            0
+        );
+        fs::remove_dir(&replicas).expect("remove replacement directory");
+        fs::rename(&offline, &replicas).expect("restore configured volume");
+        assert_eq!(
+            handle.read("saved.txt").await.expect("unchanged original"),
+            b"before"
+        );
+        drop(handle);
+        drop(runtime);
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn replicas_reject_symlinks_and_do_not_recreate_missing_retained_data() {
+        use std::os::unix::fs::symlink;
+
+        let scope = Namespace {
+            user_sub: "owner",
+            application_id: Id::now_v7(),
+        };
+        let root = env::temp_dir().join(format!("filesystem-paths-{}", scope.application_id));
+        let replicas = root.join("replicas");
+        let runtime = standalone(&root).expect("runtime");
+        let resource = runtime
+            .create_resource(&scope, None)
+            .await
+            .expect("resource");
+        let outside = root.join("outside");
+        fs::create_dir(&outside).expect("outside directory");
+        symlink(&outside, replicas.join("databases")).expect("directory link");
+        runtime
+            .open_resource(&scope, resource.id)
+            .await
+            .expect_err("invalid Replica root or path");
+        assert_eq!(
+            fs::read_dir(&outside).expect("outside untouched").count(),
+            0
+        );
+        fs::remove_file(replicas.join("databases")).expect("remove link");
+        runtime
+            .open_resource(&scope, resource.id)
+            .await
+            .expect("initialize Replica")
+            .write("saved.txt", b"retained")
+            .await
+            .expect("retained data");
+        drop(runtime);
+        let path = replica_directory(&root, &scope, resource.id);
+        let intact = root.join("intact");
+        fs::rename(&path, &intact).expect("simulate missing Replica");
+        let reopened = standalone(&root).expect("restart runtime");
+        reopened
+            .open_resource(&scope, resource.id)
+            .await
+            .expect_err("retained Replica is missing");
+        assert!(!path.exists());
+        fs::rename(&intact, &path).expect("restore the retained Replica");
+        assert_eq!(
+            reopened
+                .open_resource(&scope, resource.id)
+                .await
+                .expect("reopen restored Replica")
+                .read("saved.txt")
+                .await
+                .expect("retained bytes"),
+            b"retained"
+        );
+        drop(reopened);
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
     async fn assert_retirement_and_reselection(
         root: &Path,
+        replica_root: &Path,
         namespace: &Namespace,
         resource: file_system::FileSystemResource,
         passthrough: file_system::FileSystemResource,
@@ -1009,8 +1203,12 @@ mod tests {
         let database = EmbeddedDatabase::open(root)
             .await
             .expect("restart retired host");
-        let runtime = ScopedFileSystemRuntime::with_shared(database.storage(), 1_u8)
-            .expect("retired runtime");
+        let runtime = ScopedFileSystemRuntime::with_shared(
+            database.storage(),
+            replica_root.to_path_buf(),
+            1_u8,
+        )
+        .expect("retired runtime");
         runtime
             .open_resource(namespace, resource.id)
             .await
@@ -1049,8 +1247,12 @@ mod tests {
         let database = EmbeddedDatabase::open(root)
             .await
             .expect("restart reselected host");
-        let runtime = ScopedFileSystemRuntime::with_shared(database.storage(), 1_u8)
-            .expect("reselected runtime");
+        let runtime = ScopedFileSystemRuntime::with_shared(
+            database.storage(),
+            replica_root.to_path_buf(),
+            1_u8,
+        )
+        .expect("reselected runtime");
         let fresh = runtime
             .open_resource(namespace, resource.id)
             .await
@@ -1136,11 +1338,10 @@ mod tests {
             .await
             .expect("write owner content");
         let local_root = root
-            .join("filesystems")
+            .join("replicas/databases")
             .join(namespace.user_sub)
             .join(namespace.application_id.to_string())
-            .join("filesystems")
-            .join(local.id.as_uuid().to_string());
+            .join(format!("{}.fs", local.id.as_uuid()));
         runtime
             .remove_unselected_projected_resources(&[])
             .await
@@ -1159,15 +1360,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shared_filesystems_keep_content_residency_and_retirement_in_the_host_database() {
+    async fn shared_control_keeps_filesystem_replicas_at_the_device_root() {
         let namespace = Namespace {
             user_sub: "local-user",
             application_id: Id::now_v7(),
         };
-        let root = env::temp_dir().join(format!("shared-filesystem-{}", namespace.application_id));
+        let directory =
+            env::temp_dir().join(format!("shared-filesystem-{}", namespace.application_id));
+        let root = directory.join("control");
+        let replica_root = directory.join("device-replicas");
+        fs::create_dir_all(&replica_root).expect("configured Replica root");
         let database = EmbeddedDatabase::open(&root).await.expect("host");
         let runtime =
-            ScopedFileSystemRuntime::with_shared(database.storage(), 1_u8).expect("runtime");
+            ScopedFileSystemRuntime::with_shared(database.storage(), replica_root.clone(), 1_u8)
+                .expect("runtime");
         let resource = runtime
             .create_resource(&namespace, Some("Documents".into()))
             .await
@@ -1180,6 +1386,11 @@ mod tests {
             .write("saved.txt", b"durable local content")
             .await
             .expect("write file");
+        let replica = replica_root
+            .join("databases/local-user")
+            .join(namespace.application_id.to_string())
+            .join(format!("{}.fs", resource.id.as_uuid()));
+        assert!(replica.is_dir(), "content belongs at the Device root");
         let passthrough = runtime
             .create_resource(&namespace, Some("Remote".into()))
             .await
@@ -1196,8 +1407,9 @@ mod tests {
         drop(runtime);
         drop(database);
         let database = EmbeddedDatabase::open(&root).await.expect("restart host");
-        let runtime = ScopedFileSystemRuntime::with_shared(database.storage(), 1_u8)
-            .expect("restart runtime");
+        let runtime =
+            ScopedFileSystemRuntime::with_shared(database.storage(), replica_root.clone(), 1_u8)
+                .expect("restart runtime");
         assert_eq!(
             runtime.list_resources(&namespace).await.expect("catalog"),
             vec![resource.clone(), passthrough.clone()]
@@ -1227,12 +1439,7 @@ mod tests {
             .await
             .expect("retire discovered owner resources");
         filesystem.read("saved.txt").await.unwrap_err();
-        assert_eq!(
-            fs::read_dir(&root)
-                .expect("one file after resource use and retirement")
-                .count(),
-            1
-        );
+        assert_eq!(fs::read_dir(&root).expect("control files").count(), 1);
         database
             .client()
             .execute_sql("SELECT * FROM users", None)
@@ -1241,8 +1448,9 @@ mod tests {
         drop(filesystem);
         drop(runtime);
         drop(database);
-        assert_retirement_and_reselection(&root, &namespace, resource, passthrough).await;
-        fs::remove_dir_all(root).expect("cleanup");
+        assert_retirement_and_reselection(&root, &replica_root, &namespace, resource, passthrough)
+            .await;
+        fs::remove_dir_all(directory).expect("cleanup");
     }
 
     #[tokio::test]
@@ -1265,7 +1473,7 @@ mod tests {
             };
             let root =
                 env::temp_dir().join(format!("residency-order-{}", namespace.application_id));
-            let runtime = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime opens");
+            let runtime = standalone(&root).expect("runtime opens");
             let resource = runtime
                 .create_resource(&namespace, None)
                 .await
@@ -1311,7 +1519,7 @@ mod tests {
             assert_eq!(live.residency("").expect("live mode"), second_mode);
             drop(live);
             drop(runtime);
-            let reopened = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("native reopen");
+            let reopened = standalone(&root).expect("native reopen");
             assert_eq!(
                 reopened
                     .open_resource(&namespace, resource.id)
@@ -1342,7 +1550,7 @@ mod tests {
             application_id: Id::now_v7(),
         };
         let root = env::temp_dir().join(format!("residency-recheck-{}", namespace.application_id));
-        let runtime = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime opens");
+        let runtime = standalone(&root).expect("runtime opens");
         let resource = runtime
             .create_resource(&namespace, None)
             .await
@@ -1387,7 +1595,7 @@ mod tests {
         );
         drop(live);
         drop(runtime);
-        let reopened = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("native reopen");
+        let reopened = standalone(&root).expect("native reopen");
         assert_eq!(
             reopened
                 .open_resource(&namespace, resource.id)
@@ -1420,7 +1628,7 @@ mod tests {
             user_sub: "user",
             application_id: Id::now_v7(),
         };
-        let runtime = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime opens");
+        let runtime = standalone(&root).expect("runtime opens");
         let selected_id = file_system::FileSystemId::new();
         runtime
             .register_selected_resource(&namespace, selected_id)
@@ -1466,7 +1674,7 @@ mod tests {
             application_id: Id::now_v7(),
         };
         let resource_id = file_system::FileSystemId::new();
-        let runtime = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime opens");
+        let runtime = standalone(&root).expect("runtime opens");
         runtime
             .register_selected_resource(&namespace, resource_id)
             .await
@@ -1476,7 +1684,7 @@ mod tests {
             .await
             .expect("remote deletion tombstone applies");
         drop(runtime);
-        let runtime = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime reopens");
+        let runtime = standalone(&root).expect("runtime reopens");
         assert!(
             runtime
                 .list_resources(&namespace)
@@ -1504,7 +1712,7 @@ mod tests {
             user_sub: "owner",
             application_id: Id::now_v7(),
         };
-        let runtime = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime");
+        let runtime = standalone(&root).expect("runtime");
         let resource = runtime
             .create_resource(&scope, Some("stable".into()))
             .await
@@ -1514,16 +1722,11 @@ mod tests {
             .await
             .expect("old owner");
         old.write("old.txt", b"old copy").await.expect("Full write");
-        let session = ScopedStorageService::open_resource(
-            &runtime,
-            Namespace {
-                user_sub: "owner",
-                application_id: scope.application_id,
-            },
-            resource.id,
-        )
-        .await
-        .expect("retained scoped session");
+        let replica = replica_directory(&root, &scope, resource.id);
+        assert!(replica.is_dir());
+        let session = ScopedStorageService::open_resource(&runtime, scope, resource.id)
+            .await
+            .expect("retained scoped session");
         runtime
             .remove_unselected_projected_resources(&[(
                 "owner".into(),
@@ -1536,6 +1739,7 @@ mod tests {
             .remove_unselected_projected_resources(&[])
             .await
             .expect("public owner cleanup succeeds with live handles");
+        assert!(!replica.exists());
         old.write("denied.txt", b"no").await.unwrap_err();
         runtime
             .open_resource(&scope, resource.id)
@@ -1557,6 +1761,14 @@ mod tests {
             .write("new.txt", b"new copy")
             .await
             .expect("fresh owner writes");
+        assert!(replica.is_dir());
+        old.write("new.txt", b"stale overwrite")
+            .await
+            .expect_err("old owner cannot write at the reused path");
+        assert_eq!(
+            fresh.read("new.txt").await.expect("unmodified new copy"),
+            b"new copy"
+        );
         assert!(
             session
                 .execute(StorageRequest::Write {
@@ -1578,7 +1790,7 @@ mod tests {
         drop(old);
         drop(session);
         drop(runtime);
-        let reopened = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("restart");
+        let reopened = standalone(&root).expect("restart");
         let fresh = reopened
             .open_resource(&scope, resource.id)
             .await
@@ -1609,7 +1821,7 @@ mod tests {
             user_sub: "owner",
             application_id: Id::now_v7(),
         };
-        let runtime = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime opens");
+        let runtime = standalone(&root).expect("runtime opens");
         let resource = runtime
             .create_resource(&scope, Some("stable".into()))
             .await
@@ -1668,7 +1880,7 @@ mod tests {
         assert_tombstone_blocks_cached_reopen(&runtime, &scope, resource.id).await;
         drop(session);
         drop(runtime);
-        let restarted = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime restarts");
+        let restarted = standalone(&root).expect("runtime restarts");
         assert!(
             restarted
                 .is_tombstoned(&scope, resource.id)
@@ -1690,7 +1902,7 @@ mod tests {
             user_sub: "owner",
             application_id: Id::now_v7(),
         };
-        let runtime = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime");
+        let runtime = standalone(&root).expect("runtime");
         let resource = runtime
             .create_resource(&scope, None)
             .await
@@ -1732,7 +1944,7 @@ mod tests {
             user_sub: "owner",
             application_id: Id::now_v7(),
         };
-        let runtime = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime");
+        let runtime = standalone(&root).expect("runtime");
         let resource = runtime
             .create_resource(&scope, None)
             .await
@@ -1752,7 +1964,7 @@ mod tests {
         filesystem.write("denied.txt", b"no").await.unwrap_err();
         drop(filesystem);
         drop(runtime);
-        let reopened = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("offline reopen");
+        let reopened = standalone(&root).expect("offline reopen");
         let filesystem = reopened
             .open_resource(&scope, resource.id)
             .await
@@ -1779,7 +1991,7 @@ mod tests {
             user_sub: "user",
             application_id: Id::now_v7(),
         };
-        let runtime = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime opens");
+        let runtime = standalone(&root).expect("runtime opens");
         let projected_id = file_system::FileSystemId::new();
         runtime
             .register_selected_resource(&namespace, projected_id)
@@ -1794,11 +2006,10 @@ mod tests {
             .await
             .expect("write projected content");
         let projected_root = root
-            .join("filesystems")
+            .join("replicas/databases")
             .join(namespace.user_sub)
             .join(namespace.application_id.to_string())
-            .join("filesystems")
-            .join(projected_id.as_uuid().to_string());
+            .join(format!("{}.fs", projected_id.as_uuid()));
         assert!(projected_root.exists());
         let session = ScopedStorageService::open_resource(&runtime, namespace, projected_id)
             .await
@@ -1846,7 +2057,7 @@ mod tests {
         let local_id = retire_locally_created_copy(&runtime, &root, &namespace).await;
         drop(session);
         drop(runtime);
-        let reopened = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("offline restart");
+        let reopened = standalone(&root).expect("offline restart");
         reopened
             .open_resource(&namespace, projected_id)
             .await
@@ -1868,7 +2079,7 @@ mod tests {
             user_sub: "user",
             application_id,
         };
-        let runtime = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime opens");
+        let runtime = standalone(&root).expect("runtime opens");
         let first = runtime
             .create_resource(&namespace, Some("same".into()))
             .await
@@ -1941,7 +2152,7 @@ mod tests {
         drop(first_fs);
         drop(runtime);
 
-        let reopened = ScopedFileSystemRuntime::new(root.clone(), 1_u8).expect("runtime reopens");
+        let reopened = standalone(&root).expect("runtime reopens");
         assert_eq!(
             reopened
                 .list_resources(&namespace)

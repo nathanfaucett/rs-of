@@ -258,10 +258,15 @@ async fn callback_cleanup_preserves_exact_binding_cancellation_and_remote_denial
         );
         // The authorizer is built before the runtimes without retaining their owner.
         if scenario != "not-ready" {
+            let replica_root = root.join("replicas");
+            std::fs::create_dir_all(&replica_root).expect("test Replica root");
             let retirement = crate::copy_retirement::StorageCopyRetirement::new(
-                Arc::new(DatabaseRuntime::new(root.join("sql")).expect("database runtime")),
                 Arc::new(
-                    ScopedFileSystemRuntime::new(root.join("fs"), endpoint)
+                    DatabaseRuntime::new(root.join("sql"), replica_root.clone())
+                        .expect("database runtime"),
+                ),
+                Arc::new(
+                    ScopedFileSystemRuntime::new(root.join("fs"), replica_root, endpoint)
                         .expect("filesystem runtime"),
                 ),
             );

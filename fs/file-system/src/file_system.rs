@@ -26,10 +26,10 @@ use crate::{
     stream::ReadStream,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::native;
 #[cfg(test)]
 use crate::staged_content::{ContentAction, ContentStep};
-#[cfg(not(target_arch = "wasm32"))]
-use crate::{native, shared::open as open_shared_storage};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(bound(deserialize = "PeerId: Ord + Deserialize<'de>"))]
@@ -96,51 +96,37 @@ where
         Ok(Self::new(owner, node_id))
     }
 
-    /// Opens a filesystem in a shared database host.
+    /// Opens or initializes a native Replica under an existing parent directory.
     ///
     /// # Errors
     ///
-    /// Returns an error for storage, persisted residency, or lifecycle failures.
-    ///
-    /// # Panics
-    ///
-    /// Panics if admitted shared storage or its local-state client is missing.
+    /// Returns an error if the parent is missing or the filesystem is invalid or unavailable.
     #[cfg(not(target_arch = "wasm32"))]
-    pub async fn open_shared(
-        host: &ofdb_kv::SharedDatabase,
-        name: &str,
-        node_id: PeerId,
-    ) -> Result<Self, Error> {
-        let owner = open_shared_storage(host, name).await?;
-        let mut filesystem = Self::new(Arc::clone(&owner), node_id);
-        filesystem.residency = Arc::clone(&owner.local_residency);
-        let execution = owner.execution.lock().await;
-        let storage = owner.admit().await?;
-        let state = storage
-            .as_ref()
-            .expect("admitted storage")
-            .local_state
-            .as_ref()
-            .expect("shared local state");
-        for (key, value) in state
-            .scan_prefix("residency:")
-            .await
-            .map_err(metadata_error)?
-        {
-            let mode = match value {
-                Value::Bool(true) => Residency::Full,
-                Value::Bool(false) => Residency::Passthrough,
-                _ => return Err(metadata_error("invalid persisted residency")),
-            };
-            filesystem.residency.lock().expect("residency lock").set(
-                key.strip_prefix("residency:")
-                    .expect("selected residency key"),
-                mode,
-            )?;
-        }
-        drop(storage);
-        drop(execution);
-        Ok(filesystem)
+    pub async fn open_replica(root: impl AsRef<Path>, node_id: PeerId) -> Result<Self, Error> {
+        let owner = native::open_replica(root.as_ref()).await?;
+        Ok(Self::new(owner, node_id))
+    }
+
+    /// Opens a persisted native filesystem without creating missing data.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem is missing, invalid, or unavailable.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open_existing(root: impl AsRef<Path>, node_id: PeerId) -> Result<Self, Error> {
+        let owner = native::open_existing(root.as_ref()).await?;
+        Ok(Self::new(owner, node_id))
+    }
+
+    /// Removes an owner-managed native Replica and fences its current handles.
+    /// The owner must block new opens until this call succeeds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if safe retirement or removal cannot finish.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn remove_replica(root: impl AsRef<Path>) -> Result<(), Error> {
+        native::remove_replica(root.as_ref()).await
     }
 
     #[cfg(all(target_arch = "wasm32", feature = "browser"))]
@@ -176,13 +162,13 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid path or a retired filesystem.
+    /// Returns an error for an invalid path or an unavailable filesystem.
     ///
     /// # Panics
     ///
     /// Panics if the residency lock is poisoned.
     pub fn residency(&self, path: &str) -> Result<Residency, Error> {
-        self.owner.check()?;
+        self.owner.check_available()?;
         self.residency
             .lock()
             .expect("residency lock poisoned")
@@ -446,16 +432,6 @@ where
         directory(path)?;
         if residency == Residency::Full {
             self.verify_content(path).await?;
-        }
-        if let Some(state) = &self.storage().local_state {
-            state
-                .set(
-                    &format!("residency:{path}"),
-                    Value::Bool(residency == Residency::Full),
-                    None,
-                )
-                .await
-                .map_err(metadata_error)?;
         }
         self.residency
             .lock()

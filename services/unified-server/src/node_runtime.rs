@@ -3,7 +3,7 @@ use std::{io, path::Path, sync::Arc};
 use axum::{Router, http::HeaderValue};
 use db::EmbeddedDatabase;
 use device_service::{
-    DeviceIdentity, DeviceRepo, HostedControlPlane,
+    DeviceIdentity, DeviceRepo, HostedControlPlane, ReplicaStorage,
     ofdb::{DbDeviceRepo, DbSelectionPolicyRepo},
 };
 use idp_service::setup_credentials::SetupRelationship;
@@ -54,6 +54,7 @@ impl CreateRecord {
 
 pub struct NodeRuntime {
     pub root: std::path::PathBuf,
+    pub replica_storage: ReplicaStorage,
     pub base: String,
     pub ui: String,
     pub pm: String,
@@ -69,6 +70,9 @@ impl NodeRuntime {
         cancelled: &CancellationToken,
         shutdown: &CancellationToken,
     ) -> io::Result<Router> {
+        let replica_root = self
+            .replica_storage
+            .prepare(password.is_some() && record.device.is_none())?;
         let idp_base = format!("{}/idp", self.base);
         let device_base = format!("{}/device", self.base);
         let storage_base = format!("{}/storage", self.base);
@@ -241,6 +245,7 @@ impl NodeRuntime {
         let storage = storage_server::build_shared_http_runtime(
             storage,
             Path::new(&self.root),
+            replica_root,
             "/storage",
             endpoint,
             &self.database,

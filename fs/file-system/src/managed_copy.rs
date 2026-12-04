@@ -19,13 +19,12 @@ use std::cell::RefCell;
 use ofdb_kv::{Client, Database};
 use tokio::sync::{Mutex as AsyncMutex, RwLock, RwLockReadGuard, RwLockWriteGuard, watch};
 
-use crate::{Error, content::ContentObject, residency::ResidencyRules, root::RootObject};
+use crate::{Error, content::ContentObject, root::RootObject};
 
 pub struct Storage {
     pub(crate) metadata: Database,
     pub(crate) client: Client,
     pub(crate) content: Arc<dyn ContentObject>,
-    pub local_state: Option<Client>,
 }
 
 pub struct ManagedCopy {
@@ -33,7 +32,6 @@ pub struct ManagedCopy {
     root: RwLock<Box<dyn RootObject>>,
     storage: RwLock<Option<Storage>>,
     pub(crate) execution: AsyncMutex<()>,
-    pub local_residency: Arc<Mutex<ResidencyRules>>,
 }
 
 type Copies = BTreeMap<String, Weak<ManagedCopy>>;
@@ -67,7 +65,6 @@ impl ManagedCopy {
             root: RwLock::new(root),
             storage: RwLock::new(None),
             execution: AsyncMutex::new(()),
-            local_residency: Arc::new(Mutex::new(ResidencyRules::default())),
         });
         Ok(registry(|copies| {
             copies.retain(|_, copy| copy.strong_count() != 0);
@@ -79,12 +76,32 @@ impl ManagedCopy {
         }))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn forget(key: &str, retired: &Arc<Self>) {
+        registry(|copies| {
+            if copies
+                .get(key)
+                .is_some_and(|copy| copy.ptr_eq(&Arc::downgrade(retired)))
+            {
+                copies.remove(key);
+            }
+        });
+    }
+
     pub(crate) fn check(&self) -> Result<(), Error> {
         if *self.retired.borrow() {
             Err(Error::PermissionDenied)
         } else {
             Ok(())
         }
+    }
+
+    pub(crate) fn check_available(&self) -> Result<(), Error> {
+        self.check()?;
+        self.root
+            .try_read()
+            .map_err(|_error| busy())?
+            .check_available()
     }
 
     pub(crate) fn storage_is_open(&self) -> bool {
@@ -121,6 +138,7 @@ impl ManagedCopy {
         if storage.is_none() {
             return Err(Error::PermissionDenied);
         }
+        self.check_available()?;
         Ok(storage)
     }
 

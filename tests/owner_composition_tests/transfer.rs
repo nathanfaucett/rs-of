@@ -309,12 +309,19 @@ async fn independent_transfer_https_child() {
             application,
         };
         let storage_root = owners.join("storage");
+        let replica_root = owners.join("replicas");
+        fs::create_dir(&replica_root).expect("test Replica root");
         let databases = Arc::new(
-            DatabaseRuntime::new(storage_root.join("databases")).expect("Storage databases"),
+            DatabaseRuntime::new(storage_root.join("databases"), replica_root.clone())
+                .expect("Storage databases"),
         );
         let files = Arc::new(
-            ScopedFileSystemRuntime::new(storage_root.join("filesystems"), local)
-                .expect("Storage filesystems"),
+            ScopedFileSystemRuntime::new(
+                storage_root.join("filesystems"),
+                replica_root.clone(),
+                local,
+            )
+            .expect("Storage filesystems"),
         );
         let (old_database, old_handle) = databases
             .create(&old_scope, None)
@@ -515,11 +522,16 @@ async fn independent_transfer_https_child() {
         drop(databases);
         drop(files);
         let databases = Arc::new(
-            DatabaseRuntime::new(storage_root.join("databases")).expect("stopped Storage reopen"),
+            DatabaseRuntime::new(storage_root.join("databases"), replica_root.clone())
+                .expect("stopped Storage reopen"),
         );
         let files = Arc::new(
-            ScopedFileSystemRuntime::new(storage_root.join("filesystems"), local)
-                .expect("stopped filesystem reopen"),
+            ScopedFileSystemRuntime::new(
+                storage_root.join("filesystems"),
+                replica_root.clone(),
+                local,
+            )
+            .expect("stopped filesystem reopen"),
         );
         assert!(
             databases.open(&old_scope, old_database.id).is_err(),
@@ -583,6 +595,7 @@ async fn independent_transfer_https_child() {
                     Err(storage_server::IdpIntrospectionError::InvalidToken)
                 })),
             &storage_root,
+            &replica_root,
             "/storage",
             local,
             CancellationToken::new(),
@@ -615,11 +628,16 @@ async fn independent_transfer_https_child() {
             "independent Storage never creates a transport identity"
         );
         let databases = Arc::new(
-            DatabaseRuntime::new(storage_root.join("databases")).expect("completed Storage reopen"),
+            DatabaseRuntime::new(storage_root.join("databases"), replica_root.clone())
+                .expect("completed Storage reopen"),
         );
         let files = Arc::new(
-            ScopedFileSystemRuntime::new(storage_root.join("filesystems"), local)
-                .expect("completed filesystem reopen"),
+            ScopedFileSystemRuntime::new(
+                storage_root.join("filesystems"),
+                replica_root.clone(),
+                local,
+            )
+            .expect("completed filesystem reopen"),
         );
         let authorizer = LocalReplicationAuthorizer::with_device_cleanup(
             client.clone(),
@@ -701,10 +719,14 @@ async fn independent_transfer_https_child() {
                 .expect("retained policy")
                 .admin_allowed
         );
-        let databases = DatabaseRuntime::new(storage_root.join("databases"))
+        let databases = DatabaseRuntime::new(storage_root.join("databases"), replica_root.clone())
             .expect("stopped returned-owner database reopen");
-        let files = ScopedFileSystemRuntime::new(storage_root.join("filesystems"), local)
-            .expect("stopped returned-owner filesystem reopen");
+        let files = ScopedFileSystemRuntime::new(
+            storage_root.join("filesystems"),
+            replica_root.clone(),
+            local,
+        )
+        .expect("stopped returned-owner filesystem reopen");
         assert!(databases.open(&old_scope, old_database.id).is_err());
         assert!(files.open_resource(&old_scope, old_files.id).await.is_err());
     })

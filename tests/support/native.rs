@@ -404,12 +404,19 @@ impl Fixture {
         } else {
             crate::support::owner_adapters::local_storage_idp_client(Arc::clone(&runtime))
         };
+        let replica_root = directory.0.join("replicas");
+        std::fs::create_dir(&replica_root).expect("test Replica root");
         let files = Arc::new(
-            ScopedFileSystemRuntime::new(directory.0.join("files"), identity.endpoint().id())
-                .expect("native filesystems"),
+            ScopedFileSystemRuntime::new(
+                directory.0.join("files"),
+                replica_root.clone(),
+                identity.endpoint().id(),
+            )
+            .expect("native filesystems"),
         );
         let databases = Arc::new(
-            DatabaseRuntime::new(directory.0.join("databases")).expect("native databases"),
+            DatabaseRuntime::new(directory.0.join("databases"), replica_root)
+                .expect("native databases"),
         );
         let scope = StorageNamespace {
             user_sub: owner.to_string(),

@@ -57,7 +57,7 @@ export type StorageResponse = {
     entries: StorageEntry[];
 } | {
     type: "error";
-    code: "invalidRequest" | "operationFailed";
+    code: "invalidRequest" | "operationFailed" | "contentUnavailable";
 };
 export type FileSystemResource = {
     id: string;

@@ -94,6 +94,9 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(io::Error::other)?;
+    let replica_storage = device_service::ReplicaStorage::Managed(config.data_dir.join("replicas"));
+    let replica_root =
+        replica_storage.prepare(!config.data_dir.join("unified.redb").try_exists()?)?;
     let shared_db = Arc::new(
         EmbeddedDatabase::open(&config.data_dir)
             .await
@@ -142,7 +145,7 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
         .ok_or_else(|| io::Error::other("seeded fixture has no Management Application"))?;
     let storage = storage_server::build_local_runtime_with_management(
         &config.data_dir.join("storage"),
-        port,
+        replica_root,
         &idp_base,
         &device_base,
         Some(Arc::new(shared_db.database.clone())),

@@ -404,9 +404,11 @@ async fn real_policy_http_chain_retires_copies_reselects_generation_and_gates_tr
         true,
     )
     .await;
-    let foreign_runtime =
-        storage_service::DatabaseRuntime::new(fixture._directory.0.join("databases"))
-            .expect("independent managed native owner");
+    let foreign_runtime = storage_service::DatabaseRuntime::new(
+        fixture._directory.0.join("databases"),
+        fixture._directory.0.join("replicas"),
+    )
+    .expect("independent managed native owner");
     let foreign_kv = foreign_runtime
         .open_kv_selected(&fixture.scope, database_resource.id)
         .expect("foreign KV phase")

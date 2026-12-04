@@ -54,6 +54,7 @@ async fn check_snapshot() {
     let client = reqwest::Client::new();
     let runtime = NodeRuntime {
         root: root.path().into(),
+        replica_storage: device_service::ReplicaStorage::Managed(root.path().join("replicas")),
         base,
         ui: "https://app.node.test".into(),
         pm: "https://password-manager.node.test".into(),

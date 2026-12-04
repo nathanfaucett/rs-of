@@ -1,7 +1,15 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { request } from "node:https";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -29,11 +37,16 @@ async function freePort() {
   const address = server.address();
   server.close();
   await once(server, "close");
-  if (!address || typeof address === "string") throw new Error("No loopback port");
+  if (!address || typeof address === "string")
+    throw new Error("No loopback port");
   return address.port;
 }
 
-function run(command: string, args: string[], env: NodeJS.ProcessEnv = process.env) {
+function run(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = process.env,
+) {
   return execFileSync(command, args, {
     cwd,
     env,
@@ -79,7 +92,7 @@ async function tlsFixture(root: string) {
   ]);
   await writeFile(
     files("tls.ext"),
-    "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:of.localhost,DNS:unified.localhost,DNS:password-manager.localhost,DNS:*.of.localhost,DNS:*.unified.localhost,DNS:*.password-manager.localhost,DNS:remote.localhost,DNS:*.remote.localhost,DNS:remote-ui.localhost,DNS:*.remote-ui.localhost\n"
+    "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:of.localhost,DNS:unified.localhost,DNS:password-manager.localhost,DNS:*.of.localhost,DNS:*.unified.localhost,DNS:*.password-manager.localhost,DNS:remote.localhost,DNS:*.remote.localhost,DNS:remote-ui.localhost,DNS:*.remote-ui.localhost\n",
   );
   run("openssl", [
     "x509",
@@ -134,10 +147,16 @@ function status(url: string, ca: Buffer): Promise<number> {
 }
 
 async function stop(child: ChildProcess | undefined) {
-  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null)
+    return;
   const exited = once(child, "exit");
   process.kill(-child.pid, "SIGTERM");
-  if (await Promise.race([exited.then(() => false), delay(10_000, true, { ref: false })])) {
+  if (
+    await Promise.race([
+      exited.then(() => false),
+      delay(10_000, true, { ref: false }),
+    ])
+  ) {
     process.kill(-child.pid, "SIGKILL");
     await exited;
   }
@@ -146,8 +165,14 @@ async function stop(child: ChildProcess | undefined) {
 async function code(path: string, raw = false) {
   const text = await readFile(path, "utf8");
   const value = raw ? text : text.split("\n")[1];
-  if (!value || !/^[a-f0-9]{64}$/.test(value) || (await stat(path)).mode & 0o077) {
-    throw new Error("Setup code not available through protected local management");
+  if (
+    !value ||
+    !/^[a-f0-9]{64}$/.test(value) ||
+    (await stat(path)).mode & 0o077
+  ) {
+    throw new Error(
+      "Setup code not available through protected local management",
+    );
   }
   return value;
 }
@@ -157,6 +182,13 @@ async function launchNode(root: string) {
   const ca = await readFile(tls.ca);
   const port = await freePort();
   const data = resolve(root, "node");
+  const replicas = resolve(root, "replicas");
+  await mkdir(replicas);
+  await mkdir(data, { recursive: true });
+  await writeFile(
+    resolve(data, "device.yaml"),
+    `replica_root: ${JSON.stringify(replicas)}\n`,
+  );
   const env = { ...process.env };
   for (const name of Object.keys(env)) {
     if (
@@ -177,7 +209,11 @@ async function launchNode(root: string) {
   });
   let backend: ChildProcess | undefined;
   const children: ChildProcess[] = [];
-  const launch = (command: string, args: string[], extraEnv?: NodeJS.ProcessEnv) => {
+  const launch = (
+    command: string,
+    args: string[],
+    extraEnv?: NodeJS.ProcessEnv,
+  ) => {
     const child = spawn(command, args, {
       cwd,
       env: { ...env, ...extraEnv },
@@ -202,8 +238,11 @@ async function launchNode(root: string) {
       "--key",
       tls.key,
     ]);
-    await expect.poll(() => status(`https://unified.localhost:${port}`, ca)).not.toBe(0);
-    const url = (name: string) => run("pnpm", ["exec", "portless", "get", name], env);
+    await expect
+      .poll(() => status(`https://unified.localhost:${port}`, ca))
+      .not.toBe(0);
+    const url = (name: string) =>
+      run("pnpm", ["exec", "portless", "get", name], env);
     const base = url("unified");
     const app = url("of");
     const pm = url("password-manager");
@@ -211,15 +250,25 @@ async function launchNode(root: string) {
       expect.poll(() => status(url, ca), { timeout: 60_000 }).toBe(200);
     const startBackend = async () => {
       // Match the seeded runner's stack allowance for backend SQL workloads.
-      const stack = { RUST_MIN_STACK: "67108864" };
+      const backendEnv = { RUST_MIN_STACK: "67108864" };
       const { E2E_BACKEND_BIN: binary } = process.env;
       backend = binary
         ? launch(
             "pnpm",
-            ["exec", "portless", "run", "--name", "unified", binary, "setup", "--data-dir", data],
-            stack
+            [
+              "exec",
+              "portless",
+              "run",
+              "--name",
+              "unified",
+              binary,
+              "setup",
+              "--data-dir",
+              data,
+            ],
+            backendEnv,
           )
-        : launch("just", ["unified", "--data-dir", data], stack);
+        : launch("just", ["unified", "--data-dir", data], backendEnv);
       await ready(`${base}/setup/node`);
     };
     await startBackend();
@@ -247,6 +296,7 @@ async function launchNode(root: string) {
     });
     return {
       data,
+      replicas,
       base,
       app,
       pm,
@@ -290,12 +340,18 @@ const nodeTest = test.extend<{ node: Awaited<ReturnType<typeof launchNode>> }>({
 
 function descriptor(page: Page, base: string) {
   return page.evaluate(
-    async (base) => (await fetch(`${base}/setup/node`, { cache: "no-store" })).json(),
-    base
+    async (base) =>
+      (await fetch(`${base}/setup/node`, { cache: "no-store" })).json(),
+    base,
   );
 }
 
-async function select(page: Page, base: string, choice: "create" | "join", code?: string) {
+async function select(
+  page: Page,
+  base: string,
+  choice: "create" | "join",
+  code?: string,
+) {
   return page.evaluate(
     async ({ base, choice, code }) =>
       (
@@ -308,25 +364,33 @@ async function select(page: Page, base: string, choice: "create" | "join", code?
           body: JSON.stringify(choice),
         })
       ).status,
-    { base, choice, code }
+    { base, choice, code },
   );
 }
 
 async function choose(
   page: Page,
   node: { app: string; base: string; data: string },
-  choice: "create" | "join"
+  choice: "create" | "join",
 ) {
   await page.goto(node.app);
-  await expect(page.getByRole("heading", { name: "Set up this Node" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Start a new Installation" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Join an existing Installation" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Set up this Node" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Start a new Installation" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Join an existing Installation" }),
+  ).toBeVisible();
   expect(await descriptor(page, node.base)).toEqual({
     state: "awaiting_choice",
   });
   expect(await select(page, node.base, choice)).toBe(401);
   for (const owner of owners) {
-    await expect(stat(resolve(node.data, `${owner}.setup-host`))).rejects.toMatchObject({
+    await expect(
+      stat(resolve(node.data, `${owner}.setup-host`)),
+    ).rejects.toMatchObject({
       code: "ENOENT",
     });
   }
@@ -334,15 +398,23 @@ async function choose(
   await page.getByLabel("Node setup code", { exact: true }).fill(nodeCode);
   await page
     .getByRole("button", {
-      name: choice === "create" ? "Start a new Installation" : "Join an existing Installation",
+      name:
+        choice === "create"
+          ? "Start a new Installation"
+          : "Join an existing Installation",
     })
     .click();
   await expect(page).toHaveURL(
-    `${node.app}/setup/${choice === "create" ? "installation" : "join"}`
+    `${node.app}/setup/${choice === "create" ? "installation" : "join"}`,
   );
-  expect(await select(page, node.base, choice === "create" ? "join" : "create", nodeCode)).toBe(
-    409
-  );
+  expect(
+    await select(
+      page,
+      node.base,
+      choice === "create" ? "join" : "create",
+      nodeCode,
+    ),
+  ).toBe(409);
   return nodeCode;
 }
 
@@ -357,9 +429,13 @@ nodeTest(
     const pmPage = await browser.newPage();
     const vaultId = await passwordManagerWhileWaiting(pmPage, pm, base, app);
     const nodeCode = await choose(page, node, "create");
-    await expect(page.getByLabel("Administrator username", { exact: true })).toBeVisible();
+    await expect(
+      page.getByLabel("Administrator username", { exact: true }),
+    ).toBeVisible();
     await expect(page.getByLabel(/setup code/i)).toHaveCount(0);
-    await expect.poll(() => descriptor(page, base)).toEqual({ state: "creating" });
+    await expect
+      .poll(() => descriptor(page, base))
+      .toEqual({ state: "creating" });
     for (const owner of owners) {
       await expect(stat(resolve(data, owner))).rejects.toMatchObject({
         code: "ENOENT",
@@ -391,7 +467,17 @@ nodeTest(
       for (const owner of owners) {
         for (const [method, routes] of [
           ["GET", ["status", "public"]],
-          ["POST", ["admission", "create", "intent", "cancel", "challenge", "register"]],
+          [
+            "POST",
+            [
+              "admission",
+              "create",
+              "intent",
+              "cancel",
+              "challenge",
+              "register",
+            ],
+          ],
         ] as const) {
           for (const route of routes) {
             const path = `/${owner}/setup/owner/${route}`;
@@ -412,10 +498,16 @@ nodeTest(
       if (request.url() === `${base}/setup/node/events`) streams += 1;
       if (request.url() === `${base}/setup/node`) snapshots += 1;
     });
-    await page.getByLabel("Administrator username", { exact: true }).fill(username);
-    await page.getByLabel("Administrator password", { exact: true }).fill(password);
+    await page
+      .getByLabel("Administrator username", { exact: true })
+      .fill(username);
+    await page
+      .getByLabel("Administrator password", { exact: true })
+      .fill(password);
     const [accepted] = await Promise.all([
-      page.waitForResponse((res) => res.url() === endpoint && res.request().method() === "POST"),
+      page.waitForResponse(
+        (res) => res.url() === endpoint && res.request().method() === "POST",
+      ),
       page.getByRole("button", { name: "Create", exact: true }).click(),
     ]);
     expect(accepted.status()).toBe(202);
@@ -438,13 +530,14 @@ nodeTest(
       await page.getByLabel("Password", { exact: true }).fill(credential);
       const response = page.waitForResponse(
         (res) =>
-          new URL(res.url()).pathname === "/idp/oauth2/token" && res.request().method() === "POST"
+          new URL(res.url()).pathname === "/idp/oauth2/token" &&
+          res.request().method() === "POST",
       );
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
       const token = await response;
-      expect(new URLSearchParams(token.request().postData() ?? "").get("client_id")).toBe(
-        ready.login_client.client_id
-      );
+      expect(
+        new URLSearchParams(token.request().postData() ?? "").get("client_id"),
+      ).toBe(ready.login_client.client_id);
       return token.ok() ? ((await token.json()).access_token as string) : null;
     };
     expect(await signIn("admin@local.test", "password")).toBeNull();
@@ -455,17 +548,27 @@ nodeTest(
     await expect(applicationRows).toHaveCount(4);
     const applicationList = page.locator("tbody");
     for (const name of ["idp", "device", "storage", "Management"])
-      await expect(applicationList.getByRole("link", { name, exact: true })).toBeVisible();
+      await expect(
+        applicationList.getByRole("link", { name, exact: true }),
+      ).toBeVisible();
     for (const uri of [idp, `${base}/device`, storage, "of:management"])
-      await expect(applicationList.getByRole("cell", { name: uri, exact: true })).toBeVisible();
+      await expect(
+        applicationList.getByRole("cell", { name: uri, exact: true }),
+      ).toBeVisible();
     await expect(applicationList).not.toContainText("Independent");
     await expect(applicationList).not.toContainText("/infrastructure");
-    await applicationList.getByRole("link", { name: "idp", exact: true }).click();
+    await applicationList
+      .getByRole("link", { name: "idp", exact: true })
+      .click();
     await expect(page.getByText("No roles found.")).toBeVisible();
     await expect(page.getByText("No permissions found.")).toBeVisible();
     await page.goto(`${app}/applications`);
-    await applicationList.getByRole("link", { name: "Management", exact: true }).click();
-    await expect(page.getByRole("cell", { name: "admin", exact: true })).toBeVisible();
+    await applicationList
+      .getByRole("link", { name: "Management", exact: true })
+      .click();
+    await expect(
+      page.getByRole("cell", { name: "admin", exact: true }),
+    ).toBeVisible();
     for (const permission of [
       "idp.clients.read",
       "idp.clients.create",
@@ -475,7 +578,9 @@ nodeTest(
       "idp.applications.read",
       "management.devices.read",
     ])
-      await expect(page.getByRole("cell", { name: permission, exact: true })).toHaveCount(1);
+      await expect(
+        page.getByRole("cell", { name: permission, exact: true }),
+      ).toHaveCount(1);
     const adminRole = page.getByRole("row").filter({
       has: page.getByRole("cell", { name: "admin", exact: true }),
     });
@@ -493,26 +598,35 @@ nodeTest(
       "idp.applications.read",
       "management.devices.read",
     ])
-      await expect(editRole.getByRole("checkbox", { name: permission, exact: true })).toBeChecked();
+      await expect(
+        editRole.getByRole("checkbox", { name: permission, exact: true }),
+      ).toBeChecked();
     await editRole.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(
       page.getByRole("link", {
         name: ready.login_client.client_id,
         exact: true,
-      })
+      }),
     ).toBeVisible();
     await page.goto(`${app}/users`);
-    await page.getByRole("row").filter({ hasText: username }).getByRole("link").first().click();
+    await page
+      .getByRole("row")
+      .filter({ hasText: username })
+      .getByRole("link")
+      .first()
+      .click();
     const assignedRoles = page.getByRole("table");
     await expect(
-      assignedRoles.getByRole("cell", { name: "Management", exact: true })
+      assignedRoles.getByRole("cell", { name: "Management", exact: true }),
     ).toBeVisible();
-    await expect(assignedRoles.getByRole("cell", { name: "admin", exact: true })).toHaveCount(1);
+    await expect(
+      assignedRoles.getByRole("cell", { name: "admin", exact: true }),
+    ).toHaveCount(1);
     await expect(assignedRoles).not.toContainText("local-client-reader");
     await page.goto(`${app}/clients/${ready.login_client.client_id}`);
-    await expect(page.getByRole("region", { name: "Client", exact: true })).toContainText(
-      "Management UI - Operator login"
-    );
+    await expect(
+      page.getByRole("region", { name: "Client", exact: true }),
+    ).toContainText("Management UI - Operator login");
     await node.restart();
     await expect
       .poll(() => descriptor(page, base).catch(() => undefined), {
@@ -521,24 +635,30 @@ nodeTest(
       .toEqual(ready);
     await expectNoOwnerSetupRoutes();
     await page.goto(app);
-    await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Dashboard", exact: true }),
+    ).toBeVisible();
     await page.goto(`${app}/signin`);
     const operatorToken = await signIn(username, password);
     expect(operatorToken).toEqual(expect.any(String));
     if (!operatorToken) throw new Error("Missing operator token");
-    expect(await status(`${idp}/.well-known/openid-configuration`, ca)).toBe(200);
+    expect(await status(`${idp}/.well-known/openid-configuration`, ca)).toBe(
+      200,
+    );
     for (const endpoint of [
       `${base}/setup/node`,
       `${idp}/.well-known/openid-configuration`,
       `${storage}/health`,
     ]) {
-      expect((await api(endpoint, ca, { headers: { Origin: pm } })).origin).toBe(pm);
+      expect(
+        (await api(endpoint, ca, { headers: { Origin: pm } })).origin,
+      ).toBe(pm);
       expect(
         (
           await api(endpoint, ca, {
             headers: { Origin: "https://other.localhost" },
           })
-        ).origin
+        ).origin,
       ).toBeUndefined();
     }
     expect(await descriptor(pmPage, base)).toEqual(ready);
@@ -559,9 +679,16 @@ nodeTest(
       owner.call(`${storage}/databases/${resourceId}/sql`, read, "POST", {
         statements: sql.map((statement) => ({ sql: statement, params: [] })),
       });
-    const remote = () => query("SELECT vault_id, ciphertext, nonce FROM secrets ORDER BY id");
+    const remote = () =>
+      query("SELECT vault_id, ciphertext, nonce FROM secrets ORDER BY id");
     await expect.poll(async () => (await remote()).status).toBe(200);
     const saved = await remote();
+    const replicaEntries = await readdir(resolve(node.replicas, "databases"), {
+      recursive: true,
+    });
+    expect(replicaEntries).toContainEqual(
+      expect.stringMatching(new RegExp(`^[^/]+/[^/]+/${resourceId}\\.redb$`)),
+    );
     expect(JSON.parse(saved.body).results[0].rows).toEqual([
       [
         { type: "text", value: vaultId },
@@ -572,27 +699,36 @@ nodeTest(
     for (const plaintext of [localRecord, localSecret, masterPassword])
       expect(saved.body).not.toContain(plaintext);
 
-    const complete = (page: Page) => page.getByText("Sync status: Synced", { exact: true });
+    const complete = (page: Page) =>
+      page.getByText("Sync status: Synced", { exact: true });
     const unlock = async (page: Page, name = localVault) => {
       await page.getByRole("button", { name: new RegExp(name) }).click();
-      await page.getByLabel("Master password", { exact: true }).fill(masterPassword);
+      await page
+        .getByLabel("Master password", { exact: true })
+        .fill(masterPassword);
       await page.getByRole("button", { name: "Unlock", exact: true }).click();
       await expect(page).toHaveURL(`${pm}/vault`);
     };
     await pmPage.reload();
     await expect(complete(pmPage)).toBeVisible();
     await expect(
-      pmPage.getByRole("button", { name: /Connect local database|Find remote database|Sync now/ })
+      pmPage.getByRole("button", {
+        name: /Connect local database|Find remote database|Sync now/,
+      }),
     ).toHaveCount(0);
     expect((await remote()).body).toBe(saved.body);
     const vault = pmPage.getByRole("button", { name: new RegExp(localVault) });
     await expect(vault).toContainText(`ID: ${vaultId}`);
     await unlock(pmPage);
     await expect(
-      pmPage.getByRole("navigation", { name: "Main navigation" }).getByText("Sync status: Synced")
+      pmPage
+        .getByRole("navigation", { name: "Main navigation" })
+        .getByText("Sync status: Synced"),
     ).toBeVisible();
 
-    await pmPage.getByRole("button", { name: localRecord, exact: true }).click();
+    await pmPage
+      .getByRole("button", { name: localRecord, exact: true })
+      .click();
     await pmPage
       .getByRole("region", { name: "Item details" })
       .getByRole("button", { name: "Edit", exact: true })
@@ -602,22 +738,31 @@ nodeTest(
     const changed = "Edited offline before reconnect";
     await pmPage.getByLabel("Notes", { exact: true }).fill(changed);
     await pmPage.getByRole("button", { name: "Save changes" }).click();
-    await expect(pmPage.getByRole("button", { name: "Save changes" })).toHaveCount(0);
+    await expect(
+      pmPage.getByRole("button", { name: "Save changes" }),
+    ).toHaveCount(0);
     expect((await remote()).body).toBe(saved.body);
     await pmPage.context().setOffline(false);
     await expect.poll(async () => (await remote()).body).not.toBe(saved.body);
     expect((await remote()).body).not.toContain(changed);
 
+    await pmPage.context().setOffline(true);
+    await node.restart();
     const restored = await browser.newPage();
     await passwordManagerSignin(restored, auth);
     await expect(complete(restored)).toBeVisible();
     await unlock(restored);
-    await restored.getByRole("button", { name: localRecord, exact: true }).click();
+    await restored
+      .getByRole("button", { name: localRecord, exact: true })
+      .click();
     await restored
       .getByRole("region", { name: "Item details" })
       .getByRole("button", { name: "Edit", exact: true })
       .click();
-    await expect(restored.getByLabel("Notes", { exact: true })).toHaveValue(changed);
+    await expect(restored.getByLabel("Notes", { exact: true })).toHaveValue(
+      changed,
+    );
+    await pmPage.context().setOffline(false);
     const changedAgain = "Updated from the restored browser";
     const prior = (await remote()).body;
     await restored.getByLabel("Notes", { exact: true }).fill(changedAgain);
@@ -627,43 +772,67 @@ nodeTest(
     await pmPage.reload();
     await expect(complete(pmPage)).toBeVisible();
     await unlock(pmPage);
-    await pmPage.getByRole("button", { name: localRecord, exact: true }).click();
+    await pmPage
+      .getByRole("button", { name: localRecord, exact: true })
+      .click();
     await pmPage
       .getByRole("region", { name: "Item details" })
       .getByRole("button", { name: "Edit", exact: true })
       .click();
-    await expect(pmPage.getByLabel("Notes", { exact: true })).toHaveValue(changedAgain);
+    await expect(pmPage.getByLabel("Notes", { exact: true })).toHaveValue(
+      changedAgain,
+    );
 
     const independent = await browser.newPage();
     const otherVault = "Independent vault";
     await independent.goto(pm);
     await independent.getByRole("button", { name: "Create new vault" }).click();
     await independent.getByLabel("Vault name").fill(otherVault);
-    await independent.getByLabel("Master password", { exact: true }).fill(masterPassword);
+    await independent
+      .getByLabel("Master password", { exact: true })
+      .fill(masterPassword);
     await independent.getByLabel("Confirm password").fill(masterPassword);
-    await independent.getByRole("button", { name: "Create vault", exact: true }).click();
+    await independent
+      .getByRole("button", { name: "Create vault", exact: true })
+      .click();
     const deleted = "Deleted before merge";
-    await independent.getByRole("button", { name: "New item", exact: true }).click();
-    await independent.getByRole("menuitem", { name: "New secure note" }).click();
-    await independent.getByRole("textbox", { name: "Name", exact: true }).fill(deleted);
-    await independent.getByLabel("Notes", { exact: true }).fill("Deletion must stay in history.");
+    await independent
+      .getByRole("button", { name: "New item", exact: true })
+      .click();
+    await independent
+      .getByRole("menuitem", { name: "New secure note" })
+      .click();
+    await independent
+      .getByRole("textbox", { name: "Name", exact: true })
+      .fill(deleted);
+    await independent
+      .getByLabel("Notes", { exact: true })
+      .fill("Deletion must stay in history.");
     await independent.getByRole("button", { name: "Create item" }).click();
     const row = independent
       .getByRole("listitem")
       .filter({ has: independent.getByText(deleted, { exact: true }) });
-    await row.getByRole("button", { name: /^(Delete|Move to Trash)(: .+)?$/ }).click();
+    await row
+      .getByRole("button", { name: /^(Delete|Move to Trash)(: .+)?$/ })
+      .click();
     await independent
       .getByRole("dialog", { name: "Move to Trash?" })
       .getByRole("button", { name: "Confirm delete" })
       .click();
-    const navigation = independent.getByRole("navigation", { name: "Main navigation" });
-    await navigation.getByRole("button", { name: "Trash", exact: true }).click();
+    const navigation = independent.getByRole("navigation", {
+      name: "Main navigation",
+    });
+    await navigation
+      .getByRole("button", { name: "Trash", exact: true })
+      .click();
     await row.getByRole("button", { name: /^Delete permanently/ }).click();
     await independent
       .getByRole("dialog", { name: "Delete permanently?" })
       .getByRole("button", { name: "Delete permanently", exact: true })
       .click();
-    await expect(independent.getByText("Trash is empty.", { exact: true })).toBeVisible();
+    await expect(
+      independent.getByText("Trash is empty.", { exact: true }),
+    ).toBeVisible();
     await independent.getByRole("button", { name: "Lock vault" }).click();
     const independentSession = await passwordManagerSignin(independent, auth);
     await expect(complete(independent)).toBeVisible();
@@ -677,11 +846,15 @@ nodeTest(
     const merged = await query("SELECT name FROM vaults ORDER BY name");
     expect(merged.status, merged.body).toBe(200);
     expect(JSON.parse(merged.body).results[0].rows).toEqual(
-      [otherVault, localVault].sort().map((name) => [{ type: "text", value: name }])
+      [otherVault, localVault]
+        .sort()
+        .map((name) => [{ type: "text", value: name }]),
     );
     const peerTab = await independent.context().newPage();
     await peerTab.goto(pm);
-    await expect(peerTab.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+    await expect(
+      peerTab.getByRole("button", { name: "Sign out", exact: true }),
+    ).toBeVisible();
     const syncUrl = `${storage.replace(/^https/, "wss")}/sync/ws`;
     let started = false;
     let cancelled = false;
@@ -693,15 +866,21 @@ nodeTest(
     });
     await independent.reload();
     await expect.poll(() => started).toBe(true);
-    await peerTab.getByRole("button", { name: "Sign out", exact: true }).click();
-    await expect(independent.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
-    await expect(independent.getByRole("button", { name: new RegExp(otherVault) })).toBeVisible();
+    await peerTab
+      .getByRole("button", { name: "Sign out", exact: true })
+      .click();
+    await expect(
+      independent.getByRole("link", { name: "Sign in to sync" }),
+    ).toBeVisible();
+    await expect(
+      independent.getByRole("button", { name: new RegExp(otherVault) }),
+    ).toBeVisible();
     await expect.poll(() => cancelled).toBe(true);
     await peerTab.close();
     const secondUser = "second@setup.test";
     const idpAdmin = await owner.exchange(
       { clientId: ready.login_client.client_id, accessToken: operatorToken },
-      idp
+      idp,
     );
     await owner.json(`${idp}/users`, idpAdmin, "POST", {
       name: "Second User",
@@ -709,27 +888,43 @@ nodeTest(
       password,
     });
     await independent.goto(app);
-    await independent.getByRole("button", { name: "Sign out", exact: true }).click();
+    await independent
+      .getByRole("button", { name: "Sign out", exact: true })
+      .click();
     await expect(independent).toHaveURL(`${app}/signin`);
     const second = await passwordManagerSignin(
       independent,
       { ...auth, username: secondUser },
-      independentSession.clientId
+      independentSession.clientId,
     );
     await expect(complete(independent)).toBeVisible();
-    await expect(independent.getByRole("button", { name: new RegExp(otherVault) })).toBeVisible();
-    const secondRead = await owner.exchange(second, "storage:databases", "read");
+    await expect(
+      independent.getByRole("button", { name: new RegExp(otherVault) }),
+    ).toBeVisible();
+    const secondRead = await owner.exchange(
+      second,
+      "storage:databases",
+      "read",
+    );
     const secondResource = await owner.json<{ id: string }>(lookup, secondRead);
     expect(secondResource.id).not.toBe(resourceId);
-    expect((await query("SELECT name FROM vaults ORDER BY name")).body).toBe(merged.body);
+    expect((await query("SELECT name FROM vaults ORDER BY name")).body).toBe(
+      merged.body,
+    );
     const secondRows = await owner.json<{ results: { rows: unknown[] }[] }>(
       `${storage}/databases/${secondResource.id}/sql`,
       secondRead,
       "POST",
-      { statements: [{ sql: "SELECT name FROM vaults ORDER BY name", params: [] }] }
+      {
+        statements: [
+          { sql: "SELECT name FROM vaults ORDER BY name", params: [] },
+        ],
+      },
     );
-    expect(secondRows.results[0]?.rows).toEqual(JSON.parse(merged.body).results[0].rows);
-  }
+    expect(secondRows.results[0]?.rows).toEqual(
+      JSON.parse(merged.body).results[0].rows,
+    );
+  },
 );
 
 function api(
@@ -739,7 +934,7 @@ function api(
     method?: string;
     headers?: Record<string, string>;
     body?: string;
-  } = {}
+  } = {},
 ): Promise<{ status: number; origin: string | undefined; body: string }> {
   return new Promise((resolve, reject) => {
     const req = request(
@@ -756,10 +951,10 @@ function api(
             status: res.statusCode ?? 0,
             origin: res.headers["access-control-allow-origin"],
             body,
-          })
+          }),
         );
         res.on("error", reject);
-      }
+      },
     );
     req.on("error", reject);
     req.on("timeout", () => req.destroy(new Error(`Timed out: ${url}`)));
@@ -778,7 +973,12 @@ function installationOwner(base: string, ca: Buffer) {
       ...(body && { body: JSON.stringify(body) }),
     });
   }
-  async function json<T>(url: string, token: string, method?: string, body?: object): Promise<T> {
+  async function json<T>(
+    url: string,
+    token: string,
+    method?: string,
+    body?: object,
+  ): Promise<T> {
     const response = await call(url, token, method, body);
     expect(response.status, response.body).toBeLessThan(300);
     return JSON.parse(response.body);
@@ -786,7 +986,7 @@ function installationOwner(base: string, ca: Buffer) {
   async function exchange(
     session: { clientId: string; accessToken: string },
     resource: string,
-    action?: "read" | "write" | ("read" | "write")[]
+    action?: "read" | "write" | ("read" | "write")[],
   ) {
     const response = await api(`${base}/idp/oauth2/token`, ca, {
       method: "POST",
@@ -813,7 +1013,9 @@ function installationOwner(base: string, ca: Buffer) {
   return { call, json, exchange };
 }
 
-async function remoteInstallation(node: Awaited<ReturnType<typeof launchNode>>) {
+async function remoteInstallation(
+  node: Awaited<ReturnType<typeof launchNode>>,
+) {
   const { url, data, app, ca, pm } = node;
   const remote = url("remote");
   const ui = url("remote-ui");
@@ -854,7 +1056,7 @@ async function remoteInstallation(node: Awaited<ReturnType<typeof launchNode>>) 
       "--join-origin",
       app,
     ],
-    { RUST_MIN_STACK: "67108864" }
+    { RUST_MIN_STACK: "67108864" },
   );
   node.launch(
     "pnpm",
@@ -879,11 +1081,15 @@ async function remoteInstallation(node: Awaited<ReturnType<typeof launchNode>>) 
       PUBLIC_MANAGEMENT_BASE_URL: `${remote}/management`,
       PUBLIC_OIDC_CLIENT_ID: "01a22309-c40d-7a69-be00-aafa0eda997c",
       PUBLIC_OIDC_APPLICATION_URI: "of:management",
-    }
+    },
   );
   await node.ready(`${idp}/health`);
   await node.ready(ui);
-  async function post(path: string, body: object | URLSearchParams, bearer?: string) {
+  async function post(
+    path: string,
+    body: object | URLSearchParams,
+    bearer?: string,
+  ) {
     const response = await api(path, ca, {
       method: "POST",
       headers: {
@@ -893,9 +1099,15 @@ async function remoteInstallation(node: Awaited<ReturnType<typeof launchNode>>) 
             : "application/json",
         ...(bearer && { Authorization: `Bearer ${bearer}` }),
       },
-      body: body instanceof URLSearchParams ? body.toString() : JSON.stringify(body),
+      body:
+        body instanceof URLSearchParams
+          ? body.toString()
+          : JSON.stringify(body),
     });
-    expect(response.status, response.status >= 400 ? response.body : undefined).toBeLessThan(300);
+    expect(
+      response.status,
+      response.status >= 400 ? response.body : undefined,
+    ).toBeLessThan(300);
     return JSON.parse(response.body);
   }
   const token = (params: Record<string, string>) =>
@@ -933,7 +1145,7 @@ async function remoteInstallation(node: Awaited<ReturnType<typeof launchNode>>) 
         "urn:ietf:params:oauth:grant-type:token-exchange",
       ],
     },
-    await exchange(idp)
+    await exchange(idp),
   );
   const deviceToken = await exchange(device);
   const key = generateKeyPairSync("ed25519").publicKey.export({
@@ -943,7 +1155,7 @@ async function remoteInstallation(node: Awaited<ReturnType<typeof launchNode>>) 
   await post(
     `${device}/devices/enrollments`,
     { name: "Accepting Device", publicKey, address: "127.0.0.1:23456" },
-    deviceToken
+    deviceToken,
   );
   const devices = async () => {
     const response = await api(`${device}/devices`, ca, {
@@ -970,48 +1182,51 @@ async function remoteInstallation(node: Awaited<ReturnType<typeof launchNode>>) 
   };
 }
 
-nodeTest("Join refuses Storage outside the selected Installation", async ({ node }) => {
-  const { app, base, browser, ca } = node;
-  const remote = await remoteInstallation(node);
-  const page = await browser.newPage();
-  const nodeCode = await choose(page, node, "join");
-  const endpoint = `${base}/setup/join`;
-  const post = (body: object) =>
-    api(endpoint, ca, {
-      method: "POST",
-      headers: {
-        Origin: app,
-        "Content-Type": "application/json",
-        Authorization: `Setup ${nodeCode}`,
-      },
-      body: JSON.stringify(body),
-    });
-  const before = await remote.devices();
-  expect(
-    (
-      await post({
-        action: "prepare",
-        intent: {
-          issuer: remote.idp,
-          device: remote.device,
-          storage: `${base}/storage`,
-          clientId: remote.client,
-          application: remote.application,
-          acceptingPublicKey: remote.publicKey,
-          name: "Wrong Installation",
-          address: "127.0.0.1:23457",
+nodeTest(
+  "Join refuses Storage outside the selected Installation",
+  async ({ node }) => {
+    const { app, base, browser, ca } = node;
+    const remote = await remoteInstallation(node);
+    const page = await browser.newPage();
+    const nodeCode = await choose(page, node, "join");
+    const endpoint = `${base}/setup/join`;
+    const post = (body: object) =>
+      api(endpoint, ca, {
+        method: "POST",
+        headers: {
+          Origin: app,
+          "Content-Type": "application/json",
+          Authorization: `Setup ${nodeCode}`,
         },
-      })
-    ).status
-  ).toBe(200);
-  const refused = await post({
-    action: "request",
-    accessToken: "must-not-be-forwarded",
-  });
-  expect(refused.status).toBe(409);
-  expect(await descriptor(page, base)).toEqual({ state: "joining" });
-  expect(await remote.devices()).toEqual(before);
-});
+        body: JSON.stringify(body),
+      });
+    const before = await remote.devices();
+    expect(
+      (
+        await post({
+          action: "prepare",
+          intent: {
+            issuer: remote.idp,
+            device: remote.device,
+            storage: `${base}/storage`,
+            clientId: remote.client,
+            application: remote.application,
+            acceptingPublicKey: remote.publicKey,
+            name: "Wrong Installation",
+            address: "127.0.0.1:23457",
+          },
+        })
+      ).status,
+    ).toBe(200);
+    const refused = await post({
+      action: "request",
+      accessToken: "must-not-be-forwarded",
+    });
+    expect(refused.status).toBe(409);
+    expect(await descriptor(page, base)).toEqual({ state: "joining" });
+    expect(await remote.devices()).toEqual(before);
+  },
+);
 
 nodeTest(
   "default Join resumes pending Device approval and retains it without a local authority",
@@ -1023,7 +1238,9 @@ nodeTest(
     await passwordManagerWhileWaiting(pmPage, pm, base, app);
     const nodeCode = await choose(page, node, "join");
     await expect(page.getByLabel("Local join helper")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Prepare join" })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Prepare join" }),
+    ).toBeVisible();
     const nodeCodeField = page.getByLabel("Node setup code", { exact: true });
     await expect(nodeCodeField).toHaveCount(0);
     expect(await descriptor(page, base)).toEqual({ state: "joining" });
@@ -1053,13 +1270,19 @@ nodeTest(
     await page.getByLabel("Password", { exact: true }).fill(remote.password);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.getByRole("button", { name: "Allow", exact: true }).click();
-    await expect(page.getByText("Signed in to the Installation.")).toBeVisible();
-    expect((await remote.devices()).some((device) => device.name === name)).toBe(false);
+    await expect(
+      page.getByText("Signed in to the Installation."),
+    ).toBeVisible();
+    expect(
+      (await remote.devices()).some((device) => device.name === name),
+    ).toBe(false);
     await expect(nodeCodeField).toHaveValue("");
     await nodeCodeField.fill(nodeCode);
     await page.getByRole("button", { name: "Request pairing" }).click();
     await expect(page.getByText("Pairing is pending.")).toBeVisible();
-    const pending = (await remote.devices()).find((device) => device.name === name);
+    const pending = (await remote.devices()).find(
+      (device) => device.name === name,
+    );
     expect(pending?.state).toBe("pending");
     if (!pending) throw new Error("Missing pending Device");
     expect(await descriptor(page, base)).toEqual({ state: "joining" });
@@ -1076,28 +1299,38 @@ nodeTest(
     const fresh = await browser.newPage();
     await fresh.goto(app);
     await expect(fresh).toHaveURL(`${app}/setup/join`);
-    await expect(fresh.getByText("This Node joined as a Device.")).toBeVisible();
+    await expect(
+      fresh.getByText("This Node joined as a Device."),
+    ).toBeVisible();
     await expect(fresh.getByText(pending.id, { exact: true })).toBeVisible();
-    await expect(fresh.getByText(pending.publicKey, { exact: true })).toBeVisible();
+    await expect(
+      fresh.getByText(pending.publicKey, { exact: true }),
+    ).toBeVisible();
     expect(await descriptor(fresh, base)).toEqual({
       state: "ready",
       idp: remote.idp,
       storage: remote.storage,
     });
     expect((await readdir(data)).sort()).toEqual(["unified.redb"]);
-    const approved = (await remote.devices()).filter((device) => device.name === name);
+    const approved = (await remote.devices()).filter(
+      (device) => device.name === name,
+    );
     expect(approved).toHaveLength(1);
     expect(approved[0]).toMatchObject({
       id: pending.id,
       publicKey: pending.publicKey,
       state: "approved",
     });
-    expect(await status(`${base}/idp/.well-known/openid-configuration`, ca)).toBe(404);
+    expect(
+      await status(`${base}/idp/.well-known/openid-configuration`, ca),
+    ).toBe(404);
     for (const owner of owners) {
       await expect(stat(resolve(data, owner))).rejects.toMatchObject({
         code: "ENOENT",
       });
-      await expect(stat(resolve(data, `${owner}.setup-host`))).rejects.toMatchObject({
+      await expect(
+        stat(resolve(data, `${owner}.setup-host`)),
+      ).rejects.toMatchObject({
         code: "ENOENT",
       });
     }
@@ -1107,7 +1340,11 @@ nodeTest(
       username: remote.username,
       password: remote.password,
     });
-    await expect(pmPage.getByText("Sync status: Synced", { exact: true })).toBeVisible();
-    await expect(pmPage.getByRole("button", { name: new RegExp(localVault) })).toBeVisible();
-  }
+    await expect(
+      pmPage.getByText("Sync status: Synced", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      pmPage.getByRole("button", { name: new RegExp(localVault) }),
+    ).toBeVisible();
+  },
 );

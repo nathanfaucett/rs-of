@@ -82,7 +82,10 @@ export type StorageResponse =
   | { type: "deleted" }
   | { type: "entry"; entry: StorageEntry }
   | { type: "listed"; entries: StorageEntry[] }
-  | { type: "error"; code: "invalidRequest" | "operationFailed" };
+  | {
+      type: "error";
+      code: "invalidRequest" | "operationFailed" | "contentUnavailable";
+    };
 
 export type FileSystemResource = { id: string; name: string | null };
 

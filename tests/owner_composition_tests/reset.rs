@@ -48,6 +48,7 @@ pub(super) async fn qualify_interrupted(root: &Path, address: SocketAddr, provid
     let shutdown = CancellationToken::new();
     let mut config = storage_server::AppConfig {
         data_dir: domain.to_string_lossy().into_owned(),
+        replica_storage: device_service::ReplicaStorage::Managed(interrupted.join("replicas")),
         ..Default::default()
     };
     config.server.prefix = Some("/storage".into());

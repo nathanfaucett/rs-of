@@ -127,6 +127,7 @@ pub(super) async fn start(
     device.server.prefix = Some("/device".into());
     let mut storage = storage_server::AppConfig {
         data_dir: root.join("storage").to_string_lossy().into_owned(),
+        replica_storage: device_service::ReplicaStorage::Managed(root.join("replicas")),
         ..Default::default()
     };
     storage.server.prefix = Some("/storage".into());
@@ -874,6 +875,7 @@ async fn independent_create_child() {
             fs::read(root.join("storage.setup-host/worker.json")).expect("exact stopped worker");
         let mut config = storage_server::AppConfig {
             data_dir: root.join("storage").to_string_lossy().into_owned(),
+            replica_storage: device_service::ReplicaStorage::Managed(root.join("replicas")),
             ..Default::default()
         };
         config.server.prefix = Some("/storage".into());
@@ -1025,6 +1027,7 @@ async fn independent_create_child() {
         .expect("inject protected relationship loss");
     let mut config = storage_server::AppConfig {
         data_dir: root.join("storage").to_string_lossy().into_owned(),
+        replica_storage: device_service::ReplicaStorage::Managed(root.join("replicas")),
         ..Default::default()
     };
     config.server.prefix = Some("/storage".into());

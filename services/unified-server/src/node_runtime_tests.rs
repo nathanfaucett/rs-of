@@ -36,9 +36,11 @@ async fn check_storage_sync_introspection() {
     let root = tempfile::tempdir().expect("fresh Node root");
     let mut record = CreateRecord::new("node-operator".into()).expect("Create record");
     let shutdown = CancellationToken::new();
+    let managed_root = root.path().join("replicas");
     for password in [Some(PASSWORD), None] {
-        let runtime = NodeRuntime {
+        let mut runtime = NodeRuntime {
             root: root.path().into(),
+            replica_storage: device_service::ReplicaStorage::Managed(managed_root.clone()),
             base: BASE.into(),
             ui: "https://app.node.test".into(),
             pm: "https://password-manager.node.test".into(),
@@ -47,10 +49,23 @@ async fn check_storage_sync_introspection() {
                 .await
                 .expect("open Node database"),
         };
+        if password.is_some() {
+            let missing = root.path().join("unavailable-replicas");
+            runtime.replica_storage = device_service::ReplicaStorage::Explicit(missing.clone());
+            let error = runtime
+                .build(&mut record, password, &shutdown, &shutdown)
+                .await
+                .expect_err("an explicit root must already exist");
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            assert!(!missing.exists());
+            assert!(!managed_root.exists());
+            runtime.replica_storage = device_service::ReplicaStorage::Managed(managed_root.clone());
+        }
         let router = runtime
             .build(&mut record, password, &shutdown, &shutdown)
             .await
             .expect("start Create runtime");
+        assert!(managed_root.is_dir());
         let login = record.login.to_string();
         let user = token(
             &router,

@@ -46,7 +46,7 @@ async fn explicit_creation_retries_converge_and_deletion_consumes_identity() {
         .await
         .expect("delete");
     assert_eq!(deleted.status(), 204);
-    restart(&mut f).await;
+    f = restart(f).await;
     assert_eq!(ensure(&f, &token, "logical-one").await.status(), 410);
     assert_eq!(
         sql(
@@ -144,11 +144,15 @@ async fn parameterized_sql_is_atomic_and_parsed_actions_deny_mutations() {
     f.stop().await;
 }
 
-async fn restart(f: &mut Fixture) {
+async fn restart(mut f: Fixture) -> Fixture {
     f.storage_listener.stop().await;
+    drop(f.databases);
     f.databases = std::sync::Arc::new(
-        storage_service::DatabaseRuntime::new(f._directory.0.join("databases"))
-            .expect("reopen Storage owner"),
+        storage_service::DatabaseRuntime::new(
+            f._directory.0.join("databases"),
+            f._directory.0.join("replicas"),
+        )
+        .expect("reopen Storage owner"),
     );
     f.storage_listener = crate::support::native::Listener::start(storage_server::resource_router(
         storage_server::RouterState::new(
@@ -160,6 +164,7 @@ async fn restart(f: &mut Fixture) {
         Some(f.files.clone()),
     ))
     .await;
+    f
 }
 
 #[tokio::test]
@@ -186,7 +191,7 @@ async fn restart_preserves_sql_and_fences_never_reinitialize_content() {
         .status(),
         200
     );
-    restart(&mut f).await;
+    f = restart(f).await;
     assert_eq!(
         ensure(&f, &token, "restart")
             .await
@@ -215,7 +220,7 @@ async fn restart_preserves_sql_and_fences_never_reinitialize_content() {
         409
     );
     assert_eq!(ensure(&f, &token, "restart").await.status(), 409);
-    restart(&mut f).await;
+    f = restart(f).await;
     assert_eq!(ensure(&f, &token, "restart").await.status(), 409);
     f.stop().await;
 }
@@ -252,7 +257,7 @@ async fn acknowledged_missing_owner_content_is_not_replaced() {
         503
     );
     drop(handle);
-    restart(&mut f).await;
+    f = restart(f).await;
     assert_eq!(ensure(&f, &token, "unavailable").await.status(), 503);
     f.stop().await;
 }
@@ -261,9 +266,14 @@ async fn acknowledged_missing_owner_content_is_not_replaced() {
 async fn disconnected_nodes_derive_the_same_identity_and_learned_tombstones_win() {
     let f = Fixture::new(Default::default()).await;
     let token = f.token("storage:databases", vec![Read, Write]).await;
+    std::fs::create_dir_all(f._directory.0.join("offline-other/replicas"))
+        .expect("test Replica root");
     let other_runtime = std::sync::Arc::new(
-        storage_service::DatabaseRuntime::new(f._directory.0.join("offline-other"))
-            .expect("independent offline Node root"),
+        storage_service::DatabaseRuntime::new(
+            f._directory.0.join("offline-other/control"),
+            f._directory.0.join("offline-other/replicas"),
+        )
+        .expect("independent offline Node root"),
     );
     let mut other = crate::support::native::Listener::start(storage_server::resource_router(
         storage_server::RouterState::new(
@@ -475,8 +485,10 @@ async fn canonical_application_shares_clients_but_isolates_other_users_and_appli
 fn creation_crash_worker() {
     use std::io::Write;
     let root = std::env::var_os("OF_SQL_CRASH_ROOT").expect("parent supplies isolated root");
+    let root = std::path::PathBuf::from(root);
     let runtime =
-        storage_service::DatabaseRuntime::new(root.into()).expect("child Storage runtime");
+        storage_service::DatabaseRuntime::new(root.join("control"), root.join("replicas"))
+            .expect("child Storage runtime");
     let scope = crate::support::native::StorageNamespace {
         user_sub: "crash-test-user".into(),
         application_id: "00000000-0000-0000-0000-000000000001"
@@ -506,6 +518,7 @@ fn creation_crash_worker() {
 async fn creation_crash_recovers_at_public_owner_boundary() {
     use std::io::BufRead;
     let root = tempfile::tempdir().expect("isolated child root");
+    std::fs::create_dir(root.path().join("replicas")).expect("test Replica root");
     let mut child = std::process::Command::new(std::env::current_exe().expect("test executable"))
         .args([
             "--exact",
@@ -532,7 +545,11 @@ async fn creation_crash_recovers_at_public_owner_boundary() {
     }
     child.kill().expect("interrupt creation process");
     child.wait().expect("reap interrupted process");
-    let runtime = storage_service::DatabaseRuntime::new(root.path().into()).expect("restart owner");
+    let runtime = storage_service::DatabaseRuntime::new(
+        root.path().join("control"),
+        root.path().join("replicas"),
+    )
+    .expect("restart owner");
     let scope = crate::support::native::StorageNamespace {
         user_sub: "crash-test-user".into(),
         application_id: "00000000-0000-0000-0000-000000000001"
@@ -886,7 +903,7 @@ async fn password_manager_schema_and_crud_requests_survive_retry_and_native_rest
     let record = json!({"id":"01900000-0000-7000-8000-000000000001","name":"Test only","secret":"not-a-real-password","uris":[],"fields":[],"history":[],"favorite":false,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}).to_string();
     let key = json!({"type":"uuid","value":"01900000-0000-7000-8000-000000000001"});
     assert_eq!(sql(&f, &token, &id, json!([{"sql":"INSERT INTO secrets (id, content) VALUES (?, ?)","params":[key,{"type":"text","value":record}]}])).await.status(), 200);
-    restart(&mut f).await;
+    f = restart(f).await;
     assert_eq!(
         ensure(&f, &token, "password-manager:default")
             .await
@@ -994,29 +1011,25 @@ async fn corrupt_acknowledged_content_fails_selected_open_ensure_and_execution_a
             );
             f.storage_listener.stop().await;
             f.databases = std::sync::Arc::new(
-                storage_service::DatabaseRuntime::new(f._directory.0.join("unused"))
-                    .expect("release every issued owner"),
+                storage_service::DatabaseRuntime::new(
+                    f._directory.0.join("unused"),
+                    f._directory.0.join("replicas"),
+                )
+                .expect("release every issued owner"),
             );
-            let namespace = f
+            let path = f
                 ._directory
                 .0
-                .join("databases/databases")
+                .join("replicas/databases")
                 .join(&f.scope.user_sub)
-                .join(f.scope.application_id.to_string());
-            let path = if reselected {
-                namespace
-                    .join(format!("{id}.copies"))
-                    .join("1")
-                    .join(format!("{id}.redb"))
-            } else {
-                namespace.join(format!("{id}.redb"))
-            };
+                .join(f.scope.application_id.to_string())
+                .join(format!("{id}.redb"));
             if let Some(bytes) = damage {
                 std::fs::write(&path, bytes).expect("damage closed acknowledged content");
             } else {
                 std::fs::remove_file(&path).expect("remove closed acknowledged content");
             }
-            restart(&mut f).await;
+            f = restart(f).await;
             assert!(
                 f.databases.open_selected(&f.scope, database_id).is_err(),
                 "protocol-first open must not initialize acknowledged content"

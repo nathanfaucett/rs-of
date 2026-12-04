@@ -7,7 +7,11 @@ use std::{
 use ofdb_platform::BoxFuture;
 use uuid::Uuid;
 
-use crate::{Error, content::Staged, native::read_error};
+use crate::{
+    Error,
+    content::Staged,
+    native::{content_path, read_error},
+};
 
 pub struct StagedContent {
     file: File,
@@ -20,7 +24,11 @@ pub struct StagedContent {
 
 impl StagedContent {
     pub(crate) fn new(content_root: PathBuf, destination: PathBuf) -> Result<Self, Error> {
-        fs::create_dir_all(destination.parent().expect("content has a parent"))?;
+        match fs::create_dir(destination.parent().expect("content has a parent")) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
         let temporary = destination.with_extension(format!("{}.tmp", Uuid::now_v7()));
         let file = OpenOptions::new()
             .write(true)
@@ -53,10 +61,7 @@ impl Staged for StagedContent {
 
     fn copy_from(&mut self, file_id: Uuid, revision: Uuid) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            let source = self
-                .content_root
-                .join(file_id.to_string())
-                .join(revision.to_string());
+            let source = content_path(&self.content_root, file_id, revision)?;
             let mut source = File::open(source).map_err(read_error)?;
             io::copy(&mut source, &mut self.file).map_err(read_error)?;
             Ok(())

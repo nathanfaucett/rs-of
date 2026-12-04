@@ -212,8 +212,8 @@ async fn assert_local_surface(
     entries.sort();
     assert_eq!(
         entries,
-        vec!["unified.redb"],
-        "local restart must retain the single-file layout after resource use"
+        vec!["replicas", "unified.redb"],
+        "local restart must retain separate control and Replica stores"
     );
     #[cfg(unix)]
     {
@@ -344,8 +344,8 @@ async fn exercise_retained_resources(
         fs::read_dir(root)
             .expect("layout after resource use")
             .count(),
-        1,
-        "resource use must not create sidecars"
+        2,
+        "resource use must not create files outside the configured stores"
     );
 }
 
@@ -817,9 +817,11 @@ impl OwnerFixture {
         )
         .await
         .expect("Device owner");
+        let replica_root = root.path().join("replicas");
+        fs::create_dir(&replica_root).expect("test Replica root");
         let storage = storage_server::build_local_runtime(
             root.path(),
-            address.port(),
+            &replica_root,
             &idp_base,
             &device_base,
             Some(Arc::clone(&database)),
