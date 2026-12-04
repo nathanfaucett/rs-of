@@ -53,8 +53,6 @@
     "@ofsdk/sdk": "workspace:*",
     "@ofsdk/sql": "workspace:*",
     "@ofsdk/svelte-headless": "workspace:*",
-    "@tanstack/db": "~0.15.2",
-    "@tanstack/svelte-db": "0.5.12",
     "valibot": "^1.4.2"
   }
 }

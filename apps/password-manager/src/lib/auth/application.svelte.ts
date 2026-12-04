@@ -100,9 +100,6 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
       onStatus(next) {
         if (connection === current) status = next.status;
       },
-      onLocalChange() {
-        if (connection === current) vaultStateModule.refreshAfterSync();
-      },
     });
   } catch {
     if (connection === current) status = "error";

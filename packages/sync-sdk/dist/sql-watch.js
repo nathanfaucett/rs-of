@@ -2,7 +2,7 @@ import { sqlSyncError, wasCancelled } from "./sql-error";
 import { createSqlNamedSync, } from "./sql-established-sync";
 import { listenForSqlWake } from "./sql-wake";
 /** Watch a named database for one verified session without taking ownership of the database. */
-export function watchSqlNamedSync(database, context, storage, { signal, onStatus, onLocalChange, ...options }) {
+export function watchSqlNamedSync(database, context, storage, { signal, onStatus, ...options }) {
     const controller = new AbortController();
     const active = () => !controller.signal.aborted && context.checkActive();
     let sync;
@@ -45,11 +45,7 @@ export function watchSqlNamedSync(database, context, storage, { signal, onStatus
     }
     if (signal?.aborted)
         return { close: async () => { } };
-    const unsubscribe = database.onCommit(() => {
-        wake();
-        if (active())
-            onLocalChange?.();
-    });
+    const unsubscribe = database.onCommit(wake);
     const unlisten = listenForSqlWake(wake);
     signal?.addEventListener("abort", cancel, { once: true });
     wake();

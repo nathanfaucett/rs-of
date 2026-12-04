@@ -57,7 +57,6 @@ async function open(databaseName: string) {
       records: [],
       validate: async () => {},
       onStatus: vi.fn(),
-      onLocalChange: vi.fn(),
     },
   };
 }
@@ -71,7 +70,6 @@ it("wakes for a first commit during lookup without overlapping the lookup", asyn
   try {
     await vi.waitFor(() => expect(storage.findSqlDatabaseByCreationKey).toHaveBeenCalledOnce());
     await client.executeRaw("CREATE TABLE items (id UUID PRIMARY KEY)");
-    await vi.waitFor(() => expect(options.onLocalChange).toHaveBeenCalled());
     expect(storage.findSqlDatabaseByCreationKey).toHaveBeenCalledOnce();
     expect(storage.ensureDatabase).not.toHaveBeenCalled();
 
@@ -129,10 +127,8 @@ it("starts with existing local history and leaves the database open on abort", a
     lookup.release();
     await watch.close();
     expect(storage.ensureDatabase).not.toHaveBeenCalled();
-    options.onLocalChange.mockClear();
     browser.dispatchEvent(new Event("online"));
     await client.executeRaw("INSERT INTO items DEFAULT VALUES");
-    expect(options.onLocalChange).not.toHaveBeenCalled();
     expect(options.onStatus.mock.calls).toEqual([[{ status: "connecting" }]]);
     expect(storage.findSqlDatabaseByCreationKey).toHaveBeenCalledOnce();
   } finally {
@@ -144,7 +140,9 @@ it("starts with existing local history and leaves the database open on abort", a
 });
 
 it("wakes on foreground events only while attached", async () => {
-  const document = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+  const document = Object.assign(new EventTarget(), {
+    visibilityState: "hidden",
+  });
   vi.stubGlobal("document", document);
   const removeWindowListener = vi.spyOn(browser, "removeEventListener");
   vi.stubGlobal("removeEventListener", removeWindowListener.bind(browser));

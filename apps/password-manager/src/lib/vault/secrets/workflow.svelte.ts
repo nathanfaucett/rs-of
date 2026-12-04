@@ -1,10 +1,8 @@
-import { useLiveQuery } from "@tanstack/svelte-db";
 import { SvelteDate } from "svelte/reactivity";
 import * as v from "valibot";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { type Folder, StaleItemMutationError } from "../folder";
-import { createLocalSecretCollection, UnacknowledgedStorageWriteError } from "./collection";
 import {
   CardSchema,
   IdentitySchema,
@@ -22,21 +20,33 @@ import {
   type SecretDraft,
 } from "./secret-draft";
 
+class UnacknowledgedStorageWriteError extends Error {
+  constructor() {
+    super(
+      "Storage write was not acknowledged; authoritative records reloaded. Verify the outcome before retrying."
+    );
+    this.name = "UnacknowledgedStorageWriteError";
+  }
+}
+
 export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike }) {
+  let items = $state.raw<Secret[]>([]);
   let folders = $state.raw<Folder[]>([]);
   let folderFilter = $state("all");
-  const collection = createLocalSecretCollection({
-    vault,
-    onFolders: (value) => {
-      if (active) folders = value;
-    },
-  });
   let editor = $state<{
     record: EditableSecret | null;
     draft: SecretDraft;
     confirmPassword: string;
   } | null>(null);
   let selectedId = $state<string | null>(null);
+  let ready = $state(false);
+  let loadError = $state<string | null>(null);
+  let error = $state<string | null>(null);
+  let notice = $state("");
+  let busy = $state(false);
+  let refreshing = $state(false);
+  let active = $state(true);
+  let refreshGeneration = 0;
 
   const dirty = $derived(
     !!editor &&
@@ -44,49 +54,64 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
         JSON.stringify(createSecretDraft(editor.record, editor.draft.kind)) ||
         editor.confirmPassword !== initialConfirmation(editor.record))
   );
-  let loadError = $state<string | null>(null);
-  let error = $state<string | null>(null);
-  let notice = $state("");
-  let busy = $state(false);
-  let refreshing = $state(false);
-  let active = $state(true);
-  let initializedQuery: ReturnType<typeof liveQuery> | undefined;
-  function liveQuery() {
-    return useLiveQuery((q) =>
-      q
-        .from({ secret: collection })
-        .orderBy(({ secret }) => secret.favorite, "desc")
-        .orderBy(({ secret }) => secret.name, "asc")
-    );
-  }
-  const stop = $effect.root(() => {
-    initializedQuery = liveQuery();
-  });
-  const query = (() => {
-    if (!initializedQuery) throw new Error("Secret query did not initialize");
-    return initializedQuery;
-  })();
   const detail = $derived(
-    active && !loadError && query.isReady && !query.isError
-      ? (query.data.find((record) => record.id === selectedId && !record.deletedAt) ?? null)
+    active && ready && !loadError
+      ? (items.find((record) => record.id === selectedId && !record.deletedAt) ?? null)
       : null
   );
-  const unsubscribe = collection.on("status:change", ({ status }) => {
-    if (active && status === "error") {
-      editor = null;
-      selectedId = null;
-      notice = "";
-      loadError = "Local vault read failed. Refresh and verify records before retrying.";
+
+  async function refreshData(): Promise<boolean> {
+    if (!active) return false;
+    const generation = refreshGeneration;
+    try {
+      const snapshot = await vault.readItems();
+      if (!active || generation !== refreshGeneration) return false;
+      items = snapshot.items;
+      folders = snapshot.folders;
+      ready = true;
+      loadError = null;
+      if (
+        folderFilter !== "all" &&
+        folderFilter !== "unfiled" &&
+        !folders.some((folder) => folder.id === folderFilter)
+      )
+        folderFilter = "unfiled";
+      return true;
+    } catch (cause) {
+      if (active && generation === refreshGeneration) loadError = message(cause);
+      return false;
     }
+  }
+
+  let unsubscribeCommit = () => {};
+  let unsubscribeRetirement = () => {};
+
+  function dispose() {
+    if (!active) return;
+    active = false;
+    refreshGeneration++;
+    busy = false;
+    refreshing = false;
+    ready = false;
+    loadError = null;
+    items = [];
+    folders = [];
+    folderFilter = "all";
+    selectedId = null;
+    editor = null;
+    error = null;
+    notice = "";
+    unsubscribeCommit();
+    unsubscribeRetirement();
+  }
+
+  unsubscribeCommit = vaultStateModule.subscribeToCommits(() => {
+    void refreshData();
   });
-  void collection.preload().catch((cause: unknown) => {
-    if (active) loadError = message(cause);
+  unsubscribeRetirement = vaultStateModule.subscribeToVaultRetirements((retiredVault) => {
+    if (retiredVault === vault) dispose();
   });
-  const unsubscribeSync = vaultStateModule.subscribeToSync(() => {
-    void collection.utils.refresh().catch((cause: unknown) => {
-      if (active) loadError = message(cause);
-    });
-  });
+  void refreshData();
   function initialConfirmation(record: EditableSecret | null) {
     return record?.kind === "login" ? (record.secret ?? "") : "";
   }
@@ -116,7 +141,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     notice = "";
   }
   function canEdit() {
-    return active && !busy && !loadError && query.isReady && !query.isError;
+    return active && !busy && !loadError && ready;
   }
   async function folderAction(action: () => Promise<unknown>, success: string) {
     if (!canEdit()) return;
@@ -127,53 +152,57 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     try {
       await action();
       if (!active) return;
-      await collection.utils.refresh();
+      await refreshData();
       if (!active) return;
-      if (
-        folderFilter !== "all" &&
-        folderFilter !== "unfiled" &&
-        !folders.some((folder) => folder.id === folderFilter)
-      )
-        folderFilter = "unfiled";
       notice = success;
     } catch (cause) {
       if (!active) return;
       error = message(cause);
-      try {
-        await collection.utils.refresh();
-      } catch {
-        if (active) loadError = "Vault read failed. Reopen and verify before retrying.";
-      }
+      await refreshData();
     } finally {
       if (active) busy = false;
     }
   }
   async function changeTrash(value: Secret, action: "trash" | "restore" | "purge") {
     if (!canEdit()) return;
-    const current = collection.get(value.id);
+    const current = items.find((record) => record.id === value.id);
     if (!current || (action === "trash" ? !!current.deletedAt : !current.deletedAt)) return;
     error = null;
     notice = "";
     busy = true;
     editor = null;
     selectedId = null;
+    let expected: Secret | null = null;
     try {
-      const tx =
-        action === "purge"
-          ? collection.delete(current.id)
-          : collection.update(current.id, (record) => {
-              if (action === "trash") record.deletedAt = new SvelteDate().toISOString();
-              else {
-                record.deletedAt = undefined;
-                if (
-                  record.folderId != null &&
-                  !folders.some((folder) => folder.id === record.folderId)
-                )
-                  record.folderId = null;
-              }
-            });
-      await tx.isPersisted.promise;
+      if (action === "purge") {
+        await vault.deleteSecret(current.id);
+      } else {
+        expected =
+          action === "trash"
+            ? { ...current, deletedAt: new SvelteDate().toISOString() }
+            : {
+                ...current,
+                deletedAt: undefined,
+                ...(current.folderId != null &&
+                !folders.some((folder) => folder.id === current.folderId)
+                  ? { folderId: null }
+                  : {}),
+              };
+        await vault.encryptAndStore(JSON.stringify(expected));
+      }
       if (!active) return;
+      if (!(await refreshData()))
+        throw new Error(
+          "Write outcome could not be reconciled. Refresh and verify before retrying."
+        );
+      if (!active) return;
+      const stored = items.find((record) => record.id === current.id);
+      if (
+        action === "purge"
+          ? stored !== undefined
+          : JSON.stringify(stored) !== JSON.stringify(expected)
+      )
+        throw new UnacknowledgedStorageWriteError();
       notice =
         action === "trash"
           ? "Moved to Trash."
@@ -181,7 +210,10 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
             ? "Restored."
             : "Permanently deleted.";
     } catch (cause) {
-      if (active) error = message(cause);
+      if (active) {
+        error = message(cause);
+        await refreshData();
+      }
     } finally {
       if (active) busy = false;
     }
@@ -234,28 +266,23 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     },
     get loadError() {
       if (!active) return null;
-      return (
-        loadError ??
-        (query.isError
-          ? "Local vault read failed. Refresh and verify records before retrying."
-          : null)
-      );
+      return loadError;
     },
     get canEdit() {
       return canEdit();
     },
     get canRefresh() {
-      return active && !busy && (query.isReady || query.isError || !!loadError);
+      return active && !busy && (ready || !!loadError);
     },
     get loading() {
-      return active && !loadError && !query.isReady && !query.isError;
+      return active && !loadError && !ready;
     },
     get hasItems() {
-      return query.isReady && query.data.some((record) => !record.deletedAt);
+      return ready && items.some((record) => !record.deletedAt);
     },
     get records() {
-      return active && !loadError && query.isReady && !query.isError
-        ? query.data.filter(
+      return active && ready && !loadError
+        ? items.filter(
             (record) =>
               !record.deletedAt &&
               (folderFilter === "all" ||
@@ -266,9 +293,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
         : [];
     },
     get trashRecords() {
-      return active && !loadError && query.isReady && !query.isError
-        ? query.data.filter((record) => !!record.deletedAt)
-        : [];
+      return active && ready && !loadError ? items.filter((record) => !!record.deletedAt) : [];
     },
     get editor() {
       return editor;
@@ -327,14 +352,16 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
       busy = true;
       try {
         const value = result.output;
-        const tx = previous
-          ? collection.update(value.id, (record) => {
-              Object.assign(record, value);
-            })
-          : collection.insert(value);
-        await tx.isPersisted.promise;
+        await vault.encryptAndStore(JSON.stringify(value));
         if (!active) return false;
-        busy = false;
+        if (!(await refreshData()))
+          throw new Error(
+            "Write outcome could not be reconciled. Refresh and verify before retrying."
+          );
+        const stored = items.find((record) => record.id === value.id);
+        if (JSON.stringify(stored) !== JSON.stringify(value))
+          throw new UnacknowledgedStorageWriteError();
+        if (!active) return false;
         editor = null;
         selectedId = value.id;
         notice = "Saved.";
@@ -347,6 +374,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
             cause instanceof StaleItemMutationError
           )
             editor = null;
+          await refreshData();
         }
         return false;
       } finally {
@@ -354,7 +382,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
       }
     },
     async refresh() {
-      if (!active || busy || (!query.isReady && !query.isError && !loadError)) return;
+      if (!active || busy || (!ready && !loadError)) return;
       editor = null;
       selectedId = null;
       busy = true;
@@ -362,12 +390,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
       error = null;
       notice = "";
       try {
-        await collection.utils.refresh();
-        if (!active) return;
-        loadError = null;
-        notice = "Refreshed.";
-      } catch (cause) {
-        if (active) loadError = message(cause);
+        if ((await refreshData()) && active) notice = "Refreshed.";
       } finally {
         if (active) {
           busy = false;
@@ -378,25 +401,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     delete: (value: Secret) => changeTrash(value, "trash"),
     restore: (value: Secret) => changeTrash(value, "restore"),
     deletePermanently: (value: Secret) => changeTrash(value, "purge"),
-    dispose() {
-      if (!active) return;
-      active = false;
-      busy = false;
-      refreshing = false;
-      loadError = null;
-      selectedId = null;
-      editor = null;
-      folders = [];
-      folderFilter = "all";
-      error = null;
-      notice = "";
-      unsubscribeSync();
-      unsubscribe();
-      const queryCollection = query.collection;
-      stop();
-      void queryCollection?.cleanup();
-      void collection.cleanup();
-    },
+    dispose,
   };
 }
 

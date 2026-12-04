@@ -12,9 +12,11 @@ import { createVaultRegistry, type VaultIdentity } from "./storage/VaultRegistry
 export function localDatabase(
   client: Client,
   ownsClient = false,
-  initializeWithDatabase?: Database
+  initializeWithDatabase?: Database,
+  commitSource?: Database
 ): VaultDatabase {
   let schemaInitialized = initializeWithDatabase === undefined;
+  const commitDatabase = commitSource ?? initializeWithDatabase;
   async function writeBatch(statements: { sql: string; params: string[] }[]) {
     if (!schemaInitialized && initializeWithDatabase) {
       await initializeWithDatabase.withSchemaTransaction(VAULT_SCHEMA, async (transaction) => {
@@ -41,11 +43,15 @@ export function localDatabase(
     writeBatch,
     parseMeta: parseVaultRow,
     encryptedRows: sharedEncryptedRows,
+    ...(commitDatabase
+      ? { onCommit: (listener: () => void) => commitDatabase.onCommit(listener) }
+      : {}),
     async verifyExists(id) {
       await createVaultRegistry(client).findVault(id);
     },
     async close() {
       if (ownsClient) client.close();
+      commitDatabase?.close();
     },
   };
 }
@@ -55,12 +61,9 @@ export async function createVault(password: string, name: string): Promise<Vault
   const client = database.client();
   const vaultDatabase = localDatabase(client, true, database);
   try {
-    const vault = await createEncryptedVault(vaultDatabase, password, name);
-    database.close();
-    return vault;
+    return await createEncryptedVault(vaultDatabase, password, name);
   } catch (error) {
     await vaultDatabase.close();
-    database.close();
     throw error;
   }
 }
@@ -71,9 +74,12 @@ export async function unlockVault(password: string, id: string): Promise<VaultHa
   try {
     if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) throw new Error("Vault not found");
     client = database.client();
-    const vault = await unlockEncryptedVault(localDatabase(client, true), password, id);
+    const vault = await unlockEncryptedVault(
+      localDatabase(client, true, undefined, database),
+      password,
+      id
+    );
     if (!vault) throw new Error("Vault not found");
-    database.close();
     return vault;
   } catch (error) {
     client?.close();

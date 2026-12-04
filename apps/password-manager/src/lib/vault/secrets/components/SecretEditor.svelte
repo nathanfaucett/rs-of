@@ -47,7 +47,7 @@ let initialized = false;
 $effect(() => {
     if (initialized || workflow.loading || workflow.loadError) return;
     initialized = true;
-    // Load from the ready collection once so later reads cannot replace a draft.
+    // Seed the editor once so later commit refreshes do not replace an in-progress draft.
     untrack(() => {
         const item = recordId ? workflow.records.find((value) => value.id === recordId) : null;
         if (recordId && !item) error = "Item not found.";

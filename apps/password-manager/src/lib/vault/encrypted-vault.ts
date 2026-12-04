@@ -36,6 +36,7 @@ export interface VaultDatabase {
   parseMeta: RowParser<VaultAuthentication>;
   encryptedRows: EncryptedRowParsers;
   verifyExists?(id: string): Promise<void>;
+  onCommit?(listener: () => void): () => void;
   close(): Promise<void>;
 }
 
@@ -43,11 +44,15 @@ export class VaultHandle implements VaultHandleLike {
   private readonly database: VaultDatabase;
   private unlockedKey: CryptoKey | undefined;
   private readonly meta: VaultMeta;
+  private snapshotRevision = 0;
+  private snapshotCache: { revision: number; promise: Promise<ItemSnapshot> } | undefined;
+  private stopCommitListener: (() => void) | undefined;
 
   constructor(database: VaultDatabase, key: CryptoKey, meta: VaultMeta) {
     this.database = database;
     this.unlockedKey = key;
     this.meta = meta;
+    this.stopCommitListener = database.onCommit?.(() => this.invalidateSnapshot());
   }
 
   get id(): string {
@@ -59,7 +64,7 @@ export class VaultHandle implements VaultHandleLike {
     return this.unlockedKey;
   }
 
-  async loadSecrets(): Promise<Secret[]> {
+  private async readSecrets(): Promise<Secret[]> {
     await this.database.verifyExists?.(this.id);
     const rows = await this.database.read(
       `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ?`,
@@ -80,7 +85,11 @@ export class VaultHandle implements VaultHandleLike {
     );
   }
 
-  async loadFolders(): Promise<Folder[]> {
+  async loadSecrets(): Promise<Secret[]> {
+    return this.readSecrets();
+  }
+
+  private async readFolders(): Promise<Folder[]> {
     await this.database.verifyExists?.(this.id);
     const rows = await this.database.read(
       `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ?`,
@@ -101,16 +110,50 @@ export class VaultHandle implements VaultHandleLike {
     );
   }
 
+  async loadFolders(): Promise<Folder[]> {
+    return this.readFolders();
+  }
+
+  private invalidateSnapshot(): void {
+    this.snapshotRevision++;
+    this.snapshotCache = undefined;
+  }
+
+  invalidateItemsCache(): void {
+    this.invalidateSnapshot();
+  }
+
   private async itemSnapshot(): Promise<ItemSnapshot> {
-    const [items, folders] = await Promise.all([this.loadSecrets(), this.loadFolders()]);
-    const folderIds = new Set(folders.map(({ id }) => id));
-    // Folder deletion wins over encrypted references, without rewriting their history.
-    return {
-      items: items.map((item) =>
-        item.folderId != null && !folderIds.has(item.folderId) ? { ...item, folderId: null } : item
-      ),
-      folders,
-    };
+    this.key;
+    let cache = this.snapshotCache;
+    if (!cache || cache.revision !== this.snapshotRevision) {
+      const revision = this.snapshotRevision;
+      const promise = (async () => {
+        const [items, folders] = await Promise.all([this.readSecrets(), this.readFolders()]);
+        const folderIds = new Set(folders.map(({ id }) => id));
+        // Folder deletion wins over encrypted references, without rewriting their history.
+        return {
+          items: items.map((item) =>
+            item.folderId != null && !folderIds.has(item.folderId)
+              ? { ...item, folderId: null }
+              : item
+          ),
+          folders,
+        };
+      })();
+      cache = { revision, promise };
+      this.snapshotCache = cache;
+    }
+
+    try {
+      const snapshot = await cache.promise;
+      this.key;
+      if (cache.revision !== this.snapshotRevision) return this.itemSnapshot();
+      return structuredClone(snapshot);
+    } catch (cause) {
+      if (this.snapshotCache === cache) this.snapshotCache = undefined;
+      throw cause;
+    }
   }
 
   async readItems(): Promise<ItemSnapshot> {
@@ -151,6 +194,7 @@ export class VaultHandle implements VaultHandleLike {
       });
     }
     await this.database.writeBatch(statements);
+    this.invalidateSnapshot();
   }
 
   private async encryptedWrite(
@@ -216,6 +260,7 @@ export class VaultHandle implements VaultHandleLike {
       item.updatedAt
     );
     await this.database.write(sql, params);
+    this.invalidateSnapshot();
     return item;
   }
 
@@ -300,10 +345,14 @@ export class VaultHandle implements VaultHandleLike {
          ON CONFLICT(vault_id) DO UPDATE SET ciphertext = excluded.ciphertext, nonce = excluded.nonce, updated_at = excluded.updated_at`,
       [this.id, encrypted.ciphertext, encrypted.nonce, new Date().toISOString()]
     );
+    this.invalidateSnapshot();
     return settings;
   }
 
   close(): Promise<void> {
+    this.stopCommitListener?.();
+    this.stopCommitListener = undefined;
+    this.invalidateSnapshot();
     this.unlockedKey = undefined;
     return this.database.close();
   }
