@@ -5,9 +5,8 @@ export type SqlNamedSyncStatus = SqlResourceSyncStatus | {
     status: "idle" | "connecting";
 };
 /** Watch a named database for one verified session without taking ownership of the database. */
-export declare function watchSqlNamedSync(database: Database, context: VerifiedSqlSyncContext, storage: NamedSqlSyncStorage, { signal, onStatus, onLocalChange, ...options }: Omit<Parameters<typeof createSqlNamedSync>[3], "onStatus"> & {
+export declare function watchSqlNamedSync(database: Database, context: VerifiedSqlSyncContext, storage: NamedSqlSyncStorage, { signal, onStatus, ...options }: Omit<Parameters<typeof createSqlNamedSync>[3], "onStatus"> & {
     onStatus?: (state: SqlNamedSyncStatus) => void;
-    onLocalChange?: () => void;
 }): {
     close(): Promise<void>;
 };

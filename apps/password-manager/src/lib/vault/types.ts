@@ -15,6 +15,9 @@ export interface VaultHandleLike {
   /** Read current items snapshot (secrets + folders) */
   readItems(): Promise<ItemSnapshot>;
 
+  /** Discard cached decrypted items after a committed database change. */
+  invalidateItemsCache(): void;
+
   /** Prepare items for editing (same as readItems for now) */
   prepareItems(): Promise<ItemSnapshot>;
 

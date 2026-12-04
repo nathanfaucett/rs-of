@@ -1,5 +1,6 @@
 import { goto } from "$app/navigation";
 import { createInactivityLock, type LockSettings } from "$lib/vault/lock";
+import { openSharedDatabase } from "$lib/vault/storage/shared-database";
 import type { VaultHandleLike } from "$lib/vault/types";
 import {
   createVault as createVaultHandle,
@@ -25,8 +26,12 @@ type VaultState =
 
 let vaultState = $state<VaultState>({ status: "loading" });
 let session = 0;
-const syncListeners = new Set<() => void>();
+const commitListeners = new Set<() => void>();
+const vaultRetirementListeners = new Set<(vault: VaultHandleLike) => void>();
 let selector: Promise<void> | null = null;
+let commitDatabase: Awaited<ReturnType<typeof openSharedDatabase>> | undefined;
+let stopCommitListener: (() => void) | undefined;
+let initialization: Promise<void> | undefined;
 
 function getVaultData() {
   if (vaultState.status === "unlocked") {
@@ -39,8 +44,17 @@ function getVaultData() {
   return null;
 }
 
+function retireVaultViews(vault: VaultHandleLike) {
+  for (const listener of vaultRetirementListeners) listener(vault);
+}
+
 function activateVault(vault: VaultHandleLike, lockSettings: LockSettings) {
-  if (vaultState.status === "unlocked") vaultState.inactivity.stop();
+  if (vaultState.status === "unlocked") {
+    const previous = vaultState;
+    previous.inactivity.stop();
+    retireVaultViews(previous.vault);
+    void previous.vault.close();
+  }
   const owner = ++session;
   const inactivity = createInactivityLock(() => {
     if (session === owner && vaultState.status === "unlocked") void lockVault();
@@ -94,6 +108,7 @@ async function retireVault(status: "locked" | "loading") {
   vaultState = { status };
   if (previous.status === "unlocked") {
     previous.inactivity.stop();
+    retireVaultViews(previous.vault);
     await previous.vault.close();
   }
 }
@@ -134,8 +149,39 @@ async function refreshVaultSelector() {
   if (vaultState === current) vaultState = { status: "select-vault", vaults };
 }
 
+function refreshAfterCommit() {
+  if (vaultState.status === "unlocked") vaultState.vault.invalidateItemsCache();
+  for (const listener of commitListeners) listener();
+  void refreshVaultSelector().catch((cause: unknown) => {
+    console.error("Could not refresh vaults after commit", cause);
+  });
+}
+
 async function init() {
-  await showVaultSelector();
+  if (!initialization) {
+    initialization = (async () => {
+      if (!commitDatabase) {
+        commitDatabase = await openSharedDatabase();
+        stopCommitListener = commitDatabase.onCommit(refreshAfterCommit);
+      }
+      await showVaultSelector();
+    })().catch((cause: unknown) => {
+      initialization = undefined;
+      vaultState = {
+        status: "error",
+        message: cause instanceof Error ? cause.message : "Failed to open vaults.",
+      };
+    });
+  }
+  return initialization;
+}
+
+function dispose() {
+  stopCommitListener?.();
+  stopCommitListener = undefined;
+  commitDatabase?.close();
+  commitDatabase = undefined;
+  initialization = undefined;
 }
 
 export const vaultStateModule = {
@@ -153,15 +199,14 @@ export const vaultStateModule = {
   saveLockSettings,
   lockVault,
   showVaultSelector,
-  subscribeToSync(listener: () => void) {
-    syncListeners.add(listener);
-    return () => syncListeners.delete(listener);
+  subscribeToCommits(listener: () => void) {
+    commitListeners.add(listener);
+    return () => commitListeners.delete(listener);
   },
-  refreshAfterSync() {
-    for (const listener of syncListeners) listener();
-    void refreshVaultSelector().catch((cause: unknown) => {
-      console.error("Could not refresh vaults after sync", cause);
-    });
+  subscribeToVaultRetirements(listener: (vault: VaultHandleLike) => void) {
+    vaultRetirementListeners.add(listener);
+    return () => vaultRetirementListeners.delete(listener);
   },
   init,
+  dispose,
 };

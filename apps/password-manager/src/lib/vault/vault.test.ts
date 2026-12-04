@@ -1,7 +1,10 @@
 // @vitest-environment playwright
+
 import { afterEach, assert, expect, it } from "vitest";
 import { clearStorage, getStorageClient, secureNote } from "../../test/utils";
-import { parseText } from "./storage/schema";
+import { type VaultDatabase, VaultHandle } from "./encrypted-vault";
+import type { Secret } from "./secrets/secret";
+import { parseText, sharedEncryptedRows } from "./storage/schema";
 import { openSharedDatabase } from "./storage/shared-database";
 import { createVault, listVaults, unlockVault } from "./vault";
 
@@ -208,6 +211,78 @@ it("lists current vault identities", async () => {
   const found = vaults.find((v) => v.id === id);
   expect(found).toEqual({ id, name, status: "ready" });
 }, 15000);
+
+it("reuses decrypted snapshots until a commit or successful write invalidates them", async () => {
+  let reads = 0;
+  const listeners = new Set<() => void>();
+  const id = crypto.randomUUID();
+  const database: VaultDatabase = {
+    async read<T>() {
+      reads++;
+      return [] as T[];
+    },
+    write: async () => {},
+    writeBatch: async () => {},
+    parseMeta: () => ({
+      id,
+      salt: "salt",
+      iv: "iv",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    }),
+    encryptedRows: sharedEncryptedRows,
+    onCommit(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    close: async () => {},
+  };
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+    "encrypt",
+    "decrypt",
+  ]);
+  const vault = new VaultHandle(database, key, {
+    id,
+    salt: "salt",
+    iv: "iv",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  try {
+    expect(listeners.size).toBe(1);
+    await vault.readItems();
+    await vault.readItems();
+    expect(reads).toBe(2);
+
+    for (const listener of listeners) listener();
+    await vault.readItems();
+    expect(reads).toBe(4);
+
+    await vault.mutateItems({});
+    await vault.readItems();
+    expect(reads).toBe(6);
+  } finally {
+    await vault.close();
+  }
+  expect(listeners.size).toBe(0);
+});
+
+it("keeps caller mutations out of the cached decrypted snapshot", async () => {
+  const vault = await createVault("snapshot-password", "Snapshot isolation");
+  const secret = JSON.parse(secureNote("Original note")) as Secret;
+  secret.fields = [{ name: "Label", value: "Original", type: "text" }];
+  try {
+    await vault.encryptAndStore(JSON.stringify(secret));
+    const first = await vault.readItems();
+    const field = first.items[0]?.fields[0];
+    if (!field) throw new Error("Expected the stored field");
+    field.value = "Caller mutation";
+
+    const second = await vault.readItems();
+    expect(second.items[0]?.fields[0]?.value).toBe("Original");
+  } finally {
+    await vault.close();
+  }
+});
 
 it("deletes vault and cascades to secrets, folders, lock_settings", async () => {
   const name = `test-delete-${crypto.randomUUID()}`;

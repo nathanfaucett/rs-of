@@ -289,14 +289,9 @@ export class ApplicationSdk {
     }
   }
   /** Synchronize a caller-owned database for the current login only. */
-  attachSqlDatabase({
-    database,
-    name,
-    records,
-    validate,
-    onStatus,
-    onLocalChange,
-  }: AttachSqlDatabaseOptions): { detach(): Promise<void> } {
+  attachSqlDatabase({ database, name, records, validate, onStatus }: AttachSqlDatabaseOptions): {
+    detach(): Promise<void>;
+  } {
     this.#active();
     const { identity } = this.#session;
     const loginState = this.#loginState;
@@ -331,7 +326,11 @@ export class ApplicationSdk {
       },
       fetch: (input, init) => {
         requireActive();
-        return (this.#fetch ?? fetch)(input, { ...init, credentials: "omit", redirect: "error" });
+        return (this.#fetch ?? fetch)(input, {
+          ...init,
+          credentials: "omit",
+          redirect: "error",
+        });
       },
     });
     const started = import("@ofsdk/sync-sdk/browser")
@@ -351,9 +350,6 @@ export class ApplicationSdk {
             onStatus(next) {
               if (!checkActive()) return;
               onStatus?.(next);
-            },
-            onLocalChange() {
-              if (checkActive()) onLocalChange?.();
             },
           }
         );

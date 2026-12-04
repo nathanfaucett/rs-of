@@ -1,0 +1,210 @@
+// @vitest-environment playwright
+import { Database, JsSqlSyncTransport, SqlHistoryRole } from "@ofsdk/sql";
+import { afterEach, expect, it, vi } from "vitest";
+import { unlockEncryptedVault } from "$lib/vault/encrypted-vault";
+import { createLocalSecretWorkflow } from "$lib/vault/secrets/workflow.svelte";
+import { openSharedDatabase } from "$lib/vault/storage/shared-database";
+import type { ItemSnapshot, Secret } from "$lib/vault/types";
+import { createVault, localDatabase, unlockVault } from "$lib/vault/vault";
+import { clearStorage, secureNote } from "../../../test/utils";
+import { vaultStateModule } from "./vault.svelte";
+
+vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }));
+
+const password = "synthetic-commit-password";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function transportPair() {
+  interface Endpoint {
+    queue: Uint8Array[];
+    waiting: ((data: Uint8Array) => void) | undefined;
+    cancel: (() => void) | undefined;
+    closed: boolean;
+    peer: Endpoint | undefined;
+  }
+  const endpoints: Endpoint[] = [0, 1].map(() => ({
+    queue: [],
+    waiting: undefined,
+    cancel: undefined,
+    closed: false,
+    peer: undefined,
+  }));
+  const [first, second] = endpoints;
+  if (!first || !second) throw new Error("Transport pair is required");
+  first.peer = second;
+  second.peer = first;
+  return endpoints.map((endpoint) => ({
+    send(data: Uint8Array) {
+      const peer = endpoint.peer;
+      if (!peer) return Promise.reject(new Error("Transport peer is not connected"));
+      const copy = new Uint8Array(data);
+      if (peer.waiting) {
+        peer.waiting(copy);
+        peer.waiting = undefined;
+      } else {
+        peer.queue.push(copy);
+      }
+      return Promise.resolve();
+    },
+    receive() {
+      if (endpoint.closed) return Promise.reject(new Error("Test transport is closed"));
+      const data = endpoint.queue.shift();
+      if (data) return Promise.resolve(data);
+      return new Promise<Uint8Array>((resolve, reject) => {
+        endpoint.waiting = resolve;
+        endpoint.cancel = () => reject(new Error("Test transport is closed"));
+      });
+    },
+    cancel() {
+      endpoint.closed = true;
+      endpoint.cancel?.();
+    },
+  }));
+}
+
+async function synchronizeHistory(left: Database, right: Database) {
+  const [leftTransport, rightTransport] = transportPair();
+  if (!leftTransport || !rightTransport) throw new Error("Transport pair is required");
+  try {
+    await Promise.all([
+      left.synchronizeHistory(new JsSqlSyncTransport(leftTransport), SqlHistoryRole.Initiator),
+      right.synchronizeHistory(new JsSqlSyncTransport(rightTransport), SqlHistoryRole.Responder),
+    ]);
+  } finally {
+    leftTransport.cancel();
+    rightTransport.cancel();
+  }
+}
+
+afterEach(async () => {
+  await vaultStateModule.lockVault();
+  vaultStateModule.dispose();
+  await clearStorage();
+});
+
+it("refreshes the vault list after a commit in the current runtime", async () => {
+  await vaultStateModule.init();
+  const vault = await createVault(password, "Incoming vault");
+  const identity = { id: vault.id, name: "Incoming vault", status: "ready" as const };
+  await vault.close();
+
+  await expect
+    .poll(() =>
+      vaultStateModule.state.status === "select-vault" ? vaultStateModule.state.vaults : []
+    )
+    .toContainEqual(identity);
+});
+
+it("does not publish an in-flight refresh after the workflow is disposed", async () => {
+  const vault = await createVault(password, "Retired view");
+  const pending = deferred<ItemSnapshot>();
+  const read = vi.spyOn(vault, "readItems").mockReturnValue(pending.promise);
+  const workflow = createLocalSecretWorkflow({ vault });
+  expect(read).toHaveBeenCalledOnce();
+  workflow.dispose();
+
+  pending.resolve({ items: [JSON.parse(secureNote("Retired plaintext")) as Secret], folders: [] });
+  await pending.promise;
+  await Promise.resolve();
+  expect(workflow.records).toEqual([]);
+  expect(workflow.detail).toBeNull();
+  await vault.close();
+});
+
+it("does not publish an in-flight refresh after the vault locks", async () => {
+  await vaultStateModule.init();
+  await vaultStateModule.createVault(password, "Lock during refresh");
+  const current = vaultStateModule.vaultData;
+  if (!current) throw new Error("Expected the new vault to be unlocked");
+
+  const workflow = createLocalSecretWorkflow({ vault: current.vault });
+  await expect.poll(() => workflow.loading).toBe(false);
+  const pending = deferred<ItemSnapshot>();
+  const read = vi.spyOn(current.vault, "readItems").mockReturnValue(pending.promise);
+  const refresh = workflow.refresh();
+  expect(read).toHaveBeenCalledOnce();
+
+  await vaultStateModule.lockVault();
+  pending.resolve({ items: [JSON.parse(secureNote("Locked plaintext")) as Secret], folders: [] });
+  await refresh;
+
+  expect(workflow.records).toEqual([]);
+  expect(workflow.detail).toBeNull();
+  workflow.dispose();
+});
+
+it("refreshes the unlocked view after incoming history is applied in the current runtime", async () => {
+  await vaultStateModule.init();
+  await vaultStateModule.createVault(password, "Incoming history refresh");
+  const current = vaultStateModule.vaultData;
+  if (!current) throw new Error("Expected the new vault to be unlocked");
+
+  const workflow = createLocalSecretWorkflow({ vault: current.vault });
+  const localDb = await openSharedDatabase();
+  const replicaDb = await Database.open(`incoming-history-${crypto.randomUUID()}`);
+  let releaseReplicaClient: (() => void) | undefined;
+  let closeReplicaVault: (() => Promise<void>) | undefined;
+  try {
+    await expect.poll(() => workflow.loading).toBe(false);
+    await synchronizeHistory(localDb, replicaDb);
+    const replicaClient = replicaDb.client();
+    releaseReplicaClient = () => replicaClient.close();
+    const replicaVault = await unlockEncryptedVault(
+      localDatabase(replicaClient, true, undefined, replicaDb),
+      password,
+      current.vault.id
+    );
+    if (!replicaVault) throw new Error("Expected the replicated vault");
+    closeReplicaVault = () => replicaVault.close();
+    releaseReplicaClient = undefined;
+
+    const incoming = await replicaVault.encryptAndStore(secureNote("Incoming history"));
+    await synchronizeHistory(localDb, replicaDb);
+    await expect
+      .poll(() => workflow.records)
+      .toEqual([expect.objectContaining({ id: incoming.id, name: "Incoming history" })]);
+    workflow.open(incoming.id);
+    await expect.poll(() => workflow.detail).toMatchObject({ name: "Incoming history" });
+  } finally {
+    workflow.dispose();
+    if (closeReplicaVault) await closeReplicaVault();
+    else {
+      releaseReplicaClient?.();
+      replicaDb.close();
+    }
+    localDb.close();
+  }
+});
+
+it("refreshes the unlocked view after a local commit in the current runtime", async () => {
+  await vaultStateModule.init();
+  await vaultStateModule.createVault(password, "Commit refresh");
+  const current = vaultStateModule.vaultData;
+  if (!current) throw new Error("Expected the new vault to be unlocked");
+
+  const workflow = createLocalSecretWorkflow({ vault: current.vault });
+  try {
+    await expect.poll(() => workflow.loading).toBe(false);
+    expect(workflow.records).toEqual([]);
+    const writer = await unlockVault(password, current.vault.id);
+    try {
+      const incoming = await writer.encryptAndStore(secureNote("Incoming history"));
+      await expect
+        .poll(() => workflow.records)
+        .toEqual([expect.objectContaining({ name: "Incoming history" })]);
+      workflow.open(incoming.id);
+      await expect.poll(() => workflow.detail).toMatchObject({ name: "Incoming history" });
+    } finally {
+      await writer.close();
+    }
+  } finally {
+    workflow.dispose();
+  }
+});

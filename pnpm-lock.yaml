@@ -150,12 +150,6 @@ importers:
       '@ofsdk/svelte-headless':
         specifier: workspace:*
         version: link:../../packages/svelte-headless
-      '@tanstack/db':
-        specifier: ~0.15.2
-        version: 0.15.2(typescript@5.9.3)
-      '@tanstack/svelte-db':
-        specifier: 0.5.12
-        version: 0.5.12(svelte@5.56.8)(typescript@5.9.3)
       valibot:
         specifier: ^1.4.2
         version: 1.4.2(typescript@5.9.3)
@@ -1654,11 +1648,6 @@ packages:
   '@tanstack/pacer-lite@0.2.2':
     resolution: {integrity: sha512-eQ1MyLKCHyXiH7NbdmB80W77OhiMgGBUb+qDx/8WMGbwg5Lf/NlfD0TfNYAqY77i8V3AxoDoYdICrQE5ADw4Yw==}
     engines: {node: '>=18'}
-
-  '@tanstack/svelte-db@0.5.12':
-    resolution: {integrity: sha512-LIpzRLlU8pZU4Vkj7NayabeRt7elt4qumGCxx3zRL8PJYVMaP5YJxutuddngk/kFHTmQPWzFct9DYS0Ujyo9pw==}
-    peerDependencies:
-      svelte: ^5.0.0
 
   '@tauri-apps/api@2.11.1':
     resolution: {integrity: sha512-M2FPuYND2m+wh5hfW9ZpSdxMPdEJovPBWwoHJmwUpysTYNHaOkVFN419m/K0LIgjb/7KU2vBgsUepJWugQCvAA==}
@@ -4297,13 +4286,6 @@ snapshots:
       typescript: 5.9.3
 
   '@tanstack/pacer-lite@0.2.2': {}
-
-  '@tanstack/svelte-db@0.5.12(svelte@5.56.8)(typescript@5.9.3)':
-    dependencies:
-      '@tanstack/db': 0.15.2(typescript@5.9.3)
-      svelte: 5.56.8
-    transitivePeerDependencies:
-      - typescript
 
   '@tauri-apps/api@2.11.1': {}
 

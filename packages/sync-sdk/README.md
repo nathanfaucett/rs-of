@@ -12,7 +12,6 @@ const watch = watchSqlNamedSync(database, verifiedContext, storage, {
   validate,
   signal,
   onStatus,
-  onLocalChange,
 });
 
 // Detach before closing the app-owned database.
@@ -22,9 +21,9 @@ await watch.close();
 Failures report the original `Error`, or an `Error` with the thrown value as its `cause`.
 Cancellation is not a failure. The watcher reports `connecting` during lookup and `idle` when both copies are
 empty. Local commits, `online`, `focus`, `pageshow`, and visibility changes to
-`visible` wake sync before and after attachment. There is no timer. `onLocalChange`
-reports durable changes in the current WASM runtime, including incoming history
-applied locally. Abort or close stops sync without closing or deleting the database.
+`visible` wake sync before and after attachment. Commit wakeups are internal to the
+SDK; applications can observe current-runtime commits with `Database.onCommit`.
+There is no timer. Abort or close stops sync without closing or deleting the database.
 
 Use `createSqlNamedSync` for a single attachment attempt. It looks up the exact
 creation key in the current User/Application namespace and runs first upload,

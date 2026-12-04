@@ -19,11 +19,9 @@ export function watchSqlNamedSync(
   {
     signal,
     onStatus,
-    onLocalChange,
     ...options
   }: Omit<Parameters<typeof createSqlNamedSync>[3], "onStatus"> & {
     onStatus?: (state: SqlNamedSyncStatus) => void;
-    onLocalChange?: () => void;
   }
 ): { close(): Promise<void> } {
   const controller = new AbortController();
@@ -66,10 +64,7 @@ export function watchSqlNamedSync(
 
   if (signal?.aborted) return { close: async () => {} };
 
-  const unsubscribe = database.onCommit(() => {
-    wake();
-    if (active()) onLocalChange?.();
-  });
+  const unsubscribe = database.onCommit(wake);
   const unlisten = listenForSqlWake(wake);
   signal?.addEventListener("abort", cancel, { once: true });
   wake();
