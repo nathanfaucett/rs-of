@@ -15,16 +15,18 @@ import {
   type StorageConnection,
 } from "@ofsdk/storage-client";
 
-import type { watchSqlNamedSync } from "@ofsdk/sync-sdk/browser";
+import type { SqlNamedSyncStatus, watchSqlNamedSync } from "@ofsdk/sync-sdk/browser";
 
 import { ContextSocket } from "./storage.js";
 
-export type { SqlNamedSyncStatus } from "@ofsdk/sync-sdk/browser";
+export type { SqlNamedSyncStatus };
+export type ApplicationSyncStatus = SqlNamedSyncStatus & Readonly<{ databaseName: string }>;
 
-export type AttachSqlDatabaseOptions = Omit<
-  Parameters<typeof watchSqlNamedSync>[3],
-  "databaseName" | "creationKey" | "signal"
-> & { database: Parameters<typeof watchSqlNamedSync>[0] };
+export type AttachSqlDatabaseOptions = {
+  database: Parameters<typeof watchSqlNamedSync>[0];
+  records?: Parameters<typeof watchSqlNamedSync>[3]["records"];
+  validate?: Parameters<typeof watchSqlNamedSync>[3]["validate"];
+};
 
 export type StorageAccess = Readonly<
   Pick<
@@ -53,6 +55,7 @@ export type SdkOptions = {
   fetch?: OidcClientOptions["fetch"];
   disableNativeRequests?: boolean;
   projectOwned?: boolean;
+  onSyncStatus?: (status: ApplicationSyncStatus) => void;
 };
 export type Identity = Readonly<{
   issuer: string;
@@ -85,7 +88,11 @@ export class ApplicationSdk {
     if (this.#oidc.isStoredTokenEvent(event)) this.#checkStoredLogin();
   };
   constructor(options: SdkOptions) {
-    this.#options = structuredClone({ ...options, fetch: undefined });
+    const { onSyncStatus, ...configuration } = options;
+    this.#options = {
+      ...structuredClone({ ...configuration, fetch: undefined }),
+      ...(onSyncStatus === undefined ? {} : { onSyncStatus }),
+    };
     this.#fetch = options.fetch;
     if (!options.client.registration?.application?.uri?.trim())
       throw new Error("Application URI is required");
@@ -288,15 +295,16 @@ export class ApplicationSdk {
       throw new Error("Unable to start registration");
     }
   }
-  /** Synchronize a caller-owned database for the current login only. */
-  attachSqlDatabase({ database, name, records, validate, onStatus }: AttachSqlDatabaseOptions): {
+  /** Synchronize a caller-owned persistent database for the current login only. */
+  attachSqlDatabase({ database, records = [], validate = async () => {} }: AttachSqlDatabaseOptions): {
     detach(): Promise<void>;
   } {
     this.#active();
     const { identity } = this.#session;
     const loginState = this.#loginState;
     if (!identity || !loginState) throw new Error("Sign in before attaching a SQL database");
-    if (!name.trim()) throw new Error("A database name is required");
+    const databaseName = database.storageName;
+    if (!databaseName) throw new Error("Attach a persistent SQL database");
     const epoch = this.#epoch;
     const controller = new AbortController();
     const signal = AbortSignal.any([this.#controller.signal, controller.signal]);
@@ -311,6 +319,9 @@ export class ApplicationSdk {
       } catch {
         return false;
       }
+    };
+    const report = (next: SqlNamedSyncStatus) => {
+      if (checkActive()) this.#options.onSyncStatus?.({ ...next, databaseName });
     };
     const storage = this.#options.storageBaseUrl;
     const token = this.#tokenProvider();
@@ -341,25 +352,20 @@ export class ApplicationSdk {
           { ...identity, storage, loginState, checkActive },
           client,
           {
-            creationKey: name,
-            databaseName: name,
-            name,
+            creationKey: databaseName,
+            databaseName,
+            name: databaseName,
             records,
             validate,
             signal,
-            onStatus(next) {
-              if (!checkActive()) return;
-              onStatus?.(next);
-            },
+            onStatus: report,
           }
         );
       })
       .catch((cause: unknown) => {
-        if (checkActive()) {
-          const error =
-            cause instanceof Error ? cause : new Error("Could not start SQL sync", { cause });
-          onStatus?.({ status: "error", error });
-        }
+        const error =
+          cause instanceof Error ? cause : new Error("Could not start SQL sync", { cause });
+        report({ status: "error", error });
       });
     let closing: Promise<void> | undefined;
     return {

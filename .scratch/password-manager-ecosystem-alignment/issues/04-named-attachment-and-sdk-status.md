@@ -1,8 +1,8 @@
 # 04: Attach by one database name and report errors at SDK setup
 
-Status: ready-for-agent
+Status: ready-for-human
 
-Work status: open
+Work status: resolved
 
 Parent: [M2 spec](../spec.md)
 
@@ -12,12 +12,16 @@ Parent: [M2 spec](../spec.md)
 
 ## Acceptance checks
 
-- [ ] `Database.open` accepts the documented slug examples and rejects empty, whitespace-containing, escaped, and path-like input before opening IndexedDB. It does not silently rewrite names.
-- [ ] Attachment takes an open persistent Database plus optional history policy and validation. It rejects an in-memory Database. The app does not supply a second name, a Resource ID, or a creation key. The existing `password-manager-v1` name and lookup key stay unchanged in this ticket.
-- [ ] Existing pending merge candidates at internal IndexedDB keys can still be reopened for exact-receipt recovery. Add regression coverage before tightening app name validation.
-- [ ] Test startup and exchange failures through the public SDK callback. It preserves the original `Error` or non-`Error` cause, includes the database name, and sends no late error after detach or session replacement.
-- [ ] Update READMEs, declarations, and callers. Run focused SQL, sync SDK, SDK, and app checks. The Storage HTTP interface and SQL wire protocol do not change.
+- [x] `Database.open` accepts the documented slug examples and rejects empty, whitespace-containing, escaped, and path-like input before opening IndexedDB. It does not silently rewrite names.
+- [x] Attachment takes an open persistent Database plus optional history policy and validation. It rejects an in-memory Database. The app does not supply a second name, a Resource ID, or a creation key. The existing `password-manager-v1` name and lookup key stay unchanged in this ticket.
+- [x] Existing pending merge candidates at internal IndexedDB keys can still be reopened for exact-receipt recovery. Regression coverage verifies the current lost-receipt candidate and legacy candidate retention.
+- [x] Startup and exchange failures report through the public SDK callback. Tests preserve the original `Error` or non-`Error` cause, include the database name, and suppress late status after detach or session replacement.
+- [x] READMEs, public declarations, and callers are updated. Focused SQL, sync SDK, SDK, and Password Manager checks pass. The Storage HTTP interface and SQL wire protocol do not change.
 
 ## Qualification limits
 
-The SDK already derives the key from a separate name argument but replaces errors with generic messages. The new interface and legacy candidate recovery have not been tested.
+SQL name validation and current/legacy candidate recovery pass browser and sync lifecycle tests. SDK tests cover startup `Error` and non-`Error` causes, exchange status, database names, and suppression after detach or login replacement. The Password Manager check and default browser test suite pass. Real-backend Chromium did not run: the `test:backend` harness timed out after 180 seconds because `/idp/health`, `/device/health`, `/storage/health`, and `/management/health` did not become ready.
+
+## Comments
+
+- 2026-12-04: Implemented on `pm-attach`. `Database.open` now validates URI-safe slugs before loading SQL WASM; SDK attachment uses the caller-owned persistent Database name; and the top-level SDK status callback reports `databaseName` while preserving failure causes. App callers, public types, READMEs, and regression tests are updated. SQL check/browser test passed (1/1), sync SDK check/lifecycle tests passed (31/31), SDK check/focused tests passed (5/5), Password Manager check/browser tests passed (89 passed, 3 skipped), and targeted Biome lint plus Svelte autofixer passed. The real-backend test was attempted but did not reach the browser test because backend startup timed out. No HTTP or SQL wire changes were made.

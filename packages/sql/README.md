@@ -54,6 +54,12 @@ type Row = Readonly<Record<string, DbValue>>
 // RowParser<T> accepts Row and returns a synchronous T, not a PromiseLike.
 ```
 
+`Database.open` accepts non-empty ASCII URI-safe slugs such as `main-db`, `core`,
+and `password-manager-v2`. Names contain only letters, digits, `.`, `_`, `~`, or
+`-`, and start and end with a letter or digit. Whitespace, escapes, separators,
+and path-like names are rejected before WASM loads or IndexedDB opens. Names are
+not rewritten.
+
 `database.isSchemaInitialized(sql)` returns false only when the store has no
 retained catalog history. It rejects retained history that does not match the
 supplied schema. `database.withSchemaTransaction(sql, action)` runs the action

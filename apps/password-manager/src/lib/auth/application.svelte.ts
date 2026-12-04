@@ -7,7 +7,7 @@ import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { vaultHistoryRecords } from "$lib/vault/history-records";
-import { openSharedDatabase, SHARED_DB_NAME } from "$lib/vault/storage/shared-database";
+import { openSharedDatabase } from "$lib/vault/storage/shared-database";
 import { validateVaultDatabase } from "$lib/vault/storage/validate-vault-database";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
@@ -46,6 +46,10 @@ function getSdk() {
     ...(scopes === undefined ? {} : { scopes }),
     redirectUri,
     name: "Password Manager",
+    onSyncStatus(next) {
+      if (connection?.database?.storageName === next.databaseName)
+        status = next.status;
+    },
   })
     .then((sdk) => {
       sdk.subscribe((session) => {
@@ -94,12 +98,8 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
     current.database = database;
     current.attachment = sdk.attachSqlDatabase({
       database,
-      name: SHARED_DB_NAME,
       records: vaultHistoryRecords,
       validate: validateVaultDatabase,
-      onStatus(next) {
-        if (connection === current) status = next.status;
-      },
     });
   } catch {
     if (connection === current) status = "error";
