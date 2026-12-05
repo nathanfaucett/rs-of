@@ -6,6 +6,20 @@ export interface VaultMeta {
 }
 
 export const PBKDF2_ITERATIONS = 600_000;
+export const ACCOUNT_KEY_ENVELOPE_VERSION = 1;
+
+export interface AccountKeyEnvelope {
+  version: typeof ACCOUNT_KEY_ENVELOPE_VERSION;
+  kdf: {
+    algorithm: "PBKDF2-SHA-512";
+    iterations: typeof PBKDF2_ITERATIONS;
+    salt: string;
+  };
+  wrappedAccountKey: {
+    ciphertext: string;
+    nonce: string;
+  };
+}
 
 export function toBase64(buffer: ArrayBuffer | Uint8Array): string {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
@@ -41,6 +55,132 @@ export async function deriveKey(password: string, salt: ArrayBuffer): Promise<Cr
     false,
     ["encrypt", "decrypt"]
   );
+}
+
+export async function generateAccountKeyEnvelope(
+  wrappingKey: CryptoKey,
+  salt: string
+): Promise<{ accountKey: CryptoKey; envelope: AccountKeyEnvelope }> {
+  const rawAccountKey = crypto.getRandomValues(new Uint8Array(32));
+  try {
+    const accountKey = await crypto.subtle.importKey(
+      "raw",
+      rawAccountKey,
+      { name: "AES-GCM" },
+      false,
+      ["encrypt", "decrypt"]
+    );
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: nonce },
+      wrappingKey,
+      rawAccountKey
+    );
+    return {
+      accountKey,
+      envelope: {
+        version: ACCOUNT_KEY_ENVELOPE_VERSION,
+        kdf: {
+          algorithm: "PBKDF2-SHA-512",
+          iterations: PBKDF2_ITERATIONS,
+          salt,
+        },
+        wrappedAccountKey: { ciphertext: toBase64(ciphertext), nonce: toBase64(nonce) },
+      },
+    };
+  } finally {
+    rawAccountKey.fill(0);
+  }
+}
+
+export async function unwrapAccountKey(
+  wrappingKey: CryptoKey,
+  envelope: AccountKeyEnvelope
+): Promise<CryptoKey> {
+  const rawAccountKey = new Uint8Array(
+    await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: fromBase64(envelope.wrappedAccountKey.nonce),
+      },
+      wrappingKey,
+      fromBase64(envelope.wrappedAccountKey.ciphertext)
+    )
+  );
+  try {
+    if (rawAccountKey.byteLength !== 32) {
+      throw new Error("Invalid Password Manager account key.");
+    }
+    return await crypto.subtle.importKey("raw", rawAccountKey, { name: "AES-GCM" }, false, [
+      "encrypt",
+      "decrypt",
+    ]);
+  } finally {
+    rawAccountKey.fill(0);
+  }
+}
+
+function hasKeys(value: object, keys: string[]): boolean {
+  return Object.keys(value).sort().join(",") === [...keys].sort().join(",");
+}
+
+function hasByteLength(value: string, expected: number): boolean {
+  const decoded = fromBase64(value);
+  return decoded.byteLength === expected && toBase64(decoded) === value;
+}
+
+export function parseAccountKeyEnvelope(
+  value: unknown,
+  expectedSalt: string
+): AccountKeyEnvelope | undefined {
+  if (value === undefined) return undefined;
+  try {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+    const envelope = value as {
+      version?: unknown;
+      kdf?: unknown;
+      wrappedAccountKey?: unknown;
+    };
+    if (
+      !hasKeys(envelope, ["version", "kdf", "wrappedAccountKey"]) ||
+      envelope.version !== ACCOUNT_KEY_ENVELOPE_VERSION ||
+      !envelope.kdf ||
+      typeof envelope.kdf !== "object" ||
+      Array.isArray(envelope.kdf) ||
+      !envelope.wrappedAccountKey ||
+      typeof envelope.wrappedAccountKey !== "object" ||
+      Array.isArray(envelope.wrappedAccountKey)
+    ) {
+      throw new Error();
+    }
+    const kdf = envelope.kdf as {
+      algorithm?: unknown;
+      iterations?: unknown;
+      salt?: unknown;
+    };
+    const wrappedAccountKey = envelope.wrappedAccountKey as {
+      ciphertext?: unknown;
+      nonce?: unknown;
+    };
+    if (
+      !hasKeys(kdf, ["algorithm", "iterations", "salt"]) ||
+      kdf.algorithm !== "PBKDF2-SHA-512" ||
+      kdf.iterations !== PBKDF2_ITERATIONS ||
+      kdf.salt !== expectedSalt ||
+      typeof kdf.salt !== "string" ||
+      !hasByteLength(kdf.salt, 16) ||
+      !hasKeys(wrappedAccountKey, ["ciphertext", "nonce"]) ||
+      typeof wrappedAccountKey.ciphertext !== "string" ||
+      !hasByteLength(wrappedAccountKey.ciphertext, 48) ||
+      typeof wrappedAccountKey.nonce !== "string" ||
+      !hasByteLength(wrappedAccountKey.nonce, 12)
+    ) {
+      throw new Error();
+    }
+    return value as AccountKeyEnvelope;
+  } catch {
+    throw new Error("Invalid Password Manager account key envelope.");
+  }
 }
 
 export async function encrypt(
@@ -101,7 +241,8 @@ function authenticationPlaintext(meta: VaultMeta, name: string): string {
 export async function createAuthentication(
   key: CryptoKey,
   meta: VaultMeta,
-  name: string
+  name: string,
+  accountKeyEnvelope?: AccountKeyEnvelope
 ): Promise<string> {
   return JSON.stringify({
     version: AUTHENTICATION_VERSION,
@@ -110,6 +251,7 @@ export async function createAuthentication(
       authenticationPlaintext(meta, normalizeVaultName(name)),
       AUTHENTICATION_AAD
     )),
+    ...(accountKeyEnvelope ? { accountKeyEnvelope } : {}),
   });
 }
 

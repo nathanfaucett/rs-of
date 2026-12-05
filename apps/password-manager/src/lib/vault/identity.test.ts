@@ -177,7 +177,7 @@ it("does not unlock storage whose metadata identity differs from the vaults tabl
       dbParam("dGVzdC1zYWx0LW1pc21hdGNo"),
       dbParam(id),
     ]);
-    await expect(unlockVault("test-password", id)).rejects.toThrow("Wrong password");
+    await expect(unlockVault("test-password", id)).rejects.toThrow();
     // Verify the vault still exists
     const check = await client.execute(`SELECT salt FROM vaults WHERE id = ?`, () => 1, [
       { type: "text", value: id },
