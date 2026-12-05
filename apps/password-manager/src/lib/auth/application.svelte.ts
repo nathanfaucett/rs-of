@@ -64,14 +64,17 @@ function getSdk() {
         connection = undefined;
         status = "idle";
         if (previous || (wasAuthenticated && !authenticated)) {
-          sessionCleanup = sessionCleanup
-            .then(async () => {
+          const cleanup = (async () => {
+            try {
               if (previous) await release(previous);
+            } finally {
               await vaultStateModule.showVaultSelector();
-            })
-            .catch((cause: unknown) => {
-              console.error("Could not finish sign-out cleanup", cause);
-            });
+            }
+          })();
+          sessionCleanup = Promise.all([sessionCleanup, cleanup]).then(() => {});
+          void sessionCleanup.catch((cause: unknown) => {
+            console.error("Could not finish sign-out cleanup", cause);
+          });
         }
         if (authenticated) {
           const next: Connection = { generation: session.generation };
@@ -92,8 +95,6 @@ async function release(previous: Connection) {
   try {
     await previous.attaching;
     await previous.attachment?.detach();
-  } catch (cause) {
-    console.error("Could not detach vault sync", cause);
   } finally {
     previous.database?.close();
     previous.database = undefined;
@@ -193,6 +194,10 @@ export const application = {
     }
     try {
       await sessionCleanup;
+    } catch {
+      failed = true;
+    }
+    try {
       if (vaultStateModule.state.status !== "select-vault")
         await vaultStateModule.showVaultSelector();
     } catch {

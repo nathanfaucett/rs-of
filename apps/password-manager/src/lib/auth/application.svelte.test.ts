@@ -185,3 +185,81 @@ it("keeps authenticated synchronization active after the vault locks", async () 
   reportSyncStatus({ status: "synced", databaseName: "password-manager-v2" });
   expect(application.syncStatus).toBe("synced");
 });
+
+it("unlocks and reads a local vault while authenticated and offline without network requests", async () => {
+  const password = "synthetic-authenticated-offline-password";
+  await vaultStateModule.init();
+  await vaultStateModule.createVault(password, "Authenticated offline vault");
+  const active = vaultStateModule.vaultData;
+  if (!active) throw new Error("Expected the new vault to be unlocked");
+  await active.vault.encryptAndStore(secureNote("Authenticated offline secret"));
+  const identity = {
+    id: active.vault.id,
+    label: "Encrypted vault" as const,
+    status: "ready" as const,
+  };
+  await vaultStateModule.lockVault();
+
+  sdk.authenticate();
+  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce());
+  expect(application.isAuthenticated).toBe(true);
+
+  const onlineDescriptor = Object.getOwnPropertyDescriptor(navigator, "onLine");
+  Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+  const fetchRequests = vi.fn((..._args: Parameters<typeof fetch>) =>
+    Promise.reject(new TypeError("Network is offline"))
+  );
+  vi.stubGlobal("fetch", fetchRequests);
+  try {
+    expect(navigator.onLine).toBe(false);
+    await vaultStateModule.unlockExistingVault(password, identity);
+    expect(application.isAuthenticated).toBe(true);
+
+    const reopened = vaultStateModule.vaultData;
+    if (!reopened) throw new Error("Expected the local vault to unlock while offline");
+    const [secret] = await reopened.vault.loadSecrets();
+    if (!secret) throw new Error("Expected the encrypted local secret");
+    await expect(reopened.vault.decryptSecret(secret)).resolves.toContain(
+      "Authenticated offline secret"
+    );
+    expect(fetchRequests).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+    if (onlineDescriptor) Object.defineProperty(navigator, "onLine", onlineDescriptor);
+    else Reflect.deleteProperty(navigator, "onLine");
+  }
+});
+
+it("reports detach failure after locking the vault and retaining local data", async () => {
+  const password = "synthetic-detach-failure-password";
+  await vaultStateModule.init();
+  await vaultStateModule.createVault(password, "Detach failure vault");
+  const active = vaultStateModule.vaultData;
+  if (!active) throw new Error("Expected the new vault to be unlocked");
+  await active.vault.encryptAndStore(secureNote("Retained after detach failure"));
+  const identity = {
+    id: active.vault.id,
+    label: "Encrypted vault" as const,
+    status: "ready" as const,
+  };
+
+  sdk.authenticate();
+  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce());
+  sdk.setDetach(async () => {
+    throw new Error("Sync detach failed");
+  });
+
+  await application.signout();
+
+  expect(application.logoutError).toContain("Sign-out is incomplete");
+  expect(vaultStateModule.state.status).toBe("select-vault");
+  expect(vaultStateModule.vaultData).toBeNull();
+  await vaultStateModule.unlockExistingVault(password, identity);
+  const reopened = vaultStateModule.vaultData;
+  if (!reopened) throw new Error("Expected local data to remain unlockable");
+  const [secret] = await reopened.vault.loadSecrets();
+  if (!secret) throw new Error("Expected the retained local secret");
+  await expect(reopened.vault.decryptSecret(secret)).resolves.toContain(
+    "Retained after detach failure"
+  );
+});
