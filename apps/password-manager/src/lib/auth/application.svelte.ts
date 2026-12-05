@@ -12,11 +12,17 @@ import { validateVaultDatabase, vaultHistoryRecords } from "$lib/vault/storage/v
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
 type Database = Awaited<ReturnType<typeof openSharedDatabase>>;
 type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
-type Connection = { generation: number; database?: Database; attachment?: Attachment };
+type Connection = {
+  generation: number;
+  database?: Database;
+  attachment?: Attachment;
+  attaching?: Promise<void>;
+};
 
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
 let connection: Connection | undefined;
+let sessionCleanup: Promise<void> = Promise.resolve();
 let authenticated = $state(false);
 let status = $state<Status>("idle");
 let error = $state<string | null>(null);
@@ -51,19 +57,29 @@ function getSdk() {
   })
     .then((sdk) => {
       sdk.subscribe((session) => {
+        const wasAuthenticated = authenticated;
         authenticated = session.status === "authenticated";
         if (authenticated && connection?.generation === session.generation) return;
         const previous = connection;
         connection = undefined;
         status = "idle";
-        if (previous) {
-          void release(previous);
-          void vaultStateModule.showVaultSelector();
+        if (previous || (wasAuthenticated && !authenticated)) {
+          const cleanup = (async () => {
+            try {
+              if (previous) await release(previous);
+            } finally {
+              await vaultStateModule.showVaultSelector();
+            }
+          })();
+          sessionCleanup = Promise.all([sessionCleanup, cleanup]).then(() => {});
+          void sessionCleanup.catch((cause: unknown) => {
+            console.error("Could not finish sign-out cleanup", cause);
+          });
         }
         if (authenticated) {
-          const next = { generation: session.generation };
+          const next: Connection = { generation: session.generation };
           connection = next;
-          void attach(sdk, next);
+          next.attaching = attach(sdk, next);
         }
       });
       return sdk;
@@ -77,18 +93,19 @@ function getSdk() {
 
 async function release(previous: Connection) {
   try {
+    await previous.attaching;
     await previous.attachment?.detach();
-  } catch (cause) {
-    console.error("Could not detach vault sync", cause);
   } finally {
     previous.database?.close();
+    previous.database = undefined;
   }
 }
 
 async function attach(sdk: ApplicationSdk, current: Connection) {
   status = "connecting";
+  let database: Database | undefined;
   try {
-    const database = await openSharedDatabase();
+    database = await openSharedDatabase();
     if (connection !== current) {
       database.close();
       return;
@@ -101,7 +118,8 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
     });
   } catch {
     if (connection === current) status = "error";
-    await release(current);
+    if (current.database === database) current.database = undefined;
+    database?.close();
   }
 }
 
@@ -168,12 +186,28 @@ export const application = {
     startup = Promise.resolve();
   },
   async signout() {
+    let failed = false;
     try {
       await (await getSdk()).signout();
+    } catch {
+      failed = true;
+    }
+    try {
+      await sessionCleanup;
+    } catch {
+      failed = true;
+    }
+    try {
+      if (vaultStateModule.state.status !== "select-vault")
+        await vaultStateModule.showVaultSelector();
+    } catch {
+      failed = true;
+    }
+    if (failed) {
+      logoutError = cleanupError;
+    } else {
       logoutError = null;
       error = null;
-    } catch {
-      logoutError = cleanupError;
     }
   },
 };
