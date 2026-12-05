@@ -33,9 +33,26 @@ async function backupKey(envelope, password) {
   );
 }
 
+async function recordKey(envelope, password) {
+  const wrappingKey = await backupKey(envelope, password);
+  if (envelope.version !== 5) return wrappingKey;
+  const rawKey = await webcrypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: Buffer.from(envelope.accountKeyEnvelope.wrappedAccountKey.nonce, "base64"),
+    },
+    wrappingKey,
+    Buffer.from(envelope.accountKeyEnvelope.wrappedAccountKey.ciphertext, "base64")
+  );
+  return webcrypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, [
+    "encrypt",
+    "decrypt",
+  ]);
+}
+
 export async function payload(backup, password) {
   const envelope = JSON.parse(backup);
-  const key = await backupKey(envelope, password);
+  const key = await recordKey(envelope, password);
   const additionalData = new TextEncoder().encode(
     JSON.stringify([
       "password-manager/encrypted-backup",
@@ -45,6 +62,18 @@ export async function payload(backup, password) {
       600000,
       envelope.kdf.salt,
       "AES-256-GCM",
+      ...(envelope.version === 5
+        ? [
+            [
+              envelope.accountKeyEnvelope.version,
+              envelope.accountKeyEnvelope.kdf.algorithm,
+              envelope.accountKeyEnvelope.kdf.iterations,
+              envelope.accountKeyEnvelope.kdf.salt,
+              envelope.accountKeyEnvelope.wrappedAccountKey.ciphertext,
+              envelope.accountKeyEnvelope.wrappedAccountKey.nonce,
+            ],
+          ]
+        : []),
     ])
   );
   const plaintext = await webcrypto.subtle.decrypt(
@@ -61,7 +90,7 @@ export async function payload(backup, password) {
 
 export async function logicalPayload(backup, password) {
   const data = await payload(backup, password);
-  const key = await backupKey(JSON.parse(backup), password);
+  const key = await recordKey(JSON.parse(backup), password);
   const decode = async (record, additionalData) =>
     JSON.parse(
       new TextDecoder().decode(
@@ -225,7 +254,7 @@ export async function checkBackupRestore(browser, origin) {
     }
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: v2 encrypted backup, offline clean-profile restore, and post-unlock recovery"
+      "PASS: v2 vault, v5 encrypted backup, offline clean-profile restore, and post-unlock recovery"
     );
   } finally {
     await destination.close();

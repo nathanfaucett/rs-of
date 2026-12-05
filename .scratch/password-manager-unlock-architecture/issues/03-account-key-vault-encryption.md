@@ -6,10 +6,11 @@ All vault items, folders, and settings are encrypted using the central Account E
 **Blocked by:** 01-account-key-envelope
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
-- [ ] Refactor vault read paths to decrypt secrets and folders using the central Account Encryption Key.
-- [ ] Refactor vault write paths to encrypt secrets, folders, and lock settings using the central Account Encryption Key.
-- [ ] Ensure the Account Encryption Key is used consistently across item snapshots and mutations.
-- [ ] Maintain AES-256-GCM authenticated encryption with random 12-byte nonces for each record.
-- [ ] Verify that secrets created in one session can be read and decrypted after a lock/unlock cycle.
-- [ ] Verify that existing CRUD tests pass with the new key hierarchy.
+- [x] Refactor vault read paths to decrypt secrets and folders using the central Account Encryption Key.
+- [x] Refactor vault write paths to encrypt secrets, folders, and lock settings using the central Account Encryption Key.
+- [x] Ensure the Account Encryption Key is used consistently across item snapshots and mutations.
+- [x] Maintain AES-256-GCM authenticated encryption with random 12-byte nonces for each record.
+- [x] Verify that secrets created in one session can be read and decrypted after a lock/unlock cycle.
+- [x] Verify that existing CRUD tests pass with the new key hierarchy.
