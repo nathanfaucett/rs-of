@@ -1,7 +1,7 @@
 import { type Client, Database } from "@ofsdk/sql";
-import { VAULT_SCHEMA } from "./schema";
+import { VAULT_DATABASE_NAME, VAULT_SCHEMA } from "./vault-format";
 
-export const SHARED_DB_NAME = "password-manager-v1";
+export const SHARED_DB_NAME = VAULT_DATABASE_NAME;
 
 export function openSharedDatabase(): Promise<Database> {
   return Database.open(SHARED_DB_NAME);

@@ -5,9 +5,9 @@ import {
   type VaultDatabase,
   type VaultHandle,
 } from "./encrypted-vault";
-import { dbParams, parseVaultRow, sharedEncryptedRows, VAULT_SCHEMA } from "./storage/schema";
 import { openSharedDatabase } from "./storage/shared-database";
 import { createVaultRegistry, type VaultIdentity } from "./storage/VaultRegistry";
+import { dbParams, parseVaultRow, sharedEncryptedRows, VAULT_SCHEMA } from "./storage/vault-format";
 
 export function localDatabase(
   client: Client,

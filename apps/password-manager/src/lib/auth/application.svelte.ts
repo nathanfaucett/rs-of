@@ -6,9 +6,8 @@ import {
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
-import { vaultHistoryRecords } from "$lib/vault/history-records";
 import { openSharedDatabase } from "$lib/vault/storage/shared-database";
-import { validateVaultDatabase } from "$lib/vault/storage/validate-vault-database";
+import { validateVaultDatabase, vaultHistoryRecords } from "$lib/vault/storage/vault-format";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
 type Database = Awaited<ReturnType<typeof openSharedDatabase>>;
@@ -47,8 +46,7 @@ function getSdk() {
     redirectUri,
     name: "Password Manager",
     onSyncStatus(next) {
-      if (connection?.database?.storageName === next.databaseName)
-        status = next.status;
+      if (connection?.database?.storageName === next.databaseName) status = next.status;
     },
   })
     .then((sdk) => {

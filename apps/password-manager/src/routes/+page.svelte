@@ -21,7 +21,11 @@ let notice = $state("");
 let signingOut = $state(false);
 
 onMount(() => {
-    void vaultStateModule.init();
+    if (vaultStateModule.state.status === "unlocked") {
+        void vaultStateModule.lockVault();
+    } else {
+        void vaultStateModule.init();
+    }
 });
 
 async function signOut() {
@@ -106,9 +110,9 @@ function showCreateVault() {
     vaultStateModule.state = { status: "create-vault" };
 }
 
-async function restored(identity: { id: string; name: string }) {
+async function restored(identity: VaultIdentity) {
     await vaultStateModule.showVaultSelector();
-    notice = `Restore verified: ${identity.name}. ID: ${identity.id}. Unlock it and check the data before discarding the backup.`;
+    notice = `Restore verified. ID: ${identity.id}. Unlock the vault and check the data before discarding the backup.`;
 }
 const title = $derived(vaultStateModule.state.status === "create-vault" ? "Create vault | Password Manager"
     : vaultStateModule.state.status === "unlock-vault" ? "Unlock vault | Password Manager"
@@ -148,7 +152,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                             <p class="text-sm font-medium text-muted-foreground">Existing vaults</p>
                             {#each vaultStateModule.state.vaults as identity (identity.id)}
                                 <button class="btn btn-secondary btn-md text-left" type="button" disabled={busy} onclick={() => selectVault(identity)}>
-                                    <span class="vault-name">{identity.name}</span>
+                                    <span class="vault-name">{identity.label}</span>
                                     <span class="block break-all text-xs">ID: {identity.id}</span>
                                 </button>
                             {/each}
@@ -231,7 +235,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
     {:else if vaultStateModule.state.status === "unlock-vault"}
         <Page width="narrow">
             <PageHeader
-                title="Unlock vault: {vaultStateModule.state.identity.name}"
+                title="Unlock vault: {vaultStateModule.state.identity.label}"
                 description="Vault ID: {vaultStateModule.state.identity.id}. Enter your master password to access your passwords."
             />
             <Card>

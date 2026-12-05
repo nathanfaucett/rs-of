@@ -1,21 +1,14 @@
 import * as v from "valibot";
-import { identityFields } from "./identity-fields";
 import {
-  type Card,
-  CardSchema,
   CustomFieldSchema,
-  type Identity,
-  IdentitySchema,
   type Login,
   LoginSchema,
   type Secret,
   type SecureNote,
   SecureNoteSchema,
-  type SshKey,
-  SshKeySchema,
 } from "./secret";
 
-export type EditableSecret = Login | SecureNote | Card | Identity | SshKey;
+export type EditableSecret = Login | SecureNote;
 export type EditableKind = EditableSecret["kind"];
 type CommonDraft = Pick<Login, "name" | "fields" | "favorite"> & {
   notes: string;
@@ -26,23 +19,10 @@ export type LoginDraft = CommonDraft &
     username: string;
   };
 export type SecureNoteDraft = CommonDraft & Pick<SecureNote, "kind" | "type">;
-const cardKeys = ["cardholderName", "brand", "number", "expMonth", "expYear", "code"] as const;
-export type CardDraft = CommonDraft & { kind: "card" } & Record<(typeof cardKeys)[number], string>;
-export type IdentityDraft = CommonDraft &
-  Pick<Identity, "kind"> &
-  Record<(typeof identityFields)[number][0], string>;
-export type SshKeyDraft = CommonDraft &
-  Pick<SshKey, "kind" | "privateKey"> & {
-    publicKey: string;
-    keyFingerprint: string;
-  };
-export type SecretDraft = LoginDraft | SecureNoteDraft | CardDraft | IdentityDraft | SshKeyDraft;
+export type SecretDraft = LoginDraft | SecureNoteDraft;
 
 export function createSecretDraft(record: Login | null): LoginDraft;
 export function createSecretDraft(record: SecureNote): SecureNoteDraft;
-export function createSecretDraft(record: Card): CardDraft;
-export function createSecretDraft(record: Identity): IdentityDraft;
-export function createSecretDraft(record: SshKey): SshKeyDraft;
 export function createSecretDraft(record: EditableSecret | null, kind?: EditableKind): SecretDraft;
 export function createSecretDraft(
   record: EditableSecret | null,
@@ -55,38 +35,8 @@ export function createSecretDraft(
     favorite: record?.favorite ?? false,
   };
   if ((record?.kind ?? kind) === "secureNote") {
-    return { ...common, kind: "secureNote", type: 0 };
-  }
-  if ((record?.kind ?? kind) === "card") {
-    const card = record?.kind === "card" ? record : null;
-    return {
-      ...common,
-      kind: "card",
-      cardholderName: card?.cardholderName ?? "",
-      brand: card?.brand ?? "",
-      number: card?.number ?? "",
-      expMonth: card?.expMonth ?? "",
-      expYear: card?.expYear ?? "",
-      code: card?.code ?? "",
-    };
-  }
-  if ((record?.kind ?? kind) === "identity") {
-    const identity = record?.kind === "identity" ? record : null;
-    return {
-      ...common,
-      kind: "identity",
-      ...Object.fromEntries(identityFields.map(([key]) => [key, identity?.[key] ?? ""])),
-    } as IdentityDraft;
-  }
-  if ((record?.kind ?? kind) === "sshKey") {
-    const key = record?.kind === "sshKey" ? record : null;
-    return {
-      ...common,
-      kind: "sshKey",
-      privateKey: key?.privateKey ?? "",
-      publicKey: key?.publicKey ?? "",
-      keyFingerprint: key?.keyFingerprint ?? "",
-    };
+    const note = record?.kind === "secureNote" ? record : null;
+    return { ...common, kind: "secureNote", type: note?.type ?? 0 };
   }
   const login = record?.kind === "login" ? record : null;
   return {
@@ -133,42 +83,6 @@ export function constructSecret(
     updatedAt: now,
   };
   if (draft.kind === "secureNote") return v.safeParse(SecureNoteSchema, common);
-  if (draft.kind === "card") {
-    const card = previous?.kind === "card" ? previous : null;
-    return v.safeParse(CardSchema, {
-      ...common,
-      ...Object.fromEntries(
-        cardKeys.map((key) => [
-          key,
-          card && draft[key] === (card[key] ?? "") ? card[key] : draft[key],
-        ])
-      ),
-    });
-  }
-  if (draft.kind === "identity") {
-    const identity = previous?.kind === "identity" ? previous : null;
-    return v.safeParse(IdentitySchema, {
-      ...common,
-      ...Object.fromEntries(
-        identityFields.map(([key]) => [
-          key,
-          identity && draft[key] === (identity[key] ?? "") ? identity[key] : draft[key],
-        ])
-      ),
-    });
-  }
-  if (draft.kind === "sshKey") {
-    const key = previous?.kind === "sshKey" ? previous : null;
-    return v.safeParse(SshKeySchema, {
-      ...common,
-      ...Object.fromEntries(
-        (["publicKey", "keyFingerprint"] as const).map((field) => [
-          field,
-          key && draft[field] === (key[field] ?? "") ? key[field] : draft[field],
-        ])
-      ),
-    });
-  }
   const login = previous?.kind === "login" ? previous : null;
   return v.safeParse(LoginSchema, {
     ...common,

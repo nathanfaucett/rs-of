@@ -1,10 +1,10 @@
 import type { Client, Row } from "@ofsdk/sql";
 
-import { dbParam, dbParams, parseVaultRow, type VaultRow } from "./schema";
+import { dbParam, dbParams, parseVaultRow, type VaultRow } from "./vault-format";
 
 export interface VaultIdentity {
   id: string;
-  name: string;
+  label: "Encrypted vault";
   status: "ready";
 }
 
@@ -25,12 +25,12 @@ export class VaultRegistry {
    */
   async listVaultIdentities(): Promise<VaultIdentity[]> {
     const results = await this.client.execute(
-      `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults`,
+      `SELECT id, salt, iv, created_at, authentication, status FROM vaults`,
       (row: Row) => {
         const vault = parseVaultRow(row);
         return {
           id: vault.id,
-          name: vault.name,
+          label: "Encrypted vault" as const,
           status: "ready" as const,
         };
       }
@@ -44,12 +44,12 @@ export class VaultRegistry {
    */
   async findVault(id: string): Promise<VaultIdentity> {
     const results = await this.client.execute(
-      `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
+      `SELECT id, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
       (row: Row) => {
         const vault = parseVaultRow(row);
         return {
           id: vault.id,
-          name: vault.name,
+          label: "Encrypted vault" as const,
           status: "ready" as const,
         };
       },
@@ -64,21 +64,16 @@ export class VaultRegistry {
    * Inserts into vaults table with status='ready'.
    * No pending state - vault creation is atomic.
    */
-  async reserveVault(
-    name: string,
-    salt: string,
-    iv: string,
-    authentication: string
-  ): Promise<VaultIdentity> {
+  async reserveVault(salt: string, iv: string, authentication: string): Promise<VaultIdentity> {
     const id = crypto.randomUUID();
     const createdAt = new Date().toISOString();
 
     await this.client.executeRaw(
-      `INSERT INTO vaults (id, name, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, ?, 'ready')`,
-      dbParams(id, name, salt, iv, createdAt, authentication)
+      `INSERT INTO vaults (id, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, 'ready')`,
+      dbParams(id, salt, iv, createdAt, authentication)
     );
 
-    return { id, name, status: "ready" };
+    return { id, label: "Encrypted vault", status: "ready" };
   }
 
   /**
@@ -105,7 +100,7 @@ export class VaultRegistry {
    */
   async getVaultMeta(id: string): Promise<VaultRow | null> {
     const results = await this.client.execute(
-      `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
+      `SELECT id, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
       (row: Row) => parseVaultRow(row),
       [dbParam(id)]
     );

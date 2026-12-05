@@ -1,10 +1,9 @@
 import { Database } from "@ofsdk/sql";
 import { expect, it } from "vitest";
 import { createEncryptedVault, unlockEncryptedVault } from "./encrypted-vault";
-import { vaultHistoryRecords } from "./history-records";
 import type { Secret } from "./secrets/secret";
-import { dbParam, parseText } from "./storage/schema";
 import { initializeVaultDatabase } from "./storage/shared-database";
+import { dbParam, parseText, vaultHistoryRecords } from "./storage/vault-format";
 import { localDatabase } from "./vault";
 
 it("stages independent same-name Vaults with their original encrypted records and deletions", async () => {

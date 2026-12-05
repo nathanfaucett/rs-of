@@ -47,7 +47,7 @@ export async function passwordManagerWhileWaiting(
   await expect(page).toHaveURL(`${origin}/vault`);
   await expect(page.getByText(localRecord, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Lock vault" }).click();
-  const vault = page.getByRole("button", { name: new RegExp(localVault) });
+  const vault = page.getByRole("button", { name: /Encrypted vault/ });
   await expect(vault).toBeVisible();
   const vaultId = (await vault.innerText()).split("ID: ")[1]?.trim();
   expect(vaultId).toEqual(expect.stringMatching(/^[a-f0-9-]+$/));

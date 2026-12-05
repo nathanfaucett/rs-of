@@ -29,7 +29,7 @@ export function searchItems(records: readonly Secret[], search: ItemSearch): Sec
         return false;
       if (!text) return true;
       const values = [record.name, record.notes, ...record.fields.map((field) => field.name)];
-      if (record.kind === "login" || record.kind === "identity") values.push(record.username);
+      if (record.kind === "login") values.push(record.username);
       if (record.kind === "login") values.push(...record.uris.map((uri) => uri.uri));
       return values.some((value) => value != null && normalize(value).includes(text));
     })

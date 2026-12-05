@@ -1,5 +1,5 @@
 <script lang="ts">
-import { CreditCard, FolderKanban, Funnel, Grid, HardDrive, IdCard, Key, Star, X } from "@lucide/svelte";
+import { FolderKanban, Funnel, Grid, HardDrive, Key, Star, X } from "@lucide/svelte";
 import type { ItemSort, ItemTypeFilter } from "$lib/vault/secrets/search";
 
 interface Props {
@@ -33,10 +33,7 @@ let {
 const typeFilters = $derived<{ value: ItemTypeFilter; label: string; icon: typeof Grid }[]>([
 	{ value: "all", label: "All types", icon: Grid },
 	{ value: "login", label: "Logins", icon: Key },
-	{ value: "secureNote", label: "Secure notes", icon: HardDrive },
-	{ value: "card", label: "Cards", icon: CreditCard },
-	{ value: "identity", label: "Identities", icon: IdCard },
-	{ value: "sshKey", label: "SSH keys", icon: HardDrive }
+	{ value: "secureNote", label: "Secure notes", icon: HardDrive }
 ]);
 
 const sortOptions = $derived([

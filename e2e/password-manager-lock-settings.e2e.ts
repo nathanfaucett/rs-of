@@ -5,7 +5,7 @@ const name = "Lock settings test vault";
 const password = "synthetic-lock-settings-password";
 
 function vaultButton(page: Page) {
-  return page.getByRole("button", { name: new RegExp(`^${name}`) });
+  return page.getByRole("button", { name: /Encrypted vault/ });
 }
 
 async function createVault(page: Page) {

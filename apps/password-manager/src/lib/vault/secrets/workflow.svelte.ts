@@ -3,14 +3,7 @@ import * as v from "valibot";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { type Folder, StaleItemMutationError } from "../folder";
-import {
-  CardSchema,
-  IdentitySchema,
-  LoginSchema,
-  type Secret,
-  SecureNoteSchema,
-  SshKeySchema,
-} from "./secret";
+import { LoginSchema, type Secret, SecretSchema, SecureNoteSchema } from "./secret";
 
 import {
   constructSecret,
@@ -121,13 +114,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     const record = value
       ? value.kind === "login"
         ? v.parse(v.object(LoginSchema.entries), value)
-        : value.kind === "card"
-          ? v.parse(v.object(CardSchema.entries), value)
-          : value.kind === "identity"
-            ? v.parse(v.object(IdentitySchema.entries), value)
-            : value.kind === "sshKey"
-              ? v.parse(v.object(SshKeySchema.entries), value)
-              : v.parse(v.object(SecureNoteSchema.entries), value)
+        : v.parse(v.object(SecureNoteSchema.entries), value)
       : null;
     selectedId = record?.id ?? null;
     const draft = createSecretDraft(record, kind);
@@ -197,11 +184,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
         );
       if (!active) return;
       const stored = items.find((record) => record.id === current.id);
-      if (
-        action === "purge"
-          ? stored !== undefined
-          : JSON.stringify(stored) !== JSON.stringify(expected)
-      )
+      if (action === "purge" ? stored !== undefined : !expected || !sameSecret(stored, expected))
         throw new UnacknowledgedStorageWriteError();
       notice =
         action === "trash"
@@ -340,13 +323,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
         error =
           draft.kind === "login"
             ? "Invalid Login: A name is required; check the fields."
-            : draft.kind === "card"
-              ? "Invalid Card: A name is required; check the fields."
-              : draft.kind === "identity"
-                ? "Invalid Identity: A name is required; check the fields."
-                : draft.kind === "sshKey"
-                  ? "Invalid SSH Key: A name and nonblank private key are required; check the fields."
-                  : "Invalid Secure Note: A name is required; check the fields.";
+            : "Invalid Secure Note: A name is required; check the fields.";
         return false;
       }
       busy = true;
@@ -359,8 +336,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
             "Write outcome could not be reconciled. Refresh and verify before retrying."
           );
         const stored = items.find((record) => record.id === value.id);
-        if (JSON.stringify(stored) !== JSON.stringify(value))
-          throw new UnacknowledgedStorageWriteError();
+        if (!sameSecret(stored, value)) throw new UnacknowledgedStorageWriteError();
         if (!active) return false;
         editor = null;
         selectedId = value.id;
@@ -403,6 +379,13 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     deletePermanently: (value: Secret) => changeTrash(value, "purge"),
     dispose,
   };
+}
+
+function sameSecret(left: Secret | undefined, right: Secret): boolean {
+  return (
+    left !== undefined &&
+    JSON.stringify(v.parse(SecretSchema, left)) === JSON.stringify(v.parse(SecretSchema, right))
+  );
 }
 
 function message(cause: unknown): string {

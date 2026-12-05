@@ -188,7 +188,9 @@ async function launchNode(root: string) {
   await writeFile(
     resolve(data, "device.yaml"),
     `replica_root: ${JSON.stringify(replicas)}\n`,
-    { mode: 0o600 },
+    {
+      mode: 0o600,
+    },
   );
   const env = { ...process.env };
   for (const name of Object.keys(env)) {
@@ -436,6 +438,8 @@ nodeTest(
     const pmPage = await browser.newPage();
     await disableWebLocks(pmPage);
     const vaultId = await passwordManagerWhileWaiting(pmPage, pm, base, app);
+    if (!vaultId)
+      throw new Error("Password Manager did not expose the new vault ID");
     const nodeCode = await choose(page, node, "create");
     await expect(
       page.getByLabel("Administrator username", { exact: true }),
@@ -522,7 +526,10 @@ nodeTest(
     await expect(page).toHaveURL(`${app}/signin`, { timeout: 60_000 });
     expect(streams).toBe(1);
     expect(snapshots).toBeLessThanOrEqual(2);
-    expect((await readdir(data)).sort()).toEqual(["device.yaml", "unified.redb"]);
+    expect((await readdir(data)).sort()).toEqual([
+      "device.yaml",
+      "unified.redb",
+    ]);
     expect(await descriptor(page, base)).toEqual({
       state: "ready",
       idp,
@@ -674,7 +681,7 @@ nodeTest(
     const pmSession = await passwordManagerSignin(pmPage, auth);
     const owner = installationOwner(base, ca);
     const read = await owner.exchange(pmSession, "storage:databases", "read");
-    const lookup = `${storage}/databases/by-creation-key?creation_key=password-manager-v1`;
+    const lookup = `${storage}/databases/by-creation-key?creation_key=password-manager-v2`;
     let resourceId = "";
     await expect
       .poll(async () => {
@@ -689,8 +696,39 @@ nodeTest(
       });
     const remote = () =>
       query("SELECT vault_id, ciphertext, nonce FROM secrets ORDER BY id");
+    const remoteVaults = () => query("SELECT * FROM vaults ORDER BY id");
+    const readVaultIds = async () => {
+      const response = await query("SELECT id FROM vaults ORDER BY id");
+      const result = (
+        JSON.parse(response.body) as {
+          results: { rows: { value: string }[][] }[];
+        }
+      ).results[0];
+      return (result?.rows ?? []).flatMap((row) =>
+        row[0] ? [row[0].value] : [],
+      );
+    };
     await expect.poll(async () => (await remote()).status).toBe(200);
     const saved = await remote();
+    const catalog = await owner.call(lookup, read);
+    expect(catalog.status, catalog.body).toBe(200);
+    const savedVaults = await remoteVaults();
+    expect(savedVaults.status, savedVaults.body).toBe(200);
+    const vaultRows =
+      (JSON.parse(savedVaults.body) as { results: { rows: unknown[][] }[] })
+        .results[0]?.rows ?? [];
+    expect(vaultRows).toHaveLength(1);
+    expect(vaultRows[0]).toHaveLength(6);
+    for (const plaintext of [
+      localVault,
+      localRecord,
+      localSecret,
+      masterPassword,
+    ]) {
+      expect(catalog.body).not.toContain(plaintext);
+      expect(saved.body).not.toContain(plaintext);
+      expect(savedVaults.body).not.toContain(plaintext);
+    }
     expect(await readdir(data)).not.toContain("sync-staging");
     const replicaEntries = await readdir(resolve(node.replicas, "databases"), {
       recursive: true,
@@ -705,13 +743,11 @@ nodeTest(
         { type: "text", value: expect.stringMatching(/^[A-Za-z0-9+/]{16}$/) },
       ],
     ]);
-    for (const plaintext of [localRecord, localSecret, masterPassword])
-      expect(saved.body).not.toContain(plaintext);
 
     const complete = (page: Page) =>
       page.getByText("Sync status: Synced", { exact: true });
-    const unlock = async (page: Page, name = localVault) => {
-      await page.getByRole("button", { name: new RegExp(name) }).click();
+    const unlock = async (page: Page, id = vaultId) => {
+      await page.getByRole("button", { name: new RegExp(id) }).click();
       await page
         .getByLabel("Master password", { exact: true })
         .fill(masterPassword);
@@ -726,9 +762,19 @@ nodeTest(
       }),
     ).toHaveCount(0);
     expect((await remote()).body).toBe(saved.body);
-    const vault = pmPage.getByRole("button", { name: new RegExp(localVault) });
-    await expect(vault).toContainText(`ID: ${vaultId}`);
+    const vault = pmPage.getByRole("button", { name: new RegExp(vaultId) });
+    await expect(vault).toContainText("Encrypted vault");
+    await expect(vault).not.toContainText(localVault);
+    await expect(pmPage.getByText(localVault, { exact: true })).toHaveCount(0);
     await unlock(pmPage);
+    await expect(
+      pmPage
+        .getByRole("navigation", { name: "Main navigation" })
+        .getByRole("heading", {
+          name: localVault,
+          exact: true,
+        }),
+    ).toBeVisible();
     await expect(
       pmPage
         .getByRole("navigation", { name: "Main navigation" })
@@ -848,20 +894,31 @@ nodeTest(
     await independent.getByRole("button", { name: "Lock vault" }).click();
     const independentSession = await passwordManagerSignin(independent, auth);
     await expect(complete(independent)).toBeVisible();
-    for (const name of [otherVault, localVault]) {
-      await unlock(independent, name);
+    await expect.poll(async () => (await readVaultIds()).length).toBe(2);
+    const otherVaultId = (await readVaultIds()).find((id) => id !== vaultId);
+    if (!otherVaultId) throw new Error("Missing independent vault ID");
+    for (const id of [otherVaultId, vaultId]) {
+      await unlock(independent, id);
       await independent.getByRole("button", { name: "Lock vault" }).click();
     }
     const afterMerge = await remote();
     expect(afterMerge.status, afterMerge.body).toBe(200);
     expect(JSON.parse(afterMerge.body).results[0].rows).toHaveLength(1);
-    const merged = await query("SELECT name FROM vaults ORDER BY name");
+    const merged = await query("SELECT * FROM vaults ORDER BY id");
     expect(merged.status, merged.body).toBe(200);
-    expect(JSON.parse(merged.body).results[0].rows).toEqual(
-      [otherVault, localVault]
-        .sort()
-        .map((name) => [{ type: "text", value: name }]),
-    );
+    const mergedRows =
+      (JSON.parse(merged.body) as { results: { rows: unknown[][] }[] })
+        .results[0]?.rows ?? [];
+    expect(mergedRows).toHaveLength(2);
+    expect(mergedRows.every((row) => row.length === 6)).toBe(true);
+    for (const plaintext of [
+      otherVault,
+      localVault,
+      localRecord,
+      localSecret,
+      masterPassword,
+    ])
+      expect(merged.body).not.toContain(plaintext);
     const peerTab = await independentContext.newPage();
     await disableWebLocks(peerTab);
     await peerTab.goto(pm);
@@ -891,7 +948,7 @@ nodeTest(
       independent.getByRole("link", { name: "Sign in to sync" }),
     ).toBeVisible();
     await expect(
-      independent.getByRole("button", { name: new RegExp(otherVault) }),
+      independent.getByRole("button", { name: new RegExp(otherVaultId) }),
     ).toBeVisible();
     await expect.poll(() => cancelled).toBe(true);
     await peerTab.close();
@@ -917,7 +974,7 @@ nodeTest(
     );
     await expect(complete(independent)).toBeVisible();
     await expect(
-      independent.getByRole("button", { name: new RegExp(otherVault) }),
+      independent.getByRole("button", { name: new RegExp(otherVaultId) }),
     ).toBeVisible();
     const secondRead = await owner.exchange(
       second,
@@ -926,7 +983,7 @@ nodeTest(
     );
     const secondResource = await owner.json<{ id: string }>(lookup, secondRead);
     expect(secondResource.id).not.toBe(resourceId);
-    expect((await query("SELECT name FROM vaults ORDER BY name")).body).toBe(
+    expect((await query("SELECT * FROM vaults ORDER BY id")).body).toBe(
       merged.body,
     );
     const secondRows = await owner.json<{ results: { rows: unknown[] }[] }>(
@@ -934,9 +991,7 @@ nodeTest(
       secondRead,
       "POST",
       {
-        statements: [
-          { sql: "SELECT name FROM vaults ORDER BY name", params: [] },
-        ],
+        statements: [{ sql: "SELECT * FROM vaults ORDER BY id", params: [] }],
       },
     );
     expect(secondRows.results[0]?.rows).toEqual(
@@ -1362,7 +1417,7 @@ nodeTest(
       pmPage.getByText("Sync status: Synced", { exact: true }),
     ).toBeVisible();
     await expect(
-      pmPage.getByRole("button", { name: new RegExp(localVault) }),
+      pmPage.getByRole("button", { name: /Encrypted vault/ }),
     ).toBeVisible();
   },
 );

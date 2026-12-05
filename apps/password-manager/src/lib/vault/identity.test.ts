@@ -1,11 +1,111 @@
 // @vitest-environment playwright
+import { Database } from "@ofsdk/sql";
 import { afterEach, assert, expect, it } from "vitest";
 import { clearStorage, getStorageClient, secureNote } from "../../test/utils";
-import { dbParam, parseOptionalText } from "./storage/schema";
+import { openSharedDatabase, SHARED_DB_NAME } from "./storage/shared-database";
+import { dbParam, parseOptionalText, parseText } from "./storage/vault-format";
 import { createVault, listVaults, unlockVault } from "./vault";
 
 afterEach(async () => {
   await clearStorage();
+});
+
+it("uses a v2 database and keeps vault names inside the authenticated envelope", async () => {
+  const name = "Private v2 vault label";
+  const password = "v2-only-master-password";
+  const vault = await createVault(password, name);
+  const id = vault.id;
+  expect(SHARED_DB_NAME).toBe("password-manager-v2");
+  expect(vault.name).toBe(name);
+  await vault.close();
+
+  const database = await openSharedDatabase();
+  const client = database.client();
+  try {
+    const fields = await client.execute(
+      "SELECT name FROM table_fields WHERE table = 'vaults' ORDER BY position",
+      (row) => parseText(row, "name")
+    );
+    expect(fields).not.toContain("name");
+    const rows = await client.execute(
+      "SELECT authentication FROM vaults WHERE id = ?",
+      (row) => parseOptionalText(row, "authentication"),
+      [dbParam(id)]
+    );
+    const authentication = rows[0];
+    assert(authentication);
+    expect(authentication).not.toContain(name);
+    expect(JSON.parse(authentication)).toMatchObject({ version: 2 });
+  } finally {
+    client.close();
+    database.close();
+  }
+
+  const entries = await listVaults();
+  expect(entries).toContainEqual({ id, label: "Encrypted vault", status: "ready" });
+  expect(JSON.stringify(entries)).not.toContain(name);
+  const reopened = await unlockVault(password, id);
+  try {
+    expect(reopened.name).toBe(name);
+  } finally {
+    await reopened.close();
+  }
+});
+
+it("does not read or change the v1 local database when opening v2", async () => {
+  const legacyName = "password-manager-v1";
+  const deleteLegacyDatabase = () =>
+    new Promise<void>((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(`ofdb:sql:${legacyName}`);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error("The v1 test fixture database is still open"));
+    });
+  await deleteLegacyDatabase();
+  try {
+    const legacy = await Database.open(legacyName);
+    const legacyClient = legacy.client();
+    let before: unknown;
+    try {
+      await legacyClient.executeRaw(`
+        CREATE TABLE vaults (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+        CREATE TABLE secrets (id TEXT PRIMARY KEY, vault_id TEXT NOT NULL, ciphertext TEXT NOT NULL);
+        INSERT INTO vaults VALUES ('12345678-1234-4234-8234-123456789abc', 'v1 fixture label');
+        INSERT INTO secrets VALUES ('v1-secret', '12345678-1234-4234-8234-123456789abc', 'v1 ciphertext');
+      `);
+      before = {
+        vaults: await legacyClient.executeRaw("SELECT * FROM vaults"),
+        secrets: await legacyClient.executeRaw("SELECT * FROM secrets"),
+        revision: Array.from(await legacy.historyRevision()),
+      };
+    } finally {
+      legacyClient.close();
+      legacy.close();
+    }
+
+    const vault = await createVault("v2-only-password", "New v2 vault");
+    const vaultId = vault.id;
+    await vault.close();
+    expect(SHARED_DB_NAME).toBe("password-manager-v2");
+    expect(await listVaults()).toEqual([
+      { id: vaultId, label: "Encrypted vault", status: "ready" },
+    ]);
+
+    const reopenedLegacy = await Database.open(legacyName);
+    const reopenedClient = reopenedLegacy.client();
+    try {
+      expect({
+        vaults: await reopenedClient.executeRaw("SELECT * FROM vaults"),
+        secrets: await reopenedClient.executeRaw("SELECT * FROM secrets"),
+        revision: Array.from(await reopenedLegacy.historyRevision()),
+      }).toEqual(before);
+    } finally {
+      reopenedClient.close();
+      reopenedLegacy.close();
+    }
+  } finally {
+    await deleteLegacyDatabase();
+  }
 });
 
 it("keeps colliding display names and duplicate names isolated across reopen", async () => {
@@ -29,9 +129,11 @@ it("keeps colliding display names and duplicate names isolated across reopen", a
   for (const [index, id] of ids.entries()) {
     const name = names[index];
     assert(name);
-    expect(entries).toContainEqual(expect.objectContaining({ id, name: name.trim() }));
+    expect(entries).toContainEqual({ id, label: "Encrypted vault", status: "ready" });
+    expect(JSON.stringify(entries)).not.toContain(name.trim());
     const vault = await unlockVault(`password-${index}`, id);
     try {
+      expect(vault.name).toBe(name.trim());
       const records = await vault.loadSecrets();
       expect(records).toHaveLength(1);
       assert(records[0]);
@@ -111,7 +213,7 @@ it("fails closed on malformed authentication", async () => {
       "not-json",
       "null",
       "{}",
-      JSON.stringify({ ...proof, version: 2 }),
+      JSON.stringify({ ...proof, version: 1 }),
       JSON.stringify({ ...proof, nonce: "!" }),
       JSON.stringify({ ...proof, ciphertext: "AA==" }),
       JSON.stringify({

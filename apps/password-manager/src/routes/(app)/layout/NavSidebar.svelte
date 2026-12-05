@@ -20,6 +20,7 @@ const destinations = [
 ] as const;
 const currentView = $derived(page.url.pathname.split("/")[1] || "vault");
 const isUnlocked = $derived(vaultStateModule.vaultData !== null);
+const vaultName = $derived(vaultStateModule.vaultData?.vault.name ?? "Password Manager");
 
 let collapsed = $state(false);
 let drawerOpen = $state(false);
@@ -101,11 +102,11 @@ function wrapDrawerTab(event: KeyboardEvent) {
 {#snippet navigation(compact: boolean, mobile: boolean)}
 	<div class="flex h-16 items-center justify-between gap-2 px-4 border-b border-line shrink-0">
 		{#if compact}
-			<span class="text-lg font-semibold text-ink" aria-hidden="true">PM</span>
+			<span class="text-lg font-semibold text-ink" aria-hidden="true" title={vaultName}>PM</span>
 		{:else if mobile}
-			<h2 class="text-lg font-semibold text-ink truncate">Password Manager</h2>
+			<h2 class="text-lg font-semibold text-ink truncate">{vaultName}</h2>
 		{:else}
-			<h1 class="text-lg font-semibold text-ink truncate">Password Manager</h1>
+			<h1 class="text-lg font-semibold text-ink truncate">{vaultName}</h1>
 		{/if}
 		{#if mobile}
 			<button class="btn btn-ghost btn-md shrink-0" type="button" aria-label="Close navigation" onclick={closeDrawer}>

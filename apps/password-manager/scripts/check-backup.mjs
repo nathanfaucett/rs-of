@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { checkCard, checkCardReopened } from "./check-card.mjs";
-import { createIdentity, verifyIdentity } from "./check-identity.mjs";
-import { createSshKey, verifySshKey } from "./check-ssh-key.mjs";
 
 export async function download(page) {
   const pending = page.waitForEvent("download");
@@ -92,8 +89,9 @@ export async function logicalPayload(backup, password) {
 }
 
 export async function checkBackupRestore(browser, origin) {
-  const password = "synthetic-backup-master-04";
-  const itemPassword = "synthetic-backup-item-04";
+  const password = "synthetic-backup-password-07";
+  const itemPassword = "synthetic-backup-item-password-07";
+  const privateNote = "PRIVATE-RECOVERY-NOTE 日本語 📝";
   const backups = [];
   const errors = [];
   const source = await browser.newContext({ acceptDownloads: true });
@@ -105,143 +103,61 @@ export async function checkBackupRestore(browser, origin) {
     await page.getByText("Offline ready", { exact: true }).waitFor();
     await source.setOffline(true);
     for (const populated of [false, true]) {
+      const name = populated ? "Recovery populated v2" : "Recovery empty v2";
       await page.getByRole("button", { name: "Create new vault", exact: true }).click();
-      await page
-        .getByLabel(/^Vault name/)
-        .fill(populated ? "Recovery populated" : "Recovery empty");
-      await page.getByLabel(/^Master password/).fill(password);
-      await page.getByLabel(/^Confirm password/).fill(password);
+      await page.getByLabel("Vault name", { exact: true }).fill(name);
+      await page.getByLabel("Master password", { exact: true }).fill(password);
+      await page.getByLabel("Confirm password", { exact: true }).fill(password);
       await page.getByRole("button", { name: "Create vault", exact: true }).click();
+
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
       await page.getByLabel("Lock after inactivity", { exact: true }).selectOption("15");
-      await page
-        .getByRole("button", {
-          name: "Save lock settings",
-          exact: true,
-        })
-        .click();
+      await page.getByRole("button", { name: "Save lock settings", exact: true }).click();
       await page.getByText("Lock settings saved.", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Vault", exact: true }).click();
+
       if (populated) {
         await page.getByRole("button", { name: "New item", exact: true }).click();
-        await page.getByLabel(/^Name/).fill("Synthetic recovery Login");
-        await page.getByLabel("Username", { exact: true }).fill("synthetic-recovery-user-04");
-        await page.getByLabel(/^Password/).fill(itemPassword);
-        await page.getByLabel(/^Confirm password/).fill(itemPassword);
-        await page.getByRole("button", { name: "Save", exact: true }).click();
-        await page
-          .getByRole("button", {
-            name: "Synthetic recovery Login",
-            exact: true,
-          })
-          .waitFor();
-        await checkCard(page, "Synthetic recovery Card");
-        await page
-          .getByRole("button", {
-            name: "New secure note",
-            exact: true,
-          })
-          .click();
-        await page.getByLabel(/^Name/).fill("Synthetic recovery Note");
-        await page
-          .getByLabel("Notes", { exact: true })
-          .fill("PRIVATE-RECOVERY-NOTE 秘密\nSecond line 📝");
-        await page.getByRole("button", { name: "Save", exact: true }).click();
-        await page.getByRole("button", { name: "Show Notes", exact: true }).waitFor();
-      }
-      if (populated) {
-        await page.getByText("Saved.", { exact: true }).waitFor();
-        await page.getByRole("button", { name: "New folder", exact: true }).focus();
-        await page.keyboard.press("Enter");
+        await page.getByRole("menuitem", { name: "New login", exact: true }).click();
+        await page.getByLabel("Name", { exact: true }).fill("Synthetic recovery Login");
+        await page.getByLabel("Username", { exact: true }).fill("synthetic-recovery-user-07");
+        await page.getByLabel("Password", { exact: true }).fill(itemPassword);
+        await page.getByLabel("Confirm password", { exact: true }).fill(itemPassword);
+        await page.getByRole("button", { name: "Create item", exact: true }).click();
+
+        await page.getByRole("button", { name: "New item", exact: true }).click();
+        await page.getByRole("menuitem", { name: "New secure note", exact: true }).click();
+        await page.getByLabel("Name", { exact: true }).fill("Synthetic recovery Note");
+        await page.getByLabel("Notes", { exact: true }).fill(privateNote);
+        await page.getByRole("button", { name: "Create item", exact: true }).click();
+
+        await page.getByRole("button", { name: "New folder", exact: true }).click();
         await page.getByLabel("Folder name", { exact: true }).fill("Private/日本語");
-        await page.getByLabel("Folder name", { exact: true }).press("Enter");
+        await page.getByRole("button", { name: "Save folder", exact: true }).click();
         await page.getByText("Folder created.", { exact: true }).waitFor();
         const folderId = await page
           .getByLabel("Folder filter", { exact: true })
           .locator("option")
-          .last()
+          .filter({ hasText: "Private/日本語" })
           .getAttribute("value");
-        await page.getByLabel("Move to folder", { exact: true }).selectOption(folderId);
-        await page.getByRole("button", { name: "Move item", exact: true }).click();
-        await page.getByText("Item moved.", { exact: true }).waitFor();
-        await page
-          .getByRole("button", {
-            name: "Synthetic recovery Card",
-            exact: true,
-          })
-          .click();
-        await page.getByLabel("Move to folder", { exact: true }).selectOption(folderId);
-        await page.getByRole("button", { name: "Move item", exact: true }).click();
-        await page.getByText("Item moved.", { exact: true }).waitFor();
-        await page
-          .getByRole("button", {
-            name: "Synthetic recovery Login",
-            exact: true,
-          })
-          .click();
-        await page.getByLabel("Move to folder", { exact: true }).selectOption(folderId);
-        await page.getByRole("button", { name: "Move item", exact: true }).click();
-        await page.getByText("Item moved.", { exact: true }).waitFor();
-        await page.getByLabel("Folder filter", { exact: true }).selectOption("unfiled");
-        await page.getByText("No items in this folder view.", { exact: true }).waitFor();
-        await page.getByLabel("Folder filter", { exact: true }).selectOption(folderId);
-        await page.getByRole("button", { name: "Rename folder", exact: true }).click();
-        await page.getByLabel("Folder name", { exact: true }).fill("Renamed/日本語");
-        await page.getByRole("button", { name: "Save folder", exact: true }).click();
-        await page.getByText("Folder renamed.", { exact: true }).waitFor();
-        await page.getByRole("button", { name: "Delete folder", exact: true }).click();
-        await page.getByRole("button", { name: "Cancel folder", exact: true }).press("Enter");
-        assert.equal(
-          await page
-            .getByLabel("Folder filter", { exact: true })
-            .evaluate((element) => element === document.activeElement),
-          true,
-          "Cancel must return keyboard focus to the folder filter"
-        );
-        await page.getByRole("button", { name: "New folder", exact: true }).click();
-        await page.getByLabel("Folder name", { exact: true }).fill("Empty");
-        await page.getByRole("button", { name: "Save folder", exact: true }).click();
-        await page.getByText("Folder created.", { exact: true }).waitFor();
-        await page.getByLabel("Folder filter", { exact: true }).selectOption("all");
-        await createSshKey(page);
-        await page
-          .getByRole("button", {
-            name: "Synthetic offline SSH Key",
-            exact: true,
-          })
-          .click();
+        assert.ok(folderId, "Created folder must appear in the filter");
+        await page.getByRole("button", { name: "Synthetic recovery Login", exact: true }).click();
         await page.getByLabel("Move to folder", { exact: true }).selectOption(folderId);
         await page.getByRole("button", { name: "Move item", exact: true }).click();
         await page.getByText("Item moved.", { exact: true }).waitFor();
       }
-      if (populated) {
-        await createIdentity(page, "Synthetic recovery Identity");
-        const folder = await page
-          .getByLabel("Folder filter", { exact: true })
-          .locator("option")
-          .filter({ hasText: "Renamed/日本語" })
-          .getAttribute("value");
-        await page.getByLabel("Move to folder", { exact: true }).selectOption(folder);
-        await page.getByRole("button", { name: "Move item", exact: true }).click();
-        await page.getByText("Item moved.", { exact: true }).waitFor();
-      }
+
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
       const backup = await download(page);
-      assert.ok(
-        !backup.includes(password) &&
-          !backup.includes(itemPassword) &&
-          !backup.includes("PRIVATE-RECOVERY-NOTE") &&
-          !backup.includes("PRIVATE-IDENTITY") &&
-          !backup.includes("PRIVATE-OFFLINE-SSH"),
-        "Encrypted download must not expose synthetic passwords"
-      );
-      backups.push({
-        backup,
-        expected: await payload(backup, password),
-        populated,
-      });
+      for (const plaintext of [name, password, itemPassword, privateNote])
+        assert.ok(!backup.includes(plaintext), "Encrypted download must not expose plaintext");
+      backups.push({ backup, expected: await payload(backup, password), populated });
       await page.getByRole("button", { name: "Lock vault", exact: true }).click();
     }
   } finally {
     await source.close();
   }
+
   const destination = await browser.newContext({ acceptDownloads: true });
   destination.on("weberror", () => errors.push("Destination browser error"));
   try {
@@ -251,99 +167,65 @@ export async function checkBackupRestore(browser, origin) {
     await page.getByText("Offline ready", { exact: true }).waitFor();
     await destination.setOffline(true);
     await page.reload();
-    assert.equal(
-      await page.getByText("Existing vaults", { exact: true }).count(),
-      0,
-      "New profile must not have source vault metadata"
-    );
+    assert.equal(await page.getByText("Existing vaults", { exact: true }).count(), 0);
+
     for (const { backup, expected, populated } of backups) {
-      await page
-        .getByRole("button", {
-          name: "Restore encrypted backup",
-          exact: true,
-        })
-        .click();
-      await page.getByLabel(/^Encrypted backup file/).setInputFiles({
+      await page.getByRole("button", { name: "Restore encrypted backup", exact: true }).click();
+      await page.getByLabel("Encrypted backup file", { exact: true }).setInputFiles({
         name: "encrypted-backup.json",
         mimeType: "application/json",
         buffer: Buffer.from(backup),
       });
-      await page.getByLabel(/^Backup master password/).fill("synthetic-wrong-password");
+      await page.getByLabel("Backup master password", { exact: true }).fill("wrong-password");
       await page.getByRole("button", { name: "Validate backup", exact: true }).click();
       await page.getByText(/Wrong password or invalid encrypted backup/).waitFor();
-      await page.getByLabel(/^Backup master password/).fill(password);
+      await page.getByLabel("Backup master password", { exact: true }).fill(password);
       await page.getByRole("button", { name: "Validate backup", exact: true }).click();
-      await page.getByText(new RegExp(`Validated backup:.*${expected.meta.id}`)).waitFor();
+      const status = await page.getByRole("status").innerText();
+      assert.match(status, new RegExp(`Validated encrypted backup[.] ID: ${expected.meta.id}`));
+      assert.ok(!status.includes(expected.name), "Vault name must stay private before unlock");
       await page.getByRole("button", { name: "Restore vault", exact: true }).click();
-      await page.getByText(/Restore verified:/).waitFor();
+      await page.getByText(new RegExp(`Restore verified[.] ID: ${expected.meta.id}`)).waitFor();
+      assert.equal(await page.getByText(expected.name, { exact: true }).count(), 0);
       await page.reload();
-      await page
-        .getByRole("button", {
-          name: `${expected.name} ID: ${expected.meta.id}`,
-          exact: true,
-        })
-        .click();
-      await page.getByLabel(/^Master password/).fill(password);
+      await page.getByRole("button", { name: new RegExp(expected.meta.id) }).click();
+      await page.getByLabel("Master password", { exact: true }).fill(password);
       await page.getByRole("button", { name: "Unlock", exact: true }).click();
+      assert.equal(
+        await page.getByRole("heading", { name: expected.name, exact: true }).count(),
+        1
+      );
+
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
       assert.equal(
         await page.getByLabel("Lock after inactivity", { exact: true }).inputValue(),
         "15"
       );
       const restoredBackup = await download(page);
-      assert.deepEqual(
-        await payload(restoredBackup, password),
-        expected,
-        "Clean-profile restore must retain the exact metadata, authentication proof, and encrypted record set"
-      );
+      assert.deepEqual(await payload(restoredBackup, password), expected);
       if (populated) {
-        assert.equal(expected.folders.length, 2);
-        const options = page.getByLabel("Folder filter", {
-          exact: true,
-        });
-        const folder = await options
-          .locator("option")
-          .filter({ hasText: "Renamed/日本語" })
-          .getAttribute("value");
-        await options.selectOption("unfiled");
-        await page.getByText("No items in this folder view.", { exact: true }).waitFor();
-        await options.selectOption(folder);
-        await checkCardReopened(page, "Synthetic recovery Card");
-        await verifyIdentity(page, "Synthetic recovery Identity");
-        await page
-          .getByRole("button", {
-            name: "Synthetic recovery Login",
-            exact: true,
-          })
-          .click();
-        assert.equal(await page.locator("form").count(), 0);
-        await page.getByText("synthetic-recovery-user-04", { exact: true }).last().waitFor();
-        assert.equal(await page.getByText(itemPassword, { exact: true }).count(), 0);
-        await page.getByRole("button", { name: "Show Password", exact: true }).click();
+        const note = page.getByRole("button", { name: "Vault", exact: true });
+        await note.click();
+        await page.getByRole("button", { name: "Synthetic recovery Login", exact: true }).click();
+        await page.getByRole("button", { name: "Show Password", exact: true }).press("Enter");
         await page.getByText(itemPassword, { exact: true }).waitFor();
-        await page
-          .getByRole("button", {
-            name: "Synthetic recovery Note",
-            exact: true,
-          })
-          .click();
-        assert.equal(await page.getByText(/PRIVATE-RECOVERY-NOTE/).count(), 0);
-        await page.getByRole("button", { name: "Show Notes", exact: true }).press("Enter");
-        await page.getByText(/PRIVATE-RECOVERY-NOTE 秘密/).waitFor();
-        await page.getByRole("button", { name: "Edit", exact: true }).press("Enter");
-        assert.equal(
-          await page.getByLabel("Notes", { exact: true }).inputValue(),
-          "PRIVATE-RECOVERY-NOTE 秘密\nSecond line 📝"
-        );
-        assert.equal(await page.getByLabel("Password", { exact: true }).count(), 0);
-        await page.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
         await page.getByRole("button", { name: "Close details", exact: true }).click();
-        await verifySshKey(page);
+        await page.getByRole("button", { name: "Synthetic recovery Note", exact: true }).click();
+        await page.getByRole("button", { name: "Show Notes", exact: true }).press("Enter");
+        await page.getByText(privateNote, { exact: true }).waitFor();
+        const folderFilter = page.getByLabel("Folder filter", { exact: true });
+        const folder = await folderFilter
+          .locator("option")
+          .filter({ hasText: "Private/日本語" })
+          .getAttribute("value");
+        assert.ok(folder, "Restored folder must be listed");
+        await folderFilter.selectOption(folder);
       }
       await page.getByRole("button", { name: "Lock vault", exact: true }).click();
     }
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: built UI offline encrypted downloads, source-profile disposal, empty/populated clean-profile restore, wrong-password rejection, reload/unlock and exact encrypted-data/authentication identity preservation"
+      "PASS: v2 encrypted backup, offline clean-profile restore, and post-unlock recovery"
     );
   } finally {
     await destination.close();

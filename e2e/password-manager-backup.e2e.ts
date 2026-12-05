@@ -34,6 +34,7 @@ test("encrypted backup restores and unlocks in a clean browser profile", async (
     const chunks: Buffer[] = [];
     for await (const chunk of stream) chunks.push(Buffer.from(chunk));
     const backup = Buffer.concat(chunks).toString("utf8");
+    expect(backup).not.toContain(vaultName);
     expect(backup).not.toContain(masterPassword);
     expect(backup).not.toContain(secret);
 
@@ -57,23 +58,26 @@ test("encrypted backup restores and unlocks in a clean browser profile", async (
     await restoredPage.getByRole("button", { name: "Validate backup", exact: true }).click();
     const validation = restoredPage
       .getByRole("status")
-      .filter({ hasText: `Validated backup: ${vaultName}.` });
+      .filter({ hasText: `Validated encrypted backup. ID:` });
     await expect(validation).toBeVisible();
+    await expect(validation).not.toContainText(vaultName);
     const summary = await validation.innerText();
     const vaultId = /ID: ([0-9a-f-]+)/.exec(summary)?.[1];
     expect(vaultId).toBeTruthy();
 
     await restoredPage.getByRole("button", { name: "Restore vault", exact: true }).click();
     await expect(
-      restoredPage.getByText(new RegExp(`Restore verified: ${vaultName}\\. ID: ${vaultId}`))
+      restoredPage.getByText(new RegExp(`Restore verified. ID: ${vaultId}`))
     ).toBeVisible();
+    await expect(restoredPage.getByText(vaultName, { exact: true })).toHaveCount(0);
     await restoredPage.reload();
     await restoredPage
-      .getByRole("button", { name: `${vaultName} ID: ${vaultId}`, exact: true })
+      .getByRole("button", { name: new RegExp(`Encrypted vault.*${vaultId}`) })
       .click();
     await restoredPage.getByLabel("Master password", { exact: true }).fill(masterPassword);
     await restoredPage.getByRole("button", { name: "Unlock", exact: true }).click();
     await expect(restoredPage).toHaveURL(`${passwordManagerURL}/vault`);
+    await expect(restoredPage.getByRole("heading", { name: vaultName, exact: true })).toBeVisible();
 
     await restoredPage.getByRole("button", { name: "Recovery login", exact: true }).click();
     const details = restoredPage.getByRole("region", { name: "Item details" });

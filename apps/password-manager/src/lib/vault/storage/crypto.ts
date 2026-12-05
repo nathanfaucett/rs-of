@@ -79,21 +79,37 @@ export async function decrypt(
   return new TextDecoder("utf-8", { fatal: true }).decode(decrypted);
 }
 
-function authenticationPlaintext(meta: VaultMeta): string {
-  return JSON.stringify([
-    "password-manager/vault-authentication",
-    1,
-    meta.id,
-    meta.salt,
-    meta.iv,
-    meta.createdAt,
-  ]);
+const AUTHENTICATION_FORMAT = "password-manager/vault-authentication";
+const AUTHENTICATION_VERSION = 2;
+const AUTHENTICATION_AAD = new TextEncoder().encode(`${AUTHENTICATION_FORMAT}/v2`);
+
+export function normalizeVaultName(name: string): string {
+  const normalized = name.trim();
+  if (!normalized) throw new Error("Vault name is required.");
+  return normalized;
 }
 
-export async function createAuthentication(key: CryptoKey, meta: VaultMeta): Promise<string> {
+function authenticationPlaintext(meta: VaultMeta, name: string): string {
   return JSON.stringify({
-    version: 1,
-    ...(await encrypt(key, authenticationPlaintext(meta))),
+    format: AUTHENTICATION_FORMAT,
+    version: AUTHENTICATION_VERSION,
+    ...meta,
+    name,
+  });
+}
+
+export async function createAuthentication(
+  key: CryptoKey,
+  meta: VaultMeta,
+  name: string
+): Promise<string> {
+  return JSON.stringify({
+    version: AUTHENTICATION_VERSION,
+    ...(await encrypt(
+      key,
+      authenticationPlaintext(meta, normalizeVaultName(name)),
+      AUTHENTICATION_AAD
+    )),
   });
 }
 
@@ -101,18 +117,33 @@ export async function verifyAuthentication(
   key: CryptoKey,
   meta: VaultMeta,
   authentication: string
-): Promise<void> {
+): Promise<string> {
   try {
     const proof = JSON.parse(authentication);
     if (
-      proof?.version !== 1 ||
+      proof?.version !== AUTHENTICATION_VERSION ||
       typeof proof.ciphertext !== "string" ||
       typeof proof.nonce !== "string" ||
-      fromBase64(proof.nonce).byteLength !== 12 ||
-      (await decrypt(key, proof.ciphertext, proof.nonce)) !== authenticationPlaintext(meta)
+      fromBase64(proof.nonce).byteLength !== 12
     ) {
       throw new Error("Invalid authentication proof");
     }
+    const envelope = JSON.parse(
+      await decrypt(key, proof.ciphertext, proof.nonce, AUTHENTICATION_AAD)
+    );
+    const name = normalizeVaultName(envelope?.name);
+    if (
+      envelope?.format !== AUTHENTICATION_FORMAT ||
+      envelope.version !== AUTHENTICATION_VERSION ||
+      envelope.id !== meta.id ||
+      envelope.salt !== meta.salt ||
+      envelope.iv !== meta.iv ||
+      envelope.createdAt !== meta.createdAt ||
+      envelope.name !== name
+    ) {
+      throw new Error("Invalid authentication proof");
+    }
+    return name;
   } catch {
     throw new Error(
       "Wrong password or damaged vault authentication. Retry with the correct password. If this continues, keep the vault and recover from a backup."

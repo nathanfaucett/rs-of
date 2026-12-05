@@ -1,9 +1,9 @@
 import { createBrowserApplicationSdk } from "@ofsdk/sdk";
 import { expect, test } from "vitest";
 import { backendURL, json, session } from "../../../../e2e/browser-session";
-import { vaultHistoryRecords } from "../lib/vault/history-records";
 import { openSharedDatabase, SHARED_DB_NAME } from "../lib/vault/storage/shared-database";
-import { validateVaultDatabase } from "../lib/vault/storage/validate-vault-database";
+import { validateVaultDatabase, vaultHistoryRecords } from "../lib/vault/storage/vault-format";
+
 import { createVault, unlockVault } from "../lib/vault/vault";
 import { secureNote } from "./utils";
 

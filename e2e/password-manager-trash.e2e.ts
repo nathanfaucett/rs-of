@@ -86,7 +86,7 @@ test("Trash restores one item and permanently deletes another only after confirm
   await expect(page.getByText("Trash is empty.", { exact: true })).toBeVisible();
 
   await page.reload();
-  await button(new RegExp(`^${vaultName}`)).click();
+  await button(/Encrypted vault/).click();
   await page.getByLabel(/^Master password/).fill(password);
   await button("Unlock").click();
   await expect(row(restored)).toBeVisible();

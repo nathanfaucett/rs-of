@@ -158,9 +158,6 @@ function navigate(action: () => void) {
                             <option value="all">All types</option>
                             <option value="login">Login</option>
                             <option value="secureNote">Secure Note</option>
-                            <option value="card">Card</option>
-                            <option value="identity">Identity</option>
-                            <option value="sshKey">SSH Key</option>
                         </select>
                     {/snippet}
                 </Field>
@@ -235,7 +232,7 @@ function navigate(action: () => void) {
                                     })}>
                                     <span class="min-w-0 wrap-anywhere">{#if value.favorite}<span aria-hidden="true">★ </span>{/if}{value.name}</span>
                                 </button>
-                                {#if (value.kind === "login" || value.kind === "identity") && value.username}<p class="wrap-anywhere text-sm text-ink-subtle">{value.username}</p>{/if}
+                                {#if value.kind === "login" && value.username}<p class="wrap-anywhere text-sm text-ink-subtle">{value.username}</p>{/if}
                                 {#each value.kind === "login" ? value.uris : [] as uri (uri)}
                                     <p class="wrap-anywhere text-xs text-ink-subtle">{uri.uri}</p>
                                 {/each}

@@ -1,8 +1,8 @@
 // @vitest-environment playwright
 import { afterEach, expect, it } from "vitest";
 import { clearStorage } from "../../test/utils";
-import { VAULT_SCHEMA } from "./storage/schema";
 import { openSharedDatabase } from "./storage/shared-database";
+import { VAULT_SCHEMA } from "./storage/vault-format";
 import { listVaults } from "./vault";
 
 afterEach(async () => {
@@ -33,21 +33,19 @@ it("rejects an unsupported versioned store without modifying it", async () => {
     await client.executeRaw(`
       CREATE TABLE vaults (
         id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
         salt TEXT NOT NULL,
         iv TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        authentication TEXT,
+        authentication TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'ready',
         migrated INTEGER NOT NULL DEFAULT 1
       );
       INSERT INTO vaults VALUES (
         '12345678-1234-4234-8234-123456789abc',
-        'Retained vault',
         'retained-salt',
         'retained-iv',
         '2026-01-01T00:00:00.000Z',
-        NULL,
+        '{}',
         'ready',
         0
       )

@@ -10,11 +10,11 @@ This Svelte application demonstrates the platform's north-star workflow. It is i
 - The vault selector and the navigation sidebar for an unlocked local vault link to the OIDC sign-in route when you are signed out. On narrow screens, use **Open navigation** in the page header. **Close navigation** and Escape return focus to that button. If the window switches to the desktop layout while navigation is open, focus moves to the current desktop destination.
 - Vault records are encrypted with AES-256-GCM. The current key derivation uses PBKDF2-SHA-512 with 600,000 iterations.
 - Press Enter to create or unlock a vault. The create form shows the master-password rule before submission.
-- Ordinary Identity fields and Notes are visible while you edit. Saved Secure Note and Identity notes still start masked in item details.
+- Vault names stay encrypted and do not appear in the vault selector or Storage metadata. The unlocked navigation shows the decrypted name.
 - Protected values start masked. Use **Show** to reveal one field. Changing a hidden custom field to another type clears its draft value; cancel the edit to keep the saved field. Copy feedback does not include the value. The application does not clear the clipboard automatically.
 - A confirmed inactivity timeout save starts a new deadline for the unlocked vault. Unlock loads the saved setting from the encrypted vault. Returning to the vault selector with the browser Back button ends the unlocked session.
 - Leaving a dirty item draft asks for confirmation. Locking does not ask: it clears the decrypted view and discards unsaved edits. A save already written to local storage can still be present after unlock.
-- Browser local storage is not an encrypted backup. Existing `password-manager-v1` records and encrypted backups remain readable.
+- Browser local storage is not an encrypted backup. Keep a separate encrypted backup and verify recovery in a clean browser profile.
 - To back up an unlocked vault, use **Download encrypted backup** in Settings. To import a current encrypted backup, use **Restore encrypted backup** in the selector and enter the password used to make it. Restore does not overwrite an existing vault.
 - Items stay in Trash until you restore them or confirm permanent deletion. There is no automatic deletion. Permanent deletion does not change existing backups.
 
@@ -26,9 +26,26 @@ After sign-in, Password Manager attaches the same open persistent SQL `Database`
 
 The navigation sidebar shows live sync status. The app configures one SDK-wide sync status callback and owns status display and notice policy. The vault selector has no manual connect, restore, merge, attach, or sync controls. Signing out stops exchange without deleting local vaults. If credential cleanup fails, retry sign-out without clearing browser data. Guarded first-upload, restore, merge, revision, and publication checks remain active; the application automates the workflow, not the safety checks.
 
-Storage authorizes browser WebSocket sync in the current User/Application Resource namespace. The SDK derives `password-manager-v1` as the exact Storage key from the local Database name. It does not find or migrate Resources registered only under the old key. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
+Storage authorizes browser WebSocket sync in the current User/Application Resource namespace. The SDK derives `password-manager-v2` as the exact Storage key from the local Database name. It does not find or migrate Resources registered only under `password-manager-v1`. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
 
 The real-backend Chromium scenario must verify remote ciphertext and no plaintext secrets or master password, later updates, fresh-browser restore, and independent-history merge. A successful attach alone is not proof of synchronization. Browser synchronization is not a claim of continuous remote delivery, durable replay, two-Device convergence, or production password-manager qualification.
+
+## Vault format and development data
+
+The current app uses the local SQL Database name and Storage creation key `password-manager-v2`. It starts with an empty vault list. It does not read, overwrite, delete, or migrate the older `password-manager-v1` local database or its Storage Resource. To use a v1 vault or backup, open it with the Password Manager version that created it. V2 encrypted backups use the v2 format; older backup schemas are rejected with guidance to keep the file and use the earlier app.
+
+To reset only the v2 development fixture, first close other Password Manager tabs, then run this in that app origin's browser console:
+
+```js
+await new Promise((resolve, reject) => {
+  const request = indexedDB.deleteDatabase("ofdb:sql:password-manager-v2");
+  request.onsuccess = resolve;
+  request.onerror = () => reject(request.error);
+  request.onblocked = () => reject(new Error("Close all Password Manager tabs first"));
+});
+```
+
+This removes the v2 local test data. It does not remove the v1 database or a remote Storage Resource. Test runs use isolated browser profiles and reset their own v2 fixture.
 
 ## Local development
 

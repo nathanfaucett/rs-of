@@ -12,7 +12,6 @@ import {
 type VaultState =
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "locked" }
   | { status: "select-vault"; vaults: VaultIdentity[] }
   | { status: "create-vault" }
   | { status: "restore-vault" }
@@ -103,9 +102,9 @@ async function saveLockSettings(settings: LockSettings): Promise<boolean> {
   return true;
 }
 
-async function retireVault(status: "locked" | "loading") {
+async function retireVault() {
   const previous = vaultState;
-  vaultState = { status };
+  vaultState = { status: "loading" };
   if (previous.status === "unlocked") {
     previous.inactivity.stop();
     retireVaultViews(previous.vault);
@@ -115,8 +114,24 @@ async function retireVault(status: "locked" | "loading") {
 
 async function lockVault() {
   const request = ++session;
-  await retireVault("locked");
-  if (request === session && vaultState.status === "locked") await goto("/");
+  try {
+    await retireVault();
+    if (request !== session || vaultState.status !== "loading") return;
+    const vaults = await listVaults();
+    if (request !== session || vaultState.status !== "loading") return;
+    vaultState = { status: "select-vault", vaults };
+  } catch (cause) {
+    if (request !== session || vaultState.status !== "loading") return;
+    vaultState = {
+      status: "error",
+      message: cause instanceof Error ? cause.message : "Failed to load vaults.",
+    };
+  }
+  if (
+    request === session &&
+    (vaultState.status === "select-vault" || vaultState.status === "error")
+  )
+    await goto("/");
 }
 
 async function showVaultSelector() {
@@ -124,7 +139,7 @@ async function showVaultSelector() {
   ++session;
   selector = (async () => {
     try {
-      await retireVault("loading");
+      await retireVault();
       const vaults = await listVaults();
       vaultState = { status: "select-vault", vaults };
     } catch (cause) {

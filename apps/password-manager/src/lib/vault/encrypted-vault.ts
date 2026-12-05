@@ -15,14 +15,18 @@ import {
   deriveKey,
   encrypt,
   fromBase64,
+  normalizeVaultName,
   toBase64,
   type VaultMeta,
   verifyAuthentication,
 } from "./storage/crypto";
-import { type EncryptedRowParsers, parseOptionalText, parseText } from "./storage/schema";
+import {
+  type EncryptedRowParsers,
+  parseOptionalText,
+  parseText,
+  type VaultRow,
+} from "./storage/vault-format";
 import type { VaultHandleLike } from "./types";
-
-type VaultAuthentication = VaultMeta & { authentication?: string | null | undefined };
 
 interface VaultWrite {
   sql: string;
@@ -33,7 +37,7 @@ export interface VaultDatabase {
   read<T>(sql: string, parse: RowParser<T>, params: string[]): Promise<T[]>;
   write(sql: string, params: string[]): Promise<void>;
   writeBatch(statements: VaultWrite[]): Promise<void>;
-  parseMeta: RowParser<VaultAuthentication>;
+  parseMeta: RowParser<VaultRow>;
   encryptedRows: EncryptedRowParsers;
   verifyExists?(id: string): Promise<void>;
   onCommit?(listener: () => void): () => void;
@@ -44,14 +48,16 @@ export class VaultHandle implements VaultHandleLike {
   private readonly database: VaultDatabase;
   private unlockedKey: CryptoKey | undefined;
   private readonly meta: VaultMeta;
+  readonly name: string;
   private snapshotRevision = 0;
   private snapshotCache: { revision: number; promise: Promise<ItemSnapshot> } | undefined;
   private stopCommitListener: (() => void) | undefined;
 
-  constructor(database: VaultDatabase, key: CryptoKey, meta: VaultMeta) {
+  constructor(database: VaultDatabase, key: CryptoKey, meta: VaultMeta, name: string) {
     this.database = database;
     this.unlockedKey = key;
     this.meta = meta;
+    this.name = name;
     this.stopCommitListener = database.onCommit?.(() => this.invalidateSnapshot());
   }
 
@@ -274,17 +280,14 @@ export class VaultHandle implements VaultHandleLike {
       this.itemSnapshot(),
       this.loadLockSettings(),
       this.database.read(
-        `SELECT name, authentication FROM vaults WHERE id = ?`,
-        (row) => ({
-          name: parseOptionalText(row, "name") ?? "vault",
-          authentication: parseOptionalText(row, "authentication"),
-        }),
+        `SELECT authentication FROM vaults WHERE id = ?`,
+        (row) => parseOptionalText(row, "authentication"),
         [this.id]
       ),
     ]);
 
-    const metadata = metaResult[0];
-    if (!metadata?.authentication) throw new Error("Missing vault authentication.");
+    const authentication = metaResult[0];
+    if (!authentication) throw new Error("Missing vault authentication.");
     const { encodeBackup } = await import("./backup");
     const secretsPayload = await Promise.all(
       items.map(async (item) => {
@@ -311,12 +314,11 @@ export class VaultHandle implements VaultHandleLike {
 
     return encodeBackup(this.key, {
       meta: this.meta,
-      authentication: metadata.authentication,
-      name: metadata.name,
+      authentication,
+      name: this.name,
       secrets: secretsPayload,
       folders: foldersPayload,
-      itemFormat: 2,
-      transitionBackup: null,
+      itemFormat: 3,
       lockSettings: await encryptLockSettings(this.key, this.id, lockSettings),
     });
   }
@@ -372,14 +374,15 @@ export async function createEncryptedVault(
     iv: toBase64(iv),
     createdAt: new Date().toISOString(),
   };
-  const authentication = await createAuthentication(key, meta);
+  const vaultName = normalizeVaultName(name);
+  const authentication = await createAuthentication(key, meta, vaultName);
   await database.writeBatch([
     {
-      sql: `INSERT INTO vaults (id, name, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, ?, 'ready')`,
-      params: [meta.id, name.trim(), meta.salt, meta.iv, meta.createdAt, authentication],
+      sql: `INSERT INTO vaults (id, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, 'ready')`,
+      params: [meta.id, meta.salt, meta.iv, meta.createdAt, authentication],
     },
   ]);
-  return new VaultHandle(database, key, meta);
+  return new VaultHandle(database, key, meta, vaultName);
 }
 
 export async function unlockEncryptedVault(
@@ -388,7 +391,7 @@ export async function unlockEncryptedVault(
   id: string
 ): Promise<VaultHandle | null> {
   const [row] = await database.read(
-    `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
+    `SELECT id, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
     database.parseMeta,
     [id]
   );
@@ -398,6 +401,6 @@ export async function unlockEncryptedVault(
   const meta = { id: vaultId, salt, iv, createdAt };
   if (!authentication) throw new Error("Unsupported vault: missing vault authentication.");
   const key = await deriveKey(password, fromBase64(salt));
-  await verifyAuthentication(key, meta, authentication);
-  return new VaultHandle(database, key, meta);
+  const name = await verifyAuthentication(key, meta, authentication);
+  return new VaultHandle(database, key, meta, name);
 }

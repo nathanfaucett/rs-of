@@ -110,7 +110,7 @@ test("a save from a closed session cannot apply after unlocking again", async ()
   await vaultStateModule.lockVault();
   await vaultStateModule.unlockExistingVault(password, {
     id: vault.id,
-    name: "Test vault",
+    label: "Encrypted vault",
     status: "ready",
   });
   confirmation.resolve({ timeoutMinutes: 1 });
