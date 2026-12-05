@@ -2,8 +2,8 @@ import type { Client } from "./client.js";
 import type { DbValue } from "./value.js";
 
 async function catalogRows(client: Client, sql: string): Promise<DbValue[][]> {
-  const [result] = await client.executeRaw(sql);
-  return result?.rows ?? [];
+  for (const result of await client.executeRaw(sql)) return result.rows;
+  return [];
 }
 
 async function schemaCatalog(client: Client) {
@@ -37,5 +37,7 @@ async function schemaCatalog(client: Client) {
 
 /** Compare the complete table and index definitions visible through the SQL engine. */
 export async function matchesSchema(actual: Client, expected: Client): Promise<boolean> {
-  return JSON.stringify(await schemaCatalog(actual)) === JSON.stringify(await schemaCatalog(expected));
+  return (
+    JSON.stringify(await schemaCatalog(actual)) === JSON.stringify(await schemaCatalog(expected))
+  );
 }

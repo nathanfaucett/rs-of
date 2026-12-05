@@ -699,14 +699,14 @@ nodeTest(
     const remoteVaults = () => query("SELECT * FROM vaults ORDER BY id");
     const readVaultIds = async () => {
       const response = await query("SELECT id FROM vaults ORDER BY id");
-      const result = (
+      const results = (
         JSON.parse(response.body) as {
           results: { rows: { value: string }[][] }[];
         }
-      ).results[0];
-      return (result?.rows ?? []).flatMap((row) =>
-        row[0] ? [row[0].value] : [],
-      );
+      ).results;
+      return results
+        .flatMap(({ rows }) => rows)
+        .flatMap((row) => (row[0] ? [row[0].value] : []));
     };
     await expect.poll(async () => (await remote()).status).toBe(200);
     const saved = await remote();
@@ -714,9 +714,9 @@ nodeTest(
     expect(catalog.status, catalog.body).toBe(200);
     const savedVaults = await remoteVaults();
     expect(savedVaults.status, savedVaults.body).toBe(200);
-    const vaultRows =
-      (JSON.parse(savedVaults.body) as { results: { rows: unknown[][] }[] })
-        .results[0]?.rows ?? [];
+    const vaultRows = (
+      JSON.parse(savedVaults.body) as { results: { rows: unknown[][] }[] }
+    ).results.flatMap(({ rows }) => rows);
     expect(vaultRows).toHaveLength(1);
     expect(vaultRows[0]).toHaveLength(6);
     for (const plaintext of [
@@ -906,9 +906,9 @@ nodeTest(
     expect(JSON.parse(afterMerge.body).results[0].rows).toHaveLength(1);
     const merged = await query("SELECT * FROM vaults ORDER BY id");
     expect(merged.status, merged.body).toBe(200);
-    const mergedRows =
-      (JSON.parse(merged.body) as { results: { rows: unknown[][] }[] })
-        .results[0]?.rows ?? [];
+    const mergedRows = (
+      JSON.parse(merged.body) as { results: { rows: unknown[][] }[] }
+    ).results.flatMap(({ rows }) => rows);
     expect(mergedRows).toHaveLength(2);
     expect(mergedRows.every((row) => row.length === 6)).toBe(true);
     for (const plaintext of [

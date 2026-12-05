@@ -296,7 +296,11 @@ export class ApplicationSdk {
     }
   }
   /** Synchronize a caller-owned persistent database for the current login only. */
-  attachSqlDatabase({ database, records = [], validate = async () => {} }: AttachSqlDatabaseOptions): {
+  attachSqlDatabase({
+    database,
+    records = [],
+    validate = async () => {},
+  }: AttachSqlDatabaseOptions): {
     detach(): Promise<void>;
   } {
     this.#active();

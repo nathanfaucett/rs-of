@@ -1118,13 +1118,17 @@ it.each([new Error("startup failed"), { reason: "startup failed" }])(
 it("reports named SQL exchange failures and suppresses late status after detach or login replacement", async () => {
   const onSyncStatus = vi.fn();
   const cause = new Error("exchange failed");
-  let settings: Parameters<typeof import("@ofsdk/sync-sdk/browser").watchSqlNamedSync>[3] | undefined;
+  let settings:
+    | Parameters<typeof import("@ofsdk/sync-sdk/browser").watchSqlNamedSync>[3]
+    | undefined;
   const close = vi.fn(async () => {});
-  const watch = vi.fn<typeof import("@ofsdk/sync-sdk/browser").watchSqlNamedSync>((_database, _context, _storage, options) => {
-    settings = options;
-    queueMicrotask(() => options.onStatus?.({ status: "error", error: cause }));
-    return { close };
-  });
+  const watch = vi.fn<typeof import("@ofsdk/sync-sdk/browser").watchSqlNamedSync>(
+    (_database, _context, _storage, options) => {
+      settings = options;
+      queueMicrotask(() => options.onStatus?.({ status: "error", error: cause }));
+      return { close };
+    }
+  );
   vi.doMock("@ofsdk/sync-sdk/browser", () => ({ watchSqlNamedSync: watch }));
   try {
     const sdk = new ApplicationSdk({ ...options(), onSyncStatus });
@@ -1173,7 +1177,9 @@ it("attaches the caller-owned persistent Database by its storage name and awaits
     const sdk = new ApplicationSdk(options());
     await sdk.handleSigninCallback(await callback(sdk));
     const closeDatabase = vi.fn();
-    const database = { storageName: "vault", close: closeDatabase } as unknown as Parameters<typeof watch>[0];
+    const database = { storageName: "vault", close: closeDatabase } as unknown as Parameters<
+      typeof watch
+    >[0];
     const attachment = sdk.attachSqlDatabase({
       database,
       records: [],

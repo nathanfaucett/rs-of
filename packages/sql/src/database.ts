@@ -1,8 +1,4 @@
-import {
-  JsSqlSyncTransport,
-  SqlHistoryResult,
-  SqlHistoryRole,
-} from "../pkg/ofdb_wasm.js";
+import { JsSqlSyncTransport, SqlHistoryResult, SqlHistoryRole } from "../pkg/ofdb_wasm.js";
 import { Client } from "./client.js";
 import { SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
@@ -23,10 +19,7 @@ function isPendingCandidateName(name: string): boolean {
   if (!operationId.test(name.slice(operationSeparator + 1))) return false;
 
   try {
-    const serializedKey = name.slice(
-      pendingCandidatePrefix.length,
-      operationSeparator,
-    );
+    const serializedKey = name.slice(pendingCandidatePrefix.length, operationSeparator);
     const key: unknown = JSON.parse(serializedKey);
     if (
       !Array.isArray(key) ||
@@ -197,22 +190,17 @@ export class Database {
   async synchronizeHistory(
     transport: JsSqlSyncTransport,
     role: SqlHistoryRole = SqlHistoryRole.Initiator,
-    canApply?: () => boolean,
+    canApply?: () => boolean
   ): Promise<SqlHistoryResult> {
     try {
-      return await this.handle.run((wasm) =>
-        wasm.synchronize_history(transport, role, canApply),
-      );
+      return await this.handle.run((wasm) => wasm.synchronize_history(transport, role, canApply));
     } catch (error) {
       throw wrapError(error, SqlError);
     }
   }
 
   /** Reconcile two snapshots in a disposable in-memory database. Does not write either source. */
-  async stageHistory(
-    other: Database,
-    records: readonly HistoryRecord[],
-  ): Promise<Database> {
+  async stageHistory(other: Database, records: readonly HistoryRecord[]): Promise<Database> {
     try {
       const policy = JSON.stringify(
         records.map(({ table, identity, stable, envelope, resolveBy }) => [
@@ -221,13 +209,10 @@ export class Database {
           stable ?? [],
           envelope,
           resolveBy ?? [],
-        ]),
+        ])
       );
       return await this.handle.run((left) =>
-        other.handle.run(
-          async (right) =>
-            new Database(await left.stage_history(right, policy)),
-        ),
+        other.handle.run(async (right) => new Database(await left.stage_history(right, policy)))
       );
     } catch (error) {
       throw wrapError(error, SqlError);
@@ -246,19 +231,16 @@ export class Database {
   /** Check a history snapshot, then fence synchronous sends against later IndexedDB commits. */
   async fenceHistorySends(checkHistory: () => Promise<void>) {
     const revision = await this.handle.run((wasm) =>
-      wasm.inspect_commit_revision((current: string) => current),
+      wasm.inspect_commit_revision((current: string) => current)
     );
     await checkHistory();
     return async (send: () => void): Promise<void> => {
       await this.handle.run((wasm) =>
         wasm.inspect_commit_revision((current: string) => {
           if (current !== revision)
-            throw new SqlError(
-              "internal",
-              "Local history changed before it could be sent.",
-            );
+            throw new SqlError("internal", "Local history changed before it could be sent.");
           send();
-        }),
+        })
       );
     };
   }
@@ -269,13 +251,13 @@ export class Database {
     expected: Uint8Array,
     candidate: Uint8Array,
     tag?: Uint8Array,
-    canApply?: () => boolean,
+    canApply?: () => boolean
   ): Promise<void> {
     try {
       return await this.handle.run((wasm) =>
         staged.handle.run((stage) =>
-          wasm.publish_local_history(stage, expected, candidate, tag, canApply),
-        ),
+          wasm.publish_local_history(stage, expected, candidate, tag, canApply)
+        )
       );
     } catch (error) {
       throw wrapError(error, SqlError);
@@ -285,9 +267,7 @@ export class Database {
   /** Preflight only. The restore transaction rechecks retained history. */
   async initialRestoreIsEligible(): Promise<boolean> {
     try {
-      return await this.handle.run((wasm) =>
-        wasm.initial_restore_is_eligible(),
-      );
+      return await this.handle.run((wasm) => wasm.initial_restore_is_eligible());
     } catch (error) {
       throw wrapError(error, SqlError);
     }
@@ -305,11 +285,11 @@ export class Database {
   async replaceInitialRestoreTag(
     expected: Uint8Array | undefined,
     tag: Uint8Array,
-    canApply?: () => boolean,
+    canApply?: () => boolean
   ): Promise<boolean> {
     try {
       return await this.handle.run((wasm) =>
-        wasm.replace_initial_restore_tag(expected, tag, canApply),
+        wasm.replace_initial_restore_tag(expected, tag, canApply)
       );
     } catch (error) {
       throw wrapError(error, SqlError);
@@ -321,11 +301,11 @@ export class Database {
     transport: JsSqlSyncTransport,
     signal: AbortSignal,
     tag: Uint8Array,
-    canApply?: () => boolean,
+    canApply?: () => boolean
   ): Promise<void> {
     try {
       return await this.handle.run((wasm) =>
-        wasm.restore_history(transport, signal, tag, canApply),
+        wasm.restore_history(transport, signal, tag, canApply)
       );
     } catch (error) {
       throw wrapError(error, SqlError);

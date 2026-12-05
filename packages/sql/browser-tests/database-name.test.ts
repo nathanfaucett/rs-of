@@ -5,9 +5,7 @@ test.beforeEach(async ({ page }) => {
   await page.waitForFunction(() => "sql" in window);
 });
 
-test("Database.open accepts slugs and rejects unsafe names before IndexedDB", async ({
-  page,
-}) => {
+test("Database.open accepts slugs and rejects unsafe names before IndexedDB", async ({ page }) => {
   const result = await page.evaluate(async () => {
     const originalOpen = Object.getOwnPropertyDescriptor(indexedDB, "open");
     const open = indexedDB.open.bind(indexedDB);

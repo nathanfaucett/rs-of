@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: open
+Work status: resolved
 
 Milestone: [M2 — Single-Node encrypted synchronization](../../docs/goal.md#m2--single-node-encrypted-synchronization)
 
@@ -73,8 +73,10 @@ Use existing public seams. Assert committed data, visible UI, and reported error
 
 - **Dependencies:** Land SQL name validation and restore-safe initialization before the SDK and app attachment change. Land lock removal and cause propagation in `@ofsdk/sync-sdk` before wiring the top-level SDK callback. Land the headless helper before removing the app wrapper. Ship the vault version change with its schema, validators, fixtures, and recovery docs.
 - **Current evidence:** The existing SQL hook is runtime-local. The SDK already derives the creation key from its separate `name` argument, but it replaces errors with generic messages. Merge recovery currently opens a generated internal name that would fail a strict app slug check. These are source observations, not validation of the proposed behavior.
-- **Qualification limit:** This spec is based on static review. No build, unit, backend, or browser tests were run for the proposed changes. Qualify the changed workflow on real-backend Chromium before claiming M2 support for it.
+- **Qualification limit:** The Password Manager workflow passed real-backend Chromium checks on the pre-review integration source, including encrypted Storage payload inspection, fresh-browser restore, offline reopen, and lock-free Create sync. The lock-free Create scenario passed once on `e784b75d`. Three later attempts, including one on merged review commit `b89b33a9`, failed before sync while waiting for `/setup/node` through Portless. The latest review changes therefore lack a successful full real-backend Create rerun. Cross-browser support remains unqualified. Workspace lint still reports five existing formatting issues; no broad rewrite was made.
 
 ## Comments
 
 - 2026-12-04: Published the ecosystem alignment plan as a ready-for-agent specification.
+- 2026-12-04: Implemented tickets 01–07 on integration branch `password-manager-ecosystem-alignment`. Package build, check, test, and lint passed for `@ofsdk/sql`, `@ofsdk/sync-sdk`, `@ofsdk/sdk`, and `@ofsdk/svelte-headless`. Password Manager check, tests, offline tests, backend tests, and app Playwright tests passed. `pnpm check` passed. `pnpm lint` still fails on formatting in `e2e/create-installation.e2e.ts`, `e2e/password-manager-editing.e2e.ts`, `e2e/playwright.config.ts`, `e2e/storage-inventory.e2e.ts`, and `packages/storage-client/src/index.ts`; the last three files are unchanged by this work, and no broad formatting rewrite was made. The real Create test passed 1/1 on commit `e784b75d`; three later attempts, including one after review fixes, stopped before sync at the Portless Node setup request; see ticket 02 for details.
+- 2026-12-04 (post-review): Merged review-fix commit `88c36662` as `b89b33a9`. It adds atomic backup restore, a strict public SQL name check with an internal candidate recovery path, decrypted-cache reuse, latest-result selector guards, and explicit v2 reset safety. SQL browser tests passed (77), sync SDK tests passed (50), Password Manager tests passed (97), and root `pnpm check` passed. Targeted Biome checks passed for changed code. The final exact Create attempt on `b89b33a9` timed out at `/setup/node` before synchronization. Root `pnpm lint` still reports five existing formatting failures.

@@ -34,7 +34,7 @@ The real-backend Chromium scenario must verify remote ciphertext and no plaintex
 
 The current app uses the local SQL Database name and Storage creation key `password-manager-v2`. It starts with an empty vault list. It does not read, overwrite, delete, or migrate the older `password-manager-v1` local database or its Storage Resource. To use a v1 vault or backup, open it with the Password Manager version that created it. V2 encrypted backups use the v2 format; older backup schemas are rejected with guidance to keep the file and use the earlier app.
 
-To reset the v2 development fixture, lock the vault and close every other Password Manager tab for this origin. Then run this in the current app tab's browser console. The reset removes the v2 database, its SQL sync journal, and its merge-candidate databases. It stops without deleting anything if pending sync recovery exists. Resolve that recovery before you retry. Type the confirmation phrase to continue.
+To reset the v2 development fixture, sign out, lock the vault, and close every other Password Manager tab for this origin. Then run this in the current app tab's browser console. The reset removes the v2 database, its SQL sync journal, and its merge-candidate databases. It stops without deleting anything if pending sync recovery exists. Resolve that recovery before you retry. Type the confirmation phrase to continue. Reload the app after the reset.
 
 ```js
 const databaseName = "password-manager-v2";
@@ -139,7 +139,7 @@ Create new vault always starts as a local operation. When signed in, the same au
 
 Run `pnpm --filter @ofsdk/password-manager test:offline` after preparing workspace dependencies and installing Playwright Chromium. It serves the production build on loopback and checks signed-out notices and offline vault reopen with a real service worker. No Sync Server is required.
 
-The browser must allow IndexedDB, Web Crypto, Web Locks, and the relevant service-worker/cache APIs for offline delivery. Use HTTPS or a secure loopback development context.
+The browser must allow IndexedDB, Web Crypto, and the relevant service-worker/cache APIs for offline delivery. SQL synchronization does not require Web Locks. Use HTTPS or a secure loopback development context.
 
 ## Reference-app scope
 
