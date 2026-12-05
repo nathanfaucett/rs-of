@@ -4,6 +4,8 @@
     "ignoreUnknown": true,
     "includes": [
       "src/**/*",
+      "browser-tests/**/*",
+      "playwright.config.ts",
       "example/**/*",
       "biome.json",
       "package.json",

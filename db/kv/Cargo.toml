@@ -44,7 +44,6 @@ indexeddb = [
     "dep:kv-store",
     "dep:uuid",
     "dep:automerge",
-    "value/wasm",
 ]
 redb = [
     "dep:platform",

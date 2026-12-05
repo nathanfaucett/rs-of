@@ -42,5 +42,5 @@ WebSocket reads and writes files on Storage. It does not replicate a local
 use `@ofsdk/kv` for local KV operations.
 
 Browser SQL replication uses a separate WebSocket protocol and the
-[`@ofsdk/sync-sdk`](../sync-sdk/README.md) lifecycle. See the
+[`ApplicationSdk.attachSqlDatabase`](../sdk/README.md#named-sql-sync) lifecycle. See the
 [Storage sync architecture](../../services/storage-service/docs/sync-architecture.md).

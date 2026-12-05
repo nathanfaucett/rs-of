@@ -32,6 +32,7 @@
     "build:all": "pnpm run build",
     "clean": "shx rm -rf esm types browser tsconfig.tsbuildinfo",
     "check": "tsc --noEmit",
+    "test": "playwright test",
     "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",
     "format": "biome format .",
@@ -40,6 +41,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",
+    "@playwright/test": "1.64.1",
     "rolldown": "^1.1.5",
     "shx": "^0.4.0",
     "typescript": "^5.9.3",

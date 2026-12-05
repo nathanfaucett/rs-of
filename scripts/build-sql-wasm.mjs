@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -43,3 +44,7 @@ run(
     RUSTFLAGS: "-C link-arg=-zstack-size=16777216",
   }
 );
+// The root Git ignore covers pkg/. The generated nested ignore would exclude WASM from pnpm pack.
+rmSync(new URL("../packages/sql/pkg/.gitignore", import.meta.url), {
+  force: true,
+});

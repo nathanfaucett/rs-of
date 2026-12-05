@@ -45,7 +45,7 @@ Browser storage must be available for this redirect policy. Credentials are plai
 
 ## Named SQL sync
 
-After authentication and app consent, call `sdk.attachSqlDatabase({ database, records?, validate? })` with the same persistent handle returned by `Database.open(name)`. The SDK reads `database.storageName` and uses that exact name as the Storage creation key and label in the verified User/Application namespace. It rejects in-memory databases. The app does not pass a second name, a creation key, or a Resource ID. This interface does not resolve retired keys or migrate Resources. The sync package owns exchange and internal commit wakeups. The app owns its data format, the open database handle, and any `Database.onCommit` subscription for its local view.
+After authentication and app consent, call `sdk.attachSqlDatabase({ database, records?, validate? })` with the same persistent handle returned by `Database.open(name)`. The SDK reads `database.storageName` and uses that exact name as the Storage creation key and label in the verified User/Application namespace. It rejects in-memory databases. The app does not pass a second name, a creation key, or a Resource ID. This interface does not resolve retired keys or migrate Resources. The SQL WASM facade owns exchange and publication recovery. The SDK supplies authorized Storage sessions and wakes SQL sync on local commits and browser reconnect or focus. The app owns its data format, the open database handle, and any `Database.onCommit` subscription for its local view.
 
 Set the optional `onSyncStatus` callback once in SDK options. Each status includes `databaseName`; failure status includes the original `Error`, or an `Error` whose `cause` is the original non-Error value. Expected cancellation and late failures after detach or login replacement are not reported. The app owns status display and notices. The returned `detach()` stops and awaits the attachment without signing out or closing the database. Await it before closing the database. An attachment does not follow another login.
 
@@ -85,7 +85,7 @@ Renewal for the same verified identity retains the session and open collections.
 
 `pnpm --filter @ofsdk/sdk test` runs real OIDC workflows against controlled HTTP/browser responses. Tests cover guarded list/create/open, obsolete token exchanges/discovery/create/open completions, queued and late connection requests, one-owner/idempotent cleanup, caller cancellation, callback-generation replacement, Storage denial versus transient failure, fresh-runtime redirect continuity, reload, metadata/prefixes, invalid/no-op/substituted callbacks, client isolation, renewal/concurrency, identity changes, missing credentials, denial versus transient/terminal failures, local logout with failed provider discovery, unsubscribe, and disposal during discovery/callback/renewal.
 
-Controlled responses do not qualify a deployed provider, provider logout, or cross-Node authorization convergence or replication. The [Password Manager](../../apps/password-manager/README.md) uses the OIDC client and sync SDK directly; its browser tests do not qualify `@ofsdk/sdk`.
+Controlled responses do not qualify a deployed provider, provider logout, or cross-Node authorization convergence or replication. The [Password Manager](../../apps/password-manager/README.md) exercises named attachment through this SDK on a real backend.
 
 ## Explicit SQL capability
 

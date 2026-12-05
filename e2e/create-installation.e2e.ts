@@ -895,9 +895,43 @@ nodeTest(
       independent.getByText("Trash is empty.", { exact: true }),
     ).toBeVisible();
     await independent.getByRole("button", { name: "Lock vault" }).click();
+    const syncUrl = `${storage.replace(/^https/, "wss")}/sync/ws`;
+    let droppedReceipt = false;
+    let allowResolution = false;
+    let publications = 0;
+    let resolved = false;
+    await independent.routeWebSocket(syncUrl, (socket) => {
+      const server = socket.connectToServer();
+      // The Postcard intent starts after the six-byte Storage frame header.
+      socket.onMessage((message) => {
+        const tag = typeof message === "string" ? undefined : message[6];
+        if (tag === 11) publications++;
+        if (tag === 15 && !allowResolution) {
+          void socket.close();
+          return;
+        }
+        server.send(message);
+      });
+      server.onMessage((message) => {
+        const tag = typeof message === "string" ? undefined : message[6];
+        if (tag === 12 && !droppedReceipt) {
+          droppedReceipt = true;
+          void socket.close();
+          return;
+        }
+        if (tag === 16) resolved = true;
+        socket.send(message);
+      });
+    });
     const independentSession = await passwordManagerSignin(independent, auth);
-    await expect(complete(independent)).toBeVisible();
+    await expect.poll(() => droppedReceipt).toBe(true);
     await expect.poll(async () => (await readVaultIds()).length).toBe(2);
+    await expect(independent.getByRole("button", { name: new RegExp(vaultId) })).toHaveCount(0);
+    allowResolution = true;
+    await independent.reload();
+    await expect(complete(independent)).toBeVisible();
+    expect(resolved).toBe(true);
+    expect(publications).toBe(1);
     const otherVaultId = (await readVaultIds()).find((id) => id !== vaultId);
     if (!otherVaultId) throw new Error("Missing independent vault ID");
     for (const id of [otherVaultId, vaultId]) {
@@ -928,7 +962,6 @@ nodeTest(
     await expect(
       peerTab.getByRole("button", { name: "Sign out", exact: true }),
     ).toBeVisible();
-    const syncUrl = `${storage.replace(/^https/, "wss")}/sync/ws`;
     let started = false;
     let cancelled = false;
     // Stall only the exchange under test; the next User must reach real Storage.

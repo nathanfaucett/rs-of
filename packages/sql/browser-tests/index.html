@@ -10,6 +10,7 @@
         sentinel,
     } from "/fixtures/storage_lifecycle_helpers.js";
     import * as sql from "../browser/index.js";
+    import * as sqlWasm from "../pkg/ofdb_wasm.js";
 
     window.faults = {
         failNextCommit,
@@ -21,4 +22,5 @@
     window.makeSqlWorker = () =>
         new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
     window.sql = sql;
+    window.sqlWasm = sqlWasm;
 </script>

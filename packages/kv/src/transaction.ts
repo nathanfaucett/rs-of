@@ -22,7 +22,9 @@ export class Transaction {
 
   async set(key: string, value: DbValue, expiresAt?: number): Promise<void> {
     try {
-      await this.wasm.set(key, JSON.stringify(value), expiresAt);
+      const encoded = JSON.stringify(value);
+      if (expiresAt === undefined) await this.wasm.set(key, encoded);
+      else await this.wasm.set_with_expiry(key, encoded, BigInt(expiresAt));
     } catch (error) {
       throw wrapError(error, KvError);
     }
@@ -47,7 +49,7 @@ export class Transaction {
 
   async scanPrefix(prefix: string): Promise<Entry[]> {
     try {
-      const raw = await this.wasm.scanPrefix(prefix);
+      const raw = await this.wasm.scan_prefix(prefix);
       return JSON.parse(raw) as Entry[];
     } catch (error) {
       throw wrapError(error, KvError);
@@ -56,7 +58,7 @@ export class Transaction {
 
   async scanAll(): Promise<Entry[]> {
     try {
-      const raw = await this.wasm.scanAll();
+      const raw = await this.wasm.scan_all();
       return JSON.parse(raw) as Entry[];
     } catch (error) {
       throw wrapError(error, KvError);

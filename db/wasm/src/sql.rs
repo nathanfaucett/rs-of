@@ -15,6 +15,17 @@ pub struct SqlDatabase {
     database: Database,
 }
 
+#[cfg(all(feature = "sync", target_arch = "wasm32"))]
+impl SqlDatabase {
+    pub fn database(&self) -> &Database {
+        &self.database
+    }
+
+    pub fn from_database(database: Database) -> Self {
+        Self { database }
+    }
+}
+
 /// Subscription lifetime; freeing this handle stops wakeups.
 #[wasm_bindgen]
 pub struct SqlCommitWatch(futures_util::future::AbortHandle);
@@ -228,13 +239,7 @@ impl SqlDatabase {
 
 #[cfg(feature = "sync")]
 fn check_history_apply(can_apply: Option<&js_sys::Function>) -> Result<(), String> {
-    if let Some(check) = can_apply
-        && check
-            .call0(&JsValue::UNDEFINED)
-            .ok()
-            .and_then(|value| value.as_bool())
-            != Some(true)
-    {
+    if !crate::sync::check_active(can_apply) {
         return Err("local history apply cancelled".into());
     }
     Ok(())

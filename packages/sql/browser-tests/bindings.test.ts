@@ -30,8 +30,8 @@ test("generated clone and u64 deadline signatures work through the public wrappe
 });
 
 test("SQL exposes history and commits without direct-peer push APIs", async ({ page }) => {
-  const result = await page.evaluate(async () => {
-    const wasm = await import("/pkg/ofdb_wasm.js");
+  const result = await page.evaluate(() => {
+    const wasm = window.sqlWasm;
     return {
       wrapperPush: typeof Reflect.get(window.sql.Database.prototype, "synchronize"),
       wasmPush: typeof Reflect.get(wasm.SqlDatabase.prototype, "synchronize"),
@@ -59,7 +59,7 @@ test("SQL exposes history and commits without direct-peer push APIs", async ({ p
 
 test("KV committed changes exclude rejected writes", async ({ page }) => {
   const result = await page.evaluate(async () => {
-    const wasm = await import("/pkg/ofdb_wasm.js");
+    const wasm = window.sqlWasm;
     await wasm.default();
     const database = await wasm.KvDatabase.open("kv-commits");
     const client = database.client();

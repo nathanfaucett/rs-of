@@ -1,3 +1,9 @@
+export type {
+  SqlPublication,
+  SqlReplicaIntent,
+  SqlReplicaPeer,
+  SqlReplicaSession,
+} from "../pkg/ofdb_wasm.js";
 export { Client } from "./client.js";
 export { Database, type HistoryRecord } from "./database.js";
 export type { DbErrorKind } from "./error.js";

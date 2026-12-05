@@ -7,11 +7,15 @@ impl SyncTransport for JsSqlSyncTransport {
     type Error = JsSqlHistoryTransportError;
 
     async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
-        send_bytes(self.js_value(), &frame, "transport send").await
+        send_bytes(self.js_value(), &frame)
+            .await
+            .map_err(JsSqlHistoryTransportError::new)
     }
 
     async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
-        receive_bytes(self.js_value(), Some(MAX_MESSAGE_BYTES)).await
+        receive_bytes(self.js_value(), "SQL", MAX_MESSAGE_BYTES)
+            .await
+            .map_err(JsSqlHistoryTransportError::new)
     }
 }
 

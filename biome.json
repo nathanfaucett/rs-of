@@ -97,6 +97,8 @@
       "!**/pkg",
       "!**/browser",
       "!**/coverage",
+      "!!**/test-results",
+      "!!**/playwright-report",
       "!**/generated",
       "!**/paraglide"
     ]

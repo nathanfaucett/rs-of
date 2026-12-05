@@ -6,7 +6,7 @@ to npm.
 
 ## Main exports
 
-- `Database` opens a named database and creates clients.
+- `Database` opens a named database, creates clients, and exchanges KV history with an authorized peer.
 - `Client` reads, writes, scans, and starts transactions.
 - `Transaction` holds operations until `commit()` or `rollback()`.
 
@@ -32,6 +32,22 @@ await transaction.commit();
 Values must be JSON-serializable. `set` accepts an optional expiry timestamp in
 Unix epoch milliseconds.
 
+## Browser synchronization
+
+Call `database.synchronizeHistory(transport, role, canSync?)` once on each peer over
+an ordered, bidirectional connection. One peer uses `KvSyncRole.Initiator` and the
+other uses `KvSyncRole.Responder`. A `KvSyncTransport` sends and receives one opaque
+`Uint8Array` frame per call. Rust runs the same KV history protocol as native peers.
+It reconciles offline edits and deletions and applies complete incoming batches
+atomically.
+
+The caller supplies the transport, authorizes the peer, and schedules each session.
+A synchronous `canSync` callback can stop sends and later applies. Close failed or
+cancelled transports to release any pending receive; committed batches are not rolled
+back. `sync_changes()` observes local durable commits, including incoming history.
+It does not notify for remote-only writes or start another session. The Storage SQL
+WebSocket is not a KV transport.
+
 ## Build and checks
 
 Run from the repository root:
@@ -41,11 +57,12 @@ pnpm install --frozen-lockfile
 pnpm --filter @ofsdk/kv run build
 pnpm --filter @ofsdk/kv run check
 pnpm --filter @ofsdk/kv run lint
+pnpm exec playwright install chromium
+pnpm --filter @ofsdk/kv test
 ```
 
-`build` generates the WASM module and the TypeScript and browser outputs. The
-`pkg/`, `esm/`, `types/`, and `browser/` directories are not tracked. This package
-has no `test` script.
+`build` generates the WASM module and the TypeScript and browser outputs.
+The Chromium tests run the built package against real IndexedDB and `MessageChannel`.
 
 ## Related
 

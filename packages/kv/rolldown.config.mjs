@@ -7,5 +7,5 @@ export default defineConfig({
     format: "esm",
     codeSplitting: false,
   },
-  external: ["@ofsdk/kv"],
+  external: ["../pkg/ofdb_wasm.js"],
 });

@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
 
 test("close during deferred history receive defers the Rust free", async ({ page }) => {
   const result = await page.evaluate(async () => {
-    const wasm = await import("/pkg/ofdb_wasm.js");
+    const wasm = window.sqlWasm;
     const originalFree = wasm.SqlDatabase.prototype.free;
     let freeCalls = 0;
     let closeError: string | undefined;

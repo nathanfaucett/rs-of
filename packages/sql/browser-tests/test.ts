@@ -8,6 +8,7 @@ interface CompletionHold {
 declare global {
   interface Window {
     sql: typeof import("../src/index.js");
+    sqlWasm: typeof import("../pkg/ofdb_wasm.js");
     makeSqlWorker(): Worker;
     faults: {
       denyOpen(): void;

@@ -6,7 +6,7 @@ import {
   type RegistrationOptions,
   type SigninOptions,
 } from "@ofsdk/oidc-client";
-
+import type { Database, HistoryRecord } from "@ofsdk/sql";
 import {
   type EnsureDatabaseRequest,
   type SqlRequest,
@@ -14,18 +14,16 @@ import {
   StorageClient,
   type StorageConnection,
 } from "@ofsdk/storage-client";
-
-import type { SqlNamedSyncStatus, watchSqlNamedSync } from "@ofsdk/sync-sdk/browser";
-
+import { type SqlNamedSyncStatus, storageSqlPeer, watchSqlSync } from "./sql-sync.js";
 import { ContextSocket } from "./storage.js";
 
 export type { SqlNamedSyncStatus };
 export type ApplicationSyncStatus = SqlNamedSyncStatus & Readonly<{ databaseName: string }>;
 
 export type AttachSqlDatabaseOptions = {
-  database: Parameters<typeof watchSqlNamedSync>[0];
-  records?: Parameters<typeof watchSqlNamedSync>[3]["records"];
-  validate?: Parameters<typeof watchSqlNamedSync>[3]["validate"];
+  database: Database;
+  records?: readonly HistoryRecord[];
+  validate?: (stage: Database) => Promise<unknown>;
 };
 
 export type StorageAccess = Readonly<
@@ -348,23 +346,18 @@ export class ApplicationSdk {
         });
       },
     });
-    const started = import("@ofsdk/sync-sdk/browser")
-      .then(({ watchSqlNamedSync }) => {
+    const started = Promise.resolve()
+      .then(() => {
         if (!checkActive()) return;
-        return watchSqlNamedSync(
-          database,
-          { ...identity, storage, loginState, checkActive },
-          client,
-          {
-            creationKey: databaseName,
-            databaseName,
-            name: databaseName,
-            records,
-            validate,
-            signal,
-            onStatus: report,
-          }
-        );
+        const peer = storageSqlPeer(client, storage, databaseName, signal, checkActive);
+        return watchSqlSync(database, peer, {
+          scope: JSON.stringify([identity.issuer, storage, identity.application, identity.subject]),
+          login: JSON.stringify([identity.clientId, loginState]),
+          records,
+          validate,
+          signal,
+          onStatus: report,
+        });
       })
       .catch((cause: unknown) => {
         const error =

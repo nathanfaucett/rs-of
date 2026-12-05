@@ -30,7 +30,9 @@ export class Client {
   /** Commit a value, optionally with an expiry timestamp (Unix epoch millis). */
   async set(key: string, value: DbValue, expiresAt?: number): Promise<void> {
     try {
-      await this.wasm.set(key, JSON.stringify(value), expiresAt);
+      const encoded = JSON.stringify(value);
+      if (expiresAt === undefined) await this.wasm.set(key, encoded);
+      else await this.wasm.set_with_expiry(key, encoded, BigInt(expiresAt));
     } catch (error) {
       throw wrapError(error, KvError);
     }
@@ -58,7 +60,7 @@ export class Client {
   /** Scan entries whose keys start with the given prefix. */
   async scanPrefix(prefix: string): Promise<Entry[]> {
     try {
-      const raw = await this.wasm.scanPrefix(prefix);
+      const raw = await this.wasm.scan_prefix(prefix);
       return JSON.parse(raw) as Entry[];
     } catch (error) {
       throw wrapError(error, KvError);
@@ -68,7 +70,7 @@ export class Client {
   /** Scan all entries. */
   async scanAll(): Promise<Entry[]> {
     try {
-      const raw = await this.wasm.scanAll();
+      const raw = await this.wasm.scan_all();
       return JSON.parse(raw) as Entry[];
     } catch (error) {
       throw wrapError(error, KvError);
@@ -87,11 +89,11 @@ export class Client {
 
   /** Return a clone of this client with a request deadline in milliseconds. */
   withDeadline(ms: number): Client {
-    return new Client(this.wasm.withDeadline(ms));
+    return new Client(this.wasm.with_deadline(BigInt(ms)));
   }
 
   /** Return an independent clone sharing the same storage. */
   clone(): Client {
-    return new Client(this.wasm.cloneClient());
+    return new Client(this.wasm.clone_client());
   }
 }

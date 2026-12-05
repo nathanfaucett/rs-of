@@ -1,9 +1,85 @@
-use core::time::Duration;
+use core::{future::ready, time::Duration};
 
 use futures_util::{FutureExt, StreamExt};
 use ofdb_btree::ChangeEvent;
+use ofdb_kv::{Database, SyncConfig, SyncRole, SyncTransport};
 use ofdb_sync::ChangeSubscription;
 use wasm_bindgen::prelude::*;
+
+use crate::sync::{check_active, receive_bytes, send_bytes};
+
+#[wasm_bindgen(typescript_custom_section)]
+const KV_TRANSPORT: &str = r#"
+export interface KvSyncTransport {
+  send(frame: Uint8Array): Promise<void>;
+  receive(): Promise<Uint8Array>;
+}
+"#;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "KvSyncTransport")]
+    pub type KvSyncTransport;
+}
+
+#[wasm_bindgen]
+#[derive(Clone, Copy)]
+pub enum KvSyncRole {
+    Initiator,
+    Responder,
+}
+
+fn require_active(can_sync: Option<&js_sys::Function>) -> Result<(), String> {
+    check_active(can_sync)
+        .then_some(())
+        .ok_or_else(|| "KV synchronization cancelled".into())
+}
+
+struct Channel<'a> {
+    transport: &'a KvSyncTransport,
+    can_sync: Option<&'a js_sys::Function>,
+    max_bytes: usize,
+}
+
+impl SyncTransport for Channel<'_> {
+    type Error = String;
+
+    async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
+        require_active(self.can_sync)?;
+        send_bytes(self.transport.as_ref(), &frame).await
+    }
+
+    async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
+        require_active(self.can_sync)?;
+        let frame = receive_bytes(self.transport.as_ref(), "KV", self.max_bytes).await?;
+        require_active(self.can_sync)?;
+        Ok(frame)
+    }
+}
+
+pub async fn exchange_history(
+    database: &Database,
+    transport: &KvSyncTransport,
+    role: KvSyncRole,
+    can_sync: Option<&js_sys::Function>,
+) -> Result<(), JsError> {
+    let config = SyncConfig::default();
+    let mut channel = Channel {
+        transport,
+        can_sync,
+        max_bytes: config.max_frame_bytes,
+    };
+    let role = match role {
+        KvSyncRole::Initiator => SyncRole::Initiator,
+        KvSyncRole::Responder => SyncRole::Responder,
+    };
+    database
+        .exchange_history(&mut channel, role, config, || {
+            ready(require_active(can_sync))
+        })
+        .await
+        .map_err(|error| JsError::new(&error.to_string()))
+}
 
 async fn next_change(subscription: &mut ChangeSubscription) -> Option<ChangeEvent> {
     let mut stream = subscription.events();

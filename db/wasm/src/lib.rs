@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 
+mod kv;
 #[cfg(feature = "sync")]
 mod kv_sync;
-mod kv;
 mod sql;
 #[cfg(feature = "sync")]
 mod sql_history;
 mod sql_migration;
+#[cfg(all(feature = "sync", target_arch = "wasm32"))]
+mod sql_replica;
 mod sync;
 mod value;
 
@@ -19,7 +21,7 @@ pub async fn init() {
 
 pub use kv::{KvClient, KvDatabase, KvTransaction};
 #[cfg(feature = "sync")]
-pub use kv_sync::{JsChangeEvent, KvChangeSubscription};
+pub use kv_sync::{JsChangeEvent, KvChangeSubscription, KvSyncRole, KvSyncTransport};
 pub use sql::{SqlClient, SqlCommitWatch, SqlDatabase, SqlTransaction};
 #[cfg(feature = "sync")]
 pub use sql_history::{JsSqlHistoryError, SqlHistoryResult, SqlHistoryRole};

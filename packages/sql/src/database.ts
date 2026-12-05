@@ -1,4 +1,9 @@
-import { JsSqlSyncTransport, SqlHistoryResult, SqlHistoryRole } from "../pkg/ofdb_wasm.js";
+import {
+  JsSqlSyncTransport,
+  SqlHistoryResult,
+  SqlHistoryRole,
+  type SqlReplicaPeer,
+} from "../pkg/ofdb_wasm.js";
 import { Client } from "./client.js";
 import { SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
@@ -8,45 +13,11 @@ import type { WasmSqlDatabase } from "./wasm.js";
 import { loadWasm } from "./wasm.js";
 
 const databaseSlug = /^[A-Za-z0-9](?:[A-Za-z0-9._~-]*[A-Za-z0-9])?$/;
-const legacyPendingCandidateName =
-  /^[A-Za-z0-9](?:[A-Za-z0-9._~-]*[A-Za-z0-9])?:storage-binding:pending-merge:[A-Za-z0-9](?:[A-Za-z0-9._~-]*[A-Za-z0-9])?$/;
-const pendingCandidatePrefix = "of:sql:publication:";
-const operationId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
-
-function isPendingCandidateName(name: string): boolean {
-  if (!name.startsWith(pendingCandidatePrefix)) return false;
-  const operationSeparator = name.lastIndexOf(":");
-  if (!operationId.test(name.slice(operationSeparator + 1))) return false;
-
-  try {
-    const serializedKey = name.slice(pendingCandidatePrefix.length, operationSeparator);
-    const key: unknown = JSON.parse(serializedKey);
-    if (
-      !Array.isArray(key) ||
-      key.length !== 3 ||
-      !key.every((part) => typeof part === "string" && part.length > 0) ||
-      JSON.stringify(key) !== serializedKey
-    )
-      return false;
-
-    const namespace: unknown = JSON.parse(key[1]);
-    return (
-      Array.isArray(namespace) &&
-      namespace.length === 4 &&
-      namespace.every((part) => typeof part === "string" && part.length > 0) &&
-      JSON.stringify(namespace) === key[1]
-    );
-  } catch {
-    return false;
-  }
-}
 
 function assertDatabaseName(name: string): void {
   if (typeof name === "string" && databaseSlug.test(name)) return;
   throw new TypeError("Database name must be a non-empty URI-safe ASCII slug.");
 }
-
-let openNamedDatabase: (name: string) => Promise<Database>;
 
 /** Record policy for a private initial-history stage. */
 export interface HistoryRecord {
@@ -70,22 +41,15 @@ export class Database {
     this.name = name;
   }
 
-  static {
-    openNamedDatabase = async (name: string) => {
-      try {
-        const { SqlDatabase: WasmSqlDatabase } = await loadWasm();
-        const wasm = await WasmSqlDatabase.open(name);
-        return new Database(wasm, name);
-      } catch (error) {
-        throw wrapError(error, SqlError);
-      }
-    };
-  }
-
   /** Open a persistent SQL database backed by IndexedDB. */
   static async open(name: string): Promise<Database> {
     assertDatabaseName(name);
-    return openNamedDatabase(name);
+    try {
+      const { SqlDatabase: WasmSqlDatabase } = await loadWasm();
+      return new Database(await WasmSqlDatabase.open(name), name);
+    } catch (error) {
+      throw wrapError(error, SqlError);
+    }
   }
 
   /** Open a disposable database with no persistent replica identity. */
@@ -181,6 +145,42 @@ export class Database {
     };
   }
 
+  /** Reconcile one authorized replica. The caller supplies transport and wakeups. */
+  syncReplica(
+    peer: SqlReplicaPeer,
+    {
+      scope,
+      login,
+      established,
+      records,
+      validate,
+    }: {
+      scope: string;
+      login: string;
+      established: string | undefined;
+      records: readonly HistoryRecord[];
+      validate(stage: Database): Promise<unknown>;
+    }
+  ): Promise<string | undefined> {
+    return this.handle.run((wasm) =>
+      wasm.sync_replica(
+        peer,
+        scope,
+        login,
+        established,
+        historyPolicy(records),
+        async (handle: WasmSqlDatabase) => {
+          const stage = new Database(handle);
+          try {
+            await validate(stage);
+          } finally {
+            stage.close();
+          }
+        }
+      )
+    );
+  }
+
   /**
    * Exchange SQL history v7 over caller-supplied byte frames.
    * Transports must bound reads and queued frames before buffering.
@@ -202,17 +202,10 @@ export class Database {
   /** Reconcile two snapshots in a disposable in-memory database. Does not write either source. */
   async stageHistory(other: Database, records: readonly HistoryRecord[]): Promise<Database> {
     try {
-      const policy = JSON.stringify(
-        records.map(({ table, identity, stable, envelope, resolveBy }) => [
-          table,
-          identity,
-          stable ?? [],
-          envelope,
-          resolveBy ?? [],
-        ])
-      );
       return await this.handle.run((left) =>
-        other.handle.run(async (right) => new Database(await left.stage_history(right, policy)))
+        other.handle.run(
+          async (right) => new Database(await left.stage_history(right, historyPolicy(records)))
+        )
       );
     } catch (error) {
       throw wrapError(error, SqlError);
@@ -313,10 +306,16 @@ export class Database {
   }
 }
 
-export async function openSyncRecoveryCandidate(name: string): Promise<Database> {
-  if (!legacyPendingCandidateName.test(name) && !isPendingCandidateName(name))
-    throw new TypeError("Invalid SQL sync recovery candidate name.");
-  return openNamedDatabase(name);
+function historyPolicy(records: readonly HistoryRecord[]): string {
+  return JSON.stringify(
+    records.map(({ table, identity, stable, envelope, resolveBy }) => [
+      table,
+      identity,
+      stable ?? [],
+      envelope,
+      resolveBy ?? [],
+    ])
+  );
 }
 
 export { JsSqlSyncTransport, SqlHistoryResult, SqlHistoryRole };

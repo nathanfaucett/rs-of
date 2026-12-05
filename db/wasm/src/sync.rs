@@ -71,75 +71,58 @@ fn js_error_message(value: &JsValue) -> String {
     })
 }
 
-fn transport_error(operation: &str, error: &JsValue) -> String {
-    if operation.starts_with("transport ") {
-        js_error_message(error)
-    } else {
-        format!("{error:?}")
-    }
+pub fn check_active(check: Option<&js_sys::Function>) -> bool {
+    check.is_none_or(|check| {
+        check
+            .call0(&JsValue::UNDEFINED)
+            .ok()
+            .and_then(|value| value.as_bool())
+            == Some(true)
+    })
 }
 
-pub(crate) async fn send_bytes(
-    transport: &JsValue,
-    bytes: &[u8],
-    operation: &str,
-) -> Result<(), JsSqlHistoryTransportError> {
+pub async fn send_bytes(transport: &JsValue, bytes: &[u8]) -> Result<(), String> {
     let send = js_sys::Reflect::get(transport, &"send".into())
-        .map_err(|_| JsSqlHistoryTransportError::new("transport has no send method".into()))?;
-    let send: js_sys::Function = send
+        .map_err(|_| "transport has no send method")?;
+    let send: js_sys::Function = send.dyn_into().map_err(|_| "send is not a function")?;
+    let promise = send
+        .call1(transport, &js_sys::Uint8Array::from(bytes))
+        .map_err(|error| format!("transport send call failed: {}", js_error_message(&error)))?;
+    let promise: js_sys::Promise = promise
         .dyn_into()
-        .map_err(|_| JsSqlHistoryTransportError::new("send is not a function".into()))?;
-    let array = js_sys::Uint8Array::from(bytes);
-    let promise = send.call1(transport, &array).map_err(|e| {
-        JsSqlHistoryTransportError::new(format!(
-            "{operation} call failed: {}",
-            transport_error(operation, &e)
-        ))
-    })?;
-    let promise: js_sys::Promise = promise.dyn_into().map_err(|_| {
-        JsSqlHistoryTransportError::new(format!("{operation} did not return a Promise"))
-    })?;
-    JsFuture::from(promise).await.map_err(|e| {
-        JsSqlHistoryTransportError::new(format!(
-            "{operation} failed: {}",
-            transport_error(operation, &e)
-        ))
-    })?;
+        .map_err(|_| "send did not return a Promise")?;
+    JsFuture::from(promise)
+        .await
+        .map_err(|error| format!("transport send failed: {}", js_error_message(&error)))?;
     Ok(())
 }
 
-pub(crate) async fn receive_bytes(
+pub async fn receive_bytes(
     transport: &JsValue,
-    max_bytes: Option<usize>,
-) -> Result<Vec<u8>, JsSqlHistoryTransportError> {
+    protocol: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
     let receive = js_sys::Reflect::get(transport, &"receive".into())
-        .map_err(|_| JsSqlHistoryTransportError::new("transport has no receive method".into()))?;
+        .map_err(|_| "transport has no receive method")?;
     let receive: js_sys::Function = receive
         .dyn_into()
-        .map_err(|_| JsSqlHistoryTransportError::new("receive is not a function".into()))?;
+        .map_err(|_| "receive is not a function")?;
     let promise = receive
         .call0(transport)
-        .map_err(|e| JsSqlHistoryTransportError::new(format!("receive call failed: {:?}", e)))?;
+        .map_err(|error| format!("receive call failed: {error:?}"))?;
     let promise: js_sys::Promise = promise
         .dyn_into()
-        .map_err(|_| JsSqlHistoryTransportError::new("receive did not return a Promise".into()))?;
+        .map_err(|_| "receive did not return a Promise")?;
     let result = JsFuture::from(promise)
         .await
-        .map_err(|e| JsSqlHistoryTransportError::new(format!("receive failed: {:?}", e)))?;
-    if max_bytes.is_some() && !result.is_instance_of::<js_sys::Uint8Array>() {
-        return Err(JsSqlHistoryTransportError::new(
-            "received SQL history frame must be a Uint8Array".into(),
+        .map_err(|error| format!("receive failed: {error:?}"))?;
+    let array: js_sys::Uint8Array = result
+        .dyn_into()
+        .map_err(|_| format!("received {protocol} history frame must be a Uint8Array"))?;
+    if array.length() as usize > max_bytes {
+        return Err(format!(
+            "received {protocol} history frame exceeds {max_bytes} bytes"
         ));
     }
-    let array = js_sys::Uint8Array::from(result);
-    if let Some(max_bytes) = max_bytes
-        && array.length() > max_bytes as u32
-    {
-        return Err(JsSqlHistoryTransportError::new(format!(
-            "received SQL history frame exceeds {max_bytes} bytes"
-        )));
-    }
-    let mut bytes = vec![0u8; array.length() as usize];
-    array.copy_to(&mut bytes);
-    Ok(bytes)
+    Ok(array.to_vec())
 }

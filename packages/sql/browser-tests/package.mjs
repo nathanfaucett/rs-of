@@ -64,7 +64,10 @@ if (entry !== "@ofsdk/sql" && entry !== "@ofsdk/sql/browser") {
   throw new Error("SQL_TEST_ENTRY must be a supported package entry point");
 }
 const html = await readFile("browser-tests/index.html", "utf8");
-await writeFile("artifacts/consumer/index.html", html.replace("../browser/index.js", entry));
+await writeFile(
+  "artifacts/consumer/index.html",
+  html.replace("../browser/index.js", entry).replace("../pkg/ofdb_wasm.js", "@ofsdk/sql/pkg")
+);
 await writeFile(
   "artifacts/consumer/worker.js",
   (await readFile("browser-tests/worker.js", "utf8")).replace("../browser/index.js", entry)

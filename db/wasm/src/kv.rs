@@ -25,13 +25,24 @@ impl KvDatabase {
         }
     }
 
+    /// Reconcile KV history over a caller-owned ordered transport.
+    /// Aborting a session does not roll back batches already committed.
+    #[cfg(feature = "sync")]
+    pub async fn synchronize_history(
+        &self,
+        transport: &crate::kv_sync::KvSyncTransport,
+        role: crate::kv_sync::KvSyncRole,
+        can_sync: Option<js_sys::Function>,
+    ) -> Result<(), JsError> {
+        crate::kv_sync::exchange_history(&self.database, transport, role, can_sync.as_ref()).await
+    }
+
     /// Observe committed changes for caller-owned synchronization.
     #[cfg(feature = "sync")]
     pub fn sync_changes(&self) -> Result<crate::kv_sync::KvChangeSubscription, JsError> {
         let subscription = self.database.sync_changes()?;
         Ok(crate::kv_sync::KvChangeSubscription::new(subscription))
     }
-
 }
 
 #[wasm_bindgen]

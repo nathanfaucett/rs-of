@@ -14,13 +14,11 @@ The breaking value-format change uses a new persisted-document version and a new
 
 Browser tests and commit-specific results do not establish a standing release matrix.
 
-With `indexeddb,sync` on `wasm32-unknown-unknown`, asynchronously construct
-`Database::open_indexeddb(name).await?` and use the same broad
-`synchronize_checked` or per-peer `synchronize_selected_checked` sessions. Transport
-and authorization futures may be browser-local (for example, own `Rc`); no Tokio
-runtime, native transport, or automatic replication task is required. Wire v3,
-native changes, checked atomic batches, snapshot recovery, generations and
-Tombstones are identical to native peers.
+With `indexeddb,sync` on `wasm32-unknown-unknown`, open the database with
+`Database::open_indexeddb(name).await?` and call `Database::exchange_history`.
+Browser adapters can own `Rc`; no Tokio runtime or automatic replication task
+is required. The [TypeScript wrapper](../../packages/kv/README.md#browser-synchronization)
+exposes the same checked exchange over caller-supplied byte frames.
 
 `sync_changes()` observes shared clients and incoming commits from this opened
 backend. Publication follows native IndexedDB transaction completion, including
@@ -41,23 +39,23 @@ site data remain browser storage constraints, not native filesystem durability.
 
 With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscription>` (`Unsupported` for an in-memory handle). This opaque type belongs to the sync API: it exposes no Tokio receiver or revision bookkeeping.
 
-### Selected per-peer sessions
-
-`Database::synchronize_selected_checked(&mut changes, &mut transport, role, config, check)` selects a watermark before reads, maps committed invalidations using the actual physical table name, reconciles the union of both peers' affected logical keys/latest generations, and acknowledges **only after success**. Keep one unmerged subscription per database/peer; create it anew on connection/reconnection. Incoming apply remains pending for other peers, and commits during a pass cannot be accidentally acknowledged. `Database::sync_invalidations(&ChangeWork)` also exposes the logical mapping for caller-managed selection. The facade re-exports `ChangeWork` and `KvInvalidation`.
+`Database::exchange_history` runs one checked session over a caller-owned
+transport. It exchanges missing native changes and falls back to snapshots
+when needed. It validates hashes and dependencies, applies complete batches
+atomically, and reconciles generations and tombstones. Call it with opposing
+roles on the two peers:
 
 ```rust,ignore
-let mut peer_changes = database.sync_changes()?;
-database.synchronize_selected_checked(
-    &mut peer_changes, &mut transport, ofdb_kv::SyncRole::Initiator,
+database.exchange_history(
+    &mut transport, ofdb_kv::SyncRole::Initiator,
     ofdb_kv::SyncConfig::default(), || core::future::ready(Ok(())),
 ).await?;
 ```
 
-The shared signal retains 128 commits, each capped at 128 physical invalidations / 16 KiB of identity bytes; oversized commits become All. Tokens can combine retained commits: these are notification-retention limits, not session-memory limits. `changed()` consumes wakeups without acknowledging selected work. Tokens/subscriptions must belong to this database; they do not retain storage or durable history. Fresh subscriptions, unknown writes, gaps and overflow select broad comparison. `synchronize_checked` remains the broad one-shot API, now exchanging native missing history where possible. KV wire v3 is incompatible with earlier versions. Hash/dependency validation, atomic complete batches, snapshot recovery/merge, generation replacement and tombstone semantics apply to both APIs. Memory still returns `Unsupported` from `sync_changes`; explicitly invoke broad sessions there.
-
-**Local subscriptions do not observe remote-only writes.** Callers must provide authorized remote wakeups/receive delivery or explicitly invoke reconciliation even with no local selected work. Neither a local runner nor an idle local subscription alone guarantees bidirectional realtime delivery. After incoming application, local notifications drive fan-out. Repeated known history settles without no-op commits/echo. Selected inventories scale with selected document histories, not the whole database; a document inventory/delta must fit a configured frame.
-
-The committed signal covers shared clients, hosted queries, explicit transactions and incoming sync. Read-only commits, identical byte writes, failed/rolled-back transactions and replayed sync are silent. Touched-key tracking suppresses net byte no-ops; structural table drops are conservatively dirty without copying their contents. A history change can notify even when the visible value is unchanged; elapsed expiry alone is not a commit and does not notify. Notifications are process-local coalesced invalidations, not a durable log, and do not monitor writes outside the shared backend.
+**Local subscriptions do not observe remote-only writes.** The caller must
+provide authorized remote wakeups or explicitly reconcile. Read-only commits,
+failed transactions, and replayed history do not notify. Earlier complete
+batches remain committed if a later batch fails.
 
 ```rust,ignore
 let database = ofdb_kv::Database::in_memory();

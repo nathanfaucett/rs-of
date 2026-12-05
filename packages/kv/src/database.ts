@@ -1,4 +1,9 @@
-import type { JsChangeEvent, KvChangeSubscription } from "../pkg/ofdb_wasm.js";
+import type {
+  JsChangeEvent,
+  KvChangeSubscription,
+  KvSyncRole,
+  KvSyncTransport,
+} from "../pkg/ofdb_wasm.js";
 import { Client } from "./client.js";
 import { KvError, wrapError } from "./error.js";
 import type { WasmKvDatabase } from "./wasm.js";
@@ -26,6 +31,19 @@ export class Database {
   /** Create a query handle sharing this database's storage. */
   client(): Client {
     return new Client(this.wasm.client());
+  }
+
+  /** Exchange KV history with one authorized peer. The caller owns the connection. */
+  async synchronizeHistory(
+    transport: KvSyncTransport,
+    role: KvSyncRole,
+    canSync?: () => boolean
+  ): Promise<void> {
+    try {
+      await this.wasm.synchronize_history(transport, role, canSync);
+    } catch (error) {
+      throw wrapError(error, KvError);
+    }
   }
 
   /** Observe committed changes for caller-owned synchronization. */
