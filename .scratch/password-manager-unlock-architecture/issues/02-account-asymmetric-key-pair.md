@@ -6,11 +6,12 @@ When a user creates or unlocks their account vault, the system manages an asymme
 **Blocked by:** 01-account-key-envelope
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
-- [ ] Generate an RSA-OAEP key pair (2048-bit minimum, SHA-256 hash) when a new account vault is created.
-- [ ] Export and store the public key as a base64-encoded SPKI buffer.
-- [ ] Encrypt the PKCS#8 private key using the Account Encryption Key with AES-256-GCM.
-- [ ] Store the encrypted private key and nonce in the account key envelope.
-- [ ] Decrypt the private key into memory upon vault unlock using the Account Encryption Key.
-- [ ] Verify that the in-memory private key can decrypt payloads encrypted with the public key.
-- [ ] Verify that the private key is inaccessible when the vault is locked.
+- [x] Generate an RSA-OAEP key pair (2048-bit minimum, SHA-256 hash) when a new account vault is created.
+- [x] Export and store the public key as a base64-encoded SPKI buffer.
+- [x] Encrypt the PKCS#8 private key using the Account Encryption Key with AES-256-GCM.
+- [x] Store the encrypted private key and nonce in the account key envelope.
+- [x] Decrypt the private key into memory upon vault unlock using the Account Encryption Key.
+- [x] Verify that the in-memory private key can decrypt payloads encrypted with the public key.
+- [x] Verify that the private key is inaccessible when the vault is locked.

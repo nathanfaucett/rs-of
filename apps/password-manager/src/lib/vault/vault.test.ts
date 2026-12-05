@@ -4,6 +4,7 @@ import { afterEach, assert, expect, it } from "vitest";
 import { clearStorage, getStorageClient, secureNote } from "../../test/utils";
 import { type VaultDatabase, VaultHandle } from "./encrypted-vault";
 import type { Secret } from "./secrets/secret";
+import { fromBase64 } from "./storage/crypto";
 import { openSharedDatabase } from "./storage/shared-database";
 import { parseText, sharedEncryptedRows } from "./storage/vault-format";
 import { createVault, listVaults, unlockVault } from "./vault";
@@ -25,6 +26,45 @@ it("authenticates an empty vault after close and reopen", async () => {
     await reopened.close();
   }
 }, 15000);
+
+it("decrypts account data encrypted with the stored public key after unlock", async () => {
+  const password = "account-key-password";
+  const created = await createVault(password, "Asymmetric key test");
+  const id = created.id;
+  await created.close();
+
+  const vault = await unlockVault(password, id);
+  try {
+    const encodedPublicKey = vault.publicKey;
+    if (!encodedPublicKey) throw new Error("Expected an account public key");
+    const publicKey = await crypto.subtle.importKey(
+      "spki",
+      fromBase64(encodedPublicKey),
+      { name: "RSA-OAEP", hash: "SHA-256" },
+      false,
+      ["encrypt"]
+    );
+    expect(publicKey.algorithm).toMatchObject({
+      name: "RSA-OAEP",
+      modulusLength: 2048,
+      hash: { name: "SHA-256" },
+    });
+    const plaintext = new TextEncoder().encode("encrypted for this account");
+    const ciphertext = await crypto.subtle.encrypt({ name: "RSA-OAEP" }, publicKey, plaintext);
+
+    const decrypted = await vault.decryptWithPrivateKey(ciphertext);
+    expect(new TextDecoder().decode(decrypted)).toBe("encrypted for this account");
+  } finally {
+    await vault.close();
+  }
+}, 30000);
+
+it("rejects account private-key operations after close", async () => {
+  const vault = await createVault("account-key-password", "Locked key test");
+  await vault.close();
+
+  await expect(vault.decryptWithPrivateKey(new ArrayBuffer(0))).rejects.toThrow("Vault is locked");
+}, 30000);
 
 it("creates a vault and reopens without repeating schema changes", async () => {
   const vault = await createVault(

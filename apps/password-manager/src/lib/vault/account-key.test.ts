@@ -2,6 +2,7 @@
 
 import { afterEach, expect, it } from "vitest";
 import { clearStorage, secureNote } from "../../test/utils";
+import { fromBase64 } from "./storage/crypto";
 import { openSharedDatabase } from "./storage/shared-database";
 import { dbParam, parseText, validateVaultDatabase } from "./storage/vault-format";
 import { createVault, unlockVault } from "./vault";
@@ -54,6 +55,18 @@ it("persists and unlocks a versioned account key envelope", async () => {
   expect(atob(accountKeyEnvelope.kdf.salt)).toHaveLength(16);
   expect(atob(accountKeyEnvelope.wrappedAccountKey.ciphertext)).toHaveLength(48);
   expect(atob(accountKeyEnvelope.wrappedAccountKey.nonce)).toHaveLength(12);
+  expect(accountKeyEnvelope.asymmetricKeys).toMatchObject({
+    publicKey: expect.any(String),
+    encryptedPrivateKey: {
+      ciphertext: expect.any(String),
+      nonce: expect.any(String),
+    },
+  });
+  expect(atob(accountKeyEnvelope.asymmetricKeys.publicKey).length).toBeGreaterThanOrEqual(294);
+  expect(
+    atob(accountKeyEnvelope.asymmetricKeys.encryptedPrivateKey.ciphertext).length
+  ).toBeGreaterThan(16);
+  expect(atob(accountKeyEnvelope.asymmetricKeys.encryptedPrivateKey.nonce)).toHaveLength(12);
 
   const reopened = await unlockVault(password, id);
   try {
@@ -126,6 +139,101 @@ it("unlocks current v2 authentication rows that do not have an account envelope"
   } finally {
     await reopened.close();
   }
+}, 30000);
+
+it("adds an asymmetric key pair when unlocking an envelope that does not have one", async () => {
+  const password = "account-key-upgrade-password";
+  const vault = await createVault(password, "Missing asymmetric key test");
+  const id = vault.id;
+  await vault.close();
+
+  const database = await openSharedDatabase();
+  const client = database.client();
+  try {
+    const [value] = await client.execute(
+      "SELECT authentication FROM vaults WHERE id = ?",
+      (row) => parseText(row, "authentication"),
+      [dbParam(id)]
+    );
+    if (!value) throw new Error("Missing created vault");
+    const authentication = JSON.parse(value);
+    authentication.accountKeyEnvelope.asymmetricKeys = undefined;
+    await client.executeRaw("UPDATE vaults SET authentication = ? WHERE id = ?", [
+      dbParam(JSON.stringify(authentication)),
+      dbParam(id),
+    ]);
+  } finally {
+    client.close();
+    database.close();
+  }
+
+  const reopened = await unlockVault(password, id);
+  try {
+    const encodedPublicKey = reopened.publicKey;
+    if (!encodedPublicKey) throw new Error("Expected the generated account public key");
+    const publicKey = await crypto.subtle.importKey(
+      "spki",
+      fromBase64(encodedPublicKey),
+      { name: "RSA-OAEP", hash: "SHA-256" },
+      false,
+      ["encrypt"]
+    );
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: "RSA-OAEP" },
+      publicKey,
+      new TextEncoder().encode("upgraded account private key")
+    );
+    const decrypted = await reopened.decryptWithPrivateKey(ciphertext);
+    expect(new TextDecoder().decode(decrypted)).toBe("upgraded account private key");
+  } finally {
+    await reopened.close();
+  }
+
+  const updatedDatabase = await openSharedDatabase();
+  const updatedClient = updatedDatabase.client();
+  try {
+    const [value] = await updatedClient.execute(
+      "SELECT authentication FROM vaults WHERE id = ?",
+      (row) => parseText(row, "authentication"),
+      [dbParam(id)]
+    );
+    if (!value) throw new Error("Missing upgraded vault");
+    expect(JSON.parse(value).accountKeyEnvelope.asymmetricKeys).toBeDefined();
+  } finally {
+    updatedClient.close();
+    updatedDatabase.close();
+  }
+}, 30000);
+
+it("rejects unknown asymmetric key envelope fields when opening the database", async () => {
+  const vault = await createVault("account-key-test-password", "Strict envelope test");
+  const id = vault.id;
+  await vault.close();
+
+  const database = await openSharedDatabase();
+  const client = database.client();
+  try {
+    const [value] = await client.execute(
+      "SELECT authentication FROM vaults WHERE id = ?",
+      (row) => parseText(row, "authentication"),
+      [dbParam(id)]
+    );
+    if (!value) throw new Error("Missing created vault");
+    const authentication = JSON.parse(value);
+    authentication.accountKeyEnvelope.asymmetricKeys.extra = true;
+    await client.executeRaw("UPDATE vaults SET authentication = ? WHERE id = ?", [
+      dbParam(JSON.stringify(authentication)),
+      dbParam(id),
+    ]);
+  } finally {
+    client.close();
+    database.close();
+  }
+
+  await expect(async () => {
+    const opened = await openSharedDatabase();
+    opened.close();
+  }).rejects.toThrow("SQL row parser failed");
 }, 30000);
 
 it("rejects a tampered wrapped key when unlocking", async () => {

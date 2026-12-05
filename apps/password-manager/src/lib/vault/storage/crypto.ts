@@ -8,6 +8,14 @@ export interface VaultMeta {
 export const PBKDF2_ITERATIONS = 600_000;
 export const ACCOUNT_KEY_ENVELOPE_VERSION = 1;
 
+export interface AsymmetricKeyEnvelope {
+  publicKey: string;
+  encryptedPrivateKey: {
+    ciphertext: string;
+    nonce: string;
+  };
+}
+
 export interface AccountKeyEnvelope {
   version: typeof ACCOUNT_KEY_ENVELOPE_VERSION;
   kdf: {
@@ -19,6 +27,7 @@ export interface AccountKeyEnvelope {
     ciphertext: string;
     nonce: string;
   };
+  asymmetricKeys?: AsymmetricKeyEnvelope;
 }
 
 export function toBase64(buffer: ArrayBuffer | Uint8Array): string {
@@ -93,6 +102,89 @@ export async function generateAccountKeyEnvelope(
   }
 }
 
+export async function generateAccountAsymmetricKeyPair(accountKey: CryptoKey): Promise<{
+  envelope: AsymmetricKeyEnvelope;
+  privateKey: CryptoKey;
+}> {
+  const keyPair = (await crypto.subtle.generateKey(
+    {
+      name: "RSA-OAEP",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["encrypt", "decrypt"]
+  )) as CryptoKeyPair;
+  const publicKey = toBase64(await crypto.subtle.exportKey("spki", keyPair.publicKey));
+  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", keyPair.privateKey));
+  try {
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: nonce },
+      accountKey,
+      pkcs8
+    );
+    const privateKey = await crypto.subtle.importKey(
+      "pkcs8",
+      pkcs8,
+      { name: "RSA-OAEP", hash: "SHA-256" },
+      false,
+      ["decrypt"]
+    );
+    return {
+      envelope: {
+        publicKey,
+        encryptedPrivateKey: { ciphertext: toBase64(ciphertext), nonce: toBase64(nonce) },
+      },
+      privateKey,
+    };
+  } finally {
+    pkcs8.fill(0);
+  }
+}
+
+export async function unwrapAccountPrivateKey(
+  accountKey: CryptoKey,
+  envelope: AsymmetricKeyEnvelope
+): Promise<CryptoKey> {
+  const pkcs8 = new Uint8Array(
+    await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: fromBase64(envelope.encryptedPrivateKey.nonce) },
+      accountKey,
+      fromBase64(envelope.encryptedPrivateKey.ciphertext)
+    )
+  );
+  try {
+    return await crypto.subtle.importKey(
+      "pkcs8",
+      pkcs8,
+      { name: "RSA-OAEP", hash: "SHA-256" },
+      false,
+      ["decrypt"]
+    );
+  } finally {
+    pkcs8.fill(0);
+  }
+}
+
+export async function validateAccountKeyEnvelope(envelope: AccountKeyEnvelope): Promise<void> {
+  if (!envelope.asymmetricKeys) return;
+  try {
+    const publicKey = await crypto.subtle.importKey(
+      "spki",
+      fromBase64(envelope.asymmetricKeys.publicKey),
+      { name: "RSA-OAEP", hash: "SHA-256" },
+      false,
+      ["encrypt"]
+    );
+    const algorithm = publicKey.algorithm as RsaHashedKeyAlgorithm;
+    if (algorithm.modulusLength < 2048 || algorithm.hash.name !== "SHA-256") throw new Error();
+  } catch {
+    throw new Error("Invalid Password Manager account key envelope.");
+  }
+}
+
 export async function unwrapAccountKey(
   wrappingKey: CryptoKey,
   envelope: AccountKeyEnvelope
@@ -129,6 +221,11 @@ function hasByteLength(value: string, expected: number): boolean {
   return decoded.byteLength === expected && toBase64(decoded) === value;
 }
 
+function hasMinimumByteLength(value: string, minimum: number): boolean {
+  const decoded = fromBase64(value);
+  return decoded.byteLength >= minimum && toBase64(decoded) === value;
+}
+
 export function parseAccountKeyEnvelope(
   value: unknown,
   expectedSalt: string
@@ -140,9 +237,16 @@ export function parseAccountKeyEnvelope(
       version?: unknown;
       kdf?: unknown;
       wrappedAccountKey?: unknown;
+      asymmetricKeys?: unknown;
     };
+    const hasAsymmetricKeys = Object.hasOwn(envelope, "asymmetricKeys");
     if (
-      !hasKeys(envelope, ["version", "kdf", "wrappedAccountKey"]) ||
+      !hasKeys(
+        envelope,
+        hasAsymmetricKeys
+          ? ["version", "kdf", "wrappedAccountKey", "asymmetricKeys"]
+          : ["version", "kdf", "wrappedAccountKey"]
+      ) ||
       envelope.version !== ACCOUNT_KEY_ENVELOPE_VERSION ||
       !envelope.kdf ||
       typeof envelope.kdf !== "object" ||
@@ -176,6 +280,43 @@ export function parseAccountKeyEnvelope(
       !hasByteLength(wrappedAccountKey.nonce, 12)
     ) {
       throw new Error();
+    }
+    if (hasAsymmetricKeys) {
+      const asymmetricKeys = envelope.asymmetricKeys;
+      if (
+        !asymmetricKeys ||
+        typeof asymmetricKeys !== "object" ||
+        Array.isArray(asymmetricKeys) ||
+        !hasKeys(asymmetricKeys, ["publicKey", "encryptedPrivateKey"])
+      ) {
+        throw new Error();
+      }
+      const keys = asymmetricKeys as {
+        publicKey?: unknown;
+        encryptedPrivateKey?: unknown;
+      };
+      if (
+        typeof keys.publicKey !== "string" ||
+        !hasMinimumByteLength(keys.publicKey, 294) ||
+        !keys.encryptedPrivateKey ||
+        typeof keys.encryptedPrivateKey !== "object" ||
+        Array.isArray(keys.encryptedPrivateKey)
+      ) {
+        throw new Error();
+      }
+      const encryptedPrivateKey = keys.encryptedPrivateKey as {
+        ciphertext?: unknown;
+        nonce?: unknown;
+      };
+      if (
+        !hasKeys(encryptedPrivateKey, ["ciphertext", "nonce"]) ||
+        typeof encryptedPrivateKey.ciphertext !== "string" ||
+        !hasMinimumByteLength(encryptedPrivateKey.ciphertext, 16) ||
+        typeof encryptedPrivateKey.nonce !== "string" ||
+        !hasByteLength(encryptedPrivateKey.nonce, 12)
+      ) {
+        throw new Error();
+      }
     }
     return value as AccountKeyEnvelope;
   } catch {
