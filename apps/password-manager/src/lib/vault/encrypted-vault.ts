@@ -10,6 +10,7 @@ import {
 import { decryptLockSettings, encryptLockSettings, type LockSettings } from "./lock";
 import { type Secret, SecretSchema } from "./secrets/secret";
 import {
+  type AsymmetricKeyEnvelope,
   createAuthentication,
   decrypt,
   deriveKey,
@@ -19,11 +20,11 @@ import {
   generateAccountKeyEnvelope,
   normalizeVaultName,
   parseAccountKeyEnvelope,
+  rewrapAccountKeyEnvelope,
   toBase64,
   unwrapAccountKey,
-  unwrapAccountPrivateKey,
   type VaultMeta,
-  validateAccountKeyEnvelope,
+  validateAccountKeyPair,
   verifyAuthentication,
 } from "./storage/crypto";
 import {
@@ -608,6 +609,69 @@ export class VaultHandle implements VaultHandleLike {
     return settings;
   }
 
+  async rewrapMasterPassword(currentPassword: string, newPassword: string): Promise<void> {
+    const generation = this.currentGeneration();
+    if (!newPassword) throw new Error("Master password is required.");
+    await this.database.verifyExists?.(this.id);
+    this.assertUnlocked(generation);
+    const [storedAuthentication] = await this.database.read(
+      "SELECT authentication FROM vaults WHERE id = ?",
+      (row) => parseOptionalText(row, "authentication"),
+      [this.id]
+    );
+    if (!storedAuthentication) throw new Error("Missing vault authentication.");
+    const proof = JSON.parse(storedAuthentication);
+    const envelope = parseAccountKeyEnvelope(proof?.accountKeyEnvelope, this.meta.salt, this.meta);
+    if (!envelope) throw new Error("Missing Password Manager account key envelope.");
+
+    const oldWrappingKey = await deriveKey(currentPassword, fromBase64(this.meta.salt));
+    const name = await verifyAuthentication(oldWrappingKey, this.meta, storedAuthentication);
+    const persistedAccountKey = await unwrapAccountKey(oldWrappingKey, envelope, this.meta);
+    const challenge = crypto.getRandomValues(new Uint8Array(32));
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: nonce },
+      this.key,
+      challenge
+    );
+    const decrypted = new Uint8Array(
+      await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce }, persistedAccountKey, ciphertext)
+    );
+    if (
+      decrypted.length !== challenge.length ||
+      !decrypted.every((byte, i) => byte === challenge[i])
+    ) {
+      throw new Error("The stored Account Encryption Key does not match this unlocked vault.");
+    }
+    await validateAccountKeyPair(persistedAccountKey, envelope, this.meta);
+    if (envelope.asymmetricKeys?.publicKey !== this.publicKey) {
+      throw new Error("The stored account key pair does not match this unlocked vault.");
+    }
+
+    const newWrappingKey = await deriveKey(newPassword, fromBase64(this.meta.salt));
+    const updatedEnvelope = await rewrapAccountKeyEnvelope(
+      oldWrappingKey,
+      newWrappingKey,
+      persistedAccountKey,
+      envelope,
+      this.meta
+    );
+    const updatedAuthentication = await createAuthentication(
+      newWrappingKey,
+      this.meta,
+      name,
+      updatedEnvelope
+    );
+    this.assertUnlocked(generation);
+    await this.write(generation, () =>
+      this.database.write("UPDATE vaults SET authentication = ? WHERE id = ?", [
+        updatedAuthentication,
+        this.id,
+      ])
+    );
+    this.assertUnlocked(generation);
+  }
+
   close(): Promise<void> {
     if (this.unlockedAccountKey === undefined) return this.closePromise ?? Promise.resolve();
     this.lockGeneration++;
@@ -641,12 +705,11 @@ export async function createEncryptedVault(
     createdAt: new Date().toISOString(),
   };
   const vaultName = normalizeVaultName(name);
-  const { accountKey, envelope: wrappedAccountKey } = await generateAccountKeyEnvelope(
-    key,
-    meta.salt
+  const { accountKey, envelope: wrappedAccountKey } = await generateAccountKeyEnvelope(key, meta);
+  const { envelope: asymmetricKeys, privateKey } = await generateAccountAsymmetricKeyPair(
+    accountKey,
+    meta
   );
-  const { envelope: asymmetricKeys, privateKey } =
-    await generateAccountAsymmetricKeyPair(accountKey);
   const envelope = { ...wrappedAccountKey, asymmetricKeys };
   const authentication = await createAuthentication(key, meta, vaultName, envelope);
   await database.writeBatch([
@@ -690,7 +753,8 @@ export async function unlockEncryptedVault(
     proof && typeof proof === "object"
       ? (proof as { accountKeyEnvelope?: unknown }).accountKeyEnvelope
       : undefined,
-    salt
+    salt,
+    meta
   );
   const wrappingKey = await deriveKey(password, fromBase64(salt));
   const name = await verifyAuthentication(wrappingKey, meta, authentication);
@@ -700,20 +764,32 @@ export async function unlockEncryptedVault(
   let upgradedAuthentication: string | undefined;
   if (accountKeyEnvelope) {
     try {
-      accountKey = await unwrapAccountKey(wrappingKey, accountKeyEnvelope);
+      accountKey = await unwrapAccountKey(wrappingKey, accountKeyEnvelope, meta);
+      let replacementAsymmetricKeys: AsymmetricKeyEnvelope | undefined;
       if (accountKeyEnvelope.asymmetricKeys) {
-        await validateAccountKeyEnvelope(accountKeyEnvelope);
-        privateKey = await unwrapAccountPrivateKey(accountKey, accountKeyEnvelope.asymmetricKeys);
+        privateKey = await validateAccountKeyPair(accountKey, accountKeyEnvelope, meta);
         publicKey = accountKeyEnvelope.asymmetricKeys.publicKey;
       } else {
-        const generated = await generateAccountAsymmetricKeyPair(accountKey);
-        const upgradedEnvelope = { ...accountKeyEnvelope, asymmetricKeys: generated.envelope };
-        upgradedAuthentication = JSON.stringify({
-          ...(JSON.parse(authentication) as Record<string, unknown>),
-          accountKeyEnvelope: upgradedEnvelope,
-        });
+        const generated = await generateAccountAsymmetricKeyPair(accountKey, meta);
+        replacementAsymmetricKeys = generated.envelope;
         privateKey = generated.privateKey;
         publicKey = generated.envelope.publicKey;
+      }
+      if (accountKeyEnvelope.version !== 2 || accountKeyEnvelope.asymmetricKeys === undefined) {
+        const upgradedEnvelope = await rewrapAccountKeyEnvelope(
+          wrappingKey,
+          wrappingKey,
+          accountKey,
+          accountKeyEnvelope,
+          meta,
+          replacementAsymmetricKeys
+        );
+        upgradedAuthentication = await createAuthentication(
+          wrappingKey,
+          meta,
+          name,
+          upgradedEnvelope
+        );
       }
     } catch {
       throw new Error("Wrong password or damaged vault account key envelope.");
@@ -738,17 +814,14 @@ export async function unlockEncryptedVault(
       upgradedAuthentication = undefined;
     }
   } else {
-    const generated = await generateAccountKeyEnvelope(wrappingKey, salt);
+    const generated = await generateAccountKeyEnvelope(wrappingKey, meta);
     accountKey = generated.accountKey;
-    const asymmetric = await generateAccountAsymmetricKeyPair(accountKey);
+    const asymmetric = await generateAccountAsymmetricKeyPair(accountKey, meta);
     const envelope = { ...generated.envelope, asymmetricKeys: asymmetric.envelope };
     privateKey = asymmetric.privateKey;
     publicKey = asymmetric.envelope.publicKey;
     const legacyRecords = await readVaultRecords(database, vaultId, wrappingKey);
-    const updatedAuthentication = JSON.stringify({
-      ...(JSON.parse(authentication) as Record<string, unknown>),
-      accountKeyEnvelope: envelope,
-    });
+    const updatedAuthentication = await createAuthentication(wrappingKey, meta, name, envelope);
     await migrateVaultRecords(database, vaultId, accountKey, legacyRecords, updatedAuthentication);
   }
 

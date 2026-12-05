@@ -6,11 +6,14 @@ import { clearStorage, getStorageClient } from "../../test/utils";
 import { fixturePassword, fixturePlaintext } from "./authentication-fixtures";
 import { backupAdditionalData, prepareBackupRestore } from "./backup";
 import {
+  accountKeyAdditionalData,
+  accountPrivateKeyAdditionalData,
   decrypt,
   deriveKey,
   encrypt,
   fromBase64,
   parseAccountKeyEnvelope,
+  toBase64,
   unwrapAccountKey,
 } from "./storage/crypto";
 import { SHARED_DB_NAME } from "./storage/shared-database";
@@ -244,8 +247,16 @@ it("keeps plaintext records, passwords and derived-key fields out of the backup 
   expect(JSON.parse(decoded.payload.authentication).accountKeyEnvelope).toEqual(
     envelope.accountKeyEnvelope
   );
+  expect(accountKeyEnvelope.context).toEqual(decoded.payload.meta);
+  expect(Object.keys(accountKeyEnvelope.context ?? {}).sort()).toEqual([
+    "createdAt",
+    "id",
+    "iv",
+    "salt",
+  ]);
   expect(Object.keys(accountKeyEnvelope).sort()).toEqual([
     "asymmetricKeys",
+    "context",
     "kdf",
     "version",
     "wrappedAccountKey",
@@ -293,6 +304,91 @@ it("restores a v5 vault with its original password and RSA private key", async (
     expect(new TextDecoder().decode(await restored.decryptWithPrivateKey(ciphertext))).toBe(
       "encrypted for the original account key"
     );
+  } finally {
+    await restored.close();
+  }
+}, 30000);
+
+it("restores v5 backups with legacy v1 envelopes and safely upgrades the key pair", async () => {
+  const { value: backup, logical } = await populatedBackup();
+  const { envelope, key, wrappingKey, payload } = await decodeBackup(backup);
+  const currentEnvelope = parseAccountKeyEnvelope(envelope.accountKeyEnvelope, envelope.kdf.salt);
+  if (!currentEnvelope?.asymmetricKeys || !currentEnvelope.context) {
+    throw new Error("Expected a current account key envelope");
+  }
+  const rawAccountKey = new Uint8Array(
+    await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: fromBase64(currentEnvelope.wrappedAccountKey.nonce),
+        additionalData: accountKeyAdditionalData(currentEnvelope.context),
+      },
+      wrappingKey,
+      fromBase64(currentEnvelope.wrappedAccountKey.ciphertext)
+    )
+  );
+  const currentPrivateKey = currentEnvelope.asymmetricKeys.encryptedPrivateKey;
+  const privateKeyBytes = new Uint8Array(
+    await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: fromBase64(currentPrivateKey.nonce),
+        additionalData: accountPrivateKeyAdditionalData(
+          currentEnvelope.context,
+          currentEnvelope.asymmetricKeys.publicKey
+        ),
+      },
+      key,
+      fromBase64(currentPrivateKey.ciphertext)
+    )
+  );
+  const wrapNonce = crypto.getRandomValues(new Uint8Array(12));
+  const wrapped = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: wrapNonce },
+    wrappingKey,
+    rawAccountKey
+  );
+  rawAccountKey.fill(0);
+  const privateNonce = crypto.getRandomValues(new Uint8Array(12));
+  const encryptedPrivateKey = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: privateNonce },
+    key,
+    privateKeyBytes
+  );
+  privateKeyBytes.fill(0);
+  const legacyEnvelope = {
+    version: 1,
+    kdf: currentEnvelope.kdf,
+    wrappedAccountKey: { ciphertext: toBase64(wrapped), nonce: toBase64(wrapNonce) },
+    asymmetricKeys: {
+      publicKey: currentEnvelope.asymmetricKeys.publicKey,
+      encryptedPrivateKey: {
+        ciphertext: toBase64(encryptedPrivateKey),
+        nonce: toBase64(privateNonce),
+      },
+    },
+  };
+  const legacyPayload = {
+    ...payload,
+    authentication: JSON.stringify({
+      ...JSON.parse(payload.authentication),
+      accountKeyEnvelope: legacyEnvelope,
+    }),
+  };
+  const legacyBackup = await encodePayload(
+    { ...envelope, accountKeyEnvelope: legacyEnvelope },
+    key,
+    legacyPayload
+  );
+
+  const prepared = await prepareBackupRestore(fixturePassword, legacyBackup);
+  const identity = await prepared.restore();
+  const restored = await unlockVault(fixturePassword, identity.id);
+  try {
+    expect(restored.publicKey).toBe(currentEnvelope.asymmetricKeys.publicKey);
+    expect(await restored.readItems()).toEqual(logical);
+    const migratedBackup = JSON.parse(await restored.exportBackup());
+    expect(migratedBackup.accountKeyEnvelope.version).toBe(2);
   } finally {
     await restored.close();
   }
@@ -384,6 +480,106 @@ it("authenticates RSA key fields in v5 backups and rejects envelope mismatches",
   await expect(prepareBackupRestore(fixturePassword, resealedMismatch)).rejects.toThrow();
 }, 30000);
 
+it("rejects length-valid malformed SPKI and mismatched key pairs before storage writes", async () => {
+  const { value: backup } = await populatedBackup();
+  const { envelope, key, payload } = await decodeBackup(backup);
+  const accountKeyEnvelope = parseAccountKeyEnvelope(
+    envelope.accountKeyEnvelope,
+    envelope.kdf.salt
+  );
+  if (!accountKeyEnvelope?.asymmetricKeys || !accountKeyEnvelope.context) {
+    throw new Error("Expected a current account key envelope");
+  }
+  const write = vi.spyOn(Transaction.prototype, "executeRaw");
+
+  const malformedEnvelope = {
+    ...accountKeyEnvelope,
+    asymmetricKeys: {
+      ...accountKeyEnvelope.asymmetricKeys,
+      publicKey: toBase64(new Uint8Array(294)),
+    },
+  };
+  const malformedPayload = {
+    ...payload,
+    authentication: JSON.stringify({
+      ...JSON.parse(payload.authentication),
+      accountKeyEnvelope: malformedEnvelope,
+    }),
+  };
+  const malformedBackup = await encodePayload(
+    { ...envelope, accountKeyEnvelope: malformedEnvelope },
+    key,
+    malformedPayload
+  );
+  await expect(prepareBackupRestore(fixturePassword, malformedBackup)).rejects.toThrow();
+
+  const replacementKeyPair = (await crypto.subtle.generateKey(
+    {
+      name: "RSA-OAEP",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["encrypt", "decrypt"]
+  )) as CryptoKeyPair;
+  const replacementPublicKey = toBase64(
+    await crypto.subtle.exportKey("spki", replacementKeyPair.publicKey)
+  );
+  const originalAsymmetricKeys = accountKeyEnvelope.asymmetricKeys;
+  const originalPrivateKey = originalAsymmetricKeys.encryptedPrivateKey;
+  const privateKeyBytes = new Uint8Array(
+    await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: fromBase64(originalPrivateKey.nonce),
+        additionalData: accountPrivateKeyAdditionalData(
+          accountKeyEnvelope.context,
+          originalAsymmetricKeys.publicKey
+        ),
+      },
+      key,
+      fromBase64(originalPrivateKey.ciphertext)
+    )
+  );
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const mismatchedCiphertext = await crypto.subtle.encrypt(
+    {
+      name: "AES-GCM",
+      iv: nonce,
+      additionalData: accountPrivateKeyAdditionalData(
+        accountKeyEnvelope.context,
+        replacementPublicKey
+      ),
+    },
+    key,
+    privateKeyBytes
+  );
+  privateKeyBytes.fill(0);
+  const mismatchedEnvelope = {
+    ...accountKeyEnvelope,
+    asymmetricKeys: {
+      publicKey: replacementPublicKey,
+      encryptedPrivateKey: { ciphertext: toBase64(mismatchedCiphertext), nonce: toBase64(nonce) },
+    },
+  };
+  const mismatchedPayload = {
+    ...payload,
+    authentication: JSON.stringify({
+      ...JSON.parse(payload.authentication),
+      accountKeyEnvelope: mismatchedEnvelope,
+    }),
+  };
+  const mismatchedBackup = await encodePayload(
+    { ...envelope, accountKeyEnvelope: mismatchedEnvelope },
+    key,
+    mismatchedPayload
+  );
+  await expect(prepareBackupRestore(fixturePassword, mismatchedBackup)).rejects.toThrow();
+  expect(write).not.toHaveBeenCalled();
+  expect(await listVaults()).toEqual([]);
+}, 30000);
+
 it("authenticates and validates the complete payload, not only its first record", async () => {
   const { value: backup } = await populatedBackup();
   const { envelope, key, payload } = await decodeBackup(backup);
@@ -460,6 +656,67 @@ it("rejects an existing vault ID without changing source data and permits an ind
   const unrelated = await createVault("other-password", "Populated backup");
   expect(unrelated.id).not.toBe(id);
   await unrelated.close();
+}, 15000);
+
+it("rolls back a restore when in-transaction read-back verification detects a mismatch", async () => {
+  const { value: backup } = await populatedBackup();
+  const prepared = await prepareBackupRestore(fixturePassword, backup);
+  const original = Transaction.prototype.execute;
+  let injected = false;
+  const fault = vi.spyOn(Transaction.prototype, "execute").mockImplementation(async function <T>(
+    this: Transaction,
+    sql: string,
+    parser: Parameters<Transaction["execute"]>[1],
+    params?: Parameters<Transaction["execute"]>[2]
+  ) {
+    if (sql.includes("FROM secrets") && sql.includes("ORDER BY id")) {
+      injected = true;
+      return [] as T[];
+    }
+    return original.call(this, sql, parser, params) as Promise<T[]>;
+  });
+  try {
+    await expect(prepared.restore()).rejects.toThrow();
+  } finally {
+    fault.mockRestore();
+  }
+  expect(injected).toBe(true);
+  expect(await listVaults()).toEqual([]);
+  const database = await Database.open(SHARED_DB_NAME);
+  try {
+    expect(await database.initialRestoreIsEligible()).toBe(true);
+  } finally {
+    database.close();
+  }
+}, 15000);
+
+it("rejects a restored backup when its lock-settings row is missing", async () => {
+  const source = await createVault(fixturePassword, "Missing lock row");
+  await source.saveLockSettings({ timeoutMinutes: 30 });
+  const backup = await source.exportBackup();
+  await source.close();
+  await clearStorage();
+  const prepared = await prepareBackupRestore(fixturePassword, backup);
+  const original = Transaction.prototype.executeRaw;
+  let skipped = false;
+  const fault = vi.spyOn(Transaction.prototype, "executeRaw").mockImplementation(async function (
+    this: Transaction,
+    sql: string,
+    ...args: [params?: ExecuteRawParams]
+  ) {
+    if (sql.includes("INSERT INTO lock_settings")) {
+      skipped = true;
+      return [];
+    }
+    return original.call(this, sql, ...args);
+  });
+  try {
+    await expect(prepared.restore()).rejects.toThrow();
+  } finally {
+    fault.mockRestore();
+  }
+  expect(skipped).toBe(true);
+  expect(await listVaults()).toEqual([]);
 }, 15000);
 
 it("does not publish a partial destination after a schema storage failure", async () => {

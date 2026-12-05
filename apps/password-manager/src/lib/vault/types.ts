@@ -63,6 +63,9 @@ export interface VaultHandleLike {
   /** Save lock settings */
   saveLockSettings(settings: LockSettings): Promise<LockSettings>;
 
+  /** Change the master password without re-encrypting vault records. */
+  rewrapMasterPassword(currentPassword: string, newPassword: string): Promise<void>;
+
   /** Close the vault and discard its unlocked key */
   close(): Promise<void>;
 }

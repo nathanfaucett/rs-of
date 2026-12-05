@@ -1,19 +1,24 @@
-import type { Client, Row } from "@ofsdk/sql";
+import type { Row, Transaction } from "@ofsdk/sql";
 import * as v from "valibot";
 import { type Folder, FolderSchema, validateItemSnapshot } from "./folder";
 import { decryptLockSettings, encryptLockSettings } from "./lock";
 import { type Secret, SecretSchema } from "./secrets/secret";
 import {
   type AccountKeyEnvelope,
+  type AsymmetricKeyEnvelope,
+  createAuthentication,
   decrypt,
   deriveKey,
   encrypt,
   fromBase64,
+  generateAccountAsymmetricKeyPair,
   generateAccountKeyEnvelope,
   PBKDF2_ITERATIONS,
   parseAccountKeyEnvelope,
+  rewrapAccountKeyEnvelope,
   toBase64,
   unwrapAccountKey,
+  validateAccountKeyPair,
   verifyAuthentication,
 } from "./storage/crypto";
 import { openSharedDatabase } from "./storage/shared-database";
@@ -117,6 +122,16 @@ export function backupAdditionalData(
               accountKeyEnvelope.kdf.salt,
               accountKeyEnvelope.wrappedAccountKey.ciphertext,
               accountKeyEnvelope.wrappedAccountKey.nonce,
+              ...(accountKeyEnvelope.context
+                ? [
+                    [
+                      accountKeyEnvelope.context.id,
+                      accountKeyEnvelope.context.salt,
+                      accountKeyEnvelope.context.iv,
+                      accountKeyEnvelope.context.createdAt,
+                    ],
+                  ]
+                : []),
               ...(accountKeyEnvelope.asymmetricKeys
                 ? [
                     [
@@ -143,7 +158,15 @@ function sameAccountKeyEnvelope(left: AccountKeyEnvelope, right: AccountKeyEnvel
         leftAsymmetric.encryptedPrivateKey.ciphertext ===
           rightAsymmetric.encryptedPrivateKey.ciphertext &&
         leftAsymmetric.encryptedPrivateKey.nonce === rightAsymmetric.encryptedPrivateKey.nonce;
+  const sameContext =
+    left.context === undefined || right.context === undefined
+      ? left.context === right.context
+      : left.context.id === right.context.id &&
+        left.context.salt === right.context.salt &&
+        left.context.iv === right.context.iv &&
+        left.context.createdAt === right.context.createdAt;
   return (
+    sameContext &&
     left.version === right.version &&
     left.kdf.algorithm === right.kdf.algorithm &&
     left.kdf.iterations === right.kdf.iterations &&
@@ -173,8 +196,15 @@ async function validatePayload(
   }
   if (expectedAccountKeyEnvelope) {
     const proof = JSON.parse(payload.authentication);
-    const embedded = parseAccountKeyEnvelope(proof?.accountKeyEnvelope, payload.meta.salt);
+    const embedded = parseAccountKeyEnvelope(
+      proof?.accountKeyEnvelope,
+      payload.meta.salt,
+      payload.meta
+    );
     if (!embedded || !sameAccountKeyEnvelope(embedded, expectedAccountKeyEnvelope)) throw invalid();
+    if (expectedAccountKeyEnvelope.asymmetricKeys) {
+      await validateAccountKeyPair(key, expectedAccountKeyEnvelope, payload.meta);
+    }
   }
   await decryptLockSettings(key, payload.meta.id, payload.lockSettings ?? null);
   const folders: Folder[] = [];
@@ -214,7 +244,8 @@ export async function encodeBackup(key: CryptoKey, input: BackupPayload): Promis
     const proof = JSON.parse(payload.authentication);
     const accountKeyEnvelope = parseAccountKeyEnvelope(
       proof?.accountKeyEnvelope,
-      payload.meta.salt
+      payload.meta.salt,
+      payload.meta
     );
     if (!accountKeyEnvelope) throw invalid();
     const validated = await validatePayload(key, payload, undefined, accountKeyEnvelope);
@@ -254,16 +285,35 @@ async function migrateLegacyPayload(
     accountKeyEnvelope?: unknown;
     [key: string]: unknown;
   };
-  const existingEnvelope = parseAccountKeyEnvelope(proof.accountKeyEnvelope, payload.meta.salt);
+  const existingEnvelope = parseAccountKeyEnvelope(
+    proof.accountKeyEnvelope,
+    payload.meta.salt,
+    payload.meta
+  );
   let accountKeyEnvelope: AccountKeyEnvelope;
   let accountKey: CryptoKey;
   if (existingEnvelope) {
-    accountKeyEnvelope = existingEnvelope;
-    accountKey = await unwrapAccountKey(wrappingKey, existingEnvelope);
+    accountKey = await unwrapAccountKey(wrappingKey, existingEnvelope, payload.meta);
+    let replacementAsymmetricKeys: AsymmetricKeyEnvelope | undefined;
+    if (existingEnvelope.asymmetricKeys) {
+      await validateAccountKeyPair(accountKey, existingEnvelope, payload.meta);
+    } else {
+      replacementAsymmetricKeys = (await generateAccountAsymmetricKeyPair(accountKey, payload.meta))
+        .envelope;
+    }
+    accountKeyEnvelope = await rewrapAccountKeyEnvelope(
+      wrappingKey,
+      wrappingKey,
+      accountKey,
+      existingEnvelope,
+      payload.meta,
+      replacementAsymmetricKeys
+    );
   } else {
-    const generated = await generateAccountKeyEnvelope(wrappingKey, payload.meta.salt);
-    accountKeyEnvelope = generated.envelope;
+    const generated = await generateAccountKeyEnvelope(wrappingKey, payload.meta);
     accountKey = generated.accountKey;
+    const asymmetric = await generateAccountAsymmetricKeyPair(accountKey, payload.meta);
+    accountKeyEnvelope = { ...generated.envelope, asymmetricKeys: asymmetric.envelope };
   }
   const secrets = await Promise.all(
     payload.secrets.map(async (record) => ({
@@ -287,7 +337,12 @@ async function migrateLegacyPayload(
         );
   const migrated: BackupPayload = {
     ...payload,
-    authentication: JSON.stringify({ ...proof, accountKeyEnvelope }),
+    authentication: await createAuthentication(
+      wrappingKey,
+      payload.meta,
+      payload.name,
+      accountKeyEnvelope
+    ),
     secrets,
     folders,
     ...(payload.lockSettings === undefined ? {} : { lockSettings: migratedLockSettings }),
@@ -385,6 +440,31 @@ export async function prepareBackupRestore(
       }
       payload = await validatePayload(key, input, wrappingKey, accountKeyEnvelope);
       if (payload.meta.salt !== envelope.kdf.salt) throw invalid();
+      if (accountKeyEnvelope.version === 1 || accountKeyEnvelope.asymmetricKeys === undefined) {
+        let replacementAsymmetricKeys: AsymmetricKeyEnvelope | undefined;
+        if (!accountKeyEnvelope.asymmetricKeys) {
+          replacementAsymmetricKeys = (await generateAccountAsymmetricKeyPair(key, payload.meta))
+            .envelope;
+        }
+        const upgradedEnvelope = await rewrapAccountKeyEnvelope(
+          wrappingKey,
+          wrappingKey,
+          key,
+          accountKeyEnvelope,
+          payload.meta,
+          replacementAsymmetricKeys
+        );
+        payload = {
+          ...payload,
+          authentication: await createAuthentication(
+            wrappingKey,
+            payload.meta,
+            payload.name,
+            upgradedEnvelope
+          ),
+        };
+        payload = await validatePayload(key, payload, wrappingKey, upgradedEnvelope);
+      }
     }
   } catch (cause) {
     if (cause instanceof UnsupportedBackupError) throw cause;
@@ -419,7 +499,7 @@ async function verifySharedDb(
   vaultId: string,
   key: CryptoKey,
   payload: BackupPayload,
-  client: Client
+  client: Transaction
 ): Promise<void> {
   // Verify vault metadata
   const vaultResults = await client.execute(
@@ -498,9 +578,10 @@ async function verifySharedDb(
     sharedEncryptedRows.parseLockSettingsRow,
     [dbParam(vaultId)]
   );
-  if (lockResults[0]) {
-    const lock = lockResults[0];
-    const expectedLock = JSON.parse(payload.lockSettings ?? "{}");
+  const lock = lockResults[0];
+  const expectedLock = payload.lockSettings == null ? undefined : JSON.parse(payload.lockSettings);
+  if (Boolean(lock) !== (expectedLock !== undefined)) throw invalid();
+  if (lock && expectedLock) {
     if (lock.ciphertext !== expectedLock.ciphertext || lock.nonce !== expectedLock.nonce)
       throw invalid();
   }
@@ -570,14 +651,9 @@ async function stageVault(vaultId: string, key: CryptoKey, payload: BackupPayloa
           dbParams(vaultId, lock.ciphertext, lock.nonce, new Date().toISOString())
         );
       }
-    });
 
-    const client = database.client();
-    try {
-      await verifySharedDb(vaultId, key, payload, client);
-    } finally {
-      client.close();
-    }
+      await verifySharedDb(vaultId, key, payload, transaction);
+    });
   } finally {
     database.close();
   }

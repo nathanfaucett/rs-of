@@ -22,6 +22,7 @@ type Connection = {
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
 let connection: Connection | undefined;
+let pendingRelease: Connection | undefined;
 let sessionCleanup: Promise<void> = Promise.resolve();
 let authenticated = $state(false);
 let status = $state<Status>("idle");
@@ -63,15 +64,18 @@ function getSdk() {
         const previous = connection;
         connection = undefined;
         status = "idle";
+        if (previous) pendingRelease = previous;
         if (previous || (wasAuthenticated && !authenticated)) {
-          const cleanup = (async () => {
+          sessionCleanup = (async () => {
             try {
-              if (previous) await release(previous);
+              if (previous) {
+                await release(previous);
+                if (pendingRelease === previous) pendingRelease = undefined;
+              }
             } finally {
               await vaultStateModule.showVaultSelector();
             }
           })();
-          sessionCleanup = Promise.all([sessionCleanup, cleanup]).then(() => {});
           void sessionCleanup.catch((cause: unknown) => {
             console.error("Could not finish sign-out cleanup", cause);
           });
@@ -187,19 +191,28 @@ export const application = {
   },
   async signout() {
     let failed = false;
+    const retry = pendingRelease;
+    try {
+      await vaultStateModule.showVaultSelector();
+    } catch {
+      failed = true;
+    }
     try {
       await (await getSdk()).signout();
     } catch {
       failed = true;
     }
     try {
-      await sessionCleanup;
-    } catch {
-      failed = true;
-    }
-    try {
-      if (vaultStateModule.state.status !== "select-vault")
-        await vaultStateModule.showVaultSelector();
+      if (retry) {
+        await sessionCleanup.catch(() => {});
+        if (pendingRelease === retry) {
+          await release(retry);
+          pendingRelease = undefined;
+          sessionCleanup = Promise.resolve();
+        }
+      } else {
+        await sessionCleanup;
+      }
     } catch {
       failed = true;
     }

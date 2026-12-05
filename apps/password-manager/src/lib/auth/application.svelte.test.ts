@@ -116,7 +116,7 @@ it("waits for sync detach and vault lock before sign-out completes without delet
     await vi.waitFor(() => expect(sdk.attachments[0]?.detach).toHaveBeenCalledOnce());
 
     expect(completed).toBe(false);
-    expect(vaultStateModule.vaultData).not.toBeNull();
+    expect(vaultStateModule.vaultData).toBeNull();
 
     pendingDetach.resolve(undefined);
     await signingOut;
@@ -230,7 +230,7 @@ it("unlocks and reads a local vault while authenticated and offline without netw
   }
 });
 
-it("reports detach failure after locking the vault and retaining local data", async () => {
+it("retries a transient detach failure after locking and retaining local data", async () => {
   const password = "synthetic-detach-failure-password";
   await vaultStateModule.init();
   await vaultStateModule.createVault(password, "Detach failure vault");
@@ -245,13 +245,18 @@ it("reports detach failure after locking the vault and retaining local data", as
 
   sdk.authenticate();
   await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce());
+  let fail = true;
   sdk.setDetach(async () => {
-    throw new Error("Sync detach failed");
+    if (fail) {
+      fail = false;
+      throw new Error("Transient sync detach failure");
+    }
   });
 
   await application.signout();
 
   expect(application.logoutError).toContain("Sign-out is incomplete");
+  expect(sdk.attachments[0]?.detach).toHaveBeenCalledOnce();
   expect(vaultStateModule.state.status).toBe("select-vault");
   expect(vaultStateModule.vaultData).toBeNull();
   await vaultStateModule.unlockExistingVault(password, identity);
@@ -262,4 +267,12 @@ it("reports detach failure after locking the vault and retaining local data", as
   await expect(reopened.vault.decryptSecret(secret)).resolves.toContain(
     "Retained after detach failure"
   );
+
+  await application.signout();
+  expect(sdk.attachments[0]?.detach).toHaveBeenCalledTimes(2);
+  expect(application.logoutError).toBeNull();
+  expect(vaultStateModule.vaultData).toBeNull();
+  const unlockedAgain = await vaultStateModule.unlockExistingVault(password, identity);
+  expect(unlockedAgain).toBeUndefined();
+  expect(vaultStateModule.vaultData?.vault.name).toBe("Detach failure vault");
 });
