@@ -9,6 +9,9 @@ export interface VaultHandleLike {
   /** Decrypted vault name, available only after unlock. */
   readonly name: string;
 
+  /** Base64-encoded SPKI account public key, if the vault has an account key envelope. */
+  readonly publicKey: string | undefined;
+
   /** Load all secrets in the vault */
   loadSecrets(): Promise<Secret[]>;
 
@@ -41,6 +44,9 @@ export interface VaultHandleLike {
 
   /** Decrypt a secret's plaintext */
   decryptSecret(secret: Secret): Promise<string>;
+
+  /** Decrypt data encrypted with the account public key. */
+  decryptWithPrivateKey(ciphertext: ArrayBuffer): Promise<ArrayBuffer>;
 
   /** Encrypt and store a plaintext secret */
   encryptAndStore(plaintext: string): Promise<Secret>;
