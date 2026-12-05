@@ -161,11 +161,14 @@ jobs:
 
       - name: Build frontend dependencies
         run: |
-          pnpm e2e:prepare
+          pnpm frontend:prepare
           pnpm --filter @ofsdk/kv --filter @ofsdk/net run build:wasm
 
       - name: Check TypeScript, Svelte, Biome, and formatting
         run: pnpm check && pnpm lint
+
+      - name: Test main app unit logic
+        run: pnpm --filter @ofsdk/app test
 
   password-manager:
     name: Password manager frontend
@@ -183,7 +186,7 @@ jobs:
       - *install-frontend-dependencies
 
       - name: Build frontend dependencies
-        run: pnpm e2e:prepare
+        run: pnpm frontend:prepare
 
       - name: Install browser
         run: pnpm exec playwright install chromium
@@ -221,118 +224,3 @@ jobs:
 
       - name: Verify complete contracts and deterministic SDKs
         run: pnpm openapi:check --committed
-
-  e2e:
-    name: Real backend E2E
-    needs: [ci-image, cargo-tests, openapi]
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: read
-    concurrency:
-      group: e2e-${{ github.workflow }}-${{ github.ref }}
-      cancel-in-progress: true
-    container:
-      image: ${{ needs.ci-image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-      options: --ipc=host
-    env:
-      RUSTUP_TOOLCHAIN: "1.100"
-    steps:
-      - *checkout
-
-      - name: Check E2E toolchain
-        run: |
-          rustc --version
-          cargo --version
-          rustup target list --installed | grep -x wasm32-unknown-unknown
-          wasm-pack --version
-          protoc --version
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            /usr/local/cargo/registry
-            /usr/local/cargo/git
-            target
-            db/wasm/target
-          key: ${{ runner.os }}-trixie-e2e-cargo-${{ hashFiles('**/Cargo.lock') }}
-
-      - *cache-pnpm
-
-      - *install-frontend-dependencies
-
-      - name: Cache Chromium
-        uses: actions/cache@v4
-        with:
-          path: /root/.cache/ms-playwright
-          key: ${{ runner.os }}-trixie-playwright-${{ hashFiles('pnpm-lock.yaml') }}
-
-      - name: Install browser
-        run: pnpm exec playwright install chromium
-
-      - name: Check lifecycle supervision
-        run: pnpm test:e2e:lifecycle
-
-      - name: Build frontend dependencies
-        run: pnpm e2e:prepare
-
-      - name: Check E2E types
-        run: pnpm test:e2e:check
-
-      - name: Check isolated frontend logic
-        run: pnpm --filter @ofsdk/app test
-
-      - name: Build real backend before the startup deadline
-        id: backend-build
-        run: cargo build --locked -p unified-server --features test-fixtures
-
-      - name: App browser HTTP integration (Vitest)
-        if: ${{ !cancelled() && steps.backend-build.outcome == 'success' }}
-        env:
-          E2E_BACKEND_BIN: ./target/debug/unified-server
-        run: pnpm --filter @ofsdk/app test:backend
-
-      - name: Password-manager browser integration (Vitest)
-        if: ${{ !cancelled() && steps.backend-build.outcome == 'success' }}
-        env:
-          E2E_BACKEND_BIN: ./target/debug/unified-server
-        run: pnpm --filter @ofsdk/password-manager test:backend
-
-      - name: User flows (Playwright)
-        if: ${{ !cancelled() && steps.backend-build.outcome == 'success' }}
-        env:
-          E2E_BACKEND_BIN: ./target/debug/unified-server
-        run: pnpm test:e2e
-
-      - name: Fresh Installation and Password Manager sync over HTTPS (Playwright)
-        if: ${{ !cancelled() && steps.backend-build.outcome == 'success' }}
-        env:
-          E2E_BACKEND_BIN: ./target/debug/unified-server
-        run: pnpm exec playwright test --config e2e/create.playwright.config.ts
-
-      - name: Join over HTTPS with request and response loss
-        if: ${{ !cancelled() && steps.backend-build.outcome == 'success' }}
-        env:
-          E2E_BACKEND_BIN: ./target/debug/unified-server
-        run: |
-          cargo build --locked -p setup --features join --bin join-node
-          node e2e/join-fixture.mjs
-
-      - name: Retain failure reports
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: real-backend-e2e
-          path: |
-            apps/*/.vitest-attachments
-            apps/**/__screenshots__
-            .tmp/create-e2e-results/
-            .tmp/e2e-results/
-            .tmp/e2e-report/
-          include-hidden-files: true
-          retention-days: 7

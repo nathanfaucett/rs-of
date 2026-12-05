@@ -23,7 +23,7 @@ Generated files must come from their checked-in generators and existing package 
 - Node: `.nvmrc`.
 - pnpm: 12.4.1.
 - WASM work: `wasm-pack` and the `wasm32-unknown-unknown` target.
-- Browser E2E: Chromium and the dependencies in [E2E setup](e2e/README.md).
+- Browser package tests: Chromium where a package Playwright or Vitest browser suite requires it.
 
 Install JavaScript dependencies from the repository root:
 
@@ -52,7 +52,7 @@ Use the tracked local Markdown issue tracker in `.scratch/` for durable work and
 - Context design documents: current contracts and constraints for that context.
 - OpenAPI: HTTP routes and payloads.
 - Rustdoc and TypeScript declarations: API signatures.
-- E2E evidence: GitHub Actions logs and artifacts tied to a specific commit or run.
+- CI evidence: GitHub Actions logs and artifacts tied to a specific commit or run.
 
 Do not duplicate route tables, method inventories, or implementation-status tables across documents.
 
@@ -63,8 +63,8 @@ Do not duplicate route tables, method inventories, or implementation-status tabl
 | Documentation only   | `git diff --check`                                                | Render or execute changed examples where practical                          |
 | Rust crate           | Focused crate tests, `cargo fmt --all -- --check`, focused Clippy | `cargo hack test --feature-powerset --workspace --all-targets`, `just crap` |
 | TypeScript package   | Filtered build, test, lint, and type check                        | `pnpm check`, `pnpm lint`, `pnpm test`, dependent package checks            |
-| Public HTTP contract | OpenAPI generation/checks and generated-client tests              | Real-backend owner and browser tests                                        |
-| Browser/WASM         | Filtered WASM build and browser tests                             | `pnpm test:backend`, `pnpm test:e2e`, supported browser matrix              |
+| Public HTTP contract | OpenAPI generation/checks and generated-client tests              | Local unified composition and owner process tests                           |
+| Browser/WASM         | Filtered WASM build and package browser tests                     | Supported browser matrix where the package defines one                      |
 | Deployment/lifecycle | Focused process tests                                             | Independent Create, restart, and Device admission and platform qualification                  |
 
 Do not claim a check passed unless you ran it or can link to a specific CI result. Record unrun or failed qualification explicitly.
@@ -86,8 +86,9 @@ just crap
 pnpm check
 pnpm lint
 pnpm test
-pnpm test:backend
-pnpm test:e2e
+pnpm frontend:prepare
 ```
 
-For an affected package, run its `lint`, `check`, `test`, and `build` scripts through `pnpm --filter <package> run <script>`. Use `lint:fix` only for safe Biome fixes. `pnpm check` covers all TypeScript, Svelte, example, service, and E2E type checks. `pnpm lint` checks the full tree with Biome and fails on warnings. Run whole-package checks before completion; changed-file checks do not prove dependent code is safe. Do not suppress broad error classes or use unsafe automatic fixes.
+For an affected package, run its `lint`, `check`, `test`, and `build` scripts through `pnpm --filter <package> run <script>`. Use `lint:fix` only for safe Biome fixes. `pnpm check` covers all TypeScript, Svelte, example, and service type checks. `pnpm lint` checks the full tree with Biome and fails on warnings. Run whole-package checks before completion; changed-file checks do not prove dependent code is safe. Do not suppress broad error classes or use unsafe automatic fixes.
+
+Put package-local scripts under that package. Keep `scripts/` for cross-package or cross-crate tooling only.

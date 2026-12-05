@@ -24,7 +24,6 @@ export default defineConfig({
   },
   test: {
     include: ["src/**/*.test.ts"],
-    exclude: ["src/test/*.backend.test.ts"],
     setupFiles: ["./src/test-setup.ts"],
     browser: {
       enabled: true,

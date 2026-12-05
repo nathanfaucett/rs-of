@@ -4,7 +4,7 @@ The IdP provides conventional OAuth 2.0 and OpenID Connect. Definitions are in t
 
 The accepted target is the `rs-of` canonical monorepo, but migration is incomplete. See the [current-versus-target vision](../../../docs/goal.md) and [target architecture](../../../docs/architecture.md).
 
-For implementation navigation, see [runtime IdP route registration](../../idp-server/src/router/openapi_router.rs), [unified owner composition](../../unified-server/src/runtime.rs), and the [owner E2E flow](../../../e2e/owners.e2e.ts).
+For implementation navigation, see [runtime IdP route registration](../../idp-server/src/router/openapi_router.rs), [unified owner composition](../../unified-server/src/runtime.rs), and [system tests](../../../tests/system/README.md).
 
 ## Ownership and local trust
 

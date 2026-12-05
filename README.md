@@ -11,11 +11,11 @@ The repository is migrating to the [accepted target architecture](docs/architect
 | Area                                   | Current state                                                                                                                                                                   |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Local unified backend                  | First-run setup over Portless HTTPS: create an Installation or join one as a Device                                                                                             |
-| OIDC and remote Storage SQL            | Discovery, consent/PKCE sign-in, session reload, and remote Storage SQL CRUD pass real-backend Playwright tests                                                                 |
+| OIDC and remote Storage SQL            | Local unified composition covers discovery, consent/PKCE sign-in, and Storage SQL; broader browser qualification is incomplete                                                  |
 | Local encrypted password vault         | Development reference application, not a production password manager                                                                                                            |
 | Shared multi-User Installation Devices | Accepted target; migration is incomplete                                                                                                                                        |
 | Two-Device offline convergence         | Not qualified                                                                                                                                                                   |
-| Browser synchronization                | Single-Node encrypted-vault sync passes real-backend Chromium tests; broader browser support remains incomplete                                                                 |
+| Browser synchronization                | Not qualified after removal of the brittle real-backend browser suite; broader browser support remains incomplete                                                               |
 | Linux FUSE mounts                      | Full Residency only; local file/directory operations and one authorized native two-Full sync/reopen scenario pass real mounts; broader multi-Device support remains unqualified |
 | Independent and desktop deployments    | Can create a first Installation. An existing Installation admits Devices, not additional server authorities.                                                                    |
 
@@ -60,7 +60,7 @@ Restart with the same data root and public URLs to continue setup or use a compl
 | `packages/` | TypeScript clients and browser wrappers                                           |
 | `apps/`     | Main application and the small password-manager reference application             |
 | `openapi/`  | Generated HTTP contracts                                                          |
-| `e2e/`      | Real-backend browser tests and lifecycle fixtures                                 |
+| `scripts/`  | Cross-package and cross-crate tooling only                                        |
 
 This checkout is canonical. Do not copy changes to sibling `ofdb`, `ofnet`, or `offs` repositories.
 
@@ -76,14 +76,11 @@ just crap
 # TypeScript dependencies
 pnpm install --frozen-lockfile --ignore-scripts
 
-# Real-backend browser test preparation and tests
-pnpm e2e:prepare
-pnpm test:e2e
+# Frontend dependency builds (WASM and generated clients)
+pnpm frontend:prepare
 ```
 
-Full browser preparation builds local WASM artifacts and generated clients. It needs `wasm-pack`, the `wasm32-unknown-unknown` Rust target, and browser dependencies. See [E2E setup](e2e/README.md) before running the complete suite.
-
-Use change-appropriate focused checks during development. See [Contributing](CONTRIBUTING.md).
+`pnpm frontend:prepare` builds local WASM artifacts and generated clients. It needs `wasm-pack` and the `wasm32-unknown-unknown` Rust target. Use change-appropriate focused checks during development. See [Contributing](CONTRIBUTING.md).
 
 ## Documentation
 
@@ -92,7 +89,7 @@ Use change-appropriate focused checks during development. See [Contributing](CON
 
 - [Glossary map](GLOSSARY-MAP.md)
 - [Contributing](CONTRIBUTING.md)
-- [Real-backend tests](e2e/README.md)
+- [System tests](tests/system/README.md)
 
 ## License
 

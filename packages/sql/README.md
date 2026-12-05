@@ -432,9 +432,9 @@ fetch can be retried in the same realm. No Node polyfills are needed.
 ## Rebuild and qualify
 
 Use Rust `1.100` with `wasm32-unknown-unknown`, Node `26.5.0`, and pnpm `12.4.1`.
-The build checks Rust `1.100` and wasm-pack `0.13.1`; the latter is an exact package
-dev dependency. `Cargo.lock` pins wasm-bindgen `0.2.130`. `pnpm-lock.yaml` pins JS
-build dependencies. Run from the repository root:
+`wasm-pack` `0.13.1` is an exact package dev dependency. `Cargo.lock` pins
+wasm-bindgen `0.2.130`. `pnpm-lock.yaml` pins JS build dependencies. Run from the
+repository root:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -444,11 +444,10 @@ pnpm --filter @ofsdk/sql test
 pnpm --filter @ofsdk/sql run test:package
 ```
 
-`build` uses a release build, a fixed stack, the lockfile, and no wasm-opt step.
-The build script limits WASM compilation to 10 minutes. An existing
-`CARGO_TARGET_DIR` can be used to share build dependencies. `BROWSER_PATH` can
-select an existing Chromium executable. Each browser test is bounded to 30
-seconds. `test:package` packs the tarball, writes `artifacts/SHA256SUMS`, installs
+`build` uses a release build, a fixed 16 MiB stack, the lockfile, and no wasm-opt
+step. An existing `CARGO_TARGET_DIR` can be used to share build dependencies.
+`BROWSER_PATH` can select an existing Chromium executable. Each browser test is
+bounded to 30 seconds. `test:package` packs the tarball, writes `artifacts/SHA256SUMS`, installs
 it offline into an isolated consumer, checks installed declarations, builds with
 Vite, then repeats the real-browser suite. Installed declaration checks cover
 both package entry points. To repeat the packed browser suite with the prebuilt
@@ -458,6 +457,6 @@ It replaces only its generated
 `artifacts/consumer/` directory.
 
 Output: `packages/sql/artifacts/ofdb-sql-0.1.0.tgz`. The raw binary is
-`packages/sql/pkg/ofdb_wasm_bg.wasm`. The browser suite also covers SQL history v7 synchronization between IndexedDB Databases. Real-backend application synchronization has separate evidence in the E2E setup. This qualification does not include the KV JS wrapper, a different browser engine, continuous delivery, or multi-Device convergence.
+`packages/sql/pkg/ofdb_wasm_bg.wasm`. The browser suite also covers SQL history v7 synchronization between IndexedDB Databases. Application-level remote synchronization is not covered by this package suite. This qualification does not include the KV JS wrapper, a different browser engine, continuous delivery, or multi-Device convergence.
 
 `Database.syncReplica(peer, options)` runs one authorized browser exchange through the Rust SQL facade. The peer adapter supplies named lookup, ordered byte frames, pinned revisions, and exact publication receipts. The caller supplies wakeups, an active-session fence, and any application history policy and validator. SQL stages restore and independent histories privately and checks the local revision before publication. If a merge receipt is lost, it retains only the publication tuple in local SQL metadata. A later call resolves the exact operation before pulling current history; it does not replay the candidate.

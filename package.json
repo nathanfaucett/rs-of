@@ -4,12 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "CI=1 pnpm -r --workspace-concurrency=2 run test",
-    "check": "pnpm -r run check && pnpm test:e2e:check",
-    "test:e2e": "playwright test --config e2e/playwright.config.ts",
-    "test:e2e:lifecycle": "node --test e2e/backend.test.mjs",
-    "test:e2e:check": "pnpm --filter @ofsdk/app exec tsc --project ../../e2e/tsconfig.json",
-    "test:backend": "pnpm --filter @ofsdk/app --filter @ofsdk/password-manager --workspace-concurrency=1 --no-bail run test:backend",
-    "e2e:prepare": "pnpm --filter @ofsdk/sql run build:all && pnpm --filter @ofsdk/file-system run build && pnpm sdk:build && pnpm --filter @ofsdk/native-fetch --filter @ofsdk/oidc-client run build:esm && pnpm --filter @ofsdk/svelte-headless exec svelte-kit sync && pnpm --filter @ofsdk/svelte-headless exec svelte-package && pnpm --filter @ofsdk/sdk run build && pnpm --filter @ofsdk/app --filter @ofsdk/password-manager exec svelte-kit sync",
+    "check": "pnpm -r run check",
+    "frontend:prepare": "pnpm --filter @ofsdk/sql run build:all && pnpm --filter @ofsdk/file-system run build && pnpm sdk:build && pnpm --filter @ofsdk/native-fetch --filter @ofsdk/oidc-client run build:esm && pnpm --filter @ofsdk/svelte-headless exec svelte-kit sync && pnpm --filter @ofsdk/svelte-headless exec svelte-package && pnpm --filter @ofsdk/sdk run build && pnpm --filter @ofsdk/app --filter @ofsdk/password-manager exec svelte-kit sync",
     "coverage": "pnpm -r run coverage",
     "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",
@@ -22,7 +18,7 @@
     "sdk:build": "pnpm --filter @ofsdk/idp-client --filter @ofsdk/management-client --filter @ofsdk/device-client --filter @ofsdk/storage-client run build:esm && pnpm --filter @ofsdk/storage-sync-client run build",
     "packages:build": "pnpm --filter \"./packages/*...\" --filter \"./services/*...\" run build",
     "openapi:idp": "pnpm --filter \"./packages/idp-client\" run openapi",
-    "openapi:device": "node scripts/generate-openapi-client.mjs device",
+    "openapi:device": "pnpm --filter \"./packages/device-client\" run openapi",
     "openapi:management": "pnpm --filter \"./packages/management-client\" run openapi",
     "openapi": "node scripts/generate-openapi-client.mjs",
     "openapi:export": "cargo run -p unified-server --features independent-contracts --example export-openapi -- openapi && pnpm exec biome format --write openapi",
@@ -31,8 +27,6 @@
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",
     "@playwright/test": "^1.64.1",
-    "@vitest/browser-playwright": "4.1.10",
-    "vitest": "4.1.10",
     "portless": "^0.15.4"
   }
 }

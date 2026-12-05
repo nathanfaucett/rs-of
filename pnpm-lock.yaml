@@ -14,15 +14,9 @@ importers:
       '@playwright/test':
         specifier: ^1.64.1
         version: 1.64.1
-      '@vitest/browser-playwright':
-        specifier: 4.1.10
-        version: 4.1.10(@vitest/browser@4.1.10)(@vitest/coverage-v8@4.1.10)(playwright@1.64.1)(vite@8.3.5(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))(vitest@4.1.10)
       portless:
         specifier: ^0.15.4
         version: 0.15.5
-      vitest:
-        specifier: 4.1.10
-        version: 4.1.10(@types/node@26.1.2)(@vitest/browser-playwright@4.1.10)(@vitest/browser@4.1.10)(@vitest/coverage-v8@4.1.10)(jsdom@27.4.0(supports-color@10.2.2))(vite@8.3.5(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))
 
   apps/app:
     dependencies:
@@ -102,9 +96,6 @@ importers:
       '@types/node':
         specifier: ^26.1.1
         version: 26.1.2
-      '@vitest/browser-playwright':
-        specifier: 4.1.10
-        version: 4.1.10(@vitest/browser@4.1.10)(@vitest/coverage-v8@4.1.10)(playwright@1.64.1)(vite@8.2.0(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))(vitest@4.1.10)
       globals:
         specifier: ^17.7.0
         version: 17.8.0
@@ -4379,8 +4370,8 @@ snapshots:
       tinyrainbow: 3.1.1
       vitest: 4.1.10(@types/node@26.1.2)(@vitest/browser-playwright@4.1.10)(@vitest/browser@4.1.10)(@vitest/coverage-v8@4.1.10)(jsdom@27.4.0(supports-color@10.2.2))(vite@8.2.0(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))
     transitivePeerDependencies:
-      - "@vitest/browser"
-      - "@vitest/coverage-v8"
+      - '@vitest/browser'
+      - '@vitest/coverage-v8'
       - bufferutil
       - msw
       - utf-8-validate
@@ -4394,12 +4385,13 @@ snapshots:
       tinyrainbow: 3.1.1
       vitest: 4.1.10(@types/node@26.1.2)(@vitest/browser-playwright@4.1.10)(@vitest/browser@4.1.10)(@vitest/coverage-v8@4.1.10)(jsdom@27.4.0(supports-color@10.2.2))(vite@8.3.5(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))
     transitivePeerDependencies:
-      - "@vitest/browser"
-      - "@vitest/coverage-v8"
+      - '@vitest/browser'
+      - '@vitest/coverage-v8'
       - bufferutil
       - msw
       - utf-8-validate
       - vite
+    optional: true
 
   '@vitest/browser@4.1.10(@vitest/browser-playwright@4.1.10)(@vitest/coverage-v8@4.1.10)(vite@8.2.0(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))(vitest@4.1.10)':
     dependencies:
@@ -4413,8 +4405,8 @@ snapshots:
       vitest: 4.1.10(@types/node@26.1.2)(@vitest/browser-playwright@4.1.10)(@vitest/browser@4.1.10)(@vitest/coverage-v8@4.1.10)(jsdom@27.4.0(supports-color@10.2.2))(vite@8.2.0(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))
       ws: 8.22.0
     transitivePeerDependencies:
-      - "@vitest/browser-playwright"
-      - "@vitest/coverage-v8"
+      - '@vitest/browser-playwright'
+      - '@vitest/coverage-v8'
       - bufferutil
       - msw
       - utf-8-validate
@@ -4432,12 +4424,13 @@ snapshots:
       vitest: 4.1.10(@types/node@26.1.2)(@vitest/browser-playwright@4.1.10)(@vitest/browser@4.1.10)(@vitest/coverage-v8@4.1.10)(jsdom@27.4.0(supports-color@10.2.2))(vite@8.3.5(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))
       ws: 8.22.0
     transitivePeerDependencies:
-      - "@vitest/browser-playwright"
-      - "@vitest/coverage-v8"
+      - '@vitest/browser-playwright'
+      - '@vitest/coverage-v8'
       - bufferutil
       - msw
       - utf-8-validate
       - vite
+    optional: true
 
   '@vitest/coverage-v8@4.1.10(@vitest/browser-playwright@4.1.10)(@vitest/browser@4.1.10)(vite@8.2.0(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))(vitest@4.1.10)':
     dependencies:
@@ -4455,7 +4448,7 @@ snapshots:
     optionalDependencies:
       '@vitest/browser': 4.1.10(@vitest/browser-playwright@4.1.10)(@vitest/coverage-v8@4.1.10)(vite@8.2.0(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))(vitest@4.1.10)
     transitivePeerDependencies:
-      - "@vitest/browser-playwright"
+      - '@vitest/browser-playwright'
       - vite
 
   '@vitest/coverage-v8@4.1.10(@vitest/browser-playwright@4.1.10)(@vitest/browser@4.1.10)(vite@8.3.5(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))(vitest@4.1.10)':
@@ -4474,7 +4467,7 @@ snapshots:
     optionalDependencies:
       '@vitest/browser': 4.1.10(@vitest/browser-playwright@4.1.10)(@vitest/coverage-v8@4.1.10)(vite@8.3.5(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))(vitest@4.1.10)
     transitivePeerDependencies:
-      - "@vitest/browser-playwright"
+      - '@vitest/browser-playwright'
       - vite
 
   '@vitest/expect@4.1.10':
@@ -5961,7 +5954,7 @@ snapshots:
       '@vitest/coverage-v8': 4.1.10(@vitest/browser-playwright@4.1.10)(@vitest/browser@4.1.10)(vite@8.2.0(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))(vitest@4.1.10)
       jsdom: 27.4.0(supports-color@10.2.2)
     transitivePeerDependencies:
-      - "@vitest/browser"
+      - '@vitest/browser'
       - msw
 
   vitest@4.1.10(@types/node@26.1.2)(@vitest/browser-playwright@4.1.10)(@vitest/browser@4.1.10)(@vitest/coverage-v8@4.1.10)(jsdom@27.4.0(supports-color@10.2.2))(vite@8.3.5(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0)):
@@ -5992,7 +5985,7 @@ snapshots:
       '@vitest/coverage-v8': 4.1.10(@vitest/browser-playwright@4.1.10)(@vitest/browser@4.1.10)(vite@8.3.5(@types/node@26.1.2)(jiti@2.7.0)(yaml@2.9.0))(vitest@4.1.10)
       jsdom: 27.4.0(supports-color@10.2.2)
     transitivePeerDependencies:
-      - "@vitest/browser"
+      - '@vitest/browser'
       - msw
 
   w3c-xmlserializer@5.0.0:

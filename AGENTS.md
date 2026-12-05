@@ -63,6 +63,6 @@ Use focused tests while working. Select final validation by change and risk; see
 - Rust behavior: focused tests plus the appropriate feature-powerset, Clippy, and CRAP checks.
 - TypeScript: filtered build, test, lint, and type check, then affected dependents.
 - Public contracts: OpenAPI/generated-client checks and real-owner tests.
-- Browser or synchronization behavior: real-backend browser tests; unit tests alone are insufficient.
+- Browser or synchronization behavior: package browser tests plus local composition or system process tests; unit tests alone are insufficient.
 
 Never claim an unrun check passed. Record failures and qualification limits.

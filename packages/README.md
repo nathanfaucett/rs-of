@@ -67,4 +67,4 @@ pnpm --filter @ofsdk/sdk test
 - [Rust file system crate](../fs/README.md)
 - [Rust mesh networking crate](../net/README.md)
 - [Project goals](../docs/goal.md)
-- [End-to-end tests](../e2e/README.md)
+- [System tests](../tests/system/README.md)

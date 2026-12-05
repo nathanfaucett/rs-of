@@ -28,7 +28,7 @@ The navigation sidebar shows live sync status. The app configures one SDK-wide s
 
 Storage authorizes browser WebSocket sync in the current User/Application Resource namespace. The SDK derives `password-manager-v2` as the exact Storage key from the local Database name. It does not find or migrate Resources registered only under `password-manager-v1`. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
 
-The real-backend Chromium scenario must verify remote ciphertext and no plaintext secrets or master password, later updates, fresh-browser restore, and independent-history merge. A successful attach alone is not proof of synchronization. Browser synchronization is not a claim of continuous remote delivery, durable replay, two-Device convergence, or production password-manager qualification.
+Browser synchronization qualification must verify remote ciphertext and no plaintext secrets or master password, later updates, fresh-browser restore, and independent-history merge. That real-backend browser evidence is not currently automated. A successful attach alone is not proof of synchronization. Browser synchronization is not a claim of continuous remote delivery, durable replay, two-Device convergence, or production password-manager qualification.
 
 ## Vault format and development data
 
@@ -125,11 +125,11 @@ Use the toolchain versions in `rust-toolchain.toml`, `.nvmrc`, and the root cont
 
 ```bash
 pnpm install --frozen-lockfile --ignore-scripts
-pnpm e2e:prepare
+pnpm frontend:prepare
 pnpm apps:dev
 ```
 
-`pnpm e2e:prepare` builds local SQL/filesystem WASM and generated workspace dependencies. No sibling `ofdb` checkout is used. See [E2E setup](../../e2e/README.md) for prerequisites and validation limits.
+`pnpm frontend:prepare` builds local SQL/filesystem WASM and generated workspace dependencies. No sibling `ofdb` checkout is used.
 
 Local vault use needs no service configuration. Use the [default Node setup](../../README.md#local-backend) to enable sign-in. Sign-in uses the ready Installation from the Node at `PUBLIC_UNIFIED_ORIGIN` (default: `https://unified.localhost:1355`; Portless also matches the worktree name and proxy port). If setup is incomplete, the sign-in page links to `PUBLIC_NODE_SETUP_URL` (default: `https://of.localhost:1355/setup`; Portless supplies the matching app URL). The Node must publish the selected IdP and Storage bases and permit the Password Manager origin to read its status. The selected Installation must permit that origin to use IdP and Storage APIs and provide the existing sign-in and consent UI. Unified Create configures access for the Password Manager origin. After Join, the existing Installation must permit that origin.
 
@@ -152,8 +152,7 @@ Do not add a second synchronization or identity model for this application. Use 
 ```bash
 pnpm --filter @ofsdk/password-manager test
 pnpm --filter @ofsdk/password-manager check
-pnpm --filter @ofsdk/password-manager test:backend
-pnpm --filter @ofsdk/password-manager test:e2e
+pnpm --filter @ofsdk/password-manager test:offline
 ```
 
-Backend tests start an isolated real local backend. They must not replace remote synchronization with local-only assertions. Record failures and qualification limits in CI results rather than claiming success from unit tests.
+Offline checks use a production build and a real service worker. They do not replace remote synchronization qualification. Record failures and qualification limits in CI results rather than claiming success from unit tests.

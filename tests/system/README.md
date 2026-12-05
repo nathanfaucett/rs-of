@@ -54,4 +54,4 @@ The scenarios use bounded startup/request/protocol waits and reduced test passwo
 
 One-process local composition is not evidence of multi-Node replication. Device revocation tests are not evidence of Resource ownership transfer or remote erasure; neither is a target guarantee. Database-file layout in one test is not a requirement for every deployment.
 
-[e2e/README.md](../../e2e/README.md) documents browser/backend commands. GitHub Actions records current and historical results.
+GitHub Actions records current and historical results.

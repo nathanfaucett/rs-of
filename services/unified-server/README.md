@@ -13,7 +13,7 @@ Keep the data root and HTTPS origins unchanged on restart. `node-admission/state
 
 There is no in-place migration from the previous split-database layout, lock-file layout, other earlier setup formats, or seeded roots. The server rejects them without modification. Preserve the old root and use `just unified --data-dir <fresh-private-path>` for a new Node.
 
-The [Node setup contract](../../openapi/node.json) publishes IdP and Storage bases only after the Node verifies Create or verifies the selected Installation’s owner evidence and records verified Device approval. The local Node permits Password Manager to read the descriptor. After Join, the existing Installation must permit the exact Password Manager origin on its IdP and Storage APIs. Password Manager uses the published IdP and Storage bases independently. See [Password Manager synchronization and recovery](../../apps/password-manager/README.md#qualified-single-node-synchronization) for the application workflow and limits.
+The [Node setup contract](../../openapi/node.json) publishes IdP and Storage bases only after the Node verifies Create or verifies the selected Installation’s owner evidence and records verified Device approval. The local Node permits Password Manager to read the descriptor. After Join, the existing Installation must permit the exact Password Manager origin on its IdP and Storage APIs. Password Manager uses the published IdP and Storage bases independently. See [Password Manager automatic synchronization](../../apps/password-manager/README.md#automatic-synchronization) for the application workflow and limits.
 
 ## Device-local Replica storage
 
@@ -25,11 +25,6 @@ Replicas use `databases/<user-subject>/<application-id>/<resource-id>` under tha
 
 Run `just unified-seeded` and `pnpm --filter @ofsdk/app run dev:seeded` to use the Management Application with the seeded fixture through Portless. Password Manager test launchers provide their own fixed OAuth Client settings. The fixture's default data root is `.tmp/unified-seeded`. The direct command `cargo run --locked -p unified-server --features test-fixtures -- seeded` serves loopback HTTP. The `seeded` command is not included in default builds. Its seeded `admin@local.test` / `password` login is for tests only. Do not expose it to an untrusted network.
 
-## Browser qualification
+## Local composition qualification
 
-The [first-run Chromium tests](../../e2e/create-installation.e2e.ts) run the actual launch recipes behind a private Portless HTTPS proxy. See [E2E setup](../../e2e/README.md) for build and browser prerequisites. The tests need `just`, `openssl`, `certutil`, and loopback resolution for Portless hostnames. CI runs the separate loopback HTTPS [Join fault test](../../e2e/join.md); it does not run the full Portless suite.
-
-```sh
-cargo build --locked -p unified-server
-pnpm exec playwright test --config e2e/create.playwright.config.ts
-```
+Local Create, restart, and owner HTTP flows are covered by the unified-server composition tests. See [system tests](../../tests/system/README.md). Broader Portless browser qualification is incomplete.

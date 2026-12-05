@@ -18,9 +18,7 @@
     "format": "biome format .",
     "format:fix": "biome format --write .",
     "postinstall": "svelte-kit sync",
-    "test": "vitest run --config vitest.unit.config.ts",
-    "test:backend": "vitest run",
-    "test:e2e": "playwright test --config ../../e2e/playwright.config.ts --project app"
+    "test": "vitest run --config vitest.unit.config.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",
@@ -34,7 +32,6 @@
     "@tailwindcss/vite": "^4.3.2",
     "@tauri-apps/cli": "^2.11.4",
     "@types/node": "^26.1.1",
-    "@vitest/browser-playwright": "4.1.10",
     "globals": "^17.7.0",
     "portless": "^0.15.4",
     "svelte": "^5.56.4",
