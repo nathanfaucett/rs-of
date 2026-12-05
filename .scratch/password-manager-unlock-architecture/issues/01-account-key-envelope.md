@@ -5,7 +5,8 @@ Users can create a new vault using a master password. The system generates a cry
 
 **Blocked by:** None (can start immediately)
 
-**Status:** resolved
+**Status:** ready-for-agent
+**Work status:** resolved
 
 - [x] Create a cryptographically random 256-bit Account Encryption Key on vault creation.
 - [x] Derive a 256-bit Key Wrapping Key using PBKDF2-SHA-512 with 600,000 iterations and a random 16-byte salt.
