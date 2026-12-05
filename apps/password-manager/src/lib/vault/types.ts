@@ -6,6 +6,9 @@ export interface VaultHandleLike {
   /** Unique vault identifier */
   readonly id: string;
 
+  /** Decrypted vault name, available only after unlock. */
+  readonly name: string;
+
   /** Load all secrets in the vault */
   loadSecrets(): Promise<Secret[]>;
 

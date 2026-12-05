@@ -14,6 +14,20 @@ test.beforeEach(async ({ page }) => {
   await expect(page).toHaveURL(`${passwordManagerURL}/vault`);
 });
 
+test("vault name is visible only after unlock", async ({ page }) => {
+  const navigation = page.getByRole("navigation", { name: "Main navigation" });
+  await expect(navigation.getByRole("heading", { name: vaultName, exact: true })).toBeVisible();
+  await navigation.getByRole("button", { name: "Lock vault", exact: true }).click();
+  await expect(page.getByText(vaultName, { exact: true })).toHaveCount(0);
+  const selector = page.getByRole("button", { name: /Encrypted vault/ });
+  await expect(selector).toBeVisible();
+  await expect(selector).not.toContainText(vaultName);
+  await selector.click();
+  await page.getByLabel("Master password", { exact: true }).fill(masterPassword);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await expect(navigation.getByRole("heading", { name: vaultName, exact: true })).toBeVisible();
+});
+
 test("product-only vault tools are not offered", async ({ page }) => {
   const navigation = page.getByRole("navigation", { name: "Main navigation" });
   await expect(navigation.getByRole("button", { name: "Generator", exact: true })).toHaveCount(0);
@@ -95,7 +109,7 @@ test("Login details protect history and retain a literal folder after reload", a
   await expect(page.getByText("Item moved.")).toBeVisible();
 
   await page.reload();
-  await page.getByRole("button", { name: new RegExp(vaultName) }).click();
+  await page.getByRole("button", { name: /Encrypted vault/ }).click();
   await page.getByLabel(/^Master password/).fill(masterPassword);
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
   const filters = page.getByRole("navigation", { name: "Filters" });
@@ -125,9 +139,9 @@ test("New item menu supports keyboard, pointer, and dismissal", async ({ page })
   const login = menu.getByRole("menuitem", { name: "New login" });
   await expect(login).toBeFocused({ timeout: 3000 });
   await login.press("ArrowUp");
-  const ssh = menu.getByRole("menuitem", { name: "New SSH key" });
-  await expect(ssh).toBeFocused();
-  await ssh.press("Escape");
+  const secureNote = menu.getByRole("menuitem", { name: "New secure note" });
+  await expect(secureNote).toBeFocused();
+  await secureNote.press("Escape");
   await expect(trigger).toBeFocused();
   await expect(menu).toHaveCount(0);
   await trigger.click();

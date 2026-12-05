@@ -92,7 +92,7 @@ afterEach(async () => {
 it("refreshes the vault list after a commit in the current runtime", async () => {
   await vaultStateModule.init();
   const vault = await createVault(password, "Incoming vault");
-  const identity = { id: vault.id, name: "Incoming vault", status: "ready" as const };
+  const identity = { id: vault.id, label: "Encrypted vault", status: "ready" as const };
   await vault.close();
 
   await expect

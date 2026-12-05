@@ -2,7 +2,6 @@
 import type { Snippet } from "svelte";
 import { formatTimestamp } from "$lib/shared/util/timestamp";
 import { Card } from "$lib/ui";
-import { identityFields } from "../identity-fields";
 import type { Secret } from "../secret";
 import ProtectedValue from "./ProtectedValue.svelte";
 
@@ -55,26 +54,10 @@ function websiteHref(value: string): string | undefined {
                 </ProtectedValue>
                 <p>Match rule: {uri.match ?? "Default (inherited)"}</p>
             {:else}<p>No websites.</p>{/each}
-        {:else if record.kind === "card"}
-            <ProtectedValue label="Cardholder name" value={record.cardholderName} protected={false} />
-            <ProtectedValue label="Brand" value={record.brand} protected={false} />
-            <ProtectedValue label="Card number" value={record.number} />
-            <ProtectedValue label="Expiration month" value={record.expMonth} protected={false} />
-            <ProtectedValue label="Expiration year" value={record.expYear} protected={false} />
-            <ProtectedValue label="Security code" value={record.code} />
-        {:else if record.kind === "identity"}
-            {#each identityFields as [key, label] (key)}
-                <ProtectedValue {label} value={record[key]} />
-            {/each}
-        {:else if record.kind === "sshKey"}
-            <ProtectedValue label="Private key" value={record.privateKey} />
-            <ProtectedValue label="Public key" value={record.publicKey} protected={false} />
-            <ProtectedValue label="Key fingerprint" value={record.keyFingerprint} protected={false} />
-            <p>Stored key text only. Key pairs and fingerprints are not verified.</p>
         {:else if record.kind === "secureNote"}
             <p>Secure Note: private plain text.</p>
         {/if}
-        <ProtectedValue label="Notes" value={record.notes} protected={record.kind === "secureNote" || record.kind === "identity"} />
+        <ProtectedValue label="Notes" value={record.notes} protected={record.kind === "secureNote"} />
         <h3>Custom fields</h3>
         {#each record.fields as field, i (field)}
             <ProtectedValue label={`Custom field ${i + 1}: ${field.name}`} value={field.value} protected={field.type === "hidden"} />

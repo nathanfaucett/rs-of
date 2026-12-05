@@ -63,61 +63,12 @@ export const LoginSchema = v.strictObject({
   totp: optionalText,
   uris: v.optional(v.array(UriSchema), []),
 });
-export const CardSchema = v.strictObject({
-  ...common,
-  kind: v.literal("card"),
-  cardholderName: optionalText,
-  brand: optionalText,
-  number: optionalText,
-  expMonth: optionalText,
-  expYear: optionalText,
-  code: optionalText,
-});
-export const IdentitySchema = v.strictObject({
-  ...common,
-  kind: v.literal("identity"),
-  title: optionalText,
-  firstName: optionalText,
-  middleName: optionalText,
-  lastName: optionalText,
-  address1: optionalText,
-  address2: optionalText,
-  address3: optionalText,
-  city: optionalText,
-  state: optionalText,
-  postalCode: optionalText,
-  country: optionalText,
-  company: optionalText,
-  email: optionalText,
-  phone: optionalText,
-  ssn: optionalText,
-  username: optionalText,
-  passportNumber: optionalText,
-  licenseNumber: optionalText,
-});
 export const SecureNoteSchema = v.strictObject({
   ...common,
   kind: v.literal("secureNote"),
   type: v.optional(v.literal(0), 0),
 });
-export const SshKeySchema = v.strictObject({
-  ...common,
-  kind: v.literal("sshKey"),
-  privateKey: nonblank,
-  publicKey: optionalText,
-  keyFingerprint: optionalText,
-});
-export const SecretSchema = v.variant("kind", [
-  LoginSchema,
-  CardSchema,
-  IdentitySchema,
-  SecureNoteSchema,
-  SshKeySchema,
-]);
+export const SecretSchema = v.variant("kind", [LoginSchema, SecureNoteSchema]);
 export type Secret = v.InferOutput<typeof SecretSchema>;
 export type Login = v.InferOutput<typeof LoginSchema>;
-
-export type Card = v.InferOutput<typeof CardSchema>;
-export type Identity = v.InferOutput<typeof IdentitySchema>;
 export type SecureNote = v.InferOutput<typeof SecureNoteSchema>;
-export type SshKey = v.InferOutput<typeof SshKeySchema>;

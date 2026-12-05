@@ -7,9 +7,6 @@ let { disabled, onselect }: { disabled: boolean; onselect: (kind: EditableKind) 
 const kinds = [
     ["login", "New login"],
     ["secureNote", "New secure note"],
-    ["card", "New card"],
-    ["identity", "New identity"],
-    ["sshKey", "New SSH key"],
 ] as const;
 const id = $props.id();
 let open = $state(false);

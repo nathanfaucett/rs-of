@@ -3,7 +3,7 @@ import { Database } from "@ofsdk/sql";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { clearStorage, getStorageClient } from "../../test/utils";
 import { fixturePassword, fixturePlaintext } from "./authentication-fixtures";
-import { dbParam, parseOptionalText } from "./storage/schema";
+import { dbParam, parseOptionalText } from "./storage/vault-format";
 import { createVault, unlockVault } from "./vault";
 
 afterEach(async () => {
@@ -73,7 +73,7 @@ it("fails closed on malformed, unsupported, truncated, tampered, and mismatched 
       "not-json",
       "null",
       "{}",
-      JSON.stringify({ ...proof, version: 2 }),
+      JSON.stringify({ ...proof, version: 1 }),
       JSON.stringify({ ...proof, nonce: "!" }),
       JSON.stringify({ ...proof, ciphertext: "AA==" }),
       JSON.stringify({

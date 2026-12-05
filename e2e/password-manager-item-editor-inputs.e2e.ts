@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { passwordManagerURL } from "./backend.mjs";
 
 const masterPassword = "synthetic-master-password";
@@ -51,105 +51,50 @@ test("Secure Note text is immediately editable but masked in saved details", asy
   await expect(details.getByText(updated, { exact: true })).toBeVisible();
 });
 
-const editorCases = [
-  {
-    kind: "card",
-    ordinary: ["Cardholder name", "Brand", "Expiration month", "Expiration year", "Notes"],
-    protected: ["Card number", "Security code"],
-  },
-  {
-    kind: "identity",
-    ordinary: [
-      "Title",
-      "First name",
-      "Middle name",
-      "Last name",
-      "Address line 1",
-      "Address line 2",
-      "Address line 3",
-      "City",
-      "State / province",
-      "Postal code",
-      "Country",
-      "Company",
-      "Email",
-      "Phone",
-      "Username",
-      "Notes",
-    ],
-    protected: ["Social security number", "Passport number", "License number"],
-  },
-] as const;
-
-for (const fields of editorCases) {
-  test(`${fields.kind} fields persist edits without browser ownership warnings`, async ({
-    page,
-    context,
-  }) => {
-    const diagnostics: string[] = [];
-    page.on("pageerror", (error) => diagnostics.push(error.message));
-    page.on("console", (message) => {
-      if (message.type() === "error" || message.text().includes("ownership_invalid_")) {
-        diagnostics.push(message.text());
-      }
-    });
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    const name = `Example ${fields.kind}`;
-    const ordinary = fields.ordinary.map((label) => ({
-      label,
-      input: page.getByRole("textbox", { name: label, exact: true }),
-    }));
-    const protectedInputs = fields.protected.map((label) => ({
-      label,
-      input: page.getByLabel(label, { exact: true }),
-    }));
-    const inputs = [...ordinary, ...protectedInputs];
-    const [firstSecret] = fields.protected;
-    const secret = page.getByLabel(firstSecret, { exact: true });
-    const edit = (details: Locator) =>
-      details.getByRole("button", { name: "Edit", exact: true }).click();
-    const original = (label: string) => `Synthetic original ${label}`;
-    const updated = (label: string) =>
-      `Synthetic updated ${label}${label.startsWith("Address") || label === "Notes" ? "\nSecond line" : ""}`;
-
-    await createVault(page);
-    await startItem(page, fields.kind, name);
-    for (const { label, input } of inputs) {
-      await expect(input).toBeVisible();
-      await input.fill(original(label));
+test("login fields persist edits without browser ownership warnings", async ({ page, context }) => {
+  const diagnostics: string[] = [];
+  page.on("pageerror", (error) => diagnostics.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error" || message.text().includes("ownership_invalid_")) {
+      diagnostics.push(message.text());
     }
-    for (const { input } of protectedInputs)
-      await expect(input).toHaveAttribute("type", "password");
-    await page.getByRole("button", { name: "Create item", exact: true }).click();
-
-    await edit(await openDetails(page, name));
-    for (const { label, input } of inputs) {
-      await expect(input).toHaveValue(original(label));
-      await input.fill(updated(label));
-    }
-    for (const { input } of protectedInputs)
-      await expect(input).toHaveAttribute("type", "password");
-    await page.getByRole("button", { name: `Show ${firstSecret}`, exact: true }).click();
-    await expect(secret).toHaveAttribute("type", "text");
-    for (const { input } of protectedInputs.slice(1))
-      await expect(input).toHaveAttribute("type", "password");
-    await page.getByRole("button", { name: `Copy ${firstSecret}`, exact: true }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Copied." })).toBeVisible();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(updated(firstSecret));
-    await page.getByRole("button", { name: `Hide ${firstSecret}`, exact: true }).click();
-    await expect(secret).toHaveAttribute("type", "password");
-    await page.getByRole("button", { name: "Save changes", exact: true }).click();
-
-    const details = await openDetails(page, name);
-    const masked = fields.kind === "identity" ? [...fields.protected, "Notes"] : fields.protected;
-    for (const label of masked) {
-      await expect(
-        details.getByRole("button", { name: `Show ${label}`, exact: true })
-      ).toBeVisible();
-      await expect(details.getByText(updated(label), { exact: true })).toHaveCount(0);
-    }
-    await edit(details);
-    for (const { label, input } of inputs) await expect(input).toHaveValue(updated(label));
-    expect(diagnostics).toEqual([]);
   });
-}
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const name = "Example login fields";
+  const username = page.getByRole("textbox", { name: "Username", exact: true });
+  const notes = page.getByRole("textbox", { name: "Notes", exact: true });
+  const password = page.getByLabel("Password", { exact: true });
+  const original = {
+    username: "Synthetic original username",
+    notes: "Synthetic original Notes",
+    password: "Synthetic original Password",
+  };
+  const updated = {
+    username: "Synthetic updated username",
+    notes: "Synthetic updated Notes",
+    password: "Synthetic updated Password",
+  };
+
+  await createVault(page);
+  await startItem(page, "login", name);
+  await username.fill(original.username);
+  await notes.fill(original.notes);
+  await password.fill(original.password);
+  await page.getByLabel("Confirm password", { exact: true }).fill(original.password);
+  await page.getByRole("button", { name: "Create item", exact: true }).click();
+
+  const details = await openDetails(page, name);
+  await details.getByRole("button", { name: "Edit", exact: true }).click();
+  await username.fill(updated.username);
+  await notes.fill(updated.notes);
+  await password.fill(updated.password);
+  await page.getByLabel("Confirm password", { exact: true }).fill(updated.password);
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+
+  const reopened = await openDetails(page, name);
+  await reopened.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(username).toHaveValue(updated.username);
+  await expect(notes).toHaveValue(updated.notes);
+  await expect(password).toHaveValue(updated.password);
+  expect(diagnostics).toEqual([]);
+});

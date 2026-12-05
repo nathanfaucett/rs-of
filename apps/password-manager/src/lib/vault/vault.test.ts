@@ -4,8 +4,8 @@ import { afterEach, assert, expect, it } from "vitest";
 import { clearStorage, getStorageClient, secureNote } from "../../test/utils";
 import { type VaultDatabase, VaultHandle } from "./encrypted-vault";
 import type { Secret } from "./secrets/secret";
-import { parseText, sharedEncryptedRows } from "./storage/schema";
 import { openSharedDatabase } from "./storage/shared-database";
+import { parseText, sharedEncryptedRows } from "./storage/vault-format";
 import { createVault, listVaults, unlockVault } from "./vault";
 
 afterEach(async () => {
@@ -45,15 +45,7 @@ it("creates a vault and reopens without repeating schema changes", async () => {
       "SELECT name FROM table_fields WHERE table = 'vaults' ORDER BY position",
       (row) => parseText(row, "name")
     );
-    expect(vaultFields).toEqual([
-      "id",
-      "name",
-      "salt",
-      "iv",
-      "created_at",
-      "authentication",
-      "status",
-    ]);
+    expect(vaultFields).toEqual(["id", "salt", "iv", "created_at", "authentication", "status"]);
     const metaResult = await client.executeRaw(`SELECT * FROM vaults WHERE id = ?`, [
       { type: "text", value: id },
     ]);
@@ -209,7 +201,7 @@ it("lists current vault identities", async () => {
   await vault.close();
   const vaults = await listVaults();
   const found = vaults.find((v) => v.id === id);
-  expect(found).toEqual({ id, name, status: "ready" });
+  expect(found).toEqual({ id, label: "Encrypted vault", status: "ready" });
 }, 15000);
 
 it("reuses decrypted snapshots until a commit or successful write invalidates them", async () => {
@@ -228,6 +220,8 @@ it("reuses decrypted snapshots until a commit or successful write invalidates th
       salt: "salt",
       iv: "iv",
       createdAt: "2026-01-01T00:00:00.000Z",
+      authentication: "proof",
+      status: "ready",
     }),
     encryptedRows: sharedEncryptedRows,
     onCommit(listener) {
@@ -240,12 +234,17 @@ it("reuses decrypted snapshots until a commit or successful write invalidates th
     "encrypt",
     "decrypt",
   ]);
-  const vault = new VaultHandle(database, key, {
-    id,
-    salt: "salt",
-    iv: "iv",
-    createdAt: "2026-01-01T00:00:00.000Z",
-  });
+  const vault = new VaultHandle(
+    database,
+    key,
+    {
+      id,
+      salt: "salt",
+      iv: "iv",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+    "Cached vault"
+  );
 
   try {
     expect(listeners.size).toBe(1);

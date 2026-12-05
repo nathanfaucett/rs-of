@@ -12,9 +12,9 @@ import {
   toBase64,
   verifyAuthentication,
 } from "./storage/crypto";
-import { dbParam, dbParams, parseVaultRow, sharedEncryptedRows } from "./storage/schema";
 import { getSharedClient } from "./storage/shared-database";
 import { createVaultRegistry, type VaultIdentity } from "./storage/VaultRegistry";
+import { dbParam, dbParams, parseVaultRow, sharedEncryptedRows } from "./storage/vault-format";
 
 export const BACKUP_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_RECORDS = 10_000;
@@ -41,11 +41,8 @@ const recordSchema = v.strictObject({
 });
 const payloadSchema = v.strictObject({
   folders: v.pipe(v.array(recordSchema), v.maxLength(MAX_RECORDS)),
-
   lockSettings: v.optional(v.nullable(text)),
-  itemFormat: v.literal(2),
-  // Current backups write this field as null.
-  transitionBackup: v.null(),
+  itemFormat: v.literal(3),
   meta: metaSchema,
   authentication: text,
   name: v.pipe(
@@ -57,7 +54,7 @@ const payloadSchema = v.strictObject({
 type BackupPayload = v.InferOutput<typeof payloadSchema>;
 const envelopeSchema = v.strictObject({
   format: v.literal(FORMAT),
-  version: v.literal(3),
+  version: v.literal(4),
   kdf: v.strictObject({
     name: v.literal("PBKDF2"),
     hash: v.literal("SHA-512"),
@@ -76,7 +73,7 @@ function bytes(value: string, length?: number): ArrayBuffer {
   return decoded;
 }
 
-function aad(salt: string, version: number): Uint8Array<ArrayBuffer> {
+export function backupAdditionalData(salt: string, version: number): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(
     JSON.stringify([FORMAT, version, "PBKDF2", "SHA-512", PBKDF2_ITERATIONS, salt, "AES-256-GCM"])
   );
@@ -86,7 +83,8 @@ async function validatePayload(key: CryptoKey, input: unknown): Promise<BackupPa
   const payload = v.parse(payloadSchema, input);
   bytes(payload.meta.salt, 16);
   bytes(payload.meta.iv, 12);
-  await verifyAuthentication(key, payload.meta, payload.authentication);
+  const authenticatedName = await verifyAuthentication(key, payload.meta, payload.authentication);
+  if (authenticatedName !== payload.name) throw invalid();
   await decryptLockSettings(key, payload.meta.id, payload.lockSettings ?? null);
   const folders: Folder[] = [];
   for (const record of payload.folders) {
@@ -118,8 +116,12 @@ async function validatePayload(key: CryptoKey, input: unknown): Promise<BackupPa
 export async function encodeBackup(key: CryptoKey, input: BackupPayload): Promise<string> {
   try {
     const payload = await validatePayload(key, input);
-    const version = 3;
-    const encrypted = await encrypt(key, JSON.stringify(payload), aad(payload.meta.salt, version));
+    const version = 4;
+    const encrypted = await encrypt(
+      key,
+      JSON.stringify(payload),
+      backupAdditionalData(payload.meta.salt, version)
+    );
     const backup = JSON.stringify({
       format: FORMAT,
       version,
@@ -143,9 +145,17 @@ export async function encodeBackup(key: CryptoKey, input: BackupPayload): Promis
 
 export interface BackupRestore {
   readonly id: string;
-  readonly name: string;
+  readonly label: "Encrypted vault";
   readonly recordCount: number;
   restore(): Promise<VaultIdentity>;
+}
+
+class UnsupportedBackupError extends Error {
+  constructor() {
+    super(
+      "Unsupported encrypted backup format. Keep the original file and use the Password Manager version that created it; v2 does not import older vault formats."
+    );
+  }
 }
 
 export async function prepareBackupRestore(
@@ -153,10 +163,25 @@ export async function prepareBackupRestore(
   backup: string
 ): Promise<BackupRestore> {
   if (new TextEncoder().encode(backup).byteLength > BACKUP_MAX_BYTES) throw invalid();
+  let serialized: unknown;
+  try {
+    serialized = JSON.parse(backup);
+  } catch {
+    throw invalid();
+  }
+  if (
+    serialized &&
+    typeof serialized === "object" &&
+    "format" in serialized &&
+    serialized.format === FORMAT &&
+    (!("version" in serialized) || serialized.version !== 4)
+  ) {
+    throw new UnsupportedBackupError();
+  }
   let key: CryptoKey;
   let payload: BackupPayload;
   try {
-    const envelope = v.parse(envelopeSchema, JSON.parse(backup));
+    const envelope = v.parse(envelopeSchema, serialized);
     const salt = bytes(envelope.kdf.salt, 16);
     bytes(envelope.nonce, 12);
     bytes(envelope.ciphertext);
@@ -165,11 +190,16 @@ export async function prepareBackupRestore(
       key,
       envelope.ciphertext,
       envelope.nonce,
-      aad(envelope.kdf.salt, envelope.version)
+      backupAdditionalData(envelope.kdf.salt, envelope.version)
     );
-    payload = await validatePayload(key, JSON.parse(plaintext));
+    const input: unknown = JSON.parse(plaintext);
+    if (input && typeof input === "object" && "itemFormat" in input && input.itemFormat !== 3) {
+      throw new UnsupportedBackupError();
+    }
+    payload = await validatePayload(key, input);
     if (payload.meta.salt !== envelope.kdf.salt) throw invalid();
-  } catch {
+  } catch (cause) {
+    if (cause instanceof UnsupportedBackupError) throw cause;
     throw new Error(
       "Wrong password or invalid encrypted backup. Check the password, complete file, supported version, and 16 MiB / 10,000 record limit. Nothing was restored."
     );
@@ -177,7 +207,7 @@ export async function prepareBackupRestore(
   let busy = false;
   return Object.freeze({
     id: payload.meta.id,
-    name: payload.name,
+    label: "Encrypted vault",
     recordCount: payload.secrets.length,
     async restore() {
       if (busy) throw new Error("Restore is already running. Check the selector before retrying.");
@@ -192,7 +222,7 @@ export async function prepareBackupRestore(
         }
         const identity: VaultIdentity = {
           id: payload.meta.id,
-          name: payload.name,
+          label: "Encrypted vault",
           status: "ready",
         };
         await stageVault(identity.id, key, payload);
@@ -213,7 +243,7 @@ async function verifySharedDb(
 ): Promise<void> {
   // Verify vault metadata
   const vaultResults = await client.execute(
-    `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
+    `SELECT id, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
     (row: Row) => parseVaultRow(row),
     [dbParam(vaultId)]
   );
@@ -222,25 +252,17 @@ async function verifySharedDb(
 
   const expectedVault = [
     payload.meta.id,
-    payload.name,
     payload.meta.salt,
     payload.meta.iv,
     payload.meta.createdAt,
     payload.authentication,
   ];
-  const actualVault = [
-    vault.id,
-    vault.name,
-    vault.salt,
-    vault.iv,
-    vault.createdAt,
-    vault.authentication ?? "",
-  ];
+  const actualVault = [vault.id, vault.salt, vault.iv, vault.createdAt, vault.authentication ?? ""];
   if (JSON.stringify(actualVault) !== JSON.stringify(expectedVault)) throw invalid();
 
   // Verify secrets
   const secretsResults = await client.execute(
-    `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ?`,
+    `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ? ORDER BY id`,
     sharedEncryptedRows.parseItemRow,
     [dbParam(vaultId)]
   );
@@ -266,7 +288,7 @@ async function verifySharedDb(
 
   // Verify folders
   const foldersResults = await client.execute(
-    `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ?`,
+    `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ? ORDER BY id`,
     sharedEncryptedRows.parseItemRow,
     [dbParam(vaultId)]
   );
@@ -304,7 +326,8 @@ async function verifySharedDb(
   }
 
   await decryptLockSettings(key, payload.meta.id, payload.lockSettings ?? null);
-  await verifyAuthentication(key, payload.meta, payload.authentication);
+  if ((await verifyAuthentication(key, payload.meta, payload.authentication)) !== payload.name)
+    throw invalid();
 }
 
 async function stageVault(vaultId: string, key: CryptoKey, payload: BackupPayload): Promise<void> {
@@ -325,10 +348,9 @@ async function stageVault(vaultId: string, key: CryptoKey, payload: BackupPayloa
     try {
       // Insert vault metadata
       await tx.executeRaw(
-        `INSERT INTO vaults (id, name, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, ?, 'ready')`,
+        `INSERT INTO vaults (id, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, 'ready')`,
         dbParams(
           payload.meta.id,
-          payload.name,
           payload.meta.salt,
           payload.meta.iv,
           payload.meta.createdAt,

@@ -5,7 +5,7 @@ import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { clearStorage, getStorageClient } from "../../test/utils";
 import { prepareBackupRestore } from "./backup";
 import type { Secret } from "./secrets/secret";
-import { dbParam, parseText } from "./storage/schema";
+import { dbParam, parseText } from "./storage/vault-format";
 import { createVault, listVaults, unlockVault } from "./vault";
 
 type ExecuteRawParams = Parameters<Transaction["executeRaw"]>[1];
@@ -35,7 +35,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it.skip("keeps literal duplicate folder identities, atomically unfiles only direct members, and restores the complete encrypted snapshot in clean storage", async () => {
+it("keeps literal duplicate folder identities, atomically unfiles only direct members, and restores the complete encrypted snapshot in clean storage", async () => {
   const vault = await createVault(password, "Synthetic folders");
   await vault.prepareItems();
   await vault.saveLockSettings({ timeoutMinutes: 15 });
@@ -49,11 +49,12 @@ it.skip("keeps literal duplicate folder identities, atomically unfiles only dire
   await vault.mutateItems({ upsert: [first, second, third] });
   const snapshot = await vault.readItems();
   const backup = await vault.exportBackup();
+  const id = vault.id;
   await vault.close();
   await clearStorage();
   await (await prepareBackupRestore(password, backup)).restore();
   assert(snapshot.folders[0]);
-  const restored = await unlockVault(password, snapshot.folders[0].id);
+  const restored = await unlockVault(password, id);
   const restoredSnapshot = await restored.readItems();
   expect(restoredSnapshot.folders).toEqual(snapshot.folders);
   expect(restoredSnapshot.items).toEqual(snapshot.items);

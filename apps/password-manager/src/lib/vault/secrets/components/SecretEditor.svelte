@@ -6,10 +6,7 @@ import { Alert, Card, Field, type FieldControl } from "$lib/ui";
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { EditableKind } from "../secret-draft";
 import { createLocalSecretWorkflow } from "../workflow.svelte";
-import CardFields from "./CardFields.svelte";
-import IdentityFields from "./IdentityFields.svelte";
 import PasswordInput from "./PasswordInput.svelte";
-import SshKeyFields from "./SshKeyFields.svelte";
 
 interface Props {
     vault: VaultHandleLike;
@@ -132,14 +129,6 @@ async function handleSave() {
                             <svg class="w-4 h-4 mr-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>Add website
                         </button>
                     </fieldset>
-                {:else if draft.kind === "card"}
-                    <CardFields bind:draft={editor.draft as import("../secret-draft").CardDraft} disabled={!workflow.canEdit} />
-                {:else if draft.kind === "identity"}
-                    <IdentityFields bind:draft={editor.draft as import("../secret-draft").IdentityDraft} disabled={!workflow.canEdit} />
-                {:else if draft.kind === "sshKey"}
-                    <SshKeyFields bind:draft={editor.draft as import("../secret-draft").SshKeyDraft} disabled={!workflow.canEdit} />
-                {:else if draft.kind === "secureNote"}
-                    <!-- Secure notes only have name, notes, and custom fields -->
             {/if}
             <fieldset class="flex min-w-0 flex-col gap-3" disabled={!workflow.canEdit}>
                 <legend class="text-sm font-medium">Custom fields</legend>

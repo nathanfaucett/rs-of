@@ -55,7 +55,7 @@ async function restore() {
         <p>Restore creates a complete local vault and never overwrites a vault in the shared database. Use the master password used when the backup was made. Keep the file until you verify the restored data.</p>
         {#if error}<Alert tone="danger">{error}</Alert>{/if}
         {#if prepared}
-            <p role="status">Validated backup: {prepared.name}. ID: {prepared.id}. {prepared.recordCount} encrypted records.</p>
+            <p role="status">Validated encrypted backup. ID: {prepared.id}. {prepared.recordCount} encrypted records.</p>
             {#if collision}
                 <Alert tone="danger">This vault ID already exists. Select the existing vault, or restore in a clean browser profile. Do not delete the source vault.</Alert>
             {/if}
