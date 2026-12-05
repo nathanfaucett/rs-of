@@ -15,12 +15,15 @@ import {
   deriveKey,
   encrypt,
   fromBase64,
+  generateAccountAsymmetricKeyPair,
   generateAccountKeyEnvelope,
   normalizeVaultName,
   parseAccountKeyEnvelope,
   toBase64,
   unwrapAccountKey,
+  unwrapAccountPrivateKey,
   type VaultMeta,
+  validateAccountKeyEnvelope,
   verifyAuthentication,
 } from "./storage/crypto";
 import {
@@ -161,17 +164,31 @@ async function migrateVaultRecords(
 export class VaultHandle implements VaultHandleLike {
   private readonly database: VaultDatabase;
   private unlockedAccountKey: CryptoKey | undefined;
+  private unlockedPrivateKey: CryptoKey | undefined;
   private readonly meta: VaultMeta;
   readonly name: string;
+  readonly publicKey: string | undefined;
   private snapshotRevision = 0;
   private snapshotCache: { revision: number; promise: Promise<ItemSnapshot> } | undefined;
   private stopCommitListener: (() => void) | undefined;
 
-  constructor(database: VaultDatabase, meta: VaultMeta, name: string, accountKey: CryptoKey) {
+  constructor(
+    database: VaultDatabase,
+    meta: VaultMeta,
+    name: string,
+    accountKey: CryptoKey,
+    privateKey?: CryptoKey,
+    publicKey?: string
+  ) {
     this.database = database;
     this.unlockedAccountKey = accountKey;
+    this.unlockedPrivateKey = privateKey;
+    this.publicKey = publicKey;
     if (this.unlockedAccountKey?.extractable) {
       throw new Error("Account Encryption Key must not be extractable.");
+    }
+    if (this.unlockedPrivateKey?.extractable) {
+      throw new Error("Account private key must not be extractable.");
     }
     this.meta = meta;
     this.name = name;
@@ -185,6 +202,16 @@ export class VaultHandle implements VaultHandleLike {
   private get key(): CryptoKey {
     if (!this.unlockedAccountKey) throw new Error("Vault is locked.");
     return this.unlockedAccountKey;
+  }
+
+  private get privateKey(): CryptoKey {
+    if (!this.unlockedAccountKey) throw new Error("Vault is locked.");
+    if (!this.unlockedPrivateKey) throw new Error("Vault has no account private key.");
+    return this.unlockedPrivateKey;
+  }
+
+  async decryptWithPrivateKey(ciphertext: ArrayBuffer): Promise<ArrayBuffer> {
+    return crypto.subtle.decrypt({ name: "RSA-OAEP" }, this.privateKey, ciphertext);
   }
 
   private async readSecrets(): Promise<Secret[]> {
@@ -475,6 +502,7 @@ export class VaultHandle implements VaultHandleLike {
     this.stopCommitListener = undefined;
     this.invalidateSnapshot();
     this.unlockedAccountKey = undefined;
+    this.unlockedPrivateKey = undefined;
     return this.database.close();
   }
 }
@@ -494,7 +522,13 @@ export async function createEncryptedVault(
     createdAt: new Date().toISOString(),
   };
   const vaultName = normalizeVaultName(name);
-  const { accountKey, envelope } = await generateAccountKeyEnvelope(key, meta.salt);
+  const { accountKey, envelope: wrappedAccountKey } = await generateAccountKeyEnvelope(
+    key,
+    meta.salt
+  );
+  const { envelope: asymmetricKeys, privateKey } =
+    await generateAccountAsymmetricKeyPair(accountKey);
+  const envelope = { ...wrappedAccountKey, asymmetricKeys };
   const authentication = await createAuthentication(key, meta, vaultName, envelope);
   await database.writeBatch([
     {
@@ -502,7 +536,14 @@ export async function createEncryptedVault(
       params: [meta.id, meta.salt, meta.iv, meta.createdAt, authentication],
     },
   ]);
-  return new VaultHandle(database, meta, vaultName, accountKey);
+  return new VaultHandle(
+    database,
+    meta,
+    vaultName,
+    accountKey,
+    privateKey,
+    asymmetricKeys.publicKey
+  );
 }
 
 export async function unlockEncryptedVault(
@@ -535,12 +576,30 @@ export async function unlockEncryptedVault(
   const wrappingKey = await deriveKey(password, fromBase64(salt));
   const name = await verifyAuthentication(wrappingKey, meta, authentication);
   let accountKey: CryptoKey;
+  let privateKey: CryptoKey;
+  let publicKey: string;
+  let upgradedAuthentication: string | undefined;
   if (accountKeyEnvelope) {
     try {
       accountKey = await unwrapAccountKey(wrappingKey, accountKeyEnvelope);
+      if (accountKeyEnvelope.asymmetricKeys) {
+        await validateAccountKeyEnvelope(accountKeyEnvelope);
+        privateKey = await unwrapAccountPrivateKey(accountKey, accountKeyEnvelope.asymmetricKeys);
+        publicKey = accountKeyEnvelope.asymmetricKeys.publicKey;
+      } else {
+        const generated = await generateAccountAsymmetricKeyPair(accountKey);
+        const upgradedEnvelope = { ...accountKeyEnvelope, asymmetricKeys: generated.envelope };
+        upgradedAuthentication = JSON.stringify({
+          ...(JSON.parse(authentication) as Record<string, unknown>),
+          accountKeyEnvelope: upgradedEnvelope,
+        });
+        privateKey = generated.privateKey;
+        publicKey = generated.envelope.publicKey;
+      }
     } catch {
       throw new Error("Wrong password or damaged vault account key envelope.");
     }
+
     try {
       await readVaultRecords(database, vaultId, accountKey);
     } catch (accountKeyError) {
@@ -550,17 +609,35 @@ export async function unlockEncryptedVault(
       } catch {
         throw accountKeyError;
       }
-      await migrateVaultRecords(database, vaultId, accountKey, legacyRecords);
+      await migrateVaultRecords(
+        database,
+        vaultId,
+        accountKey,
+        legacyRecords,
+        upgradedAuthentication
+      );
+      upgradedAuthentication = undefined;
     }
   } else {
     const generated = await generateAccountKeyEnvelope(wrappingKey, salt);
     accountKey = generated.accountKey;
+    const asymmetric = await generateAccountAsymmetricKeyPair(accountKey);
+    const envelope = { ...generated.envelope, asymmetricKeys: asymmetric.envelope };
+    privateKey = asymmetric.privateKey;
+    publicKey = asymmetric.envelope.publicKey;
     const legacyRecords = await readVaultRecords(database, vaultId, wrappingKey);
     const updatedAuthentication = JSON.stringify({
       ...(JSON.parse(authentication) as Record<string, unknown>),
-      accountKeyEnvelope: generated.envelope,
+      accountKeyEnvelope: envelope,
     });
     await migrateVaultRecords(database, vaultId, accountKey, legacyRecords, updatedAuthentication);
   }
-  return new VaultHandle(database, meta, name, accountKey);
+
+  if (upgradedAuthentication) {
+    await database.write("UPDATE vaults SET authentication = ? WHERE id = ?", [
+      upgradedAuthentication,
+      vaultId,
+    ]);
+  }
+  return new VaultHandle(database, meta, name, accountKey, privateKey, publicKey);
 }

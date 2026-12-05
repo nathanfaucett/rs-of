@@ -117,6 +117,15 @@ export function backupAdditionalData(
               accountKeyEnvelope.kdf.salt,
               accountKeyEnvelope.wrappedAccountKey.ciphertext,
               accountKeyEnvelope.wrappedAccountKey.nonce,
+              ...(accountKeyEnvelope.asymmetricKeys
+                ? [
+                    [
+                      accountKeyEnvelope.asymmetricKeys.publicKey,
+                      accountKeyEnvelope.asymmetricKeys.encryptedPrivateKey.ciphertext,
+                      accountKeyEnvelope.asymmetricKeys.encryptedPrivateKey.nonce,
+                    ],
+                  ]
+                : []),
             ],
           ]
         : []),
@@ -125,13 +134,23 @@ export function backupAdditionalData(
 }
 
 function sameAccountKeyEnvelope(left: AccountKeyEnvelope, right: AccountKeyEnvelope): boolean {
+  const leftAsymmetric = left.asymmetricKeys;
+  const rightAsymmetric = right.asymmetricKeys;
+  const sameAsymmetricKeys =
+    leftAsymmetric === undefined || rightAsymmetric === undefined
+      ? leftAsymmetric === rightAsymmetric
+      : leftAsymmetric.publicKey === rightAsymmetric.publicKey &&
+        leftAsymmetric.encryptedPrivateKey.ciphertext ===
+          rightAsymmetric.encryptedPrivateKey.ciphertext &&
+        leftAsymmetric.encryptedPrivateKey.nonce === rightAsymmetric.encryptedPrivateKey.nonce;
   return (
     left.version === right.version &&
     left.kdf.algorithm === right.kdf.algorithm &&
     left.kdf.iterations === right.kdf.iterations &&
     left.kdf.salt === right.kdf.salt &&
     left.wrappedAccountKey.ciphertext === right.wrappedAccountKey.ciphertext &&
-    left.wrappedAccountKey.nonce === right.wrappedAccountKey.nonce
+    left.wrappedAccountKey.nonce === right.wrappedAccountKey.nonce &&
+    sameAsymmetricKeys
   );
 }
 

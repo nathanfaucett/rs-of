@@ -238,6 +238,36 @@ it("rejects wrong passwords, missing metadata, tampering, truncation and unsuppo
   }
 }, 15000);
 
+it("authenticates RSA key fields in v5 backups and rejects envelope mismatches", async () => {
+  const { value: backup } = await populatedBackup();
+  const { envelope, key, payload } = await decodeBackup(backup);
+  const accountKeyEnvelope = parseAccountKeyEnvelope(
+    envelope.accountKeyEnvelope,
+    envelope.kdf.salt
+  );
+  if (!accountKeyEnvelope?.asymmetricKeys) throw new Error("Expected RSA key envelope fields");
+
+  const asymmetricKeys = accountKeyEnvelope.asymmetricKeys;
+  const publicKey = `${asymmetricKeys.publicKey[0] === "A" ? "B" : "A"}${asymmetricKeys.publicKey.slice(1)}`;
+  const changedEnvelope = {
+    ...accountKeyEnvelope,
+    asymmetricKeys: { ...asymmetricKeys, publicKey },
+  };
+  expect(backupAdditionalData(envelope.kdf.salt, envelope.version, changedEnvelope)).not.toEqual(
+    backupAdditionalData(envelope.kdf.salt, envelope.version, accountKeyEnvelope)
+  );
+
+  const changedBackup = JSON.stringify({ ...envelope, accountKeyEnvelope: changedEnvelope });
+  await expect(prepareBackupRestore(fixturePassword, changedBackup)).rejects.toThrow();
+
+  const resealedMismatch = await encodePayload(
+    { ...envelope, accountKeyEnvelope: changedEnvelope },
+    key,
+    payload
+  );
+  await expect(prepareBackupRestore(fixturePassword, resealedMismatch)).rejects.toThrow();
+}, 30000);
+
 it("authenticates and validates the complete payload, not only its first record", async () => {
   const { value: backup } = await populatedBackup();
   const { envelope, key, payload } = await decodeBackup(backup);

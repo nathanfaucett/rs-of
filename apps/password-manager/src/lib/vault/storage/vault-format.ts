@@ -1,6 +1,6 @@
 import { Database, type DbValue, type HistoryRecord } from "@ofsdk/sql";
 import * as v from "valibot";
-import { fromBase64, parseAccountKeyEnvelope } from "./crypto";
+import { fromBase64, parseAccountKeyEnvelope, validateAccountKeyEnvelope } from "./crypto";
 
 export const VAULT_DATABASE_NAME = "password-manager-v2";
 
@@ -152,21 +152,24 @@ function checkEnvelope({ ciphertext, nonce }: { ciphertext: string; nonce: strin
 export async function validateVaultAccountKeyEnvelopes(database: Database): Promise<void> {
   const client = database.client();
   try {
-    await client.execute("SELECT salt, authentication FROM vaults", (row) => {
+    const envelopes = await client.execute("SELECT salt, authentication FROM vaults", (row) => {
       const salt = parseText(row, "salt");
       const authentication = parseText(row, "authentication");
       let proof: unknown;
       try {
         proof = JSON.parse(authentication);
       } catch {
-        return;
+        return undefined;
       }
       const accountKeyEnvelope =
         proof && typeof proof === "object"
           ? (proof as { accountKeyEnvelope?: unknown }).accountKeyEnvelope
           : undefined;
-      parseAccountKeyEnvelope(accountKeyEnvelope, salt);
+      return parseAccountKeyEnvelope(accountKeyEnvelope, salt);
     });
+    for (const envelope of envelopes) {
+      if (envelope) await validateAccountKeyEnvelope(envelope);
+    }
   } finally {
     client.close();
   }
@@ -226,5 +229,6 @@ export async function validateVaultDatabase(database: Database): Promise<void> {
     client.close();
     reference.close();
   }
+  await validateVaultAccountKeyEnvelopes(database);
   await validateVaultRows(database);
 }

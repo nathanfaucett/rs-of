@@ -71,6 +71,15 @@ export async function payload(backup, password) {
               envelope.accountKeyEnvelope.kdf.salt,
               envelope.accountKeyEnvelope.wrappedAccountKey.ciphertext,
               envelope.accountKeyEnvelope.wrappedAccountKey.nonce,
+              ...(envelope.accountKeyEnvelope.asymmetricKeys
+                ? [
+                    [
+                      envelope.accountKeyEnvelope.asymmetricKeys.publicKey,
+                      envelope.accountKeyEnvelope.asymmetricKeys.encryptedPrivateKey.ciphertext,
+                      envelope.accountKeyEnvelope.asymmetricKeys.encryptedPrivateKey.nonce,
+                    ],
+                  ]
+                : []),
             ],
           ]
         : []),
