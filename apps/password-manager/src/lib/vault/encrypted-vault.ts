@@ -225,12 +225,14 @@ export class VaultHandle implements VaultHandleLike {
   }
 
   async renameFolder(folderId: string, name: string): Promise<void> {
-    const folders = (await this.loadFolders()).map((f) => (f.id === folderId ? { ...f, name } : f));
+    const folders = (await this.itemSnapshot()).folders.map((f) =>
+      f.id === folderId ? { ...f, name } : f
+    );
     await this.mutateItems({ folders });
   }
 
   async moveItems(itemIds: string[], folderId: string | null): Promise<void> {
-    const items = await this.loadSecrets();
+    const items = (await this.itemSnapshot()).items;
     const moving = items.filter((item) => itemIds.includes(item.id));
     if (moving.length !== itemIds.length) {
       throw new Error("Some items not found");

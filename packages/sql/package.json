@@ -26,6 +26,10 @@
       "types": "./types/index.d.ts",
       "default": "./browser/index.js"
     },
+    "./internal": {
+      "types": "./types/internal.d.ts",
+      "default": "./esm/internal.js"
+    },
     "./pkg": {
       "types": "./pkg/ofdb_wasm.d.ts",
       "default": "./pkg/ofdb_wasm.js"

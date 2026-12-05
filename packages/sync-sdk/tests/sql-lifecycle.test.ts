@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { Database, JsSqlSyncTransport, SqlHistoryRole } from "@ofsdk/sql";
+import { openSyncRecoveryCandidate } from "@ofsdk/sql/internal";
 import { IDBObjectStore, indexedDB } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initSync } from "../../sql/pkg/ofdb_wasm.js";
@@ -290,7 +291,7 @@ it("resolves the named Resource from the current namespace without trusting loca
       localTag: Uint8Array.of(42),
     };
     const legacyKey = `${name}:storage-binding:pending-merge`;
-    const legacyCandidate = await Database.open(`${legacyKey}:old-operation`);
+    const legacyCandidate = await openSyncRecoveryCandidate(`${legacyKey}:old-operation`);
     const marker = new TextEncoder().encode("retired candidate");
     await legacyCandidate.replaceInitialRestoreTag(undefined, marker);
     legacyCandidate.close();
@@ -316,7 +317,7 @@ it("resolves the named Resource from the current namespace without trusting loca
       expect(StalledSocket.latest.url).toBe("wss://node.test/prefix/storage/sync/ws");
       expect(getItem).not.toHaveBeenCalledWith(legacyKey);
       expect(removeItem).not.toHaveBeenCalled();
-      const retained = await Database.open(`${legacyKey}:old-operation`);
+      const retained = await openSyncRecoveryCandidate(`${legacyKey}:old-operation`);
       try {
         await expect(retained.initialRestoreTag()).resolves.toEqual(marker);
       } finally {

@@ -1,11 +1,12 @@
 // @vitest-environment playwright
 
-import { Transaction } from "@ofsdk/sql";
+import { Database, Transaction } from "@ofsdk/sql";
 import { afterEach, expect, it, vi } from "vitest";
 import { clearStorage, getStorageClient } from "../../test/utils";
 import { fixturePassword, fixturePlaintext } from "./authentication-fixtures";
 import { backupAdditionalData, prepareBackupRestore } from "./backup";
 import { decrypt, deriveKey, encrypt, fromBase64 } from "./storage/crypto";
+import { SHARED_DB_NAME } from "./storage/shared-database";
 import { createVault, listVaults, unlockVault, type VaultIdentity } from "./vault";
 
 type ExecuteRawParams = Parameters<Transaction["executeRaw"]>[1];
@@ -236,7 +237,6 @@ it("rejects an existing vault ID without changing source data and permits an ind
 it("does not publish a partial destination after a schema storage failure", async () => {
   const { value: backup } = await populatedBackup();
   const prepared = await prepareBackupRestore(fixturePassword, backup);
-  await getStorageClient();
   let injected = false;
   let schemaSaved = false;
   const original = Transaction.prototype.executeRaw;
@@ -259,6 +259,12 @@ it("does not publish a partial destination after a schema storage failure", asyn
   fault.mockRestore();
   expect(await listVaults()).toEqual([]);
   expect(schemaSaved).toBe(true);
+  const database = await Database.open(SHARED_DB_NAME);
+  try {
+    expect(await database.initialRestoreIsEligible()).toBe(true);
+  } finally {
+    database.close();
+  }
 }, 15000);
 
 it("does not publish a partial destination after a commit storage failure", async () => {

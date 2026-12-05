@@ -4,8 +4,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { unlockEncryptedVault } from "$lib/vault/encrypted-vault";
 import { createLocalSecretWorkflow } from "$lib/vault/secrets/workflow.svelte";
 import { openSharedDatabase } from "$lib/vault/storage/shared-database";
+import { VaultRegistry } from "$lib/vault/storage/VaultRegistry";
 import type { ItemSnapshot, Secret } from "$lib/vault/types";
-import { createVault, localDatabase, unlockVault } from "$lib/vault/vault";
+import { createVault, localDatabase, unlockVault, type VaultIdentity } from "$lib/vault/vault";
 import { clearStorage, secureNote } from "../../../test/utils";
 import { vaultStateModule } from "./vault.svelte";
 
@@ -87,6 +88,38 @@ afterEach(async () => {
   await vaultStateModule.lockVault();
   vaultStateModule.dispose();
   await clearStorage();
+});
+
+it("keeps the newest vault-list result when commit refreshes overlap", async () => {
+  const seed = await createVault(password, "Selector refresh race");
+  const older = deferred<VaultIdentity[]>();
+  const newer = deferred<VaultIdentity[]>();
+  const list = vi.spyOn(VaultRegistry.prototype, "listVaultIdentities");
+  list
+    .mockResolvedValueOnce([])
+    .mockReturnValueOnce(older.promise)
+    .mockReturnValueOnce(newer.promise);
+
+  try {
+    await vaultStateModule.init();
+    const stale = { id: "older", label: "Encrypted vault" as const, status: "ready" as const };
+    const latest = { id: "newer", label: "Encrypted vault" as const, status: "ready" as const };
+
+    await seed.createFolder("First commit");
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await seed.createFolder("Second commit");
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+
+    older.resolve([stale]);
+    newer.resolve([latest]);
+    await expect
+      .poll(() =>
+        vaultStateModule.state.status === "select-vault" ? vaultStateModule.state.vaults : []
+      )
+      .toEqual([latest]);
+  } finally {
+    await seed.close();
+  }
 });
 
 it("refreshes the vault list after a commit in the current runtime", async () => {

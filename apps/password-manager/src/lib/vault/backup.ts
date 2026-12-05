@@ -12,9 +12,16 @@ import {
   toBase64,
   verifyAuthentication,
 } from "./storage/crypto";
-import { getSharedClient } from "./storage/shared-database";
-import { createVaultRegistry, type VaultIdentity } from "./storage/VaultRegistry";
-import { dbParam, dbParams, parseVaultRow, sharedEncryptedRows } from "./storage/vault-format";
+import { openSharedDatabase } from "./storage/shared-database";
+import type { VaultIdentity } from "./storage/VaultRegistry";
+import {
+  dbParam,
+  dbParams,
+  parseText,
+  parseVaultRow,
+  sharedEncryptedRows,
+  VAULT_SCHEMA,
+} from "./storage/vault-format";
 
 export const BACKUP_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_RECORDS = 10_000;
@@ -213,20 +220,12 @@ export async function prepareBackupRestore(
       if (busy) throw new Error("Restore is already running. Check the selector before retrying.");
       busy = true;
       try {
-        const client = await getSharedClient();
-        const registry = createVaultRegistry(client);
-        if ((await registry.listVaultIdentities()).some((entry) => entry.id === payload.meta.id)) {
-          throw new Error(
-            "This vault ID already exists. Nothing was overwritten. Select the existing vault, or restore in a clean browser profile. Do not delete the source vault."
-          );
-        }
         const identity: VaultIdentity = {
           id: payload.meta.id,
           label: "Encrypted vault",
           status: "ready",
         };
         await stageVault(identity.id, key, payload);
-        client.close();
         return identity;
       } finally {
         busy = false;
@@ -331,23 +330,22 @@ async function verifySharedDb(
 }
 
 async function stageVault(vaultId: string, key: CryptoKey, payload: BackupPayload): Promise<void> {
-  const client = await getSharedClient();
+  const database = await openSharedDatabase();
 
   try {
-    // Check for duplicate vault ID before starting transaction
-    const existing = await client.execute(`SELECT id FROM vaults WHERE id = ?`, () => 1, [
-      dbParam(vaultId),
-    ]);
-    if (existing.length > 0) {
-      throw new Error(
-        "This vault ID already exists. Nothing was overwritten. Select the existing vault, or restore in a clean browser profile. Do not delete the source vault."
+    await database.withSchemaTransaction(VAULT_SCHEMA, async (transaction) => {
+      const existing = await transaction.execute(
+        `SELECT id FROM vaults WHERE id = ?`,
+        (row) => parseText(row, "id"),
+        [dbParam(vaultId)]
       );
-    }
+      if (existing.length > 0) {
+        throw new Error(
+          "This vault ID already exists. Nothing was overwritten. Select the existing vault, or restore in a clean browser profile. Do not delete the source vault."
+        );
+      }
 
-    const tx = await client.transaction();
-    try {
-      // Insert vault metadata
-      await tx.executeRaw(
+      await transaction.executeRaw(
         `INSERT INTO vaults (id, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, 'ready')`,
         dbParams(
           payload.meta.id,
@@ -358,9 +356,8 @@ async function stageVault(vaultId: string, key: CryptoKey, payload: BackupPayloa
         )
       );
 
-      // Insert secrets
       for (const record of payload.secrets) {
-        await tx.executeRaw(
+        await transaction.executeRaw(
           `INSERT INTO secrets (id, vault_id, ciphertext, nonce, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
           dbParams(
             record.id,
@@ -373,9 +370,8 @@ async function stageVault(vaultId: string, key: CryptoKey, payload: BackupPayloa
         );
       }
 
-      // Insert folders
       for (const record of payload.folders) {
-        await tx.executeRaw(
+        await transaction.executeRaw(
           `INSERT INTO folders (id, vault_id, ciphertext, nonce, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
           dbParams(
             record.id,
@@ -388,24 +384,22 @@ async function stageVault(vaultId: string, key: CryptoKey, payload: BackupPayloa
         );
       }
 
-      // Insert lock settings
       if (payload.lockSettings) {
         const lock = JSON.parse(payload.lockSettings);
-        await tx.executeRaw(
+        await transaction.executeRaw(
           `INSERT INTO lock_settings (vault_id, ciphertext, nonce, updated_at) VALUES (?, ?, ?, ?)`,
           dbParams(vaultId, lock.ciphertext, lock.nonce, new Date().toISOString())
         );
       }
+    });
 
-      await tx.commit();
-    } catch (e) {
-      await tx.rollback();
-      throw e;
+    const client = database.client();
+    try {
+      await verifySharedDb(vaultId, key, payload, client);
+    } finally {
+      client.close();
     }
-
-    // Verify
-    await verifySharedDb(vaultId, key, payload, client);
   } finally {
-    client.close();
+    database.close();
   }
 }
