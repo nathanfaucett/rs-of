@@ -37,7 +37,7 @@ type TestPayload = {
   secrets: TestRecord[];
   folders: TestRecord[];
   lockSettings?: string | null;
-  meta: { id: string; [key: string]: unknown };
+  meta: { id: string; salt: string; [key: string]: unknown };
   authentication: string;
 };
 
@@ -191,8 +191,116 @@ it("imports v4 backups and migrates their records to the account key", async () 
   }
 }, 30000);
 
+it("preserves stored ciphertext records across backup exports", async () => {
+  const source = await createVault(fixturePassword, "Ciphertext backup");
+  await source.encryptAndStore(fixturePlaintext);
+  await source.createFolder("Ciphertext folder");
+  await source.saveLockSettings({ timeoutMinutes: 15 });
+
+  const first = await decodeBackup(await source.exportBackup());
+  const second = await decodeBackup(await source.exportBackup());
+  await source.close();
+
+  expect(first.envelope.version).toBe(5);
+  expect(second.envelope.kdf).toEqual(first.envelope.kdf);
+  expect(second.envelope.accountKeyEnvelope).toEqual(first.envelope.accountKeyEnvelope);
+  expect(second.payload.secrets).toEqual(first.payload.secrets);
+  expect(second.payload.folders).toEqual(first.payload.folders);
+  expect(second.payload.lockSettings).toEqual(first.payload.lockSettings);
+}, 15000);
+
+it("keeps plaintext records, passwords and derived-key fields out of the backup file", async () => {
+  const source = await createVault(fixturePassword, "Ciphertext-only backup");
+  await source.encryptAndStore(fixturePlaintext);
+  await source.createFolder("Synthetic folder name");
+  const backup = await source.exportBackup();
+  await source.close();
+
+  const envelope = JSON.parse(backup) as Envelope;
+  const accountKeyEnvelope = parseAccountKeyEnvelope(
+    envelope.accountKeyEnvelope,
+    envelope.kdf.salt
+  );
+  const decoded = await decodeBackup(backup);
+  expect(envelope.version).toBe(5);
+  expect(Object.keys(envelope).sort()).toEqual(
+    ["accountKeyEnvelope", "cipher", "ciphertext", "format", "kdf", "nonce", "version"].sort()
+  );
+  expect(Object.keys(envelope.kdf).sort()).toEqual(["hash", "iterations", "name", "salt"]);
+  expect(envelope.kdf).toEqual({
+    name: "PBKDF2",
+    hash: "SHA-512",
+    iterations: 600_000,
+    salt: decoded.payload.meta.salt,
+  });
+  expect(accountKeyEnvelope).toBeDefined();
+  if (!accountKeyEnvelope?.asymmetricKeys)
+    throw new Error("Expected complete account key envelope");
+  expect(accountKeyEnvelope.kdf).toEqual({
+    algorithm: "PBKDF2-SHA-512",
+    iterations: 600_000,
+    salt: envelope.kdf.salt,
+  });
+  expect(JSON.parse(decoded.payload.authentication).accountKeyEnvelope).toEqual(
+    envelope.accountKeyEnvelope
+  );
+  expect(Object.keys(accountKeyEnvelope).sort()).toEqual([
+    "asymmetricKeys",
+    "kdf",
+    "version",
+    "wrappedAccountKey",
+  ]);
+  expect(Object.keys(accountKeyEnvelope.wrappedAccountKey).sort()).toEqual(["ciphertext", "nonce"]);
+  expect(Object.keys(accountKeyEnvelope.asymmetricKeys).sort()).toEqual([
+    "encryptedPrivateKey",
+    "publicKey",
+  ]);
+  expect(Object.keys(accountKeyEnvelope.asymmetricKeys.encryptedPrivateKey).sort()).toEqual([
+    "ciphertext",
+    "nonce",
+  ]);
+  expect(backup).not.toContain(fixturePassword);
+  expect(backup).not.toContain(fixturePlaintext);
+  expect(backup).not.toContain("synthetic-user");
+  expect(backup).not.toContain("synthetic encrypted content");
+  expect(backup).not.toContain("Synthetic login");
+  expect(backup).not.toContain("Synthetic folder name");
+  expect(backup).not.toMatch(/"(?:masterKey|derivedKey|rawAccountKey)"\s*:/);
+}, 15000);
+
+it("restores a v5 vault with its original password and RSA private key", async () => {
+  const source = await createVault(fixturePassword, "RSA backup");
+  const sourcePublicKey = source.publicKey;
+  if (!sourcePublicKey) throw new Error("Expected an account public key");
+  const publicKey = await crypto.subtle.importKey(
+    "spki",
+    fromBase64(sourcePublicKey),
+    { name: "RSA-OAEP", hash: "SHA-256" },
+    false,
+    ["encrypt"]
+  );
+  const message = new TextEncoder().encode("encrypted for the original account key");
+  const ciphertext = await crypto.subtle.encrypt({ name: "RSA-OAEP" }, publicKey, message);
+  const backup = await source.exportBackup();
+  await source.close();
+  await clearStorage();
+
+  const prepared = await prepareBackupRestore(fixturePassword, backup);
+  const identity = await prepared.restore();
+  const restored = await unlockVault(fixturePassword, identity.id);
+  try {
+    expect(restored.publicKey).toBe(sourcePublicKey);
+    expect(new TextDecoder().decode(await restored.decryptWithPrivateKey(ciphertext))).toBe(
+      "encrypted for the original account key"
+    );
+  } finally {
+    await restored.close();
+  }
+}, 30000);
+
 it("preserves every supported logical field, Trash, record IDs, ciphertext, metadata and proof after clean restore and reopen", async () => {
   const { id, value: backup, logical } = await populatedBackup();
+  const originalBackup = await decodeBackup(backup);
   const prepared = await prepareBackupRestore(fixturePassword, backup);
   const restored = await prepared.restore();
   expect(restored.id).toBe(id);
@@ -200,6 +308,12 @@ it("preserves every supported logical field, Trash, record IDs, ciphertext, meta
   const roundTrip = await independent.readItems();
   expect(roundTrip.items).toEqual(logical.items);
   expect(roundTrip.folders).toEqual(logical.folders);
+  const restoredBackup = await decodeBackup(await independent.exportBackup());
+  expect(restoredBackup.envelope.kdf).toEqual(originalBackup.envelope.kdf);
+  expect(restoredBackup.envelope.accountKeyEnvelope).toEqual(
+    originalBackup.envelope.accountKeyEnvelope
+  );
+  expect(restoredBackup.payload).toEqual(originalBackup.payload);
   await independent.close();
   const reopened = await unlockVault(fixturePassword, restored.id);
   expect((await reopened.readItems()).items).toEqual(logical.items);
@@ -209,6 +323,7 @@ it("preserves every supported logical field, Trash, record IDs, ciphertext, meta
 it("rejects wrong passwords, missing metadata, tampering, truncation and unsupported derivation/version before any storage write", async () => {
   const { value: backup } = await populatedBackup();
   const envelope = JSON.parse(backup);
+  const write = vi.spyOn(Transaction.prototype, "executeRaw");
   const mutations: [string, (e: Envelope) => Envelope][] = [
     ["version", (e: Envelope) => Object.assign({}, e, { version: 99 })],
     ["format", (e: Envelope) => Object.assign({}, e, { format: "unknown" })],
@@ -236,6 +351,7 @@ it("rejects wrong passwords, missing metadata, tampering, truncation and unsuppo
     const damaged = JSON.stringify(mutation(envelope));
     await expect(prepareBackupRestore(fixturePassword, damaged)).rejects.toThrow();
   }
+  expect(write).not.toHaveBeenCalled();
 }, 15000);
 
 it("authenticates RSA key fields in v5 backups and rejects envelope mismatches", async () => {
@@ -328,9 +444,19 @@ it("rejects an existing vault ID without changing source data and permits an ind
   const prepared0 = await prepareBackupRestore(fixturePassword, backup);
   await prepared0.restore();
   const before = await listVaults();
+  const original = await unlockVault(fixturePassword, id);
+  const originalItems = await original.readItems();
+  const originalPayload = (await decodeBackup(await original.exportBackup())).payload;
+  await original.close();
+
   const prepared = await prepareBackupRestore(fixturePassword, backup);
   await expect(prepared.restore()).rejects.toThrow("already exists");
   expect(await listVaults()).toEqual(before);
+  const unchanged = await unlockVault(fixturePassword, id);
+  expect(await unchanged.readItems()).toEqual(originalItems);
+  expect((await decodeBackup(await unchanged.exportBackup())).payload).toEqual(originalPayload);
+  await unchanged.close();
+
   const unrelated = await createVault("other-password", "Populated backup");
   expect(unrelated.id).not.toBe(id);
   await unrelated.close();

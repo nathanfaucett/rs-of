@@ -6,11 +6,12 @@ Users can export an encrypted backup file containing their wrapped Account Encry
 **Blocked by:** 04-memory-wipe-on-lock
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
-- [ ] Include the key derivation parameters and wrapped Account Encryption Key in the backup format.
-- [ ] Include the public key and encrypted private key in the backup format.
-- [ ] Include encrypted vault items, folders, and lock settings in the backup payload.
-- [ ] Validate the backup file structure and schema version before writing to the database.
-- [ ] Verify that a restored vault can be unlocked using the correct master password.
-- [ ] Verify that restored RSA private keys decrypt payloads encrypted with the original public key.
-- [ ] Ensure restore does not overwrite existing vaults on the device.
+- [x] Include the key derivation parameters and wrapped Account Encryption Key in the backup format.
+- [x] Include the public key and encrypted private key in the backup format.
+- [x] Include encrypted vault items, folders, and lock settings in the backup payload.
+- [x] Validate the backup file structure and schema version before writing to the database.
+- [x] Verify that a restored vault can be unlocked using the correct master password.
+- [x] Verify that restored RSA private keys decrypt payloads encrypted with the original public key.
+- [x] Ensure restore does not overwrite existing vaults on the device.

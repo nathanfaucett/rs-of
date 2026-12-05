@@ -200,7 +200,11 @@ async function validatePayload(
     if (logical.id !== record.id) throw invalid();
     items.push(logical);
   }
-  validateItemSnapshot({ items, folders });
+  const folderIds = new Set(folders.map((folder) => folder.id));
+  const visibleItems = items.map((item) =>
+    item.folderId != null && !folderIds.has(item.folderId) ? { ...item, folderId: null } : item
+  );
+  validateItemSnapshot({ items: visibleItems, folders });
   return payload;
 }
 

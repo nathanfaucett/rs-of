@@ -510,9 +510,22 @@ export class VaultHandle implements VaultHandleLike {
     const generation = this.currentGeneration();
     await this.database.verifyExists?.(this.id);
     this.assertUnlocked(generation);
-    const [{ items, folders }, lockSettings, metaResult] = await Promise.all([
-      this.itemSnapshot(),
-      this.loadLockSettings(),
+    const [secretRows, folderRows, lockSettingsRows, metaResult] = await Promise.all([
+      this.database.read(
+        "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ?",
+        this.database.encryptedRows.parseItemRow,
+        [this.id]
+      ),
+      this.database.read(
+        "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ?",
+        this.database.encryptedRows.parseItemRow,
+        [this.id]
+      ),
+      this.database.read(
+        "SELECT vault_id, ciphertext, nonce, updated_at FROM lock_settings WHERE vault_id = ?",
+        this.database.encryptedRows.parseLockSettingsRow,
+        [this.id]
+      ),
       this.database.read(
         `SELECT authentication FROM vaults WHERE id = ?`,
         (row) => parseOptionalText(row, "authentication"),
@@ -525,32 +538,24 @@ export class VaultHandle implements VaultHandleLike {
     if (!authentication) throw new Error("Missing vault authentication.");
     const { encodeBackup } = await import("./backup");
     this.assertUnlocked(generation);
-    const secretsPayload = await Promise.all(
-      items.map(async (item) => {
-        const encrypted = await encrypt(this.key, JSON.stringify(item));
-        this.assertUnlocked(generation);
-        return {
-          id: item.id,
-          ...encrypted,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
-      })
-    );
-    const foldersPayload = await Promise.all(
-      folders.map(async (folder) => {
-        const encrypted = await encrypt(this.key, JSON.stringify(folder));
-        this.assertUnlocked(generation);
-        return {
-          id: folder.id,
-          ...encrypted,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
-      })
-    );
-    const encryptedSettings = await encryptLockSettings(this.key, this.id, lockSettings);
-    this.assertUnlocked(generation);
+    const secretsPayload = secretRows.map(({ id, ciphertext, nonce, createdAt, updatedAt }) => ({
+      id,
+      ciphertext,
+      nonce,
+      createdAt,
+      updatedAt,
+    }));
+    const foldersPayload = folderRows.map(({ id, ciphertext, nonce, createdAt, updatedAt }) => ({
+      id,
+      ciphertext,
+      nonce,
+      createdAt,
+      updatedAt,
+    }));
+    const lockSettings = lockSettingsRows[0];
+    const encryptedSettings = lockSettings
+      ? JSON.stringify({ ciphertext: lockSettings.ciphertext, nonce: lockSettings.nonce })
+      : null;
     const backup = await encodeBackup(this.key, {
       meta: this.meta,
       authentication,
