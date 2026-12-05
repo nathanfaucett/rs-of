@@ -35,6 +35,27 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+it("reuses the decrypted snapshot cache for folder renames and item moves", async () => {
+  const vault = await createVault(password, "Cached folder mutations");
+  const folder = await vault.createFolder("Before");
+  const secret = item("Cached item");
+  await vault.mutateItems({ upsert: [secret] });
+  await vault.readItems();
+
+  const decrypt = vi.spyOn(crypto.subtle, "decrypt");
+  try {
+    await vault.renameFolder(folder.id, "After");
+    expect(decrypt).not.toHaveBeenCalled();
+
+    await vault.readItems();
+    decrypt.mockClear();
+    await vault.moveItems([secret.id], folder.id);
+    expect(decrypt).not.toHaveBeenCalled();
+  } finally {
+    await vault.close();
+  }
+});
+
 it("keeps literal duplicate folder identities, atomically unfiles only direct members, and restores the complete encrypted snapshot in clean storage", async () => {
   const vault = await createVault(password, "Synthetic folders");
   await vault.prepareItems();

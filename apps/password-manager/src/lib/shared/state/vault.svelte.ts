@@ -25,6 +25,7 @@ type VaultState =
 
 let vaultState = $state<VaultState>({ status: "loading" });
 let session = 0;
+let vaultListRefresh = 0;
 const commitListeners = new Set<() => void>();
 const vaultRetirementListeners = new Set<(vault: VaultHandleLike) => void>();
 let selector: Promise<void> | null = null;
@@ -157,11 +158,13 @@ async function showVaultSelector() {
 async function refreshVaultSelector() {
   const previous = vaultState;
   if (previous.status !== "select-vault" && previous.status !== "loading") return;
+  const refresh = ++vaultListRefresh;
   await Promise.all([selector]);
-  if (vaultState.status !== "select-vault") return;
+  if (refresh !== vaultListRefresh || vaultState.status !== "select-vault") return;
   const current = vaultState;
   const vaults = await listVaults();
-  if (vaultState === current) vaultState = { status: "select-vault", vaults };
+  if (refresh === vaultListRefresh && vaultState === current)
+    vaultState = { status: "select-vault", vaults };
 }
 
 function refreshAfterCommit() {

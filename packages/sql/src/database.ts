@@ -49,15 +49,11 @@ function isPendingCandidateName(name: string): boolean {
 }
 
 function assertDatabaseName(name: string): void {
-  if (
-    typeof name === "string" &&
-    (databaseSlug.test(name) ||
-      legacyPendingCandidateName.test(name) ||
-      isPendingCandidateName(name))
-  )
-    return;
+  if (typeof name === "string" && databaseSlug.test(name)) return;
   throw new TypeError("Database name must be a non-empty URI-safe ASCII slug.");
 }
+
+let openNamedDatabase: (name: string) => Promise<Database>;
 
 /** Record policy for a private initial-history stage. */
 export interface HistoryRecord {
@@ -81,16 +77,22 @@ export class Database {
     this.name = name;
   }
 
+  static {
+    openNamedDatabase = async (name: string) => {
+      try {
+        const { SqlDatabase: WasmSqlDatabase } = await loadWasm();
+        const wasm = await WasmSqlDatabase.open(name);
+        return new Database(wasm, name);
+      } catch (error) {
+        throw wrapError(error, SqlError);
+      }
+    };
+  }
+
   /** Open a persistent SQL database backed by IndexedDB. */
   static async open(name: string): Promise<Database> {
     assertDatabaseName(name);
-    try {
-      const { SqlDatabase: WasmSqlDatabase } = await loadWasm();
-      const wasm = await WasmSqlDatabase.open(name);
-      return new Database(wasm, name);
-    } catch (error) {
-      throw wrapError(error, SqlError);
-    }
+    return openNamedDatabase(name);
   }
 
   /** Open a disposable database with no persistent replica identity. */
@@ -329,6 +331,12 @@ export class Database {
       throw wrapError(error, SqlError);
     }
   }
+}
+
+export async function openSyncRecoveryCandidate(name: string): Promise<Database> {
+  if (!legacyPendingCandidateName.test(name) && !isPendingCandidateName(name))
+    throw new TypeError("Invalid SQL sync recovery candidate name.");
+  return openNamedDatabase(name);
 }
 
 export { JsSqlSyncTransport, SqlHistoryResult, SqlHistoryRole };

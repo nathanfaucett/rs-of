@@ -34,18 +34,90 @@ The real-backend Chromium scenario must verify remote ciphertext and no plaintex
 
 The current app uses the local SQL Database name and Storage creation key `password-manager-v2`. It starts with an empty vault list. It does not read, overwrite, delete, or migrate the older `password-manager-v1` local database or its Storage Resource. To use a v1 vault or backup, open it with the Password Manager version that created it. V2 encrypted backups use the v2 format; older backup schemas are rejected with guidance to keep the file and use the earlier app.
 
-To reset only the v2 development fixture, first close other Password Manager tabs, then run this in that app origin's browser console:
+To reset the v2 development fixture, lock the vault and close every other Password Manager tab for this origin. Then run this in the current app tab's browser console. The reset removes the v2 database, its SQL sync journal, and its merge-candidate databases. It stops without deleting anything if pending sync recovery exists. Resolve that recovery before you retry. Type the confirmation phrase to continue.
 
 ```js
-await new Promise((resolve, reject) => {
-  const request = indexedDB.deleteDatabase("ofdb:sql:password-manager-v2");
-  request.onsuccess = resolve;
-  request.onerror = () => reject(request.error);
-  request.onblocked = () => reject(new Error("Close all Password Manager tabs first"));
+const databaseName = "password-manager-v2";
+const confirmation = `RESET ${databaseName} AND SYNC RECOVERY`;
+if (prompt(`Type "${confirmation}" to continue`) !== confirmation) {
+  throw new Error("Reset cancelled.");
+}
+
+const databaseNames = (await indexedDB.databases())
+  .map(({ name }) => name)
+  .filter((name) => typeof name === "string");
+const journalName = `of:sql:sync:${databaseName}`;
+if (databaseNames.includes(journalName)) {
+  const journal = await new Promise((resolve, reject) => {
+    const request = indexedDB.open(journalName);
+    request.onupgradeneeded = () => request.transaction?.abort();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  if (!journal.objectStoreNames.contains("publication")) {
+    journal.close();
+    throw new Error("The sync journal is not recognized. Nothing was deleted.");
+  }
+  const pending = await new Promise((resolve, reject) => {
+    const request = journal
+      .transaction("publication", "readonly")
+      .objectStore("publication")
+      .count();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  journal.close();
+  if (pending !== 0) {
+    throw new Error("Pending sync recovery exists. Resolve it first. Nothing was deleted.");
+  }
+}
+
+const legacyPrefix = "of:sql:publication:";
+const legacyPending = Object.keys(localStorage).some((key) => {
+  if (!key.startsWith(legacyPrefix)) return false;
+  try {
+    const parts = JSON.parse(key.slice(legacyPrefix.length));
+    return (!Array.isArray(parts) || parts[0] === databaseName) && localStorage.getItem(key) !== null;
+  } catch {
+    return true;
+  }
 });
+if (legacyPending) {
+  throw new Error("Legacy sync recovery exists. Resolve it first. Nothing was deleted.");
+}
+
+const candidatePrefix = "ofdb:sql:of:sql:publication:";
+const oldCandidatePrefix = `ofdb:sql:${databaseName}:storage-binding:pending-merge:`;
+const candidates = databaseNames.filter((name) => {
+  if (name.startsWith(oldCandidatePrefix)) return true;
+  if (!name.startsWith(candidatePrefix)) return false;
+  const suffix = name.slice(candidatePrefix.length);
+  const separator = suffix.lastIndexOf(":");
+  if (separator < 0) return false;
+  try {
+    const key = JSON.parse(suffix.slice(0, separator));
+    return Array.isArray(key) && key.length === 3 && key[0] === databaseName;
+  } catch {
+    return false;
+  }
+});
+
+const resetNames = [
+  ...(databaseNames.includes(journalName) ? [journalName] : []),
+  ...candidates,
+  `ofdb:sql:${databaseName}`,
+];
+for (const name of new Set(resetNames)) {
+  await new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(name);
+    request.onsuccess = resolve;
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error("Close all Password Manager tabs first"));
+  });
+}
 ```
 
-This removes the v2 local test data. It does not remove the v1 database or a remote Storage Resource. Test runs use isolated browser profiles and reset their own v2 fixture.
+This reset does not remove the v1 database or a remote Storage Resource. Test runs use isolated browser profiles.
 
 ## Local development
 

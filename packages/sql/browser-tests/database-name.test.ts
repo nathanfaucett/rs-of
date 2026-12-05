@@ -20,8 +20,21 @@ test("Database.open accepts slugs and rejects unsafe names before IndexedDB", as
       },
     });
 
+    const internalCandidate = `of:sql:publication:${JSON.stringify([
+      "main-db",
+      JSON.stringify([
+        "https://node.test/idp",
+        "https://node.test/storage",
+        "application",
+        "subject",
+      ]),
+      "creation-key",
+    ])}:11111111-1111-1111-1111-111111111111`;
+    const legacyCandidate = "main-db:storage-binding:pending-merge:old-operation";
     const invalid = [
       "",
+      internalCandidate,
+      legacyCandidate,
       "contains space",
       "tab\tname",
       "escaped%2Fname",

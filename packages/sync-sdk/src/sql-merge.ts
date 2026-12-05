@@ -1,4 +1,5 @@
 import { Database, type HistoryRecord, JsSqlSyncTransport } from "@ofsdk/sql";
+import { openSyncRecoveryCandidate } from "@ofsdk/sql/internal";
 import type { StorageClient } from "@ofsdk/storage-client";
 import { SyncError, type SyncSession } from "@ofsdk/storage-sync-client";
 import {
@@ -175,7 +176,7 @@ export function createSqlMerge(
 
   async function retain(pending: Pending, stage: Database, signal?: AbortSignal) {
     const name = candidateName(key, pending.operation);
-    const saved = await Database.open(name);
+    const saved = await openSyncRecoveryCandidate(name);
     let retained = false;
     try {
       await saved.publishLocalHistory(
@@ -195,7 +196,7 @@ export function createSqlMerge(
   }
 
   async function reopen(pending: Pending) {
-    const saved = await Database.open(candidateName(key, pending.operation));
+    const saved = await openSyncRecoveryCandidate(candidateName(key, pending.operation));
     try {
       const tag = await saved.initialRestoreTag();
       if (!tag || new TextDecoder().decode(tag) !== pending.operation)
