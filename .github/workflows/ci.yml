@@ -222,5 +222,11 @@ jobs:
 
       - *install-frontend-dependencies
 
-      - name: Verify complete contracts and deterministic SDKs
-        run: pnpm openapi:check --committed
+      - name: Verify canonical contracts and generated SDKs
+        run: |
+          pnpm openapi:export
+          pnpm openapi
+          pnpm sdk:build
+          git status --short
+          git diff --exit-code
+          test -z "$(git status --porcelain)"

@@ -28,8 +28,7 @@
     "format": "biome format .",
     "format:fix": "biome format --write .",
     "test": "vitest run",
-    "openapi": "node ../../scripts/generate-openapi-client.mjs storage",
-    "postopenapi": "pnpm exec biome format --write src/generated"
+    "openapi": "node ../../scripts/generate-openapi-client.mjs storage"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",

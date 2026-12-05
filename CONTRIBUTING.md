@@ -58,14 +58,14 @@ Do not duplicate route tables, method inventories, or implementation-status tabl
 
 ## Validation by change
 
-| Change               | Required focused checks                                           | Broader checks when behavior or risk requires                               |
-| -------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Documentation only   | `git diff --check`                                                | Render or execute changed examples where practical                          |
-| Rust crate           | Focused crate tests, `cargo fmt --all -- --check`, focused Clippy | `cargo hack test --feature-powerset --workspace --all-targets`, `just crap` |
-| TypeScript package   | Filtered build, test, lint, and type check                        | `pnpm check`, `pnpm lint`, `pnpm test`, dependent package checks            |
-| Public HTTP contract | OpenAPI generation/checks and generated-client tests              | Local unified composition and owner process tests                           |
-| Browser/WASM         | Filtered WASM build and package browser tests                     | Supported browser matrix where the package defines one                      |
-| Deployment/lifecycle | Focused process tests                                             | Independent Create, restart, and Device admission and platform qualification                  |
+| Change               | Required focused checks                                           | Broader checks when behavior or risk requires                                |
+| -------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Documentation only   | `git diff --check`                                                | Render or execute changed examples where practical                           |
+| Rust crate           | Focused crate tests, `cargo fmt --all -- --check`, focused Clippy | `cargo hack test --feature-powerset --workspace --all-targets`, `just crap`  |
+| TypeScript package   | Filtered build, test, lint, and type check                        | `pnpm check`, `pnpm lint`, `pnpm test`, dependent package checks             |
+| Public HTTP contract | OpenAPI export, generation, and SDK builds                        | Local unified composition and owner process tests                            |
+| Browser/WASM         | Filtered WASM build and package browser tests                     | Supported browser matrix where the package defines one                       |
+| Deployment/lifecycle | Focused process tests                                             | Independent Create, restart, and Device admission and platform qualification |
 
 Do not claim a check passed unless you ran it or can link to a specific CI result. Record unrun or failed qualification explicitly.
 

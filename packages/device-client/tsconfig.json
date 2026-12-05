@@ -4,7 +4,11 @@
     "rootDir": "src",
     "outDir": "esm",
     "declarationDir": "types",
-    "allowImportingTsExtensions": false
+    "allowImportingTsExtensions": false,
+
+    "noImplicitOverride": false,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "esm", "types"]

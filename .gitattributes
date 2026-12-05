@@ -1,0 +1,4 @@
+packages/device-client/src/** whitespace=-trailing-space
+packages/idp-client/src/** whitespace=-trailing-space
+packages/management-client/src/** whitespace=-trailing-space
+packages/storage-client/src/generated/** whitespace=-trailing-space

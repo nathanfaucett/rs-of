@@ -21,8 +21,7 @@
     "openapi:device": "pnpm --filter \"./packages/device-client\" run openapi",
     "openapi:management": "pnpm --filter \"./packages/management-client\" run openapi",
     "openapi": "node scripts/generate-openapi-client.mjs",
-    "openapi:export": "cargo run -p unified-server --features independent-contracts --example export-openapi -- openapi && pnpm exec biome format --write openapi",
-    "openapi:check": "node scripts/qualify-openapi-clients.mjs"
+    "openapi:export": "cargo run -p unified-server --features independent-contracts --example export-openapi -- openapi && pnpm exec biome format --write openapi"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",

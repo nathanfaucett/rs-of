@@ -1,6 +1,6 @@
 /* tslint:disable */
 /* eslint-disable */
-export * from "./DefaultApi.js";
-export * from "./OwnerSetupApi.js";
-export * from "./SuperRoutesActiveUserApi.js";
-export * from "./SuperRoutesOauth2IntrospectApi.js";
+export * from './DefaultApi.js';
+export * from './OwnerSetupApi.js';
+export * from './SuperRoutesActiveUserApi.js';
+export * from './SuperRoutesOauth2IntrospectApi.js';

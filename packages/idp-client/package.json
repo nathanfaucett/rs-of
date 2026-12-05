@@ -39,7 +39,6 @@
     "format": "biome format .",
     "format:fix": "biome format --write .",
     "preCommit": "pnpm run lint:fix && pnpm run coverage",
-    "postopenapi": "pnpm format:fix",
     "openapi": "node ../../scripts/generate-openapi-client.mjs idp",
     "prepare": "husky"
   },

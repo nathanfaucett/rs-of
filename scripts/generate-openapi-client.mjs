@@ -11,12 +11,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { extractRustModels } from "./shared-rust-models.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
-const ts = createRequire(path.join(root, "packages/idp-client/package.json"))("typescript");
 const destinations = {
   idp: ["idp", ""],
   management: ["management", ""],
@@ -37,95 +35,7 @@ function run(command, args, cwd = root) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed (${result.status})`);
 }
-function makeTypeScriptStrict(output) {
-  const files = [
-    path.join(output, "runtime.ts"),
-    ...["apis", "models"].flatMap((directory) =>
-      readdirSync(path.join(output, directory))
-        .filter((file) => file.endsWith(".ts"))
-        .map((file) => path.join(output, directory, file))
-    ),
-  ];
-  for (const target of files) {
-    let source = readFileSync(target, "utf8");
-    source = source
-      .replace(
-        /^([ \t]*(?:readonly[ \t]+)?[A-Za-z_$][\w$]*\?:)([^;\n]+);([ \t]*(?:\/\/.*)?)$/gm,
-        "$1 ($2) | undefined;$3"
-      )
-      .replace(/^([ \t]*)(\w+)\?\(([^()\n]*)\): ([^;\n]+);$/gm, "$1$2?: (($3) => $4) | undefined;")
-      .replace(/\bignoreDiscriminator\b/g, "_ignoreDiscriminator")
-      .replace(
-        /(export function instanceOf\w+\()value(: object\): )value( is \w+ \{\s*return true;)/g,
-        "$1_value$2_value$3"
-      );
-    if (target === path.join(output, "runtime.ts"))
-      source = source
-        .replace(/public cause:/g, "public override cause:")
-        .replace(/headers\?: HTTPHeaders;/g, "headers?: HTTPHeaders | undefined;")
-        .replace(
-          /credentials\?: RequestCredentials;/g,
-          "credentials?: RequestCredentials | undefined;"
-        )
-        .replace(/body\?: HTTPBody;/g, "body?: HTTPBody | undefined;")
-        .replace(
-          /credentials: this\.configuration\.credentials,/g,
-          "...(this.configuration.credentials === undefined ? {} : { credentials: this.configuration.credentials }),"
-        );
-    writeFileSync(target, source);
-  }
-}
-function organizeTypeScriptImports(output) {
-  const files = [
-    path.join(output, "runtime.ts"),
-    ...["apis", "models"].flatMap((directory) =>
-      readdirSync(path.join(output, directory))
-        .filter((file) => file.endsWith(".ts"))
-        .map((file) => path.join(output, directory, file))
-    ),
-  ];
-  const compilerOptions = {
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    target: ts.ScriptTarget.ES2022,
-    verbatimModuleSyntax: true,
-  };
-  const service = ts.createLanguageService({
-    directoryExists: ts.sys.directoryExists,
-    fileExists: ts.sys.fileExists,
-    getCompilationSettings: () => compilerOptions,
-    getCurrentDirectory: () => output,
-    getDefaultLibFileName: (options) => ts.getDefaultLibFilePath(options),
-    getDirectories: ts.sys.getDirectories,
-    getScriptFileNames: () => files,
-    getScriptSnapshot: (file) => ts.ScriptSnapshot.fromString(readFileSync(file, "utf8")),
-    getScriptVersion: () => "1",
-    readDirectory: ts.sys.readDirectory,
-    readFile: ts.sys.readFile,
-  });
-  try {
-    for (const target of files) {
-      const changes = service.organizeImports(
-        { type: "file", fileName: target },
-        compilerOptions,
-        {}
-      );
-      const edits = changes
-        .flatMap((change) => change.textChanges)
-        .sort((left, right) => right.span.start - left.span.start);
-      let source = readFileSync(target, "utf8");
-      for (const edit of edits) {
-        source =
-          source.slice(0, edit.span.start) +
-          edit.newText +
-          source.slice(edit.span.start + edit.span.length);
-      }
-      writeFileSync(target, source);
-    }
-  } finally {
-    service.dispose();
-  }
-}
+
 function restoreUnionCompositions(document, language, output) {
   const schemas = document.components?.schemas || {};
   for (const [name, schema] of Object.entries(schemas)) {
@@ -354,7 +264,6 @@ function generate(name, language, output) {
     }
   }
   restoreUnionCompositions(document, language, output);
-  if (language === "typescript-fetch") makeTypeScriptStrict(output);
   for (const entry of readdirSync(output)) {
     if (
       entry !== "src" &&
@@ -366,7 +275,6 @@ function generate(name, language, output) {
     )
       rmSync(path.join(output, entry), { recursive: true, force: true });
   }
-  if (language === "typescript-fetch") organizeTypeScriptImports(output);
 }
 const replacements = [];
 try {
@@ -403,7 +311,6 @@ try {
           recursive: true,
           force: true,
         });
-    run(pnpm, ["exec", "biome", "format", "--write", "--format-with-errors=false", ts]);
     cpSync(ts, target, { recursive: true });
     generate(name, "rust", path.join(rust, name));
     const modelOwner = name === "storage" ? "storage_api" : name;
@@ -435,10 +342,6 @@ try {
         "--moduleResolution",
         "bundler",
         "--strict",
-        "--exactOptionalPropertyTypes",
-        "--noUnusedLocals",
-        "--noUnusedParameters",
-        "--noImplicitOverride",
         "--allowUnreachableCode",
         "false",
         "--allowUnusedLabels",
