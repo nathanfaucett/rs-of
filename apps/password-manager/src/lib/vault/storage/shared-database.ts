@@ -1,10 +1,23 @@
 import { type Client, Database } from "@ofsdk/sql";
-import { VAULT_DATABASE_NAME, VAULT_SCHEMA } from "./vault-format";
+import {
+  VAULT_DATABASE_NAME,
+  VAULT_SCHEMA,
+  validateVaultAccountKeyEnvelopes,
+} from "./vault-format";
 
 export const SHARED_DB_NAME = VAULT_DATABASE_NAME;
 
-export function openSharedDatabase(): Promise<Database> {
-  return Database.open(SHARED_DB_NAME);
+export async function openSharedDatabase(): Promise<Database> {
+  const database = await Database.open(SHARED_DB_NAME);
+  try {
+    if (await database.matchesSchema(VAULT_SCHEMA)) {
+      await validateVaultAccountKeyEnvelopes(database);
+    }
+    return database;
+  } catch (error) {
+    database.close();
+    throw error;
+  }
 }
 
 export async function initializeVaultDatabase(database: Database): Promise<Client> {

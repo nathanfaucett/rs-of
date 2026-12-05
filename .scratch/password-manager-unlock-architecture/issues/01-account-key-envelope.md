@@ -5,12 +5,12 @@ Users can create a new vault using a master password. The system generates a cry
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Create a cryptographically random 256-bit Account Encryption Key on vault creation.
-- [ ] Derive a 256-bit Key Wrapping Key using PBKDF2-SHA-512 with 600,000 iterations and a random 16-byte salt.
-- [ ] Wrap the Account Encryption Key using AES-256-GCM with a random 12-byte nonce.
-- [ ] Store the key envelope in the local database `vaults` table or dedicated `account_keys` table.
-- [ ] Verify that unlocking with the correct password decrypts the Account Encryption Key into a non-extractable `CryptoKey`.
-- [ ] Verify that unlocking with an incorrect password fails cleanly and leaves stored envelopes intact.
-- [ ] Update database schema validation to accept the new envelope metadata.
+- [x] Create a cryptographically random 256-bit Account Encryption Key on vault creation.
+- [x] Derive a 256-bit Key Wrapping Key using PBKDF2-SHA-512 with 600,000 iterations and a random 16-byte salt.
+- [x] Wrap the Account Encryption Key using AES-256-GCM with a random 12-byte nonce.
+- [x] Store the key envelope in the local database `vaults` table or dedicated `account_keys` table.
+- [x] Verify that unlocking with the correct password decrypts the Account Encryption Key into a non-extractable `CryptoKey`.
+- [x] Verify that unlocking with an incorrect password fails cleanly and leaves stored envelopes intact.
+- [x] Update database schema validation to accept the new envelope metadata.

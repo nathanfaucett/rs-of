@@ -15,8 +15,11 @@ import {
   deriveKey,
   encrypt,
   fromBase64,
+  generateAccountKeyEnvelope,
   normalizeVaultName,
+  parseAccountKeyEnvelope,
   toBase64,
+  unwrapAccountKey,
   type VaultMeta,
   verifyAuthentication,
 } from "./storage/crypto";
@@ -47,15 +50,26 @@ export interface VaultDatabase {
 export class VaultHandle implements VaultHandleLike {
   private readonly database: VaultDatabase;
   private unlockedKey: CryptoKey | undefined;
+  private unlockedAccountKey: CryptoKey | undefined;
   private readonly meta: VaultMeta;
   readonly name: string;
   private snapshotRevision = 0;
   private snapshotCache: { revision: number; promise: Promise<ItemSnapshot> } | undefined;
   private stopCommitListener: (() => void) | undefined;
 
-  constructor(database: VaultDatabase, key: CryptoKey, meta: VaultMeta, name: string) {
+  constructor(
+    database: VaultDatabase,
+    key: CryptoKey,
+    meta: VaultMeta,
+    name: string,
+    accountKey?: CryptoKey
+  ) {
     this.database = database;
     this.unlockedKey = key;
+    this.unlockedAccountKey = accountKey;
+    if (this.unlockedAccountKey?.extractable) {
+      throw new Error("Account Encryption Key must not be extractable.");
+    }
     this.meta = meta;
     this.name = name;
     this.stopCommitListener = database.onCommit?.(() => this.invalidateSnapshot());
@@ -358,6 +372,7 @@ export class VaultHandle implements VaultHandleLike {
     this.stopCommitListener = undefined;
     this.invalidateSnapshot();
     this.unlockedKey = undefined;
+    this.unlockedAccountKey = undefined;
     return this.database.close();
   }
 }
@@ -377,14 +392,15 @@ export async function createEncryptedVault(
     createdAt: new Date().toISOString(),
   };
   const vaultName = normalizeVaultName(name);
-  const authentication = await createAuthentication(key, meta, vaultName);
+  const { accountKey, envelope } = await generateAccountKeyEnvelope(key, meta.salt);
+  const authentication = await createAuthentication(key, meta, vaultName, envelope);
   await database.writeBatch([
     {
       sql: `INSERT INTO vaults (id, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, 'ready')`,
       params: [meta.id, meta.salt, meta.iv, meta.createdAt, authentication],
     },
   ]);
-  return new VaultHandle(database, key, meta, vaultName);
+  return new VaultHandle(database, key, meta, vaultName, accountKey);
 }
 
 export async function unlockEncryptedVault(
@@ -402,7 +418,27 @@ export async function unlockEncryptedVault(
   const { id: vaultId, salt, iv, createdAt, authentication } = row;
   const meta = { id: vaultId, salt, iv, createdAt };
   if (!authentication) throw new Error("Unsupported vault: missing vault authentication.");
+  let proof: unknown;
+  try {
+    proof = JSON.parse(authentication);
+  } catch {
+    proof = undefined;
+  }
+  const accountKeyEnvelope = parseAccountKeyEnvelope(
+    proof && typeof proof === "object"
+      ? (proof as { accountKeyEnvelope?: unknown }).accountKeyEnvelope
+      : undefined,
+    salt
+  );
   const key = await deriveKey(password, fromBase64(salt));
   const name = await verifyAuthentication(key, meta, authentication);
-  return new VaultHandle(database, key, meta, name);
+  let accountKey: CryptoKey | undefined;
+  if (accountKeyEnvelope) {
+    try {
+      accountKey = await unwrapAccountKey(key, accountKeyEnvelope);
+    } catch {
+      throw new Error("Wrong password or damaged vault account key envelope.");
+    }
+  }
+  return new VaultHandle(database, key, meta, name, accountKey);
 }
