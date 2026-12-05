@@ -1,0 +1,187 @@
+// @vitest-environment playwright
+import type { ApplicationSdk, ApplicationSyncStatus, Session } from "@ofsdk/sdk";
+import { afterEach, expect, it, vi } from "vitest";
+import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import { clearStorage, secureNote } from "../../test/utils";
+import { application } from "./application.svelte";
+
+const sdkBoundary = vi.hoisted(() => ({ create: vi.fn() }));
+
+vi.mock("@ofsdk/sdk", () => ({
+  createBrowserApplicationSdk: sdkBoundary.create,
+  NodeSetupRequiredError: class NodeSetupRequiredError extends Error {},
+}));
+vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
+vi.mock("$env/dynamic/public", () => ({ env: {} }));
+
+function createFakeSdk() {
+  let current: Session = { status: "initializing", generation: 0 };
+  const listeners = new Set<(session: Session) => void>();
+  let detach: () => Promise<void> = async () => {};
+  const attachments: { detach: ReturnType<typeof vi.fn> }[] = [];
+
+  function publish(status: Session["status"]) {
+    current = { status, generation: current.generation + 1 };
+    for (const listener of listeners) listener(current);
+  }
+
+  const sdk = {
+    get session() {
+      return current;
+    },
+    subscribe: vi.fn((listener: (session: Session) => void) => {
+      listeners.add(listener);
+      listener(current);
+      return () => listeners.delete(listener);
+    }),
+    restore: vi.fn(async () => {
+      publish("authenticated");
+    }),
+    async signin() {},
+    async signout() {
+      publish("ended");
+    },
+    attachSqlDatabase: vi.fn(() => {
+      const attachment = { detach: vi.fn(() => detach()) };
+      attachments.push(attachment);
+      return attachment;
+    }),
+    setDetach(next: () => Promise<void>) {
+      detach = next;
+    },
+    authenticate() {
+      publish("authenticated");
+    },
+    attachments,
+  };
+
+  return sdk;
+}
+
+const sdk = createFakeSdk();
+let reportSyncStatus: ((status: ApplicationSyncStatus) => void) | undefined;
+sdkBoundary.create.mockImplementation(
+  (options: { onSyncStatus?: (status: ApplicationSyncStatus) => void }) => {
+    reportSyncStatus = options.onSyncStatus;
+    return Promise.resolve(sdk as unknown as ApplicationSdk);
+  }
+);
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+afterEach(async () => {
+  await application.signout();
+  await vaultStateModule.lockVault();
+  vaultStateModule.dispose();
+  await clearStorage();
+  sdk.setDetach(async () => {});
+  sdk.attachSqlDatabase.mockClear();
+  sdk.attachments.length = 0;
+});
+
+it("waits for sync detach and vault lock before sign-out completes without deleting local data", async () => {
+  const pendingDetach = deferred<void>();
+  sdk.setDetach(() => pendingDetach.promise);
+  try {
+    await vaultStateModule.init();
+    await application.restore();
+    expect(sdkBoundary.create).toHaveBeenCalledOnce();
+
+    expect(sdk.subscribe).toHaveBeenCalledOnce();
+    expect(sdk.restore).toHaveBeenCalledOnce();
+    expect(application.isAuthenticated).toBe(true);
+    await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce());
+
+    await vaultStateModule.createVault("synthetic-signout-password", "Retained local vault");
+    const active = vaultStateModule.vaultData;
+    if (!active) throw new Error("Expected the vault to be unlocked");
+    await active.vault.encryptAndStore(secureNote("Retained local secret"));
+    const identity = {
+      id: active.vault.id,
+      label: "Encrypted vault" as const,
+      status: "ready" as const,
+    };
+
+    let completed = false;
+    const signingOut = application.signout().then(() => {
+      completed = true;
+    });
+    await vi.waitFor(() => expect(sdk.attachments[0]?.detach).toHaveBeenCalledOnce());
+
+    expect(completed).toBe(false);
+    expect(vaultStateModule.vaultData).not.toBeNull();
+
+    pendingDetach.resolve(undefined);
+    await signingOut;
+
+    expect(vaultStateModule.state.status).toBe("select-vault");
+    expect(vaultStateModule.vaultData).toBeNull();
+    await vaultStateModule.unlockExistingVault("synthetic-signout-password", identity);
+    const reopened = vaultStateModule.vaultData;
+    if (!reopened) throw new Error("Expected the retained vault to unlock");
+    const [secret] = await reopened.vault.loadSecrets();
+    if (!secret) throw new Error("Expected the retained secret");
+    await expect(reopened.vault.decryptSecret(secret)).resolves.toContain("Retained local secret");
+  } finally {
+    pendingDetach.resolve(undefined);
+  }
+});
+
+it("locks a logged-out local vault when sign-out has no sync attachment", async () => {
+  await vaultStateModule.init();
+  await vaultStateModule.createVault("synthetic-local-password", "Local vault");
+  const active = vaultStateModule.vaultData;
+  if (!active) throw new Error("Expected the local vault to be unlocked");
+  const identity = {
+    id: active.vault.id,
+    label: "Encrypted vault" as const,
+    status: "ready" as const,
+  };
+
+  expect(application.isAuthenticated).toBe(false);
+  expect(sdk.attachments).toHaveLength(0);
+  await application.signout();
+
+  expect(vaultStateModule.state.status).toBe("select-vault");
+  expect(vaultStateModule.vaultData).toBeNull();
+  await vaultStateModule.unlockExistingVault("synthetic-local-password", identity);
+  expect(vaultStateModule.vaultData?.vault.name).toBe("Local vault");
+});
+
+it("locks the vault when the SDK cannot attach synchronization", async () => {
+  await vaultStateModule.init();
+  await vaultStateModule.createVault("synthetic-attach-password", "Failed attachment vault");
+  sdk.attachSqlDatabase.mockImplementationOnce(() => {
+    throw new Error("Attachment failed");
+  });
+  sdk.authenticate();
+  await vi.waitFor(() => expect(application.syncStatus).toBe("error"));
+  expect(application.isAuthenticated).toBe(true);
+
+  await application.signout();
+
+  expect(vaultStateModule.state.status).toBe("select-vault");
+  expect(vaultStateModule.vaultData).toBeNull();
+});
+
+it("keeps authenticated synchronization active after the vault locks", async () => {
+  await vaultStateModule.init();
+  sdk.authenticate();
+  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce());
+  await vaultStateModule.createVault("synthetic-locked-sync-password", "Locked sync vault");
+  await vaultStateModule.lockVault();
+
+  expect(application.isAuthenticated).toBe(true);
+  expect(vaultStateModule.state.status).toBe("select-vault");
+  expect(sdk.attachments[0]?.detach).not.toHaveBeenCalled();
+  if (!reportSyncStatus) throw new Error("Expected the SDK sync status callback");
+  reportSyncStatus({ status: "synced", databaseName: "password-manager-v2" });
+  expect(application.syncStatus).toBe("synced");
+});

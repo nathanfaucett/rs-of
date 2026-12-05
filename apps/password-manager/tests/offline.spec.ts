@@ -24,7 +24,7 @@ test("signed-out startup reports a service worker registration failure", async (
   await expect(page.getByRole("button", { name: "Create new vault" })).toBeVisible();
 });
 
-test("an installed production app reloads offline and unlocks a local vault", async ({
+test("a logged-out user can unlock a local vault after an offline reload", async ({
   page,
   context,
 }) => {
@@ -58,4 +58,5 @@ test("an installed production app reloads offline and unlocks a local vault", as
   await page.getByRole("button", { name: "Offline note", exact: true }).click();
   await page.getByRole("button", { name: "Show Notes", exact: true }).click();
   await expect(page.getByText("Saved without a network", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
 });
