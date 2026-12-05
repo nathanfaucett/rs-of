@@ -1,6 +1,6 @@
 // @vitest-environment playwright
 
-import { afterEach, assert, expect, it } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { clearStorage, getStorageClient, secureNote } from "../../test/utils";
 import { type VaultDatabase, VaultHandle } from "./encrypted-vault";
 import type { Secret } from "./secrets/secret";
@@ -64,6 +64,191 @@ it("rejects account private-key operations after close", async () => {
   await vault.close();
 
   await expect(vault.decryptWithPrivateKey(new ArrayBuffer(0))).rejects.toThrow("Vault is locked");
+}, 30000);
+
+it("does not return decrypted data when close races in-flight reads", async () => {
+  const id = crypto.randomUUID();
+  const plaintext = secureNote("Locked after decrypt");
+  const secret = JSON.parse(plaintext) as Secret;
+  let resolveDecryption!: (value: ArrayBuffer) => void;
+  const decryption = new Promise<ArrayBuffer>((resolve) => {
+    resolveDecryption = resolve;
+  });
+  const decrypt = vi.spyOn(crypto.subtle, "decrypt").mockReturnValue(decryption);
+  const database: VaultDatabase = {
+    async read<T>(sql: string) {
+      return (
+        sql.includes("FROM secrets")
+          ? [{ id: secret.id, ciphertext: "YQ==", nonce: "MTIzNDU2Nzg5MDEy" }]
+          : []
+      ) as T[];
+    },
+    write: async () => {},
+    writeBatch: async () => {},
+    parseMeta: () => ({
+      id,
+      salt: "salt",
+      iv: "iv",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      authentication: "proof",
+      status: "ready",
+    }),
+    encryptedRows: sharedEncryptedRows,
+    close: async () => {},
+  };
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+    "encrypt",
+    "decrypt",
+  ]);
+  const keyPair = (await crypto.subtle.generateKey(
+    {
+      name: "RSA-OAEP",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    false,
+    ["encrypt", "decrypt"]
+  )) as CryptoKeyPair;
+  const vault = new VaultHandle(
+    database,
+    { id, salt: "salt", iv: "iv", createdAt: "2026-01-01T00:00:00.000Z" },
+    "Lock race",
+    key,
+    keyPair.privateKey
+  );
+
+  try {
+    const read = vault.loadSecrets();
+    const snapshot = vault.readItems();
+    const privateRead = vault.decryptWithPrivateKey(new ArrayBuffer(0));
+    await vi.waitFor(() => expect(decrypt).toHaveBeenCalledTimes(3));
+    await vault.close();
+    resolveDecryption(new TextEncoder().encode(plaintext).buffer);
+    await expect(read).rejects.toThrow("Vault is locked");
+    await expect(snapshot).rejects.toThrow("Vault is locked");
+    await expect(privateRead).rejects.toThrow("Vault is locked");
+    await expect(vault.loadSecrets()).rejects.toThrow("Vault is locked");
+    await expect(vault.loadFolders()).rejects.toThrow("Vault is locked");
+    await expect(vault.readItems()).rejects.toThrow("Vault is locked");
+    await expect(vault.decryptSecret(secret)).rejects.toThrow("Vault is locked");
+    await expect(vault.encryptAndStore(plaintext)).rejects.toThrow("Vault is locked");
+    await expect(vault.createFolder("Locked folder")).rejects.toThrow("Vault is locked");
+    await expect(vault.decryptWithPrivateKey(new ArrayBuffer(0))).rejects.toThrow(
+      "Vault is locked"
+    );
+    await expect(vault.loadLockSettings()).rejects.toThrow("Vault is locked");
+    await expect(vault.saveLockSettings({ timeoutMinutes: 1 })).rejects.toThrow("Vault is locked");
+    expect(() => vault.name).toThrow("Vault is locked");
+  } finally {
+    decrypt.mockRestore();
+    await vault.close();
+  }
+}, 30000);
+
+it("does not start a mutation write after close wins during encryption", async () => {
+  const id = crypto.randomUUID();
+  let resolveEncryption!: (value: ArrayBuffer) => void;
+  const encryption = new Promise<ArrayBuffer>((resolve) => {
+    resolveEncryption = resolve;
+  });
+  const encrypt = vi.spyOn(crypto.subtle, "encrypt").mockReturnValue(encryption);
+  const writeBatch = vi.fn(async () => {});
+  const database: VaultDatabase = {
+    async read<T>() {
+      return [] as T[];
+    },
+    write: async () => {},
+    writeBatch,
+    parseMeta: () => ({
+      id,
+      salt: "salt",
+      iv: "iv",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      authentication: "proof",
+      status: "ready",
+    }),
+    encryptedRows: sharedEncryptedRows,
+    close: async () => {},
+  };
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+    "encrypt",
+    "decrypt",
+  ]);
+  const vault = new VaultHandle(
+    database,
+    { id, salt: "salt", iv: "iv", createdAt: "2026-01-01T00:00:00.000Z" },
+    "Mutation lock race",
+    key
+  );
+
+  try {
+    const mutation = vault.mutateItems({
+      upsert: [JSON.parse(secureNote("Not stored")) as Secret],
+    });
+    await vi.waitFor(() => expect(encrypt).toHaveBeenCalledOnce());
+    await vault.close();
+    resolveEncryption(new Uint8Array([1]).buffer);
+    await expect(mutation).rejects.toThrow("Vault is locked");
+    expect(writeBatch).not.toHaveBeenCalled();
+  } finally {
+    encrypt.mockRestore();
+    await vault.close();
+  }
+}, 30000);
+
+it("waits for an accepted mutation write before close completes", async () => {
+  const id = crypto.randomUUID();
+  let resolveWrite!: () => void;
+  const write = new Promise<void>((resolve) => {
+    resolveWrite = resolve;
+  });
+  const writeBatch = vi.fn(() => write);
+  const database: VaultDatabase = {
+    async read<T>() {
+      return [] as T[];
+    },
+    write: async () => {},
+    writeBatch,
+    parseMeta: () => ({
+      id,
+      salt: "salt",
+      iv: "iv",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      authentication: "proof",
+      status: "ready",
+    }),
+    encryptedRows: sharedEncryptedRows,
+    close: async () => {},
+  };
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+    "encrypt",
+    "decrypt",
+  ]);
+  const vault = new VaultHandle(
+    database,
+    { id, salt: "salt", iv: "iv", createdAt: "2026-01-01T00:00:00.000Z" },
+    "Mutation drain",
+    key
+  );
+
+  try {
+    const mutation = vault.mutateItems({});
+    await vi.waitFor(() => expect(writeBatch).toHaveBeenCalledOnce());
+    let closeFinished = false;
+    const closing = vault.close().then(() => {
+      closeFinished = true;
+    });
+    await Promise.resolve();
+    expect(closeFinished).toBe(false);
+    resolveWrite();
+    await closing;
+    expect(closeFinished).toBe(true);
+    await expect(mutation).rejects.toThrow("Vault is locked");
+  } finally {
+    resolveWrite();
+    await vault.close();
+  }
 }, 30000);
 
 it("creates a vault and reopens without repeating schema changes", async () => {

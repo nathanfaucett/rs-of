@@ -166,11 +166,14 @@ export class VaultHandle implements VaultHandleLike {
   private unlockedAccountKey: CryptoKey | undefined;
   private unlockedPrivateKey: CryptoKey | undefined;
   private readonly meta: VaultMeta;
-  readonly name: string;
+  private unlockedName: string | undefined;
   readonly publicKey: string | undefined;
   private snapshotRevision = 0;
   private snapshotCache: { revision: number; promise: Promise<ItemSnapshot> } | undefined;
   private stopCommitListener: (() => void) | undefined;
+  private lockGeneration = 0;
+  private closePromise: Promise<void> | undefined;
+  private readonly pendingWrites = new Set<Promise<void>>();
 
   constructor(
     database: VaultDatabase,
@@ -191,39 +194,91 @@ export class VaultHandle implements VaultHandleLike {
       throw new Error("Account private key must not be extractable.");
     }
     this.meta = meta;
-    this.name = name;
+    this.unlockedName = name;
     this.stopCommitListener = database.onCommit?.(() => this.invalidateSnapshot());
+  }
+
+  get name(): string {
+    this.assertUnlocked();
+    const name = this.unlockedName;
+    if (!name) throw new Error("Vault is locked.");
+    return name;
   }
 
   get id(): string {
     return this.meta.id;
   }
 
+  private assertUnlocked(generation?: number): void {
+    if (
+      this.unlockedAccountKey === undefined ||
+      (generation !== undefined && generation !== this.lockGeneration)
+    ) {
+      throw new Error("Vault is locked.");
+    }
+  }
+
+  private currentGeneration(): number {
+    this.assertUnlocked();
+    return this.lockGeneration;
+  }
+
   private get key(): CryptoKey {
-    if (!this.unlockedAccountKey) throw new Error("Vault is locked.");
-    return this.unlockedAccountKey;
+    this.assertUnlocked();
+    const key = this.unlockedAccountKey;
+    if (!key) throw new Error("Vault is locked.");
+    return key;
   }
 
   private get privateKey(): CryptoKey {
-    if (!this.unlockedAccountKey) throw new Error("Vault is locked.");
-    if (!this.unlockedPrivateKey) throw new Error("Vault has no account private key.");
-    return this.unlockedPrivateKey;
+    this.assertUnlocked();
+    const key = this.unlockedPrivateKey;
+    if (!key) throw new Error("Vault has no account private key.");
+    return key;
+  }
+
+  private async write(generation: number, action: () => Promise<void>): Promise<void> {
+    this.assertUnlocked(generation);
+    const pending = Promise.resolve().then(() => {
+      this.assertUnlocked(generation);
+      return action();
+    });
+    this.pendingWrites.add(pending);
+    try {
+      await pending;
+    } catch (cause) {
+      this.assertUnlocked(generation);
+      throw cause;
+    } finally {
+      this.pendingWrites.delete(pending);
+    }
   }
 
   async decryptWithPrivateKey(ciphertext: ArrayBuffer): Promise<ArrayBuffer> {
-    return crypto.subtle.decrypt({ name: "RSA-OAEP" }, this.privateKey, ciphertext);
+    const generation = this.currentGeneration();
+    const plaintext = await crypto.subtle.decrypt(
+      { name: "RSA-OAEP" },
+      this.privateKey,
+      ciphertext
+    );
+    this.assertUnlocked(generation);
+    return plaintext;
   }
 
   private async readSecrets(): Promise<Secret[]> {
+    const generation = this.currentGeneration();
     await this.database.verifyExists?.(this.id);
+    this.assertUnlocked(generation);
     const rows = await this.database.read(
       `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ?`,
       this.database.encryptedRows.parseItemRow,
       [this.id]
     );
-    return Promise.all(
+    this.assertUnlocked(generation);
+    const secrets = await Promise.all(
       rows.map(async (secret) => {
         const plaintext = await decrypt(this.key, secret.ciphertext, secret.nonce);
+        this.assertUnlocked(generation);
         const parsed = v.parse(SecretSchema, JSON.parse(plaintext));
         if (parsed.id !== secret.id) {
           throw new Error(
@@ -233,6 +288,8 @@ export class VaultHandle implements VaultHandleLike {
         return parsed;
       })
     );
+    this.assertUnlocked(generation);
+    return secrets;
   }
 
   async loadSecrets(): Promise<Secret[]> {
@@ -240,15 +297,19 @@ export class VaultHandle implements VaultHandleLike {
   }
 
   private async readFolders(): Promise<Folder[]> {
+    const generation = this.currentGeneration();
     await this.database.verifyExists?.(this.id);
+    this.assertUnlocked(generation);
     const rows = await this.database.read(
       `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ?`,
       this.database.encryptedRows.parseItemRow,
       [this.id]
     );
-    return Promise.all(
+    this.assertUnlocked(generation);
+    const folders = await Promise.all(
       rows.map(async (folderRow) => {
         const plaintext = await decrypt(this.key, folderRow.ciphertext, folderRow.nonce);
+        this.assertUnlocked(generation);
         const folder = v.parse(FolderSchema, JSON.parse(plaintext));
         if (folder.id !== folderRow.id) {
           throw new Error(
@@ -258,6 +319,8 @@ export class VaultHandle implements VaultHandleLike {
         return folder;
       })
     );
+    this.assertUnlocked(generation);
+    return folders;
   }
 
   async loadFolders(): Promise<Folder[]> {
@@ -274,7 +337,7 @@ export class VaultHandle implements VaultHandleLike {
   }
 
   private async itemSnapshot(): Promise<ItemSnapshot> {
-    this.key;
+    const generation = this.currentGeneration();
     let cache = this.snapshotCache;
     if (!cache || cache.revision !== this.snapshotRevision) {
       const revision = this.snapshotRevision;
@@ -297,7 +360,7 @@ export class VaultHandle implements VaultHandleLike {
 
     try {
       const snapshot = await cache.promise;
-      this.key;
+      this.assertUnlocked(generation);
       if (cache.revision !== this.snapshotRevision) return this.itemSnapshot();
       return structuredClone(snapshot);
     } catch (cause) {
@@ -315,20 +378,29 @@ export class VaultHandle implements VaultHandleLike {
   }
 
   async mutateItems(mutation: ItemMutation): Promise<void> {
+    const generation = this.currentGeneration();
     const current = await this.itemSnapshot();
+    this.assertUnlocked(generation);
     validateItemSnapshot(current);
 
     const statements: VaultWrite[] = [];
     for (const folder of mutation.folders ?? []) {
       const now = new Date().toISOString();
       statements.push(
-        await this.encryptedWrite("folders", folder.id, JSON.stringify(folder), now, now)
+        await this.encryptedWrite(
+          generation,
+          "folders",
+          folder.id,
+          JSON.stringify(folder),
+          now,
+          now
+        )
       );
     }
     for (const item of mutation.upsert ?? []) {
       const now = new Date().toISOString();
       statements.push(
-        await this.encryptedWrite("secrets", item.id, JSON.stringify(item), now, now)
+        await this.encryptedWrite(generation, "secrets", item.id, JSON.stringify(item), now, now)
       );
     }
     for (const id of mutation.deleteIds ?? []) {
@@ -343,18 +415,22 @@ export class VaultHandle implements VaultHandleLike {
         params: [id, this.id],
       });
     }
-    await this.database.writeBatch(statements);
+    await this.write(generation, () => this.database.writeBatch(statements));
+    this.assertUnlocked(generation);
     this.invalidateSnapshot();
   }
 
   private async encryptedWrite(
+    generation: number,
     table: "secrets" | "folders",
     id: string,
     plaintext: string,
     createdAt: string,
     updatedAt: string
   ): Promise<VaultWrite> {
+    this.assertUnlocked(generation);
     const { ciphertext, nonce } = await encrypt(this.key, plaintext);
+    this.assertUnlocked(generation);
     return {
       sql: `INSERT INTO ${table} (id, vault_id, ciphertext, nonce, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET ciphertext = excluded.ciphertext, nonce = excluded.nonce, updated_at = excluded.updated_at`,
@@ -363,8 +439,10 @@ export class VaultHandle implements VaultHandleLike {
   }
 
   async createFolder(name: string): Promise<Folder> {
+    const generation = this.currentGeneration();
     const folder: Folder = { id: crypto.randomUUID(), name };
     await this.mutateItems({ folders: [folder] });
+    this.assertUnlocked(generation);
     return folder;
   }
 
@@ -390,6 +468,7 @@ export class VaultHandle implements VaultHandleLike {
   }
 
   async decryptSecret(secret: Secret): Promise<string> {
+    const generation = this.currentGeneration();
     const rows = await this.database.read(
       `SELECT ciphertext, nonce FROM secrets WHERE id = ? AND vault_id = ?`,
       (row) => ({
@@ -398,20 +477,27 @@ export class VaultHandle implements VaultHandleLike {
       }),
       [secret.id, this.id]
     );
+    this.assertUnlocked(generation);
     if (!rows[0]) throw new Error("Secret not found");
-    return decrypt(this.key, rows[0].ciphertext, rows[0].nonce);
+    const plaintext = await decrypt(this.key, rows[0].ciphertext, rows[0].nonce);
+    this.assertUnlocked(generation);
+    return plaintext;
   }
 
   async encryptAndStore(plaintext: string): Promise<Secret> {
+    const generation = this.currentGeneration();
     const item = v.parse(SecretSchema, JSON.parse(plaintext));
     const { sql, params } = await this.encryptedWrite(
+      generation,
       "secrets",
       item.id,
       plaintext,
       item.createdAt,
       item.updatedAt
     );
-    await this.database.write(sql, params);
+    this.assertUnlocked(generation);
+    await this.write(generation, () => this.database.write(sql, params));
+    this.assertUnlocked(generation);
     this.invalidateSnapshot();
     return item;
   }
@@ -421,7 +507,9 @@ export class VaultHandle implements VaultHandleLike {
   }
 
   async exportBackup(): Promise<string> {
+    const generation = this.currentGeneration();
     await this.database.verifyExists?.(this.id);
+    this.assertUnlocked(generation);
     const [{ items, folders }, lockSettings, metaResult] = await Promise.all([
       this.itemSnapshot(),
       this.loadLockSettings(),
@@ -431,13 +519,16 @@ export class VaultHandle implements VaultHandleLike {
         [this.id]
       ),
     ]);
+    this.assertUnlocked(generation);
 
     const authentication = metaResult[0];
     if (!authentication) throw new Error("Missing vault authentication.");
     const { encodeBackup } = await import("./backup");
+    this.assertUnlocked(generation);
     const secretsPayload = await Promise.all(
       items.map(async (item) => {
         const encrypted = await encrypt(this.key, JSON.stringify(item));
+        this.assertUnlocked(generation);
         return {
           id: item.id,
           ...encrypted,
@@ -449,6 +540,7 @@ export class VaultHandle implements VaultHandleLike {
     const foldersPayload = await Promise.all(
       folders.map(async (folder) => {
         const encrypted = await encrypt(this.key, JSON.stringify(folder));
+        this.assertUnlocked(generation);
         return {
           id: folder.id,
           ...encrypted,
@@ -457,53 +549,75 @@ export class VaultHandle implements VaultHandleLike {
         };
       })
     );
-
-    return encodeBackup(this.key, {
+    const encryptedSettings = await encryptLockSettings(this.key, this.id, lockSettings);
+    this.assertUnlocked(generation);
+    const backup = await encodeBackup(this.key, {
       meta: this.meta,
       authentication,
       name: this.name,
       secrets: secretsPayload,
       folders: foldersPayload,
       itemFormat: 3,
-      lockSettings: await encryptLockSettings(this.key, this.id, lockSettings),
+      lockSettings: encryptedSettings,
     });
+    this.assertUnlocked(generation);
+    return backup;
   }
 
   async loadLockSettings(): Promise<LockSettings> {
+    const generation = this.currentGeneration();
     await this.database.verifyExists?.(this.id);
+    this.assertUnlocked(generation);
     const results = await this.database.read(
       `SELECT vault_id, ciphertext, nonce, updated_at FROM lock_settings WHERE vault_id = ?`,
       this.database.encryptedRows.parseLockSettingsRow,
       [this.id]
     );
+    this.assertUnlocked(generation);
     const saved = results[0];
-    return decryptLockSettings(
+    const settings = await decryptLockSettings(
       this.key,
       this.id,
       saved ? JSON.stringify({ ciphertext: saved.ciphertext, nonce: saved.nonce }) : null
     );
+    this.assertUnlocked(generation);
+    return settings;
   }
 
   async saveLockSettings(settings: LockSettings): Promise<LockSettings> {
+    const generation = this.currentGeneration();
     await this.database.verifyExists?.(this.id);
+    this.assertUnlocked(generation);
     const encryptedJson = await encryptLockSettings(this.key, this.id, settings);
+    this.assertUnlocked(generation);
     const encrypted = JSON.parse(encryptedJson);
-    await this.database.write(
-      `INSERT INTO lock_settings (vault_id, ciphertext, nonce, updated_at) VALUES (?, ?, ?, ?)
+    await this.write(generation, () =>
+      this.database.write(
+        `INSERT INTO lock_settings (vault_id, ciphertext, nonce, updated_at) VALUES (?, ?, ?, ?)
          ON CONFLICT(vault_id) DO UPDATE SET ciphertext = excluded.ciphertext, nonce = excluded.nonce, updated_at = excluded.updated_at`,
-      [this.id, encrypted.ciphertext, encrypted.nonce, new Date().toISOString()]
+        [this.id, encrypted.ciphertext, encrypted.nonce, new Date().toISOString()]
+      )
     );
+    this.assertUnlocked(generation);
     this.invalidateSnapshot();
     return settings;
   }
 
   close(): Promise<void> {
+    if (this.unlockedAccountKey === undefined) return this.closePromise ?? Promise.resolve();
+    this.lockGeneration++;
     this.stopCommitListener?.();
     this.stopCommitListener = undefined;
     this.invalidateSnapshot();
     this.unlockedAccountKey = undefined;
     this.unlockedPrivateKey = undefined;
-    return this.database.close();
+    this.unlockedName = undefined;
+    const databaseClose = Promise.resolve().then(() => this.database.close());
+    this.closePromise = (async () => {
+      await Promise.allSettled([...this.pendingWrites]);
+      await databaseClose;
+    })();
+    return this.closePromise;
   }
 }
 

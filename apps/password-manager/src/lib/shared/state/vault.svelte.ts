@@ -95,7 +95,13 @@ async function saveLockSettings(settings: LockSettings): Promise<boolean> {
   const current = vaultState;
   if (current.status !== "unlocked" || current.inactivity.check()) return false;
 
-  const confirmed = await current.vault.saveLockSettings(settings);
+  let confirmed: LockSettings;
+  try {
+    confirmed = await current.vault.saveLockSettings(settings);
+  } catch (cause) {
+    if (vaultState !== current) return false;
+    throw cause;
+  }
   if (vaultState !== current || current.inactivity.check()) return false;
 
   current.inactivity.start(confirmed);

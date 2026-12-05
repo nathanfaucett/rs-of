@@ -1,6 +1,7 @@
 // @vitest-environment playwright
 import { Database, JsSqlSyncTransport, SqlHistoryRole } from "@ofsdk/sql";
 import { afterEach, expect, it, vi } from "vitest";
+import { goto } from "$app/navigation";
 import { unlockEncryptedVault } from "$lib/vault/encrypted-vault";
 import { createLocalSecretWorkflow } from "$lib/vault/secrets/workflow.svelte";
 import { openSharedDatabase } from "$lib/vault/storage/shared-database";
@@ -171,6 +172,41 @@ it("does not publish an in-flight refresh after the vault locks", async () => {
   expect(workflow.records).toEqual([]);
   expect(workflow.detail).toBeNull();
   workflow.dispose();
+});
+
+it("discards rendered items and drafts and routes to the selector on lock", async () => {
+  await vaultStateModule.init();
+  await vaultStateModule.createVault(password, "Retire decrypted view");
+  const current = vaultStateModule.vaultData;
+  if (!current) throw new Error("Expected the new vault to be unlocked");
+
+  const secret = JSON.parse(secureNote("Stored plaintext")) as Secret;
+  await current.vault.encryptAndStore(JSON.stringify(secret));
+  const workflow = createLocalSecretWorkflow({ vault: current.vault });
+  try {
+    await expect
+      .poll(() => workflow.records)
+      .toEqual([expect.objectContaining({ id: secret.id, notes: "Stored plaintext" })]);
+    workflow.open(secret.id);
+    workflow.edit(secret);
+    const editor = workflow.editor;
+    if (!editor) throw new Error("Expected the secret draft");
+    editor.draft.notes = "Unsaved plaintext";
+    expect(workflow.dirty).toBe(true);
+
+    await vaultStateModule.lockVault();
+
+    expect(workflow.records).toEqual([]);
+    expect(workflow.trashRecords).toEqual([]);
+    expect(workflow.editor).toBeNull();
+    expect(workflow.detail).toBeNull();
+    expect(workflow.canEdit).toBe(false);
+    expect(vaultStateModule.vaultData).toBeNull();
+    expect(vaultStateModule.state.status).toBe("select-vault");
+    expect(goto).toHaveBeenLastCalledWith("/");
+  } finally {
+    workflow.dispose();
+  }
 });
 
 it("refreshes the unlocked view after incoming history is applied in the current runtime", async () => {

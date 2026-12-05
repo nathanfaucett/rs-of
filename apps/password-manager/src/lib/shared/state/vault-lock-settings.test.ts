@@ -82,6 +82,19 @@ test("a failed save keeps the displayed and active timeout without showing succe
   expect(inactivity.check()).toBe(true);
 });
 
+test("a save interrupted by lock returns false without restoring the unlocked state", async () => {
+  const encryption = deferred<ArrayBuffer>();
+  const encrypt = vi.spyOn(crypto.subtle, "encrypt").mockReturnValue(encryption.promise);
+
+  const save = vaultStateModule.saveLockSettings({ timeoutMinutes: 1 });
+  await vi.waitFor(() => expect(encrypt).toHaveBeenCalledOnce());
+  await vaultStateModule.lockVault();
+  encryption.resolve(new Uint8Array([1]).buffer);
+
+  await expect(save).resolves.toBe(false);
+  expect(vaultStateModule.state.status).toBe("select-vault");
+});
+
 test("a save cannot apply while the old vault is closing", async () => {
   const { vault, inactivity } = unlockedVault();
   const confirmation = deferred<LockSettings>();
