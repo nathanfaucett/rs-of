@@ -5,7 +5,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { clearStorage, getStorageClient } from "../../test/utils";
 import { fixturePassword, fixturePlaintext } from "./authentication-fixtures";
 import { backupAdditionalData, prepareBackupRestore } from "./backup";
-import { decrypt, deriveKey, encrypt, fromBase64 } from "./storage/crypto";
+import {
+  decrypt,
+  deriveKey,
+  encrypt,
+  fromBase64,
+  parseAccountKeyEnvelope,
+  unwrapAccountKey,
+} from "./storage/crypto";
 import { SHARED_DB_NAME } from "./storage/shared-database";
 import { createVault, listVaults, unlockVault, type VaultIdentity } from "./vault";
 
@@ -14,6 +21,7 @@ type Envelope = {
   [key: string]: unknown;
   version: number;
   kdf: { salt: string; [key: string]: unknown };
+  accountKeyEnvelope?: unknown;
   nonce: string;
   ciphertext: string;
 };
@@ -28,27 +36,39 @@ type TestPayload = {
   [key: string]: unknown;
   secrets: TestRecord[];
   folders: TestRecord[];
-  meta: Record<string, unknown>;
+  lockSettings?: string | null;
+  meta: { id: string; [key: string]: unknown };
   authentication: string;
 };
 
 async function decodeBackup(backup: string) {
   const envelope = JSON.parse(backup) as Envelope;
-  const key = await deriveKey(fixturePassword, fromBase64(envelope.kdf.salt));
+  const wrappingKey = await deriveKey(fixturePassword, fromBase64(envelope.kdf.salt));
+  const accountKeyEnvelope =
+    envelope.version === 5
+      ? parseAccountKeyEnvelope(envelope.accountKeyEnvelope, envelope.kdf.salt)
+      : undefined;
+  const key = accountKeyEnvelope
+    ? await unwrapAccountKey(wrappingKey, accountKeyEnvelope)
+    : wrappingKey;
   const plaintext = await decrypt(
     key,
     envelope.ciphertext,
     envelope.nonce,
-    backupAdditionalData(envelope.kdf.salt, envelope.version)
+    backupAdditionalData(envelope.kdf.salt, envelope.version, accountKeyEnvelope)
   );
-  return { envelope, key, payload: JSON.parse(plaintext) as TestPayload };
+  return { envelope, key, wrappingKey, payload: JSON.parse(plaintext) as TestPayload };
 }
 
 async function encodePayload(envelope: Envelope, key: CryptoKey, payload: TestPayload) {
+  const accountKeyEnvelope =
+    envelope.version === 5
+      ? parseAccountKeyEnvelope(envelope.accountKeyEnvelope, envelope.kdf.salt)
+      : undefined;
   const encrypted = await encrypt(
     key,
     JSON.stringify(payload),
-    backupAdditionalData(envelope.kdf.salt, envelope.version)
+    backupAdditionalData(envelope.kdf.salt, envelope.version, accountKeyEnvelope)
   );
   return JSON.stringify({ ...envelope, ...encrypted });
 }
@@ -119,6 +139,58 @@ it("restores an authenticated empty backup in clean storage with the original ID
   await reopened.close();
 }, 15000);
 
+it("imports v4 backups and migrates their records to the account key", async () => {
+  const source = await createVault(fixturePassword, "Legacy v4 backup");
+  await source.encryptAndStore(fixturePlaintext);
+  await source.createFolder("Legacy backup folder");
+  await source.saveLockSettings({ timeoutMinutes: 15 });
+  const expected = await source.readItems();
+  const currentBackup = await source.exportBackup();
+  await source.close();
+
+  const { envelope, key: accountKey, wrappingKey, payload } = await decodeBackup(currentBackup);
+  const reencrypt = async (record: TestRecord) => ({
+    ...record,
+    ...(await encrypt(wrappingKey, await decrypt(accountKey, record.ciphertext, record.nonce))),
+  });
+  payload.secrets = await Promise.all(payload.secrets.map(reencrypt));
+  payload.folders = await Promise.all(payload.folders.map(reencrypt));
+  const lock = JSON.parse(String(payload.lockSettings)) as TestRecord;
+  const lockPurpose = `password-manager/lock-settings/v1/${payload.meta.id}`;
+  const lockAdditionalData = new TextEncoder().encode(lockPurpose);
+  payload.lockSettings = JSON.stringify(
+    await encrypt(
+      wrappingKey,
+      await decrypt(accountKey, lock.ciphertext, lock.nonce, lockAdditionalData),
+      lockAdditionalData
+    )
+  );
+
+  const legacyCiphertext = await encrypt(
+    wrappingKey,
+    JSON.stringify(payload),
+    backupAdditionalData(envelope.kdf.salt, 4)
+  );
+  const legacyBackup = JSON.stringify({
+    format: "password-manager/encrypted-backup",
+    version: 4,
+    kdf: envelope.kdf,
+    cipher: "AES-256-GCM",
+    ...legacyCiphertext,
+  });
+
+  await clearStorage();
+  const prepared = await prepareBackupRestore(fixturePassword, legacyBackup);
+  const restored = await prepared.restore();
+  const reopened = await unlockVault(fixturePassword, restored.id);
+  try {
+    expect(await reopened.readItems()).toEqual(expected);
+    expect(JSON.parse(await reopened.exportBackup()).version).toBe(5);
+  } finally {
+    await reopened.close();
+  }
+}, 30000);
+
 it("preserves every supported logical field, Trash, record IDs, ciphertext, metadata and proof after clean restore and reopen", async () => {
   const { id, value: backup, logical } = await populatedBackup();
   const prepared = await prepareBackupRestore(fixturePassword, backup);
@@ -165,6 +237,36 @@ it("rejects wrong passwords, missing metadata, tampering, truncation and unsuppo
     await expect(prepareBackupRestore(fixturePassword, damaged)).rejects.toThrow();
   }
 }, 15000);
+
+it("authenticates RSA key fields in v5 backups and rejects envelope mismatches", async () => {
+  const { value: backup } = await populatedBackup();
+  const { envelope, key, payload } = await decodeBackup(backup);
+  const accountKeyEnvelope = parseAccountKeyEnvelope(
+    envelope.accountKeyEnvelope,
+    envelope.kdf.salt
+  );
+  if (!accountKeyEnvelope?.asymmetricKeys) throw new Error("Expected RSA key envelope fields");
+
+  const asymmetricKeys = accountKeyEnvelope.asymmetricKeys;
+  const publicKey = `${asymmetricKeys.publicKey[0] === "A" ? "B" : "A"}${asymmetricKeys.publicKey.slice(1)}`;
+  const changedEnvelope = {
+    ...accountKeyEnvelope,
+    asymmetricKeys: { ...asymmetricKeys, publicKey },
+  };
+  expect(backupAdditionalData(envelope.kdf.salt, envelope.version, changedEnvelope)).not.toEqual(
+    backupAdditionalData(envelope.kdf.salt, envelope.version, accountKeyEnvelope)
+  );
+
+  const changedBackup = JSON.stringify({ ...envelope, accountKeyEnvelope: changedEnvelope });
+  await expect(prepareBackupRestore(fixturePassword, changedBackup)).rejects.toThrow();
+
+  const resealedMismatch = await encodePayload(
+    { ...envelope, accountKeyEnvelope: changedEnvelope },
+    key,
+    payload
+  );
+  await expect(prepareBackupRestore(fixturePassword, resealedMismatch)).rejects.toThrow();
+}, 30000);
 
 it("authenticates and validates the complete payload, not only its first record", async () => {
   const { value: backup } = await populatedBackup();

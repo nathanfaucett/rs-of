@@ -276,14 +276,14 @@ it("reuses decrypted snapshots until a commit or successful write invalidates th
   ]);
   const vault = new VaultHandle(
     database,
-    key,
     {
       id,
       salt: "salt",
       iv: "iv",
       createdAt: "2026-01-01T00:00:00.000Z",
     },
-    "Cached vault"
+    "Cached vault",
+    key
   );
 
   try {

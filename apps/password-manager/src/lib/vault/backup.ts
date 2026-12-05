@@ -1,15 +1,19 @@
 import type { Client, Row } from "@ofsdk/sql";
 import * as v from "valibot";
 import { type Folder, FolderSchema, validateItemSnapshot } from "./folder";
-import { decryptLockSettings } from "./lock";
+import { decryptLockSettings, encryptLockSettings } from "./lock";
 import { type Secret, SecretSchema } from "./secrets/secret";
 import {
+  type AccountKeyEnvelope,
   decrypt,
   deriveKey,
   encrypt,
   fromBase64,
+  generateAccountKeyEnvelope,
   PBKDF2_ITERATIONS,
+  parseAccountKeyEnvelope,
   toBase64,
+  unwrapAccountKey,
   verifyAuthentication,
 } from "./storage/crypto";
 import { openSharedDatabase } from "./storage/shared-database";
@@ -59,16 +63,26 @@ const payloadSchema = v.strictObject({
   secrets: v.pipe(v.array(recordSchema), v.maxLength(MAX_RECORDS)),
 });
 type BackupPayload = v.InferOutput<typeof payloadSchema>;
-const envelopeSchema = v.strictObject({
+const kdfSchema = v.strictObject({
+  name: v.literal("PBKDF2"),
+  hash: v.literal("SHA-512"),
+  iterations: v.literal(PBKDF2_ITERATIONS),
+  salt: text,
+});
+const legacyEnvelopeSchema = v.strictObject({
   format: v.literal(FORMAT),
   version: v.literal(4),
-  kdf: v.strictObject({
-    name: v.literal("PBKDF2"),
-    hash: v.literal("SHA-512"),
-    iterations: v.literal(PBKDF2_ITERATIONS),
-    salt: text,
-  }),
+  kdf: kdfSchema,
   cipher: v.literal("AES-256-GCM"),
+  nonce: text,
+  ciphertext: text,
+});
+const currentEnvelopeSchema = v.strictObject({
+  format: v.literal(FORMAT),
+  version: v.literal(5),
+  kdf: kdfSchema,
+  cipher: v.literal("AES-256-GCM"),
+  accountKeyEnvelope: v.unknown(),
   nonce: text,
   ciphertext: text,
 });
@@ -80,18 +94,88 @@ function bytes(value: string, length?: number): ArrayBuffer {
   return decoded;
 }
 
-export function backupAdditionalData(salt: string, version: number): Uint8Array<ArrayBuffer> {
+export function backupAdditionalData(
+  salt: string,
+  version: number,
+  accountKeyEnvelope?: AccountKeyEnvelope
+): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(
-    JSON.stringify([FORMAT, version, "PBKDF2", "SHA-512", PBKDF2_ITERATIONS, salt, "AES-256-GCM"])
+    JSON.stringify([
+      FORMAT,
+      version,
+      "PBKDF2",
+      "SHA-512",
+      PBKDF2_ITERATIONS,
+      salt,
+      "AES-256-GCM",
+      ...(accountKeyEnvelope
+        ? [
+            [
+              accountKeyEnvelope.version,
+              accountKeyEnvelope.kdf.algorithm,
+              accountKeyEnvelope.kdf.iterations,
+              accountKeyEnvelope.kdf.salt,
+              accountKeyEnvelope.wrappedAccountKey.ciphertext,
+              accountKeyEnvelope.wrappedAccountKey.nonce,
+              ...(accountKeyEnvelope.asymmetricKeys
+                ? [
+                    [
+                      accountKeyEnvelope.asymmetricKeys.publicKey,
+                      accountKeyEnvelope.asymmetricKeys.encryptedPrivateKey.ciphertext,
+                      accountKeyEnvelope.asymmetricKeys.encryptedPrivateKey.nonce,
+                    ],
+                  ]
+                : []),
+            ],
+          ]
+        : []),
+    ])
   );
 }
 
-async function validatePayload(key: CryptoKey, input: unknown): Promise<BackupPayload> {
+function sameAccountKeyEnvelope(left: AccountKeyEnvelope, right: AccountKeyEnvelope): boolean {
+  const leftAsymmetric = left.asymmetricKeys;
+  const rightAsymmetric = right.asymmetricKeys;
+  const sameAsymmetricKeys =
+    leftAsymmetric === undefined || rightAsymmetric === undefined
+      ? leftAsymmetric === rightAsymmetric
+      : leftAsymmetric.publicKey === rightAsymmetric.publicKey &&
+        leftAsymmetric.encryptedPrivateKey.ciphertext ===
+          rightAsymmetric.encryptedPrivateKey.ciphertext &&
+        leftAsymmetric.encryptedPrivateKey.nonce === rightAsymmetric.encryptedPrivateKey.nonce;
+  return (
+    left.version === right.version &&
+    left.kdf.algorithm === right.kdf.algorithm &&
+    left.kdf.iterations === right.kdf.iterations &&
+    left.kdf.salt === right.kdf.salt &&
+    left.wrappedAccountKey.ciphertext === right.wrappedAccountKey.ciphertext &&
+    left.wrappedAccountKey.nonce === right.wrappedAccountKey.nonce &&
+    sameAsymmetricKeys
+  );
+}
+
+async function validatePayload(
+  key: CryptoKey,
+  input: unknown,
+  wrappingKey?: CryptoKey,
+  expectedAccountKeyEnvelope?: AccountKeyEnvelope
+): Promise<BackupPayload> {
   const payload = v.parse(payloadSchema, input);
   bytes(payload.meta.salt, 16);
   bytes(payload.meta.iv, 12);
-  const authenticatedName = await verifyAuthentication(key, payload.meta, payload.authentication);
-  if (authenticatedName !== payload.name) throw invalid();
+  if (wrappingKey) {
+    const authenticatedName = await verifyAuthentication(
+      wrappingKey,
+      payload.meta,
+      payload.authentication
+    );
+    if (authenticatedName !== payload.name) throw invalid();
+  }
+  if (expectedAccountKeyEnvelope) {
+    const proof = JSON.parse(payload.authentication);
+    const embedded = parseAccountKeyEnvelope(proof?.accountKeyEnvelope, payload.meta.salt);
+    if (!embedded || !sameAccountKeyEnvelope(embedded, expectedAccountKeyEnvelope)) throw invalid();
+  }
   await decryptLockSettings(key, payload.meta.id, payload.lockSettings ?? null);
   const folders: Folder[] = [];
   for (const record of payload.folders) {
@@ -122,12 +206,19 @@ async function validatePayload(key: CryptoKey, input: unknown): Promise<BackupPa
 
 export async function encodeBackup(key: CryptoKey, input: BackupPayload): Promise<string> {
   try {
-    const payload = await validatePayload(key, input);
-    const version = 4;
+    const payload = v.parse(payloadSchema, input);
+    const proof = JSON.parse(payload.authentication);
+    const accountKeyEnvelope = parseAccountKeyEnvelope(
+      proof?.accountKeyEnvelope,
+      payload.meta.salt
+    );
+    if (!accountKeyEnvelope) throw invalid();
+    const validated = await validatePayload(key, payload, undefined, accountKeyEnvelope);
+    const version = 5;
     const encrypted = await encrypt(
       key,
-      JSON.stringify(payload),
-      backupAdditionalData(payload.meta.salt, version)
+      JSON.stringify(validated),
+      backupAdditionalData(payload.meta.salt, version, accountKeyEnvelope)
     );
     const backup = JSON.stringify({
       format: FORMAT,
@@ -139,6 +230,7 @@ export async function encodeBackup(key: CryptoKey, input: BackupPayload): Promis
         salt: payload.meta.salt,
       },
       cipher: "AES-256-GCM",
+      accountKeyEnvelope,
       ...encrypted,
     });
     if (new TextEncoder().encode(backup).byteLength > BACKUP_MAX_BYTES) throw invalid();
@@ -148,6 +240,58 @@ export async function encodeBackup(key: CryptoKey, input: BackupPayload): Promis
       "Cannot create a complete encrypted backup. Check the vault records and the 16 MiB / 10,000 record limit. No source data was changed."
     );
   }
+}
+
+async function migrateLegacyPayload(
+  wrappingKey: CryptoKey,
+  payload: BackupPayload
+): Promise<{ accountKey: CryptoKey; payload: BackupPayload }> {
+  const proof = JSON.parse(payload.authentication) as {
+    accountKeyEnvelope?: unknown;
+    [key: string]: unknown;
+  };
+  const existingEnvelope = parseAccountKeyEnvelope(proof.accountKeyEnvelope, payload.meta.salt);
+  let accountKeyEnvelope: AccountKeyEnvelope;
+  let accountKey: CryptoKey;
+  if (existingEnvelope) {
+    accountKeyEnvelope = existingEnvelope;
+    accountKey = await unwrapAccountKey(wrappingKey, existingEnvelope);
+  } else {
+    const generated = await generateAccountKeyEnvelope(wrappingKey, payload.meta.salt);
+    accountKeyEnvelope = generated.envelope;
+    accountKey = generated.accountKey;
+  }
+  const secrets = await Promise.all(
+    payload.secrets.map(async (record) => ({
+      ...record,
+      ...(await encrypt(accountKey, await decrypt(wrappingKey, record.ciphertext, record.nonce))),
+    }))
+  );
+  const folders = await Promise.all(
+    payload.folders.map(async (record) => ({
+      ...record,
+      ...(await encrypt(accountKey, await decrypt(wrappingKey, record.ciphertext, record.nonce))),
+    }))
+  );
+  const migratedLockSettings =
+    payload.lockSettings == null
+      ? payload.lockSettings
+      : await encryptLockSettings(
+          accountKey,
+          payload.meta.id,
+          await decryptLockSettings(wrappingKey, payload.meta.id, payload.lockSettings)
+        );
+  const migrated: BackupPayload = {
+    ...payload,
+    authentication: JSON.stringify({ ...proof, accountKeyEnvelope }),
+    secrets,
+    folders,
+    ...(payload.lockSettings === undefined ? {} : { lockSettings: migratedLockSettings }),
+  };
+  return {
+    accountKey,
+    payload: await validatePayload(accountKey, migrated, wrappingKey, accountKeyEnvelope),
+  };
 }
 
 export interface BackupRestore {
@@ -160,7 +304,7 @@ export interface BackupRestore {
 class UnsupportedBackupError extends Error {
   constructor() {
     super(
-      "Unsupported encrypted backup format. Keep the original file and use the Password Manager version that created it; v2 does not import older vault formats."
+      "Unsupported encrypted backup format. Keep the original file and use the Password Manager version that created it; the current app does not import formats older than v4."
     );
   }
 }
@@ -181,30 +325,63 @@ export async function prepareBackupRestore(
     typeof serialized === "object" &&
     "format" in serialized &&
     serialized.format === FORMAT &&
-    (!("version" in serialized) || serialized.version !== 4)
+    (!("version" in serialized) || (serialized.version !== 4 && serialized.version !== 5))
   ) {
     throw new UnsupportedBackupError();
   }
+
   let key: CryptoKey;
   let payload: BackupPayload;
   try {
-    const envelope = v.parse(envelopeSchema, serialized);
-    const salt = bytes(envelope.kdf.salt, 16);
-    bytes(envelope.nonce, 12);
-    bytes(envelope.ciphertext);
-    key = await deriveKey(password, salt);
-    const plaintext = await decrypt(
-      key,
-      envelope.ciphertext,
-      envelope.nonce,
-      backupAdditionalData(envelope.kdf.salt, envelope.version)
-    );
-    const input: unknown = JSON.parse(plaintext);
-    if (input && typeof input === "object" && "itemFormat" in input && input.itemFormat !== 3) {
-      throw new UnsupportedBackupError();
+    if (!serialized || typeof serialized !== "object" || !("version" in serialized)) {
+      throw invalid();
     }
-    payload = await validatePayload(key, input);
-    if (payload.meta.salt !== envelope.kdf.salt) throw invalid();
+    if (serialized.version === 4) {
+      const envelope = v.parse(legacyEnvelopeSchema, serialized);
+      const salt = bytes(envelope.kdf.salt, 16);
+      bytes(envelope.nonce, 12);
+      bytes(envelope.ciphertext);
+      const wrappingKey = await deriveKey(password, salt);
+      const plaintext = await decrypt(
+        wrappingKey,
+        envelope.ciphertext,
+        envelope.nonce,
+        backupAdditionalData(envelope.kdf.salt, envelope.version)
+      );
+      const input: unknown = JSON.parse(plaintext);
+      if (input && typeof input === "object" && "itemFormat" in input && input.itemFormat !== 3) {
+        throw new UnsupportedBackupError();
+      }
+      const legacyPayload = await validatePayload(wrappingKey, input, wrappingKey);
+      if (legacyPayload.meta.salt !== envelope.kdf.salt) throw invalid();
+      const migrated = await migrateLegacyPayload(wrappingKey, legacyPayload);
+      key = migrated.accountKey;
+      payload = migrated.payload;
+    } else {
+      const envelope = v.parse(currentEnvelopeSchema, serialized);
+      const salt = bytes(envelope.kdf.salt, 16);
+      bytes(envelope.nonce, 12);
+      bytes(envelope.ciphertext);
+      const wrappingKey = await deriveKey(password, salt);
+      const accountKeyEnvelope = parseAccountKeyEnvelope(
+        envelope.accountKeyEnvelope,
+        envelope.kdf.salt
+      );
+      if (!accountKeyEnvelope) throw invalid();
+      key = await unwrapAccountKey(wrappingKey, accountKeyEnvelope);
+      const plaintext = await decrypt(
+        key,
+        envelope.ciphertext,
+        envelope.nonce,
+        backupAdditionalData(envelope.kdf.salt, envelope.version, accountKeyEnvelope)
+      );
+      const input: unknown = JSON.parse(plaintext);
+      if (input && typeof input === "object" && "itemFormat" in input && input.itemFormat !== 3) {
+        throw new UnsupportedBackupError();
+      }
+      payload = await validatePayload(key, input, wrappingKey, accountKeyEnvelope);
+      if (payload.meta.salt !== envelope.kdf.salt) throw invalid();
+    }
   } catch (cause) {
     if (cause instanceof UnsupportedBackupError) throw cause;
     throw new Error(
@@ -325,8 +502,6 @@ async function verifySharedDb(
   }
 
   await decryptLockSettings(key, payload.meta.id, payload.lockSettings ?? null);
-  if ((await verifyAuthentication(key, payload.meta, payload.authentication)) !== payload.name)
-    throw invalid();
 }
 
 async function stageVault(vaultId: string, key: CryptoKey, payload: BackupPayload): Promise<void> {
