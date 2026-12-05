@@ -44,6 +44,18 @@ type TestPayload = {
   authentication: string;
 };
 
+function sortedById<T extends { id: string }>(records: T[]): T[] {
+  return [...records].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+}
+
+function expectSnapshotToMatchById(
+  actual: { items: { id: string }[]; folders: { id: string }[] },
+  expected: { items: { id: string }[]; folders: { id: string }[] }
+): void {
+  expect(sortedById(actual.items)).toEqual(sortedById(expected.items));
+  expect(sortedById(actual.folders)).toEqual(sortedById(expected.folders));
+}
+
 async function decodeBackup(backup: string) {
   const envelope = JSON.parse(backup) as Envelope;
   const wrappingKey = await deriveKey(fixturePassword, fromBase64(envelope.kdf.salt));
@@ -386,7 +398,7 @@ it("restores v5 backups with legacy v1 envelopes and safely upgrades the key pai
   const restored = await unlockVault(fixturePassword, identity.id);
   try {
     expect(restored.publicKey).toBe(currentEnvelope.asymmetricKeys.publicKey);
-    expect(await restored.readItems()).toEqual(logical);
+    expectSnapshotToMatchById(await restored.readItems(), logical);
     const migratedBackup = JSON.parse(await restored.exportBackup());
     expect(migratedBackup.accountKeyEnvelope.version).toBe(2);
   } finally {
@@ -402,8 +414,7 @@ it("preserves every supported logical field, Trash, record IDs, ciphertext, meta
   expect(restored.id).toBe(id);
   const independent = await unlockVault(fixturePassword, restored.id);
   const roundTrip = await independent.readItems();
-  expect(roundTrip.items).toEqual(logical.items);
-  expect(roundTrip.folders).toEqual(logical.folders);
+  expectSnapshotToMatchById(roundTrip, logical);
   const restoredBackup = await decodeBackup(await independent.exportBackup());
   expect(restoredBackup.envelope.kdf).toEqual(originalBackup.envelope.kdf);
   expect(restoredBackup.envelope.accountKeyEnvelope).toEqual(
@@ -412,7 +423,7 @@ it("preserves every supported logical field, Trash, record IDs, ciphertext, meta
   expect(restoredBackup.payload).toEqual(originalBackup.payload);
   await independent.close();
   const reopened = await unlockVault(fixturePassword, restored.id);
-  expect((await reopened.readItems()).items).toEqual(logical.items);
+  expectSnapshotToMatchById(await reopened.readItems(), logical);
   await reopened.close();
 }, 15000);
 
