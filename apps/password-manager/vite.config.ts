@@ -5,7 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, loadEnv } from "vite";
 import devtoolsJson from "vite-plugin-devtools-json";
 
-const { PORT, PORTLESS_URL } = process.env;
+const { OF_APP_ENV_DIR: envDir, PORT, PORTLESS_URL } = process.env;
 
 function parseInteger(value: string | undefined, defaultValue: number): number {
   const parsed = Number.parseInt(value ?? "", 10);
@@ -19,7 +19,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
   if (command === "serve" && !isPreview && portless) {
     const env: Record<string, string | undefined> = loadEnv(
       mode,
-      fileURLToPath(new URL(".", import.meta.url)),
+      envDir ?? fileURLToPath(new URL(".", import.meta.url)),
       "PUBLIC_"
     );
     const suffix = `${portless[2] ?? ""}`;
@@ -35,6 +35,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
   }
 
   return {
+    ...(envDir === undefined ? {} : { envDir }),
     plugins: [tailwindcss(), sveltekit(), devtoolsJson()],
     ssr: {
       external: ["lucide-svelte"],

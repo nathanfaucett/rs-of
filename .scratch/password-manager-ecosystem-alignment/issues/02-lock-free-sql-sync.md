@@ -20,7 +20,7 @@ Parent: [M2 spec](../spec.md)
 
 ## Qualification limits
 
-Focused SQL, sync SDK, SDK, and Password Manager checks pass. The named real Create scenario passed once on commit `e784b75d`, before the review fixes. Three later attempts, including one on merged review commit `b89b33a9`, failed before sync while waiting for `/setup/node` through Portless. The latest review changes therefore lack a successful full real-backend Create rerun. The broader Create/Join config was not run to completion.
+Focused SQL, sync SDK, SDK, and Password Manager checks pass. The full real-backend Chromium Create/Join config passed after the review fixes and frontend environment isolation. Other browsers remain unqualified.
 
 ## Comments
 
@@ -29,3 +29,4 @@ Focused SQL, sync SDK, SDK, and Password Manager checks pass. The named real Cre
 - 2026-12-04: `pnpm exec biome check e2e/create-installation.e2e.ts` fails because formatting would change broad existing portions of the file. No broad reformat was applied.
 - 2026-12-04 (after v2 integration): The exact `default Create retains the Installation and supports guarded vault upload, restore, and commit-driven sync` test passed 1/1 on commit `e784b75d`. It disables Web Locks for all four Password Manager pages, confirms ciphertext through Storage, and exercises first upload, fresh restore, independent-history merge, and later exchange. `pnpm --filter @ofsdk/password-manager test:backend` passed 1/1 and `test:e2e` passed 28/28. Two attempts to rerun the exact Create scenario on the integration worktree timed out waiting for `/setup/node` via Portless, before sync started. Updated the test's row extraction to avoid a new Biome condition warning without formatting the full legacy E2E file.
 - 2026-12-04 (post-review): Review-fix commit `88c36662` merged as `b89b33a9`. SQL browser tests passed (77), sync SDK tests passed (50), Password Manager tests passed (97), and root `pnpm check` passed. The exact Create rerun on the merged review code failed before sync because it timed out waiting for `/setup/node` via Portless. Root `pnpm lint` still reports five existing formatting failures; changed code passes targeted Biome checks.
+- 2026-12-05: Browser diagnostics showed that the developer `.env` sent sign-in to the developer IdP on port `1355` instead of the test Node. The fixture now gives all its frontends an isolated environment directory. The Join test now expects the `device.yaml` file that its own fixture creates. The exact Create scenario and full real-backend Chromium Create/Join suite passed (3/3 for the full suite).

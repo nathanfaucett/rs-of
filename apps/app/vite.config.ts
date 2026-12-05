@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, loadEnv } from "vite";
 import devtoolsJson from "vite-plugin-devtools-json";
 
-const { PORT, PORTLESS_URL } = process.env;
+const { OF_APP_ENV_DIR: envDir, PORT, PORTLESS_URL } = process.env;
 
 function parseInteger(value: string | undefined, defaultValue: number): number {
   const parsed = Number.parseInt(value ?? "", 10);
@@ -15,7 +15,11 @@ export default defineConfig(({ command, mode, isPreview }) => {
   const portless = PORTLESS_URL?.match(/^https:\/\/((?:[a-z0-9-]+\.)*)of\.localhost(:[0-9]+)?$/);
   if (command === "serve" && !isPreview && portless && PORTLESS_URL) {
     const unified = `https://${portless[1] ?? ""}unified.localhost${portless[2] ?? ""}`;
-    const env: Record<string, string | undefined> = loadEnv(mode, process.cwd(), "PUBLIC_");
+    const env: Record<string, string | undefined> = loadEnv(
+      mode,
+      envDir ?? process.cwd(),
+      "PUBLIC_"
+    );
     const idp = `${unified}/idp`;
     const { PUBLIC_IDP_BASE_URL: configuredIdp } = env;
     if (configuredIdp === undefined || configuredIdp.replace(/\/$/, "") === idp) {
@@ -40,6 +44,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
   }
 
   return {
+    ...(envDir === undefined ? {} : { envDir }),
     plugins: [
       tailwindcss(),
       sveltekit(),

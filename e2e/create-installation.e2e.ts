@@ -192,6 +192,9 @@ async function launchNode(root: string) {
       mode: 0o600,
     },
   );
+  // Keep all fixture frontends from loading developer .env files.
+  const envDir = resolve(root, "frontend-env");
+  await mkdir(envDir);
   const env = { ...process.env };
   for (const name of Object.keys(env)) {
     if (
@@ -204,6 +207,7 @@ async function launchNode(root: string) {
     }
   }
   Object.assign(env, {
+    OF_APP_ENV_DIR: envDir,
     PORTLESS_STATE_DIR: resolve(root, "proxy"),
     PORTLESS_PORT: String(port),
     PORTLESS_SYNC_HOSTS: "0",
@@ -275,7 +279,6 @@ async function launchNode(root: string) {
       await ready(`${base}/setup/node`);
     };
     await startBackend();
-    // Keep workspace .env overrides from selecting a developer's running Node.
     const nodeEnv = {
       PUBLIC_UNIFIED_ORIGIN: base,
       PUBLIC_IDP_BASE_URL: `${base}/idp`,
@@ -1384,7 +1387,10 @@ nodeTest(
       idp: remote.idp,
       storage: remote.storage,
     });
-    expect((await readdir(data)).sort()).toEqual(["unified.redb"]);
+    expect((await readdir(data)).sort()).toEqual([
+      "device.yaml",
+      "unified.redb",
+    ]);
     const approved = (await remote.devices()).filter(
       (device) => device.name === name,
     );
