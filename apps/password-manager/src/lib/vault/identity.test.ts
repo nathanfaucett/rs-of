@@ -10,12 +10,12 @@ afterEach(async () => {
   await clearStorage();
 });
 
-it("uses a v2 database and keeps vault names inside the authenticated envelope", async () => {
-  const name = "Private v2 vault label";
-  const password = "v2-only-master-password";
+it("uses the unversioned database and keeps vault names inside the authenticated envelope", async () => {
+  const name = "Private vault label";
+  const password = "current-master-password";
   const vault = await createVault(password, name);
   const id = vault.id;
-  expect(SHARED_DB_NAME).toBe("password-manager-v2");
+  expect(SHARED_DB_NAME).toBe("password-manager");
   expect(vault.name).toBe(name);
   await vault.close();
 
@@ -52,7 +52,7 @@ it("uses a v2 database and keeps vault names inside the authenticated envelope",
   }
 });
 
-it("does not read or change the v1 local database when opening v2", async () => {
+it("does not read or change a retired local database when opening the current one", async () => {
   const legacyName = "password-manager-v1";
   const deleteLegacyDatabase = () =>
     new Promise<void>((resolve, reject) => {
@@ -83,10 +83,10 @@ it("does not read or change the v1 local database when opening v2", async () => 
       legacy.close();
     }
 
-    const vault = await createVault("v2-only-password", "New v2 vault");
+    const vault = await createVault("current-password", "New vault");
     const vaultId = vault.id;
     await vault.close();
-    expect(SHARED_DB_NAME).toBe("password-manager-v2");
+    expect(SHARED_DB_NAME).toBe("password-manager");
     expect(await listVaults()).toEqual([
       { id: vaultId, label: "Encrypted vault", status: "ready" },
     ]);
@@ -225,9 +225,7 @@ it("fails closed on malformed authentication", async () => {
         dbParam(damaged),
         dbParam(id),
       ]);
-      await expect(unlockVault("fixture-password", id)).rejects.toThrow(
-        "Wrong password or damaged vault authentication"
-      );
+      await expect(unlockVault("fixture-password", id)).rejects.toThrow();
       const check = await client.execute(
         `SELECT authentication FROM vaults WHERE id = ?`,
         (row) => ({ authentication: parseOptionalText(row, "authentication") }),

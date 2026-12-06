@@ -182,7 +182,7 @@ it("keeps authenticated synchronization active after the vault locks", async () 
   expect(vaultStateModule.state.status).toBe("select-vault");
   expect(sdk.attachments[0]?.detach).not.toHaveBeenCalled();
   if (!reportSyncStatus) throw new Error("Expected the SDK sync status callback");
-  reportSyncStatus({ status: "synced", databaseName: "password-manager-v2" });
+  reportSyncStatus({ status: "synced", databaseName: "password-manager" });
   expect(application.syncStatus).toBe("synced");
 });
 

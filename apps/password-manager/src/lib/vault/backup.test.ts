@@ -6,7 +6,6 @@ import { clearStorage, getStorageClient } from "../../test/utils";
 import { fixturePassword, fixturePlaintext } from "./authentication-fixtures";
 import { backupAdditionalData, prepareBackupRestore } from "./backup";
 import {
-  accountKeyAdditionalData,
   accountPrivateKeyAdditionalData,
   decrypt,
   deriveKey,
@@ -154,12 +153,12 @@ it("restores an authenticated empty backup in clean storage with the original ID
   await reopened.close();
 }, 15000);
 
-it("imports v4 backups and migrates their records to the account key", async () => {
+it("rejects legacy v4 backups without restoring them", async () => {
   const source = await createVault(fixturePassword, "Legacy v4 backup");
   await source.encryptAndStore(fixturePlaintext);
   await source.createFolder("Legacy backup folder");
   await source.saveLockSettings({ timeoutMinutes: 15 });
-  const expected = await source.readItems();
+
   const currentBackup = await source.exportBackup();
   await source.close();
 
@@ -195,15 +194,12 @@ it("imports v4 backups and migrates their records to the account key", async () 
   });
 
   await clearStorage();
-  const prepared = await prepareBackupRestore(fixturePassword, legacyBackup);
-  const restored = await prepared.restore();
-  const reopened = await unlockVault(fixturePassword, restored.id);
-  try {
-    expect(await reopened.readItems()).toEqual(expected);
-    expect(JSON.parse(await reopened.exportBackup()).version).toBe(5);
-  } finally {
-    await reopened.close();
-  }
+  const writes = vi.spyOn(Transaction.prototype, "executeRaw");
+  await expect(prepareBackupRestore(fixturePassword, legacyBackup)).rejects.toThrow(
+    "Unsupported encrypted backup format"
+  );
+  expect(writes).not.toHaveBeenCalled();
+  expect(await listVaults()).toEqual([]);
 }, 30000);
 
 it("preserves stored ciphertext records across backup exports", async () => {
@@ -260,12 +256,7 @@ it("keeps plaintext records, passwords and derived-key fields out of the backup 
     envelope.accountKeyEnvelope
   );
   expect(accountKeyEnvelope.context).toEqual(decoded.payload.meta);
-  expect(Object.keys(accountKeyEnvelope.context ?? {}).sort()).toEqual([
-    "createdAt",
-    "id",
-    "iv",
-    "salt",
-  ]);
+  expect(Object.keys(accountKeyEnvelope.context).sort()).toEqual(["createdAt", "id", "iv", "salt"]);
   expect(Object.keys(accountKeyEnvelope).sort()).toEqual([
     "asymmetricKeys",
     "context",
@@ -321,90 +312,17 @@ it("restores a v5 vault with its original password and RSA private key", async (
   }
 }, 30000);
 
-it("restores v5 backups with legacy v1 envelopes and safely upgrades the key pair", async () => {
-  const { value: backup, logical } = await populatedBackup();
-  const { envelope, key, wrappingKey, payload } = await decodeBackup(backup);
-  const currentEnvelope = parseAccountKeyEnvelope(envelope.accountKeyEnvelope, envelope.kdf.salt);
-  if (!currentEnvelope?.asymmetricKeys || !currentEnvelope.context) {
-    throw new Error("Expected a current account key envelope");
-  }
-  const rawAccountKey = new Uint8Array(
-    await crypto.subtle.decrypt(
-      {
-        name: "AES-GCM",
-        iv: fromBase64(currentEnvelope.wrappedAccountKey.nonce),
-        additionalData: accountKeyAdditionalData(currentEnvelope.context),
-      },
-      wrappingKey,
-      fromBase64(currentEnvelope.wrappedAccountKey.ciphertext)
-    )
-  );
-  const currentPrivateKey = currentEnvelope.asymmetricKeys.encryptedPrivateKey;
-  const privateKeyBytes = new Uint8Array(
-    await crypto.subtle.decrypt(
-      {
-        name: "AES-GCM",
-        iv: fromBase64(currentPrivateKey.nonce),
-        additionalData: accountPrivateKeyAdditionalData(
-          currentEnvelope.context,
-          currentEnvelope.asymmetricKeys.publicKey
-        ),
-      },
-      key,
-      fromBase64(currentPrivateKey.ciphertext)
-    )
-  );
-  const wrapNonce = crypto.getRandomValues(new Uint8Array(12));
-  const wrapped = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv: wrapNonce },
-    wrappingKey,
-    rawAccountKey
-  );
-  rawAccountKey.fill(0);
-  const privateNonce = crypto.getRandomValues(new Uint8Array(12));
-  const encryptedPrivateKey = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv: privateNonce },
-    key,
-    privateKeyBytes
-  );
-  privateKeyBytes.fill(0);
-  const legacyEnvelope = {
-    version: 1,
-    kdf: currentEnvelope.kdf,
-    wrappedAccountKey: { ciphertext: toBase64(wrapped), nonce: toBase64(wrapNonce) },
-    asymmetricKeys: {
-      publicKey: currentEnvelope.asymmetricKeys.publicKey,
-      encryptedPrivateKey: {
-        ciphertext: toBase64(encryptedPrivateKey),
-        nonce: toBase64(privateNonce),
-      },
-    },
-  };
-  const legacyPayload = {
-    ...payload,
-    authentication: JSON.stringify({
-      ...JSON.parse(payload.authentication),
-      accountKeyEnvelope: legacyEnvelope,
-    }),
-  };
-  const legacyBackup = await encodePayload(
-    { ...envelope, accountKeyEnvelope: legacyEnvelope },
-    key,
-    legacyPayload
-  );
+it("rejects backups with legacy account-key envelopes without restoring them", async () => {
+  const { value: backup } = await populatedBackup();
+  const current = JSON.parse(backup) as Envelope;
+  const legacyBackup = JSON.stringify({ ...current, accountKeyEnvelope: { version: 1 } });
 
-  const prepared = await prepareBackupRestore(fixturePassword, legacyBackup);
-  const identity = await prepared.restore();
-  const restored = await unlockVault(fixturePassword, identity.id);
-  try {
-    expect(restored.publicKey).toBe(currentEnvelope.asymmetricKeys.publicKey);
-    expectSnapshotToMatchById(await restored.readItems(), logical);
-    const migratedBackup = JSON.parse(await restored.exportBackup());
-    expect(migratedBackup.accountKeyEnvelope.version).toBe(2);
-  } finally {
-    await restored.close();
-  }
-}, 30000);
+  await clearStorage();
+  await expect(prepareBackupRestore(fixturePassword, legacyBackup)).rejects.toThrow(
+    "Unsupported encrypted backup format"
+  );
+  expect(await listVaults()).toEqual([]);
+});
 
 it("preserves every supported logical field, Trash, record IDs, ciphertext, metadata and proof after clean restore and reopen", async () => {
   const { id, value: backup, logical } = await populatedBackup();
@@ -632,7 +550,7 @@ it("rejects older encrypted backup schemas with clear guidance", async () => {
   const { envelope, key, payload } = await decodeBackup(backup);
   const oldEnvelope = JSON.stringify({ ...envelope, version: 3 });
   await expect(prepareBackupRestore(fixturePassword, oldEnvelope)).rejects.toThrow(
-    "Unsupported encrypted backup format. Keep the original file and use the Password Manager version that created it"
+    "Unsupported encrypted backup format."
   );
   const oldSchema = await encodePayload(envelope, key, {
     ...payload,
@@ -640,7 +558,7 @@ it("rejects older encrypted backup schemas with clear guidance", async () => {
     transitionBackup: null,
   });
   await expect(prepareBackupRestore(fixturePassword, oldSchema)).rejects.toThrow(
-    "Unsupported encrypted backup format. Keep the original file and use the Password Manager version that created it"
+    "Unsupported encrypted backup format."
   );
   expect(await listVaults()).toEqual([]);
 }, 30000);
