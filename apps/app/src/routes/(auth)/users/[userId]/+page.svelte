@@ -260,7 +260,7 @@
             return;
         }
 
-        if (!confirm(`Revoke consent for ${consent.client_id}?`)) {
+        if (!confirm(`Revoke consent for ${consent.clientId}?`)) {
             return;
         }
 
@@ -378,14 +378,14 @@
                             {#each consents as consent (consent.id)}
                                 <tr>
                                     <td data-label="Client ID">
-                                        {consent.client_id}
+                                        {consent.clientId}
                                     </td>
                                     <td data-label="Scope">{consent.scope}</td>
                                     <td
                                         data-label="Redirect URI"
                                         class="break-all"
                                     >
-                                        {consent.redirect_uri}
+                                        {consent.redirectUri}
                                     </td>
                                     <td data-label="Actions">
                                         <button

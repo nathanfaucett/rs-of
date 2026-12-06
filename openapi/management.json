@@ -1086,21 +1086,6 @@
         ]
       }
     },
-    "/upgrades/storage-catalog": {
-      "post": {
-        "operationId": "upgrade_storage_catalog_permission",
-        "responses": {
-          "204": {
-            "description": "Storage catalog permission upgrade applied"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
     "/users/{user_id}/roles": {
       "get": {
         "operationId": "list_user_roles_across_applications",

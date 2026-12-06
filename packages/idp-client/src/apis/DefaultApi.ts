@@ -14,6 +14,11 @@
 
 import * as runtime from '../runtime.js';
 import {
+    type Application,
+    ApplicationFromJSON,
+    ApplicationToJSON,
+} from '../models/Application.js';
+import {
     type ApplicationRegistration,
     ApplicationRegistrationFromJSON,
     ApplicationRegistrationToJSON,
@@ -93,6 +98,16 @@ import {
     JwksFromJSON,
     JwksToJSON,
 } from '../models/Jwks.js';
+import {
+    type Key,
+    KeyFromJSON,
+    KeyToJSON,
+} from '../models/Key.js';
+import {
+    type OAuth2UserConsent,
+    OAuth2UserConsentFromJSON,
+    OAuth2UserConsentToJSON,
+} from '../models/OAuth2UserConsent.js';
 import {
     type ResetPassword,
     ResetPasswordFromJSON,
@@ -676,11 +691,11 @@ export interface DefaultApiInterface {
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    createApplicationRaw(requestParameters: CreateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+    createApplicationRaw(requestParameters: CreateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Application>>;
 
     /**
      */
-    createApplication(requestParameters: CreateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+    createApplication(requestParameters: CreateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Application>;
 
     /**
      * Creates request options for createUser without sending the request
@@ -823,11 +838,11 @@ export interface DefaultApiInterface {
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    getApplicationRaw(requestParameters: GetApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+    getApplicationRaw(requestParameters: GetApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Application>>;
 
     /**
      */
-    getApplication(requestParameters: GetApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+    getApplication(requestParameters: GetApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Application>;
 
     /**
      * Creates request options for getClient without sending the request
@@ -993,11 +1008,11 @@ export interface DefaultApiInterface {
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    listApplicationsRaw(requestParameters: ListApplicationsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+    listApplicationsRaw(requestParameters: ListApplicationsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<Application>>>;
 
     /**
      */
-    listApplications(requestParameters: ListApplicationsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+    listApplications(requestParameters: ListApplicationsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<Application>>;
 
     /**
      * Creates request options for listClientKeys without sending the request
@@ -1014,11 +1029,11 @@ export interface DefaultApiInterface {
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    listClientKeysRaw(requestParameters: ListClientKeysRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+    listClientKeysRaw(requestParameters: ListClientKeysRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<Key>>>;
 
     /**
      */
-    listClientKeys(requestParameters: ListClientKeysRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+    listClientKeys(requestParameters: ListClientKeysRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<Key>>;
 
     /**
      * Creates request options for listConsents without sending the request
@@ -1039,11 +1054,11 @@ export interface DefaultApiInterface {
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    listConsentsRaw(requestParameters: ListConsentsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+    listConsentsRaw(requestParameters: ListConsentsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<OAuth2UserConsent>>>;
 
     /**
      */
-    listConsents(requestParameters: ListConsentsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+    listConsents(requestParameters: ListConsentsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<OAuth2UserConsent>>;
 
     /**
      * Creates request options for listUsers without sending the request
@@ -1255,11 +1270,11 @@ export interface DefaultApiInterface {
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    rotateClientKeyRaw(requestParameters: RotateClientKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+    rotateClientKeyRaw(requestParameters: RotateClientKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Key>>;
 
     /**
      */
-    rotateClientKey(requestParameters: RotateClientKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+    rotateClientKey(requestParameters: RotateClientKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Key>;
 
     /**
      * Creates request options for rotateClientSecret without sending the request
@@ -1440,11 +1455,11 @@ export interface DefaultApiInterface {
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    updateApplicationRaw(requestParameters: UpdateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+    updateApplicationRaw(requestParameters: UpdateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Application>>;
 
     /**
      */
-    updateApplication(requestParameters: UpdateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+    updateApplication(requestParameters: UpdateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Application>;
 
     /**
      * Creates request options for updateUser without sending the request
@@ -1764,17 +1779,18 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
 
     /**
      */
-    async createApplicationRaw(requestParameters: CreateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+    async createApplicationRaw(requestParameters: CreateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Application>> {
         const requestOptions = await this.createApplicationRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.VoidApiResponse(response);
+        return new runtime.JSONApiResponse(response, (jsonValue) => ApplicationFromJSON(jsonValue));
     }
 
     /**
      */
-    async createApplication(requestParameters: CreateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.createApplicationRaw(requestParameters, initOverrides);
+    async createApplication(requestParameters: CreateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Application> {
+        const response = await this.createApplicationRaw(requestParameters, initOverrides);
+        return await response.value();
     }
 
     /**
@@ -2109,17 +2125,18 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
 
     /**
      */
-    async getApplicationRaw(requestParameters: GetApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+    async getApplicationRaw(requestParameters: GetApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Application>> {
         const requestOptions = await this.getApplicationRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.VoidApiResponse(response);
+        return new runtime.JSONApiResponse(response, (jsonValue) => ApplicationFromJSON(jsonValue));
     }
 
     /**
      */
-    async getApplication(requestParameters: GetApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.getApplicationRaw(requestParameters, initOverrides);
+    async getApplication(requestParameters: GetApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Application> {
+        const response = await this.getApplicationRaw(requestParameters, initOverrides);
+        return await response.value();
     }
 
     /**
@@ -2494,17 +2511,18 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
 
     /**
      */
-    async listApplicationsRaw(requestParameters: ListApplicationsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+    async listApplicationsRaw(requestParameters: ListApplicationsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<Application>>> {
         const requestOptions = await this.listApplicationsRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.VoidApiResponse(response);
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(ApplicationFromJSON));
     }
 
     /**
      */
-    async listApplications(requestParameters: ListApplicationsRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.listApplicationsRaw(requestParameters, initOverrides);
+    async listApplications(requestParameters: ListApplicationsRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<Application>> {
+        const response = await this.listApplicationsRaw(requestParameters, initOverrides);
+        return await response.value();
     }
 
     /**
@@ -2544,17 +2562,18 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
 
     /**
      */
-    async listClientKeysRaw(requestParameters: ListClientKeysRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+    async listClientKeysRaw(requestParameters: ListClientKeysRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<Key>>> {
         const requestOptions = await this.listClientKeysRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.VoidApiResponse(response);
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(KeyFromJSON));
     }
 
     /**
      */
-    async listClientKeys(requestParameters: ListClientKeysRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.listClientKeysRaw(requestParameters, initOverrides);
+    async listClientKeys(requestParameters: ListClientKeysRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<Key>> {
+        const response = await this.listClientKeysRaw(requestParameters, initOverrides);
+        return await response.value();
     }
 
     /**
@@ -2602,17 +2621,18 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
 
     /**
      */
-    async listConsentsRaw(requestParameters: ListConsentsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+    async listConsentsRaw(requestParameters: ListConsentsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<OAuth2UserConsent>>> {
         const requestOptions = await this.listConsentsRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.VoidApiResponse(response);
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(OAuth2UserConsentFromJSON));
     }
 
     /**
      */
-    async listConsents(requestParameters: ListConsentsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.listConsentsRaw(requestParameters, initOverrides);
+    async listConsents(requestParameters: ListConsentsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<OAuth2UserConsent>> {
+        const response = await this.listConsentsRaw(requestParameters, initOverrides);
+        return await response.value();
     }
 
     /**
@@ -3118,17 +3138,18 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
 
     /**
      */
-    async rotateClientKeyRaw(requestParameters: RotateClientKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+    async rotateClientKeyRaw(requestParameters: RotateClientKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Key>> {
         const requestOptions = await this.rotateClientKeyRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.VoidApiResponse(response);
+        return new runtime.JSONApiResponse(response, (jsonValue) => KeyFromJSON(jsonValue));
     }
 
     /**
      */
-    async rotateClientKey(requestParameters: RotateClientKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.rotateClientKeyRaw(requestParameters, initOverrides);
+    async rotateClientKey(requestParameters: RotateClientKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Key> {
+        const response = await this.rotateClientKeyRaw(requestParameters, initOverrides);
+        return await response.value();
     }
 
     /**
@@ -3556,17 +3577,18 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
 
     /**
      */
-    async updateApplicationRaw(requestParameters: UpdateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+    async updateApplicationRaw(requestParameters: UpdateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Application>> {
         const requestOptions = await this.updateApplicationRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.VoidApiResponse(response);
+        return new runtime.JSONApiResponse(response, (jsonValue) => ApplicationFromJSON(jsonValue));
     }
 
     /**
      */
-    async updateApplication(requestParameters: UpdateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.updateApplicationRaw(requestParameters, initOverrides);
+    async updateApplication(requestParameters: UpdateApplicationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Application> {
+        const response = await this.updateApplicationRaw(requestParameters, initOverrides);
+        return await response.value();
     }
 
     /**

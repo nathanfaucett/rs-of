@@ -11,7 +11,6 @@ use super::insert::{db_error, policy_insert, returned_id};
 
 pub const ADMINISTRATOR: &str = "admin";
 pub const MANAGEMENT_APPLICATION_RECEIPT_PREFIX: &str = "management_application=";
-const STORAGE_CATALOG_UPGRADE_PREFIX: &str = "storage_catalog_upgrade=";
 
 const CLIENT_ADMINISTRATION: [IdentityAction; 4] = [
     IdentityAction::ClientsRead,
@@ -55,116 +54,6 @@ pub async fn provision_initial_operator(
         Some(management_application),
     )
     .await
-}
-
-/// Adds Storage catalog visibility to an existing Management `admin` role once.
-///
-/// This is an explicit upgrade operation. A receipt makes retries safe without
-/// restoring a permission revoked after the upgrade.
-///
-/// # Errors
-/// Returns an error if the Application has no existing `admin` role or policy storage fails.
-pub async fn upgrade_storage_catalog_permission(
-    client: &Client,
-    management_application: Id,
-) -> ManagementResult<()> {
-    if management_application.is_nil() || management_application == INSTALLATION_POLICY_ID {
-        return Err(ManagementError::InvalidInput(
-            "upgrade requires the Management Application ID".into(),
-        ));
-    }
-    let mut tx = client.transaction().await.map_err(db_error)?;
-    let name = format!("{STORAGE_CATALOG_UPGRADE_PREFIX}{management_application}");
-    let receipt = execute(
-        &mut tx,
-        "SELECT actions FROM administrator_provisioning WHERE name = $1",
-        QueryParams::Positional(vec![Value::Text(name.clone())]),
-    )
-    .await?;
-    if let Some(row) = receipt.first().and_then(|result| result.rows.first()) {
-        return if matches!(row.values.as_slice(), [Value::Text(actions)] if actions == &management_application.to_string())
-        {
-            tx.rollback().await.map_err(db_error)?;
-            Ok(())
-        } else {
-            tx.rollback().await.map_err(db_error)?;
-            Err(ManagementError::InvalidInput(
-                "conflicted Storage catalog upgrade receipt".into(),
-            ))
-        };
-    }
-    let roles = execute(
-        &mut tx,
-        "SELECT id FROM roles WHERE application_id = $1 AND name = $2",
-        QueryParams::Positional(vec![
-            Value::Uuid(management_application),
-            Value::Text(ADMINISTRATOR.into()),
-        ]),
-    )
-    .await?;
-    let role = roles
-        .first()
-        .and_then(|result| result.rows.first())
-        .and_then(|row| row.values.first())
-        .and_then(|value| match value {
-            Value::Uuid(id) => Some(*id),
-            _ => None,
-        })
-        .ok_or_else(|| ManagementError::InvalidInput("Management admin role not found".into()))?;
-    let permissions = execute(
-        &mut tx,
-        "SELECT id FROM permissions WHERE application_id = $1 AND name = $2",
-        QueryParams::Positional(vec![
-            Value::Uuid(management_application),
-            Value::Text(IdentityAction::StorageCatalogRead.permission().into()),
-        ]),
-    )
-    .await?;
-    let permission = if let Some(id) = permissions
-        .first()
-        .and_then(|result| result.rows.first())
-        .and_then(|row| row.values.first())
-        .and_then(|value| match value {
-            Value::Uuid(id) => Some(*id),
-            _ => None,
-        }) {
-        id
-    } else {
-        let (sql, params) = policy_insert(
-            "permissions",
-            management_application,
-            IdentityAction::StorageCatalogRead.permission(),
-            None,
-            Utc::now().timestamp(),
-        );
-        returned_id(&execute(&mut tx, &sql, params).await?)?
-    };
-    let assigned = execute(
-        &mut tx,
-        "SELECT role_id FROM role_permissions WHERE role_id = $1 AND permission_id = $2",
-        QueryParams::Positional(vec![Value::Uuid(role), Value::Uuid(permission)]),
-    )
-    .await?;
-    if assigned.first().is_none_or(|result| result.rows.is_empty()) {
-        let now = Utc::now().timestamp();
-        execute(
-            &mut tx,
-            "INSERT INTO role_permissions (role_id, permission_id, created_at, updated_at) VALUES ($1, $2, $3, $3)",
-            QueryParams::Positional(vec![Value::Uuid(role), Value::Uuid(permission), Value::Integer(now)]),
-        )
-        .await?;
-    }
-    execute(
-        &mut tx,
-        "INSERT INTO administrator_provisioning (name, user_id, actions) VALUES ($1, $2, $3)",
-        QueryParams::Positional(vec![
-            Value::Text(name),
-            Value::Uuid(Id::from_u128(0)),
-            Value::Text(management_application.to_string()),
-        ]),
-    )
-    .await?;
-    tx.commit().await.map_err(db_error)
 }
 
 async fn provision_administrator(

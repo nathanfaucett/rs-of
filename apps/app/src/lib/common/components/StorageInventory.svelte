@@ -14,7 +14,7 @@
         idpApi,
         ownerAccessToken,
     } from "$lib/common/state/idpClient.svelte";
-    import { managementApi } from "$lib/common/state/managementClient.svelte";
+
     import { getStorageApiUrl } from "$lib/common/state/storageApiUrl.svelte";
     import { Card, Field } from "$lib/ui";
 
@@ -36,8 +36,7 @@
     let unauthorized = $state(false);
     let denied = $state(false);
     let unavailable = $state(false);
-    let upgrading = $state(false);
-    let upgradeFailed = $state(false);
+
     let generation = 0;
     const pageSize = 50;
     const typeLabels = {
@@ -136,19 +135,6 @@
         }
     }
 
-    async function upgradeStorageAccess() {
-        upgrading = true;
-        upgradeFailed = false;
-        try {
-            await managementApi.upgradeStorageCatalogPermission({});
-            await loadInventory();
-        } catch {
-            upgradeFailed = true;
-        } finally {
-            upgrading = false;
-        }
-    }
-
     async function changePage(nextOffset: number) {
         const requestGeneration = ++generation;
         items = [];
@@ -244,23 +230,10 @@
             again.
         </p>
     {:else if denied}
-        <div role="alert">
-            <p>
-                Access denied. Your Management policy does not have Storage
-                inventory access.
-            </p>
-            <button
-                class="btn btn-secondary btn-sm mt-2"
-                type="button"
-                disabled={upgrading}
-                onclick={() => void upgradeStorageAccess()}
-            >
-                {upgrading ? "Upgrading policy…" : "Upgrade Management policy"}
-            </button>
-            {#if upgradeFailed}
-                <p>Policy upgrade failed. Check your Management permissions.</p>
-            {/if}
-        </div>
+        <p role="alert">
+            Access denied. Your Management policy does not have Storage
+            inventory access.
+        </p>
     {:else if unavailable}
         <p role="alert">
             Storage or a required service is unavailable. Try again later.

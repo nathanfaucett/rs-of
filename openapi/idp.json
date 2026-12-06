@@ -4,6 +4,32 @@
       "AccessToken": {
         "type": "string"
       },
+      "Application": {
+        "properties": {
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "description": {
+            "type": ["string", "null"]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": ["id", "name", "uri", "description", "created_at", "updated_at"],
+        "type": "object"
+      },
       "ApplicationRegistration": {
         "properties": {
           "description": {
@@ -581,6 +607,10 @@
         },
         "type": "object"
       },
+      "EntityType": {
+        "enum": ["user", "client"],
+        "type": "string"
+      },
       "ErrorCode": {
         "description": "Standard OAuth 2.0 error codes (RFC 6749 Section 5.2).",
         "enum": [
@@ -892,9 +922,118 @@
         ],
         "type": "string"
       },
+      "Key": {
+        "properties": {
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "derivation_index": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "derivation_path": {
+            "type": "string"
+          },
+          "entity_id": {
+            "type": "string"
+          },
+          "entity_type": {
+            "$ref": "#/components/schemas/EntityType"
+          },
+          "expires_at": {
+            "format": "int64",
+            "type": ["integer", "null"]
+          },
+          "hardened": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": ["string", "null"]
+          },
+          "public_jwk": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JwkPublic"
+              }
+            ]
+          },
+          "revoked_at": {
+            "format": "int64",
+            "type": ["integer", "null"]
+          },
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "parent_id",
+          "entity_type",
+          "entity_id",
+          "derivation_path",
+          "derivation_index",
+          "name",
+          "hardened",
+          "public_jwk",
+          "revoked_at",
+          "expires_at",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "KeyUse": {
         "enum": ["sig", "enc"],
         "type": "string"
+      },
+      "OAuth2UserConsent": {
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "redirect_uri": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "client_id",
+          "redirect_uri",
+          "scope",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
       },
       "OwnerSetupStatus": {
         "properties": {
@@ -1557,6 +1696,16 @@
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Application"
+                  },
+                  "type": "array"
+                }
+              }
+            },
             "description": "Applications"
           }
         },
@@ -1580,6 +1729,13 @@
         },
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Application"
+                }
+              }
+            },
             "description": "Created application"
           }
         },
@@ -1628,6 +1784,13 @@
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Application"
+                }
+              }
+            },
             "description": "Application"
           }
         },
@@ -1661,6 +1824,13 @@
         },
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Application"
+                }
+              }
+            },
             "description": "Updated application"
           }
         },
@@ -1764,6 +1934,16 @@
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Key"
+                  },
+                  "type": "array"
+                }
+              }
+            },
             "description": "Client key metadata"
           }
         },
@@ -1789,6 +1969,13 @@
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Key"
+                }
+              }
+            },
             "description": "Rotated client signing key metadata"
           }
         },
@@ -2984,6 +3171,16 @@
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OAuth2UserConsent"
+                  },
+                  "type": "array"
+                }
+              }
+            },
             "description": "Consents"
           }
         },

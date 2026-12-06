@@ -18,13 +18,17 @@ use crate::idp::contract::jwk_public_parameters::JwkPublicParameters;
 use crate::idp::contract::jws_algorithm::JwsAlgorithm;
 use crate::idp::contract::key_use::KeyUse;
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct Key {
+    #[cfg_attr(feature = "utoipa", schema(value_type = String))]
     pub id: Id,
 
+    #[cfg_attr(feature = "utoipa", schema(value_type = Option<String>, required))]
     pub parent_id: Option<Id>,
 
     #[serde(with = "super::sql_enum::entity_type")]
     pub entity_type: EntityType,
+    #[cfg_attr(feature = "utoipa", schema(value_type = String))]
     pub entity_id: Id,
 
     #[serde(deserialize_with = "crate::idp::model::none_to_default::none_to_default")]
@@ -32,16 +36,21 @@ pub struct Key {
     pub derivation_index: u32,
     pub name: String,
     pub hardened: bool,
+    #[cfg_attr(feature = "utoipa", schema(required))]
     pub public_jwk: Option<JwkPublic>,
 
     #[serde(with = "chrono::serde::ts_seconds_option")]
+    #[cfg_attr(feature = "utoipa", schema(value_type = Option<i64>, required))]
     pub revoked_at: Option<DateTime<Utc>>,
     #[serde(with = "chrono::serde::ts_seconds_option")]
+    #[cfg_attr(feature = "utoipa", schema(value_type = Option<i64>, required))]
     pub expires_at: Option<DateTime<Utc>>,
 
     #[serde(with = "chrono::serde::ts_seconds")]
+    #[cfg_attr(feature = "utoipa", schema(value_type = i64))]
     pub created_at: DateTime<Utc>,
     #[serde(with = "chrono::serde::ts_seconds")]
+    #[cfg_attr(feature = "utoipa", schema(value_type = i64))]
     pub updated_at: DateTime<Utc>,
 }
 
