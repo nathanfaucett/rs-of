@@ -221,7 +221,7 @@
                                 {application.description ?? "-"}
                             </td>
                             <td data-label="Updated">
-                                {formatTimestamp(application.updated_at)}
+                                {formatTimestamp(application.updatedAt)}
                             </td>
                         </tr>
                     {/each}

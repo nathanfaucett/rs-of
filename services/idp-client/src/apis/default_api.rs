@@ -745,7 +745,7 @@ pub async fn authorize_query(
 pub async fn create_application(
     configuration: &configuration::Configuration,
     params: CreateApplicationParams,
-) -> Result<(), Error<CreateApplicationError>> {
+) -> Result<models::Application, Error<CreateApplicationError>> {
     let uri_str = format!("{}/applications", configuration.base_path);
     let mut req_builder = configuration
         .client
@@ -764,11 +764,28 @@ pub async fn create_application(
     let resp = configuration.client.execute(req).await?;
 
     let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
 
     if status.as_u16() == 200 {
-        Ok(())
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => Err(Error::from(serde_json::Error::custom(
+                "Received `text/plain` content type response that cannot be converted to `models::Application`",
+            ))),
+            ContentType::Unsupported(unknown_type) => {
+                Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::Application`"
+                ))))
+            }
+        }
     } else {
-        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
         let entity: Option<CreateApplicationError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
@@ -1051,7 +1068,7 @@ pub async fn device_verify(
 pub async fn get_application(
     configuration: &configuration::Configuration,
     params: GetApplicationParams,
-) -> Result<(), Error<GetApplicationError>> {
+) -> Result<models::Application, Error<GetApplicationError>> {
     let uri_str = format!(
         "{}/applications/{application_id}",
         configuration.base_path,
@@ -1071,11 +1088,28 @@ pub async fn get_application(
     let resp = configuration.client.execute(req).await?;
 
     let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
 
     if status.as_u16() == 200 {
-        Ok(())
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => Err(Error::from(serde_json::Error::custom(
+                "Received `text/plain` content type response that cannot be converted to `models::Application`",
+            ))),
+            ContentType::Unsupported(unknown_type) => {
+                Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::Application`"
+                ))))
+            }
+        }
     } else {
-        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
         let entity: Option<GetApplicationError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
@@ -1471,7 +1505,7 @@ pub async fn list_application_clients(
 pub async fn list_applications(
     configuration: &configuration::Configuration,
     params: ListApplicationsParams,
-) -> Result<(), Error<ListApplicationsError>> {
+) -> Result<Vec<models::Application>, Error<ListApplicationsError>> {
     let uri_str = format!("{}/applications", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
@@ -1493,11 +1527,28 @@ pub async fn list_applications(
     let resp = configuration.client.execute(req).await?;
 
     let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
 
     if status.as_u16() == 200 {
-        Ok(())
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => Err(Error::from(serde_json::Error::custom(
+                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::Application&gt;`",
+            ))),
+            ContentType::Unsupported(unknown_type) => {
+                Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::Application&gt;`"
+                ))))
+            }
+        }
     } else {
-        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
         let entity: Option<ListApplicationsError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
@@ -1512,7 +1563,7 @@ pub async fn list_applications(
 pub async fn list_client_keys(
     configuration: &configuration::Configuration,
     params: ListClientKeysParams,
-) -> Result<(), Error<ListClientKeysError>> {
+) -> Result<Vec<models::Key>, Error<ListClientKeysError>> {
     let uri_str = format!(
         "{}/clients/{client_id}/keys",
         configuration.base_path,
@@ -1532,11 +1583,28 @@ pub async fn list_client_keys(
     let resp = configuration.client.execute(req).await?;
 
     let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
 
     if status.as_u16() == 200 {
-        Ok(())
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => Err(Error::from(serde_json::Error::custom(
+                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::Key&gt;`",
+            ))),
+            ContentType::Unsupported(unknown_type) => {
+                Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::Key&gt;`"
+                ))))
+            }
+        }
     } else {
-        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
         let entity: Option<ListClientKeysError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
@@ -1551,7 +1619,7 @@ pub async fn list_client_keys(
 pub async fn list_consents(
     configuration: &configuration::Configuration,
     params: ListConsentsParams,
-) -> Result<(), Error<ListConsentsError>> {
+) -> Result<Vec<models::OAuth2UserConsent>, Error<ListConsentsError>> {
     let uri_str = format!(
         "{}/users/{user_id}/consents",
         configuration.base_path,
@@ -1577,11 +1645,28 @@ pub async fn list_consents(
     let resp = configuration.client.execute(req).await?;
 
     let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
 
     if status.as_u16() == 200 {
-        Ok(())
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => Err(Error::from(serde_json::Error::custom(
+                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::OAuth2UserConsent&gt;`",
+            ))),
+            ContentType::Unsupported(unknown_type) => {
+                Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::OAuth2UserConsent&gt;`"
+                ))))
+            }
+        }
     } else {
-        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
         let entity: Option<ListConsentsError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
@@ -2011,7 +2096,7 @@ pub async fn revoke_consent(
 pub async fn rotate_client_key(
     configuration: &configuration::Configuration,
     params: RotateClientKeyParams,
-) -> Result<(), Error<RotateClientKeyError>> {
+) -> Result<models::Key, Error<RotateClientKeyError>> {
     let uri_str = format!(
         "{}/clients/{client_id}/keys/rotate",
         configuration.base_path,
@@ -2033,11 +2118,28 @@ pub async fn rotate_client_key(
     let resp = configuration.client.execute(req).await?;
 
     let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
 
     if status.as_u16() == 200 {
-        Ok(())
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => Err(Error::from(serde_json::Error::custom(
+                "Received `text/plain` content type response that cannot be converted to `models::Key`",
+            ))),
+            ContentType::Unsupported(unknown_type) => {
+                Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::Key`"
+                ))))
+            }
+        }
     } else {
-        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
         let entity: Option<RotateClientKeyError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
@@ -2386,7 +2488,7 @@ pub async fn token(
 pub async fn update_application(
     configuration: &configuration::Configuration,
     params: UpdateApplicationParams,
-) -> Result<(), Error<UpdateApplicationError>> {
+) -> Result<models::Application, Error<UpdateApplicationError>> {
     let uri_str = format!(
         "{}/applications/{application_id}",
         configuration.base_path,
@@ -2407,11 +2509,28 @@ pub async fn update_application(
     let resp = configuration.client.execute(req).await?;
 
     let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
 
     if status.as_u16() == 200 {
-        Ok(())
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => Err(Error::from(serde_json::Error::custom(
+                "Received `text/plain` content type response that cannot be converted to `models::Application`",
+            ))),
+            ContentType::Unsupported(unknown_type) => {
+                Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::Application`"
+                ))))
+            }
+        }
     } else {
-        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
         let entity: Option<UpdateApplicationError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,

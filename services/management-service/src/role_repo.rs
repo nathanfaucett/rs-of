@@ -9,11 +9,6 @@ use of_model::idp::model::role::Role;
 use of_model::management_error::ManagementResult;
 
 pub trait RoleRepo {
-    fn upgrade_storage_catalog_permission(
-        &self,
-        management_application: Id,
-    ) -> impl Future<Output = ManagementResult<()>>;
-
     fn installation_policy_application(&self) -> impl Future<Output = ManagementResult<Id>>;
 
     fn list_roles(

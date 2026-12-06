@@ -79,7 +79,7 @@ async fn require_empty_client_list_read(
 }
 
 #[utoipa::path(get, path = "/applications", params(Page),
-    responses((status = 200, description = "Applications")), security(("authorization" = [])))]
+    responses((status = 200, description = "Applications", body = [Application])), security(("authorization" = [])))]
 pub(crate) async fn list_applications(
     State(state): State<RouterState>,
     actor: StandardAuthorization,
@@ -130,7 +130,7 @@ pub(crate) async fn list_application_clients(
 }
 
 #[utoipa::path(post, path = "/applications", request_body = ApplicationRegistration,
-    responses((status = 200, description = "Created application")), security(("authorization" = [])))]
+    responses((status = 200, description = "Created application", body = Application)), security(("authorization" = [])))]
 pub(crate) async fn create_application(
     State(state): State<RouterState>,
     actor: StandardAuthorization,
@@ -156,7 +156,7 @@ pub(crate) async fn create_application(
 }
 
 #[utoipa::path(get, path = "/applications/{application_id}", params(("application_id" = String, Path)),
-    responses((status = 200, description = "Application")), security(("authorization" = [])))]
+    responses((status = 200, description = "Application", body = Application)), security(("authorization" = [])))]
 pub(crate) async fn get_application(
     State(state): State<RouterState>,
     Path(id): Path<Id>,
@@ -173,7 +173,7 @@ pub(crate) async fn get_application(
 }
 
 #[utoipa::path(put, path = "/applications/{application_id}", params(("application_id" = String, Path)),
-    request_body = ApplicationRegistration, responses((status = 200, description = "Updated application")), security(("authorization" = [])))]
+    request_body = ApplicationRegistration, responses((status = 200, description = "Updated application", body = Application)), security(("authorization" = [])))]
 pub(crate) async fn update_application(
     State(state): State<RouterState>,
     Path(id): Path<Id>,
@@ -385,7 +385,7 @@ pub(crate) async fn set_user_blocked(
 }
 
 #[utoipa::path(get, path = "/users/{user_id}/consents", params(("user_id" = String, Path), Page),
-    responses((status = 200, description = "Consents")), security(("authorization" = [])))]
+    responses((status = 200, description = "Consents", body = [OAuth2UserConsent])), security(("authorization" = [])))]
 pub(crate) async fn list_consents(
     State(state): State<RouterState>,
     Path(user_id): Path<Id>,
@@ -429,7 +429,7 @@ pub(crate) async fn revoke_consent(
 }
 
 #[utoipa::path(post, path = "/clients/{client_id}/keys/rotate", params(("client_id" = String, Path)),
-    responses((status = 200, description = "Rotated client signing key metadata")), security(("authorization" = [])))]
+    responses((status = 200, description = "Rotated client signing key metadata", body = Key)), security(("authorization" = [])))]
 pub(crate) async fn rotate_client_key(
     State(state): State<RouterState>,
     Path(client_id): Path<String>,
@@ -469,7 +469,7 @@ pub(crate) async fn revoke_client_keys(
 }
 
 #[utoipa::path(get, path = "/clients/{client_id}/keys", params(("client_id" = String, Path)),
-    responses((status = 200, description = "Client key metadata")), security(("authorization" = [])))]
+    responses((status = 200, description = "Client key metadata", body = [Key])), security(("authorization" = [])))]
 pub(crate) async fn list_client_keys(
     State(state): State<RouterState>,
     Path(client_id): Path<String>,
