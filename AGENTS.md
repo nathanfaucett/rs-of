@@ -11,6 +11,10 @@ Read in this order before planning:
 
 Do not present target architecture as current behavior. Generated OpenAPI and current source establish implemented contracts. Stable documentation must not link to `.scratch` or `.tmp`.
 
+## Compatibility
+
+This project is unreleased. Break APIs freely. Do not add migrations, versioning, compatibility shims, legacy paths, or dual implementations. Delete and rewrite instead of preserving old behavior.
+
 ## Agent skills
 
 ### Issue tracker
