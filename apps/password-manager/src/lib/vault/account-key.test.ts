@@ -1,27 +1,40 @@
 // @vitest-environment playwright
 
-import { Transaction } from "@ofsdk/sql";
-import { afterEach, expect, it, vi } from "vitest";
+import { Database } from "@ofsdk/sql";
+import { afterEach, expect, it } from "vitest";
 import { clearStorage, secureNote } from "../../test/utils";
-import { decryptLockSettings, encryptLockSettings } from "./lock";
 import {
   accountKeyAdditionalData,
-  accountPrivateKeyAdditionalData,
   createAuthentication,
-  decrypt,
   deriveKey,
   encrypt,
   fromBase64,
   toBase64,
-  unwrapAccountKey,
 } from "./storage/crypto";
-import { openSharedDatabase } from "./storage/shared-database";
+import { openSharedDatabase, SHARED_DB_NAME } from "./storage/shared-database";
 import { dbParam, parseText, validateVaultDatabase } from "./storage/vault-format";
 import { createVault, unlockVault } from "./vault";
 
 afterEach(async () => {
   await clearStorage();
 });
+
+async function persistedState() {
+  const database = await Database.open(SHARED_DB_NAME);
+  const client = database.client();
+  try {
+    return {
+      vaults: await client.executeRaw("SELECT * FROM vaults ORDER BY id"),
+      secrets: await client.executeRaw("SELECT * FROM secrets ORDER BY id"),
+      folders: await client.executeRaw("SELECT * FROM folders ORDER BY id"),
+      lockSettings: await client.executeRaw("SELECT * FROM lock_settings ORDER BY vault_id"),
+      revision: Array.from(await database.historyRevision()),
+    };
+  } finally {
+    client.close();
+    database.close();
+  }
+}
 
 it("persists and unlocks a versioned account key envelope", async () => {
   const password = "account-key-test-password";
@@ -118,309 +131,57 @@ it("keeps persisted state unchanged when a new account envelope gets a wrong pas
   expect(await snapshot()).toEqual(before);
 }, 30000);
 
-it("atomically migrates legacy v2 records to the account key after correct unlock", async () => {
-  const password = "legacy-v2-password";
-  const vault = await createVault(password, "Legacy v2 test");
+it("refuses a vault without current account-key authentication without changing its data", async () => {
+  const password = "legacy-auth-password";
+  const vault = await createVault(password, "Unsupported vault");
   const id = vault.id;
-  const secret = secureNote("Legacy record");
-  const item = await vault.encryptAndStore(secret);
-  const folder = await vault.createFolder("Legacy folder");
-  await vault.saveLockSettings({ timeoutMinutes: 15 });
+  const plaintext = secureNote("Legacy encrypted record");
+  const secret = await vault.encryptAndStore(plaintext);
   await vault.close();
 
-  const database = await openSharedDatabase();
+  const database = await Database.open(SHARED_DB_NAME);
   const client = database.client();
   try {
-    const [metadata] = await client.execute(
+    const [row] = await client.execute(
       "SELECT salt, authentication FROM vaults WHERE id = ?",
-      (row) => ({ salt: parseText(row, "salt"), authentication: parseText(row, "authentication") }),
+      (result) => ({
+        salt: parseText(result, "salt"),
+        authentication: parseText(result, "authentication"),
+      }),
       [dbParam(id)]
     );
-    if (!metadata) throw new Error("Missing legacy fixture vault");
-    const wrappingKey = await deriveKey(password, fromBase64(metadata.salt));
-    const authentication = JSON.parse(metadata.authentication) as Record<string, unknown>;
-    const legacyAuthentication = Object.fromEntries(
-      Object.entries(authentication).filter(([field]) => field !== "accountKeyEnvelope")
-    );
+    if (!row) throw new Error("Missing created vault");
+    const proof = JSON.parse(row.authentication);
+    proof.accountKeyEnvelope = undefined;
+    const wrappingKey = await deriveKey(password, fromBase64(row.salt));
+    const legacyCiphertext = await encrypt(wrappingKey, plaintext);
     await client.executeRaw("UPDATE vaults SET authentication = ? WHERE id = ?", [
-      dbParam(JSON.stringify(legacyAuthentication)),
+      dbParam(JSON.stringify(proof)),
       dbParam(id),
     ]);
-    for (const [table, record] of [
-      ["secrets", JSON.parse(secret)],
-      ["folders", folder],
-    ] as const) {
-      const encrypted = await encrypt(wrappingKey, JSON.stringify(record));
-      await client.executeRaw(
-        `UPDATE ${table} SET ciphertext = ?, nonce = ? WHERE id = ? AND vault_id = ?`,
-        [dbParam(encrypted.ciphertext), dbParam(encrypted.nonce), dbParam(record.id), dbParam(id)]
-      );
-    }
-    const encryptedSettings = JSON.parse(
-      await encryptLockSettings(wrappingKey, id, { timeoutMinutes: 15 })
-    );
-    await client.executeRaw(
-      "UPDATE lock_settings SET ciphertext = ?, nonce = ? WHERE vault_id = ?",
-      [dbParam(encryptedSettings.ciphertext), dbParam(encryptedSettings.nonce), dbParam(id)]
-    );
-  } finally {
-    client.close();
-    database.close();
-  }
-
-  async function persistedState() {
-    const opened = await openSharedDatabase();
-    const reader = opened.client();
-    try {
-      return {
-        vaults: await reader.executeRaw("SELECT * FROM vaults ORDER BY id"),
-        secrets: await reader.executeRaw("SELECT * FROM secrets ORDER BY id"),
-        folders: await reader.executeRaw("SELECT * FROM folders ORDER BY id"),
-        lockSettings: await reader.executeRaw("SELECT * FROM lock_settings ORDER BY vault_id"),
-        revision: Array.from(await opened.historyRevision()),
-      };
-    } finally {
-      reader.close();
-      opened.close();
-    }
-  }
-
-  const before = await persistedState();
-  await expect(unlockVault("wrong-legacy-password", id)).rejects.toThrow("Wrong password");
-  expect(await persistedState()).toEqual(before);
-
-  type ExecuteRawParams = Parameters<Transaction["executeRaw"]>[1];
-  const original = Transaction.prototype.executeRaw;
-  const failedMigration = vi
-    .spyOn(Transaction.prototype, "executeRaw")
-    .mockImplementation(async function (
-      this: Transaction,
-      sql: string,
-      ...args: [params?: ExecuteRawParams]
-    ) {
-      if (sql.includes("UPDATE folders")) {
-        throw new DOMException("Storage denied", "QuotaExceededError");
-      }
-      return original.call(this, sql, ...args);
-    });
-  await expect(unlockVault(password, id)).rejects.toThrow();
-  failedMigration.mockRestore();
-  expect(await persistedState()).toEqual(before);
-
-  const reopened = await unlockVault(password, id);
-  try {
-    expect((await reopened.loadSecrets())[0]?.name).toBe("Legacy record");
-    expect(await reopened.loadFolders()).toEqual([folder]);
-    expect(await reopened.loadLockSettings()).toEqual({ timeoutMinutes: 15 });
-
-    const opened = await openSharedDatabase();
-    const reader = opened.client();
-    try {
-      const [metadata] = await reader.execute(
-        "SELECT salt, authentication FROM vaults WHERE id = ?",
-        (row) => ({
-          salt: parseText(row, "salt"),
-          authentication: parseText(row, "authentication"),
-        }),
-        [dbParam(id)]
-      );
-      if (!metadata) throw new Error("Missing migrated vault");
-      const wrappingKey = await deriveKey(password, fromBase64(metadata.salt));
-      const envelope = JSON.parse(metadata.authentication).accountKeyEnvelope;
-      expect(envelope).toBeDefined();
-      const accountKey = await unwrapAccountKey(wrappingKey, envelope);
-      const secrets = await reader.execute(
-        "SELECT ciphertext, nonce FROM secrets WHERE vault_id = ?",
-        (row) => ({ ciphertext: parseText(row, "ciphertext"), nonce: parseText(row, "nonce") }),
-        [dbParam(id)]
-      );
-      const folders = await reader.execute(
-        "SELECT ciphertext, nonce FROM folders WHERE vault_id = ?",
-        (row) => ({ ciphertext: parseText(row, "ciphertext"), nonce: parseText(row, "nonce") }),
-        [dbParam(id)]
-      );
-      const settings = await reader.execute(
-        "SELECT ciphertext, nonce FROM lock_settings WHERE vault_id = ?",
-        (row) => ({ ciphertext: parseText(row, "ciphertext"), nonce: parseText(row, "nonce") }),
-        [dbParam(id)]
-      );
-      const secretRow = secrets[0];
-      const folderRow = folders[0];
-      const settingsRow = settings[0];
-      if (!secretRow || !folderRow || !settingsRow) {
-        throw new Error("Missing migrated encrypted records.");
-      }
-      expect(JSON.parse(await decrypt(accountKey, secretRow.ciphertext, secretRow.nonce))).toEqual(
-        item
-      );
-      expect(JSON.parse(await decrypt(accountKey, folderRow.ciphertext, folderRow.nonce))).toEqual(
-        folder
-      );
-      expect(await decryptLockSettings(accountKey, id, JSON.stringify(settingsRow))).toEqual({
-        timeoutMinutes: 15,
-      });
-      const nonces = [secretRow.nonce, folderRow.nonce, settingsRow.nonce];
-      expect(nonces.map((nonce) => fromBase64(nonce).byteLength)).toEqual([12, 12, 12]);
-      expect(new Set(nonces).size).toBe(nonces.length);
-      await expect(decrypt(wrappingKey, secretRow.ciphertext, secretRow.nonce)).rejects.toThrow();
-      await expect(decrypt(wrappingKey, folderRow.ciphertext, folderRow.nonce)).rejects.toThrow();
-      await expect(
-        decryptLockSettings(wrappingKey, id, JSON.stringify(settingsRow))
-      ).rejects.toThrow();
-
-      const addedSecret = await reopened.encryptAndStore(secureNote("Account-key write"));
-      const addedFolder = await reopened.createFolder("Account-key folder");
-      await reopened.saveLockSettings({ timeoutMinutes: 30 });
-      const [writtenSecret] = await reader.execute(
-        "SELECT ciphertext, nonce FROM secrets WHERE id = ?",
-        (row) => ({ ciphertext: parseText(row, "ciphertext"), nonce: parseText(row, "nonce") }),
-        [dbParam(addedSecret.id)]
-      );
-      const [writtenFolder] = await reader.execute(
-        "SELECT ciphertext, nonce FROM folders WHERE id = ?",
-        (row) => ({ ciphertext: parseText(row, "ciphertext"), nonce: parseText(row, "nonce") }),
-        [dbParam(addedFolder.id)]
-      );
-      const [writtenSettings] = await reader.execute(
-        "SELECT ciphertext, nonce FROM lock_settings WHERE vault_id = ?",
-        (row) => ({ ciphertext: parseText(row, "ciphertext"), nonce: parseText(row, "nonce") }),
-        [dbParam(id)]
-      );
-      if (!writtenSecret || !writtenFolder || !writtenSettings) {
-        throw new Error("Missing account-key encrypted records.");
-      }
-      expect(
-        JSON.parse(await decrypt(accountKey, writtenSecret.ciphertext, writtenSecret.nonce))
-      ).toMatchObject({ id: addedSecret.id, name: addedSecret.name });
-      expect(
-        JSON.parse(await decrypt(accountKey, writtenFolder.ciphertext, writtenFolder.nonce))
-      ).toEqual(addedFolder);
-      expect(await decryptLockSettings(accountKey, id, JSON.stringify(writtenSettings))).toEqual({
-        timeoutMinutes: 30,
-      });
-      await expect(
-        decrypt(wrappingKey, writtenSecret.ciphertext, writtenSecret.nonce)
-      ).rejects.toThrow();
-      await expect(
-        decrypt(wrappingKey, writtenFolder.ciphertext, writtenFolder.nonce)
-      ).rejects.toThrow();
-      await expect(
-        decryptLockSettings(wrappingKey, id, JSON.stringify(writtenSettings))
-      ).rejects.toThrow();
-    } finally {
-      reader.close();
-      opened.close();
-    }
-  } finally {
-    await reopened.close();
-  }
-}, 30000);
-
-it("leaves legacy rows unchanged when their decrypted secret is invalid", async () => {
-  const password = "invalid-legacy-snapshot-password";
-  const vault = await createVault(password, "Invalid legacy snapshot");
-  const id = vault.id;
-  const plaintext = secureNote("Legacy record");
-  await vault.encryptAndStore(plaintext);
-  await vault.close();
-  const secret = JSON.parse(plaintext) as Record<string, unknown> & { name?: unknown };
-  secret.name = "";
-
-  const database = await openSharedDatabase();
-  const client = database.client();
-  try {
-    const [metadata] = await client.execute(
-      "SELECT salt, authentication FROM vaults WHERE id = ?",
-      (row) => ({ salt: parseText(row, "salt"), authentication: parseText(row, "authentication") }),
-      [dbParam(id)]
-    );
-    if (!metadata) throw new Error("Missing invalid legacy fixture vault");
-    const wrappingKey = await deriveKey(password, fromBase64(metadata.salt));
-    const authentication = JSON.parse(metadata.authentication) as Record<string, unknown> & {
-      accountKeyEnvelope?: unknown;
-    };
-    authentication.accountKeyEnvelope = undefined;
-    const encrypted = await encrypt(wrappingKey, JSON.stringify(secret));
-    await client.executeRaw("UPDATE vaults SET authentication = ? WHERE id = ?", [
-      dbParam(JSON.stringify(authentication)),
-      dbParam(id),
-    ]);
-    await client.executeRaw("UPDATE secrets SET ciphertext = ?, nonce = ? WHERE vault_id = ?", [
-      dbParam(encrypted.ciphertext),
-      dbParam(encrypted.nonce),
-      dbParam(id),
-    ]);
-  } finally {
-    client.close();
-    database.close();
-  }
-
-  async function persistedState() {
-    const opened = await openSharedDatabase();
-    const reader = opened.client();
-    try {
-      return {
-        vaults: await reader.executeRaw("SELECT * FROM vaults ORDER BY id"),
-        secrets: await reader.executeRaw("SELECT * FROM secrets ORDER BY id"),
-        folders: await reader.executeRaw("SELECT * FROM folders ORDER BY id"),
-        lockSettings: await reader.executeRaw("SELECT * FROM lock_settings ORDER BY vault_id"),
-        revision: Array.from(await opened.historyRevision()),
-      };
-    } finally {
-      reader.close();
-      opened.close();
-    }
-  }
-
-  const before = await persistedState();
-  await expect(unlockVault(password, id)).rejects.toThrow();
-  expect(await persistedState()).toEqual(before);
-}, 30000);
-
-it("migrates transitional ciphertext when an earlier unlock already stored an account envelope", async () => {
-  const password = "transitional-v2-password";
-  const vault = await createVault(password, "Transitional v2 test");
-  const id = vault.id;
-  const secret = secureNote("Transitional record");
-  const expected = await vault.encryptAndStore(secret);
-  await vault.close();
-
-  const database = await openSharedDatabase();
-  const client = database.client();
-  try {
-    const [metadata] = await client.execute(
-      "SELECT salt FROM vaults WHERE id = ?",
-      (row) => parseText(row, "salt"),
-      [dbParam(id)]
-    );
-    if (!metadata) throw new Error("Missing transitional fixture vault");
-    const wrappingKey = await deriveKey(password, fromBase64(metadata));
-    const legacyCiphertext = await encrypt(wrappingKey, JSON.stringify(expected));
     await client.executeRaw("UPDATE secrets SET ciphertext = ?, nonce = ? WHERE id = ?", [
       dbParam(legacyCiphertext.ciphertext),
       dbParam(legacyCiphertext.nonce),
-      dbParam(expected.id),
+      dbParam(secret.id),
     ]);
   } finally {
     client.close();
     database.close();
   }
 
-  const reopened = await unlockVault(password, id);
-  try {
-    expect(await reopened.loadSecrets()).toEqual([expected]);
-  } finally {
-    await reopened.close();
-  }
-}, 30000);
+  const before = await persistedState();
+  await expect(unlockVault(password, id)).rejects.toThrow(/unsupported.*vault format/i);
+  expect(await persistedState()).toEqual(before);
+});
 
-it("adds an asymmetric key pair when unlocking a legacy envelope without one", async () => {
-  const password = "account-key-upgrade-password";
-  const vault = await createVault(password, "Missing asymmetric key test");
+it("refuses a legacy account-key envelope without changing its data", async () => {
+  const password = "legacy-envelope-password";
+  const vault = await createVault(password, "Legacy envelope");
   const id = vault.id;
+  await vault.encryptAndStore(secureNote("Current encrypted record"));
   await vault.close();
 
-  const database = await openSharedDatabase();
+  const database = await Database.open(SHARED_DB_NAME);
   const client = database.client();
   try {
     const [row] = await client.execute(
@@ -436,18 +197,18 @@ it("adds an asymmetric key pair when unlocking a legacy envelope without one", a
     );
     if (!row) throw new Error("Missing created vault");
     const meta = { id: row.id, salt: row.salt, iv: row.iv, createdAt: row.createdAt };
-    const authentication = JSON.parse(row.authentication);
-    const currentEnvelope = authentication.accountKeyEnvelope;
+    const proof = JSON.parse(row.authentication);
+    const envelope = proof.accountKeyEnvelope;
     const wrappingKey = await deriveKey(password, fromBase64(row.salt));
     const rawAccountKey = new Uint8Array(
       await crypto.subtle.decrypt(
         {
           name: "AES-GCM",
-          iv: fromBase64(currentEnvelope.wrappedAccountKey.nonce),
+          iv: fromBase64(envelope.wrappedAccountKey.nonce),
           additionalData: accountKeyAdditionalData(meta),
         },
         wrappingKey,
-        fromBase64(currentEnvelope.wrappedAccountKey.ciphertext)
+        fromBase64(envelope.wrappedAccountKey.ciphertext)
       )
     );
     try {
@@ -457,13 +218,13 @@ it("adds an asymmetric key pair when unlocking a legacy envelope without one", a
         wrappingKey,
         rawAccountKey
       );
-      authentication.accountKeyEnvelope = {
+      proof.accountKeyEnvelope = {
         version: 1,
-        kdf: currentEnvelope.kdf,
+        kdf: envelope.kdf,
         wrappedAccountKey: { ciphertext: toBase64(ciphertext), nonce: toBase64(nonce) },
       };
       await client.executeRaw("UPDATE vaults SET authentication = ? WHERE id = ?", [
-        dbParam(JSON.stringify(authentication)),
+        dbParam(JSON.stringify(proof)),
         dbParam(id),
       ]);
     } finally {
@@ -474,199 +235,10 @@ it("adds an asymmetric key pair when unlocking a legacy envelope without one", a
     database.close();
   }
 
-  const reopened = await unlockVault(password, id);
-  try {
-    const encodedPublicKey = reopened.publicKey;
-    if (!encodedPublicKey) throw new Error("Expected the generated account public key");
-    const publicKey = await crypto.subtle.importKey(
-      "spki",
-      fromBase64(encodedPublicKey),
-      { name: "RSA-OAEP", hash: "SHA-256" },
-      false,
-      ["encrypt"]
-    );
-    const ciphertext = await crypto.subtle.encrypt(
-      { name: "RSA-OAEP" },
-      publicKey,
-      new TextEncoder().encode("upgraded account private key")
-    );
-    const decrypted = await reopened.decryptWithPrivateKey(ciphertext);
-    expect(new TextDecoder().decode(decrypted)).toBe("upgraded account private key");
-  } finally {
-    await reopened.close();
-  }
-
-  const updatedDatabase = await openSharedDatabase();
-  const updatedClient = updatedDatabase.client();
-  try {
-    const [value] = await updatedClient.execute(
-      "SELECT authentication FROM vaults WHERE id = ?",
-      (row) => parseText(row, "authentication"),
-      [dbParam(id)]
-    );
-    if (!value) throw new Error("Missing upgraded vault");
-    const envelope = JSON.parse(value).accountKeyEnvelope;
-    expect(envelope.version).toBe(2);
-    expect(envelope.asymmetricKeys).toBeDefined();
-  } finally {
-    updatedClient.close();
-    updatedDatabase.close();
-  }
-}, 30000);
-
-it("migrates a legacy v1 envelope and preserves its AccountKey and RSA pair", async () => {
-  const password = "legacy-envelope-migration-password";
-  const vault = await createVault(password, "Legacy envelope migration");
-  const id = vault.id;
-  await vault.encryptAndStore(secureNote("Legacy record ciphertext"));
-  const publicKey = vault.publicKey;
-  if (!publicKey) throw new Error("Expected the account public key");
-  await vault.close();
-
-  const database = await openSharedDatabase();
-  const client = database.client();
-  try {
-    const [row] = await client.execute(
-      "SELECT id, salt, iv, created_at, authentication FROM vaults WHERE id = ?",
-      (result) => ({
-        id: parseText(result, "id"),
-        salt: parseText(result, "salt"),
-        iv: parseText(result, "iv"),
-        createdAt: parseText(result, "created_at"),
-        authentication: parseText(result, "authentication"),
-      }),
-      [dbParam(id)]
-    );
-    if (!row) throw new Error("Missing created vault");
-    const meta = { id: row.id, salt: row.salt, iv: row.iv, createdAt: row.createdAt };
-    const authentication = JSON.parse(row.authentication);
-    const currentEnvelope = authentication.accountKeyEnvelope;
-    const wrappingKey = await deriveKey(password, fromBase64(row.salt));
-    const rawAccountKey = new Uint8Array(
-      await crypto.subtle.decrypt(
-        {
-          name: "AES-GCM",
-          iv: fromBase64(currentEnvelope.wrappedAccountKey.nonce),
-          additionalData: accountKeyAdditionalData(meta),
-        },
-        wrappingKey,
-        fromBase64(currentEnvelope.wrappedAccountKey.ciphertext)
-      )
-    );
-    const accountKey = await crypto.subtle.importKey(
-      "raw",
-      rawAccountKey,
-      { name: "AES-GCM" },
-      false,
-      ["encrypt", "decrypt"]
-    );
-    const encryptedPrivateKey = currentEnvelope.asymmetricKeys.encryptedPrivateKey;
-    const privateKeyBytes = new Uint8Array(
-      await crypto.subtle.decrypt(
-        {
-          name: "AES-GCM",
-          iv: fromBase64(encryptedPrivateKey.nonce),
-          additionalData: accountPrivateKeyAdditionalData(meta, publicKey),
-        },
-        accountKey,
-        fromBase64(encryptedPrivateKey.ciphertext)
-      )
-    );
-    try {
-      const wrappedNonce = crypto.getRandomValues(new Uint8Array(12));
-      const wrappedCiphertext = await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv: wrappedNonce },
-        wrappingKey,
-        rawAccountKey
-      );
-      const privateNonce = crypto.getRandomValues(new Uint8Array(12));
-      const privateCiphertext = await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv: privateNonce },
-        accountKey,
-        privateKeyBytes
-      );
-      authentication.accountKeyEnvelope = {
-        version: 1,
-        kdf: currentEnvelope.kdf,
-        wrappedAccountKey: {
-          ciphertext: toBase64(wrappedCiphertext),
-          nonce: toBase64(wrappedNonce),
-        },
-        asymmetricKeys: {
-          publicKey,
-          encryptedPrivateKey: {
-            ciphertext: toBase64(privateCiphertext),
-            nonce: toBase64(privateNonce),
-          },
-        },
-      };
-      await client.executeRaw("UPDATE vaults SET authentication = ? WHERE id = ?", [
-        dbParam(JSON.stringify(authentication)),
-        dbParam(id),
-      ]);
-    } finally {
-      rawAccountKey.fill(0);
-      privateKeyBytes.fill(0);
-    }
-  } finally {
-    client.close();
-    database.close();
-  }
-
-  async function snapshot() {
-    const opened = await openSharedDatabase();
-    const reader = opened.client();
-    try {
-      const [authentication] = await reader.execute(
-        "SELECT authentication FROM vaults WHERE id = ?",
-        (row) => parseText(row, "authentication"),
-        [dbParam(id)]
-      );
-      if (!authentication) throw new Error("Missing vault authentication");
-      const secrets = await reader.execute(
-        "SELECT id, ciphertext, nonce FROM secrets WHERE vault_id = ? ORDER BY id",
-        (row) => ({
-          id: parseText(row, "id"),
-          ciphertext: parseText(row, "ciphertext"),
-          nonce: parseText(row, "nonce"),
-        }),
-        [dbParam(id)]
-      );
-      return { authentication, secrets };
-    } finally {
-      reader.close();
-      opened.close();
-    }
-  }
-
-  const before = await snapshot();
-  await expect(unlockVault("incorrect-legacy-password", id)).rejects.toThrow("Wrong password");
-  expect(await snapshot()).toEqual(before);
-  const reopened = await unlockVault(password, id);
-  try {
-    expect(reopened.publicKey).toBe(publicKey);
-    const importedPublicKey = await crypto.subtle.importKey(
-      "spki",
-      fromBase64(publicKey),
-      { name: "RSA-OAEP", hash: "SHA-256" },
-      false,
-      ["encrypt"]
-    );
-    const ciphertext = await crypto.subtle.encrypt(
-      { name: "RSA-OAEP" },
-      importedPublicKey,
-      new TextEncoder().encode("legacy pair remains the same")
-    );
-    const plaintext = await reopened.decryptWithPrivateKey(ciphertext);
-    expect(new TextDecoder().decode(plaintext)).toBe("legacy pair remains the same");
-    expect((await reopened.loadSecrets()).length).toBe(1);
-  } finally {
-    await reopened.close();
-  }
-  const after = await snapshot();
-  expect(after.secrets).toEqual(before.secrets);
-  expect(JSON.parse(after.authentication).accountKeyEnvelope.version).toBe(2);
-}, 30000);
+  const before = await persistedState();
+  await expect(unlockVault(password, id)).rejects.toThrow(/unsupported.*vault format/i);
+  expect(await persistedState()).toEqual(before);
+});
 
 it("rejects unknown asymmetric key envelope fields when opening the database", async () => {
   const vault = await createVault("account-key-test-password", "Strict envelope test");
@@ -696,7 +268,7 @@ it("rejects unknown asymmetric key envelope fields when opening the database", a
   await expect(async () => {
     const opened = await openSharedDatabase();
     opened.close();
-  }).rejects.toThrow("SQL row parser failed");
+  }).rejects.toThrow("Invalid Password Manager account key envelope.");
 }, 30000);
 
 it("rejects a tampered wrapped key when unlocking", async () => {

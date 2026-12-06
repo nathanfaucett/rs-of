@@ -2,7 +2,7 @@ import { Database, type DbValue, type HistoryRecord } from "@ofsdk/sql";
 import * as v from "valibot";
 import { fromBase64, parseAccountKeyEnvelope, validateAccountKeyEnvelope } from "./crypto";
 
-export const VAULT_DATABASE_NAME = "password-manager-v2";
+export const VAULT_DATABASE_NAME = "password-manager";
 
 export const VAULT_SCHEMA = `
 CREATE TABLE IF NOT EXISTS vaults (
@@ -152,23 +152,28 @@ function checkEnvelope({ ciphertext, nonce }: { ciphertext: string; nonce: strin
 export async function validateVaultAccountKeyEnvelopes(database: Database): Promise<void> {
   const client = database.client();
   try {
-    const envelopes = await client.execute("SELECT salt, authentication FROM vaults", (row) => {
-      const salt = parseText(row, "salt");
-      const authentication = parseText(row, "authentication");
+    const vaults = await client.execute("SELECT salt, authentication FROM vaults", (row) => ({
+      salt: parseText(row, "salt"),
+      authentication: parseText(row, "authentication"),
+    }));
+    for (const { salt, authentication } of vaults) {
       let proof: unknown;
       try {
         proof = JSON.parse(authentication);
       } catch {
-        return undefined;
+        throw new Error("Invalid Password Manager vault authentication.");
       }
       const accountKeyEnvelope =
         proof && typeof proof === "object"
           ? (proof as { accountKeyEnvelope?: unknown }).accountKeyEnvelope
           : undefined;
-      return parseAccountKeyEnvelope(accountKeyEnvelope, salt);
-    });
-    for (const envelope of envelopes) {
-      if (envelope) await validateAccountKeyEnvelope(envelope);
+      const envelope = parseAccountKeyEnvelope(accountKeyEnvelope, salt);
+      if (!envelope) {
+        throw new Error(
+          "Unsupported Password Manager vault format. Keep the vault and backup; this app does not migrate older formats."
+        );
+      }
+      await validateAccountKeyEnvelope(envelope);
     }
   } finally {
     client.close();
