@@ -17,11 +17,13 @@
     "format:fix": "biome format --write .",
     "postinstall": "svelte-kit sync",
     "test": "vitest run",
-    "test:offline": "vite build && playwright test --config playwright.offline.config.ts"
+    "test:offline": "vite build && playwright test --config playwright.offline.config.ts",
+    "test:sync": "cargo build --locked -p unified-server && playwright test --config playwright.sync.config.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",
 
+    "@ofsdk/storage-client": "workspace:*",
     "@playwright/test": "^1.64.1",
     "@standard-schema/spec": "^1.1.0",
     "@sveltejs/adapter-static": "^3.0.10",
