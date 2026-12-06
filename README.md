@@ -15,7 +15,7 @@ The repository is migrating to the [accepted target architecture](docs/architect
 | Local encrypted password vault         | Development reference application, not a production password manager                                                                                                            |
 | Shared multi-User Installation Devices | Accepted target; migration is incomplete                                                                                                                                        |
 | Two-Device offline convergence         | Not qualified                                                                                                                                                                   |
-| Browser synchronization                | Not qualified after removal of the brittle real-backend browser suite; broader browser support remains incomplete                                                               |
+| Browser synchronization                | Real-backend Chromium acceptance covers encrypted upload/edit, clean-profile restore, offline history merge, and sign-out; broader browser support remains incomplete           |
 | Linux FUSE mounts                      | Full Residency only; local file/directory operations and one authorized native two-Full sync/reopen scenario pass real mounts; broader multi-Device support remains unqualified |
 | Independent and desktop deployments    | Can create a first Installation. An existing Installation admits Devices, not additional server authorities.                                                                    |
 

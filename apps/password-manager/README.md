@@ -29,7 +29,7 @@ The navigation sidebar shows live sync status. The app configures one SDK-wide s
 
 Storage authorizes browser WebSocket sync in the current User/Application Resource namespace. The SDK uses the exact local Database name `password-manager` as the Storage creation key. It does not probe retired creation keys or migrate Resources. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
 
-Browser synchronization qualification must verify remote ciphertext and no plaintext secrets or master password, later updates, fresh-browser restore, and independent-history merge. That real-backend browser evidence is not currently automated. A successful attach alone is not proof of synchronization. Browser synchronization is not a claim of continuous remote delivery, durable replay, two-Device convergence, or production password-manager qualification.
+Automated real-backend Chromium acceptance starts a fresh local unified owner composition with one User and the Password Manager Application. It verifies encrypted first upload, changed remote ciphertext after edits, clean-profile restore, offline edit/deletion merge, no Device Selection request, and sign-out with no further app token exchanges or remote change. It reads SQL rows through authorized Storage operations and checks isolated server persistence for raw test secrets and the master password. This qualifies only that local Chromium workflow. A successful attach alone is not proof of synchronization. It does not qualify production password-manager behavior, other browser engines, continuous remote delivery, durable replay, or native two-Device convergence.
 
 ## Vault format and development data
 
@@ -138,6 +138,7 @@ Do not add a second synchronization or identity model for this application. Use 
 pnpm --filter @ofsdk/password-manager test
 pnpm --filter @ofsdk/password-manager check
 pnpm --filter @ofsdk/password-manager test:offline
+pnpm --filter @ofsdk/password-manager test:sync
 ```
 
-Offline checks use a production build and a real service worker. They do not replace remote synchronization qualification. Record failures and qualification limits in CI results rather than claiming success from unit tests.
+Offline checks use a production build and a real service worker. They do not replace remote synchronization qualification. Run `test:sync` with the Portless proxy running on the configured port and Playwright Chromium installed; it builds `unified-server`, starts a fresh owner composition, and exercises the public Management and Password Manager workflows. This acceptance covers Chromium only. Record failures and qualification limits in CI results rather than claiming success from unit tests.
