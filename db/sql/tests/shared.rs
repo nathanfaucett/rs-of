@@ -4,7 +4,7 @@ use std::{fs, time::Duration};
 
 use tokio::time::timeout;
 
-use ofdb_sql::{Database, SharedDatabase};
+use ofdb_sql::{Database, SharedHost};
 
 #[tokio::test]
 #[allow(
@@ -12,7 +12,7 @@ use ofdb_sql::{Database, SharedDatabase};
     reason = "commit consumes the transaction"
 )]
 async fn shared_transactions_allow_control_reads_and_reject_stale_writes() {
-    let host = SharedDatabase::in_memory().expect("host");
+    let host = SharedHost::in_memory().expect("host");
     let control = Database::open_shared(&host, "control").expect("control");
     let resource = Database::open_shared(&host, "resource").expect("resource");
     control
@@ -61,7 +61,7 @@ async fn shared_transactions_allow_control_reads_and_reject_stale_writes() {
     reason = "rollback consumes the transaction"
 )]
 async fn shared_schema_indexes_and_rollbacks_use_one_atomic_snapshot() {
-    let host = SharedDatabase::in_memory().expect("host");
+    let host = SharedHost::in_memory().expect("host");
     let database = Database::open_shared(&host, "resource").expect("resource");
     let client = database.client();
     let mut transaction = client.transaction().await.expect("schema transaction");
@@ -127,7 +127,7 @@ async fn shared_schema_indexes_and_rollbacks_use_one_atomic_snapshot() {
 async fn shared_namespaces_isolate_restart_and_retire_without_removing_the_host() {
     let root = tempfile::tempdir().expect("host directory");
     let path = root.path().join("unified.redb");
-    let host = SharedDatabase::create(&path).expect("shared host");
+    let host = SharedHost::create(&path).expect("shared host");
     let control = Database::open_shared(&host, "control").expect("control namespace");
     let resource = Database::open_shared(&host, "resource").expect("resource namespace");
     control
@@ -148,7 +148,7 @@ async fn shared_namespaces_isolate_restart_and_retire_without_removing_the_host(
     drop(control);
     drop(issued);
     drop(host);
-    let host = SharedDatabase::create(&path).expect("reopen host");
+    let host = SharedHost::create(&path).expect("reopen host");
     let resource = Database::open_shared(&host, "resource").expect("reopen resource");
     let issued = Database::open_shared(&host, "resource")
         .expect("shared lifecycle")
@@ -188,7 +188,7 @@ async fn shared_namespaces_isolate_restart_and_retire_without_removing_the_host(
     drop(resource);
     drop(issued);
     drop(host);
-    let host = SharedDatabase::create(&path).expect("restart after retirement");
+    let host = SharedHost::create(&path).expect("restart after retirement");
     Database::open_shared(&host, "resource").unwrap_err();
     Database::open_shared(&host, "control").expect("control remains usable");
 }

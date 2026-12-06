@@ -75,7 +75,7 @@ pub async fn open_device_database(config: &AppConfig) -> io::Result<Arc<Database
     open_local_device_database(Path::new(&config.data_dir)).await
 }
 
-/// Opens and migrates local state; retained-state callers must preflight before this creating open.
+/// Opens, initializes, or validates the local Device schema without migration.
 pub async fn open_local_device_database(directory: &Path) -> io::Result<Arc<Database>> {
     fs::create_dir_all(directory)?;
     let engine =

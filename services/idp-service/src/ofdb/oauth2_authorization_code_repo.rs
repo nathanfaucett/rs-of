@@ -1,10 +1,10 @@
 use core::fmt::{self, Display};
 
 use super::insert::{generated_id, generated_insert};
+use crate::ofdb::validators::SecurityRow;
+use crate::ofdb::validators::SecurityTable;
+use crate::ofdb::validators::allows_token_issuance;
 use chrono::{DateTime, Timelike, Utc};
-use db::ofdb::validators::SecurityRow;
-use db::ofdb::validators::SecurityTable;
-use db::ofdb::validators::allows_token_issuance;
 use of_model::id::Id;
 use of_model::idp::contract::code_challenge_method::CodeChallengeMethod;
 use of_model::idp::model::oauth2_authorization_code::OAuth2AuthorizationCode;
@@ -423,8 +423,8 @@ fn select(predicate: Option<QueryExpr>) -> Query {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ofdb::up;
     use chrono::Duration;
-    use db::ofdb::up;
     use std::sync::Arc;
 
     #[tokio::test]

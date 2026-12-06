@@ -1,7 +1,7 @@
+use crate::ofdb::validators::SecurityRow;
+use crate::ofdb::validators::SecurityTable;
+use crate::ofdb::validators::allows_authorization;
 use chrono::{DateTime, Timelike, Utc};
-use db::ofdb::validators::SecurityRow;
-use db::ofdb::validators::SecurityTable;
-use db::ofdb::validators::allows_authorization;
 use of_model::id::Id;
 use of_model::idp::model::permission::Permission;
 use ofdb_sql::FromRow;

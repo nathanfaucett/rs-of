@@ -14,8 +14,8 @@ name = "db"
 
 [features]
 default = ["native", "ofdb"]
-ofdb = ["dep:ofdb-sql"]
-native = ["ofdb", "dep:btree-redb", "ofdb-sql/redb", "ofdb-sql/in-memory"]
+ofdb = ["dep:ofdb-sql", "ofdb-sql/in-memory", "dep:thiserror"]
+native = ["ofdb", "ofdb-sql/redb"]
 postgres = ["ofdb", "ofdb-sql/postgres"]
 remote = ["ofdb", "ofdb-sql/remote", "dep:serde", "dep:tokio", "dep:url"]
 network = ["native", "ofdb-sql/validated-history", "dep:iroh"]
@@ -35,14 +35,13 @@ url = { version = "2.5", default-features = false, features = [
 ], optional = true }
 
 # Database
-btree-redb = { package = "ofdb-btree-redb", path = "../../db/btree-redb", default-features = false, optional = true }
+
 ofdb-sql = { package = "ofdb-sql", path = "../../db/sql", default-features = false, features = [
     "sql",
 ], optional = true }
-of-model = { path = "../model", default-features = false, features = ["ofdb"] }
 
 # Error handling
-thiserror = { version = "2.0", default-features = false }
+thiserror = { version = "2.0", default-features = false, optional = true }
 
 # Stream transport
 iroh = { version = "1.4", default-features = false, features = [

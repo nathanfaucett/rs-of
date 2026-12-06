@@ -28,7 +28,9 @@ async fn native_selection_fixture(select: bool) {
     let idp = Arc::new(Database::open(root.join("idp.redb")).expect("IdP store"));
     let management =
         Arc::new(Database::open(root.join("management.redb")).expect("Management store"));
-    db::ofdb::up(&idp.client()).await.expect("IdP schema");
+    idp_service::ofdb::up(&idp.client())
+        .await
+        .expect("IdP schema");
     device_service::ofdb::schema::up(&management)
         .await
         .expect("Management schema");

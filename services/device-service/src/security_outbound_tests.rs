@@ -10,7 +10,7 @@ use of_model::id::Id;
 use of_model::idp::contract::permission_evaluation::IdentityAction;
 use ofdb_sql::Database;
 use ofdb_sql::{SessionConfig, SyncRole, SyncTransport};
-use ofdb_sql_history::SyncMessage;
+use ofdb_sql::history::SyncMessage;
 use tokio_util::sync::CancellationToken;
 
 use super::test_fixtures::{insert_device, sql};
@@ -61,7 +61,7 @@ impl Fixture {
         let actor = Id::now_v7();
         let (member, peer_member) = {
             let idp = Arc::new(Database::open(root.join("source-idp.redb")).expect("native IdP"));
-            db::ofdb::up(&idp.client()).await.expect("IdP schema");
+            idp_service::ofdb::up(&idp.client()).await.expect("IdP schema");
             sql(&idp, &format!("INSERT INTO users (id, handle, name, created_at, updated_at) VALUES (CAST('{actor}' AS UUID), 'owner', 'Owner', 1, 1)")).await;
             let management = Arc::new(
                 Database::open(root.join("source-management.redb")).expect("native Management"),

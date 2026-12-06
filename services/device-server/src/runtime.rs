@@ -71,6 +71,9 @@ pub async fn build_local_router(
     http_client: Option<reqwest::Client>,
 ) -> std::io::Result<Router> {
     let database = local_database(data_dir, db).await?;
+    device_service::ofdb::up(&database.database)
+        .await
+        .map_err(std::io::Error::other)?;
     let client = database.client();
     let storage_base = format!("{}/storage", idp_base.trim_end_matches("/idp"));
     let control = HostedControlPlane::new_with_services(idp_base, &storage_base, idp_base)

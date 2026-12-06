@@ -26,7 +26,7 @@ use of_model::id::Id;
 use of_model::idp::contract::permission_evaluation::IdentityAction;
 use ofdb_sql::Value;
 use ofdb_sql::{SessionConfig, SyncRole, SyncTransport};
-use ofdb_sql_history::SyncMessage;
+use ofdb_sql::history::SyncMessage;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -193,14 +193,14 @@ impl Pair {
                 Database::open(root.join("baseline-idp.redb")).expect("open public baseline"),
             );
             if let Some(default) = default {
-                let schema = of_model::ofdb::SCHEMA_SQL.replace(
-                    "public_jwk TEXT\n",
-                    &format!("public_jwk TEXT DEFAULT '{default}'\n"),
+                let schema = include_str!("../../idp-service/src/ofdb/schema.sql").replace(
+                    "public_jwk TEXT NOT NULL,",
+                    &format!("public_jwk TEXT NOT NULL DEFAULT '{default}',"),
                 );
                 // Bypass open-time validation to isolate the history-value guard with a poisoned schema.
                 sql(&idp, &schema).await;
             } else {
-                db::ofdb::up(&idp.client())
+                idp_service::ofdb::up(&idp.client())
                     .await
                     .expect("declare secret-free schema");
             }

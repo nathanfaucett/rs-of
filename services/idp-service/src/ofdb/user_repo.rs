@@ -4,8 +4,8 @@ use core::{
 };
 
 use super::insert::generated_insert;
+use crate::ofdb::validators::{SecurityRow, SecurityTable, allows_authorization};
 use chrono::{DateTime, Timelike, Utc};
-use db::ofdb::validators::{SecurityRow, SecurityTable, allows_authorization};
 use of_model::id::Id;
 use of_model::idp::contract::sex::Sex;
 use of_model::idp::model::user::User;
@@ -993,7 +993,7 @@ use ofdb_sql::Database;
 mod tests {
     use std::sync::Arc;
 
-    use db::ofdb::up;
+    use crate::ofdb::up;
 
     use super::*;
 

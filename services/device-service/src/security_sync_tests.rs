@@ -68,7 +68,7 @@ async fn exchange_history() {
     let actor = Id::now_v7();
     let (member_a, member_b) = {
         let idp = Arc::new(Database::open(root.join("a-idp.redb")).expect("seed IdP"));
-        db::ofdb::up(&idp.client())
+        idp_service::ofdb::up(&idp.client())
             .await
             .expect("fresh secret-free schemas");
         sql(&idp, &format!("INSERT INTO users (id, handle, name, created_at, updated_at) VALUES (CAST('{actor}' AS UUID), 'administrator', 'Administrator', 1, 1)")).await;

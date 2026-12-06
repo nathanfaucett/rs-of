@@ -6,7 +6,7 @@ use std::{
 
 use async_stream::stream;
 use btree::{BTreeRead, BTreeTransaction};
-use btree_redb::{Bytes, RedbDatabase, RedbDatabaseTransaction, SharedNamespace};
+use btree_redb::{Bytes, RedbDatabase, RedbDatabaseTransaction, internal::SharedNamespace};
 use engine::{EngineError, EngineResult, Kernel, KernelTransaction};
 
 use futures::Stream;

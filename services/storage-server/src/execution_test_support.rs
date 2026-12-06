@@ -151,7 +151,9 @@ impl DomainNode {
         let left = root.join("left");
         let right = root.join("right");
         let (idp, management) = Self::open_stores(&left);
-        db::ofdb::up(&idp.client()).await.expect("IdP schema");
+        idp_service::ofdb::up(&idp.client())
+            .await
+            .expect("IdP schema");
         device_service::ofdb::schema::up(&management)
             .await
             .expect("Device schema");

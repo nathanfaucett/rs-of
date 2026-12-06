@@ -46,6 +46,7 @@ pub async fn build_router(
     prefix: &str,
     control_plane: Arc<HostedControlPlane>,
 ) -> Result<Router, ofdb_sql::QueryError> {
+    management_service::ofdb::up(&identity).await?;
     let service = Arc::new(ManagementService::new(
         DbPermissionRepo::new(identity.clone()),
         DbRoleRepo::new(identity),

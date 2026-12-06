@@ -1516,7 +1516,7 @@ mod tests {
             .expect("export Device history")
             .into_iter()
             .filter_map(|unit| match unit.key {
-                ofdb_sql_history::SyncKey::Row { table, row }
+                ofdb_sql::history::SyncKey::Row { table, row }
                     if table == "device_resource_selections" =>
                 {
                     Some(row)

@@ -111,9 +111,7 @@ ofdb-kv = { path = "../../db/kv", default-features = false, features = [
 ofdb-sql = { path = "../../db/sql", default-features = false, features = [
     "native-stage",
 ], optional = true }
-ofdb-sql-history = { package = "ofdb-sql-history", path = "../../db/sql-history", default-features = false, features = [
-    "native-stage",
-], optional = true }
+
 tokio = { version = "1.52", default-features = false, features = [
     "macros",
     "net",
@@ -130,9 +128,7 @@ ofdb-kv = { path = "../../db/kv", default-features = false, features = [
     "redb",
 ] }
 ofdb-sql = { path = "../../db/sql", default-features = false, features = [] }
-ofdb-sql-history = { package = "ofdb-sql-history", path = "../../db/sql-history", default-features = false, features = [
-    "native-stage",
-] }
+
 tokio = { version = "1.4", default-features = false, features = [
     "macros",
     "rt",

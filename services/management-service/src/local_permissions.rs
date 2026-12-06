@@ -36,7 +36,7 @@ impl LocalPermissions {
 #[cfg(test)]
 mod tests {
     use crate::local_permissions::LocalPermissions;
-    use db::ofdb::up;
+    use crate::ofdb::up;
     use of_model::id::Id;
     use of_model::idp::contract::permission_evaluation::IdentityAction;
     use of_model::idp::contract::permission_evaluation::IdentityResource;

@@ -8,14 +8,23 @@ async fn management_serves_only_permission_contract() {
         device_service::hosted_control_plane::HostedControlPlane::new("https://idp.example")
             .expect("control"),
     );
+    let client = identity.client();
     let router = crate::runtime::build_router(
-        identity.client(),
+        client.clone(),
         "https://node.example",
         "/management",
         control,
     )
     .await
     .expect("router");
+    client
+        .execute_sql("SELECT * FROM roles LIMIT 0", None)
+        .await
+        .expect("Management initializes its own schema");
+    client
+        .execute_sql("SELECT * FROM devices LIMIT 0", None)
+        .await
+        .expect_err("Management must not initialize Device schema");
     for (method, path) in [
         (
             "GET",

@@ -31,10 +31,8 @@ mod database;
 ))]
 mod transaction;
 
-#[cfg(feature = "sync")]
-pub use btree::ChangeWork;
 #[cfg(feature = "redb")]
-pub use btree_redb::SharedDatabase;
+pub use btree_redb::SharedHost;
 #[cfg(any(
     feature = "remote",
     feature = "in-memory",
@@ -69,17 +67,6 @@ pub use kv_server::Server;
 pub use value::{JsonNumber, JsonValue, Value, ValueType};
 mod value_codec;
 pub use value_codec::{encode_value, parse_value};
-
-#[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-pub use automerge;
-#[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-pub use client::Client as KvClient;
-#[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-pub use database::Storage;
-#[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-pub use kv_store::NativeChange;
-#[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-pub use transaction::Transaction as KvTransaction;
 
 #[cfg(feature = "sync")]
 pub mod history;

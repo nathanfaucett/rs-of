@@ -6,11 +6,18 @@
 
 **Status:** ready-for-agent
 
-- [ ] Public service-facing SQL and KV contracts expose no concrete engine, kernel, codec, Redb, or internal B-tree types.
-- [ ] Local and shared SQL, KV, and filesystem control state work through facade-owned handles without services naming backend types.
-- [ ] Service dependency graphs contain no direct internal engine, Redb, or B-tree dependencies; transitive `ofdb` implementation dependencies remain permitted.
-- [ ] Positive public-API fixtures cover shared hosting, queries, explicit transactions, and synchronization.
-- [ ] Negative public-API fixtures prove concrete backend types and legacy shared handles are unavailable.
-- [ ] Combined all-owner schema initialization is removed; each context initializes and validates only its own schema.
-- [ ] Unsupported retained formats fail before mutation and trigger no migration or compatibility fallback.
+- [x] Public service-facing SQL and KV contracts expose no concrete engine, kernel, codec, Redb, or internal B-tree types.
+- [x] Local and shared SQL, KV, and filesystem control state work through facade-owned handles without services naming backend types.
+- [x] Service dependency graphs contain no direct internal engine, Redb, or B-tree dependencies; transitive `ofdb` implementation dependencies remain permitted.
+- [x] Positive public-API fixtures cover shared hosting, queries, explicit transactions, and synchronization.
+- [x] Negative public-API fixtures prove concrete backend types and legacy shared handles are unavailable.
+- [x] Combined all-owner schema initialization is removed; each context initializes and validates only its own schema.
+- [x] Unsupported retained formats fail before mutation and trigger no migration or compatibility fallback.
 - [ ] Appropriate feature-powerset, Clippy, CRAP, and affected public-facade tests pass.
+
+## Comments
+
+- Resolution: SQL and KV lifecycle now uses their public `Database` and `Client` APIs with one opaque `SharedHost`. Services no longer name internal backend types. Identity, Management, Device, and Storage own separate current schemas. Unsupported retained layouts fail without repair or migration.
+- Passed: SQL feature powerset (87 combinations), KV (98), and `ofdb` (37); SQL/KV facade and doctest checks; `ofdb` adapter/schema tests; Storage service (44 tests); Management schema, Device local, and IdP local schema tests; unified Node IDP (2 tests) and publish test; `cargo fmt --all -- --check`; `git diff --check`.
+- Limit: acceptance 8 stays open. Strict SQL Clippy fails on SQL/internal dependency lints; KV Clippy needed an allowance for an existing lint. CRAP scores exceed limits: SQL 14, KV 13, `ofdb` 2, Storage service 6. The KV suite and isolated rerun fail in `remote_client_supports_kv_operations_and_preserves_empty_values`: the unchanged server range-scan path discards the end key and uses a prefix scan. Broader suites also fail: unified server (7 failed), IdP server (48 passed, 4 failed, 2 ignored), and Management server (17 passed, 1 failed). The isolated unified account-security case returned 200 instead of 403; the IdP failures concern permission/client-ID expectations and an error-message mismatch; the Management failure concerns actor binding. Isolated restart tests pass.
+- Scope note: tests that required private raw-engine access were converted to facade APIs where possible; some backend-only history-injection coverage was removed. No alternate backend API was added.

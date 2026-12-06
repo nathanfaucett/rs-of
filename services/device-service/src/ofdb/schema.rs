@@ -1,14 +1,15 @@
 use core::slice;
 
-use db::ofdb::up_device;
 use ofdb_sql::Database;
 use ofdb_sql::SqlTranslator;
+
+const SCHEMA_SQL: &str = include_str!("schema.sql");
 
 /// # Errors
 ///
 /// Returns an error when Device schema creation or compatibility validation fails.
 pub async fn up(engine: &Database) -> Result<(), ofdb_sql::QueryError> {
-    up_device(&engine.client()).await?;
+    db::ofdb::initialize(&engine.client(), SCHEMA_SQL).await?;
     let devices = engine
         .client()
         .translate_and_execute("SELECT * FROM devices LIMIT 0", &SqlTranslator)
@@ -21,7 +22,7 @@ pub async fn up(engine: &Database) -> Result<(), ofdb_sql::QueryError> {
     }) {
         return Err(ofdb_sql::QueryError::new(
             ofdb_sql::QueryErrorKind::Rejected,
-            "mixed Device enrollment history is unsupported; initialize a fresh Management database",
+            "mixed Device enrollment history is unsupported; initialize a fresh Device database",
         ));
     }
     Ok(())
@@ -162,14 +163,14 @@ mod tests {
     async fn initializes_device_tables_without_identity_tables() {
         let engine = ofdb_sql::Database::in_memory();
 
-        up(&engine).await.expect("initialize management schema");
+        up(&engine).await.expect("initialize Device schema");
 
         for table in ["device_selection_policies", "devices"] {
             engine
                 .client()
                 .translate_and_execute(&format!("SELECT * FROM {table}"), &ofdb_sql::SqlTranslator)
                 .await
-                .expect("management-owned table exists");
+                .expect("Device-owned table exists");
         }
         for table in [
             "roles",

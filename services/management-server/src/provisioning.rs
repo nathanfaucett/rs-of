@@ -10,7 +10,7 @@ pub async fn identity_client(
     config.validate_identity_connection()?;
     if let Some(remote) = &config.identity_database {
         let client = remote.connect().await?;
-        db::ofdb::validators::validate_identity(&client)
+        idp_service::ofdb::validators::validate_identity(&client)
             .await
             .map_err(io::Error::other)?;
         return Ok(client);
@@ -28,7 +28,7 @@ pub async fn identity_client(
             .await
             .map_err(io::Error::other)?
             .with_deadline(deadline);
-            db::ofdb::validators::validate_identity(&client)
+            idp_service::ofdb::validators::validate_identity(&client)
                 .await
                 .map_err(io::Error::other)?;
             Ok(client)
@@ -72,9 +72,9 @@ mod tests {
         let socket = root.join("identity.sock");
         let engine =
             Arc::new(ofdb_sql::Database::open(root.join("owner.redb")).expect("owner database"));
-        db::ofdb::up(&engine.client())
+        idp_service::ofdb::up(&engine.client())
             .await
-            .expect("identity schema");
+            .expect("Identity schema");
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let serving = engine.clone();
         let path = socket.clone();
@@ -101,9 +101,9 @@ mod tests {
         let client = crate::provisioning::identity_client(&config)
             .await
             .expect("explicit socket identity connection");
-        db::ofdb::validators::validate_identity(&client)
+        idp_service::ofdb::validators::validate_identity(&client)
             .await
-            .expect("same identity schema");
+            .expect("same Identity schema");
         assert!(
             !root.join("consumer").exists(),
             "consumer must not open a local owner"
@@ -270,9 +270,9 @@ mod initial_administrator_tests {
         };
         {
             let engine = Arc::new(Database::open(&path).expect("owner database"));
-            db::ofdb::up(&engine.client())
+            management_service::ofdb::up(&engine.client())
                 .await
-                .expect("identity schema");
+                .expect("Management schema");
             provision_initial_administrator(engine, user, &actions)
                 .await
                 .expect("setup grants");

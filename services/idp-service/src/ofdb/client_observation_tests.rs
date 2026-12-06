@@ -7,10 +7,7 @@ use of_model::idp::contract::client_type::ClientType;
 use of_model::idp::contract::grant_type::GrantType;
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 use of_model::idp::model::client::Client;
-use ofdb_sql::{
-    AutomergeRowCodec, Engine, EngineExecutor, Kernel, KernelTransaction, RedbKernel, RowCodec,
-    Server, redb,
-};
+use ofdb_sql::{Client as SqlClient, Database, Statement};
 use tokio::{sync::oneshot, task::JoinHandle};
 
 use crate::{
@@ -19,19 +16,12 @@ use crate::{
 };
 
 use super::super::insert::{generated_id, generated_insert};
-use super::super::observation_test_kernel::{CatalogReads, CountingKernel};
-
-use super::{
-    ClientRow, DbClientRepo, Row, Statement, Value, local_verifier_insert,
-    tests::TestPrivateKeyRepo,
-};
+use super::{ClientRow, DbClientRepo, local_verifier_insert, tests::TestPrivateKeyRepo};
 
 struct Fixture {
     directory: PathBuf,
-    engine: Engine<CountingKernel, AutomergeRowCodec>,
-    kernel: CountingKernel,
+    database: Database,
     repo: DbClientRepo<TestPrivateKeyRepo>,
-    reads: Arc<CatalogReads>,
     client: Client,
     stop: Option<oneshot::Sender<()>>,
     server: JoinHandle<()>,
@@ -41,32 +31,11 @@ impl Fixture {
     async fn new() -> Self {
         let directory = std::env::temp_dir().join(format!("client-observation-{}", Id::now_v7()));
         std::fs::create_dir(&directory).expect("isolated observation directory");
-        let reads = Arc::new(CatalogReads::default());
-        let kernel = CountingKernel {
-            inner: RedbKernel::new(Arc::new(
-                redb::Database::create(directory.join("identity.redb"))
-                    .expect("native observation database"),
-            )),
-            reads: Arc::clone(&reads),
-        };
-        let engine = Engine::new(kernel.clone(), AutomergeRowCodec::new());
-        for statement in of_model::ofdb::SCHEMA_SQL
-            .split(';')
-            .map(str::trim)
-            .filter(|statement| {
-                statement.starts_with("CREATE TABLE IF NOT EXISTS clients (")
-                || statement
-                    .starts_with("CREATE TABLE IF NOT EXISTS local_client_secret_verifiers (")
-                || statement.starts_with(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS local_client_secret_verifiers_client_id ",
-                )
-            })
-        {
-            engine
-                .translate_and_execute(statement, &ofdb_sql::SqlTranslator)
-                .await
-                .expect("actual owner client schemas");
-        }
+        let database =
+            Database::open(directory.join("identity.redb")).expect("native observation database");
+        crate::ofdb::up(&database.client())
+            .await
+            .expect("Identity schema");
         let now = Utc::now();
         let client = Client {
             id: Id::nil(),
@@ -95,13 +64,15 @@ impl Fixture {
             created_at: now,
             updated_at: now,
         };
-        let client = insert(&engine, client).await;
+        let local = database.client();
+        let client = insert(&local, client).await;
         let socket = directory.join("sql.sock");
         let (stop, stopped) = oneshot::channel();
-        let serving = Server::unix(&socket, EngineExecutor::new(engine.clone()));
+        let serving_database = database.clone();
+        let serving_socket = socket.clone();
         let server = tokio::spawn(async move {
-            serving
-                .serve(async {
+            serving_database
+                .serve_unix(serving_socket, async {
                     let _ = stopped.await;
                 })
                 .await
@@ -109,7 +80,7 @@ impl Fixture {
         });
         let remote = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if let Ok(remote) = ofdb_sql::Client::connect_unix(&socket).await {
+                if let Ok(remote) = SqlClient::connect_unix(&socket).await {
                     break remote;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -123,13 +94,10 @@ impl Fixture {
             TestPrivateKeyRepo::default(),
             "client-observation",
         ));
-        reads.reset();
         Self {
             directory,
-            engine,
-            kernel,
+            database,
             repo: DbClientRepo::new(remote, keys),
-            reads,
             client,
             stop: Some(stop),
             server,
@@ -139,50 +107,11 @@ impl Fixture {
     async fn sql(&self, sql: &str) {
         tokio::time::timeout(
             Duration::from_secs(5),
-            self.engine
-                .translate_and_execute(sql, &ofdb_sql::SqlTranslator),
+            self.database.client().execute_sql(sql, None),
         )
         .await
         .expect("native admission released after lookup")
         .expect("fixture SQL mutation");
-    }
-
-    async fn fixture_row_id(&self, table: &str, client: Id) -> Id {
-        if table == "clients" {
-            return client;
-        }
-        let results = self.engine.translate_and_execute(&format!("SELECT id FROM local_client_secret_verifiers WHERE client_id = CAST('{client}' AS UUID)"), &ofdb_sql::SqlTranslator).await.expect("look up local fixture key");
-        generated_id(&results).expect("local fixture key")
-    }
-
-    async fn conflict(&self, table: &str, id: Id, column: usize) {
-        let id = self.fixture_row_id(table, id).await;
-        let left = AutomergeRowCodec::new();
-        let right = AutomergeRowCodec::new();
-        let mut transaction = self.kernel.transaction().await.expect("conflict fixture");
-        let row = left
-            .get_row(&transaction, table, &id)
-            .await
-            .expect("read fixture row")
-            .expect("row exists");
-        let mut first = row.clone();
-        first.values[column] = Value::from("left");
-        let mut second = row;
-        second.values[column] = Value::from("right");
-        let first = left
-            .encode_row(&transaction, table, &id, &first, &[column])
-            .await
-            .expect("first concurrent change");
-        let second = right
-            .encode_row(&transaction, table, &id, &second, &[column])
-            .await
-            .expect("second concurrent change");
-        for change in [first, second] {
-            left.merge_row(&mut transaction, table, id, &change)
-                .await
-                .expect("merge concurrent evidence");
-        }
-        transaction.commit().await.expect("commit conflict fixture");
     }
 
     async fn finish(mut self) {
@@ -191,11 +120,11 @@ impl Fixture {
     }
 }
 
-async fn insert(engine: &Engine<CountingKernel, AutomergeRowCodec>, client: Client) -> Client {
+async fn insert(sql_client: &SqlClient, client: Client) -> Client {
     let revision = Id::now_v7();
     let mut metadata = ClientRow::from(&client);
     metadata.secret_revision = Some(revision);
-    let results = engine
+    let results = sql_client
         .execute(vec![Statement::Query(generated_insert(
             "clients",
             metadata.into(),
@@ -207,7 +136,7 @@ async fn insert(engine: &Engine<CountingKernel, AutomergeRowCodec>, client: Clie
         id: generated_id(&results).expect("fixture client ID"),
         ..client
     };
-    engine
+    sql_client
         .execute(vec![Statement::Query(local_verifier_insert(
             &client, revision,
         ))])
@@ -224,7 +153,7 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
-async fn singleton_lookup_reuses_one_native_catalog() {
+async fn client_lookups_use_the_public_sql_facade() {
     let fixture = Fixture::new().await;
     let client = fixture
         .repo
@@ -233,34 +162,22 @@ async fn singleton_lookup_reuses_one_native_catalog() {
         .expect("current client observation")
         .expect("live client");
     assert_eq!(client.client_secret_hash, "first-local-verifier");
-    let scans = fixture.reads.totals();
-    fixture.finish().await;
-    assert_eq!(scans, [1, 1], "one complete table/field catalog per lookup");
-}
 
-#[tokio::test]
-async fn by_id_and_metadata_lookups_each_start_a_fresh_catalog() {
-    let fixture = Fixture::new().await;
-    for _ in 0..2 {
-        fixture.reads.reset();
-        let client = fixture
-            .repo
-            .find_client_by_id(fixture.client.id)
-            .await
-            .expect("fresh by-ID observation")
-            .expect("live client");
-        assert_eq!(client.client_secret_hash, "first-local-verifier");
-        assert_eq!(fixture.reads.totals(), [1, 1]);
-    }
-    fixture.reads.reset();
+    let by_id = fixture
+        .repo
+        .find_client_by_id(fixture.client.id)
+        .await
+        .expect("by-ID observation")
+        .expect("live client");
+    assert_eq!(by_id.client_secret_hash, "first-local-verifier");
+
     let metadata = fixture
         .repo
         .find_client_registration(&fixture.client.client_id)
         .await
-        .expect("fresh metadata observation")
+        .expect("metadata observation")
         .expect("live registration");
     assert!(metadata.client_secret_hash.is_empty());
-    assert_eq!(fixture.reads.totals(), [1, 1]);
     fixture.finish().await;
 }
 
@@ -370,108 +287,19 @@ async fn next_lookup_observes_client_revocation() {
 }
 
 #[tokio::test]
-async fn both_conflict_checks_deny_and_next_lookup_observes_resolution() {
-    for (table, column, name) in [
-        ("local_client_secret_verifiers", 3, "secret_hash"),
-        ("clients", 6, "client_name"),
-    ] {
-        let fixture = Fixture::new().await;
-        assert!(
-            fixture
-                .repo
-                .find_client_by_id(fixture.client.id)
-                .await
-                .expect("initial clear observation")
-                .is_some()
-        );
-        fixture.conflict(table, fixture.client.id, column).await;
-        assert!(
-            fixture
-                .repo
-                .find_client_by_id(fixture.client.id)
-                .await
-                .is_err(),
-            "{table} conflict must deny the by-ID lookup"
-        );
-        assert!(
-            fixture
-                .repo
-                .find_client_by_client_id(&fixture.client.client_id)
-                .await
-                .is_err(),
-            "{table} conflict must deny the external-ID lookup"
-        );
-        let metadata = fixture
-            .repo
-            .find_client_registration(&fixture.client.client_id)
-            .await;
-        if table == "clients" {
-            assert!(metadata.is_err());
-        } else {
-            assert!(
-                metadata
-                    .expect("metadata does not hydrate credentials")
-                    .expect("client")
-                    .client_secret_hash
-                    .is_empty()
-            );
-        }
-        fixture
-            .engine
-            .resolve_row(
-                table,
-                &Row::new(vec![Value::Uuid(
-                    fixture.fixture_row_id(table, fixture.client.id).await,
-                )]),
-                vec![(name.into(), Value::from("resolved"))],
-            )
-            .await
-            .expect("resolve selected conflict after failed lookup released admission");
-        let resolved = fixture
-            .repo
-            .find_client_by_id(fixture.client.id)
-            .await
-            .expect("next observation learns resolution")
-            .expect("client remains");
-        assert_eq!(
-            resolved.client_secret_hash,
-            if table == "clients" {
-                "first-local-verifier"
-            } else {
-                "resolved"
-            }
-        );
-        fixture.finish().await;
-    }
-}
-
-#[tokio::test]
-async fn pagination_hydrates_before_skipping_but_clears_only_selected_metadata() {
+async fn client_list_applies_pagination_through_the_public_sql_facade() {
     let fixture = Fixture::new().await;
     let mut second = fixture.client.clone();
     second.client_id = "second-client".into();
-    insert(&fixture.engine, second).await;
+    let sql_client = fixture.database.client();
+    insert(&sql_client, second).await;
     let listed = fixture.repo.list_clients(0, 2).await.expect("initial page");
     assert_eq!(listed.len(), 2);
-    let skipped = listed[0].id;
     let selected = listed[1].id;
-    fixture.conflict("clients", skipped, 6).await;
-    let page = fixture
-        .repo
-        .list_clients(1, 1)
-        .await
-        .expect("excluded metadata is not cleared");
+    let page = fixture.repo.list_clients(1, 1).await.expect("second page");
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].id, selected);
     assert_eq!(page[0].client_secret_hash, "first-local-verifier");
-    assert!(fixture.repo.list_clients(0, 1).await.is_err());
-    fixture
-        .conflict("local_client_secret_verifiers", skipped, 3)
-        .await;
-    assert!(
-        fixture.repo.list_clients(1, 1).await.is_err(),
-        "excluded credentials are still hydrated and conflict-checked before pagination"
-    );
     fixture.finish().await;
 }
 
@@ -479,10 +307,11 @@ async fn pagination_hydrates_before_skipping_but_clears_only_selected_metadata()
 async fn cancelled_admission_does_not_prevent_a_fresh_lookup() {
     let fixture = Fixture::new().await;
     let held = fixture
-        .kernel
+        .database
+        .client()
         .transaction()
         .await
-        .expect("hold actual native admission");
+        .expect("hold a public SQL transaction");
     assert!(
         tokio::time::timeout(
             Duration::from_millis(20),
@@ -493,7 +322,7 @@ async fn cancelled_admission_does_not_prevent_a_fresh_lookup() {
     );
     held.rollback()
         .await
-        .expect("release held native admission");
+        .expect("release public SQL transaction");
     let client = fixture
         .repo
         .find_client_by_id(fixture.client.id)

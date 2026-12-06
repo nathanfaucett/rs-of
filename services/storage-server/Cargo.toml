@@ -135,7 +135,7 @@ env_logger = { version = "0.10", default-features = false, optional = true }
 ofdb-sync = { package = "ofdb-sync", path = "../../db/sync", default-features = false, features = [
     "std",
 ] }
-btree-redb = { package = "ofdb-btree-redb", path = "../../db/btree-redb", default-features = false }
+
 
 # Web
 axum = { version = "0.8", default-features = false, features = [

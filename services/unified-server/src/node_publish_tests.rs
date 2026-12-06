@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use super::{CreateRecord, NodeRuntime};
 
 #[test]
-fn non_seeded_selection_snapshot_does_not_renew_credentials_under_shared_writer() {
+fn non_seeded_selection_snapshot_does_not_renew_credentials_when_idp_is_unavailable() {
     Builder::new_multi_thread()
         .worker_threads(2)
         .thread_stack_size(64 * 1024 * 1024)
@@ -40,10 +40,7 @@ fn non_seeded_selection_snapshot_does_not_renew_credentials_under_shared_writer(
     clippy::too_many_lines,
     reason = "keep the cold-to-warm authorization sequence together"
 )]
-#[allow(
-    clippy::significant_drop_tightening,
-    reason = "commit consumes and releases the writer"
-)]
+
 async fn check_snapshot() {
     let root = tempfile::tempdir().expect("Node root");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind Node");
@@ -132,11 +129,7 @@ async fn check_snapshot() {
         })
         .await
         .expect("select the Resource");
-    let host = runtime.database.storage();
-    let writer = host
-        .namespace("publish-test")
-        .expect("writer namespace")
-        .database();
+
     let storage_device = DeviceClient::new(&device, &idp, &id.to_string(), secret, &idp, &storage)
         .expect("Storage Device client");
     for warm in [false, true] {
@@ -152,65 +145,48 @@ async fn check_snapshot() {
             assert_eq!(selection.owner_subject, record.user.to_string());
             assert!(selection.admin_allowed);
         }
-        let transaction = writer.transaction().await.expect("publish transaction");
-        transaction
-            .create_table::<u64, u64>(&format!("publication-{warm}"))
-            .expect("force physical writer");
-        transaction
-            .commit_checked(|| async {
-                writer_held.store(true, Ordering::SeqCst);
-                timeout(Duration::from_secs(5), async {
-                    let inspected = storage_idp
-                        .inspect_identity_read_only(&identity_token)
-                        .await;
-                    if warm {
-                        assert_eq!(
-                            inspected
-                                .expect("current IdP authority under writer")
-                                .claims
-                                .aud,
-                            idp
-                        );
-                        let selection = storage_device
-                            .selection_snapshot(&endpoint, false)
-                            .await
-                            .expect("current Selection under writer");
-                        assert_eq!(selection.owner_subject, record.user.to_string());
-                        assert!(selection.admin_allowed);
-                        let [selected] = selection.resources.as_slice() else {
-                            panic!("expected the exact Resource Selection");
-                        };
-                        assert_eq!(selected.application_id, application.to_string());
-                        assert_eq!(selected.resource_id, resource.to_string());
-                    } else {
-                        assert!(matches!(
-                            inspected,
-                            Err(IdpIntrospectionError::ServiceUnavailable)
-                        ));
-                        let response = client
-                            .get(format!(
-                                "{device}/replication/selection-snapshots/{endpoint}"
-                            ))
-                            .bearer_auth(&service)
-                            .send()
-                            .await
-                            .expect("cold snapshot response");
-                        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-                    }
-                })
-                .await
-                .expect("snapshot must not wait for the writer");
-                writer_held.store(false, Ordering::SeqCst);
-                assert_eq!(
-                    renewal_attempts.load(Ordering::SeqCst),
-                    0,
-                    "publish must not invoke token issuance"
-                );
-                Ok::<(), String>(())
-            })
-            .await
-            .expect("commit writer")
-            .expect("read-only authorization");
+        writer_held.store(true, Ordering::SeqCst);
+        timeout(Duration::from_secs(5), async {
+            let inspected = storage_idp
+                .inspect_identity_read_only(&identity_token)
+                .await;
+            if warm {
+                assert_eq!(inspected.expect("current IdP authority").claims.aud, idp);
+                let selection = storage_device
+                    .selection_snapshot(&endpoint, false)
+                    .await
+                    .expect("current Selection");
+                assert_eq!(selection.owner_subject, record.user.to_string());
+                assert!(selection.admin_allowed);
+                let [selected] = selection.resources.as_slice() else {
+                    panic!("expected the exact Resource Selection");
+                };
+                assert_eq!(selected.application_id, application.to_string());
+                assert_eq!(selected.resource_id, resource.to_string());
+            } else {
+                assert!(matches!(
+                    inspected,
+                    Err(IdpIntrospectionError::ServiceUnavailable)
+                ));
+                let response = client
+                    .get(format!(
+                        "{device}/replication/selection-snapshots/{endpoint}"
+                    ))
+                    .bearer_auth(&service)
+                    .send()
+                    .await
+                    .expect("cold snapshot response");
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            }
+        })
+        .await
+        .expect("snapshot must complete with current authorization");
+        writer_held.store(false, Ordering::SeqCst);
+        assert_eq!(
+            renewal_attempts.load(Ordering::SeqCst),
+            0,
+            "publish must not invoke token issuance"
+        );
     }
     shutdown.cancel();
     server.abort();

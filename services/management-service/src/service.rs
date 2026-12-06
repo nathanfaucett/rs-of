@@ -378,7 +378,7 @@ mod tests {
 
     use crate::ofdb::DbRoleRepo;
 
-    use db::ofdb::up;
+    use crate::ofdb::up;
 
     #[tokio::test]
     async fn initial_administrator_has_every_installation_permission() {

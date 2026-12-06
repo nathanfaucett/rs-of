@@ -410,8 +410,8 @@ impl SyncTransport for ClientTransport {
 async fn ws_sql_replica_in_shared_control_runtime_retires_without_leaving_stage_files() {
     let fixture = Fixture::with_storage(true).await;
     *fixture.policy.lock().expect("policy lock") = Value::Null;
-    let source_host = ofdb_sql::SharedDatabase::create(fixture.directory.0.join("source.redb"))
-        .expect("source host");
+    let source_host =
+        ofdb_sql::SharedHost::create(fixture.directory.0.join("source.redb")).expect("source host");
     let source = ofdb_sql::Database::open_shared(&source_host, "source").expect("source namespace");
     sql(&source, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('kept')").await;
     let target = fixture

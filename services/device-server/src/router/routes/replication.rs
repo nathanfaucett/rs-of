@@ -333,7 +333,7 @@ mod tests {
         let resource = Id::now_v7();
         let endpoint =
             "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".to_owned();
-        let host = ofdb_sql::SharedDatabase::in_memory().expect("shared owner host");
+        let host = ofdb_sql::SharedHost::in_memory().expect("shared owner host");
         let engine =
             Arc::new(ofdb_sql::Database::open_shared(&host, "device-owner").expect("open policy"));
         up(&engine).await.expect("initialize policy");
@@ -524,45 +524,42 @@ mod tests {
                 _ => {}
             }
             if matches!(step, 0 | 4) {
-                let writer = host
-                    .namespace("publish")
-                    .expect("publish namespace")
-                    .database();
-                let transaction = writer.transaction().await.expect("publish transaction");
+                let writer_database =
+                    ofdb_sql::Database::open_shared(&host, "publish").expect("publish database");
+                let writer = writer_database.client();
+                let mut transaction = writer.transaction().await.expect("publish transaction");
                 transaction
-                    .create_table::<u64, u64>(&format!("publish-{step}"))
-                    .expect("force a physical write before the owner check");
-                transaction
-                    .commit_checked(|| async {
-                        let request = Request::builder()
-                            .uri(format!("/replication/selection-snapshots/{endpoint}"))
-                            .header(AUTHORIZATION, "Bearer storage-token")
-                            .body(Body::empty())
-                            .expect("snapshot request");
-                        let response = tokio::time::timeout(
-                            std::time::Duration::from_secs(5),
-                            router.clone().oneshot(request),
-                        )
-                        .await
-                        .expect("snapshot must not wait for the shared writer")
-                        .expect("snapshot response");
-                        if step == 0 {
-                            assert_eq!(response.status(), StatusCode::OK);
-                            let body = to_bytes(response.into_body(), 65536)
-                                .await
-                                .expect("snapshot body");
-                            let policy: SelectedResourcesResponse =
-                                serde_json::from_slice(&body).expect("snapshot policy");
-                            assert!(policy.admin_allowed);
-                            assert_eq!(policy.resources[0].resource_id, resource.to_string());
-                        } else {
-                            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-                        }
-                        Ok::<(), String>(())
-                    })
+                    .execute_sql(
+                        &format!("CREATE TABLE publication_{step} (id UUID PRIMARY KEY)"),
+                        None,
+                    )
                     .await
-                    .expect("commit test writer")
-                    .expect("snapshot check");
+                    .expect("write through the SQL transaction");
+                let request = Request::builder()
+                    .uri(format!("/replication/selection-snapshots/{endpoint}"))
+                    .header(AUTHORIZATION, "Bearer storage-token")
+                    .body(Body::empty())
+                    .expect("snapshot request");
+                let response = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    router.clone().oneshot(request),
+                )
+                .await
+                .expect("snapshot must not wait for an in-flight SQL transaction")
+                .expect("snapshot response");
+                if step == 0 {
+                    assert_eq!(response.status(), StatusCode::OK);
+                    let body = to_bytes(response.into_body(), 65536)
+                        .await
+                        .expect("snapshot body");
+                    let policy: SelectedResourcesResponse =
+                        serde_json::from_slice(&body).expect("snapshot policy");
+                    assert!(policy.admin_allowed);
+                    assert_eq!(policy.resources[0].resource_id, resource.to_string());
+                } else {
+                    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                }
+                transaction.commit().await.expect("commit test writer");
                 assert!(
                     !policies
                         .local_cleanup_pending(device)

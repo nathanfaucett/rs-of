@@ -30,7 +30,7 @@ cli = ["independent", "dep:dotenvy", "dep:clap", "dep:cli"]
 completions = ["cli?/completions", "dep:clap_complete"]
 
 [dependencies]
-btree-redb = { package = "ofdb-btree-redb", path = "../../db/btree-redb", default-features = false }
+
 device-service = { path = "../device-service", default-features = false, features = [
     "ofdb",
     "std",
