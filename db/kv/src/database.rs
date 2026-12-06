@@ -1,8 +1,12 @@
 #[cfg(any(
     feature = "redb",
-    feature = "server",
     feature = "sync",
-    feature = "wasm"
+    all(
+        feature = "server",
+        feature = "indexeddb",
+        target_arch = "wasm32",
+        target_os = "unknown"
+    )
 ))]
 use std::io;
 #[cfg(feature = "redb")]
