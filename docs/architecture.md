@@ -37,7 +37,7 @@ apps/app
 
 ### Application: `apps/app`
 
-The SvelteKit frontend uses OIDC and generated IdP, Management, Device, and Storage clients for setup, sign-in, administration, Resource discovery, and Selection. The Tauri host composes the native services, serves verified local HTTPS, and exposes native synchronization commands.
+The SvelteKit frontend uses OIDC and generated IdP, Management, Device, and Storage clients for setup, sign-in, administration, Resource discovery, and Selection. The Tauri host composes the native services, serves verified local HTTPS, and exposes lifecycle, protected setup/trust-consent, reset, and maintenance controls. Native replication is driven by the Storage runtime, not by Tauri synchronization commands.
 
 The application orchestrates these contracts. It does not replace service ownership or authorization. The password-manager application under `apps/password-manager` is the small encrypted-Resource reference consumer.
 
