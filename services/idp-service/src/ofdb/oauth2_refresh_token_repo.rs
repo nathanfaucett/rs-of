@@ -1,10 +1,10 @@
 use core::fmt::{self, Display};
 
 use super::insert::generated_id;
+use crate::ofdb::validators::SecurityRow;
+use crate::ofdb::validators::SecurityTable;
+use crate::ofdb::validators::allows_token_issuance;
 use crate::repo::{OAuth2RefreshToken, OAuth2RefreshTokenRepo, RepoError, RepoResult};
-use db::ofdb::validators::SecurityRow;
-use db::ofdb::validators::SecurityTable;
-use db::ofdb::validators::allows_token_issuance;
 use of_model::id::Id;
 use ofdb_sql::Query;
 use ofdb_sql::QueryColumn;

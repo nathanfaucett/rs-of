@@ -24,9 +24,15 @@ use tonic::{Streaming, transport::Channel};
 
 use value::Value;
 
+use crate::Error;
 #[cfg(feature = "remote")]
 use crate::client::map_status;
-use crate::{Error, database::Storage};
+#[cfg(any(
+    feature = "in-memory",
+    feature = "redb",
+    all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
+))]
+use crate::database::Storage;
 
 #[derive(Debug)]
 pub struct Transaction {

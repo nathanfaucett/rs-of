@@ -32,6 +32,10 @@ use crate::Error;
 /// ```compile_fail
 /// use ofdb_kv::SqlDatabase;
 /// ```
+/// It does not expose concrete storage, codec, B-tree, or legacy host types:
+/// ```compile_fail
+/// use ofdb_kv::{AutomergeRowCodec, RedbByteBTree, SharedDatabase, SharedNamespace, Storage};
+/// ```
 #[derive(Clone)]
 pub struct Client {
     backend: Backend,

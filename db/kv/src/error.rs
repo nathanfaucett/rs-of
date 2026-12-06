@@ -40,6 +40,7 @@ pub enum Error {
     )))]
     Unconfigured,
     #[cfg(any(
+        feature = "std",
         feature = "in-memory",
         feature = "redb",
         feature = "indexeddb",
@@ -74,6 +75,7 @@ impl fmt::Display for Error {
             )))]
             Self::Unconfigured => f.write_str("KV facade has no enabled features"),
             #[cfg(any(
+                feature = "std",
                 feature = "in-memory",
                 feature = "redb",
                 feature = "indexeddb",

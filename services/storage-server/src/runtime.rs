@@ -98,7 +98,7 @@ pub async fn build_local_runtime(
     idp_base: &str,
     device_base: &str,
     db: Option<Arc<ofdb_sql::Database>>,
-    shared_storage: Option<btree_redb::SharedDatabase>,
+    shared_storage: Option<ofdb_sql::SharedHost>,
     http_client: Option<reqwest::Client>,
 ) -> io::Result<StorageRuntime> {
     build_local_runtime_inner(
@@ -124,7 +124,7 @@ pub async fn build_local_runtime_with_management(
     idp_base: &str,
     device_base: &str,
     db: Option<Arc<ofdb_sql::Database>>,
-    shared_storage: Option<btree_redb::SharedDatabase>,
+    shared_storage: Option<ofdb_sql::SharedHost>,
     http_client: Option<reqwest::Client>,
     management_application_id: Id,
 ) -> io::Result<StorageRuntime> {
@@ -147,7 +147,7 @@ async fn build_local_runtime_inner(
     idp_base: &str,
     device_base: &str,
     db: Option<Arc<ofdb_sql::Database>>,
-    shared_storage: Option<btree_redb::SharedDatabase>,
+    shared_storage: Option<ofdb_sql::SharedHost>,
     http_client: Option<reqwest::Client>,
     management_application_id: Option<Id>,
 ) -> io::Result<StorageRuntime> {
@@ -329,7 +329,7 @@ fn build_runtime_inner(
     server: Option<Server>,
     endpoint: Option<EndpointId>,
     cancellation_token: CancellationToken,
-    shared: Option<(&btree_redb::SharedDatabase, ofdb_sql::Client)>,
+    shared: Option<(&ofdb_sql::SharedHost, ofdb_sql::Client)>,
     seeded_fixture: bool,
 ) -> io::Result<StorageRuntime> {
     let (databases, shared_storage) = match shared {

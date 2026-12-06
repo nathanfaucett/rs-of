@@ -63,7 +63,7 @@ async fn synchronized_management_history_preserves_policy_and_learns_deletion() 
     std::fs::create_dir(&root).expect("private test directory");
     let path = root.join("policy.redb");
     let source = SqlDatabase::open(&path).expect("open owner database");
-    db::ofdb::up(&source.client())
+    management_service::ofdb::up(&source.client())
         .await
         .expect("initialize owner schema");
 

@@ -10,7 +10,7 @@ use std::{
 use async_lock::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use futures::future::{AbortHandle, Abortable};
 
-use crate::SharedNamespace;
+use crate::shared::SharedNamespace;
 
 #[derive(Clone)]
 pub struct NativeResource<R> {

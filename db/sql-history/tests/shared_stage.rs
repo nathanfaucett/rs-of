@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use btree_redb::SharedDatabase;
+use btree_redb::{SharedHost, internal};
 use futures::executor::block_on;
 use history::{NativeSyncStageFactory, SyncStage, SyncStageFactory};
 
@@ -17,9 +17,10 @@ use history::{NativeSyncStageFactory, SyncStage, SyncStageFactory};
 fn shared_stages_store_ordered_records_in_the_host_only() {
     block_on(async {
         let path = env::temp_dir().join(format!("shared-stage-{}", uuid::Uuid::now_v7()));
-        let host = SharedDatabase::create(&path).expect("host");
-        let factory =
-            NativeSyncStageFactory::shared(host.namespace("sql:resource").expect("namespace"));
+        let host = SharedHost::create(&path).expect("host");
+        let factory = NativeSyncStageFactory::shared(
+            internal::namespace(&host, "sql:resource").expect("namespace"),
+        );
         let mut stage = factory.create().await.expect("stage");
         stage.append(b"first".to_vec()).await.expect("first record");
         stage
@@ -42,8 +43,7 @@ fn shared_stages_store_ordered_records_in_the_host_only() {
             stages.push(factory.create().await.expect("available shared stage slot"));
         }
         factory.create().await.expect_err("the stage limit is full");
-        let writer = host
-            .namespace("writer")
+        let writer = internal::namespace(&host, "writer")
             .expect("writer namespace")
             .database();
         let transaction = writer.transaction().await.expect("writer transaction");

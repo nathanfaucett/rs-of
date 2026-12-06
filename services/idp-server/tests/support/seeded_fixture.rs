@@ -35,7 +35,7 @@ pub async fn build_seeded_router(
     origin: &str,
     password_manager_origin: Option<&str>,
     db: Option<Arc<ofdb_sql::Database>>,
-    storage: Option<btree_redb::SharedDatabase>,
+    storage: Option<ofdb_sql::SharedHost>,
     users: &[(String, String)],
 ) -> io::Result<Router> {
     build_seeded_router_with_management_application(
@@ -61,7 +61,7 @@ pub async fn build_seeded_router_with_management_application(
     origin: &str,
     password_manager_origin: Option<&str>,
     db: Option<Arc<ofdb_sql::Database>>,
-    storage: Option<btree_redb::SharedDatabase>,
+    storage: Option<ofdb_sql::SharedHost>,
     users: &[(String, String)],
 ) -> io::Result<(Router, Option<Id>)> {
     std::fs::create_dir_all(data_dir)?;
@@ -82,6 +82,12 @@ pub async fn build_seeded_router_with_management_application(
             ));
         }
     };
+    idp_service::ofdb::up(&engine)
+        .await
+        .map_err(io::Error::other)?;
+    management_service::ofdb::up(&engine)
+        .await
+        .map_err(io::Error::other)?;
 
     let mut config = AppConfig {
         data_dir: data_dir.to_string_lossy().into_owned(),
@@ -122,7 +128,7 @@ pub async fn build_seeded_router_with_management_application(
 
 async fn signer(
     client: ofdb_sql::Client,
-    storage: &btree_redb::SharedDatabase,
+    storage: &ofdb_sql::SharedHost,
     namespace: &str,
     issuer: &str,
 ) -> io::Result<NodeSignerBinding> {

@@ -140,7 +140,7 @@ chrono = { version = "0.4", default-features = false, features = [
 ] }
 
 # Database
-btree_redb = { version = "0.1", package = "ofdb-btree-redb", path = "../../db/btree-redb", default-features = false }
+
 # Web
 tower = { version = "0.5", default-features = false, features = ["util"] }
 

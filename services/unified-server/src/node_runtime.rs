@@ -77,6 +77,15 @@ impl NodeRuntime {
         let device_base = format!("{}/device", self.base);
         let storage_base = format!("{}/storage", self.base);
         let engine = self.database.client();
+        idp_service::ofdb::up(&engine)
+            .await
+            .map_err(io::Error::other)?;
+        management_service::ofdb::up(&engine)
+            .await
+            .map_err(io::Error::other)?;
+        device_service::ofdb::schema::up(&self.database.database)
+            .await
+            .map_err(io::Error::other)?;
         let secret = iroh::SecretKey::from_bytes(&record.endpoint);
         let endpoint = secret.public();
         let evaluator = 0;

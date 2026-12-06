@@ -14,18 +14,17 @@
 | `server`              | HTTP contracts shared by router handlers                                          |
 | `http`                | Generated Rust wire models and re-exports used by generated clients               |
 | `setup`, `oauth_user` | Setup and User payload contracts                                                  |
-| `ofdb`                | Current service SQL schema and initialization                                     |
 
 The crate also contains `id`, error, JSON, and parsing helpers.
 
 ## Features
 
 - `std`: standard-library support.
-- `ofdb`: current service schema initialization and validation through `ofdb-sql`; enables `std`.
+- `ofdb`: SQL row-mapping support through the public `ofdb-sql` API; enables `std`.
 - `utoipa`: OpenAPI schema support; enables `std`.
 - `axum`: Axum identity error responses.
 - `wasm`: Wasm serialization bindings.
 
 OpenAPI files under `openapi/` are the HTTP contract source. Generated `http` modules are consumers of that contract, not a second hand-written API specification.
 
-The target ofdb boundary is `ofdb-sql`/`ofdb-kv`: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Services must not consume internal engine or redb crates. Migration to that boundary is incomplete.
+Service contexts own their current SQL schemas. Services use `ofdb-sql` and `ofdb-kv` facades for lifecycle, synchronization, queries, and transactions. They do not depend directly on internal engine, redb, or B-tree crates.

@@ -21,7 +21,7 @@ std = [
     "base64/std",
     "uuid/std",
 ]
-ofdb = ["std", "dep:ofdb-sql", "ofdb-sql/in-memory"]
+ofdb = ["std", "dep:ofdb-sql"]
 utoipa = ["dep:utoipa", "std"]
 axum = ["dep:axum"]
 wasm = ["dep:tsify", "dep:serde-wasm-bindgen", "dep:wasm-bindgen"]
@@ -84,16 +84,6 @@ wasm-bindgen = { version = "0.2", default-features = false, features = [
     "std",
 ], optional = true }
 
-[dev-dependencies]
-# Schema tests
-futures = { version = "0.3", default-features = false, features = ["executor"] }
-tempfile = { version = "3.27", default-features = false }
-
-ofdb-sql = { path = "../../db/sql", default-features = false, features = [
-    "in-memory",
-    "redb",
-    "validated-history",
-] }
 
 [lints]
 workspace = true

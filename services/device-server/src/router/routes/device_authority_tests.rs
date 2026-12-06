@@ -11,7 +11,6 @@ use axum::{
     response::Response,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use db::ofdb::up as initialize_policy;
 use device_service::HostedControlPlane;
 use device_service::ofdb::DbDeviceRepo;
 use device_service::ofdb::{DbSelectionPolicyRepo, up as initialize_devices};
@@ -20,6 +19,7 @@ use iroh::{Endpoint, SecretKey, endpoint::presets::Minimal};
 use management_service::ManagementService;
 use management_service::ofdb::DbPermissionRepo;
 use management_service::ofdb::DbRoleRepo;
+use management_service::ofdb::up as initialize_policy;
 use of_model::contract::{
     principal_type::PrincipalType, standard_claims::StandardClaims, token_type::TokenType,
     token_use::TokenUse,

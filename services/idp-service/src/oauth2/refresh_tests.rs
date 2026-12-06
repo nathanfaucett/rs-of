@@ -3,9 +3,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use crate::ofdb::up;
 use base64::{Engine as Base64Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bip32::DerivationPath;
-use db::ofdb::up;
 use key::derived_key::DerivedKey;
 use of_model::contract::{
     refresh_token::RefreshToken, standard_claims::StandardClaims, token_response::TokenResponse,

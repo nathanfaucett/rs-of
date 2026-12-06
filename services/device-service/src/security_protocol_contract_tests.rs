@@ -11,7 +11,9 @@ use crate::{security_policy::SecurityContext, security_protocol::SecurityProtoco
 #[tokio::test]
 async fn owner_rejects_unreviewed_public_schema() {
     let idp = Arc::new(Database::in_memory());
-    db::ofdb::up(&idp.client()).await.expect("identity schema");
+    idp_service::ofdb::up(&idp.client())
+        .await
+        .expect("identity schema");
     let devices = Arc::new(Database::in_memory());
     crate::ofdb::schema::up(&devices)
         .await

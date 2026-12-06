@@ -1,16 +1,14 @@
-use std::fs;
 use std::io;
-use std::path::Path;
+#[cfg(feature = "native")]
+use std::{fs, path::Path};
 
-use btree_redb::SharedDatabase;
-use ofdb_sql::Client;
-use ofdb_sql::Database as SqlDatabase;
-use ofdb_sql::QueryError;
-use ofdb_sql::QueryErrorKind;
+use ofdb_sql::{Client, QueryError, QueryErrorKind};
+#[cfg(feature = "native")]
+use ofdb_sql::{Database as SqlDatabase, SharedHost};
 use thiserror::Error;
 
+#[cfg(feature = "native")]
 use crate::local::open_private_storage;
-use crate::ofdb::up;
 #[cfg(feature = "remote")]
 use crate::remote::RemoteDatabaseConfig;
 
@@ -36,36 +34,41 @@ impl AdapterError {
 }
 
 /// File-backed embedded database (redb).
+#[cfg(feature = "native")]
 #[derive(Clone, Debug)]
 pub struct EmbeddedDatabase {
     pub database: SqlDatabase,
-    pub storage: SharedDatabase,
+    pub storage: SharedHost,
 }
 
+#[cfg(feature = "native")]
 impl EmbeddedDatabase {
-    /// Opens `<data_dir>/unified.redb` and initializes all owner tables.
+    /// Opens `<data_dir>/unified.redb` without initializing owner schemas.
     ///
     /// # Errors
     ///
-    /// Returns `AdapterError` if directory creation, database opening, or migration fails.
+    /// Returns `AdapterError` if directory creation or database opening fails.
     pub async fn open(data_dir: impl AsRef<Path>) -> Result<Self, AdapterError> {
         fs::create_dir_all(data_dir.as_ref())?;
         Self::open_file(data_dir.as_ref().join("unified.redb")).await
     }
 
-    /// Opens a specific database file and initializes all owner tables.
+    /// Opens a specific database file without initializing owner schemas.
     ///
     /// # Errors
     ///
-    /// Returns `AdapterError` if storage validation, database opening, or migration fails.
+    /// Returns `AdapterError` if storage validation or database opening fails.
+    #[allow(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "preserve the async adapter API after schema initialization moved to owners"
+    )]
     pub async fn open_file(path: impl AsRef<Path>) -> Result<Self, AdapterError> {
         let storage = open_private_storage(path.as_ref())?;
-        let database = Self {
+        Ok(Self {
             database: SqlDatabase::open_shared(&storage, "control")?,
             storage,
-        };
-        up(&database.client()).await?;
-        Ok(database)
+        })
     }
 
     /// Returns the SQL client for query access.
@@ -74,34 +77,39 @@ impl EmbeddedDatabase {
         self.database.client()
     }
 
-    /// Returns the underlying redb storage (for filesystem runtime).
+    /// Returns the opaque shared host for filesystem runtime.
     #[must_use]
-    pub fn storage(&self) -> SharedDatabase {
+    pub fn storage(&self) -> SharedHost {
         self.storage.clone()
     }
 }
 
 /// In-memory database (redb in-memory).
+#[cfg(feature = "native")]
 #[derive(Clone, Debug)]
 pub struct MemoryDatabase {
     database: SqlDatabase,
-    storage: SharedDatabase,
+    storage: SharedHost,
 }
 
+#[cfg(feature = "native")]
 impl MemoryDatabase {
-    /// Creates a new in-memory database and initializes all owner tables.
+    /// Creates a new in-memory database without initializing owner schemas.
     ///
     /// # Errors
     ///
-    /// Returns `AdapterError` if storage, database, or schema initialization fails.
+    /// Returns `AdapterError` if storage or database opening fails.
+    #[allow(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "preserve the async adapter API after schema initialization moved to owners"
+    )]
     pub async fn new() -> Result<Self, AdapterError> {
-        let storage = SharedDatabase::in_memory()?;
-        let database = Self {
+        let storage = SharedHost::in_memory()?;
+        Ok(Self {
             database: SqlDatabase::open_shared(&storage, "control")?,
             storage,
-        };
-        up(&database.client()).await?;
-        Ok(database)
+        })
     }
 
     /// Returns the SQL client for query access.
@@ -110,9 +118,9 @@ impl MemoryDatabase {
         self.database.client()
     }
 
-    /// Returns the underlying redb storage.
+    /// Returns the opaque shared host.
     #[must_use]
-    pub fn storage(&self) -> SharedDatabase {
+    pub fn storage(&self) -> SharedHost {
         self.storage.clone()
     }
 
@@ -132,11 +140,11 @@ pub struct RemoteDatabase {
 
 #[cfg(feature = "remote")]
 impl RemoteDatabase {
-    /// Connects to the existing ofdb SQL service and initializes the shared schema.
+    /// Connects to the existing ofdb SQL service without initializing owner schemas.
     ///
     /// # Errors
     ///
-    /// Returns `AdapterError` if validation, certificate loading, connection, or migration fails.
+    /// Returns `AdapterError` if configuration validation, certificate loading, or connection fails.
     pub async fn connect(config: &RemoteDatabaseConfig) -> Result<Self, AdapterError> {
         let client = config.connect().await.map_err(|error| {
             let kind = match error.kind() {
@@ -146,9 +154,7 @@ impl RemoteDatabase {
             };
             AdapterError::sql_error(kind, error.to_string())
         })?;
-        let database = Self { client };
-        up(&database.client).await?;
-        Ok(database)
+        Ok(Self { client })
     }
 
     /// Returns the SQL client for query access.
@@ -167,18 +173,16 @@ pub struct NetworkDatabase {
 
 #[cfg(feature = "postgres")]
 impl NetworkDatabase {
-    /// Connects to PostgreSQL and initializes all owner tables.
+    /// Connects to PostgreSQL without initializing owner schemas.
     ///
     /// Requires explicit `sslmode=disable`; use a Unix socket or trusted TLS tunnel.
     ///
     /// # Errors
     ///
-    /// Returns `AdapterError` if the connection or schema migration fails.
+    /// Returns `AdapterError` if the connection fails.
     pub async fn connect(config: &str) -> Result<Self, AdapterError> {
         let client = Client::connect_postgres(config).await?;
-        let database = Self { client };
-        up(&database.client).await?;
-        Ok(database)
+        Ok(Self { client })
     }
 
     /// Returns the SQL client for query access.

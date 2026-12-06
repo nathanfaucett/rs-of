@@ -70,7 +70,7 @@ pub use database::{HistoryRecord, StagedHistory};
 pub use history;
 
 #[cfg(feature = "redb")]
-pub use engine_redb::SharedDatabase;
+pub use engine_redb::SharedHost;
 
 #[cfg(feature = "postgres")]
 mod postgres;

@@ -489,6 +489,9 @@ async fn provision(
     let opened = engine.as_ref().expect("opened Management");
     let seeded_at = Instant::now();
     let identity_client = identity_client(config, control, &command.intent).await?;
+    management_service::ofdb::up(&identity_client)
+        .await
+        .map_err(io::Error::other)?;
     management_service::ofdb::provision_initial_operator(
         &identity_client,
         user,
@@ -556,7 +559,7 @@ async fn identity_client(
             loop {
                 if let Ok(client) = ofdb_sql::Client::connect_unix(path).await {
                     let client = client.with_deadline(std::time::Duration::from_secs(10));
-                    db::ofdb::validators::validate_identity(&client)
+                    idp_service::ofdb::validators::validate_identity(&client)
                         .await
                         .map_err(io::Error::other)?;
                     return Ok(client);

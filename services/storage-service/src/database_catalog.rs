@@ -5,13 +5,14 @@ mod sql_catalog;
 
 use of_model::{
     id::Id,
-    ofdb::up_storage_catalog,
     storage::{
         namespace::StorageNamespace,
         resource_catalog::{ResourceCatalog, ResourceIdentity, ResourceKind},
     },
 };
 use ofdb_sql::{Client, Database};
+
+const SCHEMA_SQL: &str = include_str!("database_catalog_schema.sql");
 
 use crate::persistence::{error, run};
 
@@ -76,18 +77,24 @@ impl DatabaseCatalog {
             ));
         }
         let client = Database::open(catalog).map_err(error)?.client();
-        run(async { up_storage_catalog(&client).await.map_err(error) })?;
-        Ok(Self::with_client(client))
+        Self::with_client(client)
     }
 
-    /// Uses the initialized catalog in a shared Storage host.
-    #[must_use]
-    pub const fn with_client(client: Client) -> Self {
-        Self {
+    /// Initializes or validates the Storage catalog on a shared SQL client.
+    ///
+    /// # Errors
+    /// Returns an error if the retained catalog schema is incompatible.
+    pub fn with_client(client: Client) -> io::Result<Self> {
+        run(async {
+            db::ofdb::initialize(&client, SCHEMA_SQL)
+                .await
+                .map_err(error)
+        })?;
+        Ok(Self {
             client,
             table: CatalogTable::Sql,
             lock: Mutex::new(()),
-        }
+        })
     }
 
     /// Uses the independent KV catalog in the same Storage host.

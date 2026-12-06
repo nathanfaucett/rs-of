@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use ofdb_kv::{Database, SharedDatabase, Value};
+use ofdb_kv::{Database, SharedHost, Value};
 
 #[tokio::test]
 #[allow(
@@ -12,7 +12,7 @@ use ofdb_kv::{Database, SharedDatabase, Value};
 async fn shared_kv_is_durable_isolated_and_retirement_preserves_other_namespaces() {
     let root = tempfile::tempdir().expect("host root");
     let path = root.path().join("unified.redb");
-    let host = SharedDatabase::create(&path).expect("host");
+    let host = SharedHost::create(&path).expect("host");
     let first = Database::open_shared(&host, "first").expect("first store");
     let second = Database::open_shared(&host, "second").expect("second store");
     first
@@ -28,7 +28,7 @@ async fn shared_kv_is_durable_isolated_and_retirement_preserves_other_namespaces
     drop(first);
     drop(second);
     drop(host);
-    let host = SharedDatabase::create(&path).expect("reopen host");
+    let host = SharedHost::create(&path).expect("reopen host");
     let first = Database::open_shared(&host, "first").expect("retained store");
     let issued = Database::open_shared(&host, "first")
         .expect("shared lifecycle")

@@ -1129,10 +1129,10 @@ mod tests {
             for id in [pending, paired] {
                 assert_eq!(id.get_version_num(), 7);
                 assert!(rows.iter().any(|unit| matches!(&unit.key,
-                    ofdb_sql_history::SyncKey::Row { table, row } if table == "devices" && row == &id
+                    ofdb_sql::history::SyncKey::Row { table, row } if table == "devices" && row == &id
                 )));
                 assert!(!rows.iter().any(|unit| matches!(&unit.key,
-                    ofdb_sql_history::SyncKey::Row { table, row } if table == "local_device_enrollments" && row == &id
+                    ofdb_sql::history::SyncKey::Row { table, row } if table == "local_device_enrollments" && row == &id
                 )));
             }
             let public = database

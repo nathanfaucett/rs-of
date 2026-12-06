@@ -18,7 +18,7 @@ use of_model::{
         resource_catalog::{ResourceCatalog, ResourceIdentity, ResourceKind},
     },
 };
-use ofdb_kv::{Database as KvDatabase, SharedDatabase as KvSharedDatabase, Value as KvValue};
+use ofdb_kv::{Database as KvDatabase, SharedHost as KvSharedHost, Value as KvValue};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{Mutex, watch};
 
@@ -66,7 +66,7 @@ where
     changes: watch::Sender<()>,
     root: PathBuf,
     replica_root: ReplicaRoot,
-    shared: Option<KvSharedDatabase>,
+    shared: Option<KvSharedHost>,
     local_peer: PeerId,
     pub(crate) local_copies: Arc<LocalCopyPolicy>,
     pub(crate) content_reader: Arc<StdMutex<Option<ContentReader>>>,
@@ -105,7 +105,7 @@ where
     ///
     /// Returns an error if the copy policy or Device Replica root is unavailable.
     pub fn with_shared(
-        storage: KvSharedDatabase,
+        storage: KvSharedHost,
         replica_root: PathBuf,
         local_peer: PeerId,
     ) -> io::Result<Self> {
@@ -116,7 +116,7 @@ where
         root: PathBuf,
         replica_root: PathBuf,
         local_peer: PeerId,
-        shared: Option<KvSharedDatabase>,
+        shared: Option<KvSharedHost>,
     ) -> io::Result<Self> {
         let replica_root = ReplicaRoot::open(&replica_root)?;
         let local_copies = match &shared {
@@ -1371,6 +1371,11 @@ mod tests {
         let replica_root = directory.join("device-replicas");
         fs::create_dir_all(&replica_root).expect("configured Replica root");
         let database = EmbeddedDatabase::open(&root).await.expect("host");
+        database
+            .client()
+            .execute_sql("CREATE TABLE control_probe (id UUID PRIMARY KEY)", None)
+            .await
+            .expect("explicit control schema");
         let runtime =
             ScopedFileSystemRuntime::with_shared(database.storage(), replica_root.clone(), 1_u8)
                 .expect("runtime");
@@ -1442,9 +1447,10 @@ mod tests {
         assert_eq!(fs::read_dir(&root).expect("control files").count(), 1);
         database
             .client()
-            .execute_sql("SELECT * FROM users", None)
+            .execute_sql("SELECT * FROM control_probe", None)
             .await
             .expect("control plane remains usable");
+
         drop(filesystem);
         drop(runtime);
         drop(database);

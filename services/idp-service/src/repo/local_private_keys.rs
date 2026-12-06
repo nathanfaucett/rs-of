@@ -5,7 +5,7 @@ use bip32::DerivationPath;
 
 use key::derived_key::DerivedKey;
 use of_model::id::Id;
-use ofdb_kv::{Client, Database, SharedDatabase, Value};
+use ofdb_kv::{Client, Database, SharedHost, Value};
 use tokio::runtime::Builder;
 
 use crate::repo::error::{RepoError, RepoResult};
@@ -21,7 +21,7 @@ impl fmt::Debug for LocalPrivateKeys {
 impl LocalPrivateKeys {
     /// # Errors
     /// Returns [`RepoError`] if the private key namespace cannot be opened.
-    pub fn new(storage: &SharedDatabase) -> RepoResult<Self> {
+    pub fn new(storage: &SharedHost) -> RepoResult<Self> {
         Ok(Self(
             Database::open_shared(storage, "idp-private-keys")
                 .map_err(error)?

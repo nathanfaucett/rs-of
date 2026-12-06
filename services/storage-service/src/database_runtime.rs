@@ -15,7 +15,7 @@ use of_model::{
     },
 };
 use ofdb_kv::{Client as KvClient, Database as KvDatabase, Value as KvValue};
-use ofdb_sql::{Client as SqlClient, Database, SharedDatabase as SqlSharedDatabase};
+use ofdb_sql::{Client as SqlClient, Database, SharedHost as SqlSharedHost};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::{
@@ -86,7 +86,7 @@ impl DatabaseRuntime {
         reason = "preserve the shared-control constructor API"
     )]
     pub fn with_shared_control(
-        storage: SqlSharedDatabase,
+        storage: SqlSharedHost,
         client: SqlClient,
         replica_root: PathBuf,
     ) -> io::Result<Self> {
@@ -95,7 +95,7 @@ impl DatabaseRuntime {
             KvDatabase::open_shared(&storage, "storage-database-copy-policy").map_err(error)?;
         let kv_policy =
             KvDatabase::open_shared(&storage, "storage-kv-copy-policy").map_err(error)?;
-        let catalog = DatabaseCatalog::with_client(client);
+        let catalog = DatabaseCatalog::with_client(client)?;
         Ok(Self {
             root: replica_root,
             kv_copies: kv_policy.client(),
@@ -1095,7 +1095,7 @@ fn create_replica_parent(root: &Path, path: &Path) -> io::Result<()> {
 mod tests {
     use std::{env, fs, io, path::Path, process, slice, time::Duration};
 
-    use db::{adapters::EmbeddedDatabase, ofdb::up};
+    use db::adapters::EmbeddedDatabase;
     use of_model::{
         id::Id,
         storage::{database_resource::DatabaseResource, namespace::StorageNamespace},
@@ -1305,8 +1305,8 @@ mod tests {
             subject: "owner",
             application: Id::now_v7(),
         };
-        up(&left.client()).await.expect("left schema");
-        let left_catalog = DatabaseCatalog::with_client(left.client());
+        let left_catalog =
+            DatabaseCatalog::with_client(left.client()).expect("left Storage catalog");
         let (resource, pending) = left_catalog
             .reserve(&scope, "same-key", Some("left".into()))
             .expect("reserve independently on left");
@@ -1319,8 +1319,8 @@ mod tests {
 
         // The later independent creation has the greater Logical Row ID.
         sleep(Duration::from_millis(2)).await;
-        up(&right.client()).await.expect("right schema");
-        let right_catalog = DatabaseCatalog::with_client(right.client());
+        let right_catalog =
+            DatabaseCatalog::with_client(right.client()).expect("right Storage catalog");
         let (resource, pending) = right_catalog
             .reserve(&scope, "same-key", Some("right".into()))
             .expect("reserve independently on right");
@@ -1365,8 +1365,8 @@ mod tests {
             application: Id::now_v7(),
         };
         let id = Id::now_v7();
-        up(&source.client()).await.expect("source schema");
-        let source_catalog = DatabaseCatalog::with_client(source.client());
+        let source_catalog =
+            DatabaseCatalog::with_client(source.client()).expect("source Storage catalog");
         source_catalog
             .apply_tombstone(&scope, id)
             .expect("learn deletion without registration");
@@ -1374,15 +1374,16 @@ mod tests {
             .import_history(source.export_history().await.expect("deletion history"))
             .await
             .expect("receive deletion before registration");
-        let receiver_catalog = DatabaseCatalog::with_client(receiver.client());
+        let receiver_catalog =
+            DatabaseCatalog::with_client(receiver.client()).expect("receiver Storage catalog");
         assert!(
             !receiver_catalog
                 .register_selected(&scope, id)
                 .expect("deny local registration")
         );
 
-        up(&late.client()).await.expect("late schema");
-        let late_catalog = DatabaseCatalog::with_client(late.client());
+        let late_catalog =
+            DatabaseCatalog::with_client(late.client()).expect("late Storage catalog");
         assert!(
             late_catalog
                 .register_selected(&scope, id)
@@ -1589,7 +1590,8 @@ mod tests {
         peer.import_history(history)
             .await
             .expect("replicate catalog rows");
-        let peer_catalog = DatabaseCatalog::with_client(peer.client());
+        let peer_catalog =
+            DatabaseCatalog::with_client(peer.client()).expect("peer Storage catalog");
         assert_eq!(
             peer_catalog.list(&scope).expect("replicated Resource"),
             slice::from_ref(&resource)
@@ -1649,6 +1651,11 @@ mod tests {
         };
         let replica_root = root.with_extension("replicas");
         let database = EmbeddedDatabase::open(&root).await.expect("host database");
+        database
+            .client()
+            .execute_sql("CREATE TABLE control_probe (id UUID PRIMARY KEY)", None)
+            .await
+            .expect("explicit control schema");
         let runtime = shared_runtime(&database, &replica_root);
         let (resource, sql) = runtime
             .create(&scope, Some("saved".into()))
@@ -1721,9 +1728,10 @@ mod tests {
         kv.client().get("saved").await.unwrap_err();
         database
             .client()
-            .execute_sql("SELECT * FROM users", None)
+            .execute_sql("SELECT * FROM control_probe", None)
             .await
             .expect("control plane survives retirement");
+
         assert!(root.join("unified.redb").is_file());
         assert_eq!(fs::read_dir(&root).expect("single file layout").count(), 1);
         assert!(replica_root.join("databases").is_dir());

@@ -32,6 +32,8 @@ use engine::EngineTransaction;
 use engine::InMemoryKernel;
 use query::QueryError;
 use query::{QueryParams, QueryResult, Statement, Translator};
+#[cfg(feature = "server")]
+use sql_server::EngineExecutor;
 
 use value::{FromRow, Row, Value};
 
@@ -57,7 +59,7 @@ use engine_automerge::AutomergeRowCodec;
 #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
 use engine_indexeddb::IndexedDbKernel;
 #[cfg(feature = "redb")]
-use engine_redb::RedbKernel;
+use engine_redb::{RedbKernel, SharedHost, shared_internal};
 
 /// An application-facing database using the Automerge row codec.
 ///
@@ -68,6 +70,15 @@ use engine_redb::RedbKernel;
 ///
 /// Replication retains peer `UUIDv7` identities. Use fresh stores with this contract;
 /// legacy `UUIDv5` Logical Rows and their histories are unsupported.
+///
+/// Concrete engines, codecs, kernels, and backend handles are not part of the SQL facade:
+/// ```compile_fail
+/// use ofdb_sql::{AutomergeRowCodec, Engine, Kernel, RedbKernel};
+/// ```
+/// The shared host is not a raw storage handle or legacy shared database:
+/// ```compile_fail
+/// use ofdb_sql::{SharedDatabase, SharedNamespace};
+/// ```
 #[derive(Clone, Debug)]
 pub struct Database {
     backend: DatabaseBackend,
@@ -384,39 +395,6 @@ impl Database {
             .map(|signal| signal.subscribe().into())
     }
 
-    /// Interpret selected work before exporting state. Acknowledge only after successful sync.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if admission or invalidation decoding fails.
-    #[cfg(feature = "sync")]
-    pub async fn sync_invalidations(
-        &self,
-        work: &crate::ChangeWork,
-    ) -> SqlResult<Vec<crate::SqlInvalidation>> {
-        match &self.backend {
-            #[cfg(feature = "redb")]
-            DatabaseBackend::File(resource) => {
-                let engine = resource.read().await.map_err(native_error)?;
-                Box::pin(engine_automerge::committed_invalidations(&engine, work))
-                    .await
-                    .map_err(from_engine)
-            }
-            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            DatabaseBackend::IndexedDb(engine) => {
-                Box::pin(engine_automerge::committed_invalidations(engine, work))
-                    .await
-                    .map_err(from_engine)
-            }
-            #[cfg(feature = "in-memory")]
-            DatabaseBackend::InMemory(engine) => {
-                Box::pin(engine_automerge::committed_invalidations(engine, work))
-                    .await
-                    .map_err(from_engine)
-            }
-        }
-    }
-
     /// Observe durable IndexedDB mutations from this WASM runtime, including tombstones.
     /// The subscription keeps no database connection open and carries no SQL payloads.
     #[must_use]
@@ -480,9 +458,8 @@ impl Database {
     ///
     /// Returns an error if the namespace or native resource cannot be opened.
     #[cfg(feature = "redb")]
-    pub fn open_shared(host: &engine_redb::SharedDatabase, name: &str) -> SqlResult<Self> {
-        let namespace = host
-            .namespace(&alloc::format!("sql:{name}"))
+    pub fn open_shared(host: &SharedHost, name: &str) -> SqlResult<Self> {
+        let namespace = shared_internal::namespace(host, &alloc::format!("sql:{name}"))
             .map_err(native_error)?;
         Self::from_shared_namespace(namespace)
     }
@@ -491,12 +468,8 @@ impl Database {
     /// # Errors
     /// Returns an error if the namespace cannot be read or is retired.
     #[cfg(feature = "redb")]
-    pub fn open_shared_existing(
-        host: &engine_redb::SharedDatabase,
-        name: &str,
-    ) -> SqlResult<Option<Self>> {
-        let namespace = host
-            .namespace(&alloc::format!("sql:{name}"))
+    pub fn open_shared_existing(host: &SharedHost, name: &str) -> SqlResult<Option<Self>> {
+        let namespace = shared_internal::namespace(host, &alloc::format!("sql:{name}"))
             .map_err(native_error)?;
         if !namespace
             .has_table(&alloc::format!("sql:{}", engine::ENGINE_TABLES_STORAGE))
@@ -508,7 +481,7 @@ impl Database {
     }
 
     #[cfg(feature = "redb")]
-    fn from_shared_namespace(namespace: engine_redb::SharedNamespace) -> SqlResult<Self> {
+    fn from_shared_namespace(namespace: shared_internal::SharedNamespace) -> SqlResult<Self> {
         let kernel = RedbKernel::namespaced(namespace.clone());
         let resource = engine_redb::NativeResource::new_shared(
             namespace,
@@ -805,7 +778,7 @@ impl Database {
                     .hosting(async {
                         let engine = engine.hosting_backend().await?;
                         let server =
-                            crate::Server::tcp(address, crate::EngineExecutor::new(engine.clone()));
+                            crate::Server::tcp(address, EngineExecutor::new(engine.clone()));
                         drop(engine);
                         let server = match identity.take() {
                             Some((certificate, private_key)) => {
@@ -823,8 +796,7 @@ impl Database {
             }
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             DatabaseBackend::IndexedDb(engine) => {
-                let server =
-                    crate::Server::tcp(address, crate::EngineExecutor::new(engine.clone()));
+                let server = crate::Server::tcp(address, EngineExecutor::new(engine.clone()));
                 let server = match identity.take() {
                     Some((certificate, private_key)) => {
                         server.tls_identity(certificate, private_key)
@@ -839,8 +811,7 @@ impl Database {
             }
             #[cfg(feature = "in-memory")]
             DatabaseBackend::InMemory(engine) => {
-                let server =
-                    crate::Server::tcp(address, crate::EngineExecutor::new(engine.clone()));
+                let server = crate::Server::tcp(address, EngineExecutor::new(engine.clone()));
                 let server = match identity.take() {
                     Some((certificate, private_key)) => {
                         server.tls_identity(certificate, private_key)
@@ -873,7 +844,7 @@ impl Database {
                 engine
                     .hosting(async {
                         let engine = engine.hosting_backend().await?;
-                        crate::Server::unix(path, crate::EngineExecutor::new(engine.clone()))
+                        crate::Server::unix(path, EngineExecutor::new(engine.clone()))
                             .serve(shutdown)
                             .await
                     })
@@ -881,13 +852,13 @@ impl Database {
             }
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             DatabaseBackend::IndexedDb(engine) => {
-                crate::Server::unix(path, crate::EngineExecutor::new(engine.clone()))
+                crate::Server::unix(path, EngineExecutor::new(engine.clone()))
                     .serve(shutdown)
                     .await
             }
             #[cfg(feature = "in-memory")]
             DatabaseBackend::InMemory(engine) => {
-                crate::Server::unix(path, crate::EngineExecutor::new(engine.clone()))
+                crate::Server::unix(path, EngineExecutor::new(engine.clone()))
                     .serve(shutdown)
                     .await
             }

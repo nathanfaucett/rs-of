@@ -57,8 +57,8 @@ async fn queued_write_fixture(in_flight: bool) {
         std::fs::create_dir_all(&root).expect("create local stores");
         let idp = Arc::new(Database::open(root.join("idp.redb")).expect("open IdP"));
         let management = Arc::new(Database::open(root.join("management.redb")).expect("open Management"));
-        db::ofdb::up(&idp.client()).await.expect("IdP schema");
-        db::ofdb::up(&management.client()).await.expect("Management policy schema");
+        idp_service::ofdb::up(&idp.client()).await.expect("IdP schema");
+        management_service::ofdb::up(&management.client()).await.expect("Management policy schema");
         device_service::ofdb::schema::up(&management).await.expect("Device schema");
         let actor = insert_owner(&idp).await;
         insert_device(&management, actor, incoming.remote_id()).await;

@@ -66,6 +66,7 @@ device-service = { path = "../device-service", default-features = false, feature
     "std",
     "utoipa",
 ] }
+idp-service = { path = "../idp-service", default-features = false, features = ["ofdb"] }
 of-model = { path = "../model", default-features = false, features = [
     "axum",
     "ofdb",

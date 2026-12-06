@@ -16,7 +16,7 @@ use std::{
 use futures::executor::block_on;
 
 use btree::{BTree, BTreeRead, BTreeTransaction};
-use btree_redb::SharedNamespace;
+use btree_redb::internal::SharedNamespace;
 
 use crate::{FileSyncStage, FileSyncStageFactory, SyncStage, SyncStageFactory};
 

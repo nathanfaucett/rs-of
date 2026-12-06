@@ -66,7 +66,7 @@ impl PrivateKeyKeyringRepo {
     #[cfg(feature = "local-private-keys")]
     /// # Errors
     /// Returns [`RepoError`] if the local private key namespace cannot be opened.
-    pub fn new_local(storage: &btree_redb::SharedDatabase) -> RepoResult<Self> {
+    pub fn new_local(storage: &ofdb_kv::SharedHost) -> RepoResult<Self> {
         Ok(Self {
             service_name: String::new(),
             storage: PrivateKeyStorage::Local(local_private_keys::LocalPrivateKeys::new(storage)?),

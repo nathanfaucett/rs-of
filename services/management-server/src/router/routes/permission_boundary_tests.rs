@@ -4,10 +4,10 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
-use db::ofdb::up;
 use device_service::hosted_control_plane::HostedControlPlane;
 use management_service::ofdb::permission_repo::DbPermissionRepo;
 use management_service::ofdb::role_repo::DbRoleRepo;
+use management_service::ofdb::up;
 use management_service::service::ManagementService;
 use of_model::id::Id;
 use of_model::idp::contract::error_code::ErrorCode;
