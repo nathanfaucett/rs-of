@@ -35,8 +35,5 @@ pub use runtime::{build_local_router, build_router};
 #[cfg(all(unix, feature = "independent"))]
 pub use startup::prepare_setup;
 
-mod authority;
-pub use authority::DeviceAuthority;
-
 mod database_client;
 pub use database_client::{device_client, identity_client};

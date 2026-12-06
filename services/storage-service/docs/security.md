@@ -8,7 +8,7 @@ Derive the `(User subject, Application)` namespace from verified access JWT clai
 
 Endpoint keys identify transport peers, not Users or Resources. Device approval, endpoint allowlisting, pairing, catalog discovery, and Resource Selection are separate from Resource access. Management authorizes administration but does not own Device records.
 
-Do not trust handshake claims about Device owners, endpoints, selections, or Resource namespaces. Resolve the authenticated peer through current trusted Device state and validate the Resource through Storage's catalog and namespace rules.
+Do not trust handshake claims about Device approval, endpoint identity, Selection, or Resource namespaces. Resolve the authenticated peer through current trusted Device state and validate the Resource through Storage's catalog and namespace rules.
 
 ## Execution and reconnect
 
@@ -22,7 +22,7 @@ Preserve owner protocol integrity, atomic apply, earlier valid progress, actiona
 
 Selection starts as desired replication state and never changes the Resource namespace. Deselection and managed local cleanup are not logical Resource deletion. Tombstones prevent deleted state from returning when stale peers reconnect.
 
-Device revocation prevents later authorized work when learned. It does not transfer Resource ownership, guarantee immediate global blocking, or remotely erase existing copies. Legacy single-User owner/transfer cleanup remains in current code but is target for removal, not evidence of completed migration.
+Device revocation prevents later authorized work when learned. It does not transfer Resource ownership, guarantee immediate global blocking, or remotely erase existing copies. Device owner/transfer and Device-owned Selection contracts are removed. Storage-owned Selection and native shared-Replica qualification are pending.
 
 ## ofdb and transport boundaries
 

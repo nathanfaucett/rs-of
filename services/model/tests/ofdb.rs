@@ -6,20 +6,17 @@ use futures::executor::block_on;
 use of_model::ofdb::{up, up_device, up_storage_catalog};
 use ofdb_sql::{Client, Database, Row, SqlTranslator, Value};
 
-const EXPECTED_TABLES: [&str; 25] = [
+const EXPECTED_TABLES: [&str; 22] = [
     "administrator_provisioning",
     "application_user_roles",
     "applications",
     "clients",
     "databases",
-    "device_resource_selections",
-    "device_selection_denials",
-    "device_selection_policies",
     "devices",
     "issuer_keys",
     "keys",
+    "kv_databases",
     "local_client_secret_verifiers",
-    "local_device_copy_cleanup",
     "local_device_enrollments",
     "local_device_pairing_requests",
     "local_user_password_verifiers",
@@ -34,7 +31,7 @@ const EXPECTED_TABLES: [&str; 25] = [
     "users",
 ];
 
-const EXPECTED_INDEXES: [(&str, &str, bool); 23] = [
+const EXPECTED_INDEXES: [(&str, &str, bool); 21] = [
     ("users_id", "users", true),
     ("users_handle", "users", true),
     ("user_emails_user_email", "user_emails", true),
@@ -74,22 +71,8 @@ const EXPECTED_INDEXES: [(&str, &str, bool); 23] = [
         true,
     ),
     ("devices_public_key", "devices", true),
-    (
-        "device_selection_policies_device",
-        "device_selection_policies",
-        true,
-    ),
-    (
-        "device_resource_selections_id",
-        "device_resource_selections",
-        true,
-    ),
-    (
-        "device_selection_denials_selection",
-        "device_selection_denials",
-        false,
-    ),
     ("databases_scope", "databases", false),
+    ("kv_databases_scope", "kv_databases", false),
 ];
 
 async fn rows(client: &Client, sql: &str) -> Vec<Row> {
@@ -157,11 +140,7 @@ fn standalone_initialization_preserves_owner_boundaries() {
         assert_eq!(
             table_names(&device.client()).await,
             [
-                "device_resource_selections",
-                "device_selection_denials",
-                "device_selection_policies",
                 "devices",
-                "local_device_copy_cleanup",
                 "local_device_enrollments",
                 "local_device_pairing_requests",
             ]
@@ -171,7 +150,10 @@ fn standalone_initialization_preserves_owner_boundaries() {
         up_storage_catalog(&storage.client())
             .await
             .expect("Storage catalog schema");
-        assert_eq!(table_names(&storage.client()).await, ["databases"]);
+        assert_eq!(
+            table_names(&storage.client()).await,
+            ["databases", "kv_databases"]
+        );
     });
 }
 
@@ -201,6 +183,62 @@ fn incompatible_retained_schema_is_rejected_without_modification() {
 
         assert_eq!(catalog(&client).await, before);
         assert_eq!(fs::read(&path).expect("read retained store"), bytes);
+    });
+}
+
+#[test]
+fn retained_user_owned_device_schema_is_rejected_without_modification() {
+    block_on(async {
+        let directory = tempfile::tempdir().expect("temporary database directory");
+        let path = directory.path().join("service.redb");
+        let database = Database::open(&path).expect("create persistent store");
+        up_device(&database.client())
+            .await
+            .expect("initialize current Device schema");
+        database
+            .client()
+            .execute_sql("DROP TABLE devices", None)
+            .await
+            .expect("replace Device table with retained legacy layout");
+        database
+            .client()
+            .execute_sql(
+                "CREATE TABLE devices (id UUID PRIMARY KEY, owner_subject TEXT NOT NULL, name TEXT, public_key TEXT, address TEXT, state INTEGER, approved_at INTEGER, revoked_at INTEGER, created_at INTEGER, updated_at INTEGER)",
+                None,
+            )
+            .await
+            .expect("create retained owner-bound Device table");
+        database
+            .client()
+            .execute_sql(
+                "CREATE UNIQUE INDEX devices_public_key ON devices (public_key)",
+                None,
+            )
+            .await
+            .expect("restore Device endpoint index");
+        database
+            .client()
+            .execute_sql(
+                "INSERT INTO devices (owner_subject, name, public_key, address, state, created_at, updated_at) VALUES ('legacy-owner', 'legacy', 'endpoint', '', 1, 1, 1)",
+                None,
+            )
+            .await
+            .expect("retain legacy Device record");
+        drop(database);
+
+        let database = Database::open(&path).expect("reopen retained Device store");
+        let client = database.client();
+        let before = catalog(&client).await;
+        let bytes = fs::read(&path).expect("read retained store");
+
+        up_device(&client)
+            .await
+            .expect_err("owner-bound Device state must fail closed");
+
+        assert_eq!(catalog(&client).await, before);
+        assert_eq!(fs::read(&path).expect("read retained store"), bytes);
+        let retained = rows(&client, "SELECT owner_subject FROM devices").await;
+        assert_eq!(retained[0].values, [Value::Text("legacy-owner".into())]);
     });
 }
 

@@ -10,8 +10,7 @@ pub use ofdb_sql as db_sql;
 #[cfg(feature = "cli")]
 pub mod cli;
 mod config;
-#[cfg(feature = "network")]
-mod copy_retirement;
+
 #[cfg(feature = "network")]
 mod data_protocol;
 #[cfg(feature = "network")]
@@ -49,8 +48,7 @@ mod sync;
 #[cfg(feature = "cli")]
 pub use cli::run;
 pub use config::AppConfig;
-#[cfg(feature = "network")]
-pub use copy_retirement::StorageCopyRetirement;
+
 #[cfg(feature = "network")]
 pub use data_protocol::DataProtocolHandler;
 #[cfg(feature = "network")]
@@ -61,10 +59,7 @@ pub use idp_client::{IdpClient, IdpIntrospectionError};
 pub use independent_create::{run_owner_setup, serve_independent_create};
 #[cfg(all(unix, feature = "independent"))]
 pub use independent_reset::reset_independent;
-#[cfg(feature = "network")]
-pub use local_replication_authorizer::{DeviceReplicationPolicy, LocalReplicationAuthorizer};
-#[cfg(feature = "network")]
-pub use replication_runtime::StorageReplicationRuntime;
+
 pub use router::{
     RouterState, StorageSocketAccess, StorageSocketAuthorizationError, StorageSocketAuthorizer,
     resource_router, storage_router,

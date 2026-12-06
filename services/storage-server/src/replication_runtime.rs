@@ -1,9 +1,9 @@
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
+use crate::local_replication_authorizer::ReplicaResource;
 use futures::{future::FutureExt, stream::StreamExt};
 use iroh::EndpointId;
 use iroh_chain::Server;
-use of_model::contract::replication::SelectedResource;
 use storage_service::{
     database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
 };
@@ -311,12 +311,12 @@ impl StorageReplicationRuntime {
 }
 
 impl ReplicationHost {
-    async fn configure(&self) -> io::Result<BTreeMap<JobKey, SelectedResource>> {
+    async fn configure(&self) -> io::Result<BTreeMap<JobKey, ReplicaResource>> {
         let local = self.server.endpoint().id();
-        // This also completes pending owner cleanup even when the peer inventory is empty.
+
         let selected = self
             .authorizer
-            .selected_resources(local)
+            .replica_resources(local)
             .await
             .map_err(io::Error::other)?;
         for kind in ["sql", "kv"] {
@@ -402,7 +402,7 @@ impl ReplicationHost {
         Ok(desired)
     }
 
-    async fn configure_jobs(&self, jobs: &mut Jobs, desired: BTreeMap<JobKey, SelectedResource>) {
+    async fn configure_jobs(&self, jobs: &mut Jobs, desired: BTreeMap<JobKey, ReplicaResource>) {
         let obsolete = jobs
             .0
             .keys()
@@ -452,7 +452,7 @@ impl ReplicationHost {
     async fn run_resource(
         &self,
         peer: EndpointId,
-        resource: SelectedResource,
+        resource: ReplicaResource,
         deleted: bool,
     ) -> bool {
         let database = crate::database_protocol::descriptor(&resource);
@@ -497,7 +497,7 @@ impl ReplicationHost {
     }
 }
 
-struct ResourceScope<'a>(&'a SelectedResource);
+struct ResourceScope<'a>(&'a ReplicaResource);
 
 impl of_model::storage::namespace::StorageNamespace for ResourceScope<'_> {
     fn user_sub(&self) -> &str {
@@ -510,10 +510,6 @@ impl of_model::storage::namespace::StorageNamespace for ResourceScope<'_> {
             .expect("authorizer validates application IDs")
     }
 }
-
-#[cfg(test)]
-#[path = "replication_runtime_tests.rs"]
-mod tests;
 
 impl Drop for StorageReplicationRuntime {
     fn drop(&mut self) {

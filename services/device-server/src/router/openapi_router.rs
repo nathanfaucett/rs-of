@@ -12,37 +12,26 @@ use super::routes::device_restriction::{
     __path_get_device_restriction, __path_put_device_restriction, get_device_restriction,
     put_device_restriction,
 };
-use super::routes::device_selection::{
-    __path_delete_device_resource_selection, __path_put_device_selection,
-    delete_device_resource_selection, put_device_selection,
-};
+
 use super::routes::device_self_revocation::{__path_revoke_self, revoke_self};
 use super::routes::devices::{
     __path_approve_enrollment, __path_approve_pairing, __path_enroll_device,
     __path_list_approved_device_endpoints, __path_list_devices, __path_list_pending_enrollments,
     __path_lookup_device_endpoint, __path_lookup_device_identity, __path_pairing_approval_payload,
     __path_request_pairing, __path_request_pairing_once, __path_revoke_device,
-    __path_transfer_device, __path_trusted_devices, __path_update_device, approve_enrollment,
-    approve_pairing, enroll_device, list_approved_device_endpoints, list_devices,
-    list_pending_enrollments, lookup_device_endpoint, lookup_device_identity,
-    pairing_approval_payload, request_pairing, request_pairing_once, revoke_device,
-    transfer_device, trusted_devices, update_device,
+    __path_trusted_devices, __path_update_device, approve_enrollment, approve_pairing,
+    enroll_device, list_approved_device_endpoints, list_devices, list_pending_enrollments,
+    lookup_device_endpoint, lookup_device_identity, pairing_approval_payload, request_pairing,
+    request_pairing_once, revoke_device, trusted_devices, update_device,
 };
 use super::routes::health::{__path_health, health};
-use super::routes::replication::{
-    __path_owner_cleanup, __path_replication_admission, __path_selected_resources, owner_cleanup,
-    replication_admission, selected_resources,
-};
+
 use super::routes::version::{__path_version, version};
 
 #[derive(OpenApi)]
 #[openapi(
     info(title = "LIDP Device API", version = env!("CARGO_PKG_VERSION")),
-    paths(
-        super::routes::replication::selected_resources,
-        super::routes::replication::replication_admission,
-        super::routes::replication::owner_cleanup
-    ),
+
     modifiers(&SecurityAddon)
 )]
 pub(crate) struct ApiDoc;
@@ -52,7 +41,6 @@ fn routes() -> OpenApiRouter<RouterState> {
         .routes(routes!(health))
         .routes(routes!(device))
         .routes(routes!(revoke_self))
-        .routes(routes!(transfer_device))
         .routes(routes!(lookup_device_endpoint))
         .routes(routes!(lookup_device_identity))
         .routes(routes!(list_approved_device_endpoints))
@@ -70,11 +58,6 @@ fn routes() -> OpenApiRouter<RouterState> {
         .routes(routes!(version))
         .routes(routes!(get_device_restriction))
         .routes(routes!(put_device_restriction))
-        .routes(routes!(put_device_selection))
-        .routes(routes!(delete_device_resource_selection))
-        .routes(routes!(selected_resources))
-        .routes(routes!(replication_admission))
-        .routes(routes!(owner_cleanup))
 }
 
 /// Builds the complete production API document without provisioning runtime state.
@@ -103,9 +86,7 @@ pub fn openapi_router(router_state: RouterState, prefix: &str) -> OpenApiRouter 
     let openapi_spec =
         server_common::canonical_openapi("device", &router_state.api_base_uri, prefix);
     let prefix = if prefix == "/" { "" } else { prefix };
-    let runtime = routes()
-        .merge(super::routes::replication::selection_snapshot_router().into())
-        .with_state(router_state);
+    let runtime = routes().with_state(router_state);
     let runtime_router = if prefix.is_empty() {
         OpenApiRouter::with_openapi(ApiDoc::openapi()).merge(runtime)
     } else {
@@ -149,8 +130,8 @@ mod tests {
                 .flat_map(|item| item.as_object().expect("path item").values())
                 .filter_map(|operation| operation["operationId"].as_str())
                 .collect::<Vec<_>>();
-            assert_eq!(operations.len(), 27, "complete Device operation inventory");
-            assert_eq!(operations.iter().collect::<BTreeSet<_>>().len(), 27);
+            assert_eq!(operations.len(), 21, "complete Device operation inventory");
+            assert_eq!(operations.iter().collect::<BTreeSet<_>>().len(), 21);
             assert!(document["paths"]["/openapi.json"]["get"]["operationId"].is_string());
             let mut registered_paths = paths.clone();
             registered_paths.remove("/openapi.json");
@@ -170,7 +151,7 @@ mod tests {
             );
             assert_eq!(document["tags"], expected["tags"]);
             for schema in [
-                "SelectedResourcesResponse",
+                "DeviceEndpointIdentity",
                 "HealthResponse",
                 "VersionResponse",
             ] {

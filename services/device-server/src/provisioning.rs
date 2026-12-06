@@ -8,8 +8,6 @@ use ofdb_sql::Database;
 
 use ofdb_sql::SqlTranslator;
 
-use device_service::ofdb::DbSelectionPolicyRepo;
-use of_model::device::selection_policy::SelectionPolicy;
 use of_model::id::Id;
 use ofdb_sql::Value;
 
@@ -89,45 +87,42 @@ pub async fn open_local_device_database(directory: &Path) -> io::Result<Arc<Data
 pub async fn provision_initial_device(
     engine: ofdb_sql::Client,
     retained_id: Option<Id>,
-    owner: Id,
     endpoint_id: &str,
     name: &str,
 ) -> io::Result<Id> {
     let canonical_endpoint = endpoint_id
         .parse::<iroh::EndpointId>()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid initial endpoint ID"))?;
-    if owner.is_nil()
-        || canonical_endpoint.to_string() != endpoint_id
-        || name.trim().is_empty()
-        || name.len() > 512
-    {
+    if canonical_endpoint.to_string() != endpoint_id || name.trim().is_empty() || name.len() > 512 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "initial Device requires stable owner, canonical endpoint and name",
+            "initial Device requires a canonical endpoint and name",
         ));
     }
     let mut transaction = engine.transaction().await.map_err(io::Error::other)?;
     let devices = transaction
         .translate_and_execute(
-            "SELECT id, owner_subject, name, public_key, state, revoked_at FROM devices",
+            "SELECT id, name, public_key, admin_allowed, state, revoked_at FROM devices",
             &SqlTranslator,
         )
         .await
         .map_err(io::Error::other)?;
     let expected = [
-        Value::Text(owner.to_string()),
         Value::Text(name.into()),
         Value::Text(endpoint_id.into()),
+        Value::Bool(true),
         Value::Integer(1),
         Value::Null,
     ];
     let device_id = match devices[0].rows.as_slice() {
         [] if retained_id.is_none() => {
             let result = transaction.translate_and_execute_with_params(
-                "INSERT INTO devices (owner_subject, name, public_key, address, state, approved_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, '', 1, 1, NULL, 1, 1) RETURNING id",
-                Some(&ofdb_sql::QueryParams::Positional(expected[..3].to_vec())),
+                "INSERT INTO devices (name, public_key, address, admin_allowed, state, approved_at, revoked_at, created_at, updated_at) VALUES (?, ?, '', true, 1, 1, NULL, 1, 1) RETURNING id",
+                Some(&ofdb_sql::QueryParams::Positional(expected[..2].to_vec())),
                 &SqlTranslator,
-            ).await.map_err(io::Error::other)?;
+            )
+            .await
+            .map_err(io::Error::other)?;
             let Some(Value::Uuid(id)) = result
                 .first()
                 .and_then(|result| result.rows.first())
@@ -170,39 +165,6 @@ pub async fn provision_initial_device(
         }
     }
     transaction.commit().await.map_err(io::Error::other)?;
-
-    let policies = DbSelectionPolicyRepo::new(engine.clone());
-    let expected = SelectionPolicy {
-        device_id,
-        owner_subject: owner.to_string(),
-        application_id: None,
-        selected_kind: None,
-        selected_id: None,
-        admin_allowed: true,
-    };
-    if let Some(existing) = policies
-        .get(device_id, &expected.owner_subject, Id::nil())
-        .await
-        .map_err(io::Error::other)?
-    {
-        if existing != expected
-            || !policies
-                .selected_resources_for_device(device_id)
-                .await
-                .map_err(io::Error::other)?
-                .is_empty()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "initial Device policy conflicts with persisted setup",
-            ));
-        }
-        return Ok(device_id);
-    }
-    policies
-        .set_prevalidated(expected)
-        .await
-        .map_err(io::Error::other)?;
     Ok(device_id)
 }
 
@@ -220,12 +182,10 @@ mod tests {
         device_service::ofdb::up(&database)
             .await
             .expect("Device schema");
-        let owner = Id::now_v7();
         let endpoint = iroh::SecretKey::generate().public().to_string();
         let client = database.client();
-        let provision = |retained| {
-            super::provision_initial_device(client.clone(), retained, owner, &endpoint, "Node")
-        };
+        let provision =
+            |retained| super::provision_initial_device(client.clone(), retained, &endpoint, "Node");
         let id = provision(None).await.expect("first provision");
         assert_eq!(id.get_version_num(), 7);
         assert_eq!(provision(None).await.expect("retry before retention"), id);

@@ -8,7 +8,6 @@ use std::{
 use ofdb_sql::Database;
 
 use idp_service::{
-    oauth2::node_signer::NodeSignerBinding,
     password_config::PasswordConfig,
     ofdb::DbUserRepo,
     repo::user_repo::UserRepo,
@@ -16,7 +15,7 @@ use idp_service::{
 use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets, protocol::Router};
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
 use of_model::id::Id;
-use of_model::idp::contract::permission_evaluation::IdentityAction;
+
 use ofdb_sql::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -33,8 +32,8 @@ use crate::{
 const INSTALLATION: &str = "https://installation.example";
 
 #[tokio::test]
-async fn authenticated_equal_peers_exchange_scoped_history_without_local_verifiers() {
-    // Seven sequential native sessions recheck current policy per frame; this bounds the whole fixture.
+async fn approved_installation_devices_exchange_scoped_history_without_local_verifiers() {
+    // Sequential native sessions recheck Device approval before each frame.
     tokio::time::timeout(Duration::from_secs(600), exchange_history())
         .await
         .expect("domain history exchange and shutdown complete");
@@ -60,9 +59,9 @@ async fn exchange_history() {
     lookup.add_endpoint_info(a.addr());
     lookup.add_endpoint_info(b.addr());
     let peers_a = EndpointIdStore::default();
-    peers_a.add(b.id());
+    let _ = peers_a.add(b.id());
     let peers_b = EndpointIdStore::default();
-    peers_b.add(a.id());
+    let _ = peers_b.add(a.id());
     let server_a = Server::new(a, peers_a);
     let server_b = Server::new(b, peers_b);
     let actor = Id::now_v7();
@@ -77,21 +76,10 @@ async fn exchange_history() {
         crate::ofdb::schema::up(&management)
             .await
             .expect("Management schemas");
-        let member_a = insert_device(&management, &actor.to_string(), server_a.endpoint().id(), "node").await;
+        let member_a = insert_device(&management, server_a.endpoint().id(), "node").await;
 
-        let member_b = insert_device(&management, &actor.to_string(), server_b.endpoint().id(), "node").await;
-        management_service::provision_initial_administrator(
-            &idp.client(),
-            actor,
-            &[
-                IdentityAction::DevicePairingRead,
-                IdentityAction::DevicePairingUpdate,
-                IdentityAction::IdpSecuritySync,
-                IdentityAction::ManagementSecuritySync,
-            ],
-        )
-        .await
-        .expect("explicit local context sync grants");
+        let member_b = insert_device(&management, server_b.endpoint().id(), "node").await;
+
         (member_a, member_b)
     };
     // Both approved Nodes start with the same provisioned public baseline, containing no verifiers.
@@ -109,7 +97,7 @@ async fn exchange_history() {
     let management_b =
         Arc::new(Database::open(root.join("b-management.redb")).expect("open B Management"));
     let learned_endpoint = iroh::SecretKey::generate().public();
-    let learned_member = insert_device(&management_a, &actor.to_string(), learned_endpoint, "new-approved-peer").await;
+    let learned_member = insert_device(&management_a, learned_endpoint, "new-approved-peer").await;
 
     let users_a = DbUserRepo::new(idp_a.client(), PasswordConfig::default());
     let users_b = DbUserRepo::new(idp_b.client(), PasswordConfig::default());
@@ -321,49 +309,10 @@ async fn exchange_history() {
             "bad claims neither import nor mutate either context"
         );
     }
-    sql(&management_b, &format!("UPDATE devices SET owner_subject = 'unverified-endpoint-subject' WHERE id = CAST('{member_a}' AS UUID)")).await;
-    let before = security_manifests(&idp_a, &idp_b, &management_a, &management_b).await;
-    protocol_a
-        .synchronize(&connection, SecurityContext::Idp)
-        .await
-        .expect_err("receiver denies unverified owner without an unchecked reply");
-    assert_admission_closed(&connection, member_a, SecurityContext::Idp).await;
-    assert_eq!(
-        security_manifests(&idp_a, &idp_b, &management_a, &management_b).await,
-        before,
-        "unverified owner imports no history and preserves source data"
-    );
-    sql(
-        &management_b,
-        &format!(
-            "UPDATE devices SET owner_subject = '{actor}' WHERE id = CAST('{member_a}' AS UUID)"
-        ),
-    )
-    .await;
-
     eprintln!(
-        "security fixture {:?}: rejected claims/owner complete; Management exchange starting",
+        "security fixture {:?}: rejected claims complete; Management exchange starting",
         started.elapsed()
     );
-    let restricted = Id::now_v7();
-    let ambiguous = Id::now_v7();
-    let selection_a =
-        crate::ofdb::selection_policy::DbSelectionPolicyRepo::new(management_a.clone().client());
-    let selection_b =
-        crate::ofdb::selection_policy::DbSelectionPolicyRepo::new(management_b.clone().client());
-    for device_id in [restricted, ambiguous] {
-        selection_a
-            .set_prevalidated(of_model::device::selection_policy::SelectionPolicy {
-                device_id,
-                owner_subject: actor.to_string(),
-                application_id: None,
-                selected_kind: None,
-                selected_id: None,
-                admin_allowed: true,
-            })
-            .await
-            .expect("public unselected policy");
-    }
     let result = sql(&idp_a, &format!("INSERT INTO roles (application_id, name, created_at, updated_at) VALUES (CAST('{actor}' AS UUID), 'shared-policy', 1, 1) RETURNING id")).await;
     let policy: Id =
         ofdb_sql::decode(&result[0].rows[0].values[0], "id").expect("generated policy ID");
@@ -400,66 +349,6 @@ async fn exchange_history() {
         vec![Value::Text("shared-policy".into())]
     );
 
-    for (database, updates) in [
-        (
-            &*management_a,
-            vec![
-                (restricted, "admin_allowed", "false"),
-                (ambiguous, "owner_subject", "'alice'"),
-            ],
-        ),
-        (
-            &*management_b,
-            vec![
-                (restricted, "admin_allowed", "false"),
-                (restricted, "admin_allowed", "true"),
-                (ambiguous, "owner_subject", "'bob'"),
-            ],
-        ),
-    ] {
-        for (device, column, value) in updates {
-            sql(database, &format!("UPDATE device_selection_policies SET {column} = {value} WHERE device_id = CAST('{device}' AS UUID)")).await;
-        }
-    }
-    protocol_a
-        .synchronize(&connection, SecurityContext::Device)
-        .await
-        .expect("preserve concurrent restriction histories");
-    eprintln!(
-        "security fixture {:?}: concurrent restriction history exchange complete",
-        started.elapsed()
-    );
-
-    assert!(
-        selection_a.get(ambiguous, "alice", actor).await.is_err(),
-        "ambiguous ownership denies"
-    );
-    assert!(
-        !selection_a
-            .get(restricted, &actor.to_string(), actor)
-            .await
-            .expect("restrictive resolution")
-            .expect("policy exists")
-            .admin_allowed
-    );
-
-    protocol_a
-        .synchronize(&connection, SecurityContext::Device)
-        .await
-        .expect("resolution delta exchange");
-    eprintln!(
-        "security fixture {:?}: restrictive resolution delta exchange complete",
-        started.elapsed()
-    );
-
-    assert!(
-        !selection_b
-            .get(restricted, &actor.to_string(), actor)
-            .await
-            .expect("peer retains explicit restrictive resolution")
-            .expect("policy exists")
-            .admin_allowed
-    );
 
     sql(
         &idp_a,
@@ -494,20 +383,22 @@ async fn exchange_history() {
         started.elapsed()
     );
     sql(
-        &idp_b,
-        "DELETE FROM permissions WHERE name = 'idp.security.sync'",
+        &management_b,
+        &format!(
+            "UPDATE devices SET admin_allowed = false WHERE id = CAST('{member_a}' AS UUID)"
+        ),
     )
     .await;
     let before = security_manifests(&idp_a, &idp_b, &management_a, &management_b).await;
     protocol_a
         .synchronize(&connection, SecurityContext::Idp)
         .await
-        .expect_err("current receiver permission denies existing connection");
+        .expect_err("restricted Installation Device cannot synchronize security history");
     assert_admission_closed(&connection, member_a, SecurityContext::Idp).await;
     assert_eq!(
         security_manifests(&idp_a, &idp_b, &management_a, &management_b).await,
         before,
-        "learned permission denial imports no history and preserves source data"
+        "restricted Device denial imports no history and preserves source data"
     );
 
     sql(
@@ -546,8 +437,7 @@ async fn exchange_history() {
         idp_b,
         management_a,
         management_b,
-        selection_a,
-        selection_b,
+
         grants_a,
         grants_b,
     ));
@@ -577,23 +467,7 @@ async fn exchange_history() {
     );
     let reopened_management =
         Arc::new(Database::open(root.join("b-management.redb")).expect("native Management reopen"));
-    let reopened_selection = crate::ofdb::selection_policy::DbSelectionPolicyRepo::new(
-        reopened_management.clone().client(),
-    );
-    assert!(
-        !reopened_selection
-            .get(restricted, &actor.to_string(), actor)
-            .await
-            .expect("durable restrictive resolution")
-            .expect("policy exists")
-            .admin_allowed
-    );
-    assert!(
-        reopened_selection
-            .get(ambiguous, "alice", actor)
-            .await
-            .is_err()
-    );
+
     assert!(
         sql(
             &reopened_idp,
@@ -606,7 +480,7 @@ async fn exchange_history() {
     drop((
         reopened_users,
         reopened_idp,
-        reopened_selection,
+
         reopened_management,
     ));
     std::fs::remove_dir_all(root).expect("remove native fixture");

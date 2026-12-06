@@ -1,6 +1,6 @@
 # Storage synchronization
 
-Storage has separate native and WebSocket transports over owner synchronization protocols. This is a short source-checked summary, not an integration inventory or a current end-to-end pass claim.
+Storage has low-level native and WebSocket synchronization code. This source-checked summary is not a current end-to-end pass claim. Device-owned Selection is removed; Storage-owned Selection is pending, so native shared-Replica synchronization is not qualified.
 
 ## Current source behavior
 
@@ -16,7 +16,7 @@ Staging is transient work, not a Resource or a second Replica. Storage creates n
 
 Policy invalidation fences both directions. Execution checks protect later reads, sends, receives, and applies on existing connections. See [native replication lifecycle](../../storage-server/REPLICATION.md).
 
-The Device API manages Selection for an approved Device and an exact owner, Application, Resource kind, and Resource ID. Management supplies the Application permission, not a separate list of Selections. Native replication checks both Devices against current Device and Selection state. Learned deselection denies later replication for that Device without deleting the Resource. Recording or applying a SQL Tombstone cancels current history sessions on that exact Replica and prevents new ones, including receipt resolution. This does not remove the local bytes or revoke already-issued query clients.
+The Device API does not manage Resource Selection. Storage-owned Selection is pending; the current Device contract does not define native Resource placement. Management authorization does not grant Resource access, and Device approval does not select a Resource.
 
 ### WebSocket SQL synchronization
 
@@ -50,7 +50,7 @@ The generated Rust Storage API client contains the HTTP APIs and models. TypeScr
 
 In the accepted target, an Installation Device may hold authorized replicas for multiple Users and Applications. Resource Selection is desired Device replication state; Storage still enforces each Resource's `(User subject, Application)` namespace. Device revocation does not transfer Resource ownership or remotely erase copies.
 
-The current legacy single-User Device owner/transfer model remains in parts of the code and contracts. Migration to shared Installation Devices is incomplete. See [target architecture](../../../docs/architecture.md).
+Device owner/transfer and Device-owned Selection contracts are removed. Storage-owned Selection and native multi-Device qualification are pending. See [target architecture](../../../docs/architecture.md).
 
 Services consume only `ofdb-sql`/`ofdb-kv` in the target: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Transport adapters must not import internal engine or redb crates. Current dependencies are not fully migrated.
 

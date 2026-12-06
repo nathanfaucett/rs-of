@@ -179,7 +179,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error if the namespace, owner policy, or catalog rejects the creation.
+    /// Returns an error if the namespace or catalog rejects the creation.
     #[allow(
         clippy::future_not_send,
         reason = "Send is conditional on the caller's namespace type; preserve the public API"
@@ -191,9 +191,7 @@ where
     ) -> Result<FileSystemResource, String> {
         let id = storage_namespace_id(scope)?;
         let _resources = self.resources.lock().await;
-        self.local_copies
-            .require_owner(scope.user_sub())
-            .map_err(|error| error.to_string())?;
+
         let resource = FileSystemResource {
             id: FileSystemId::new(),
             name,
@@ -441,48 +439,6 @@ where
             .complete_filesystem(scope, resource_id.as_uuid())
             .map_err(|error| error.to_string());
         drop(resources);
-        result
-    }
-
-    /// Permits new local copies for an owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the local copy policy cannot be updated.
-    pub fn activate_owner(&self, owner: &str) -> Result<(), String> {
-        self.local_copies
-            .set_owner_retired(owner, false)
-            .map_err(|error| error.to_string())
-    }
-
-    /// Retires and removes all managed local filesystem copies for an owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if owner retirement or any copy removal fails.
-    pub async fn remove_owner_copies(&self, owner: &str) -> Result<(), String> {
-        storage_namespace_id(&CopyScope(owner.to_owned(), Id::now_v7()))?;
-        let catalogs = {
-            let _resources = self.resources.lock().await;
-            self.local_copies
-                .set_owner_retired(owner, true)
-                .map_err(|error| error.to_string())?;
-            self.catalogs_on_disk()?
-        };
-        let mut result = Ok(());
-        for (namespace, catalog) in catalogs {
-            if namespace.user_sub != owner {
-                continue;
-            }
-            for entry in catalog
-                .snapshot()
-                .await
-                .map_err(|error| error.to_string())?
-            {
-                let removal = self.remove_local_copy(&namespace, entry.resource.id).await;
-                result = result.and(removal);
-            }
-        }
         result
     }
 
@@ -1193,85 +1149,6 @@ mod tests {
         fs::remove_dir_all(root).expect("cleanup");
     }
 
-    async fn assert_retirement_and_reselection(
-        root: &Path,
-        replica_root: &Path,
-        namespace: &Namespace,
-        resource: file_system::FileSystemResource,
-        passthrough: file_system::FileSystemResource,
-    ) {
-        let database = EmbeddedDatabase::open(root)
-            .await
-            .expect("restart retired host");
-        let runtime = ScopedFileSystemRuntime::with_shared(
-            database.storage(),
-            replica_root.to_path_buf(),
-            1_u8,
-        )
-        .expect("retired runtime");
-        runtime
-            .open_resource(namespace, resource.id)
-            .await
-            .expect_err("retired owner cannot reopen a resource");
-        runtime.create_resource(namespace, None).await.unwrap_err();
-        assert_eq!(
-            runtime
-                .list_resources(namespace)
-                .await
-                .expect("retained identity"),
-            vec![resource.clone(), passthrough]
-        );
-        runtime
-            .activate_owner(namespace.user_sub)
-            .expect("restore owner");
-        runtime
-            .remove_unselected_projected_resources(&[(
-                namespace.user_sub.to_owned(),
-                namespace.application_id,
-                resource.id,
-            )])
-            .await
-            .expect("reselect fresh copy");
-        let fresh = runtime
-            .open_resource(namespace, resource.id)
-            .await
-            .expect("fresh generation");
-        fresh.read("saved.txt").await.unwrap_err();
-        fresh
-            .write("new.txt", b"new generation")
-            .await
-            .expect("write fresh copy");
-        drop(fresh);
-        drop(runtime);
-        drop(database);
-        let database = EmbeddedDatabase::open(root)
-            .await
-            .expect("restart reselected host");
-        let runtime = ScopedFileSystemRuntime::with_shared(
-            database.storage(),
-            replica_root.to_path_buf(),
-            1_u8,
-        )
-        .expect("reselected runtime");
-        let fresh = runtime
-            .open_resource(namespace, resource.id)
-            .await
-            .expect("retained generation");
-        assert_eq!(
-            fresh.read("new.txt").await.expect("retained fresh content"),
-            b"new generation"
-        );
-        assert_eq!(
-            fs::read_dir(root)
-                .expect("single host after reselection")
-                .count(),
-            1
-        );
-        drop(fresh);
-        drop(runtime);
-        drop(database);
-    }
-
     async fn assert_tombstone_blocks_cached_reopen(
         runtime: &ScopedFileSystemRuntime<u8>,
         scope: &Namespace,
@@ -1434,22 +1311,6 @@ mod tests {
                 .expect("retained content"),
             b"durable local content"
         );
-        runtime
-            .remove_owner_copies(namespace.user_sub)
-            .await
-            .expect("retire discovered owner resources");
-        filesystem.read("saved.txt").await.unwrap_err();
-        assert_eq!(fs::read_dir(&root).expect("control files").count(), 1);
-        database
-            .client()
-            .execute_sql("SELECT * FROM users", None)
-            .await
-            .expect("control plane remains usable");
-        drop(filesystem);
-        drop(runtime);
-        drop(database);
-        assert_retirement_and_reselection(&root, &replica_root, &namespace, resource, passthrough)
-            .await;
         fs::remove_dir_all(directory).expect("cleanup");
     }
 

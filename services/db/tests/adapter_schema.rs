@@ -40,7 +40,6 @@ async fn embedded_adapter_initializes_all_owner_tables() {
         "local_client_secret_verifiers",
         "administrator_provisioning",
         "databases",
-        "device_resource_selections",
     ] {
         client
             .execute_sql(&format!("SELECT * FROM {table} LIMIT 0"), None)
@@ -118,7 +117,7 @@ async fn cross_owner_transaction_commit_and_rollback() {
     txn.execute_sql("INSERT INTO users (id, handle) VALUES (CAST('00000000-0000-7000-8000-000000000002' AS UUID), 'u1')", None)
         .await
         .expect("insert user");
-    txn.execute_sql("INSERT INTO devices (owner_subject) VALUES ('owner')", None)
+    txn.execute_sql("INSERT INTO devices (name) VALUES ('device')", None)
         .await
         .expect("insert device");
     txn.commit().await.expect("commit cross-owner");

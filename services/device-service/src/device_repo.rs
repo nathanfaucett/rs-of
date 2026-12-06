@@ -11,7 +11,6 @@ use of_model::device_error::DeviceResult;
 pub trait DeviceRepo {
     fn create(
         &self,
-        owner_subject: String,
         name: String,
         public_key: String,
         address: String,
@@ -44,6 +43,14 @@ pub trait DeviceRepo {
 
     fn list(&self) -> impl Future<Output = DeviceResult<Vec<Device>>>;
 
+    fn get(&self, device_id: Id) -> impl Future<Output = DeviceResult<Option<Device>>>;
+
+    fn set_admin_allowed(
+        &self,
+        device_id: Id,
+        allowed: bool,
+    ) -> impl Future<Output = DeviceResult<bool>>;
+
     fn list_pending(&self) -> impl Future<Output = DeviceResult<Vec<Device>>>;
 
     fn find_approved_by_public_key(
@@ -51,12 +58,7 @@ pub trait DeviceRepo {
         public_key: &str,
     ) -> impl Future<Output = DeviceResult<Option<Device>>>;
 
-    fn list_owned(&self, owner_subject: &str) -> impl Future<Output = DeviceResult<Vec<Device>>>;
-
-    fn list_approved(
-        &self,
-        owner_subject: &str,
-    ) -> impl Future<Output = DeviceResult<Vec<TrustedDevice>>>;
+    fn list_approved(&self) -> impl Future<Output = DeviceResult<Vec<TrustedDevice>>>;
 
     fn are_approved(
         &self,
@@ -75,14 +77,12 @@ pub trait DeviceRepo {
 
     fn rename(
         &self,
-        owner_subject: &str,
         device_id: Id,
         name: String,
     ) -> impl Future<Output = DeviceResult<Option<Device>>>;
 
     fn revoke(
         &self,
-        owner_subject: &str,
         device_id: Id,
         protected_public_key: &str,
     ) -> impl Future<Output = DeviceResult<bool>>;

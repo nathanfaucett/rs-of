@@ -1,6 +1,6 @@
 # Device client
 
-Generated TypeScript client for the Device authority: Device lifecycle, endpoint trust, pairing, restrictions, whole-resource selections, and replication policy.
+Generated TypeScript client for the Installation-level Device authority: Device lifecycle, endpoint trust, pairing, and restrictions. Device ownership, transfer, cleanup, and Device-owned Resource Selection are not part of this API.
 
 Use a complete verified Device API base, including its mount prefix exactly once. Unified mounts this service at `/device`; Management's `/management` API is only for roles, permissions, and assignments.
 
@@ -15,6 +15,6 @@ const devices = new DefaultApi(
 );
 ```
 
-Device administration retains the `idp-management` actor audience and exact permissions. The HTTP base is not the OAuth audience. Storage replication callers require the configured service audience and exact existing `management.device.*` / `management.replication.*` scopes.
+Device administration uses the `idp-management` actor audience and exact Management permissions. The HTTP base is not the OAuth audience. Device approval and Management authorization do not grant Resource access. Storage-owned Resource Selection is pending; native shared-Replica synchronization is not qualified.
 
 Regenerate both client families from `openapi/device.json` with `pnpm openapi:device`. Generated decoding does not authorize an operation or imply that Storage is ready.

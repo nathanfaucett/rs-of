@@ -1,8 +1,8 @@
 # Native Storage replication lifecycle
 
-This document describes source-checked native replication behavior. It is not a full runtime qualification claim. Target ownership and current migration limits are in [Storage design](../storage-service/docs/design.md).
+This document describes low-level native replication code, not a supported current workflow. Device-owned Selection is removed; Storage-owned Selection is pending, and native shared-Replica synchronization is not qualified. Target ownership and current limits are in [Storage design](../storage-service/docs/design.md).
 
-## Event-driven work
+## Low-level runtime mechanisms
 
 Storage has no periodic full-database reconciliation scan. Policy changes, catalog/open events, and peer-inventory changes rebuild admission.
 
@@ -18,7 +18,7 @@ A policy invalidation fences accepted streams and outbound work before a new adm
 
 Handshake admission, endpoint allowlisting, and queued bytes do not authorize later mutation. Transport, frame, send, receive, and apply paths recheck current trusted policy at their execution boundaries. An admitted operation may finish; learned denial blocks later operations.
 
-Selection is desired replication state. Device revocation stops later authorized work when learned, but does not transfer Resource ownership or remotely erase copies. Legacy owner/transfer cleanup in current code is migration work, not the target Device model.
+The current Device API does not expose Resource Selection. Storage-owned Selection is pending. Device revocation stops later authorized work when learned, but does not transfer Resource ownership or remotely erase copies.
 
 ## Host requirements and limits
 

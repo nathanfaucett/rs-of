@@ -123,7 +123,7 @@
         } catch (cause) {
             renameError =
                 managementPolicyStatus(cause) === 403
-                    ? "Only the Device owner with rename permission can rename it. Ask an administrator for access."
+                    ? "You need the Installation Management permission to rename a Device. Ask an administrator for access."
                     : managementPolicyError(cause, "rename the Device");
         } finally {
             renaming = false;

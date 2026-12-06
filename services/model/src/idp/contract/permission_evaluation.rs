@@ -56,7 +56,6 @@ pub enum IdentityAction {
     DevicesEnroll,
     DevicesRename,
     DevicesRevoke,
-    DevicesTransfer,
     DeviceRestrictionsRead,
     DeviceRestrictionsUpdate,
     DevicePairingRead,
@@ -99,7 +98,6 @@ impl IdentityAction {
             Self::DevicesEnroll => "management.devices.enroll",
             Self::DevicesRename => "management.devices.rename",
             Self::DevicesRevoke => "management.devices.revoke",
-            Self::DevicesTransfer => "management.devices.transfer",
             Self::DeviceRestrictionsRead => "management.device_restrictions.read",
             Self::DeviceRestrictionsUpdate => "management.device_restrictions.update",
             Self::DevicePairingRead => "management.device_pairing.read",
@@ -250,7 +248,6 @@ impl PermissionEvaluationRequest {
                 | A::DevicesEnroll
                 | A::DevicesRename
                 | A::DevicesRevoke
-                | A::DevicesTransfer
                 | A::DeviceRestrictionsRead
                 | A::DeviceRestrictionsUpdate,
                 IdentityResource::Device { id: Some(id) },

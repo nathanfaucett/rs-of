@@ -2,15 +2,11 @@ use std::{
     io,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicI64, AtomicUsize, Ordering},
+        atomic::{AtomicI64, Ordering},
     },
     time::Duration,
 };
 
-use axum::{
-    Json, Router,
-    routing::{get, post},
-};
 use futures_util::{SinkExt, StreamExt};
 use of_model::id::Id;
 use ofdb_sql::{
@@ -30,8 +26,7 @@ use super::{
     WsNamespace, sync_router,
 };
 use crate::{
-    device_client::DeviceClient,
-    execution_test_support::{Gate, TestDirectory, sql},
+    execution_test_support::{TestDirectory, sql},
     idp_client::IdpClient,
 };
 
@@ -117,23 +112,15 @@ async fn receive(socket: &mut Socket) -> SyncMessage {
     .expect("typed reply")
 }
 
-#[derive(Default)]
-struct OwnerCalls {
-    tokens: AtomicUsize,
-    selection_reads_with_repair: AtomicUsize,
-    snapshots: AtomicUsize,
-    snapshot_admissions: AtomicUsize,
-}
-
 struct Fixture {
     url: String,
     identity: StoreIdentity,
     namespace: WsNamespace,
     other_application: Id,
-    policy: Arc<Mutex<Value>>,
+
     expires_at: Arc<AtomicI64>,
     authorization_details: Arc<Mutex<Option<Value>>>,
-    owner_calls: Arc<OwnerCalls>,
+
     databases: Arc<storage_service::database_runtime::DatabaseRuntime>,
     state: RouterState,
     tasks: Vec<JoinHandle<()>>,
@@ -155,101 +142,30 @@ impl Fixture {
             creation_epoch: 1,
             schema_fingerprint: [0; 32],
         };
-        let policy = Arc::new(Mutex::new(json!({
-            "deviceId": "device", "endpointId": "test-endpoint", "ownerSubject": "alice", "adminAllowed": true,
-            "resources": [{ "ownerSubject": "alice", "applicationId": application.to_string(), "kind": "sql", "resourceId": identity.store_id.to_string() }]
-        })));
+
         let replica_root = directory.0.join("replicas");
         std::fs::create_dir(&replica_root).expect("test Replica root");
-        let (databases, control) = if shared {
+        let databases = if shared {
             use db::adapters::EmbeddedDatabase;
             let database = EmbeddedDatabase::open(directory.0.join("server"))
                 .await
                 .expect("shared host");
-            let client = database.client();
-            client.execute_sql("CREATE TABLE snapshot_control (id UUID PRIMARY KEY); INSERT INTO snapshot_control DEFAULT VALUES", None).await.expect("read-only owner fixture");
-            (
-                storage_service::database_runtime::DatabaseRuntime::with_shared_control(
-                    database.storage(),
-                    client.clone(),
-                    replica_root,
-                )
-                .expect("shared runtime"),
-                Some(client),
+            storage_service::database_runtime::DatabaseRuntime::with_shared_control(
+                database.storage(),
+                database.client(),
+                replica_root,
             )
+            .expect("shared runtime")
         } else {
-            (
-                storage_service::database_runtime::DatabaseRuntime::new(
-                    directory.0.join("server"),
-                    replica_root,
-                )
-                .expect("server databases"),
-                None,
+            storage_service::database_runtime::DatabaseRuntime::new(
+                directory.0.join("server"),
+                replica_root,
             )
+            .expect("server databases")
         };
         let databases = Arc::new(databases);
-        let snapshot_gate: Arc<Mutex<Option<Gate>>> = Arc::new(Mutex::new(None));
-        let gate = snapshot_gate.clone();
-        let snapshot = policy.clone();
         let expires_at = Arc::new(AtomicI64::new(i64::MAX));
         let expiry = expires_at.clone();
-        let selected = policy.clone();
-        let owner_calls = Arc::new(OwnerCalls::default());
-        let tokens = owner_calls.clone();
-        let repairs = owner_calls.clone();
-        let snapshots = owner_calls.clone();
-        let admissions = owner_calls.clone();
-        let admission_policy = policy.clone();
-        let owners = Router::new()
-            .route("/idp/oauth2/token", post(move || {
-                tokens.tokens.fetch_add(1, Ordering::Relaxed);
-                async { Json(json!({
-                    "access_token": "service-token", "token_type": "Bearer", "expires_in": 300,
-                    "scope": "management.device.list management.replication.read management.replication.admit", "iss": "https://idp.example"
-                })) }
-            }))
-            .route("/device/replication/devices/test-endpoint/selections", get(move || {
-                repairs.selection_reads_with_repair.fetch_add(1, Ordering::Relaxed);
-                let selected = selected.clone();
-                async move { Json(selected.lock().expect("policy lock").clone()) }
-            }))
-            .route("/device/replication/selection-snapshots/test-endpoint/admission", post(move || {
-                admissions.snapshot_admissions.fetch_add(1, Ordering::Relaxed);
-                let policy = admission_policy.clone();
-                async move { Json(policy.lock().expect("policy lock").clone()) }
-            }))
-            .route("/device/replication/selection-snapshots/test-endpoint", get(move || {
-                snapshots.snapshots.fetch_add(1, Ordering::Relaxed);
-                let control = control.clone();
-                let policy = snapshot.clone();
-                let gate = gate.lock().expect("snapshot gate").clone();
-                async move {
-                    if let Some(control) = control {
-                        let rows = control.execute_sql("SELECT id FROM snapshot_control", None).await.expect("read selection evidence from the same shared host");
-                        assert_eq!(rows[0].rows.len(), 1);
-                    }
-                    if let Some(gate) = gate {
-                        gate.pause().await;
-                    }
-                    Json(policy.lock().expect("policy lock").clone())
-                }
-            }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("owner listener");
-        let base = format!("http://{}", listener.local_addr().expect("owner address"));
-        let owner_task = tokio::spawn(async move {
-            axum::serve(listener, owners).await.expect("owner fixtures");
-        });
-        let device = DeviceClient::new(
-            &format!("{base}/device"),
-            &format!("{base}/idp"),
-            "service",
-            "secret",
-            "https://idp.example",
-            "idp-management",
-        )
-        .expect("Device client");
         let authorization_details = Arc::new(Mutex::new(Some(json!([
             { "type": "storage", "actions": ["read", "write"] }
         ]))));
@@ -275,9 +191,7 @@ impl Fixture {
                 Ok(serde_json::from_value(response).expect("introspection"))
             }
         });
-        let state = RouterState::new("http://localhost", "test-endpoint")
-            .with_idp_client(idp)
-            .with_device_client(device);
+        let state = RouterState::new("http://localhost", "test-endpoint").with_idp_client(idp);
         let router = sync_router(state.clone(), databases.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -297,13 +211,13 @@ impl Fixture {
                 application_id: application,
             },
             other_application,
-            policy,
+
             expires_at,
             authorization_details,
-            owner_calls,
+
             databases,
             state,
-            tasks: vec![owner_task, task],
+            tasks: vec![task],
             directory,
         }
     }
@@ -409,7 +323,7 @@ impl SyncTransport for ClientTransport {
 #[tokio::test]
 async fn ws_sql_replica_in_shared_control_runtime_retires_without_leaving_stage_files() {
     let fixture = Fixture::with_storage(true).await;
-    *fixture.policy.lock().expect("policy lock") = Value::Null;
+
     let source_host = ofdb_sql::SharedDatabase::create(fixture.directory.0.join("source.redb"))
         .expect("source host");
     let source = ofdb_sql::Database::open_shared(&source_host, "source").expect("source namespace");
@@ -832,22 +746,6 @@ async fn ws_pull_needs_read_and_never_accepts_incoming_sql_history() {
         receive(&mut socket).await,
         SyncMessage::Abort(AbortReason::Unauthorized)
     );
-    assert_eq!(
-        fixture
-            .owner_calls
-            .selection_reads_with_repair
-            .load(Ordering::Relaxed),
-        0
-    );
-    assert_eq!(fixture.owner_calls.snapshots.load(Ordering::Relaxed), 0);
-    assert_eq!(
-        fixture
-            .owner_calls
-            .snapshot_admissions
-            .load(Ordering::Relaxed),
-        0
-    );
-    assert_eq!(fixture.owner_calls.tokens.load(Ordering::Relaxed), 0);
 }
 
 struct WriteAfterPullManifest {
@@ -1753,10 +1651,8 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
 }
 
 #[tokio::test]
-async fn ws_first_upload_ignores_device_selection_and_publishes_user_history() {
+async fn ws_first_upload_publishes_user_history_using_storage_authorization() {
     let fixture = Fixture::with_storage(true).await;
-    fixture.policy.lock().expect("policy lock")["adminAllowed"] = json!(false);
-    fixture.policy.lock().expect("policy lock")["resources"] = json!([]);
     let source = ofdb_sql::Database::in_memory();
     sql(&source, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('local')").await;
     let before = source.history_manifest().await.expect("source history");
@@ -1774,21 +1670,6 @@ async fn ws_first_upload_ignores_device_selection_and_publishes_user_history() {
     assert_eq!(
         target.history_manifest().await.expect("published history"),
         before
-    );
-    assert_eq!(
-        fixture
-            .owner_calls
-            .selection_reads_with_repair
-            .load(Ordering::Relaxed),
-        0
-    );
-    assert_eq!(fixture.owner_calls.snapshots.load(Ordering::Relaxed), 0);
-    assert_eq!(
-        fixture
-            .owner_calls
-            .snapshot_admissions
-            .load(Ordering::Relaxed),
-        0
     );
 }
 

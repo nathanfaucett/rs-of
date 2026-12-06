@@ -23,7 +23,7 @@ use iroh::{
 };
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
 use of_model::id::Id;
-use of_model::idp::contract::permission_evaluation::IdentityAction;
+
 use ofdb_sql::Value;
 use ofdb_sql::{SessionConfig, SyncRole, SyncTransport};
 use ofdb_sql_history::SyncMessage;
@@ -182,9 +182,9 @@ impl Pair {
         lookup.add_endpoint_info(a.addr());
         lookup.add_endpoint_info(b.addr());
         let peers_a = EndpointIdStore::default();
-        peers_a.add(b.id());
+        let _ = peers_a.add(b.id());
         let peers_b = EndpointIdStore::default();
-        peers_b.add(a.id());
+        let _ = peers_b.add(a.id());
         let a = Server::new(a, peers_a);
         let b = Server::new(b, peers_b);
         let actor = Id::now_v7();
@@ -212,10 +212,10 @@ impl Pair {
                 .await
                 .expect("declare Management schema");
             let member_a =
-                insert_device(&management, &actor.to_string(), a.endpoint().id(), "node").await;
+                insert_device(&management, a.endpoint().id(), "node").await;
 
             let member_b =
-                insert_device(&management, &actor.to_string(), b.endpoint().id(), "node").await;
+                insert_device(&management, b.endpoint().id(), "node").await;
             let inserted = sql(
                 &idp,
                 &format!(
@@ -226,18 +226,7 @@ impl Pair {
             .await;
             let row: Id =
                 ofdb_sql::decode(&inserted[0].rows[0].values[0], "id").expect("generated key ID");
-            management_service::provision_initial_administrator(
-                &idp.client(),
-                actor,
-                &[
-                    IdentityAction::DevicePairingRead,
-                    IdentityAction::DevicePairingUpdate,
-                    IdentityAction::IdpSecuritySync,
-                    IdentityAction::ManagementSecuritySync,
-                ],
-            )
-            .await
-            .expect("explicit current local sync grant");
+
             (member_a, member_b, row)
         };
         for node in ["a", "b", "fork"] {
@@ -527,8 +516,8 @@ async fn sync_fixture_context(a: &Database, b: &Database, context: SecurityConte
             || async { Ok(()) }
         )
     );
-    a.expect("construct conflict fixture through public owner session");
-    b.expect("receive conflict fixture through public owner session");
+    a.expect("construct conflict fixture through approved Device session");
+    b.expect("receive conflict fixture through approved Device session");
 }
 
 async fn unvalidated_initiate(
@@ -898,7 +887,7 @@ async fn marker3_rejects_overwritten_mfa_secrets_before_disclosing_history() {
         pair.protocol_a
             .synchronize(&connection, SecurityContext::Idp)
             .await
-            .expect_err("overwritten MFA secrets cannot leave the owner");
+            .expect_err("overwritten MFA secrets cannot leave an Installation peer");
         assert_eq!(
             pair.idp_b
                 .history_manifest()

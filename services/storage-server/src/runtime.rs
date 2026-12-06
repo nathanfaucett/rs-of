@@ -19,11 +19,9 @@ use tokio_util::sync::CancellationToken;
 #[cfg(feature = "sync")]
 use crate::sync::sync_router;
 use crate::{
-    copy_retirement::StorageCopyRetirement,
     data_protocol::DataProtocolHandler,
     device_client::DeviceClient,
     idp_client::IdpClient,
-    local_replication_authorizer::LocalReplicationAuthorizer,
     replication_runtime::StorageReplicationRuntime,
     router::{openapi_router::openapi_router, resources::resource_router, state::RouterState},
 };
@@ -32,7 +30,6 @@ pub struct StorageRuntime {
     router: Router,
     replication: Option<StorageReplicationRuntime>,
     cancellation_token: CancellationToken,
-    copies: Option<StorageCopyRetirement>,
 }
 
 impl fmt::Debug for StorageRuntime {
@@ -42,11 +39,6 @@ impl fmt::Debug for StorageRuntime {
 }
 
 impl StorageRuntime {
-    #[must_use]
-    pub fn copy_retirement(&self) -> Option<StorageCopyRetirement> {
-        self.copies.clone()
-    }
-
     pub fn router(&self) -> Router {
         self.router.clone()
     }
@@ -214,7 +206,6 @@ async fn build_local_runtime_inner(
         Some(peer),
         CancellationToken::new(),
         Some((&storage, client)),
-        true,
     )
 }
 
@@ -263,7 +254,6 @@ pub fn build_runtime(
         endpoint,
         cancellation_token,
         None,
-        false,
     )
 }
 
@@ -289,7 +279,6 @@ pub fn build_http_runtime(
         Some(management_endpoint),
         cancellation_token,
         None,
-        false,
     )
 }
 
@@ -316,12 +305,11 @@ pub fn build_shared_http_runtime(
         Some(management_endpoint),
         cancellation_token,
         Some((&database.storage, database.client())),
-        false,
     )
 }
 
 fn build_runtime_inner(
-    mut state: RouterState,
+    state: RouterState,
     data_dir: &Path,
     replica_root: &Path,
     api_prefix: &str,
@@ -330,7 +318,6 @@ fn build_runtime_inner(
     endpoint: Option<EndpointId>,
     cancellation_token: CancellationToken,
     shared: Option<(&btree_redb::SharedDatabase, ofdb_sql::Client)>,
-    seeded_fixture: bool,
 ) -> io::Result<StorageRuntime> {
     let (databases, shared_storage) = match shared {
         Some((storage, client)) => (
@@ -361,37 +348,6 @@ fn build_runtime_inner(
         })
         .transpose()
         .map_err(io::Error::other)?;
-
-    let copies = file_systems
-        .as_ref()
-        .map(|file_systems| StorageCopyRetirement {
-            databases: Arc::clone(&databases),
-            file_systems: Arc::clone(file_systems),
-        });
-    if !seeded_fixture && state.local_replication_authorizer.is_none() {
-        state.local_replication_authorizer =
-            state
-                .device_client
-                .clone()
-                .map(|client| match (endpoint, copies.clone()) {
-                    (Some(endpoint), Some(copies)) => {
-                        LocalReplicationAuthorizer::with_device_cleanup(
-                            client,
-                            endpoint,
-                            copies,
-                            cancellation_token.clone(),
-                        )
-                    }
-                    _ => LocalReplicationAuthorizer::from_device_client(client),
-                });
-    }
-    if let (Some(endpoint), Some(policy), Some(idp)) = (
-        endpoint,
-        state.local_replication_authorizer.as_ref(),
-        state.idp_client.clone(),
-    ) {
-        state.idp_client = Some(idp.with_local_device_policy(endpoint, policy.clone()));
-    }
 
     let replication = match (
         server,
@@ -433,7 +389,6 @@ fn build_runtime_inner(
         router,
         replication,
         cancellation_token,
-        copies,
     })
 }
 
@@ -445,144 +400,11 @@ mod tests {
     };
 
     use axum::{body::Body, http::Request};
-    use of_model::contract::authorization_details::{
-        AuthorizationDetail, StorageAuthorizationAction, StorageAuthorizationDetail,
-    };
+
     use tower::ServiceExt;
 
     use crate::router::state::RouterState;
     use crate::runtime::build_runtime;
-
-    #[tokio::test]
-    async fn remote_policy_enables_replication_without_replacing_local_policy() {
-        let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .bind()
-            .await
-            .expect("bind isolated Storage endpoint");
-        let server = iroh_chain::Server::new(endpoint, iroh_chain::EndpointIdStore::default());
-        let data_dir = std::env::temp_dir().join(format!(
-            "storage-local-policy-{}",
-            of_model::id::Id::now_v7()
-        ));
-        let replica_root = data_dir.join("device-replicas");
-        fs::create_dir_all(&replica_root).expect("test Replica root");
-        let cancellation = tokio_util::sync::CancellationToken::new();
-        let remote = crate::device_client::DeviceClient::new(
-            "https://device.example",
-            "https://idp.example",
-            "storage-client",
-            "storage-secret",
-            "https://idp.example",
-            "management-service",
-        )
-        .expect("configure authenticated remote policy source");
-        let remote_policy = build_runtime(
-            RouterState::new(
-                "https://storage.example",
-                server.endpoint().id().to_string(),
-            )
-            .with_device_client(remote.clone()),
-            &data_dir,
-            &replica_root,
-            "/storage",
-            "",
-            Some(server.clone()),
-            cancellation.child_token(),
-        )
-        .expect("runtime without local policy");
-        assert!(remote_policy.data_handler().is_some());
-        remote_policy
-            .shutdown()
-            .await
-            .expect("stop remote-policy runtime");
-
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let local_calls = calls.clone();
-        let policy =
-            crate::local_replication_authorizer::LocalReplicationAuthorizer::new(move |_| {
-                local_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async { Err("local policy unavailable".to_owned()) }
-            });
-        let idp = crate::idp_client::IdpClient::local(|_| async {
-            Ok(
-                of_model::idp::contract::introspection_response::IntrospectionResponse {
-                    claims: of_model::contract::standard_claims::StandardClaims {
-                        r#type: of_model::contract::token_type::TokenType::Bearer,
-                        r#use: of_model::contract::token_use::TokenUse::Access,
-                        exp: i64::MAX,
-                        iat: 0,
-                        nbf: 0,
-                        iss: "https://idp.example".into(),
-                        aud: "storage:filesystems".into(),
-                        client_id: "application-client".into(),
-                        sub: of_model::id::Id::now_v7().to_string(),
-                        principal_type: of_model::contract::principal_type::PrincipalType::User,
-                        resource: Some("storage:filesystems".into()),
-                        authorization_details: Some(vec![AuthorizationDetail::Storage(
-                            StorageAuthorizationDetail {
-                                actions: vec![StorageAuthorizationAction::Read],
-                            },
-                        )]),
-                        scope: vec![],
-                    },
-                    application_id: of_model::id::Id::now_v7().to_string(),
-                },
-            )
-        });
-        let runtime = build_runtime(
-            RouterState::new(
-                "https://storage.example",
-                server.endpoint().id().to_string(),
-            )
-            .with_device_client(remote)
-            .with_idp_client(idp)
-            .with_local_replication_authorizer(policy.clone()),
-            &data_dir,
-            &replica_root,
-            "/storage",
-            "",
-            Some(server.clone()),
-            cancellation.child_token(),
-        )
-        .expect("runtime needs local policy, not remote credentials");
-        assert!(runtime.data_handler().is_some());
-        let response = runtime
-            .router()
-            .oneshot(
-                Request::builder()
-                    .uri("/storage/filesystems")
-                    .header(axum::http::header::AUTHORIZATION, "Bearer user-token")
-                    .body(Body::empty())
-                    .expect("request with current local policy"),
-            )
-            .await
-            .expect("local policy check");
-        assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        runtime.shutdown().await.expect("stop local-policy runtime");
-        let local_only = build_runtime(
-            RouterState::new(
-                "https://storage.example",
-                server.endpoint().id().to_string(),
-            )
-            .with_local_replication_authorizer(policy),
-            &data_dir,
-            &replica_root,
-            "/storage",
-            "",
-            Some(server.clone()),
-            cancellation.clone(),
-        )
-        .expect("local policy requires no remote credentials");
-        assert!(local_only.data_handler().is_some());
-        cancellation.cancel();
-        local_only
-            .shutdown()
-            .await
-            .expect("stop offline-first runtime");
-        server.endpoint().close().await;
-        fs::remove_dir_all(data_dir).expect("remove isolated Storage data");
-    }
 
     #[tokio::test]
     async fn unified_prefix_does_not_repeat_storage_path() {

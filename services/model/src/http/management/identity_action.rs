@@ -74,8 +74,6 @@ pub enum IdentityAction {
     DevicesRename,
     #[serde(rename = "devices_revoke")]
     DevicesRevoke,
-    #[serde(rename = "devices_transfer")]
-    DevicesTransfer,
     #[serde(rename = "device_restrictions_read")]
     DeviceRestrictionsRead,
     #[serde(rename = "device_restrictions_update")]
@@ -124,7 +122,6 @@ impl fmt::Display for IdentityAction {
             Self::DevicesEnroll => write!(f, "devices_enroll"),
             Self::DevicesRename => write!(f, "devices_rename"),
             Self::DevicesRevoke => write!(f, "devices_revoke"),
-            Self::DevicesTransfer => write!(f, "devices_transfer"),
             Self::DeviceRestrictionsRead => write!(f, "device_restrictions_read"),
             Self::DeviceRestrictionsUpdate => write!(f, "device_restrictions_update"),
             Self::DevicePairingRead => write!(f, "device_pairing_read"),

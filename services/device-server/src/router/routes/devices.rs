@@ -33,62 +33,6 @@ use crate::router::{
     state::RouterState,
 };
 
-#[utoipa::path(put, path = "/devices/{device_id}/owner",
-    description = "Transfer the legacy owner binding. The Device-audience access token identifies the acting User; ownerSubject names the new owner.", params(("device_id" = String, Path, description = "Device record ID")), request_body = of_model::device::contract::update_device_request::DeviceTransferRequest,
-    responses((status = 204, description = "Ownership updated; each Node must finish learned local cleanup before new-owner use")), security(("authorization" = [])))]
-pub(crate) async fn transfer_device(
-    State(state): State<RouterState>,
-    Path(device_id): Path<Id>,
-    actor: DeviceAuthorization,
-    Json(request): Json<of_model::device::contract::update_device_request::DeviceTransferRequest>,
-) -> Result<axum::http::StatusCode, ErrorResponse> {
-    require_identity_permission(
-        &state,
-        &actor,
-        IdentityAction::DevicesTransfer,
-        PermissionTarget::Installation {
-            resource: IdentityResource::Device {
-                id: Some(device_id),
-            },
-        },
-    )
-    .await?;
-    if request.owner_subject.is_nil()
-        || request.owner_subject.to_string() == actor.subject.to_string()
-    {
-        return Err(ErrorResponse::new(ErrorCode::InvalidRequest));
-    }
-    let identity = trusted_device_identity(&state, device_id).await?;
-    if identity.owner_subject != actor.subject.to_string() {
-        return Err(ErrorResponse::new(ErrorCode::AccessDenied));
-    }
-    state
-        .control_plane
-        .active_user(request.owner_subject)
-        .await
-        .map_err(|_| ErrorResponse::new(ErrorCode::AccessDenied))?;
-    if !state
-        .control_plane
-        .device_repo()
-        .map_err(unavailable)?
-        .transfer_owned(
-            device_id,
-            &actor.subject.to_string(),
-            &request.owner_subject.to_string(),
-        )
-        .await
-        .map_err(ErrorResponse::from)?
-    {
-        return Err(ErrorResponse::new(ErrorCode::AccessDenied));
-    }
-    state
-        .selection_policies
-        .reconcile_owner_prevalidated(device_id, &request.owner_subject.to_string())
-        .await
-        .map_err(ErrorResponse::from)?;
-    Ok(axum::http::StatusCode::NO_CONTENT)
-}
-
 const DEVICE_LOOKUP_SCOPE: &str = MANAGEMENT_DEVICE_LOOKUP_SCOPE;
 const DEVICE_LIST_SCOPE: &str = MANAGEMENT_DEVICE_LIST_SCOPE;
 
@@ -97,7 +41,7 @@ const DEVICE_LIST_SCOPE: &str = MANAGEMENT_DEVICE_LIST_SCOPE;
     path = "/devices/endpoints/{endpoint_id}",
     params(("endpoint_id" = String, Path, description = "Iroh endpoint public key")),
     responses(
-        (status = 200, description = "Approved Device endpoint binding with an active legacy owner", body = DeviceEndpointIdentity),
+        (status = 200, description = "Approved Installation Device endpoint binding", body = DeviceEndpointIdentity),
         (status = 401, description = "Invalid client access token"),
         (status = 403, description = "Client lacks device lookup permission"),
         (status = 404, description = "Endpoint is not an approved device")
@@ -149,7 +93,7 @@ pub(crate) async fn lookup_device_endpoint(
     get,
     path = "/devices/identities/{device_id}",
     params(("device_id" = String, Path, description = "Device record ID")),
-    responses((status = 200, description = "Approved Device endpoint binding with an active legacy owner", body = DeviceEndpointIdentity)),
+    responses((status = 200, description = "Approved Installation Device endpoint binding", body = DeviceEndpointIdentity)),
     security(("authorization" = []))
 )]
 pub(crate) async fn lookup_device_identity(
@@ -279,7 +223,7 @@ fn can_lookup_device_endpoint(
 #[utoipa::path(
     get,
     path = "/devices/trusted",
-    responses((status = 200, description = "Approved endpoints whose legacy owner matches the User subject in the Device-audience access token", body = [TrustedDevice])),
+    responses((status = 200, description = "Approved Device endpoints in this Installation", body = [TrustedDevice])),
     security(("authorization" = []))
 )]
 pub(crate) async fn trusted_devices(
@@ -304,8 +248,7 @@ pub(crate) async fn trusted_devices(
         .await
         .map_err(ErrorResponse::from)?
     {
-        if device.owner_subject == actor.subject.to_string()
-            && device.state == of_model::device::contract::device_state::DeviceState::Approved
+        if device.state == of_model::device::contract::device_state::DeviceState::Approved
             && device.revoked_at.is_none()
         {
             trusted_device_identity(&state, device.id).await?;
@@ -365,13 +308,13 @@ pub(crate) async fn enroll_device(
     )
     .await?;
     DeviceEnrollmentService::new(devices(&state)?)
-        .enroll(actor.subject.to_string(), request)
+        .enroll(request)
         .await
         .map(Json)
 }
 
 #[utoipa::path(post, path = "/devices/pairings",
-    description = "An active User with the Installation permission management.devices.enroll creates a pending pairing. The Device-audience access token identifies the User. The accepting endpoint must already be approved.", request_body = DevicePairingRequest,
+    description = "An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.", request_body = DevicePairingRequest,
     responses((status = 200, description = "Pending Device pairing", body = DeviceEnrollment),
         (status = 401, description = "User authentication required"), (status = 403, description = "Enrollment not authorized")),
     security(("authorization" = [])))]
@@ -388,11 +331,11 @@ pub(crate) async fn request_pairing(
 }
 
 #[utoipa::path(put, path = "/devices/pairings",
-    description = "Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved. A legacy or terminal enrollment is not replayable.", request_body = DevicePairingRequest,
+    description = "Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.", request_body = DevicePairingRequest,
     responses((status = 200, description = "New or exact existing pending Device pairing", body = DeviceEnrollment),
         (status = 400, description = "Input or retained enrollment does not match"),
         (status = 401, description = "User authentication required"), (status = 403, description = "Enrollment not authorized"),
-        (status = 503, description = "Device owner unavailable")),
+        (status = 503, description = "Device service unavailable")),
     security(("authorization" = [])))]
 pub(crate) async fn request_pairing_once(
     State(state): State<RouterState>,
@@ -425,7 +368,7 @@ pub(crate) async fn pairing_approval_payload(
 }
 
 #[utoipa::path(post, path = "/devices/pairings/{device_id}/approve",
-    description = "The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved and its legacy owner binding matches the pairing, then verifies the new endpoint signature. Approval does not create a Selection or grant Resource access.", request_body = DevicePairingApprovalRequest,
+    description = "The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.", request_body = DevicePairingApprovalRequest,
     params(("device_id" = String, Path, description = "Device record ID")),
     responses((status = 200, description = "Device approved after proof of possession of the new endpoint key", body = DeviceInfo),
         (status = 401, description = "User authentication required"), (status = 403, description = "Proof or enrollment permission denied")),
@@ -462,7 +405,7 @@ async fn require_pairing_permission(
 #[utoipa::path(
     get,
     path = "/devices",
-    responses((status = 200, description = "Device records whose legacy owner matches the User subject in the Device-audience access token", body = [DeviceInfo])),
+    responses((status = 200, description = "Device records in this Installation", body = [DeviceInfo])),
     security(("authorization" = []))
 )]
 pub(crate) async fn list_devices(
@@ -479,7 +422,7 @@ pub(crate) async fn list_devices(
     )
     .await?;
     DeviceEnrollmentService::new(devices(&state)?)
-        .list(&actor.subject.to_string())
+        .list()
         .await
         .map(Json)
 }
@@ -487,7 +430,7 @@ pub(crate) async fn list_devices(
 #[utoipa::path(
     patch,
     path = "/devices/{id}",
-    description = "Rename by Device record ID. The Device-audience access token identifies the active User, who must match the legacy owner and have the Installation permission management.devices.rename.",
+    description = "Rename by Device record ID with the Installation permission management.devices.rename.",
     params(("id" = String, Path, description = "Device record ID")),
     request_body = UpdateDeviceRequest,
     responses((status = 200, description = "Updated device", body = DeviceInfo)),
@@ -511,7 +454,7 @@ pub(crate) async fn update_device(
     )
     .await?;
     DeviceEnrollmentService::new(devices(&state)?)
-        .rename(&actor.subject.to_string(), device_id, request)
+        .rename(device_id, request)
         .await
         .map(Json)
 }
@@ -519,7 +462,7 @@ pub(crate) async fn update_device(
 #[utoipa::path(
     delete,
     path = "/devices/{id}",
-    description = "Revoke by Device record ID. The Device-audience access token identifies the active User, who must match the legacy owner and have the Installation permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.",
+    description = "Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.",
     params(("id" = String, Path, description = "Device record ID")),
     responses((status = 204, description = "Revoked device")),
     security(("authorization" = []))
@@ -542,7 +485,6 @@ pub(crate) async fn revoke_device(
     .await?;
     DeviceEnrollmentService::new(devices(&state)?)
         .revoke(
-            &actor.subject.to_string(),
             device_id,
             &state
                 .control_plane

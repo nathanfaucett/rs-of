@@ -14,7 +14,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use db::ofdb::up as initialize_policy;
 use device_service::HostedControlPlane;
 use device_service::ofdb::DbDeviceRepo;
-use device_service::ofdb::{DbSelectionPolicyRepo, up as initialize_devices};
+use device_service::ofdb::up as initialize_devices;
 use device_service::{Device, DeviceIdentity, DeviceRepo, DeviceState};
 use iroh::{Endpoint, SecretKey, endpoint::presets::Minimal};
 use management_service::ManagementService;
@@ -26,7 +26,6 @@ use of_model::contract::{
 };
 use of_model::device::contract::device_pairing::device_pairing_approval_payload;
 use of_model::device::contract::device_self_revocation::device_self_revocation_payload;
-use of_model::device::selection_policy::SelectionPolicy;
 use of_model::id::Id;
 use of_model::idp::contract::introspection_response::IntrospectionResponse;
 use of_model::idp::contract::permission_evaluation::{
@@ -228,16 +227,15 @@ impl Fixture {
     }
 
     async fn approved(&self) -> Device {
-        self.approved_endpoint(self.owner, SecretKey::generate().public().to_string())
+        self.approved_endpoint(SecretKey::generate().public().to_string())
             .await
     }
 
-    async fn approved_endpoint(&self, owner: Id, endpoint: String) -> Device {
+    async fn approved_endpoint(&self, endpoint: String) -> Device {
         let pending = self
             .devices
             .create(
-                owner.to_string(),
-                "owned".into(),
+                "Installation Device".into(),
                 endpoint,
                 "address".into(),
                 vec![1],
@@ -315,14 +313,13 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn device_endpoint_enumeration_requires_exact_service_authority_and_current_owner() {
+async fn device_endpoint_enumeration_requires_exact_service_authority_and_approved_device() {
     let fixture = Fixture::new().await;
     let device = fixture.approved().await;
     let pending_endpoint = SecretKey::generate().public().to_string();
     let pending = fixture
         .devices
         .create(
-            fixture.owner.to_string(),
             "pending".into(),
             pending_endpoint,
             "address".into(),
@@ -372,8 +369,8 @@ async fn device_endpoint_enumeration_requires_exact_service_authority_and_curren
         StatusCode::OK
     );
     fixture.set_actor_status(Err("inactive User"));
-    assert!(
-        !fixture
+    assert_eq!(
+        fixture
             .call(
                 "GET",
                 &format!("/devices/identities/{}", device.id),
@@ -381,8 +378,9 @@ async fn device_endpoint_enumeration_requires_exact_service_authority_and_curren
                 ""
             )
             .await
-            .status()
-            .is_success()
+            .status(),
+        StatusCode::OK,
+        "scoped service lookup does not depend on a human Device owner"
     );
     fixture.set_actor_status(Ok(()));
     fixture
@@ -406,81 +404,26 @@ async fn device_endpoint_enumeration_requires_exact_service_authority_and_curren
 }
 
 #[tokio::test]
-async fn device_transfer_requires_exact_permission_active_new_owner_and_preserves_cleanup_fence() {
+async fn approved_device_identity_does_not_require_or_return_a_user_owner() {
     let fixture = Fixture::new().await;
     let device = fixture.approved().await;
-    let policies = DbSelectionPolicyRepo::new(fixture.database.client());
-    policies
-        .set_prevalidated(SelectionPolicy {
-            device_id: device.id,
-            owner_subject: fixture.owner.to_string(),
-            application_id: None,
-            selected_kind: None,
-            selected_id: None,
-            admin_allowed: true,
-        })
-        .await
-        .expect("old-owner policy");
-    let path = format!("/devices/{}/owner", device.id);
-    let body = format!(r#"{{"ownerSubject":"{}"}}"#, fixture.next_owner);
-    assert_eq!(
-        fixture.call("PUT", &path, "user", &body).await.status(),
-        StatusCode::FORBIDDEN
-    );
-    fixture.grant(IdentityAction::DevicesRename).await;
-    assert_eq!(
-        fixture.call("PUT", &path, "user", &body).await.status(),
-        StatusCode::FORBIDDEN
-    );
-    fixture.grant(IdentityAction::DevicesTransfer).await;
-    assert!(
-        !fixture
-            .call("PUT", &path, "wrong-audience", &body)
-            .await
-            .status()
-            .is_success()
-    );
-    let unknown = format!(r#"{{"ownerSubject":"{}"}}"#, Id::now_v7());
-    assert!(
-        !fixture
-            .call("PUT", &path, "user", &unknown)
-            .await
-            .status()
-            .is_success()
-    );
-    assert_eq!(
-        fixture.call("PUT", &path, "user", &body).await.status(),
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        fixture
-            .devices
-            .find_approved_by_public_key(&device.public_key)
-            .await
-            .expect("current binding")
-            .expect("Device")
-            .owner_subject,
-        fixture.next_owner.to_string()
-    );
-    assert!(
-        !policies
-            .reconcile_owner_prevalidated(device.id, &fixture.next_owner.to_string())
-            .await
-            .expect("transfer cleanup"),
-        "new owner cannot use retained old-owner copies before cleanup"
-    );
-    assert!(
-        !fixture
-            .call(
-                "PUT",
-                &path,
-                "user",
-                &format!(r#"{{"ownerSubject":"{}"}}"#, fixture.owner)
-            )
-            .await
-            .status()
-            .is_success()
-    );
+    fixture.set_actor_status(Err("inactive User"));
+
+    let response = fixture
+        .call(
+            "GET",
+            &format!("/devices/identities/{}", device.id),
+            "lookup",
+            "",
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let identity: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.expect("body"))
+            .expect("endpoint identity");
+    assert_eq!(identity["deviceId"], device.id.to_string());
+    assert_eq!(identity["endpointId"], device.public_key);
+    assert!(identity.get("ownerSubject").is_none());
 }
 
 #[tokio::test]
@@ -524,6 +467,73 @@ async fn device_enrollment_and_listing_require_user_audience_and_exact_actions()
 }
 
 #[tokio::test]
+async fn installation_device_listing_includes_every_approved_device() {
+    let fixture = Fixture::new().await;
+    let first = fixture.approved().await;
+    let second = fixture
+        .approved_endpoint(SecretKey::generate().public().to_string())
+        .await;
+    fixture.grant(IdentityAction::DevicesRead).await;
+
+    let response = fixture.call("GET", "/devices", "user", "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let rows: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.expect("body"))
+            .expect("Devices");
+    let ids = rows
+        .as_array()
+        .expect("Device list")
+        .iter()
+        .map(|row| row["id"].as_str().expect("Device ID"))
+        .collect::<Vec<_>>();
+    assert!(ids.contains(&first.id.to_string().as_str()));
+    assert!(ids.contains(&second.id.to_string().as_str()));
+}
+
+#[tokio::test]
+async fn installation_device_admin_can_rename_and_revoke_any_device() {
+    let fixture = Fixture::new().await;
+    let _local = fixture.approved().await;
+    let other = fixture
+        .approved_endpoint(SecretKey::generate().public().to_string())
+        .await;
+    let path = format!("/devices/{}", other.id);
+
+    assert_eq!(
+        fixture
+            .call("PATCH", &path, "user", r#"{"name":"renamed"}"#)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN,
+        "rename still needs its Management grant"
+    );
+    fixture.grant(IdentityAction::DevicesRename).await;
+    assert_eq!(
+        fixture
+            .call("PATCH", &path, "user", r#"{"name":"renamed"}"#)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    fixture.grant(IdentityAction::DevicesRevoke).await;
+    assert_eq!(
+        fixture.call("DELETE", &path, "user", "").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let revoked = fixture
+        .devices
+        .list()
+        .await
+        .expect("Installation Devices")
+        .into_iter()
+        .find(|device| device.id == other.id)
+        .expect("revoked Device remains recorded");
+    assert_eq!(revoked.name, "renamed");
+    assert_eq!(revoked.state, DeviceState::Revoked);
+}
+
+#[tokio::test]
 async fn device_rename_requires_active_user_exact_grant_and_eligible_device() {
     let fixture = Fixture::new().await;
     let device = fixture.approved().await;
@@ -556,21 +566,6 @@ async fn device_rename_requires_active_user_exact_grant_and_eligible_device() {
     fixture.assert_unchanged(&device).await;
     fixture.set_actor_status(Ok(()));
 
-    let foreign = fixture
-        .approved_endpoint(
-            fixture.next_owner,
-            SecretKey::generate().public().to_string(),
-        )
-        .await;
-    let foreign_path = format!("/devices/{}", foreign.id);
-    assert_eq!(
-        fixture
-            .call("PATCH", &foreign_path, "user", rename)
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    fixture.assert_unchanged(&foreign).await;
     assert_eq!(
         fixture.call("PATCH", &path, "user", rename).await.status(),
         StatusCode::OK
@@ -629,9 +624,7 @@ async fn management_requires_the_exact_installation_grant_for_each_device_action
 async fn device_signed_self_revocation_requires_only_the_matching_endpoint_key() {
     let fixture = Fixture::new().await;
     let secret = SecretKey::generate();
-    let device = fixture
-        .approved_endpoint(fixture.owner, secret.public().to_string())
-        .await;
+    let device = fixture.approved_endpoint(secret.public().to_string()).await;
     let other = fixture.approved().await;
     let request = |public_key: &str, signature: &str| {
         serde_json::json!({"publicKey": public_key, "signature": signature}).to_string()
@@ -713,9 +706,7 @@ async fn device_administrative_revocation_preserves_protected_and_last_approved_
     );
     fixture.assert_unchanged(&first).await;
 
-    let protected = fixture
-        .approved_endpoint(fixture.owner, endpoint.id().to_string())
-        .await;
+    let protected = fixture.approved_endpoint(endpoint.id().to_string()).await;
     let protected_path = format!("/devices/{}", protected.id);
     assert_eq!(
         fixture
@@ -754,7 +745,6 @@ async fn device_discovery_denies_ambiguous_endpoint_bindings() {
     let duplicate = fixture
         .devices
         .create(
-            fixture.owner.to_string(),
             "duplicate".into(),
             device.public_key.clone(),
             "address".into(),
@@ -866,10 +856,7 @@ async fn exact_pairing_replay_requires_the_original_authorized_requester() {
 async fn device_pairing_requires_enrollment_permission_and_endpoint_proof() {
     let fixture = Fixture::new().await;
     let accepting = fixture
-        .approved_endpoint(
-            fixture.next_owner,
-            SecretKey::generate().public().to_string(),
-        )
+        .approved_endpoint(SecretKey::generate().public().to_string())
         .await;
     let key = SecretKey::generate();
     let request = serde_json::json!({
@@ -949,7 +936,6 @@ async fn device_pairing_requires_enrollment_permission_and_endpoint_proof() {
         .expect("approved endpoint lookup")
         .expect("approved Device");
     assert_eq!(approved.id, pending.id);
-    assert_eq!(approved.owner_subject, fixture.next_owner.to_string());
 
     assert_eq!(
         fixture
@@ -986,16 +972,12 @@ async fn device_approval_and_revocation_deny_inactive_users_and_unavailable_poli
     let fixture = Fixture::new().await;
     let revocable = fixture.approved().await;
     let accepting = fixture
-        .approved_endpoint(
-            fixture.next_owner,
-            SecretKey::generate().public().to_string(),
-        )
+        .approved_endpoint(SecretKey::generate().public().to_string())
         .await;
     let (pairing, proof) = fixture.pending_pairing(&accepting).await;
     let enrollment = fixture
         .devices
         .create(
-            fixture.owner.to_string(),
             "legacy".into(),
             SecretKey::generate().public().to_string(),
             "address".into(),

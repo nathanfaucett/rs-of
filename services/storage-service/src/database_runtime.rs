@@ -145,7 +145,6 @@ impl DatabaseRuntime {
             .open
             .lock()
             .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
-        self.local_copies.require_owner(scope.user_sub())?;
         self.root.require_available()?;
         let resource = self.catalog.create(scope, name)?;
         let database = self.copy_path(scope, resource.id).and_then(|path| {
@@ -183,7 +182,6 @@ impl DatabaseRuntime {
             .open
             .lock()
             .map_err(|_error| io::Error::other("runtime lock poisoned"))?;
-        self.local_copies.require_owner(scope.user_sub())?;
         self.root.require_available()?;
         let (resource, initializing) = self.catalog.reserve(scope, key, name)?;
         self.require_local_copy(scope, resource.id)?;
@@ -479,54 +477,6 @@ impl DatabaseRuntime {
         self.local_copies.complete(scope, id)
     }
 
-    /// Permits new local copies for an owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the local copy policy cannot be updated.
-    pub fn activate_owner(&self, owner: &str) -> io::Result<()> {
-        self.local_copies.set_owner_retired(owner, false)?;
-        self.kv_local_copies.set_owner_retired(owner, false)
-    }
-
-    /// Retires and removes all managed local database copies for an owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if owner retirement or any copy removal fails.
-    pub async fn remove_owner_copies(&self, owner: &str) -> io::Result<()> {
-        let (resources, kv_resources) = {
-            let _open = self
-                .open
-                .lock()
-                .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
-            let _kv = self
-                .kv_open
-                .lock()
-                .map_err(|_error| io::Error::other("database KV runtime lock poisoned"))?;
-            self.local_copies.set_owner_retired(owner, true)?;
-            self.kv_local_copies.set_owner_retired(owner, true)?;
-            (
-                self.catalog.owner_resources(owner)?,
-                self.kv_catalog.owner_resources(owner)?,
-            )
-        };
-        let mut result = Ok(());
-        for (app, id) in resources {
-            let removal = self
-                .remove_local_copy(&CopyScope(owner.to_owned(), app), id)
-                .await;
-            result = result.and(removal);
-        }
-        for (app, id) in kv_resources {
-            let removal = self
-                .remove_kv_local_copy(&CopyScope(owner.to_owned(), app), id)
-                .await;
-            result = result.and(removal);
-        }
-        result
-    }
-
     fn register_selected(&self, scope: &impl StorageNamespace, id: DatabaseId) -> io::Result<bool> {
         if self.catalog.lifecycle(scope, id)?.is_none() {
             self.local_copies.set_sql_initializing(scope, id, true)?;
@@ -596,7 +546,6 @@ impl DatabaseRuntime {
         name: Option<String>,
     ) -> io::Result<(DatabaseResource, Arc<KvDatabase>)> {
         let mut open = self.lock_kv()?;
-        self.kv_local_copies.require_owner(scope.user_sub())?;
         self.root.require_available()?;
         let resource = self.kv_catalog.create(scope, name)?;
         match self.open_kv_copy(scope, resource.id, &mut open, true) {
@@ -1841,79 +1790,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn owner_cleanup_retires_interrupted_initialization_after_restart() {
-        for content in ["staging", "published", "corrupt-published"] {
-            let root = env::temp_dir().join(format!("initializing-cleanup-{}", Id::now_v7()));
-            let scope = Scope {
-                subject: "owner",
-                application: Id::now_v7(),
-            };
-            let runtime = standalone_runtime(&root);
-            let (resource, initializing) = runtime
-                .catalog
-                .reserve(&scope, "interrupted", None)
-                .expect("durable creation intent");
-            assert!(initializing);
-            let path = super::database_path(&root.join("replicas"), &scope, resource.id)
-                .expect("content path");
-            fs::create_dir_all(path.parent().expect("content directory"))
-                .expect("interrupted initialization creates its content directory");
-            let stage = path.with_extension("initializing.redb");
-            fs::write(&stage, b"interrupted staging bytes").expect("interrupted staging");
-            if content == "published" {
-                drop(Database::open(&path).expect("published but not acknowledged"));
-            } else if content == "corrupt-published" {
-                fs::write(&path, b"interrupted published bytes")
-                    .expect("corrupt unacknowledged content");
-            }
-            assert!(
-                runtime
-                    .open_selected(&scope, resource.id)
-                    .expect("not publicly ready")
-                    .is_none()
-            );
-            assert!(
-                runtime
-                    .get(&scope, resource.id)
-                    .expect("public lookup")
-                    .is_none()
-            );
-            drop(runtime);
-            let runtime = standalone_runtime(&root);
-            runtime
-                .remove_owner_copies("owner")
-                .await
-                .expect("retire initializing intent");
-            assert!(!path.exists());
-            assert!(!stage.exists());
-            runtime.ensure(&scope, "interrupted", None).unwrap_err();
-            drop(runtime);
-            let runtime = standalone_runtime(&root);
-            runtime
-                .remove_owner_copies("owner")
-                .await
-                .expect("idempotent cleanup retry");
-            runtime
-                .reconcile_selected_copies(&[])
-                .await
-                .expect("no permanently pending cleanup");
-            runtime.activate_owner("owner").expect("owner reactivation");
-            assert!(
-                runtime.ensure(&scope, "interrupted", None).is_err(),
-                "per-resource retirement survives owner activation"
-            );
-            assert!(
-                runtime
-                    .get(&scope, resource.id)
-                    .expect("still not ready")
-                    .is_none()
-            );
-            drop(runtime);
-            fs::remove_dir_all(root).expect("remove fixture");
-        }
-    }
-
-    #[tokio::test]
     async fn local_copy_retirement_fences_stale_handles_when_reselection_reuses_paths() {
         let root = env::temp_dir().join(format!("database-retirement-{}", Id::now_v7()));
         let scope = Scope {
@@ -2050,55 +1926,6 @@ mod tests {
         );
         drop(restarted);
         fs::remove_dir_all(root).expect("remove fixture");
-    }
-
-    #[tokio::test]
-    async fn transfer_cleanup_covers_created_copies_but_preserves_other_owner() {
-        let root = env::temp_dir().join(format!("owner-cleanup-{}", Id::now_v7()));
-        let scope = Scope {
-            subject: "old",
-            application: Id::now_v7(),
-        };
-        let other = Scope {
-            subject: "other",
-            application: scope.application,
-        };
-        let runtime = standalone_runtime(&root);
-        let (old, old_handle) = runtime
-            .create(&scope, None)
-            .expect("created unselected old-owner copy");
-        let (unrelated, other_handle) = runtime.create(&other, None).expect("other owner copy");
-        runtime
-            .remove_owner_copies("old")
-            .await
-            .expect("all covered old-owner copies retired");
-        runtime.open(&scope, old.id).unwrap_err();
-        old_handle
-            .client()
-            .translate_and_execute("CREATE TABLE denied (id UUID PRIMARY KEY)", &SqlTranslator)
-            .await
-            .unwrap_err();
-        assert!(
-            runtime
-                .open(&other, unrelated.id)
-                .expect("other owner survives")
-                .is_some()
-        );
-        assert_eq!(runtime.list(&scope).expect("catalog preserved"), vec![old]);
-        assert!(
-            runtime.create(&scope, None).is_err(),
-            "learned old-owner fence denies new catalog admission"
-        );
-        drop(runtime);
-        let restarted = standalone_runtime(&root);
-        assert!(
-            restarted.create(&scope, None).is_err(),
-            "owner fence survives restart"
-        );
-        drop(restarted);
-        drop(old_handle);
-        drop(other_handle);
-        fs::remove_dir_all(root).expect("cleanup fixture");
     }
 
     #[tokio::test]

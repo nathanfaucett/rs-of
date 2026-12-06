@@ -18,7 +18,7 @@ pub struct RouterState {
     pub management_application_id: Option<Id>,
     pub management_service: Option<Arc<ManagementService<DbPermissionRepo, DbRoleRepo>>>,
     #[cfg(feature = "network")]
-    pub local_replication_authorizer: Option<LocalReplicationAuthorizer>,
+    pub(crate) local_replication_authorizer: Option<LocalReplicationAuthorizer>,
 }
 
 impl RouterState {
@@ -51,7 +51,7 @@ impl RouterState {
     }
 
     #[cfg(feature = "network")]
-    pub fn with_local_replication_authorizer(
+    pub(crate) fn with_local_replication_authorizer(
         mut self,
         authorizer: LocalReplicationAuthorizer,
     ) -> Self {

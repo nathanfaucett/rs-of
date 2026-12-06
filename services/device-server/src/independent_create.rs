@@ -5,7 +5,7 @@ use device_service::DeviceIdentity;
 use device_service::DeviceRepo;
 use device_service::HostedControlPlane;
 use device_service::ofdb::DbDeviceRepo;
-use device_service::ofdb::DbSelectionPolicyRepo;
+
 use idp_service::setup_credentials::{SetupRelationship, create_setup_secret, load_setup_secret};
 use of_model::id::Id;
 use serde::{Deserialize, Serialize};
@@ -105,12 +105,12 @@ pub async fn serve_independent_create(
         result = &mut serving => {
             shutdown.cancel();
             result?;
-            worker.await.map_err(io::Error::other)?;
+            worker.await.map_err(io::Error::other)??;
             Ok(())
         },
         result = &mut worker => {
             shutdown.cancel();
-            result.map_err(io::Error::other)?;
+            result.map_err(io::Error::other)??;
             serving.await
         },
     }
@@ -213,48 +213,26 @@ async fn open_existing(config: &AppConfig) -> io::Result<DeviceStore> {
     }
     DeviceStore::open(config).await
 }
-async fn verify_identity(engine: &DeviceStore, record: &Record) -> io::Result<String> {
+async fn verify_identity(engine: &DeviceStore, record: &Record) -> io::Result<bool> {
     let endpoint = record
         .endpoint
         .as_deref()
         .ok_or_else(|| io::Error::other("endpoint missing"))?;
-    let user = record
-        .user
-        .ok_or_else(|| io::Error::other("retained owner missing"))?;
     let device = DbDeviceRepo::new(engine.client.clone())
         .find_approved_by_public_key(endpoint)
         .await
         .map_err(io::Error::other)?
-        .ok_or_else(|| io::Error::other("current approved Management endpoint missing"))?;
-    if device.id != record.device || (!record.complete && device.owner_subject != user.to_string())
-    {
-        return Err(io::Error::other("Management endpoint binding changed"));
+        .ok_or_else(|| io::Error::other("current approved Installation Device missing"))?;
+    if device.id != record.device {
+        return Err(io::Error::other("Installation endpoint binding changed"));
     }
-    if !device
-        .owner_subject
-        .parse::<Id>()
-        .is_ok_and(|owner| !owner.is_nil())
-    {
-        return Err(io::Error::other(
-            "current Management Device owner is invalid",
-        ));
-    }
-    Ok(device.owner_subject)
+    Ok(device.admin_allowed)
 }
 async fn verify(engine: &DeviceStore, record: &Record) -> io::Result<()> {
-    let owner_subject = verify_identity(engine, record).await?;
-    let policies = DbSelectionPolicyRepo::new(engine.client.clone());
-    if policies
-        .local_cleanup_pending(record.device)
-        .await
-        .map_err(io::Error::other)?
-        || !policies
-            .get(record.device, &owner_subject, Id::nil())
-            .await
-            .map_err(io::Error::other)?
-            .is_some_and(|policy| policy.admin_allowed)
-    {
-        return Err(io::Error::other("current local endpoint policy missing"));
+    if !verify_identity(engine, record).await? {
+        return Err(io::Error::other(
+            "current Device restriction denies administration",
+        ));
     }
     Ok(())
 }
@@ -499,7 +477,6 @@ async fn provision(
     record.device = crate::provisioning::provision_initial_device(
         opened.client.clone(),
         (!record.device.is_nil()).then_some(record.device),
-        user,
         record.endpoint.as_deref().expect("endpoint"),
         &command.intent.node,
     )

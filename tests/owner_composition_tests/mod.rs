@@ -8,5 +8,3 @@ mod permissions;
 mod remote_setup;
 #[cfg(target_os = "linux")]
 mod reset;
-#[cfg(target_os = "linux")]
-mod transfer;

@@ -53,10 +53,10 @@ impl Fixture {
         lookup.add_endpoint_info(source.addr());
         lookup.add_endpoint_info(peer.addr());
         let allowed = EndpointIdStore::default();
-        allowed.add(peer.id());
+        let _ = allowed.add(peer.id());
         let source = Server::new(source, allowed);
         let allowed = EndpointIdStore::default();
-        allowed.add(source.endpoint().id());
+        let _ = allowed.add(source.endpoint().id());
         let peer = Server::new(peer, allowed);
         let actor = Id::now_v7();
         let (member, peer_member) = {
@@ -69,21 +69,9 @@ impl Fixture {
             crate::ofdb::schema::up(&management)
                 .await
                 .expect("Management schema");
-            let member = insert_device(&management, &actor.to_string(), source.endpoint().id(), "node").await;
+            let member = insert_device(&management, source.endpoint().id(), "node").await;
 
-            let peer_member = insert_device(&management, &actor.to_string(), peer.endpoint().id(), "node").await;
-            management_service::provision_initial_administrator(
-                &idp.client(),
-                actor,
-                &[
-                    IdentityAction::DevicePairingRead,
-                    IdentityAction::DevicePairingUpdate,
-                    IdentityAction::IdpSecuritySync,
-                    IdentityAction::ManagementSecuritySync,
-                ],
-            )
-            .await
-            .expect("explicit local context grants");
+            let peer_member = insert_device(&management, peer.endpoint().id(), "node").await;
             (member, peer_member)
         };
         std::fs::copy(root.join("source-idp.redb"), root.join("peer-idp.redb"))
@@ -138,11 +126,9 @@ impl Fixture {
 #[derive(Clone, Copy, Debug)]
 enum Revoke {
     Keep,
-    Grant,
-    User,
+    Restriction,
     Device,
     Cancel,
-    PolicyFailure,
 }
 
 struct GatedPeer<'a> {
@@ -173,26 +159,14 @@ impl SyncTransport for GatedPeer<'_> {
         if matches!(message, SyncMessage::Hello(_)) && !self.learned {
             match self.revoke {
                 Revoke::Keep => {}
-                Revoke::Grant => {
-                    sql(&self.fixture.source.idp, "DELETE FROM role_permissions").await;
-                }
-                Revoke::User => {
-                    sql(
-                        &self.fixture.source.idp,
-                        &format!(
-                            "DELETE FROM users WHERE id = CAST('{}' AS UUID)",
-                            self.fixture.actor
-                        ),
-                    )
-                    .await;
+                Revoke::Restriction => {
+                    sql(&self.fixture.source.management, &format!("UPDATE devices SET admin_allowed = false WHERE id = CAST('{}' AS UUID)", self.fixture.peer_member)).await;
                 }
                 Revoke::Device => {
                     sql(&self.fixture.source.management, &format!("UPDATE devices SET state = 2, revoked_at = 2 WHERE id = CAST('{}' AS UUID)", self.fixture.peer_member)).await;
                 }
                 Revoke::Cancel => self.fixture.source.cancellation.cancel(),
-                Revoke::PolicyFailure => {
-                    sql(&self.fixture.source.idp, "DROP TABLE role_permissions").await;
-                }
+
             }
             self.learned = true;
             eprintln!("learned {:?} after Hello", self.revoke);
@@ -368,7 +342,7 @@ async fn peer_exchange(
 }
 
 #[tokio::test]
-async fn learned_denial_blocks_next_security_disclosure_on_existing_connection() {
+async fn learned_device_restriction_blocks_next_security_disclosure_on_existing_connection() {
     tokio::time::timeout(Duration::from_secs(360), async {
         for context in [SecurityContext::Idp, SecurityContext::Device] {
             for role in [SyncRole::Initiator, SyncRole::Responder] {
@@ -388,10 +362,10 @@ async fn learned_denial_blocks_next_security_disclosure_on_existing_connection()
                 );
                 assert!(sql(peer_database, &query).await[0].rows.is_empty());
                 let (result, learned, frames) =
-                    peer_exchange(&fixture, context, role, Revoke::Grant).await;
-                assert!(learned, "peer gates after admitted owner Hello");
+                    peer_exchange(&fixture, context, role, Revoke::Restriction).await;
+                assert!(learned, "peer restriction changes after admitted Hello");
                 let error = result
-                    .expect_err("learned role removal must deny subsequent outbound disclosure");
+                    .expect_err("learned Device restriction must deny subsequent outbound disclosure");
                 assert_eq!(
                     error.kind(),
                     io::ErrorKind::PermissionDenied,
@@ -399,7 +373,7 @@ async fn learned_denial_blocks_next_security_disclosure_on_existing_connection()
                 );
                 assert!(
                     frames.is_empty(),
-                    "no owner frame may be sent after learned denial: {frames:?}"
+                    "no security frame may be sent after learned denial: {frames:?}"
                 );
                 assert_eq!(
                     sql(source_database, &query).await[0].rows,
@@ -419,14 +393,9 @@ async fn learned_denial_blocks_next_security_disclosure_on_existing_connection()
 }
 
 #[tokio::test]
-async fn learned_actor_device_cancellation_and_policy_failure_deny_outbound() {
+async fn learned_device_revocation_restriction_and_cancellation_deny_outbound() {
     tokio::time::timeout(Duration::from_secs(600), async {
-        for revoke in [
-            Revoke::User,
-            Revoke::Device,
-            Revoke::Cancel,
-            Revoke::PolicyFailure,
-        ] {
+        for revoke in [Revoke::Device, Revoke::Restriction, Revoke::Cancel] {
             for role in [SyncRole::Initiator, SyncRole::Responder] {
                 eprintln!("checking outbound denial: {role:?}/{revoke:?}");
                 let fixture = Fixture::new().await;
@@ -445,7 +414,7 @@ async fn learned_actor_device_cancellation_and_policy_failure_deny_outbound() {
                 assert!(learned);
                 assert_eq!(
                     result
-                        .expect_err("missing current evidence denies outgoing frames")
+                        .expect_err("missing current Device trust denies outgoing frames")
                         .kind(),
                     io::ErrorKind::PermissionDenied,
                     "{role:?}/{revoke:?}"
@@ -509,7 +478,7 @@ async fn currently_authorized_security_payloads_exchange_on_both_roles_and_conte
                         frame,
                         SyncMessage::State(_) | SyncMessage::Changes(_)
                     )),
-                    "real owner payload was exported"
+                    "security payload was exported"
                 );
                 assert_eq!(sql(peer, &query).await[0].rows, before);
                 assert_eq!(sql(source, &query).await[0].rows, before);
@@ -542,7 +511,7 @@ impl SyncTransport for AdmittedWrite {
 #[tokio::test]
 async fn admitted_security_write_finishes_then_next_write_denies() {
     tokio::time::timeout(Duration::from_secs(120), async {
-        for revoke in [Revoke::Grant, Revoke::Cancel] {
+        for revoke in [Revoke::Restriction, Revoke::Cancel] {
             let fixture = Fixture::new().await;
             let (source, peer) = tokio::join!(
                 fixture
@@ -588,7 +557,7 @@ async fn admitted_security_write_finishes_then_next_write_denies() {
                     transport
                         .send(b"denied-next-disclosure".to_vec())
                         .await
-                        .expect_err("next operation uses learned policy")
+                        .expect_err("next operation rechecks current Device trust")
                         .kind(),
                     io::ErrorKind::PermissionDenied
                 );
@@ -596,11 +565,11 @@ async fn admitted_security_write_finishes_then_next_write_denies() {
             let reader = async {
                 admitted.notified().await;
                 match revoke {
-                    Revoke::Grant => {
-                        sql(&fixture.source.idp, "DELETE FROM role_permissions").await;
+                    Revoke::Restriction => {
+                        sql(&fixture.source.management, &format!("UPDATE devices SET admin_allowed = false WHERE id = CAST('{}' AS UUID)", fixture.peer_member)).await;
                     }
                     Revoke::Cancel => fixture.source.cancellation.cancel(),
-                    _ => unreachable!("only grant removal/cancellation in this fixture"),
+                    _ => unreachable!("only Device restriction/cancellation in this fixture"),
                 }
                 release.notify_one();
                 let (send, recv) = peer
@@ -618,10 +587,26 @@ async fn admitted_security_write_finishes_then_next_write_denies() {
                 );
             };
             tokio::join!(writer, reader);
-            assert_eq!(
-                sql(&fixture.source.management, "SELECT * FROM devices").await[0].rows,
-                before
-            );
+            match revoke {
+                Revoke::Restriction => assert_eq!(
+                    sql(
+                        &fixture.source.management,
+                        &format!(
+                            "SELECT admin_allowed FROM devices WHERE id = CAST('{}' AS UUID)",
+                            fixture.peer_member
+                        )
+                    )
+                    .await[0]
+                        .rows[0]
+                        .values,
+                    vec![ofdb_sql::Value::Bool(false)]
+                ),
+                Revoke::Cancel => assert_eq!(
+                    sql(&fixture.source.management, "SELECT * FROM devices").await[0].rows,
+                    before
+                ),
+                _ => unreachable!("only Device restriction/cancellation in this fixture"),
+            }
             fixture.close().await;
         }
     })
@@ -636,20 +621,7 @@ async fn identity_policy_history_grant_and_policy_deletion_reach_an_existing_pee
         DbPermissionRepo::new(fixture.source.idp.client()),
         DbRoleRepo::new(fixture.source.idp.client()),
     );
-    let session_role = service
-        .list_user_roles(Id::nil(), fixture.actor)
-        .await
-        .expect("fixture administrator role")
-        .into_iter()
-        .next()
-        .expect("explicit sync grant role");
-    let local_member = fixture.local_member;
-    for subject in [local_member, fixture.peer_member] {
-        service
-            .add_role_to_user(Id::nil(), subject, session_role.id)
-            .await
-            .expect("authorize the handshake principal for policy history");
-    }
+
     let role = service
         .create_role(Id::nil(), "history-administrator", None)
         .await

@@ -20,18 +20,14 @@ pub struct DeviceEndpointIdentity {
     /// Canonical Iroh endpoint public key.
     #[serde(rename = "endpointId")]
     pub endpoint_id: String,
-    /// User subject in the legacy Device owner binding, not the authenticated request actor or the endpoint identity.
-    #[serde(rename = "ownerSubject")]
-    pub owner_subject: String,
 }
 
 impl DeviceEndpointIdentity {
     #[must_use]
-    pub const fn new(device_id: String, endpoint_id: String, owner_subject: String) -> Self {
+    pub const fn new(device_id: String, endpoint_id: String) -> Self {
         Self {
             device_id,
             endpoint_id,
-            owner_subject,
         }
     }
 }

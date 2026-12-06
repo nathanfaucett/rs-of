@@ -7,14 +7,9 @@ use std::sync::Arc;
 
 use crate::security_policy::{SecurityHistory, SecuritySync};
 use db::DatabaseTransport;
-use idp_service::ofdb::LocalIdentity;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh_chain::Server;
-use management_service::LocalPermissions;
 use of_model::id::Id;
-use of_model::idp::contract::permission_evaluation::PermissionEvaluationRequest;
-use of_model::idp::contract::permission_evaluation::PermissionSubject;
-use of_model::idp::contract::permission_evaluation::PermissionTarget;
 use ofdb_sql::Database;
 use ofdb_sql::history::SyncTransport;
 use ofdb_sql::{SessionConfig, SyncError, SyncResult, SyncRole};
@@ -47,9 +42,7 @@ pub struct SecurityProtocol {
     idp: Arc<Database>,
     management: Arc<Database>,
     policy: Arc<Database>,
-    idp_identity: LocalIdentity,
     device_repo: DbDeviceRepo,
-    permissions: LocalPermissions,
     installation: String,
     cancellation: CancellationToken,
 }
@@ -74,24 +67,20 @@ impl SecurityProtocol {
         installation: String,
         cancellation: CancellationToken,
     ) -> Self {
-        let idp_identity = LocalIdentity::new(idp.client());
         let device_repo = DbDeviceRepo::new(management.client());
-        let permissions = LocalPermissions::new(policy.client());
         Self {
             server,
             idp,
             management,
             policy,
-            idp_identity,
             device_repo,
-            permissions,
             installation,
             cancellation,
         }
     }
 
-    const fn owner(&self) -> SecuritySync<'_> {
-        SecuritySync::new(&self.idp_identity, &self.device_repo, &self.permissions)
+    const fn device_sync(&self) -> SecuritySync<'_> {
+        SecuritySync::new(&self.device_repo)
     }
 
     fn sessions(
@@ -124,7 +113,7 @@ impl SecurityProtocol {
         let handshake = self.local_handshake(context).await?;
 
         let remote = self
-            .owner()
+            .device_sync()
             .endpoint_binding(&connection.remote_id().to_string())
             .await?;
         self.authorize(connection, remote.member, context).await?;
@@ -238,10 +227,9 @@ impl SecurityProtocol {
             return Err(denied("security synchronization is shutting down"));
         }
         let local = self
-            .owner()
+            .device_sync()
             .endpoint_binding(&self.server.endpoint().id().to_string())
             .await?;
-        self.authorize_owner(local.owner, context).await?;
         let member = local.member;
         Ok(Handshake {
             version: 1,
@@ -269,7 +257,7 @@ impl SecurityProtocol {
                 (member, connection.remote_id().to_string()),
             ];
             for (member, endpoint) in endpoints {
-                bindings.push(self.owner().peer_binding(&endpoint, member).await?);
+                bindings.push(self.device_sync().peer_binding(&endpoint, member).await?);
             }
         }
         let mut total = SyncResult::default();
@@ -316,28 +304,14 @@ impl SecurityProtocol {
         &self,
         connection: &Connection,
         member: Id,
-        context: SecurityContext,
+        _context: SecurityContext,
     ) -> io::Result<()> {
         if self.cancellation.is_cancelled() {
             return Err(denied("security synchronization is shutting down"));
         }
-        let remote = self
-            .owner()
+        self.device_sync()
             .peer_binding(&connection.remote_id().to_string(), member)
             .await?;
-        self.authorize_owner(remote.owner, context).await
-    }
-
-    async fn authorize_owner(&self, owner: Id, context: SecurityContext) -> io::Result<()> {
-        let request = PermissionEvaluationRequest {
-            request_id: Id::now_v7(),
-            subject: PermissionSubject::User { id: owner },
-            action: context.permission().0,
-            target: PermissionTarget::Installation {
-                resource: context.permission().1,
-            },
-        };
-        self.owner().authorize(context, &request).await?;
         Ok(())
     }
 }
