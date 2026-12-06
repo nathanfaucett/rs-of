@@ -47,7 +47,6 @@ export const IdentityAction = {
     DevicesEnroll: 'devices_enroll',
     DevicesRename: 'devices_rename',
     DevicesRevoke: 'devices_revoke',
-    DevicesTransfer: 'devices_transfer',
     DeviceRestrictionsRead: 'device_restrictions_read',
     DeviceRestrictionsUpdate: 'device_restrictions_update',
     DevicePairingRead: 'device_pairing_read',

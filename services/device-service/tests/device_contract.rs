@@ -5,10 +5,10 @@ use serde_json::json;
 fn device_persistence_and_public_info_keep_their_wire_formats() {
     let stored = json!({
         "id": "00000000-0000-0000-0000-000000000001",
-        "owner_subject": "owner",
         "name": "device",
         "public_key": "key",
         "address": "address",
+        "admin_allowed": true,
         "state": 1,
         "created_at": 1,
         "updated_at": 2,
@@ -84,7 +84,6 @@ fn device_contracts_export_api_schemas_from_management() {
     schema::<of_model::device::contract::approved_device_endpoints::ApprovedDeviceEndpoints>();
     schema::<of_model::device::contract::trusted_device::TrustedDevice>();
     schema::<of_model::device::contract::update_device_request::UpdateDeviceRequest>();
-    schema::<of_model::device::contract::update_device_request::DeviceTransferRequest>();
     schema::<of_model::device::contract::device_self_revocation::DeviceSelfRevocationRequest>();
 }
 
@@ -99,26 +98,23 @@ async fn standard_pairing_requires_endpoint_proof_and_allows_revocation() {
         DevicePairingRequest, DeviceRepo, DeviceState, ofdb::DbDeviceRepo,
     };
     use iroh::SecretKey;
-    use of_model::id::Id;
+
     use ofdb_sql::Database;
 
     let database = Database::in_memory();
     device_service::ofdb::up(&database)
         .await
-        .expect("Device owner schema");
+        .expect("Installation Device schema");
     let repo = Arc::new(DbDeviceRepo::new(database.client()));
     let accepting = SecretKey::generate();
-    let owner = Id::now_v7().to_string();
+
     let enrollment = DeviceEnrollmentService::new(repo.clone());
     let initial = enrollment
-        .enroll(
-            owner.clone(),
-            DeviceEnrollmentRequest {
-                name: "First Device".into(),
-                public_key: accepting.public().to_string(),
-                address: "https://first.test".into(),
-            },
-        )
+        .enroll(DeviceEnrollmentRequest {
+            name: "First Device".into(),
+            public_key: accepting.public().to_string(),
+            address: "https://first.test".into(),
+        })
         .await
         .expect("first Device enrollment");
     assert_eq!(initial.state, DeviceState::Approved);
@@ -163,7 +159,7 @@ async fn standard_pairing_requires_endpoint_proof_and_allows_revocation() {
         DeviceState::Approved
     );
     enrollment
-        .revoke(&owner, pending.id, &accepting.public().to_string())
+        .revoke(pending.id, &accepting.public().to_string())
         .await
         .expect("Device revocation");
     assert!(

@@ -134,11 +134,6 @@ impl DatabaseCatalog {
         )
     }
 
-    pub(crate) fn owner_resources(&self, owner: &str) -> io::Result<Vec<(Id, DatabaseId)>> {
-        validate_subject(owner)?;
-        sql_catalog::owner_resources(&self.client, self.table.name(), owner)
-    }
-
     /// Creates a database Resource in `scope`.
     ///
     /// # Errors

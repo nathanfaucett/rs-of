@@ -148,9 +148,12 @@ async fn remote_setup_child() {
             .expect("address JSON");
     fs::create_dir(root.join("owners")).expect("separate domain owner roots");
     let identity = db::Database::open(root.join("owners/identity.redb")).expect("identity owner");
-    of_model::ofdb::up(&identity.client())
+    idp_service::ofdb::up(&identity.client())
         .await
-        .expect("identity migration");
+        .expect("IdP schema");
+    management_service::ofdb::up(&identity.client())
+        .await
+        .expect("Management schema");
     let devices = db::Database::open(root.join("owners/devices.redb")).expect("Device owner");
     device_service::ofdb::up(&devices)
         .await

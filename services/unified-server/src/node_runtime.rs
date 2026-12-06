@@ -3,8 +3,7 @@ use std::{io, path::Path, sync::Arc};
 use axum::{Router, http::HeaderValue};
 use db::EmbeddedDatabase;
 use device_service::{
-    DeviceIdentity, DeviceRepo, HostedControlPlane, ReplicaStorage,
-    ofdb::{DbDeviceRepo, DbSelectionPolicyRepo},
+    DeviceIdentity, DeviceRepo, HostedControlPlane, ReplicaStorage, ofdb::DbDeviceRepo,
 };
 use idp_service::setup_credentials::SetupRelationship;
 use of_model::id::Id;
@@ -155,7 +154,6 @@ impl NodeRuntime {
                 device_server::provision_initial_device(
                     engine.clone(),
                     record.device,
-                    record.user,
                     &endpoint.to_string(),
                     "My Node",
                 )
@@ -168,18 +166,8 @@ impl NodeRuntime {
             .map_err(io::Error::other)?
             .filter(|device| Some(device.id) == record.device)
             .ok_or_else(|| io::Error::other("approved Node Device is missing"))?;
-        let policies = DbSelectionPolicyRepo::new(engine.clone());
-        if policies
-            .local_cleanup_pending(device.id)
-            .await
-            .map_err(io::Error::other)?
-            || !policies
-                .get(device.id, &device.owner_subject, Id::nil())
-                .await
-                .map_err(io::Error::other)?
-                .is_some_and(|policy| policy.admin_allowed)
-        {
-            return Err(io::Error::other("Node Device policy is unavailable"));
+        if !device.admin_allowed {
+            return Err(io::Error::other("Node Device administration is restricted"));
         }
 
         let network = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
@@ -277,7 +265,3 @@ impl NodeRuntime {
         ))
     }
 }
-
-#[cfg(test)]
-#[path = "node_publish_tests.rs"]
-mod publish_tests;

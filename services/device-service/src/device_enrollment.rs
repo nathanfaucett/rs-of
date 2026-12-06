@@ -56,12 +56,8 @@ where
     /// Returns an error for invalid enrollment input, denied enrollment, or a repository failure.
     pub async fn enroll(
         &self,
-        owner_subject: String,
         request: DeviceEnrollmentRequest,
     ) -> ErrorResponseResult<DeviceEnrollment> {
-        if owner_subject.trim().is_empty() {
-            return Err(ErrorResponse::new(ErrorCode::AccessDenied));
-        }
         validate_enrollment(&request)?;
         if self.repo.has_any().await.map_err(ErrorResponse::from)? {
             return Err(ErrorResponse::new(ErrorCode::AccessDenied));
@@ -69,7 +65,6 @@ where
         let device = self
             .repo
             .create(
-                owner_subject,
                 request.name,
                 request.public_key,
                 request.address,
@@ -152,7 +147,7 @@ where
             .find_approved_by_public_key(&accepting_public_key)
             .await
             .map_err(ErrorResponse::from)?
-            .is_none_or(|accepting| accepting.owner_subject != device.owner_subject)
+            .is_none()
         {
             return Err(ErrorResponse::new(ErrorCode::AccessDenied));
         }
@@ -195,9 +190,9 @@ where
     /// # Errors
     ///
     /// Returns an error when the repository fails.
-    pub async fn list(&self, owner_subject: &str) -> ErrorResponseResult<Vec<DeviceInfo>> {
+    pub async fn list(&self) -> ErrorResponseResult<Vec<DeviceInfo>> {
         self.repo
-            .list_owned(owner_subject)
+            .list()
             .await
             .map(|devices| devices.into_iter().map(Device::into).collect())
             .map_err(ErrorResponse::from)
@@ -228,13 +223,12 @@ where
     /// Returns an error for an invalid name, a missing Device, or a repository failure.
     pub async fn rename(
         &self,
-        owner_subject: &str,
         device_id: Id,
         request: UpdateDeviceRequest,
     ) -> ErrorResponseResult<DeviceInfo> {
         validate_name(&request.name)?;
         self.repo
-            .rename(owner_subject, device_id, request.name)
+            .rename(device_id, request.name)
             .await
             .map_err(ErrorResponse::from)?
             .map(Into::into)
@@ -246,12 +240,11 @@ where
     /// Returns an error when the Device cannot be revoked or the repository fails.
     pub async fn revoke(
         &self,
-        owner_subject: &str,
         device_id: Id,
         protected_public_key: &str,
     ) -> ErrorResponseResult<()> {
         self.repo
-            .revoke(owner_subject, device_id, protected_public_key)
+            .revoke(device_id, protected_public_key)
             .await
             .map_err(ErrorResponse::from)?
             .then_some(())

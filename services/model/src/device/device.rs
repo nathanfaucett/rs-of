@@ -11,10 +11,10 @@ use crate::device::contract::device_state::DeviceState;
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Device {
     pub id: Id,
-    pub owner_subject: String,
     pub name: String,
     pub public_key: String,
     pub address: String,
+    pub admin_allowed: bool,
     #[serde(with = "crate::device::device_state_sql")]
     pub state: DeviceState,
     #[serde(with = "chrono::serde::ts_seconds")]
@@ -45,8 +45,12 @@ mod tests {
     use crate::device::device::Device;
 
     #[test]
-    fn legacy_device_without_owner_is_rejected() {
-        let device = r#"{"id":"00000000-0000-0000-0000-000000000001","name":"device","public_key":"key","address":"address","state":1,"created_at":1,"updated_at":1,"revoked_at":null}"#;
-        serde_json::from_str::<Device>(device).expect_err("owner_subject is required");
+    fn installation_device_has_configuration_without_user_owner() {
+        let json = r#"{"id":"00000000-0000-0000-0000-000000000001","name":"device","public_key":"key","address":"address","admin_allowed":true,"state":1,"created_at":1,"updated_at":1,"revoked_at":null}"#;
+        let device = serde_json::from_str::<Device>(json).expect("ownerless Device");
+        assert!(device.admin_allowed);
+        let value = serde_json::to_value(device).expect("serialize Device");
+        assert!(value.get("owner_subject").is_none());
+        assert_eq!(value["admin_allowed"], true);
     }
 }

@@ -1,41 +1,20 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use device_service::ofdb::DbSelectionPolicyRepo;
 use idp_service::repo::ClientRepo;
 use of_model::contract::authorization_details::StorageAuthorizationAction;
-use of_model::device::selection_policy::SelectionPolicy;
 use of_model::idp::contract::{GrantType, TokenEndpointAuthMethod};
-use storage_server::{RouterState, StorageCopyRetirement, openapi_router, resource_router};
+use storage_server::{RouterState, openapi_router, resource_router};
 use storage_service::ScopedFileSystemRuntime;
 
 use crate::support::native::{Fixture, Gate, Listener};
 
-async fn start_storage(fixture: &mut Fixture) -> Arc<OnceLock<StorageCopyRetirement>> {
+async fn start_storage(fixture: &mut Fixture) {
     fixture.storage_listener.stop().await;
-    let copies = Arc::new(OnceLock::new());
-    assert!(
-        copies
-            .set(StorageCopyRetirement::new(
-                fixture.databases.clone(),
-                fixture.files.clone()
-            ))
-            .is_ok()
-    );
-    let policy = crate::support::replication::owner_replication_authorizer(
-        device_server::DeviceAuthority::new(fixture.devices.clone(), fixture.control.clone()),
-        fixture.identity.endpoint().id(),
-        copies.clone(),
-    );
     let state = RouterState::new(
         "https://storage.test",
         fixture.identity.endpoint().id().to_string(),
     )
-    .with_idp_client(
-        fixture
-            .client
-            .clone()
-            .with_local_device_policy(fixture.identity.endpoint().id(), policy),
-    );
+    .with_idp_client(fixture.client.clone());
     fixture.storage_listener = Listener::start(
         openapi_router(state.clone(), "/storage")
             .split_for_parts()
@@ -47,30 +26,16 @@ async fn start_storage(fixture: &mut Fixture) -> Arc<OnceLock<StorageCopyRetirem
             )),
     )
     .await;
-    copies
 }
 
-async fn ready_fixture() -> (Fixture, Arc<OnceLock<StorageCopyRetirement>>) {
+async fn ready_fixture() -> Fixture {
     ready_fixture_with_gate(None).await
 }
 
-async fn ready_fixture_with_gate(
-    gate: Option<Gate>,
-) -> (Fixture, Arc<OnceLock<StorageCopyRetirement>>) {
+async fn ready_fixture_with_gate(gate: Option<Gate>) -> Fixture {
     let mut fixture = Fixture::with_catalog_gate(Gate::default(), gate).await;
-    DbSelectionPolicyRepo::new(fixture.devices.clone().client())
-        .set_prevalidated(SelectionPolicy {
-            device_id: fixture.device.device_id,
-            owner_subject: fixture.owner.to_string(),
-            application_id: None,
-            selected_kind: None,
-            selected_id: None,
-            admin_allowed: true,
-        })
-        .await
-        .expect("trusted current local Device policy");
-    let copies = start_storage(&mut fixture).await;
-    (fixture, copies)
+    start_storage(&mut fixture).await;
+    fixture
 }
 
 fn url(fixture: &Fixture) -> String {
@@ -94,7 +59,7 @@ async fn put(fixture: &Fixture, token: &str, mode: &str) -> reqwest::Response {
 
 #[tokio::test]
 async fn authorized_whole_filesystem_residency_uses_public_storage_owner() {
-    let (fixture, _copies) = ready_fixture().await;
+    let fixture = ready_fixture().await;
     let token = fixture
         .token(
             "storage:filesystems",
@@ -193,7 +158,7 @@ async fn authorized_whole_filesystem_residency_uses_public_storage_owner() {
 
 #[tokio::test]
 async fn public_residency_read_reports_durable_mode_after_native_reopen() {
-    let (mut fixture, copies) = ready_fixture().await;
+    let mut fixture = ready_fixture().await;
     let token = fixture
         .token(
             "storage:filesystems",
@@ -208,7 +173,6 @@ async fn public_residency_read_reports_durable_mode_after_native_reopen() {
         reqwest::StatusCode::NO_CONTENT
     );
     fixture.storage_listener.stop().await;
-    drop(copies);
     fixture.files = Arc::new(
         ScopedFileSystemRuntime::new(
             fixture._directory.0.join("files"),
@@ -217,7 +181,7 @@ async fn public_residency_read_reports_durable_mode_after_native_reopen() {
         )
         .expect("native Storage reopen"),
     );
-    let _copies = start_storage(&mut fixture).await;
+    start_storage(&mut fixture).await;
     let response = fixture
         .http
         .get(url(&fixture))
@@ -247,7 +211,7 @@ async fn public_residency_read_reports_durable_mode_after_native_reopen() {
 #[tokio::test]
 async fn overlapping_residency_puts_serialize_only_the_exact_copy_and_reopen_consistently() {
     let gate = Gate::default();
-    let (mut fixture, copies) = ready_fixture_with_gate(Some(gate.clone())).await;
+    let mut fixture = ready_fixture_with_gate(Some(gate.clone())).await;
     let token = fixture
         .token(
             "storage:filesystems",
@@ -333,7 +297,6 @@ async fn overlapping_residency_puts_serialize_only_the_exact_copy_and_reopen_con
         serde_json::json!({"mode":"full"})
     );
     fixture.storage_listener.stop().await;
-    drop(copies);
     fixture.files = Arc::new(
         ScopedFileSystemRuntime::new(
             fixture._directory.0.join("files"),
@@ -342,7 +305,7 @@ async fn overlapping_residency_puts_serialize_only_the_exact_copy_and_reopen_con
         )
         .expect("reopen native copies"),
     );
-    let _copies = start_storage(&mut fixture).await;
+    start_storage(&mut fixture).await;
     let reopened = fixture
         .http
         .get(url(&fixture))
@@ -363,7 +326,7 @@ async fn overlapping_residency_puts_serialize_only_the_exact_copy_and_reopen_con
 
 #[tokio::test]
 async fn residency_denials_preserve_mode_and_cleanup_fences() {
-    let (fixture, _copies) = ready_fixture().await;
+    let fixture = ready_fixture().await;
     let read = fixture
         .token(
             "storage:filesystems",
@@ -516,7 +479,7 @@ async fn residency_denials_preserve_mode_and_cleanup_fences() {
 #[tokio::test]
 async fn residency_rechecks_learned_user_denial_before_owner_mutation() {
     let gate = Gate::default();
-    let (fixture, _copies) = ready_fixture_with_gate(Some(gate.clone())).await;
+    let fixture = ready_fixture_with_gate(Some(gate.clone())).await;
     let token = fixture
         .token(
             "storage:filesystems",
@@ -553,7 +516,7 @@ async fn residency_rechecks_learned_user_denial_before_owner_mutation() {
 #[tokio::test]
 async fn residency_rechecks_deleted_target_before_owner_mutation() {
     let gate = Gate::default();
-    let (fixture, _copies) = ready_fixture_with_gate(Some(gate.clone())).await;
+    let fixture = ready_fixture_with_gate(Some(gate.clone())).await;
     let token = fixture
         .token(
             "storage:filesystems",
@@ -594,7 +557,7 @@ async fn residency_rechecks_deleted_target_before_owner_mutation() {
 
 #[tokio::test]
 async fn residency_owner_write_failure_preserves_prior_policy_and_content() {
-    let (fixture, _copies) = ready_fixture().await;
+    let fixture = ready_fixture().await;
     let token = fixture
         .token(
             "storage:filesystems",

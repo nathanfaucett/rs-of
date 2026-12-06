@@ -7,4 +7,3 @@ pub mod contract;
 )]
 pub mod device;
 pub mod device_state_sql;
-pub mod selection_policy;

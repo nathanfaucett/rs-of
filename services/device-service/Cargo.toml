@@ -19,8 +19,7 @@ utoipa = ["std", "dep:utoipa", "of-model/utoipa"]
 
 ofdb = [
     "dep:log",
-    "dep:management-service",
-    "management-service/ofdb",
+
     "dep:of-idp-client",
     "std",
     "dep:db",
@@ -66,7 +65,7 @@ idp-service = { path = "../idp-service", default-features = false, features = [
 ] }
 iroh-chain = { path = "../../net/iroh-chain", default-features = false, features = [
 ], optional = true }
-management-service = { path = "../management-service", default-features = false, optional = true }
+
 
 
 uuid = { version = "1.29", default-features = false, features = ["v5"] }
@@ -122,6 +121,7 @@ tokio = { version = "1.52", default-features = false, features = [
 tokio-util = { version = "0.7", default-features = false, optional = true }
 
 [dev-dependencies]
+management-service = { path = "../management-service", default-features = false, features = ["ofdb"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 of-model = { path = "../model", default-features = false, features = ["std"] }
 ofdb-kv = { path = "../../db/kv", default-features = false, features = [

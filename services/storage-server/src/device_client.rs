@@ -4,29 +4,18 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use iroh::{EndpointId, endpoint::Connection};
-use iroh_chain::Server;
+use iroh::EndpointId;
 use of_device_client::apis::{
-    configuration::Configuration,
-    default_api::list_approved_device_endpoints,
-    super_routes_replication_api::{
-        OwnerCleanupParams, ReplicationAdmissionParams, SelectedResourcesParams, owner_cleanup,
-        replication_admission, selected_resources,
-    },
+    configuration::Configuration, default_api::list_approved_device_endpoints,
 };
 use of_idp_client::apis::default_api::{TokenParams, token};
-use of_model::contract::{
-    replication::{OwnerCopyCleanup, ReplicationAdmissionRequest, SelectedResourcesResponse},
-    token_response::TokenResponse,
-    token_type::TokenType,
-};
+use of_model::contract::{token_response::TokenResponse, token_type::TokenType};
 use of_model::device::contract::approved_device_endpoints::ApprovedDeviceEndpoints;
 use reqwest::{Client, Url, redirect::Policy};
 
 const MAX_RESPONSE_SIZE: usize = 64 * 1024;
 const RENEWAL_MARGIN: Duration = Duration::from_secs(15);
-const SERVICE_SCOPES: &str =
-    "management.device.list management.replication.read management.replication.admit";
+const SERVICE_SCOPES: &str = "management.device.list";
 
 #[derive(Clone)]
 pub struct DeviceClient {
@@ -180,114 +169,6 @@ impl DeviceClient {
         Ok(response.endpoint_ids)
     }
 
-    pub async fn selection_snapshot(
-        &self,
-        endpoint_id: &str,
-        renew: bool,
-    ) -> Result<SelectedResourcesResponse, String> {
-        let service_token = if renew {
-            self.service_access_token().await?
-        } else {
-            self.cached_service_token()?
-                .ok_or("Device Selection service token is not current")?
-        };
-        let mut url = self.device_base_url.clone();
-        {
-            let mut segments = url
-                .path_segments_mut()
-                .map_err(|()| "invalid Device endpoint URL")?;
-            segments
-                .pop_if_empty()
-                .extend(["replication", "selection-snapshots", endpoint_id]);
-            if renew {
-                segments.push("admission");
-            }
-        }
-        let request = if renew {
-            self.client.post(url)
-        } else {
-            self.client.get(url)
-        };
-        let response = request
-            .bearer_auth(service_token)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|_error| "Device Selection snapshot unavailable or denied")?;
-        let text = of_device_client::apis::configuration::bounded_text(response, MAX_RESPONSE_SIZE)
-            .await
-            .map_err(|_error| "invalid Device Selection snapshot")?;
-        serde_json::from_str(&text).map_err(|_error| "invalid Device Selection snapshot".into())
-    }
-
-    pub async fn selected_resources(
-        &self,
-        endpoint_id: &str,
-    ) -> Result<SelectedResourcesResponse, String> {
-        let configuration = self.configuration().await?;
-        let response = selected_resources(
-            &configuration,
-            SelectedResourcesParams {
-                endpoint_id: endpoint_id.to_owned(),
-            },
-        )
-        .await
-        .map_err(|_| "Management selected-resources request unavailable or denied".to_owned())?;
-        serde_json::from_value(
-            serde_json::to_value(response)
-                .map_err(|_| "invalid Management selections response".to_owned())?,
-        )
-        .map_err(|_| "invalid Management selections response".to_owned())
-    }
-
-    pub async fn acknowledge_owner_cleanup(
-        &self,
-        cleanup: &OwnerCopyCleanup,
-    ) -> Result<(), String> {
-        let configuration = self.configuration().await?;
-        owner_cleanup(
-            &configuration,
-            OwnerCleanupParams {
-                owner_copy_cleanup: serde_json::from_value(
-                    serde_json::to_value(cleanup).map_err(|_| "invalid cleanup request")?,
-                )
-                .map_err(|_| "invalid cleanup request")?,
-            },
-        )
-        .await
-        .map_err(|_| "Management rejected owner cleanup acknowledgement".to_owned())
-    }
-
-    pub async fn admit_peer_replication(
-        &self,
-        server: &Server,
-        connection: &Connection,
-        application_id: &str,
-        kind: &str,
-        resource_id: &str,
-    ) -> Result<(), String> {
-        let request = ReplicationAdmissionRequest {
-            source_endpoint_id: server.endpoint().id().to_string(),
-            target_endpoint_id: connection.remote_id().to_string(),
-            application_id: application_id.to_owned(),
-            kind: kind.to_owned(),
-            resource_id: resource_id.to_owned(),
-            operation: "synchronize".to_owned(),
-        };
-        let configuration = self.configuration().await?;
-        replication_admission(
-            &configuration,
-            ReplicationAdmissionParams {
-                replication_admission_request: serde_json::from_value(
-                    serde_json::to_value(request).map_err(|_| "invalid replication request")?,
-                )
-                .map_err(|_| "invalid replication request")?,
-            },
-        )
-        .await
-        .map_err(|_| "Management replication admission unavailable or denied".to_owned())
-    }
-
     async fn configuration(&self) -> Result<Configuration, String> {
         Ok(Configuration {
             base_path: self
@@ -345,51 +226,7 @@ mod tests {
         thread,
     };
 
-    #[cfg(feature = "network")]
-    use iroh::{
-        Endpoint,
-        address_lookup::MemoryLookup,
-        endpoint::presets,
-        protocol::{AcceptError, ProtocolHandler},
-    };
-    #[cfg(feature = "network")]
-    use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
-
     use crate::device_client::DeviceClient;
-
-    #[tokio::test]
-    async fn cleanup_requires_exact_no_content_status() {
-        use axum::{Json, routing::post};
-        let app = axum::Router::new().route("/idp/oauth2/token", post(|| async {
-            Json(serde_json::json!({"access_token":"service-token", "token_type":"Bearer", "expires_in":300,
-                "scope":super::SERVICE_SCOPES, "iss":ISSUER}))
-        })).route("/device/replication/owner-cleanup", post(|| async { axum::http::StatusCode::OK }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind owners");
-        let base = format!("http://{}", listener.local_addr().expect("owner address"));
-        let server = tokio::spawn(async move {
-            axum::serve(listener, app).await.expect("serve owners");
-        });
-        let client = DeviceClient::new(
-            &format!("{base}/device"),
-            &format!("{base}/idp"),
-            CLIENT_ID,
-            CLIENT_SECRET,
-            ISSUER,
-            AUDIENCE,
-        )
-        .expect("Management client");
-        let cleanup = of_model::contract::replication::OwnerCopyCleanup {
-            cleanup_id: "cleanup".into(),
-            device_id: "device".into(),
-            endpoint_id: "endpoint".into(),
-            new_owner_subject: "new".into(),
-            old_owner_subject: "old".into(),
-        };
-        assert!(client.acknowledge_owner_cleanup(&cleanup).await.is_err());
-        server.abort();
-    }
 
     const CLIENT_ID: &str = "storage-service";
     const CLIENT_SECRET: &str = "test-secret";
@@ -400,12 +237,15 @@ mod tests {
     async fn approved_endpoints_require_device_list_in_service_token() {
         use axum::{Json, routing::post};
 
-        let app = axum::Router::new().route("/idp/oauth2/token", post(|| async {
-            Json(serde_json::json!({
-                "access_token": "service-token", "token_type": "Bearer", "expires_in": 300,
-                "scope": "management.replication.read management.replication.admit", "iss": ISSUER
-            }))
-        }));
+        let app = axum::Router::new().route(
+            "/idp/oauth2/token",
+            post(|| async {
+                Json(serde_json::json!({
+                    "access_token": "service-token", "token_type": "Bearer", "expires_in": 300,
+                    "scope": "management.device.lookup", "iss": ISSUER
+                }))
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind token API");
@@ -456,7 +296,7 @@ mod tests {
         )));
         let app = axum::Router::new()
             .route("/idp/oauth2/token", post(|body: String| async move {
-                assert!(body.contains("scope=management.device.list+management.replication.read+management.replication.admit"));
+                assert!(body.contains("scope=management.device.list"));
                 assert!(body.contains("client_id=storage-service"));
                 assert!(body.contains("client_secret=test-secret"));
                 assert!(body.contains("audience=https%3A%2F%2Fdevice-api.example"));
@@ -526,154 +366,6 @@ mod tests {
                 .await
                 .expect("current empty membership")
                 .is_empty()
-        );
-        server.abort();
-        let _ = server.await;
-    }
-
-    #[cfg(feature = "network")]
-    #[tokio::test]
-    async fn remote_policy_is_fresh_bound_and_fail_closed() {
-        use std::sync::{Arc, Mutex};
-
-        use axum::{
-            Json,
-            extract::State,
-            http::{HeaderMap, StatusCode},
-            routing::{get, post},
-        };
-        use of_model::contract::replication::SelectedResource;
-        use of_model::id::Id;
-
-        let local = iroh::SecretKey::generate().public();
-        let remote = iroh::SecretKey::generate().public();
-        let owner = Id::now_v7().to_string();
-        let resource = SelectedResource {
-            owner_subject: owner.clone(),
-            application_id: Id::now_v7().to_string(),
-            kind: "sql".into(),
-            resource_id: Id::now_v7().to_string(),
-        };
-        let local_device = Id::now_v7().to_string();
-        let remote_device = Id::now_v7().to_string();
-        let local_evidence = serde_json::json!({
-            "deviceId": local_device,
-            "endpointId": local.to_string(),
-            "ownerSubject": owner,
-            "adminAllowed": true,
-            "resources": [resource.clone()]
-        });
-        let mut remote_evidence = local_evidence.clone();
-        remote_evidence["deviceId"] = remote_device.into();
-        remote_evidence["endpointId"] = remote.to_string().into();
-        let evidence = Arc::new(Mutex::new([local_evidence, remote_evidence]));
-        let selected = evidence.clone();
-        let app = axum::Router::new()
-            .route("/idp/oauth2/token", post(|body: String| async move {
-                assert!(body.contains("client_secret=test-secret"));
-                assert!(body.contains("audience=https%3A%2F%2Fdevice-api.example"));
-                Json(serde_json::json!({
-                    "access_token": "service-token", "token_type": "Bearer", "expires_in": 300,
-                    "scope": "management.device.list management.replication.read management.replication.admit", "iss": ISSUER
-                }))
-            }))
-            .route("/device/replication/devices/{endpoint}/selections", get(
-                move |State(evidence): State<Arc<Mutex<[serde_json::Value; 2]>>>, axum::extract::Path(endpoint): axum::extract::Path<String>, headers: HeaderMap| async move {
-                    assert_eq!(headers["authorization"], "Bearer service-token");
-                    assert!(!headers.contains_key("client_secret"));
-                    let body = evidence.lock().expect("current evidence")[usize::from(endpoint == remote.to_string())].clone();
-                    if body.is_null() { return Err(StatusCode::SERVICE_UNAVAILABLE); }
-                    Ok(Json(body))
-                }
-            ))
-            .with_state(selected);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind policy API");
-        let base = format!("http://{}", listener.local_addr().expect("policy address"));
-        let server =
-            tokio::spawn(
-                async move { axum::serve(listener, app).await.expect("serve policy API") },
-            );
-        let client = DeviceClient::new(
-            &format!("{base}/device"),
-            &format!("{base}/idp"),
-            CLIENT_ID,
-            CLIENT_SECRET,
-            ISSUER,
-            AUDIENCE,
-        )
-        .expect("remote policy client");
-        let authorizer =
-            crate::local_replication_authorizer::LocalReplicationAuthorizer::from_device_client(
-                client,
-            );
-        assert_eq!(
-            authorizer.local_owner(local).await.expect("approved owner"),
-            owner
-        );
-        assert_eq!(
-            authorizer
-                .selected_resources(local)
-                .await
-                .expect("selection")
-                .len(),
-            1
-        );
-        assert!(authorizer.authorize(local, remote, &resource).await);
-        let baseline = evidence.lock().expect("current evidence").clone();
-        for peer in 0..2 {
-            for denial in 0..8 {
-                let mut body = baseline[peer].clone();
-                match denial {
-                    0 => body["adminAllowed"] = false.into(),
-                    1 => {
-                        body["endpointId"] = iroh::SecretKey::generate().public().to_string().into()
-                    }
-                    2 => body["deviceId"] = Id::nil().to_string().into(),
-                    3 => body["ownerSubject"] = "browser-owner".into(),
-                    4 => {
-                        body.as_object_mut().expect("object").remove("deviceId");
-                    }
-                    5 => body = serde_json::Value::Null,
-                    6 => {
-                        body.as_object_mut().expect("object").remove("adminAllowed");
-                    }
-                    _ => body["ownerSubject"] = Id::now_v7().to_string().into(),
-                }
-                *evidence.lock().expect("reset evidence") = baseline.clone();
-                evidence.lock().expect("replace evidence")[peer] = body;
-                if denial != 7 {
-                    assert!(
-                        authorizer.local_owner([local, remote][peer]).await.is_err(),
-                        "peer {peer}, denial {denial}"
-                    );
-                }
-                assert!(
-                    !authorizer.authorize(local, remote, &resource).await,
-                    "peer {peer}, denial {denial}"
-                );
-            }
-        }
-        *evidence.lock().expect("reset evidence") = baseline.clone();
-        let mut deselected = baseline[0].clone();
-        deselected["resources"] = serde_json::json!([]);
-        evidence.lock().expect("replace evidence")[0] = deselected;
-        assert!(
-            authorizer
-                .selected_resources(local)
-                .await
-                .expect("fresh deselection")
-                .is_empty()
-        );
-        *evidence.lock().expect("replace evidence") = baseline;
-        assert_eq!(
-            authorizer
-                .selected_resources(local)
-                .await
-                .expect("restored selection")
-                .len(),
-            1
         );
         server.abort();
         let _ = server.await;
@@ -865,188 +557,6 @@ mod tests {
         server.join().expect("join test HTTP server");
     }
 
-    #[cfg(feature = "network")]
-    #[tokio::test]
-    async fn admission_request_uses_local_and_authenticated_iroh_ids() {
-        #[derive(Debug)]
-        struct TestProtocol;
-
-        impl ProtocolHandler for TestProtocol {
-            async fn accept(
-                &self,
-                _connection: iroh::endpoint::Connection,
-            ) -> Result<(), AcceptError> {
-                Ok(())
-            }
-        }
-
-        fn read_request(stream: &mut std::net::TcpStream) -> String {
-            let mut request = Vec::new();
-            let mut buffer = [0; 1024];
-            loop {
-                let read = stream.read(&mut buffer).expect("read HTTP request");
-                assert_ne!(read, 0, "HTTP request ended before its headers");
-                request.extend_from_slice(&buffer[..read]);
-                if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            let headers_end = request
-                .windows(4)
-                .position(|window| window == b"\r\n\r\n")
-                .expect("HTTP request headers ended");
-            let header_text = String::from_utf8_lossy(&request[..headers_end]);
-            let content_length = header_text
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().expect("valid content length"))
-                })
-                .unwrap_or(0);
-            let body_start = headers_end + 4;
-            while request.len() < body_start + content_length {
-                let read = stream.read(&mut buffer).expect("read HTTP request body");
-                assert_ne!(read, 0, "HTTP request ended before its body");
-                request.extend_from_slice(&buffer[..read]);
-            }
-            String::from_utf8(request).expect("HTTP request is UTF-8")
-        }
-
-        fn respond(stream: &mut std::net::TcpStream, status: &str, body: &str) {
-            write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .expect("write HTTP response");
-        }
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind HTTP stub");
-        let address = listener.local_addr().expect("read HTTP stub address");
-        let (server_tx, server_rx) = std::sync::mpsc::channel();
-        let http_server = thread::spawn(move || {
-            let (mut token_stream, _) = listener.accept().expect("accept token request");
-            let token_request = read_request(&mut token_stream);
-            respond(
-                &mut token_stream,
-                "200 OK",
-                r#"{"access_token":"service-token","token_type":"Bearer","expires_in":3600,"scope":"management.device.list management.replication.read management.replication.admit","iss":"https://idp.example"}"#,
-            );
-
-            let mut admission_requests = Vec::new();
-            for _ in 0..2 {
-                let (mut admission_stream, _) =
-                    listener.accept().expect("accept admission request");
-                admission_requests.push(read_request(&mut admission_stream));
-                respond(&mut admission_stream, "204 No Content", "");
-            }
-            server_tx
-                .send((token_request, admission_requests))
-                .expect("send captured requests");
-        });
-
-        let lookup = MemoryLookup::new();
-        let source_endpoint = Endpoint::builder(presets::Minimal)
-            .address_lookup(lookup.clone())
-            .bind()
-            .await
-            .expect("bind source endpoint");
-        let target_endpoint = Endpoint::builder(presets::Minimal)
-            .address_lookup(lookup.clone())
-            .bind()
-            .await
-            .expect("bind target endpoint");
-        lookup.add_endpoint_info(source_endpoint.addr());
-        lookup.add_endpoint_info(target_endpoint.addr());
-
-        let source_id = source_endpoint.id();
-        let target_id = target_endpoint.id();
-        let source_allowed = EndpointIdStore::default();
-        source_allowed.add(target_id);
-        let source_server = Server::new(source_endpoint, source_allowed);
-        let target_allowed = EndpointIdStore::default();
-        target_allowed.add(source_id);
-        let target_server = Server::new(target_endpoint, target_allowed);
-        let _source_router = source_server.router(TestProtocol);
-        let _target_router = target_server.router(TestProtocol);
-        let connection = source_server
-            .connect_direct_with_alpn(target_id, DATA_ALPN)
-            .await
-            .expect("connect to target Iroh endpoint");
-        let reverse_connection = target_server
-            .connect_direct_with_alpn(source_id, DATA_ALPN)
-            .await
-            .expect("connect to source Iroh endpoint");
-
-        let client = DeviceClient::new(
-            &format!("http://{address}/device"),
-            &format!("http://{address}/idp"),
-            CLIENT_ID,
-            CLIENT_SECRET,
-            ISSUER,
-            AUDIENCE,
-        )
-        .expect("valid Management client configuration");
-        client
-            .admit_peer_replication(
-                &source_server,
-                &connection,
-                "00000000-0000-0000-0000-000000000001",
-                "sql",
-                "00000000-0000-0000-0000-000000000002",
-            )
-            .await
-            .expect("Management accepts the replication admission request");
-        client
-            .admit_peer_replication(
-                &target_server,
-                &reverse_connection,
-                "00000000-0000-0000-0000-000000000001",
-                "sql",
-                "00000000-0000-0000-0000-000000000002",
-            )
-            .await
-            .expect("Management accepts the reverse-side admission request");
-
-        let (token_request, admission_requests) =
-            server_rx.recv().expect("receive captured requests");
-        http_server.join().expect("HTTP stub task completes");
-        assert!(token_request.starts_with("POST /idp/oauth2/token HTTP/1.1"));
-        assert_eq!(admission_requests.len(), 2);
-        for request in &admission_requests {
-            assert!(request.starts_with("POST /device/replication/admission HTTP/1.1"));
-            assert!(request.contains("authorization: Bearer service-token"));
-        }
-        let parse_admission = |request: &str| {
-            let body = request
-                .split_once("\r\n\r\n")
-                .expect("admission request has a body")
-                .1;
-            serde_json::from_str::<of_model::contract::replication::ReplicationAdmissionRequest>(
-                body,
-            )
-            .expect("valid admission request body")
-        };
-        let forward_request = parse_admission(&admission_requests[0]);
-        assert_eq!(forward_request.source_endpoint_id, source_id.to_string());
-        assert_eq!(
-            forward_request.target_endpoint_id,
-            connection.remote_id().to_string()
-        );
-        assert_eq!(forward_request.target_endpoint_id, target_id.to_string());
-        let reverse_request = parse_admission(&admission_requests[1]);
-        assert_eq!(reverse_request.source_endpoint_id, target_id.to_string());
-        assert_eq!(
-            reverse_request.target_endpoint_id,
-            reverse_connection.remote_id().to_string()
-        );
-        assert_eq!(reverse_request.target_endpoint_id, source_id.to_string());
-
-        source_server.endpoint().close().await;
-        target_server.endpoint().close().await;
-    }
-
     #[test]
     fn retains_service_prefixes() {
         let client = DeviceClient::new(
@@ -1061,10 +571,10 @@ mod tests {
         assert_eq!(
             client
                 .device_base_url
-                .join("replication/devices/")
-                .expect("join management route")
+                .join("devices/endpoints")
+                .expect("join approved Device endpoints")
                 .path(),
-            "/device/replication/devices/"
+            "/device/devices/endpoints"
         );
         assert_eq!(
             client

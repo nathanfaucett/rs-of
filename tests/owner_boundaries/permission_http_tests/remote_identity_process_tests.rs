@@ -330,9 +330,12 @@ fn remote_identity_child() {
             if mode == "sql" {
                 let database = db::Database::open(root.join("identity.redb"))
                     .expect("identity database owner");
-                of_model::ofdb::up(&database.client())
+                idp_service::ofdb::up(&database.client())
                     .await
-                    .expect("owner migrations");
+                    .expect("IdP schema");
+                management_service::ofdb::up(&database.client())
+                    .await
+                    .expect("Management schema");
                 fs::write(root.join("sql.ready"), "ready").expect("owner ready");
                 database
                     .serve_tcp(sql, std::future::pending())

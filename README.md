@@ -8,20 +8,20 @@ The reference workflow is an encrypted password vault that works on one Device w
 
 The repository is migrating to the [accepted target architecture](docs/architecture.md). Target design is not a claim of completed implementation.
 
-| Area                                   | Current state                                                                                                                                                                   |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Local unified backend                  | First-run setup over Portless HTTPS: create an Installation or join one as a Device                                                                                             |
-| OIDC and remote Storage SQL            | Local unified composition covers discovery, consent/PKCE sign-in, and Storage SQL; broader browser qualification is incomplete                                                  |
-| Local encrypted password vault         | Development reference application, not a production password manager                                                                                                            |
-| Shared multi-User Installation Devices | Accepted target; migration is incomplete                                                                                                                                        |
-| Two-Device offline convergence         | Not qualified                                                                                                                                                                   |
-| Browser synchronization                | Real-backend Chromium acceptance covers encrypted upload/edit, clean-profile restore, offline history merge, and sign-out; broader browser support remains incomplete           |
-| Linux FUSE mounts                      | Full Residency only; local file/directory operations and one authorized native two-Full sync/reopen scenario pass real mounts; broader multi-Device support remains unqualified |
-| Independent and desktop deployments    | Can create a first Installation. An existing Installation admits Devices, not additional server authorities.                                                                    |
+| Area                                   | Current state                                                                                                                                                         |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local unified backend                  | First-run setup over Portless HTTPS: create an Installation or join one as a Device                                                                                   |
+| OIDC and remote Storage SQL            | Local unified composition covers discovery, consent/PKCE sign-in, and Storage SQL; broader browser qualification is incomplete                                        |
+| Local encrypted password vault         | Development reference application, not a production password manager                                                                                                  |
+| Shared multi-User Installation Devices | Installation-level Device lifecycle is implemented; Storage-owned Resource Selection is pending                                                                       |
+| Two-Device offline convergence         | Not qualified                                                                                                                                                         |
+| Browser synchronization                | Real-backend Chromium acceptance covers encrypted upload/edit, clean-profile restore, offline history merge, and sign-out; broader browser support remains incomplete |
+| Linux FUSE mounts                      | Full Residency only; native Resource Selection and shared-Replica synchronization are not qualified                                                                   |
+| Independent and desktop deployments    | Can create a first Installation. An existing Installation admits Devices, not additional server authorities.                                                          |
 
 GitHub Actions records current and historical check results.
 
-To add a Device to an existing Installation, use the [Device owner pairing contract](openapi/device.json). An authorized User creates a pending request against an approved Device. Use the exact retry operation when delivery is uncertain: it matches the original requester, endpoint key, and enrollment fields in the same Installation. The new Device signs the UTF-8 payload with its Ed25519 endpoint key and encodes the signature as base64url without padding. An authorized User submits that signature to approve the Device. No server setup or transport listener is required.
+To add a Device to an existing Installation, use the [Device API](openapi/device.json). A User with the required Management permission can request pairing through an approved Device. The new endpoint signs the approval payload with its Ed25519 key; an authorized User submits that proof to approve it. Device approval and Management authorization do not grant Resource access. Storage-owned Resource Selection is pending, so native shared-Replica synchronization is not qualified.
 
 ## Local backend
 

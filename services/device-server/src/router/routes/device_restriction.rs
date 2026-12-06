@@ -6,50 +6,42 @@ use axum::{
 use of_model::id::Id;
 use of_model::idp::contract::error_code::ErrorCode;
 use of_model::idp::contract::error_response::ErrorResponse;
-use of_model::idp::contract::permission_evaluation::IdentityAction;
-use of_model::idp::contract::permission_evaluation::IdentityResource;
-use of_model::idp::contract::permission_evaluation::PermissionEvaluationRequest;
-use of_model::idp::contract::permission_evaluation::PermissionSubject;
-use of_model::idp::contract::permission_evaluation::PermissionTarget;
+use of_model::idp::contract::permission_evaluation::{
+    IdentityAction, IdentityResource, PermissionTarget,
+};
+
 use of_model::server::device::device_restriction::DeviceRestriction;
 
-use crate::router::{middleware::device_authorization::DeviceAuthorization, state::RouterState};
+use device_service::DeviceRepo;
 
-async fn binding(
+use crate::router::{
+    middleware::{
+        device_authorization::DeviceAuthorization, device_permission::require_identity_permission,
+    },
+    state::RouterState,
+};
+
+async fn authorize_device(
     state: &RouterState,
     actor: &DeviceAuthorization,
     device: Id,
     action: IdentityAction,
-) -> Result<String, ErrorResponse> {
-    let allowed = state
-        .management_service
-        .evaluate_permission(&PermissionEvaluationRequest {
-            request_id: Id::now_v7(),
-            subject: PermissionSubject::User { id: actor.subject },
-            action,
-            target: PermissionTarget::Installation {
-                resource: IdentityResource::Device { id: Some(device) },
-            },
-        })
-        .await
-        .map_err(ErrorResponse::from)?;
-    if !allowed {
-        return Err(ErrorResponse::new(ErrorCode::AccessDenied));
-    }
-    let identity = state
+) -> Result<(), ErrorResponse> {
+    require_identity_permission(
+        state,
+        actor,
+        action,
+        PermissionTarget::Installation {
+            resource: IdentityResource::Device { id: Some(device) },
+        },
+    )
+    .await?;
+    state
         .control_plane
         .get_storage_device_identity(device)
         .await
         .map_err(|_| ErrorResponse::new(ErrorCode::AccessDenied))?;
-    if !state
-        .selection_policies
-        .reconcile_owner_prevalidated(device, &identity.owner_subject)
-        .await
-        .map_err(ErrorResponse::from)?
-    {
-        return Err(ErrorResponse::new(ErrorCode::AccessDenied));
-    }
-    Ok(identity.owner_subject)
+    Ok(())
 }
 
 #[utoipa::path(get, path = "/devices/{device_id}/restriction", params(("device_id" = String, Path, description = "Device record ID")),
@@ -59,21 +51,23 @@ pub(crate) async fn get_device_restriction(
     Path(device): Path<Id>,
     actor: DeviceAuthorization,
 ) -> Result<Json<DeviceRestriction>, ErrorResponse> {
-    let owner = binding(
+    authorize_device(
         &state,
         &actor,
         device,
         IdentityAction::DeviceRestrictionsRead,
     )
     .await?;
-    let policy = state
-        .selection_policies
-        .get(device, &owner, Id::nil())
+    let device = state
+        .control_plane
+        .device_repo()
+        .map_err(|_| ErrorResponse::new(ErrorCode::TemporarilyUnavailable))?
+        .get(device)
         .await
         .map_err(ErrorResponse::from)?
         .ok_or_else(|| ErrorResponse::new(ErrorCode::NotFound))?;
     Ok(Json(DeviceRestriction {
-        admin_allowed: policy.admin_allowed,
+        admin_allowed: device.admin_allowed,
     }))
 }
 
@@ -85,7 +79,7 @@ pub(crate) async fn put_device_restriction(
     actor: DeviceAuthorization,
     Json(request): Json<DeviceRestriction>,
 ) -> Result<StatusCode, ErrorResponse> {
-    let owner = binding(
+    authorize_device(
         &state,
         &actor,
         device,
@@ -93,8 +87,10 @@ pub(crate) async fn put_device_restriction(
     )
     .await?;
     if !state
-        .selection_policies
-        .set_admin_allowed_prevalidated(device, &owner, request.admin_allowed)
+        .control_plane
+        .device_repo()
+        .map_err(|_| ErrorResponse::new(ErrorCode::TemporarilyUnavailable))?
+        .set_admin_allowed(device, request.admin_allowed)
         .await
         .map_err(ErrorResponse::from)?
     {

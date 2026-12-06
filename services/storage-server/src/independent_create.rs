@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    config::app_config::AppConfig, device_client::DeviceClient, idp_client::IdpClient,
-    router::state::RouterState, runtime::StorageRuntime,
+    config::app_config::AppConfig, idp_client::IdpClient, router::state::RouterState,
+    runtime::StorageRuntime,
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -178,32 +178,14 @@ fn observe(
         .map(|id| load_setup_secret(&service(control), &id.to_string()))
         .into_iter()
         .collect::<io::Result<Vec<_>>>()?;
-    let endpoint = record
-        .endpoint
-        .as_deref()
-        .ok_or_else(|| io::Error::other("retained Management endpoint missing"))?
-        .parse()
-        .map_err(io::Error::other)?;
-    let device = DeviceClient::new(
-        &intent.device,
-        &intent.idp,
-        &record.clients[1].to_string(),
-        &secrets[1],
-        &intent.issuer,
-        &intent.storage,
-    )
-    .map_err(io::Error::other)?
-    .with_http_client(control.http_client());
-    let policy =
-        crate::local_replication_authorizer::LocalReplicationAuthorizer::from_device_client(device);
+
     control.set_readiness(move |control| {
-        let (config, intent, record, expected, secrets, policy) = (
+        let (config, intent, record, expected, secrets) = (
             config.clone(),
             intent.clone(),
             record.clone(),
             expected.clone(),
             secrets.clone(),
-            policy.clone(),
         );
         async move {
             let current: Record = control
@@ -238,10 +220,7 @@ fn observe(
                     ));
                 }
             }
-            policy.local_owner(endpoint).await.map_err(|error| {
-                log::debug!("Independent setup owner=storage phase=current-policy refused={error}");
-                io::Error::other(error)
-            })?;
+
             Ok(())
         }
     })
@@ -263,16 +242,7 @@ fn build(
     )
     .map_err(io::Error::other)?
     .with_http_client(control.http_client());
-    let device = DeviceClient::new(
-        &intent.device,
-        &intent.idp,
-        &record.clients[1].to_string(),
-        &load_setup_secret(&service(control), &record.clients[1].to_string())?,
-        &intent.issuer,
-        &intent.storage,
-    )
-    .map_err(io::Error::other)?
-    .with_http_client(control.http_client());
+
     let endpoint = record
         .endpoint
         .as_deref()
@@ -280,9 +250,7 @@ fn build(
         .parse::<iroh::EndpointId>()
         .map_err(io::Error::other)?;
     crate::runtime::build_http_runtime(
-        RouterState::new(&intent.storage, endpoint.to_string())
-            .with_idp_client(idp)
-            .with_device_client(device),
+        RouterState::new(&intent.storage, endpoint.to_string()).with_idp_client(idp),
         Path::new(&config.data_dir),
         config.replica_storage.root(),
         config.server.prefix(),

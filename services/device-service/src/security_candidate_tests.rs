@@ -18,12 +18,7 @@ use crate::{
 
 async fn seed_device(database: &Database) -> Id {
     let endpoint = iroh::SecretKey::generate().public();
-    let Value::Text(owner) =
-        &sql(database, "SELECT owner_subject FROM devices LIMIT 1").await[0].rows[0].values[0]
-    else {
-        panic!("fixture owner")
-    };
-    insert_device(database, owner, endpoint, "extra").await
+    insert_device(database, endpoint, "extra").await
 }
 
 #[tokio::test]
@@ -71,7 +66,7 @@ async fn approved_devices_reject_conflicted_public_device_bindings() {
     tokio::time::timeout(Duration::from_secs(180), async {
         let pair = Pair::new().await;
         let mut bindings = Vec::new();
-        for column in ["owner_subject", "name", "address"] {
+        for column in ["public_key", "name", "address"] {
             bindings.push((column, seed_device(&pair.management_a).await));
         }
         let fork = Database::open(pair.root.join("device-binding-fork.redb"))

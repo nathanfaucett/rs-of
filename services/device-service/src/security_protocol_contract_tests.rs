@@ -14,6 +14,9 @@ async fn owner_rejects_unreviewed_public_schema() {
     idp_service::ofdb::up(&idp.client())
         .await
         .expect("identity schema");
+    management_service::ofdb::up(&idp.client())
+        .await
+        .expect("Management schema");
     let devices = Arc::new(Database::in_memory());
     crate::ofdb::schema::up(&devices)
         .await

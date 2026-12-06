@@ -6,7 +6,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler},
 };
 use iroh_chain::{DATA_ALPN, Server};
-use of_model::contract::replication::SelectedResource;
+
 use of_model::storage::database_resource::DatabaseId;
 use of_model::storage::namespace::StorageNamespace;
 use ofdb_sql::{SessionConfig, SyncRole, SyncTransport};
@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use db::database_transport::DatabaseTransport;
 
-use crate::local_replication_authorizer::LocalReplicationAuthorizer;
+use crate::local_replication_authorizer::{LocalReplicationAuthorizer, ReplicaResource};
 
 use crate::data_protocol::DATABASE_STREAM_KIND;
 
@@ -200,7 +200,7 @@ impl DatabaseProtocolHandler {
             .authorize(
                 self.server.endpoint().id(),
                 connection.remote_id(),
-                &SelectedResource {
+                &ReplicaResource {
                     owner_subject: resource.owner_subject.clone(),
                     application_id: resource.application_id.clone(),
                     kind: match resource.kind {
@@ -364,7 +364,7 @@ impl ProtocolHandler for DatabaseProtocolHandler {
     }
 }
 
-pub(crate) fn descriptor(resource: &SelectedResource) -> Option<DatabaseResourceDescriptor> {
+pub(crate) fn descriptor(resource: &ReplicaResource) -> Option<DatabaseResourceDescriptor> {
     let kind = match resource.kind.as_str() {
         "sql" => DatabaseKind::Sql,
         "kv" => DatabaseKind::Kv,
@@ -493,10 +493,6 @@ impl StorageNamespace for Namespace {
         self.application_id
     }
 }
-
-#[cfg(test)]
-#[path = "database_execution_tests.rs"]
-mod execution_tests;
 
 #[cfg(test)]
 #[path = "database_protocol_tests.rs"]

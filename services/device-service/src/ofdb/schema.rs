@@ -35,7 +35,7 @@ pub async fn validate_device(client: &ofdb_sql::Client) -> Result<(), ofdb_sql::
     for (table, columns) in [
         (
             "devices",
-            "id, owner_subject, name, public_key, address, state, approved_at, revoked_at, created_at, updated_at",
+            "id, name, public_key, address, admin_allowed, state, approved_at, revoked_at, created_at, updated_at",
         ),
         (
             "local_device_pairing_requests",
@@ -45,19 +45,6 @@ pub async fn validate_device(client: &ofdb_sql::Client) -> Result<(), ofdb_sql::
             "local_device_enrollments",
             "device_id, enrollment_code_hash, enrollment_expires_at, pairing_accepting_public_key",
         ),
-        (
-            "local_device_copy_cleanup",
-            "device_id, cleanup_id, completed",
-        ),
-        (
-            "device_selection_policies",
-            "device_id, owner_subject, application_id, selected_kind, selected_id, admin_allowed",
-        ),
-        (
-            "device_resource_selections",
-            "id, device_id, owner_subject, application_id, selected_kind, selected_id, selected",
-        ),
-        ("device_selection_denials", "id, selection_id"),
     ] {
         client
             .translate_and_execute(
@@ -84,17 +71,8 @@ pub async fn validate_device(client: &ofdb_sql::Client) -> Result<(), ofdb_sql::
     client
         .row_conflicts_batch("devices", slice::from_ref(&key))
         .await?;
-    let policy_key = ofdb_sql::Row::new(vec![ofdb_sql::Value::Text(
-        ofdb_sql::Uuid::nil().to_string(),
-    )]);
-    client
-        .row_conflict_values("device_selection_policies", &policy_key)
-        .await?;
     let mut transaction = client.transaction().await?;
     transaction.row_conflicts("devices", &key).await?;
-    transaction
-        .row_conflict_values("device_selection_policies", &policy_key)
-        .await?;
     transaction.rollback().await
 }
 
@@ -104,7 +82,7 @@ mod tests {
     use crate::ofdb::schema::up;
 
     #[tokio::test]
-    async fn device_owner_does_not_migrate_identity_policy() {
+    async fn device_schema_does_not_initialize_identity_policy() {
         let engine = ofdb_sql::Database::in_memory();
         crate::ofdb::schema::up(&engine)
             .await
@@ -112,11 +90,7 @@ mod tests {
         crate::ofdb::schema::up(&engine)
             .await
             .expect("idempotent Device schema initialization");
-        for table in [
-            "devices",
-            "device_selection_policies",
-            "local_device_enrollments",
-        ] {
+        for table in ["devices", "local_device_enrollments"] {
             engine
                 .client()
                 .translate_and_execute(
@@ -139,13 +113,37 @@ mod tests {
                 "identity policy must stay separate"
             );
         }
+        assert!(
+            engine
+                .client()
+                .translate_and_execute(
+                    "SELECT owner_subject FROM devices LIMIT 0",
+                    &ofdb_sql::SqlTranslator,
+                )
+                .await
+                .is_err(),
+            "fresh Device records must not contain User ownership"
+        );
     }
 
     #[tokio::test]
     async fn rejects_mixed_public_device_enrollment_history_without_repair() {
         let engine = ofdb_sql::Database::in_memory();
         engine.client().translate_and_execute("CREATE TABLE devices (id UUID PRIMARY KEY, owner_subject TEXT NOT NULL, name TEXT, public_key TEXT, address TEXT, state INTEGER, approved_at INTEGER, revoked_at INTEGER, created_at INTEGER, updated_at INTEGER, enrollment_code_hash BLOB)", &ofdb_sql::SqlTranslator).await.expect("unsupported retained public layout");
+        engine.client().translate_and_execute("INSERT INTO devices (owner_subject, name, public_key, address, state, approved_at, revoked_at, created_at, updated_at) VALUES ('retained-owner', 'retained-device', 'retained-key', 'retained-address', 1, 1, NULL, 1, 1)", &ofdb_sql::SqlTranslator).await.expect("retained owner row");
         assert!(crate::ofdb::schema::up(&engine).await.is_err());
+        let retained = engine
+            .client()
+            .translate_and_execute(
+                "SELECT owner_subject FROM devices",
+                &ofdb_sql::SqlTranslator,
+            )
+            .await
+            .expect("retained Device row after refusal");
+        assert!(matches!(
+            &retained[0].rows[0].values[0],
+            ofdb_sql::Value::Text(owner) if owner == "retained-owner"
+        ));
         let result = engine
             .client()
             .translate_and_execute(
@@ -165,7 +163,7 @@ mod tests {
 
         up(&engine).await.expect("initialize Device schema");
 
-        for table in ["device_selection_policies", "devices"] {
+        for table in ["devices", "local_device_enrollments"] {
             engine
                 .client()
                 .translate_and_execute(&format!("SELECT * FROM {table}"), &ofdb_sql::SqlTranslator)

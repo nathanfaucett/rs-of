@@ -258,7 +258,7 @@ pub(crate) async fn seed_idp_with_config(
         .expect("Device fixture schema");
     let devices = DbDeviceRepo::new(management.client());
     let member_id = of_model::idp::model::Id::now_v7();
-    crate::support::seed_approved_device(&devices, administrator, "owner-test", endpoint_id).await;
+    crate::support::seed_approved_device(&devices, "owner-test", endpoint_id).await;
     let local_signer = idp_service::oauth2::NodeSignerBinding {
         member_id,
         key_id: of_model::idp::model::Id::now_v7(),
@@ -273,7 +273,6 @@ pub(crate) async fn seed_idp_with_config(
         .expect("publish local issuer key");
     let pending_peer = devices
         .create(
-            administrator.to_string(),
             "approved-peer".to_owned(),
             approved_peer_id.to_owned(),
             "test-address".to_owned(),
@@ -312,7 +311,7 @@ pub(crate) async fn seed_permissions_at(path: &std::path::Path, fixture: &mut Pe
     fs::create_dir_all(path.parent().expect("database directory"))
         .expect("create Management data directory");
     let engine = Arc::new(Database::open(path).expect("open Management fixture"));
-    of_model::ofdb::up(&engine.client())
+    management_service::ofdb::up(&engine.client())
         .await
         .expect("initialize Management schema");
     seed_permissions_on(engine.client(), fixture).await;
