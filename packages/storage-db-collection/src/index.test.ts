@@ -1,6 +1,7 @@
 import { createLiveQueryCollection } from "@tanstack/db";
 import * as v from "valibot";
 import { afterEach, expect, it, vi } from "vitest";
+import * as adapters from "./adapters/index.js";
 import { createStorageCollection } from "./index.js";
 
 const schema = v.object({
@@ -107,6 +108,12 @@ function setup(
   collections.push(collection);
   return { collection, connect, backend };
 }
+
+it("does not expose placeholder synchronization adapters", () => {
+  expect(adapters).not.toHaveProperty("createSyncBackend");
+  expect(adapters).not.toHaveProperty("createNativeSyncClient");
+  expect(adapters).not.toHaveProperty("NativeSyncClient");
+});
 
 it("loads validated records through Storage into a real ordered live query", async () => {
   const { collection, connect } = setup(async (request) =>

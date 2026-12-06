@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as storageClientApi from "./index";
 import { StorageClient } from "./index";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -36,6 +37,20 @@ class TestSocket extends EventTarget {
 }
 
 describe("StorageClient", () => {
+  it("does not expose obsolete SQL handle methods", () => {
+    const client = new StorageClient({
+      idpBaseUrl: "https://idp.example/idp",
+      storageBaseUrl: "https://storage.example/storage",
+      clientId: "example-client",
+      bearerToken: () => "user-token",
+    });
+    const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(client));
+
+    expect(storageClientApi).not.toHaveProperty("SqlDatabaseHandle");
+    expect(methods.includes("createSqlDatabase")).toBe(false);
+    expect(methods.includes("openSqlDatabase")).toBe(false);
+  });
+
   it.each([
     {
       method: "POST",

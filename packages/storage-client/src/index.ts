@@ -14,7 +14,6 @@ import type {
   EnsureDatabaseRequest,
   SqlRequest,
   SqlResponse,
-  SqlValue,
 } from "./generated/models/index.js";
 import {
   Configuration,
@@ -95,52 +94,6 @@ export type StorageResponse =
 
 export type FileSystemResource = { id: string; name: string | null };
 
-/** SQL Database handle with built-in sync transport */
-export class SqlDatabaseHandle {
-  private readonly storageClient: StorageClient;
-  private readonly databaseId: string;
-  private readonly storeIdentity: { storeId: string; replicaId: string };
-
-  constructor(
-    storageClient: StorageClient,
-    databaseId: string,
-    storeIdentity: { storeId: string; replicaId: string },
-  ) {
-    this.storageClient = storageClient;
-    this.databaseId = databaseId;
-    this.storeIdentity = storeIdentity;
-  }
-
-  /** Execute SQL query */
-  async execute(sql: string, params?: unknown[]): Promise<SqlResponse> {
-    const result = await this.storageClient.executeSql(
-      this.databaseId,
-      {
-        statements: [
-          { sql, params: params ? (params as SqlValue[]) : undefined },
-        ],
-      },
-      ["read", "write"],
-    );
-    return result;
-  }
-
-  /** Synchronize with remote peer */
-  async synchronize(): Promise<void> {
-    // TODO: Implement using SyncClient from @ofsdk/storage-sync-client
-  }
-
-  /** Get the database ID */
-  get id(): string {
-    return this.databaseId;
-  }
-
-  /** Get the store identity */
-  get identity() {
-    return this.storeIdentity;
-  }
-}
-
 /** Filesystem handle for remote file operations, not local replication. */
 export class FilesystemHandle {
   private readonly storageClient: StorageClient;
@@ -219,39 +172,6 @@ export class StorageClient {
   private readonly options: StorageClientOptions;
   constructor(options: StorageClientOptions) {
     this.options = options;
-  }
-
-  // SQL Database methods
-  async createSqlDatabase(name?: string): Promise<SqlDatabaseHandle> {
-    const token = await this.exchangeToken(
-      ["write"],
-      undefined,
-      "storage:databases",
-    );
-    const resource = await this.resources(token).createDatabase(
-      { createResourceRequest: { name: name ?? null } },
-      undefined,
-    );
-    return new SqlDatabaseHandle(this, resource.id, {
-      storeId: resource.id,
-      replicaId: crypto.randomUUID(),
-    });
-  }
-
-  async openSqlDatabase(databaseId: string): Promise<SqlDatabaseHandle> {
-    const token = await this.exchangeToken(
-      ["read"],
-      undefined,
-      "storage:databases",
-    );
-    const resource = await this.resources(token).getDatabase(
-      { databaseId },
-      undefined,
-    );
-    return new SqlDatabaseHandle(this, resource.id, {
-      storeId: resource.id,
-      replicaId: crypto.randomUUID(),
-    });
   }
 
   async listSqlDatabases(signal?: AbortSignal): Promise<DatabaseResource[]> {
