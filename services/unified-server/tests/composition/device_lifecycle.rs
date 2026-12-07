@@ -1,14 +1,10 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use iroh::SecretKey;
 use of_model::{
-    contract::replication::{
-        MANAGEMENT_REPLICATION_ADMIT_SCOPE, MANAGEMENT_REPLICATION_READ_SCOPE,
-    },
     device::contract::{
         device_pairing::DevicePairingApprovalPayload,
         device_self_revocation::device_self_revocation_payload,
     },
-    id::Id,
     idp::contract::{
         permission_evaluation::{INSTALLATION_POLICY_ID, IdentityAction},
         service_scopes::MANAGEMENT_DEVICE_LOOKUP_SCOPE,
@@ -17,13 +13,10 @@ use of_model::{
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
-use super::{
-    OwnerFixture, assert_status, exchange_storage, exchange_token, frontend_token, grant,
-    response_json,
-};
+use super::{OwnerFixture, assert_status, exchange_token, frontend_token, grant, response_json};
 
 #[tokio::test]
-async fn signed_pairing_and_revocation_do_not_replace_replication_policy() {
+async fn signed_pairing_and_self_revocation_update_endpoint_lookup() {
     let fixture = OwnerFixture::start().await;
     let OwnerFixture {
         client,
@@ -76,8 +69,7 @@ async fn signed_pairing_and_revocation_do_not_replace_replication_policy() {
     .await;
 
     let first_key = SecretKey::generate().public().to_string();
-    let first = enroll(client, &device, &actor_token, &first_key).await;
-    let first_id = text(&first, "id");
+    enroll(client, &device, &actor_token, &first_key).await;
     let second_secret = SecretKey::generate();
     let second_key = second_secret.public().to_string();
     let (pending, proof) = pairing(client, &device, &actor_token, &first_key, &second_secret).await;
@@ -113,19 +105,7 @@ async fn signed_pairing_and_revocation_do_not_replace_replication_policy() {
     assert_eq!(approved["id"], second_id);
     assert_eq!(approved["publicKey"], second_key);
     assert_eq!(approved["state"], "approved");
-    let storage_token = replication_client(client, &idp, &storage, &idp_token).await;
-    assert_revocation_blocks_replication(
-        &fixture,
-        &actor_token,
-        actor,
-        frontend,
-        &storage_token,
-        [
-            (first_id, first_key.as_str()),
-            (second_id, second_key.as_str()),
-        ],
-    )
-    .await;
+    let storage_token = storage_endpoint_lookup_token(client, &idp, &storage, &idp_token).await;
 
     assert_signed_self_revocation(client, &device, &actor_token, &first_key, &storage_token).await;
 }
@@ -280,137 +260,6 @@ async fn blocked_user_with_an_existing_device_token_and_enroll_grant_cannot_appr
     );
 }
 
-async fn assert_revocation_blocks_replication(
-    fixture: &OwnerFixture,
-    actor_token: &str,
-    actor: Id,
-    frontend: &str,
-    storage_token: &str,
-    [(first_id, first_key), (second_id, second_key)]: [(&str, &str); 2],
-) {
-    let OwnerFixture {
-        client,
-        base,
-        management,
-        ..
-    } = fixture;
-    let device = format!("{base}/device");
-    let storage = format!("{base}/storage");
-    let write = exchange_storage(
-        client,
-        base,
-        "01a22309-c40d-7063-af4b-122c916579d2",
-        frontend,
-        "storage:databases",
-        "write",
-    )
-    .await;
-    let read = exchange_storage(
-        client,
-        base,
-        "01a22309-c40d-7063-af4b-122c916579d2",
-        frontend,
-        "storage:databases",
-        "read",
-    )
-    .await;
-    let resource = response_json(
-        client
-            .post(format!("{storage}/databases"))
-            .bearer_auth(write)
-            .json(&json!({"name": "Replication fixture"})),
-    )
-    .await;
-    let resource_id = text(&resource, "id");
-    let url = format!("{storage}/databases/{resource_id}");
-    let details = response_json(client.get(&url).bearer_auth(&read)).await;
-    let app = text(&details, "applicationId")
-        .parse::<Id>()
-        .expect("Application ID");
-    let admission = || {
-        client
-            .post(format!("{device}/replication/admission"))
-            .bearer_auth(storage_token)
-            .json(&json!({
-                "sourceEndpointId": first_key, "targetEndpointId": second_key, "applicationId": app,
-                "kind": "sql", "resourceId": resource_id, "operation": "synchronize",
-            }))
-    };
-    let target_selections = || {
-        client
-            .get(format!(
-                "{device}/replication/devices/{second_key}/selections"
-            ))
-            .bearer_auth(storage_token)
-    };
-    let selection = |id: &str, token: &str| {
-        client
-            .put(format!("{device}/devices/{id}/selection"))
-            .bearer_auth(actor_token)
-            .json(&json!({
-                "applicationId": app, "id": resource_id, "kind": "sql", "storageAccessToken": token,
-            }))
-    };
-    assert_status(admission(), StatusCode::FORBIDDEN).await;
-    assert_status(selection(second_id, &read), StatusCode::FORBIDDEN).await;
-    grant(
-        management,
-        app,
-        actor,
-        "replication-selection-fixture",
-        &["devices.select"],
-    )
-    .await;
-    assert_status(selection(second_id, actor_token), StatusCode::FORBIDDEN).await;
-    // An explicit restriction record makes the service-only Selection listing available.
-    assert_status(
-        client
-            .put(format!("{device}/devices/{second_id}/restriction"))
-            .bearer_auth(actor_token)
-            .json(&json!({"adminAllowed": true})),
-        StatusCode::NO_CONTENT,
-    )
-    .await;
-    let empty = response_json(target_selections()).await;
-    assert_eq!(empty["deviceId"], second_id);
-    assert_eq!(empty["resources"], json!([]));
-    assert_status(selection(first_id, &read), StatusCode::NO_CONTENT).await;
-    assert_status(admission(), StatusCode::FORBIDDEN).await;
-    assert_status(selection(second_id, &read), StatusCode::NO_CONTENT).await;
-    assert_status(admission(), StatusCode::NO_CONTENT).await;
-
-    let revoke = || {
-        client
-            .delete(format!("{device}/devices/{second_id}"))
-            .bearer_auth(actor_token)
-    };
-    assert_status(revoke(), StatusCode::FORBIDDEN).await;
-    assert_status(admission(), StatusCode::NO_CONTENT).await;
-    grant(
-        management,
-        INSTALLATION_POLICY_ID,
-        actor,
-        "revoke-fixture",
-        &[IdentityAction::DevicesRevoke.permission()],
-    )
-    .await;
-    assert_status(revoke(), StatusCode::NO_CONTENT).await;
-    assert_status(
-        client
-            .get(format!("{device}/devices/endpoints/{second_key}"))
-            .bearer_auth(storage_token),
-        StatusCode::NOT_FOUND,
-    )
-    .await;
-    // The admission route reports an unavailable binding after learned revocation.
-    assert_status(admission(), StatusCode::SERVICE_UNAVAILABLE).await;
-    assert_status(selection(second_id, &read), StatusCode::FORBIDDEN).await;
-    assert_eq!(
-        response_json(client.get(url).bearer_auth(read)).await,
-        details
-    );
-}
-
 async fn enroll(client: &Client, device: &str, token: &str, public_key: &str) -> Value {
     let first = response_json(
         client
@@ -455,12 +304,13 @@ async fn pairing(
     )
 }
 
-async fn replication_client(client: &Client, idp: &str, storage: &str, admin: &str) -> String {
-    let scopes = [
-        MANAGEMENT_DEVICE_LOOKUP_SCOPE,
-        MANAGEMENT_REPLICATION_READ_SCOPE,
-        MANAGEMENT_REPLICATION_ADMIT_SCOPE,
-    ];
+async fn storage_endpoint_lookup_token(
+    client: &Client,
+    idp: &str,
+    storage: &str,
+    admin: &str,
+) -> String {
+    let scopes = [MANAGEMENT_DEVICE_LOOKUP_SCOPE];
     let registration = response_json(client.post(format!("{idp}/oauth2/register")).bearer_auth(admin).json(&json!({
         "application": {"uri": idp}, "client_name": "Test Storage service",
         "client_type": "confidential", "profile": "web_application", "allowed_grant_types": ["client_credentials"],

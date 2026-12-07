@@ -418,25 +418,41 @@ mod tests {
             .to_string(),
         )));
         let app = axum::Router::new()
-            .route("/idp/oauth2/token", post(|body: String| async move {
-                assert!(body.contains("scope=management.device.list"));
-                assert!(body.contains("client_id=storage-service"));
-                assert!(body.contains("client_secret=test-secret"));
-                assert!(body.contains("audience=https%3A%2F%2Fdevice-api.example"));
-                assert!(!body.contains("idp.device"));
-                Json(serde_json::json!({
-                    "access_token": "service-token", "token_type": "Bearer", "expires_in": 300,
-                    "scope": "management.device.list management.replication.read management.replication.admit",
-                    "iss": ISSUER
-                }))
-            }))
-            .route("/device/devices/endpoints", get(
-                |State(evidence): State<Arc<Mutex<(StatusCode, String)>>>, headers: HeaderMap| async move {
-                    assert_eq!(headers["authorization"], "Bearer service-token");
-                    assert!(!headers.contains_key("client_secret"));
-                    { let (status, body) = evidence.lock().expect("current endpoint evidence").clone(); (status, [(axum::http::header::CONTENT_TYPE, "application/json")], body) }
-                }
-            ))
+            .route(
+                "/idp/oauth2/token",
+                post(|body: String| async move {
+                    assert!(body.contains("scope=management.device.list"));
+                    assert!(body.contains("management.device.lookup"));
+                    assert!(body.contains("client_id=storage-service"));
+                    assert!(body.contains("client_secret=test-secret"));
+                    assert!(body.contains("audience=https%3A%2F%2Fdevice-api.example"));
+                    assert!(!body.contains("idp.device"));
+                    Json(serde_json::json!({
+                        "access_token": "service-token", "token_type": "Bearer", "expires_in": 300,
+                        "scope": "management.device.list management.device.lookup",
+                        "iss": ISSUER
+                    }))
+                }),
+            )
+            .route(
+                "/device/devices/endpoints",
+                get(
+                    |State(evidence): State<Arc<Mutex<(StatusCode, String)>>>,
+                     headers: HeaderMap| async move {
+                        assert_eq!(headers["authorization"], "Bearer service-token");
+                        assert!(!headers.contains_key("client_secret"));
+                        {
+                            let (status, body) =
+                                evidence.lock().expect("current endpoint evidence").clone();
+                            (
+                                status,
+                                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                                body,
+                            )
+                        }
+                    },
+                ),
+            )
             .with_state(evidence.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -553,7 +569,7 @@ mod tests {
                 let length = stream.read(&mut request).expect("read token request");
                 let request = String::from_utf8_lossy(&request[..length]).into_owned();
                 assert!(request.starts_with("POST /idp/oauth2/token HTTP/1.1"));
-                let body = r#"{"access_token":"service-token","token_type":"Bearer","expires_in":0,"scope":"management.device.list management.replication.read management.replication.admit","iss":"https://idp.example"}"#;
+                let body = r#"{"access_token":"service-token","token_type":"Bearer","expires_in":0,"scope":"management.device.list management.device.lookup","iss":"https://idp.example"}"#;
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).expect("write token response");
             }
         });
@@ -623,7 +639,7 @@ mod tests {
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept token request");
             crate::execution_test_support::read_http_request(&mut stream);
-            let mut body = r#"{"access_token":"service-token","token_type":"Bearer","expires_in":3600,"scope":"management.device.list management.replication.read management.replication.admit","iss":"https://idp.example"}"#.to_owned();
+            let mut body = r#"{"access_token":"service-token","token_type":"Bearer","expires_in":3600,"scope":"management.device.list management.device.lookup","iss":"https://idp.example"}"#.to_owned();
             body.push_str(&" ".repeat(65_537 - body.len()));
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
                 .expect("write oversized token response");

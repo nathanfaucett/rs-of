@@ -22,7 +22,7 @@ const IDP_MANAGEMENT_CLIENT_NAME: &str = "IdP to Management - Permission evaluat
 const DEVICE_MANAGEMENT_IDP_CLIENT_NAME: &str =
     "Device and Management to IdP - Token validation and User lookup";
 const STORAGE_IDP_CLIENT_NAME: &str = "Storage to IdP - Token validation";
-const STORAGE_DEVICE_CLIENT_NAME: &str = "Storage to Device - Device and replication policy";
+const STORAGE_DEVICE_CLIENT_NAME: &str = "Storage to Device - Approved endpoint access";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,12 +72,7 @@ impl SetupRelationship {
             Self::StorageManagement => (
                 storage,
                 STORAGE_DEVICE_CLIENT_NAME,
-                &[
-                    "management.device.list",
-                    "management.device.lookup",
-                    "management.replication.read",
-                    "management.replication.admit",
-                ],
+                &["management.device.list", "management.device.lookup"],
                 storage,
             ),
         };
@@ -164,6 +159,20 @@ mod tests {
     }
 
     #[test]
+    fn storage_device_client_uses_only_current_endpoint_scopes() {
+        let registration = SetupRelationship::StorageManagement.registration(
+            Id::nil(),
+            "https://node.test/idp",
+            "https://node.test/device",
+            "https://node.test/storage",
+        );
+        assert_eq!(
+            registration.allowed_scopes,
+            ["management.device.list", "management.device.lookup"]
+        );
+    }
+
+    #[test]
     fn applications_use_service_names_and_base_uris() {
         for (relationship, name, uri, client_name) in [
             (
@@ -188,7 +197,7 @@ mod tests {
                 SetupRelationship::StorageManagement,
                 "storage",
                 "https://node.test/storage",
-                "Storage to Device - Device and replication policy",
+                "Storage to Device - Approved endpoint access",
             ),
         ] {
             let registration = relationship.registration(
