@@ -82,10 +82,12 @@ fn address() -> SocketAddr {
 fn binaries() -> PathBuf {
     std::env::current_exe()
         .expect("test executable")
-        .parent()
-        .expect("deps directory")
-        .parent()
-        .expect("target profile")
+        .ancestors()
+        .find(|path| {
+            path.join("identity-database").is_file()
+                && path.join("examples/system-test-service").is_file()
+        })
+        .expect("shared Cargo target profile with built system-test binaries")
         .to_owned()
 }
 
