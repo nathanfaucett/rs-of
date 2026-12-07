@@ -667,6 +667,7 @@ name = "ofdb-btree"
 version = "0.1.0"
 dependencies = [
  "async-lock",
+ "async-stream",
  "futures",
  "ofdb-platform",
  "serde",
