@@ -21,7 +21,7 @@ use axum::{
 };
 use db::adapters::EmbeddedDatabase;
 use futures::{SinkExt, StreamExt};
-use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets};
+use iroh::{Endpoint, SecretKey, address_lookup::MemoryLookup, endpoint::presets};
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
 use management_service::{
     ManagementService,
@@ -133,6 +133,7 @@ async fn seed_kv(runtime: &DatabaseRuntime, scope: &KvNamespace, marker: &str) -
 struct DeviceDirectory {
     identities: Arc<RwLock<HashMap<Id, DeviceEndpointIdentity>>>,
     list_requests: Arc<AtomicUsize>,
+    missing_endpoint_lookups: Arc<AtomicUsize>,
 }
 
 async fn issue_device_token() -> Json<Value> {
@@ -177,15 +178,21 @@ async fn lookup_device_endpoint(
     State(directory): State<DeviceDirectory>,
     AxumPath(endpoint_id): AxumPath<String>,
 ) -> Result<Json<DeviceEndpointIdentity>, StatusCode> {
-    directory
+    let identity = directory
         .identities
         .read()
         .await
         .values()
         .find(|identity| identity.endpoint_id == endpoint_id)
-        .cloned()
-        .map(Json)
-        .ok_or(StatusCode::NOT_FOUND)
+        .cloned();
+    if let Some(identity) = identity {
+        Ok(Json(identity))
+    } else {
+        directory
+            .missing_endpoint_lookups
+            .fetch_add(1, Ordering::Relaxed);
+        Err(StatusCode::NOT_FOUND)
+    }
 }
 
 fn introspection(
@@ -360,7 +367,12 @@ async fn build_storage_runtime_with_database(
 }
 
 async fn bind_endpoint(lookup: &MemoryLookup) -> Endpoint {
+    bind_endpoint_with_key(lookup, SecretKey::generate()).await
+}
+
+async fn bind_endpoint_with_key(lookup: &MemoryLookup, secret_key: SecretKey) -> Endpoint {
     Endpoint::builder(presets::Minimal)
+        .secret_key(secret_key)
         .alpns(vec![DATA_ALPN.to_vec()])
         .address_lookup(lookup.clone())
         .bind()
@@ -693,6 +705,28 @@ async fn wait_for_sql_value(router: &Router, token: &str, resource_id: &str, exp
     .expect("selected SQL history reaches the other Storage runtime");
 }
 
+async fn wait_for_sql_values(
+    router: &Router,
+    token: &str,
+    resource_id: &str,
+    query: &str,
+    expected: &[&str],
+) {
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let (status, body) = execute_sql(router, token, resource_id, query).await;
+            if status == StatusCode::OK
+                && expected.iter().all(|value| result_contains(&body, value))
+            {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("selected SQL history converges across Storage runtimes");
+}
+
 #[tokio::test]
 #[allow(
     clippy::too_many_lines,
@@ -711,8 +745,10 @@ async fn storage_runtime_replicates_selected_sql_for_multiple_users_and_rejects_
     let unselected_device = Id::now_v7();
 
     let lookup = MemoryLookup::new();
-    let endpoint_one = bind_endpoint(&lookup).await;
-    let endpoint_two = bind_endpoint(&lookup).await;
+    let endpoint_one_key = SecretKey::generate();
+    let endpoint_two_key = SecretKey::generate();
+    let endpoint_one = bind_endpoint_with_key(&lookup, endpoint_one_key.clone()).await;
+    let endpoint_two = bind_endpoint_with_key(&lookup, endpoint_two_key.clone()).await;
     let unselected_endpoint = bind_endpoint(&lookup).await;
     for endpoint in [&endpoint_one, &endpoint_two, &unselected_endpoint] {
         lookup.add_endpoint_info(endpoint.addr());
@@ -824,6 +860,22 @@ async fn storage_runtime_replicates_selected_sql_for_multiple_users_and_rejects_
         let (status, body) = execute_sql(&router_one, token, resource_id, &sql).await;
         assert_eq!(status, StatusCode::OK, "write User-owned SQL row: {body}");
     }
+    let (status, body) = execute_sql(
+        &router_one,
+        "user-one",
+        &user_one_resource,
+        "CREATE TABLE offline_convergence_proof (id TEXT PRIMARY KEY, left_edit TEXT, right_edit TEXT)",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create offline proof table: {body}");
+    let (status, body) = execute_sql(
+        &router_one,
+        "user-one",
+        &user_one_resource,
+        "INSERT INTO offline_convergence_proof (id, left_edit, right_edit) VALUES ('shared', 'baseline', 'baseline')",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "write shared SQL baseline: {body}");
 
     timeout(Duration::from_secs(10), async {
         while directory.list_requests.load(Ordering::Relaxed) < 2 {
@@ -848,6 +900,102 @@ async fn storage_runtime_replicates_selected_sql_for_multiple_users_and_rejects_
         "user-two-replica",
     )
     .await;
+    wait_for_sql_values(
+        &router_two,
+        "user-one",
+        &user_one_resource,
+        "SELECT left_edit, right_edit FROM offline_convergence_proof",
+        &["baseline"],
+    )
+    .await;
+
+    runtime_one
+        .shutdown()
+        .await
+        .expect("stop first Storage runtime before offline edits");
+    runtime_two
+        .shutdown()
+        .await
+        .expect("stop second Storage runtime before offline edits");
+    let (status, body) = execute_sql(
+        &router_one,
+        "user-one",
+        &user_one_resource,
+        "UPDATE offline_convergence_proof SET left_edit = 'device-one-offline' WHERE id = 'shared'",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "first offline edit commits: {body}");
+    let (status, body) = execute_sql(
+        &router_two,
+        "user-one",
+        &user_one_resource,
+        "UPDATE offline_convergence_proof SET right_edit = 'device-two-offline' WHERE id = 'shared'",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "second offline edit commits: {body}"
+    );
+    drop(router_one);
+    drop(router_two);
+    endpoint_one.close().await;
+    endpoint_two.close().await;
+
+    let endpoint_one = bind_endpoint_with_key(&lookup, endpoint_one_key).await;
+    let endpoint_two = bind_endpoint_with_key(&lookup, endpoint_two_key).await;
+    lookup.add_endpoint_info(endpoint_one.addr());
+    lookup.add_endpoint_info(endpoint_two.addr());
+    let runtime_one = build_storage_runtime_with_database(
+        &root.join("device-one"),
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        &database_one,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        true,
+    )
+    .await;
+    let runtime_two = build_storage_runtime_with_database(
+        &root.join("device-two"),
+        &mock_base,
+        Server::new(endpoint_two.clone(), EndpointIdStore::default()),
+        &database_two,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        true,
+    )
+    .await;
+    let router_one = runtime_one.router();
+    let router_two = runtime_two.router();
+    wait_for_sql_values(
+        &router_one,
+        "user-one",
+        &user_one_resource,
+        "SELECT left_edit, right_edit FROM offline_convergence_proof",
+        &["device-one-offline", "device-two-offline"],
+    )
+    .await;
+    wait_for_sql_values(
+        &router_two,
+        "user-one",
+        &user_one_resource,
+        "SELECT left_edit, right_edit FROM offline_convergence_proof",
+        &["device-one-offline", "device-two-offline"],
+    )
+    .await;
+    let selection_uri = format!(
+        "/storage/selections?deviceId={device_two}&userId={user_one}&applicationId={application}"
+    );
+    let (status, selection) = request(&router_two, "GET", &selection_uri, "management", None).await;
+    assert_eq!(status, StatusCode::OK, "Selection survives restart");
+    assert_eq!(selection["items"].as_array().map(Vec::len), Some(1));
     let (status, _) = execute_sql(
         &router_two,
         "user-one",
@@ -911,6 +1059,113 @@ async fn storage_runtime_replicates_selected_sql_for_multiple_users_and_rejects_
     .await;
     assert_eq!(status, StatusCode::OK, "the Resource remains: {body}");
     assert!(result_contains(&body, "user-one-replica"));
+
+    let (status, body) = execute_sql(
+        &router_one,
+        "user-two",
+        &user_two_resource,
+        "CREATE TABLE revocation_proof (id TEXT PRIMARY KEY, value TEXT)",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "create revocation proof table: {body}"
+    );
+    let (status, body) = execute_sql(
+        &router_one,
+        "user-two",
+        &user_two_resource,
+        "INSERT INTO revocation_proof (id, value) VALUES ('baseline', 'before-revocation')",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "write revocation baseline: {body}");
+    wait_for_sql_values(
+        &router_two,
+        "user-two",
+        &user_two_resource,
+        "SELECT value FROM revocation_proof",
+        &["before-revocation"],
+    )
+    .await;
+
+    let failed_endpoint_lookups = directory.missing_endpoint_lookups.load(Ordering::Relaxed);
+    directory.identities.write().await.remove(&device_two);
+    let (status, body) = execute_sql(
+        &router_one,
+        "user-two",
+        &user_two_resource,
+        "INSERT INTO revocation_proof (id, value) VALUES ('device-one-late', 'device-one-after-revocation')",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "authorized local write remains available: {body}"
+    );
+    timeout(Duration::from_secs(10), async {
+        while directory.missing_endpoint_lookups.load(Ordering::Relaxed) <= failed_endpoint_lookups
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Storage learns that the peer Device is revoked");
+
+    let failed_endpoint_lookups = directory.missing_endpoint_lookups.load(Ordering::Relaxed);
+    let (status, body) = execute_sql(
+        &router_two,
+        "user-two",
+        &user_two_resource,
+        "INSERT INTO revocation_proof (id, value) VALUES ('device-two-late', 'device-two-after-revocation')",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "revoked Device keeps its local Resource: {body}"
+    );
+    timeout(Duration::from_secs(10), async {
+        while directory.missing_endpoint_lookups.load(Ordering::Relaxed) <= failed_endpoint_lookups
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the revoked runtime denies a new native relationship");
+
+    let (status, device_one_rows) = execute_sql(
+        &router_one,
+        "user-two",
+        &user_two_resource,
+        "SELECT value FROM revocation_proof",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(result_contains(
+        &device_one_rows,
+        "device-one-after-revocation"
+    ));
+    assert!(!result_contains(
+        &device_one_rows,
+        "device-two-after-revocation"
+    ));
+    let (status, device_two_rows) = execute_sql(
+        &router_two,
+        "user-two",
+        &user_two_resource,
+        "SELECT value FROM revocation_proof",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(result_contains(
+        &device_two_rows,
+        "device-two-after-revocation"
+    ));
+    assert!(!result_contains(
+        &device_two_rows,
+        "device-one-after-revocation"
+    ));
 
     let connection = unselected_endpoint
         .connect(server_two_id, DATA_ALPN)
