@@ -1694,7 +1694,7 @@
             }
           },
           {
-            "description": "SQL or KV Resource kind",
+            "description": "SQL, KV, or filesystem Resource kind",
             "in": "path",
             "name": "resource_kind",
             "required": true,

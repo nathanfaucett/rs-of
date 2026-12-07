@@ -29,7 +29,9 @@ use of_model::{
 };
 use serde_json::{Value, json};
 use storage_server::{DeviceClient, IdpClient, RouterState, resource_router};
-use storage_service::database_runtime::DatabaseRuntime;
+use storage_service::{
+    database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
+};
 use tower::ServiceExt;
 
 #[derive(Clone)]
@@ -263,7 +265,11 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     let replica_root = root.join("replicas");
     fs::create_dir_all(&replica_root).expect("Replica root");
     let databases = Arc::new(
-        DatabaseRuntime::new(root.join("storage"), replica_root).expect("Storage runtime"),
+        DatabaseRuntime::new(root.join("storage"), replica_root.clone()).expect("Storage runtime"),
+    );
+    let file_systems = Arc::new(
+        ScopedFileSystemRuntime::new(root.join("filesystems"), replica_root, endpoint)
+            .expect("filesystem runtime"),
     );
     let namespace = Namespace {
         user: owner.to_string(),
@@ -286,8 +292,27 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     let (kv_resource, _) = databases
         .create_kv(&kv_namespace, Some("Selected KV".into()))
         .expect("KV Resource in another Application");
+    let (other_app_resource, _) = databases
+        .create(&kv_namespace, Some("Other Application SQL".into()))
+        .expect("SQL Resource in another Application");
+    let filesystem_resource = file_systems
+        .create_resource(&namespace, Some("Selected filesystem".into()))
+        .await
+        .expect("filesystem in first namespace");
+    let other_user_filesystem = file_systems
+        .create_resource(&other_namespace, Some("Other User filesystem".into()))
+        .await
+        .expect("filesystem in second User namespace");
+    let other_application_filesystem = file_systems
+        .create_resource(&kv_namespace, Some("Other Application filesystem".into()))
+        .await
+        .expect("filesystem in another Application namespace");
 
-    let app = resource_router(state, Some(Arc::clone(&databases)), None);
+    let app = resource_router(
+        state,
+        Some(Arc::clone(&databases)),
+        Some(Arc::clone(&file_systems)),
+    );
     let selection = json!({
         "deviceId": device_id,
         "userId": owner,
@@ -308,6 +333,34 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
         "applicationId": other_application,
         "resourceKind": "kv",
         "resourceId": kv_resource.id,
+    });
+    let other_app_selection = json!({
+        "deviceId": device_id,
+        "userId": owner,
+        "applicationId": other_application,
+        "resourceKind": "sql",
+        "resourceId": other_app_resource.id,
+    });
+    let filesystem_selection = json!({
+        "deviceId": device_id,
+        "userId": owner,
+        "applicationId": application,
+        "resourceKind": "filesystem",
+        "resourceId": filesystem_resource.id.as_uuid(),
+    });
+    let other_user_filesystem_selection = json!({
+        "deviceId": device_id,
+        "userId": other_user,
+        "applicationId": application,
+        "resourceKind": "filesystem",
+        "resourceId": other_user_filesystem.id.as_uuid(),
+    });
+    let other_application_filesystem_selection = json!({
+        "deviceId": device_id,
+        "userId": owner,
+        "applicationId": other_application,
+        "resourceKind": "filesystem",
+        "resourceId": other_application_filesystem.id.as_uuid(),
     });
 
     assert_eq!(
@@ -351,17 +404,17 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
         axum::http::StatusCode::NOT_FOUND,
         "Resource lookup uses the exact Resource kind"
     );
-    let filesystem_selection = json!({
+    let wrong_filesystem_namespace = json!({
         "deviceId": device_id,
         "userId": owner,
         "applicationId": application,
         "resourceKind": "filesystem",
-        "resourceId": Id::now_v7(),
+        "resourceId": other_user_filesystem.id.as_uuid(),
     });
     assert_eq!(
-        put_selection(&app, "management", &filesystem_selection).await,
-        axum::http::StatusCode::BAD_REQUEST,
-        "filesystem Selection is outside the Storage Selection API"
+        put_selection(&app, "management", &wrong_filesystem_namespace).await,
+        axum::http::StatusCode::NOT_FOUND,
+        "filesystem lookup uses the exact User/Application namespace"
     );
 
     assert_eq!(
@@ -376,6 +429,24 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
         put_selection(&app, "management", &kv_selection).await,
         axum::http::StatusCode::NO_CONTENT,
         "Storage selects an exact KV Resource in another Application"
+    );
+    assert_eq!(
+        put_selection(&app, "management", &other_app_selection).await,
+        axum::http::StatusCode::NO_CONTENT,
+        "Storage selects an exact SQL Resource in another Application"
+    );
+    assert_eq!(
+        put_selection(&app, "management", &filesystem_selection).await,
+        axum::http::StatusCode::NO_CONTENT,
+        "Storage selects a filesystem Resource through the generic Selection contract"
+    );
+    assert_eq!(
+        put_selection(&app, "management", &other_user_filesystem_selection).await,
+        axum::http::StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        put_selection(&app, "management", &other_application_filesystem_selection).await,
+        axum::http::StatusCode::NO_CONTENT
     );
     assert_eq!(
         list_selection_status(&app, "denied", device_id, owner, application).await,
@@ -431,15 +502,19 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     );
     assert_eq!(
         get_selections(&app, "management", device_id, owner, application).await["items"],
-        json!([selection])
+        json!([selection, filesystem_selection])
     );
     assert_eq!(
         get_selections(&app, "management", device_id, other_user, application).await["items"],
-        json!([other_selection])
+        json!([other_selection, other_user_filesystem_selection])
     );
     assert_eq!(
         get_selections(&app, "management", device_id, owner, other_application,).await["items"],
-        json!([kv_selection])
+        json!([
+            other_app_selection,
+            kv_selection,
+            other_application_filesystem_selection
+        ])
     );
 
     let removed = app
@@ -460,11 +535,29 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     assert_eq!(removed.status(), axum::http::StatusCode::NO_CONTENT);
     assert_eq!(
         get_selections(&app, "management", device_id, owner, application).await["items"],
-        json!([])
+        json!([filesystem_selection])
     );
     assert_eq!(
         get_selections(&app, "management", device_id, other_user, application).await["items"],
-        json!([other_selection])
+        json!([other_selection, other_user_filesystem_selection])
+    );
+    assert_eq!(
+        delete_selection(
+            &app,
+            "management",
+            device_id,
+            owner,
+            application,
+            "filesystem",
+            filesystem_resource.id.as_uuid(),
+        )
+        .await,
+        axum::http::StatusCode::NO_CONTENT,
+        "filesystem deselection removes the exact User/Application/Resource tuple"
+    );
+    assert_eq!(
+        get_selections(&app, "management", device_id, owner, application).await["items"],
+        json!([])
     );
     assert_eq!(
         delete_selection(
@@ -482,7 +575,16 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     );
     assert_eq!(
         get_selections(&app, "management", device_id, owner, other_application,).await["items"],
-        json!([])
+        json!([other_app_selection, other_application_filesystem_selection])
+    );
+    assert!(
+        file_systems
+            .list_resources(&namespace)
+            .await
+            .expect("filesystem catalog remains accessible after deselection")
+            .iter()
+            .any(|resource| resource.id == filesystem_resource.id),
+        "filesystem deselection must not delete the logical Resource"
     );
     assert!(
         databases

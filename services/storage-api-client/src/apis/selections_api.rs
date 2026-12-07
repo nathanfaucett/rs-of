@@ -27,7 +27,7 @@ pub struct DeleteSelectionParams {
     pub user_id: String,
     /// Exact Application namespace
     pub application_id: String,
-    /// SQL or KV Resource kind
+    /// SQL, KV, or filesystem Resource kind
     pub resource_kind: String,
     /// Exact Resource ID
     pub resource_id: String,

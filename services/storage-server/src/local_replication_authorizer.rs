@@ -1,12 +1,19 @@
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Weak},
+};
 
+use file_system::resource::FileSystemId;
 use iroh::EndpointId;
 use of_model::{
     device::contract::device_state::DeviceState,
     id::Id,
     storage::{namespace::StorageNamespace, resource_catalog::ResourceKind},
 };
-use storage_service::database_runtime::DatabaseRuntime;
+use storage_service::{
+    database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
+};
 
 use crate::device_client::DeviceClient;
 
@@ -44,10 +51,14 @@ impl LocalReplicationAuthorizer {
     pub(crate) fn from_storage(
         device_client: DeviceClient,
         databases: Arc<DatabaseRuntime>,
+        file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
     ) -> Self {
+        // The filesystem's Passthrough reader captures this authorizer.
+        let file_systems = Arc::downgrade(&file_systems);
         Self::new(move |endpoint| {
             let device_client = device_client.clone();
             let databases = Arc::clone(&databases);
+            let file_systems = Weak::clone(&file_systems);
             async move {
                 let identity = device_client.endpoint_identity(endpoint).await?;
                 let selections = databases
@@ -63,13 +74,25 @@ impl LocalReplicationAuthorizer {
                     let available = match selection.resource_kind {
                         ResourceKind::Sql => databases
                             .get(&scope, selection.resource_id)
-                            .map(|resource| resource.is_some()),
+                            .map(|resource| resource.is_some())
+                            .map_err(|_| "Storage Resource catalog is unavailable".to_owned())?,
                         ResourceKind::Kv => databases
                             .get_kv(&scope, selection.resource_id)
-                            .map(|resource| resource.is_some()),
-                        ResourceKind::FileSystem => continue,
-                    }
-                    .map_err(|_| "Storage Resource catalog is unavailable".to_owned())?;
+                            .map(|resource| resource.is_some())
+                            .map_err(|_| "Storage Resource catalog is unavailable".to_owned())?,
+                        ResourceKind::FileSystem => {
+                            let file_systems = file_systems.upgrade().ok_or_else(|| {
+                                "Storage filesystem runtime is unavailable".to_owned()
+                            })?;
+                            let id = FileSystemId::parse(&selection.resource_id.to_string())
+                                .map_err(|_| "invalid filesystem Selection ID".to_owned())?;
+                            file_systems
+                                .list_registered_resources(&scope)
+                                .await?
+                                .iter()
+                                .any(|resource| resource.id == id)
+                        }
+                    };
                     if available {
                         resources.push(ReplicaResource {
                             owner_subject: scope.user_id,

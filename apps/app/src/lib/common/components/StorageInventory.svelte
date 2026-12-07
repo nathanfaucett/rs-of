@@ -18,9 +18,9 @@
         idpApi,
         ownerAccessToken,
     } from "$lib/common/state/idpClient.svelte";
-
     import { getStorageApiUrl } from "$lib/common/state/storageApiUrl.svelte";
     import { Card, Field } from "$lib/ui";
+    import ResourceResidency from "./ResourceResidency.svelte";
 
     let users = $state<
         {
@@ -289,7 +289,7 @@
 
 <Card
     title="Storage"
-    description="Resource metadata for one User and Application. Selection is desired placement, not a sync status; Storage does not report Replica readiness here."
+    description="Resource metadata for one User and Application. Selection requests placement; it does not grant Resource access or confirm Replica readiness. Residency is local to this Node, and Storage does not report content readiness."
 >
     <div class="flex flex-wrap gap-4">
         <Field label="User">
@@ -391,6 +391,7 @@
                         <th>Type</th>
                         <th>Desired Selection</th>
                         <th>Replica readiness</th>
+                        <th>Local Residency</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -400,39 +401,48 @@
                             <td>{item.name ?? "Unnamed"}</td>
                             <td>{typeLabels[item.type]}</td>
                             <td>
-                                {#if item.type === ResourceKind.Sql || item.type === ResourceKind.Kv}
-                                    {#if !deviceId}
-                                        Select a Device
-                                    {:else if selectionLoading}
-                                        Loading…
-                                    {:else}
-                                        <div class="flex flex-col gap-2">
-                                            <span>
-                                                {isSelected(item)
-                                                    ? "Selected"
-                                                    : "Not selected"}
-                                            </span>
-                                            <button
-                                                class="btn btn-secondary btn-sm"
-                                                type="button"
-                                                disabled={selectionBusyId !==
-                                                    ""}
-                                                onclick={() =>
-                                                    updateSelection(item)}
-                                            >
-                                                {selectionBusyId === item.id
-                                                    ? "Saving…"
-                                                    : isSelected(item)
-                                                      ? "Remove selection"
-                                                      : "Select for Device"}
-                                            </button>
-                                        </div>
-                                    {/if}
+                                {#if !deviceId}
+                                    Select a Device
+                                {:else if selectionLoading}
+                                    Loading…
                                 {:else}
-                                    Not available for this resource type
+                                    <div class="flex flex-col gap-2">
+                                        <span>
+                                            {isSelected(item)
+                                                ? "Selected"
+                                                : "Not selected"}
+                                        </span>
+                                        <button
+                                            class="btn btn-secondary btn-sm"
+                                            type="button"
+                                            disabled={selectionBusyId !== ""}
+                                            onclick={() =>
+                                                updateSelection(item)}
+                                        >
+                                            {selectionBusyId === item.id
+                                                ? "Saving…"
+                                                : isSelected(item)
+                                                  ? "Remove selection"
+                                                  : "Select for Device"}
+                                        </button>
+                                    </div>
                                 {/if}
                             </td>
-                            <td>Not reported</td>
+                            <td>Not reported by Storage</td>
+                            <td>
+                                {#if item.type === ResourceKind.Filesystem}
+                                    <details>
+                                        <summary>
+                                            Manage this Node's Residency
+                                        </summary>
+                                        <ResourceResidency
+                                            filesystemId={item.id}
+                                        />
+                                    </details>
+                                {:else}
+                                    Not applicable
+                                {/if}
+                            </td>
                         </tr>
                     {/each}
                 </tbody>

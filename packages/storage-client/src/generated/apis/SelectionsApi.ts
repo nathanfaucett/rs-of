@@ -45,7 +45,7 @@ export interface DeleteSelectionRequest {
      */
     applicationId: string;
     /**
-     * SQL or KV Resource kind
+     * SQL, KV, or filesystem Resource kind
      */
     resourceKind: string;
     /**
@@ -102,7 +102,7 @@ export interface SelectionsApiInterface {
      * @param {string} deviceId Approved Device record ID
      * @param {string} userId Exact Resource owner subject
      * @param {string} applicationId Exact Application namespace
-     * @param {string} resourceKind SQL or KV Resource kind
+     * @param {string} resourceKind SQL, KV, or filesystem Resource kind
      * @param {string} resourceId Exact Resource ID
      * @throws {RequiredError}
      * @memberof SelectionsApiInterface
@@ -114,7 +114,7 @@ export interface SelectionsApiInterface {
      * @param {string} deviceId Approved Device record ID
      * @param {string} userId Exact Resource owner subject
      * @param {string} applicationId Exact Application namespace
-     * @param {string} resourceKind SQL or KV Resource kind
+     * @param {string} resourceKind SQL, KV, or filesystem Resource kind
      * @param {string} resourceId Exact Resource ID
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
