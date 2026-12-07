@@ -1,4 +1,4 @@
-use ofdb_kv::{Database, KvClient as InnerKvClient, KvTransaction as InnerKvTransaction};
+use ofdb_kv::{Client as InnerKvClient, Database, Transaction as InnerKvTransaction};
 use serde_json::Value as Json;
 use wasm_bindgen::JsError;
 use wasm_bindgen::prelude::wasm_bindgen;
