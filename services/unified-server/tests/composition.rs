@@ -804,7 +804,10 @@ impl OwnerFixture {
             Some("http://localhost:5174"),
             Some(Arc::clone(&database)),
             Some(shared.storage()),
-            &[("other-user".into(), "other-password".into())],
+            &[
+                ("other-user".into(), "other-password".into()),
+                ("restricted-user".into(), "restricted-password".into()),
+            ],
         )
         .await
         .expect("IdP owner");
@@ -946,14 +949,13 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
         ..
     } = &fixture;
     let device_base = format!("{base}/device");
-    let bearer = fixture.sign_in("admin@local.test", "password").await;
-    let owner = fixture.subject(&bearer).await;
-    exercise_device(client, base, &bearer, true).await;
-    let device_token = exchange_token(
+    let admin_login = fixture.sign_in("admin@local.test", "password").await;
+    exercise_device(client, base, &admin_login, true).await;
+    let admin_token = exchange_token(
         client,
         base,
         "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &bearer,
+        &admin_login,
         &device_base,
         None,
     )
@@ -961,23 +963,36 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
     let devices = || {
         client
             .get(format!("{device_base}/devices"))
-            .bearer_auth(&device_token)
+            .bearer_auth(&admin_token)
     };
     let listed = response_json(devices()).await;
     let device_id = listed[0]["id"].as_str().expect("approved Device ID");
     let device_url = format!("{device_base}/devices/{device_id}");
+    let restricted_login = fixture
+        .sign_in("restricted-user", "restricted-password")
+        .await;
+    let restricted_user = fixture.subject(&restricted_login).await;
+    let restricted_token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &restricted_login,
+        &device_base,
+        None,
+    )
+    .await;
     let rename = |token: &str| {
         client
             .patch(&device_url)
             .bearer_auth(token)
             .json(&json!({"name": "Renamed Device"}))
     };
-    assert_status(rename(&device_token), StatusCode::FORBIDDEN).await;
+    assert_status(rename(&restricted_token), StatusCode::FORBIDDEN).await;
     assert_eq!(response_json(devices()).await, listed);
     grant(
         management,
         INSTALLATION_POLICY_ID,
-        owner,
+        restricted_user,
         "rename-fixture",
         &[IdentityAction::DevicesRename.permission()],
     )
@@ -986,14 +1001,14 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
         client,
         base,
         "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &bearer,
+        &restricted_login,
         &format!("{base}/idp"),
         None,
     )
     .await;
     assert_status(rename(&idp_token), StatusCode::UNAUTHORIZED).await;
     assert_eq!(response_json(devices()).await, listed);
-    let renamed = response_json(rename(&device_token)).await;
+    let renamed = response_json(rename(&restricted_token)).await;
     assert_eq!(renamed["id"], device_id);
     assert_eq!(renamed["name"], "Renamed Device");
 }
@@ -1008,26 +1023,38 @@ async fn device_administration_policy_read_and_update_require_separate_grants() 
         ..
     } = &fixture;
     let device_base = format!("{base}/device");
-    let login = fixture.sign_in("admin@local.test", "password").await;
-    let admin = fixture.subject(&login).await;
-    let token = exchange_token(
+    let admin_login = fixture.sign_in("admin@local.test", "password").await;
+    let admin_token = exchange_token(
         client,
         base,
         "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &login,
+        &admin_login,
         &device_base,
         None,
     )
     .await;
-    exercise_device(client, base, &login, true).await;
+    exercise_device(client, base, &admin_login, true).await;
     let list = response_json(
         client
             .get(format!("{device_base}/devices"))
-            .bearer_auth(&token),
+            .bearer_auth(&admin_token),
     )
     .await;
     let id = list[0]["id"].as_str().expect("approved Device ID");
     let url = format!("{device_base}/devices/{id}/restriction");
+    let restricted_login = fixture
+        .sign_in("restricted-user", "restricted-password")
+        .await;
+    let restricted_user = fixture.subject(&restricted_login).await;
+    let token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &restricted_login,
+        &device_base,
+        None,
+    )
+    .await;
     let read = || client.get(&url).bearer_auth(&token);
     let update = |allowed| {
         client
@@ -1041,7 +1068,7 @@ async fn device_administration_policy_read_and_update_require_separate_grants() 
     grant(
         management,
         INSTALLATION_POLICY_ID,
-        admin,
+        restricted_user,
         "device-policy-write-fixture",
         &[IdentityAction::DeviceRestrictionsUpdate.permission()],
     )
@@ -1051,7 +1078,7 @@ async fn device_administration_policy_read_and_update_require_separate_grants() 
     grant(
         management,
         INSTALLATION_POLICY_ID,
-        admin,
+        restricted_user,
         "device-policy-read-fixture",
         &[IdentityAction::DeviceRestrictionsRead.permission()],
     )
@@ -1067,7 +1094,7 @@ async fn device_administration_policy_read_and_update_require_separate_grants() 
         client,
         base,
         "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &login,
+        &restricted_login,
         &format!("{base}/idp"),
         None,
     )
@@ -1111,6 +1138,14 @@ async fn grant(
     role_name: &str,
     permissions: &[&str],
 ) {
+    let scope = if scope == INSTALLATION_POLICY_ID {
+        management
+            .installation_policy_application()
+            .await
+            .expect("fixture Installation policy application")
+    } else {
+        scope
+    };
     let role = management
         .create_role(scope, role_name, None)
         .await

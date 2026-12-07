@@ -7,10 +7,22 @@ use super::{
 async fn account_security_requires_each_installation_permission() {
     let fixture = OwnerFixture::start().await;
     let idp = format!("{}/idp", fixture.base);
-    let login = fixture.sign_in("admin@local.test", "password").await;
+    let login = fixture
+        .sign_in("restricted-user", "restricted-password")
+        .await;
     let actor = fixture.subject(&login).await;
     let target = fixture.sign_in("other-user", "other-password").await;
     let target = fixture.subject(&target).await;
+    let admin_login = fixture.sign_in("admin@local.test", "password").await;
+    let admin_token = exchange_token(
+        &fixture.client,
+        &fixture.base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &admin_login,
+        &idp,
+        None,
+    )
+    .await;
     let token = exchange_token(
         &fixture.client,
         &fixture.base,
@@ -28,7 +40,7 @@ async fn account_security_requires_each_installation_permission() {
             .bearer_auth(bearer)
             .json(&body)
     };
-    let read = || response_json(fixture.client.get(&url).bearer_auth(&token));
+    let read = || response_json(fixture.client.get(&url).bearer_auth(&admin_token));
     let mfa = |enable| json!({"method": "totp", "enable": enable});
     let block = |blocked| json!({"blocked": blocked});
 
