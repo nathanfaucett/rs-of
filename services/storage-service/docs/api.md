@@ -32,4 +32,4 @@ Authorization and namespace are rechecked around transaction admission and respo
 
 The target Device context owns Device records and configuration. Management only authorizes administration. Selection maps a Resource to an Installation-level Device and can serve multiple permitted User/Application namespaces on that Device.
 
-Current Device contracts have no User owner, transfer, cleanup, or Device-owned Selection behavior. Storage-owned Selection is pending, and native shared-Replica synchronization is not qualified. Device revocation never transfers Resource ownership or remotely erases copies. See [Storage design](design.md).
+Current Device contracts have no User owner, transfer, cleanup, or Device-owned Selection behavior. Storage owns SQL Selection through its generated API. It checks Management permission, approved Device configuration, and the exact User/Application Resource independently. The Management app shows desired Selection separately from Replica readiness; readiness is not reported. Device revocation never transfers Resource ownership or remotely erases copies. See [Storage design](design.md).

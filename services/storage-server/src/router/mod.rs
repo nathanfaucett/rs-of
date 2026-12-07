@@ -4,6 +4,7 @@ pub mod public_metadata;
 pub mod residency;
 pub mod resources;
 pub mod routes;
+mod selections;
 pub mod state;
 pub mod storage_authorization;
 pub mod storage_socket;

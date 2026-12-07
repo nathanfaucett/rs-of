@@ -23,6 +23,7 @@ use crate::{
     local_copy::{CopyScope, LocalCopyPolicy},
     persistence::{error, run},
     replica_root::ReplicaRoot,
+    selection_catalog::SelectionCatalog,
 };
 
 type DatabaseKey = (String, Id, DatabaseId);
@@ -33,6 +34,7 @@ pub struct DatabaseRuntime {
     kv_copies: KvClient,
     catalog: DatabaseCatalog,
     kv_catalog: DatabaseCatalog,
+    selections: SelectionCatalog,
     kv_local_copies: LocalCopyPolicy,
     local_copies: LocalCopyPolicy,
     open: Mutex<BTreeMap<DatabaseKey, Arc<Database>>>,
@@ -57,6 +59,7 @@ impl DatabaseRuntime {
     pub fn new(control_root: PathBuf, replica_root: PathBuf) -> io::Result<Self> {
         let replica_root = ReplicaRoot::open(&replica_root)?;
         let catalog = DatabaseCatalog::new(control_root.clone())?;
+        let selections = SelectionCatalog::new(control_root.join("selection-catalog.redb"))?;
         let local_copies = LocalCopyPolicy::new(control_root.join("database-local-copies.json"));
         let kv_copies = KvDatabase::open(control_root.join("database-kv-copies.redb"))
             .map_err(error)?
@@ -65,6 +68,7 @@ impl DatabaseRuntime {
             root: replica_root,
             kv_catalog: catalog.kv(),
             catalog,
+            selections,
             kv_local_copies: LocalCopyPolicy::with_store(kv_copies.clone()),
             kv_copies,
             local_copies,
@@ -95,12 +99,14 @@ impl DatabaseRuntime {
             KvDatabase::open_shared(&storage, "storage-database-copy-policy").map_err(error)?;
         let kv_policy =
             KvDatabase::open_shared(&storage, "storage-kv-copy-policy").map_err(error)?;
-        let catalog = DatabaseCatalog::with_client(client)?;
+        let catalog = DatabaseCatalog::with_client(client.clone())?;
+        let selections = SelectionCatalog::with_client(client)?;
         Ok(Self {
             root: replica_root,
             kv_copies: kv_policy.client(),
             kv_catalog: catalog.kv(),
             catalog,
+            selections,
             kv_local_copies: LocalCopyPolicy::with_store(kv_policy.client()),
             local_copies: LocalCopyPolicy::with_store(policy.client()),
             open: Mutex::new(BTreeMap::new()),
@@ -125,6 +131,10 @@ impl DatabaseRuntime {
 
     pub fn catalog_changes(&self) -> watch::Receiver<()> {
         self.changes.subscribe()
+    }
+
+    pub fn selections(&self) -> &SelectionCatalog {
+        &self.selections
     }
 
     /// Creates and opens a database Resource.

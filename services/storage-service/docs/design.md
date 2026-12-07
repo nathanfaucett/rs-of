@@ -13,7 +13,7 @@ The accepted `rs-of` target assigns ownership as follows:
 
 A Device is an Installation-level approved endpoint. With permission, it may hold replicas for multiple Users and Applications. Selection maps a Resource to a Device as desired replication state. It does not change Resource ownership or grant access by itself.
 
-Current contracts use Installation-level Device records. Legacy User ownership, transfer, cleanup, and Device-owned Selection contracts are removed. Storage-owned Resource Selection is pending; native shared-Replica behavior is not qualified. See [target architecture](../../../docs/architecture.md).
+Current contracts use Installation-level Device records. Legacy User ownership, transfer, cleanup, and Device-owned Selection contracts are removed. Storage-owned SQL Selection is implemented. Focused tests cover exact CRUD authorization and connected-peer multi-User SQL replication; offline convergence and complete revocation are not qualified. KV and filesystem Selection are outside this change. See [target architecture](../../../docs/architecture.md).
 
 ## Resource isolation
 

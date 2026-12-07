@@ -1,5 +1,3 @@
-#[cfg(feature = "network")]
-use crate::local_replication_authorizer::LocalReplicationAuthorizer;
 use std::sync::Arc;
 
 use crate::{device_client::DeviceClient, idp_client::IdpClient};
@@ -17,8 +15,6 @@ pub struct RouterState {
     pub endpoint_id: String,
     pub management_application_id: Option<Id>,
     pub management_service: Option<Arc<ManagementService<DbPermissionRepo, DbRoleRepo>>>,
-    #[cfg(feature = "network")]
-    pub(crate) local_replication_authorizer: Option<LocalReplicationAuthorizer>,
 }
 
 impl RouterState {
@@ -30,8 +26,6 @@ impl RouterState {
             endpoint_id: endpoint_id.into(),
             management_application_id: None,
             management_service: None,
-            #[cfg(feature = "network")]
-            local_replication_authorizer: None,
         }
     }
 
@@ -47,15 +41,6 @@ impl RouterState {
 
     pub fn with_idp_client(mut self, idp_client: IdpClient) -> Self {
         self.idp_client = Some(idp_client);
-        self
-    }
-
-    #[cfg(feature = "network")]
-    pub(crate) fn with_local_replication_authorizer(
-        mut self,
-        authorizer: LocalReplicationAuthorizer,
-    ) -> Self {
-        self.local_replication_authorizer = Some(authorizer);
         self
     }
 

@@ -54,6 +54,7 @@ export const IdentityAction = {
     IdpSecuritySync: 'idp_security_sync',
     ManagementSecuritySync: 'management_security_sync',
     StorageCatalogRead: 'storage_catalog_read',
+    StorageSelectionManage: 'storage_selection_manage',
 } as const;
 export type IdentityAction = typeof IdentityAction[keyof typeof IdentityAction];
 

@@ -1,8 +1,12 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use iroh::EndpointId;
-use of_model::device::contract::device_state::DeviceState;
-use of_model::id::Id;
+use of_model::{
+    device::contract::device_state::DeviceState, id::Id, storage::namespace::StorageNamespace,
+};
+use storage_service::database_runtime::DatabaseRuntime;
+
+use crate::device_client::DeviceClient;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ReplicaResource {
@@ -35,6 +39,49 @@ pub(crate) struct LocalReplicationAuthorizer {
 }
 
 impl LocalReplicationAuthorizer {
+    pub(crate) fn from_storage(
+        device_client: DeviceClient,
+        databases: Arc<DatabaseRuntime>,
+    ) -> Self {
+        Self::new(move |endpoint| {
+            let device_client = device_client.clone();
+            let databases = Arc::clone(&databases);
+            async move {
+                let identity = device_client.endpoint_identity(endpoint).await?;
+                let selections = databases
+                    .selections()
+                    .list_device(identity.device_id)
+                    .map_err(|_| "Storage Selection catalog is unavailable".to_owned())?;
+                let mut resources = Vec::with_capacity(selections.len());
+                for selection in selections {
+                    let scope = ResourceNamespace {
+                        user_id: selection.user_id.to_string(),
+                        application_id: selection.application_id,
+                    };
+                    if databases
+                        .get(&scope, selection.resource_id)
+                        .map_err(|_| "Storage Resource catalog is unavailable".to_owned())?
+                        .is_some()
+                    {
+                        resources.push(ReplicaResource {
+                            owner_subject: scope.user_id,
+                            application_id: selection.application_id.to_string(),
+                            kind: "sql".into(),
+                            resource_id: selection.resource_id.to_string(),
+                        });
+                    }
+                }
+                Ok(DeviceReplicationPolicy {
+                    device_id: identity.device_id,
+                    endpoint_id: endpoint,
+                    state: DeviceState::Approved,
+                    admin_allowed: identity.admin_allowed,
+                    resources,
+                })
+            }
+        })
+    }
+
     pub(crate) fn new<F, U>(resolve: F) -> Self
     where
         F: Fn(EndpointId) -> U + Send + Sync + 'static,
@@ -94,6 +141,21 @@ impl LocalReplicationAuthorizer {
             return Err("Device replication policy denied".into());
         }
         Ok(policy)
+    }
+}
+
+struct ResourceNamespace {
+    user_id: String,
+    application_id: Id,
+}
+
+impl StorageNamespace for ResourceNamespace {
+    fn user_sub(&self) -> &str {
+        &self.user_id
+    }
+
+    fn application_id(&self) -> Id {
+        self.application_id
     }
 }
 

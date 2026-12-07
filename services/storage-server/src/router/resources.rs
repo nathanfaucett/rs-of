@@ -51,8 +51,8 @@ pub(super) struct ResourceState {
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct StorageNamespace {
-    user_sub: String,
-    application_id: Id,
+    pub(super) user_sub: String,
+    pub(super) application_id: Id,
 }
 
 impl of_model::storage::namespace::StorageNamespace for StorageNamespace {
@@ -124,6 +124,15 @@ pub fn resource_router(
     };
     let mut router = Router::new()
         .route("/storage/catalog/resources", get(list_storage_inventory))
+        .route(
+            "/storage/sql-selections",
+            get(super::selections::list_sql_selections)
+                .put(super::selections::create_sql_selection),
+        )
+        .route(
+            "/storage/sql-selections/{device_id}/{user_id}/{application_id}/{resource_id}",
+            axum::routing::delete(super::selections::delete_sql_selection),
+        )
         .route("/storage/kv/create", post(kv::create_kv))
         .route("/storage/kv", get(kv::list_kv))
         .route("/storage/kv/{id}", get(kv::get_kv).delete(kv::delete_kv))

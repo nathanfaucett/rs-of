@@ -59,7 +59,7 @@
             });
             adminAllowed = allowed;
             statusMessage =
-                "Device restriction updated. This does not grant Resource access. Native Resource Selection is pending.";
+                "Device restriction updated. This does not grant Resource access or confirm Replica readiness.";
         } catch (cause) {
             error = managementPolicyError(
                 cause,
@@ -75,8 +75,9 @@
     <div class="flex flex-col gap-3">
         <p>
             Device administration requires the exact Management permission.
-            Device approval and restriction do not grant Resource access. Native
-            Resource Selection is pending.
+            Device approval and restriction do not grant Resource access. SQL
+            Selection controls desired placement. Replica readiness is separate
+            and is not implied by this policy.
         </p>
         <Field label="Device">
             {#snippet children({

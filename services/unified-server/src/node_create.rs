@@ -14,6 +14,8 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use utoipa::ToSchema;
 
+use storage_server::StorageRuntime;
+
 use crate::{
     node_runtime::{CreateRecord, NodeRuntime},
     node_setup::{Choice, Descriptor, LoginClient, NodeSetup},
@@ -35,6 +37,7 @@ struct CreateState {
     record: Option<CreateRecord>,
     active: Option<CancellationToken>,
     router: Option<Router>,
+    storage_runtime: Option<StorageRuntime>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -74,6 +77,7 @@ impl NodeCreate {
                     record,
                     active: None,
                     router: None,
+                    storage_runtime: None,
                 })),
             },
             receiver,
@@ -146,6 +150,9 @@ impl NodeCreate {
                 }
             }
         }
+        if let Some(storage) = self.state.lock().await.storage_runtime.take() {
+            storage.shutdown().await?;
+        }
         Ok(())
     }
 
@@ -161,9 +168,10 @@ impl NodeCreate {
             .read(RECORD)
             .await?
             .ok_or_else(|| io::Error::other("Node Create record is missing"))?;
-        let router = runtime
+        let (router, mut storage) = runtime
             .build(&mut record, password, cancelled, shutdown)
             .await?;
+        storage.start_background_tasks()?;
         let mut state = self.state.lock().await;
         if cancelled.is_cancelled() || shutdown.is_cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
@@ -174,6 +182,7 @@ impl NodeCreate {
         self.node.retire(Choice::Create)?;
         let client_id = record.login.to_string();
         state.router = Some(router);
+        state.storage_runtime = Some(storage);
         state.active = None;
         state.record = Some(record);
         self.node.publish(Descriptor::Ready {

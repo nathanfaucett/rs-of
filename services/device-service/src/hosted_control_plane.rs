@@ -497,6 +497,7 @@ impl HostedControlPlane {
             Ok(DeviceEndpointIdentity {
                 device_id: device.id,
                 endpoint_id: endpoint_id.to_owned(),
+                admin_allowed: device.admin_allowed,
             })
         }
         #[cfg(not(feature = "ofdb"))]

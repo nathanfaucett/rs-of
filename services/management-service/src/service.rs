@@ -563,6 +563,7 @@ mod tests {
             .expect("list Management grants");
         for action in crate::INITIAL_ADMINISTRATOR_ACTIONS.iter().copied().chain([
             IdentityAction::StorageCatalogRead,
+            IdentityAction::StorageSelectionManage,
             IdentityAction::ClientsRead,
             IdentityAction::ClientsCreate,
             IdentityAction::ClientsUpdate,
@@ -574,6 +575,14 @@ mod tests {
                 action.permission()
             );
         }
+        let selection = PermissionEvaluationRequest {
+            request_id: Id::now_v7(),
+            subject: PermissionSubject::User { id: administrator },
+            action: IdentityAction::StorageSelectionManage,
+            target: PermissionTarget::Installation {
+                resource: IdentityResource::StorageCatalog,
+            },
+        };
         assert!(
             service
                 .evaluate_permission(&PermissionEvaluationRequest {
@@ -586,6 +595,12 @@ mod tests {
                 })
                 .await
                 .expect("Storage inventory policy evaluation")
+        );
+        assert!(
+            service
+                .evaluate_permission(&selection)
+                .await
+                .expect("Selection policy")
         );
         let read = PermissionEvaluationRequest {
             request_id: Id::now_v7(),
@@ -618,11 +633,31 @@ mod tests {
             .remove_permission_from_role(management, roles[0].id, inventory_grant.id)
             .await
             .expect("revoke Storage inventory permission");
+        assert!(
+            service
+                .evaluate_permission(&selection)
+                .await
+                .expect("Selection remains independent of inventory read")
+        );
+        let selection_grant = grants
+            .iter()
+            .find(|grant| grant.name == IdentityAction::StorageSelectionManage.permission())
+            .expect("Storage Selection grant");
+        service
+            .remove_permission_from_role(management, roles[0].id, selection_grant.id)
+            .await
+            .expect("revoke Storage Selection permission");
         for _ in 0..2 {
             crate::ofdb::provision_initial_operator(&client, administrator, management)
                 .await
                 .expect("setup retry does not restore revoked policy");
         }
+        assert!(
+            !service
+                .evaluate_permission(&selection)
+                .await
+                .expect("revoked Selection permission remains denied")
+        );
         assert!(
             !service
                 .evaluate_permission(&PermissionEvaluationRequest {

@@ -61,7 +61,7 @@ async fn check_storage_sync_introspection() {
             assert!(!managed_root.exists());
             runtime.replica_storage = device_service::ReplicaStorage::Managed(managed_root.clone());
         }
-        let router = runtime
+        let (router, storage_runtime) = runtime
             .build(&mut record, password, &shutdown, &shutdown)
             .await
             .expect("start Create runtime");
@@ -96,6 +96,10 @@ async fn check_storage_sync_introspection() {
             introspect(&router, &storage, &device).await.0,
             StatusCode::UNAUTHORIZED
         );
+        storage_runtime
+            .shutdown()
+            .await
+            .expect("stop Create Storage runtime");
     }
     shutdown.cancel();
 }

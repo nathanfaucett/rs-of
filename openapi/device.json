@@ -47,6 +47,10 @@
       },
       "DeviceEndpointIdentity": {
         "properties": {
+          "adminAllowed": {
+            "description": "Current Device policy permits Storage replication.",
+            "type": "boolean"
+          },
           "deviceId": {
             "description": "Device record ID, not an endpoint public key.",
             "type": "string"
@@ -56,7 +60,7 @@
             "type": "string"
           }
         },
-        "required": ["deviceId", "endpointId"],
+        "required": ["deviceId", "endpointId", "adminAllowed"],
         "type": "object"
       },
       "DeviceEnrollment": {

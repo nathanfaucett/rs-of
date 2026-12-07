@@ -22,6 +22,7 @@ use crate::{
     data_protocol::DataProtocolHandler,
     device_client::DeviceClient,
     idp_client::IdpClient,
+    local_replication_authorizer::LocalReplicationAuthorizer,
     replication_runtime::StorageReplicationRuntime,
     router::{openapi_router::openapi_router, resources::resource_router, state::RouterState},
 };
@@ -308,6 +309,39 @@ pub fn build_shared_http_runtime(
     )
 }
 
+/// Builds shared HTTP Storage with an active native Storage replication endpoint.
+///
+/// # Errors
+/// Returns an error if the Device client is missing or Storage cannot open its retained state.
+pub fn build_shared_http_runtime_with_server(
+    state: RouterState,
+    data_dir: &Path,
+    replica_root: &Path,
+    api_prefix: &str,
+    database: &EmbeddedDatabase,
+    server: Server,
+    cancellation_token: CancellationToken,
+) -> io::Result<StorageRuntime> {
+    if state.device_client.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "native Storage replication requires a Device client",
+        ));
+    }
+    let endpoint = server.endpoint().id();
+    build_runtime_inner(
+        state,
+        data_dir,
+        replica_root,
+        api_prefix,
+        "",
+        Some(server),
+        Some(endpoint),
+        cancellation_token,
+        Some((&database.storage, database.client())),
+    )
+}
+
 fn build_runtime_inner(
     state: RouterState,
     data_dir: &Path,
@@ -349,15 +383,15 @@ fn build_runtime_inner(
         .transpose()
         .map_err(io::Error::other)?;
 
-    let replication = match (
-        server,
-        state.local_replication_authorizer.clone(),
-        file_systems.clone(),
-    ) {
+    let authorizer = state.device_client.clone().map(|device_client| {
+        LocalReplicationAuthorizer::from_storage(device_client, Arc::clone(&databases))
+    });
+    let replication = match (server, authorizer, file_systems.clone()) {
         (Some(server), Some(authorizer), Some(file_systems)) => {
             Some(StorageReplicationRuntime::start(
                 server,
                 authorizer,
+                state.device_client.clone(),
                 Arc::clone(&databases),
                 file_systems,
                 cancellation_token.clone(),

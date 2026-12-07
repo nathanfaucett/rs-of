@@ -68,7 +68,7 @@ impl NodeRuntime {
         password: Option<&str>,
         cancelled: &CancellationToken,
         shutdown: &CancellationToken,
-    ) -> io::Result<Router> {
+    ) -> io::Result<(Router, storage_server::StorageRuntime)> {
         let replica_root = self
             .replica_storage
             .prepare(password.is_some() && record.device.is_none())?;
@@ -170,11 +170,14 @@ impl NodeRuntime {
             return Err(io::Error::other("Node Device administration is restricted"));
         }
 
-        let network = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .secret_key(secret.clone())
-            .bind()
-            .await
-            .map_err(io::Error::other)?;
+        let server = iroh_chain::Server::bind_with_secret_key(
+            iroh::endpoint::presets::Minimal,
+            secret.clone(),
+            iroh_chain::EndpointIdStore::new(),
+        )
+        .await
+        .map_err(io::Error::other)?;
+        let network = server.endpoint().clone();
         let plane = Arc::new(
             HostedControlPlane::new_with_services(&idp_base, &storage_base, &idp_base)
                 .and_then(|plane| {
@@ -239,15 +242,16 @@ impl NodeRuntime {
                 .map_err(io::Error::other)?
                 .with_http_client(self.client.clone()),
             );
-        let storage = storage_server::build_shared_http_runtime(
+        let mut storage = storage_server::build_shared_http_runtime_with_server(
             storage,
             Path::new(&self.root),
             replica_root,
             "/storage",
-            endpoint,
             &self.database,
+            server,
             shutdown.child_token(),
         )?;
+        storage.set_policy_changes(self.database.database.sync_changes()?);
         let ui = server_common::setup_origin(&self.ui)?;
         let pm = server_common::setup_origin(&self.pm)?;
         let cors = |origins: Vec<HeaderValue>| {
@@ -257,11 +261,14 @@ impl NodeRuntime {
                 .allow_headers(Any)
                 .allow_private_network(true)
         };
-        Ok(compose_router(
-            idp.layer(cors(vec![ui.clone(), pm.clone()])),
-            management.layer(cors(vec![ui.clone()])),
-            device.layer(cors(vec![ui.clone()])),
-            storage.router().layer(cors(vec![ui, pm])),
+        Ok((
+            compose_router(
+                idp.layer(cors(vec![ui.clone(), pm.clone()])),
+                management.layer(cors(vec![ui.clone()])),
+                device.layer(cors(vec![ui.clone()])),
+                storage.router().layer(cors(vec![ui, pm])),
+            ),
+            storage,
         ))
     }
 }

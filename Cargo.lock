@@ -8526,6 +8526,7 @@ dependencies = [
  "idp-server",
  "idp-service",
  "iroh",
+ "iroh-chain",
  "management-server",
  "management-service",
  "of-db",

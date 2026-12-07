@@ -17,6 +17,9 @@ use super::resources::{
 };
 use super::routes::health::{__path_health, health};
 use super::routes::version::{__path_version, version};
+use super::selections::{
+    __path_create_sql_selection, __path_delete_sql_selection, __path_list_sql_selections,
+};
 use super::storage_socket::__path_upgrade_socket;
 use of_model::server::storage::residency::{ResidencyMode, ResourceResidency};
 use of_model::server::storage::resources::{
@@ -32,6 +35,9 @@ use of_model::server::storage::resources::{
         execute_sql,
         list_databases,
         list_storage_inventory,
+        create_sql_selection,
+        list_sql_selections,
+        delete_sql_selection,
         get_database,
         get_database_by_creation_key,
         delete_database,
@@ -55,6 +61,8 @@ use of_model::server::storage::resources::{
         StorageInventoryResponse,
         FileSystemResourceResponse,
         FileSystemDetailResponse,
+        of_model::server::storage::selection::SqlSelection,
+        of_model::server::storage::selection::SqlSelectionListResponse,
         ResidencyMode,
         ResourceResidency
     )),
@@ -212,6 +220,8 @@ mod tests {
             "/storage/databases",
             "/storage/databases/{database_id}",
             "/storage/catalog/resources",
+            "/storage/sql-selections",
+            "/storage/sql-selections/{device_id}/{user_id}/{application_id}/{resource_id}",
             "/storage/kv/create",
             "/storage/kv",
             "/storage/kv/{id}",

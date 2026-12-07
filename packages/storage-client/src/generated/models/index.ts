@@ -19,6 +19,8 @@ export * from './ResourceResidency.js';
 export * from './SqlRequest.js';
 export * from './SqlResponse.js';
 export * from './SqlResult.js';
+export * from './SqlSelection.js';
+export * from './SqlSelectionListResponse.js';
 export * from './SqlStatement.js';
 export * from './SqlValue.js';
 export * from './SqlValueOneOf.js';

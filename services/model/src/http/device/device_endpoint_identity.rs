@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceEndpointIdentity {
+    /// Current Device policy permits Storage replication.
+    #[serde(rename = "adminAllowed")]
+    pub admin_allowed: bool,
     /// Device record ID, not an endpoint public key.
     #[serde(rename = "deviceId")]
     pub device_id: String,
@@ -24,8 +27,9 @@ pub struct DeviceEndpointIdentity {
 
 impl DeviceEndpointIdentity {
     #[must_use]
-    pub const fn new(device_id: String, endpoint_id: String) -> Self {
+    pub const fn new(admin_allowed: bool, device_id: String, endpoint_id: String) -> Self {
         Self {
+            admin_allowed,
             device_id,
             endpoint_id,
         }

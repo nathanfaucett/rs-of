@@ -22,7 +22,7 @@ Preserve owner protocol integrity, atomic apply, earlier valid progress, actiona
 
 Selection starts as desired replication state and never changes the Resource namespace. Deselection and managed local cleanup are not logical Resource deletion. Tombstones prevent deleted state from returning when stale peers reconnect.
 
-Device revocation prevents later authorized work when learned. It does not transfer Resource ownership, guarantee immediate global blocking, or remotely erase existing copies. Device owner/transfer and Device-owned Selection contracts are removed. Storage-owned Selection and native shared-Replica qualification are pending.
+Device revocation prevents later authorized work when learned. It does not transfer Resource ownership, guarantee immediate global blocking, or remotely erase existing copies. Device owner/transfer and Device-owned Selection contracts are removed. Storage-owned SQL Selection checks Management permission, approved Device configuration, and exact Resource namespace independently. Focused tests cover CRUD authorization, connected-peer multi-User replication, and forged handshake claims; offline convergence and complete revocation remain unqualified.
 
 ## ofdb and transport boundaries
 
@@ -32,4 +32,4 @@ Filesystem metadata completion is not proof of Full-content backup. Passthrough 
 
 ## Evidence boundary
 
-Focused tests do not qualify WAN behavior, real OS credential stores, rendered applications, every crash point, or multi-User shared Devices. GitHub Actions records results for each tested commit. Do not present a past run as current evidence.
+Focused tests do not qualify WAN behavior, real OS credential stores, rendered applications, every crash point, offline convergence, or complete revocation. Ticket 07 tests cover connected-peer SQL for multiple Users on one Device only. GitHub Actions records results for each tested commit. Do not present a past run as current evidence.

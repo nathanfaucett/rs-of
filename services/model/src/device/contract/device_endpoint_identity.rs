@@ -15,4 +15,7 @@ pub struct DeviceEndpointIdentity {
 
     /// Canonical Iroh endpoint public key.
     pub endpoint_id: String,
+
+    /// Current Device policy permits Storage replication.
+    pub admin_allowed: bool,
 }

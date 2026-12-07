@@ -1,6 +1,6 @@
 # Storage synchronization
 
-Storage has low-level native and WebSocket synchronization code. This source-checked summary is not a current end-to-end pass claim. Device-owned Selection is removed; Storage-owned Selection is pending, so native shared-Replica synchronization is not qualified.
+Storage has native and WebSocket synchronization code. Focused ticket 07 tests cover Storage-owned SQL Selection and connected-peer multi-User replication; this is not a broad end-to-end pass claim. Offline convergence, complete revocation, and KV/filesystem Selection are not qualified here.
 
 ## Current source behavior
 
@@ -16,7 +16,7 @@ Staging is transient work, not a Resource or a second Replica. Storage creates n
 
 Policy invalidation fences both directions. Execution checks protect later reads, sends, receives, and applies on existing connections. See [native replication lifecycle](../../storage-server/REPLICATION.md).
 
-The Device API does not manage Resource Selection. Storage-owned Selection is pending; the current Device contract does not define native Resource placement. Management authorization does not grant Resource access, and Device approval does not select a Resource.
+The Device API does not manage Resource Selection. Storage owns SQL Selection and checks the exact Resource namespace plus Management and Device policy. The current Device contract does not define native Resource placement. Management authorization does not grant Resource access, and Device approval does not select a Resource.
 
 ### WebSocket SQL synchronization
 
@@ -28,7 +28,7 @@ Attach and backend session IDs are generated for the session. They are not durab
 
 A caller that needs first-upload admission must send `FirstUpload(AttachRequest)` (Postcard variant 7) instead of the ordinary `AttachRequest` after the v1 Hello. It uses the same request fields, Bidirectional direction, Resource checks, and `AttachResponse`. This does not change the v1 frame header, CRC, or SQL v7 `OwnerMessage` payloads. An ordinary attach keeps its established-replica behavior. Do not fall back to it if first upload fails or the server does not support the intent.
 
-First upload accepts only a destination with no retained history; dropped schemas count as history. The SQL responder exchanges with a private empty database, not the live Resource. Publish rechecks the destination and installs the staged history in one database transaction. It rechecks authorization under the actual native writer lock just before commit. The final check verifies current IdP authority using only cached service credentials. It does not query Device Selection. The owner also rechecks the original Replica location. Revocation, expiry, a 30-second authorization deadline, or loss of the Replica location rolls back publish and returns `Abort(Unauthorized)`. The server sends `FirstUploadPublished` (Postcard variant 8, no fields) only after commit. Neither `AttachResponse` nor SQL v7 completion confirms publish. `Abort(DestinationHasHistory)` (Postcard bytes `04 04`) means the destination already had history at admission or at publish. A transaction conflict or other failure can also abort without publishing.
+First upload accepts only a destination with no retained history; dropped schemas count as history. The SQL responder exchanges with a private empty database, not the live Resource. Publish rechecks the destination and installs the staged history in one database transaction. It rechecks authorization under the actual native writer lock just before commit. The final check verifies current IdP authority using only cached service credentials; it does not query Device Selection. The Storage native peer authorizer separately resolves current Device identity and exact SQL Selection on both peers. The owner also rechecks the original Replica location. Revocation, expiry, a 30-second authorization deadline, or loss of the Replica location rolls back publish and returns `Abort(Unauthorized)`. The server sends `FirstUploadPublished` (Postcard variant 8, no fields) only after commit. Neither `AttachResponse` nor SQL v7 completion confirms publish. `Abort(DestinationHasHistory)` (Postcard bytes `04 04`) means the destination already had history at admission or at publish. A transaction conflict or other failure can also abort without publishing.
 
 Retry on the same Resource with the same intent if the connection fails before publish. If the commit may have succeeded but the receipt was lost, another first upload fails closed when it finds that history. This protocol cannot distinguish a prior successful upload from independent history. Do not infer an established binding from this rejection.
 
@@ -50,7 +50,7 @@ The generated Rust Storage API client contains the HTTP APIs and models. TypeScr
 
 In the accepted target, an Installation Device may hold authorized replicas for multiple Users and Applications. Resource Selection is desired Device replication state; Storage still enforces each Resource's `(User subject, Application)` namespace. Device revocation does not transfer Resource ownership or remotely erase copies.
 
-Device owner/transfer and Device-owned Selection contracts are removed. Storage-owned Selection and native multi-Device qualification are pending. See [target architecture](../../../docs/architecture.md).
+Device owner/transfer and Device-owned Selection contracts are removed. Storage-owned SQL Selection and connected-peer multi-User replication have focused coverage. KV and filesystem Selection, offline convergence, and complete revocation are not qualified. See [target architecture](../../../docs/architecture.md).
 
 Services consume only `ofdb-sql`/`ofdb-kv` in the target: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Transport adapters must not import internal engine or redb crates. Current dependencies are not fully migrated.
 

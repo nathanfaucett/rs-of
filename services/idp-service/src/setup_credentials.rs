@@ -74,6 +74,7 @@ impl SetupRelationship {
                 STORAGE_DEVICE_CLIENT_NAME,
                 &[
                     "management.device.list",
+                    "management.device.lookup",
                     "management.replication.read",
                     "management.replication.admit",
                 ],
