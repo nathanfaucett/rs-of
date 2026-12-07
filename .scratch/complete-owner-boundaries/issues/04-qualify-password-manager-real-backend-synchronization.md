@@ -5,6 +5,7 @@
 **Blocked by:** 03 — Use one unversioned Password Manager format.
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
 - [x] The test starts the real owner composition and completes setup and sign-in through public operations and the real application.
 - [x] First upload is proven by remote authorized reads and persistence inspection, not by attachment or sync-status notices.

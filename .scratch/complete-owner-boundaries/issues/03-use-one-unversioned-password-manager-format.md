@@ -5,6 +5,7 @@
 **Blocked by:** None (can start immediately).
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
 - [x] `password-manager` is the only local database name and Storage creation key used by the application.
 - [x] Creating, unlocking, editing, locking, backing up, restoring, and reopening a current encrypted vault works without identity or a Sync Server.
