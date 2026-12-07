@@ -14,24 +14,24 @@
 
 import * as runtime from '../runtime.js';
 import {
-    type SqlSelection,
-    SqlSelectionFromJSON,
-    SqlSelectionToJSON,
-} from '../models/SqlSelection.js';
+    type Selection,
+    SelectionFromJSON,
+    SelectionToJSON,
+} from '../models/Selection.js';
 import {
-    type SqlSelectionListResponse,
-    SqlSelectionListResponseFromJSON,
-    SqlSelectionListResponseToJSON,
-} from '../models/SqlSelectionListResponse.js';
+    type SelectionListResponse,
+    SelectionListResponseFromJSON,
+    SelectionListResponseToJSON,
+} from '../models/SelectionListResponse.js';
 
-export interface CreateSqlSelectionRequest {
+export interface CreateSelectionRequest {
     /**
      * 
      */
-    sqlSelection: SqlSelection;
+    selection: Selection;
 }
 
-export interface DeleteSqlSelectionRequest {
+export interface DeleteSelectionRequest {
     /**
      * Approved Device record ID
      */
@@ -45,12 +45,16 @@ export interface DeleteSqlSelectionRequest {
      */
     applicationId: string;
     /**
-     * SQL Resource ID
+     * SQL or KV Resource kind
+     */
+    resourceKind: string;
+    /**
+     * Exact Resource ID
      */
     resourceId: string;
 }
 
-export interface ListSqlSelectionsRequest {
+export interface ListSelectionsRequest {
     /**
      * 
      */
@@ -73,62 +77,64 @@ export interface ListSqlSelectionsRequest {
  */
 export interface SelectionsApiInterface {
     /**
-     * Creates request options for createSqlSelection without sending the request
-     * @param {SqlSelection} sqlSelection 
+     * Creates request options for createSelection without sending the request
+     * @param {Selection} selection 
      * @throws {RequiredError}
      * @memberof SelectionsApiInterface
      */
-    createSqlSelectionRequestOpts(requestParameters: CreateSqlSelectionRequest): Promise<runtime.RequestOpts>;
+    createSelectionRequestOpts(requestParameters: CreateSelectionRequest): Promise<runtime.RequestOpts>;
 
     /**
      * 
-     * @param {SqlSelection} sqlSelection 
+     * @param {Selection} selection 
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof SelectionsApiInterface
      */
-    createSqlSelectionRaw(requestParameters: CreateSqlSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+    createSelectionRaw(requestParameters: CreateSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
      */
-    createSqlSelection(requestParameters: CreateSqlSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+    createSelection(requestParameters: CreateSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
     /**
-     * Creates request options for deleteSqlSelection without sending the request
+     * Creates request options for deleteSelection without sending the request
      * @param {string} deviceId Approved Device record ID
      * @param {string} userId Exact Resource owner subject
      * @param {string} applicationId Exact Application namespace
-     * @param {string} resourceId SQL Resource ID
+     * @param {string} resourceKind SQL or KV Resource kind
+     * @param {string} resourceId Exact Resource ID
      * @throws {RequiredError}
      * @memberof SelectionsApiInterface
      */
-    deleteSqlSelectionRequestOpts(requestParameters: DeleteSqlSelectionRequest): Promise<runtime.RequestOpts>;
+    deleteSelectionRequestOpts(requestParameters: DeleteSelectionRequest): Promise<runtime.RequestOpts>;
 
     /**
      * 
      * @param {string} deviceId Approved Device record ID
      * @param {string} userId Exact Resource owner subject
      * @param {string} applicationId Exact Application namespace
-     * @param {string} resourceId SQL Resource ID
+     * @param {string} resourceKind SQL or KV Resource kind
+     * @param {string} resourceId Exact Resource ID
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof SelectionsApiInterface
      */
-    deleteSqlSelectionRaw(requestParameters: DeleteSqlSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+    deleteSelectionRaw(requestParameters: DeleteSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
      */
-    deleteSqlSelection(requestParameters: DeleteSqlSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+    deleteSelection(requestParameters: DeleteSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
     /**
-     * Creates request options for listSqlSelections without sending the request
+     * Creates request options for listSelections without sending the request
      * @param {string} deviceId 
      * @param {string} userId 
      * @param {string} applicationId 
      * @throws {RequiredError}
      * @memberof SelectionsApiInterface
      */
-    listSqlSelectionsRequestOpts(requestParameters: ListSqlSelectionsRequest): Promise<runtime.RequestOpts>;
+    listSelectionsRequestOpts(requestParameters: ListSelectionsRequest): Promise<runtime.RequestOpts>;
 
     /**
      * 
@@ -139,11 +145,11 @@ export interface SelectionsApiInterface {
      * @throws {RequiredError}
      * @memberof SelectionsApiInterface
      */
-    listSqlSelectionsRaw(requestParameters: ListSqlSelectionsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<SqlSelectionListResponse>>;
+    listSelectionsRaw(requestParameters: ListSelectionsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<SelectionListResponse>>;
 
     /**
      */
-    listSqlSelections(requestParameters: ListSqlSelectionsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<SqlSelectionListResponse>;
+    listSelections(requestParameters: ListSelectionsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<SelectionListResponse>;
 
 }
 
@@ -153,13 +159,13 @@ export interface SelectionsApiInterface {
 export class SelectionsApi extends runtime.BaseAPI implements SelectionsApiInterface {
 
     /**
-     * Creates request options for createSqlSelection without sending the request
+     * Creates request options for createSelection without sending the request
      */
-    async createSqlSelectionRequestOpts(requestParameters: CreateSqlSelectionRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['sqlSelection'] == null) {
+    async createSelectionRequestOpts(requestParameters: CreateSelectionRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['selection'] == null) {
             throw new runtime.RequiredError(
-                'sqlSelection',
-                'Required parameter "sqlSelection" was null or undefined when calling createSqlSelection().'
+                'selection',
+                'Required parameter "selection" was null or undefined when calling createSelection().'
             );
         }
 
@@ -178,21 +184,21 @@ export class SelectionsApi extends runtime.BaseAPI implements SelectionsApiInter
             }
         }
 
-        let urlPath = `/sql-selections`;
+        let urlPath = `/selections`;
 
         return {
             path: urlPath,
             method: 'PUT',
             headers: headerParameters,
             query: queryParameters,
-            body: SqlSelectionToJSON(requestParameters['sqlSelection']),
+            body: SelectionToJSON(requestParameters['selection']),
         };
     }
 
     /**
      */
-    async createSqlSelectionRaw(requestParameters: CreateSqlSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
-        const requestOptions = await this.createSqlSelectionRequestOpts(requestParameters);
+    async createSelectionRaw(requestParameters: CreateSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        const requestOptions = await this.createSelectionRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
         return new runtime.VoidApiResponse(response);
@@ -200,39 +206,46 @@ export class SelectionsApi extends runtime.BaseAPI implements SelectionsApiInter
 
     /**
      */
-    async createSqlSelection(requestParameters: CreateSqlSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.createSqlSelectionRaw(requestParameters, initOverrides);
+    async createSelection(requestParameters: CreateSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.createSelectionRaw(requestParameters, initOverrides);
     }
 
     /**
-     * Creates request options for deleteSqlSelection without sending the request
+     * Creates request options for deleteSelection without sending the request
      */
-    async deleteSqlSelectionRequestOpts(requestParameters: DeleteSqlSelectionRequest): Promise<runtime.RequestOpts> {
+    async deleteSelectionRequestOpts(requestParameters: DeleteSelectionRequest): Promise<runtime.RequestOpts> {
         if (requestParameters['deviceId'] == null) {
             throw new runtime.RequiredError(
                 'deviceId',
-                'Required parameter "deviceId" was null or undefined when calling deleteSqlSelection().'
+                'Required parameter "deviceId" was null or undefined when calling deleteSelection().'
             );
         }
 
         if (requestParameters['userId'] == null) {
             throw new runtime.RequiredError(
                 'userId',
-                'Required parameter "userId" was null or undefined when calling deleteSqlSelection().'
+                'Required parameter "userId" was null or undefined when calling deleteSelection().'
             );
         }
 
         if (requestParameters['applicationId'] == null) {
             throw new runtime.RequiredError(
                 'applicationId',
-                'Required parameter "applicationId" was null or undefined when calling deleteSqlSelection().'
+                'Required parameter "applicationId" was null or undefined when calling deleteSelection().'
+            );
+        }
+
+        if (requestParameters['resourceKind'] == null) {
+            throw new runtime.RequiredError(
+                'resourceKind',
+                'Required parameter "resourceKind" was null or undefined when calling deleteSelection().'
             );
         }
 
         if (requestParameters['resourceId'] == null) {
             throw new runtime.RequiredError(
                 'resourceId',
-                'Required parameter "resourceId" was null or undefined when calling deleteSqlSelection().'
+                'Required parameter "resourceId" was null or undefined when calling deleteSelection().'
             );
         }
 
@@ -249,10 +262,11 @@ export class SelectionsApi extends runtime.BaseAPI implements SelectionsApiInter
             }
         }
 
-        let urlPath = `/sql-selections/{device_id}/{user_id}/{application_id}/{resource_id}`;
+        let urlPath = `/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}`;
         urlPath = urlPath.replace('{device_id}', encodeURIComponent(String(requestParameters['deviceId'])));
         urlPath = urlPath.replace('{user_id}', encodeURIComponent(String(requestParameters['userId'])));
         urlPath = urlPath.replace('{application_id}', encodeURIComponent(String(requestParameters['applicationId'])));
+        urlPath = urlPath.replace('{resource_kind}', encodeURIComponent(String(requestParameters['resourceKind'])));
         urlPath = urlPath.replace('{resource_id}', encodeURIComponent(String(requestParameters['resourceId'])));
 
         return {
@@ -265,8 +279,8 @@ export class SelectionsApi extends runtime.BaseAPI implements SelectionsApiInter
 
     /**
      */
-    async deleteSqlSelectionRaw(requestParameters: DeleteSqlSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
-        const requestOptions = await this.deleteSqlSelectionRequestOpts(requestParameters);
+    async deleteSelectionRaw(requestParameters: DeleteSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        const requestOptions = await this.deleteSelectionRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
         return new runtime.VoidApiResponse(response);
@@ -274,32 +288,32 @@ export class SelectionsApi extends runtime.BaseAPI implements SelectionsApiInter
 
     /**
      */
-    async deleteSqlSelection(requestParameters: DeleteSqlSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.deleteSqlSelectionRaw(requestParameters, initOverrides);
+    async deleteSelection(requestParameters: DeleteSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.deleteSelectionRaw(requestParameters, initOverrides);
     }
 
     /**
-     * Creates request options for listSqlSelections without sending the request
+     * Creates request options for listSelections without sending the request
      */
-    async listSqlSelectionsRequestOpts(requestParameters: ListSqlSelectionsRequest): Promise<runtime.RequestOpts> {
+    async listSelectionsRequestOpts(requestParameters: ListSelectionsRequest): Promise<runtime.RequestOpts> {
         if (requestParameters['deviceId'] == null) {
             throw new runtime.RequiredError(
                 'deviceId',
-                'Required parameter "deviceId" was null or undefined when calling listSqlSelections().'
+                'Required parameter "deviceId" was null or undefined when calling listSelections().'
             );
         }
 
         if (requestParameters['userId'] == null) {
             throw new runtime.RequiredError(
                 'userId',
-                'Required parameter "userId" was null or undefined when calling listSqlSelections().'
+                'Required parameter "userId" was null or undefined when calling listSelections().'
             );
         }
 
         if (requestParameters['applicationId'] == null) {
             throw new runtime.RequiredError(
                 'applicationId',
-                'Required parameter "applicationId" was null or undefined when calling listSqlSelections().'
+                'Required parameter "applicationId" was null or undefined when calling listSelections().'
             );
         }
 
@@ -328,7 +342,7 @@ export class SelectionsApi extends runtime.BaseAPI implements SelectionsApiInter
             }
         }
 
-        let urlPath = `/sql-selections`;
+        let urlPath = `/selections`;
 
         return {
             path: urlPath,
@@ -340,17 +354,17 @@ export class SelectionsApi extends runtime.BaseAPI implements SelectionsApiInter
 
     /**
      */
-    async listSqlSelectionsRaw(requestParameters: ListSqlSelectionsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<SqlSelectionListResponse>> {
-        const requestOptions = await this.listSqlSelectionsRequestOpts(requestParameters);
+    async listSelectionsRaw(requestParameters: ListSelectionsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<SelectionListResponse>> {
+        const requestOptions = await this.listSelectionsRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => SqlSelectionListResponseFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => SelectionListResponseFromJSON(jsonValue));
     }
 
     /**
      */
-    async listSqlSelections(requestParameters: ListSqlSelectionsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<SqlSelectionListResponse> {
-        const response = await this.listSqlSelectionsRaw(requestParameters, initOverrides);
+    async listSelections(requestParameters: ListSelectionsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<SelectionListResponse> {
+        const response = await this.listSelectionsRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

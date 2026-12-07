@@ -12,37 +12,39 @@ use super::{ContentType, Error, configuration};
 use crate::{apis::ResponseContent, models};
 use serde::{Deserialize, Serialize, de::Error as _};
 
-/// struct for passing parameters to the method [`create_sql_selection`]
+/// struct for passing parameters to the method [`create_selection`]
 #[derive(Clone, Debug)]
-pub struct CreateSqlSelectionParams {
-    pub sql_selection: models::SqlSelection,
+pub struct CreateSelectionParams {
+    pub selection: models::Selection,
 }
 
-/// struct for passing parameters to the method [`delete_sql_selection`]
+/// struct for passing parameters to the method [`delete_selection`]
 #[derive(Clone, Debug)]
-pub struct DeleteSqlSelectionParams {
+pub struct DeleteSelectionParams {
     /// Approved Device record ID
     pub device_id: String,
     /// Exact Resource owner subject
     pub user_id: String,
     /// Exact Application namespace
     pub application_id: String,
-    /// SQL Resource ID
+    /// SQL or KV Resource kind
+    pub resource_kind: String,
+    /// Exact Resource ID
     pub resource_id: String,
 }
 
-/// struct for passing parameters to the method [`list_sql_selections`]
+/// struct for passing parameters to the method [`list_selections`]
 #[derive(Clone, Debug)]
-pub struct ListSqlSelectionsParams {
+pub struct ListSelectionsParams {
     pub device_id: String,
     pub user_id: String,
     pub application_id: String,
 }
 
-/// struct for typed errors of method [`create_sql_selection`]
+/// struct for typed errors of method [`create_selection`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum CreateSqlSelectionError {
+pub enum CreateSelectionError {
     Status400(),
     Status401(),
     Status403(),
@@ -51,10 +53,10 @@ pub enum CreateSqlSelectionError {
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`delete_sql_selection`]
+/// struct for typed errors of method [`delete_selection`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum DeleteSqlSelectionError {
+pub enum DeleteSelectionError {
     Status400(),
     Status401(),
     Status403(),
@@ -63,10 +65,10 @@ pub enum DeleteSqlSelectionError {
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`list_sql_selections`]
+/// struct for typed errors of method [`list_selections`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum ListSqlSelectionsError {
+pub enum ListSelectionsError {
     Status400(),
     Status401(),
     Status403(),
@@ -77,11 +79,11 @@ pub enum ListSqlSelectionsError {
 
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
-pub async fn create_sql_selection(
+pub async fn create_selection(
     configuration: &configuration::Configuration,
-    params: CreateSqlSelectionParams,
-) -> Result<(), Error<CreateSqlSelectionError>> {
-    let uri_str = format!("{}/sql-selections", configuration.base_path);
+    params: CreateSelectionParams,
+) -> Result<(), Error<CreateSelectionError>> {
+    let uri_str = format!("{}/selections", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -90,7 +92,7 @@ pub async fn create_sql_selection(
     if let Some(ref token) = configuration.bearer_access_token {
         req_builder = req_builder.bearer_auth(token.to_owned());
     }
-    req_builder = req_builder.json(&params.sql_selection);
+    req_builder = req_builder.json(&params.selection);
 
     let req = req_builder.build()?;
     configuration::check_request(&req, configuration.request_limit)?;
@@ -102,7 +104,7 @@ pub async fn create_sql_selection(
         Ok(())
     } else {
         let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-        let entity: Option<CreateSqlSelectionError> = serde_json::from_str(&content).ok();
+        let entity: Option<CreateSelectionError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,
@@ -113,16 +115,17 @@ pub async fn create_sql_selection(
 
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
-pub async fn delete_sql_selection(
+pub async fn delete_selection(
     configuration: &configuration::Configuration,
-    params: DeleteSqlSelectionParams,
-) -> Result<(), Error<DeleteSqlSelectionError>> {
+    params: DeleteSelectionParams,
+) -> Result<(), Error<DeleteSelectionError>> {
     let uri_str = format!(
-        "{}/sql-selections/{device_id}/{user_id}/{application_id}/{resource_id}",
+        "{}/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}",
         configuration.base_path,
         device_id = crate::apis::urlencode(params.device_id),
         user_id = crate::apis::urlencode(params.user_id),
         application_id = crate::apis::urlencode(params.application_id),
+        resource_kind = crate::apis::urlencode(params.resource_kind),
         resource_id = crate::apis::urlencode(params.resource_id)
     );
     let mut req_builder = configuration
@@ -146,7 +149,7 @@ pub async fn delete_sql_selection(
         Ok(())
     } else {
         let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-        let entity: Option<DeleteSqlSelectionError> = serde_json::from_str(&content).ok();
+        let entity: Option<DeleteSelectionError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,
@@ -157,11 +160,11 @@ pub async fn delete_sql_selection(
 
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
-pub async fn list_sql_selections(
+pub async fn list_selections(
     configuration: &configuration::Configuration,
-    params: ListSqlSelectionsParams,
-) -> Result<models::SqlSelectionListResponse, Error<ListSqlSelectionsError>> {
-    let uri_str = format!("{}/sql-selections", configuration.base_path);
+    params: ListSelectionsParams,
+) -> Result<models::SelectionListResponse, Error<ListSelectionsError>> {
+    let uri_str = format!("{}/selections", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
     req_builder = req_builder.query(&[("deviceId", params.device_id.as_str())]);
@@ -192,16 +195,16 @@ pub async fn list_sql_selections(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::SqlSelectionListResponse`",
+                "Received `text/plain` content type response that cannot be converted to `models::SelectionListResponse`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::SqlSelectionListResponse`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::SelectionListResponse`"
                 ))))
             }
         }
     } else {
-        let entity: Option<ListSqlSelectionsError> = serde_json::from_str(&content).ok();
+        let entity: Option<ListSelectionsError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,

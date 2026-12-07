@@ -14,14 +14,14 @@ use crate::http::storage_api as models;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SqlSelectionListResponse {
+pub struct SelectionListResponse {
     #[serde(rename = "items")]
-    pub items: Vec<models::SqlSelection>,
+    pub items: Vec<models::Selection>,
 }
 
-impl SqlSelectionListResponse {
+impl SelectionListResponse {
     #[must_use]
-    pub const fn new(items: Vec<models::SqlSelection>) -> Self {
+    pub const fn new(items: Vec<models::Selection>) -> Self {
         Self { items }
     }
 }

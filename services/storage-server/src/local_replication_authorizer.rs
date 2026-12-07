@@ -2,7 +2,9 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 use iroh::EndpointId;
 use of_model::{
-    device::contract::device_state::DeviceState, id::Id, storage::namespace::StorageNamespace,
+    device::contract::device_state::DeviceState,
+    id::Id,
+    storage::{namespace::StorageNamespace, resource_catalog::ResourceKind},
 };
 use storage_service::database_runtime::DatabaseRuntime;
 
@@ -58,15 +60,21 @@ impl LocalReplicationAuthorizer {
                         user_id: selection.user_id.to_string(),
                         application_id: selection.application_id,
                     };
-                    if databases
-                        .get(&scope, selection.resource_id)
-                        .map_err(|_| "Storage Resource catalog is unavailable".to_owned())?
-                        .is_some()
-                    {
+                    let available = match selection.resource_kind {
+                        ResourceKind::Sql => databases
+                            .get(&scope, selection.resource_id)
+                            .map(|resource| resource.is_some()),
+                        ResourceKind::Kv => databases
+                            .get_kv(&scope, selection.resource_id)
+                            .map(|resource| resource.is_some()),
+                        ResourceKind::FileSystem => continue,
+                    }
+                    .map_err(|_| "Storage Resource catalog is unavailable".to_owned())?;
+                    if available {
                         resources.push(ReplicaResource {
                             owner_subject: scope.user_id,
                             application_id: selection.application_id.to_string(),
-                            kind: "sql".into(),
+                            kind: selection.resource_kind.policy_kind().to_owned(),
                             resource_id: selection.resource_id.to_string(),
                         });
                     }

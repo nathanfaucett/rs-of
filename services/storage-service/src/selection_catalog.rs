@@ -2,8 +2,8 @@ use std::{fs, io, path::PathBuf};
 
 use of_model::{
     id::Id,
-    server::storage::selection::SqlSelection,
-    storage::{database_resource::DatabaseId, namespace::StorageNamespace},
+    server::storage::selection::Selection,
+    storage::{namespace::StorageNamespace, resource_catalog::ResourceKind},
 };
 use ofdb_sql::{Client, Database, QueryParams, Value, decode};
 use tokio::sync::watch;
@@ -11,6 +11,7 @@ use tokio::sync::watch;
 use crate::persistence::{error, run};
 
 const SCHEMA_SQL: &str = include_str!("selection_catalog_schema.sql");
+const SELECTABLE_KINDS: [ResourceKind; 2] = [ResourceKind::Sql, ResourceKind::Kv];
 
 pub struct SelectionCatalog {
     client: Client,
@@ -52,91 +53,45 @@ impl SelectionCatalog {
         &self,
         device_id: Id,
         scope: &S,
-    ) -> io::Result<Vec<SqlSelection>> {
+    ) -> io::Result<Vec<Selection>> {
         validate(device_id, scope)?;
-        let client = self.client.clone();
-        let owner = scope.user_sub().to_owned();
-        let application = scope.application_id();
-        run(async move {
-            let rows = client
-                .execute_sql(
-                    "SELECT device_id, owner_subject, application_id, resource_id FROM storage_sql_selections WHERE device_id = $1 AND owner_subject = $2 AND application_id = $3 AND selected = TRUE ORDER BY resource_id",
-                    Some(&QueryParams::Positional(vec![
-                        Value::Uuid(device_id),
-                        Value::Text(owner),
-                        Value::Uuid(application),
-                    ])),
-                )
-                .await
-                .map_err(error)?;
-            rows[0]
-                .rows
-                .iter()
-                .map(|row| {
-                    let device_id = decode(&row.values[0], "device_id").map_err(error)?;
-                    let user_id = decode::<String>(&row.values[1], "owner_subject")
-                        .map_err(error)?
-                        .parse()
-                        .map_err(error)?;
-                    let application_id = decode(&row.values[2], "application_id").map_err(error)?;
-                    let resource_id = decode(&row.values[3], "resource_id").map_err(error)?;
-                    Ok(SqlSelection {
-                        device_id,
-                        user_id,
-                        application_id,
-                        resource_id,
-                    })
-                })
-                .collect::<io::Result<Vec<_>>>()
-        })
+        let mut selections = Vec::new();
+        for kind in SELECTABLE_KINDS {
+            selections.extend(self.list_kind(device_id, scope, kind)?);
+        }
+        Ok(selections)
     }
 
-    pub fn list_device(&self, device_id: Id) -> io::Result<Vec<SqlSelection>> {
+    pub fn list_device(&self, device_id: Id) -> io::Result<Vec<Selection>> {
         if device_id.is_nil() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid Device ID",
             ));
         }
-        let client = self.client.clone();
-        run(async move {
-            let rows = client
-                .execute_sql(
-                    "SELECT device_id, owner_subject, application_id, resource_id FROM storage_sql_selections WHERE device_id = $1 AND selected = TRUE ORDER BY owner_subject, application_id, resource_id",
-                    Some(&QueryParams::Positional(vec![Value::Uuid(device_id)])),
-                )
-                .await
-                .map_err(error)?;
-            rows[0]
-                .rows
-                .iter()
-                .map(|row| {
-                    let device_id = decode(&row.values[0], "device_id").map_err(error)?;
-                    let user_id = decode::<String>(&row.values[1], "owner_subject")
-                        .map_err(error)?
-                        .parse()
-                        .map_err(error)?;
-                    let application_id = decode(&row.values[2], "application_id").map_err(error)?;
-                    let resource_id = decode(&row.values[3], "resource_id").map_err(error)?;
-                    Ok(SqlSelection {
-                        device_id,
-                        user_id,
-                        application_id,
-                        resource_id,
-                    })
-                })
-                .collect::<io::Result<Vec<_>>>()
-        })
+        let mut selections = Vec::new();
+        for kind in SELECTABLE_KINDS {
+            selections.extend(self.list_device_kind(device_id, kind)?);
+        }
+        Ok(selections)
     }
 
     pub fn set<S: StorageNamespace>(
         &self,
         device_id: Id,
         scope: &S,
-        resource_id: DatabaseId,
+        resource_kind: ResourceKind,
+        resource_id: Id,
         selected: bool,
     ) -> io::Result<bool> {
         validate(device_id, scope)?;
+        if resource_id.is_nil() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid Selection Resource ID",
+            ));
+        }
+        let table = selection_table(resource_kind)?;
         let owner = scope.user_sub().to_owned();
         let application = scope.application_id();
         let client = self.client.clone();
@@ -144,7 +99,7 @@ impl SelectionCatalog {
             let mut transaction = client.transaction().await.map_err(error)?;
             let rows = transaction
                 .execute_sql(
-                    "SELECT selected FROM storage_sql_selections WHERE device_id = $1 AND owner_subject = $2 AND application_id = $3 AND resource_id = $4",
+                    &format!("SELECT selected FROM {table} WHERE device_id = $1 AND owner_subject = $2 AND application_id = $3 AND resource_id = $4"),
                     Some(&QueryParams::Positional(vec![
                         Value::Uuid(device_id),
                         Value::Text(owner.clone()),
@@ -167,7 +122,7 @@ impl SelectionCatalog {
                 Some(_) => {
                     transaction
                         .execute_sql(
-                            "UPDATE storage_sql_selections SET selected = $1 WHERE device_id = $2 AND owner_subject = $3 AND application_id = $4 AND resource_id = $5",
+                            &format!("UPDATE {table} SET selected = $1 WHERE device_id = $2 AND owner_subject = $3 AND application_id = $4 AND resource_id = $5"),
                             Some(&QueryParams::Positional(vec![
                                 Value::Bool(selected),
                                 Value::Uuid(device_id),
@@ -184,7 +139,7 @@ impl SelectionCatalog {
                 None if selected => {
                     transaction
                         .execute_sql(
-                            "INSERT INTO storage_sql_selections (device_id, owner_subject, application_id, resource_id, selected) VALUES ($1, $2, $3, $4, TRUE)",
+                            &format!("INSERT INTO {table} (device_id, owner_subject, application_id, resource_id, selected) VALUES ($1, $2, $3, $4, TRUE)"),
                             Some(&QueryParams::Positional(vec![
                                 Value::Uuid(device_id),
                                 Value::Text(owner),
@@ -208,6 +163,87 @@ impl SelectionCatalog {
         }
         Ok(changed)
     }
+
+    fn list_kind<S: StorageNamespace>(
+        &self,
+        device_id: Id,
+        scope: &S,
+        resource_kind: ResourceKind,
+    ) -> io::Result<Vec<Selection>> {
+        let table = selection_table(resource_kind)?;
+        let client = self.client.clone();
+        let owner = scope.user_sub().to_owned();
+        let application = scope.application_id();
+        run(async move {
+            let rows = client
+                .execute_sql(
+                    &format!("SELECT device_id, owner_subject, application_id, resource_id FROM {table} WHERE device_id = $1 AND owner_subject = $2 AND application_id = $3 AND selected = TRUE ORDER BY resource_id"),
+                    Some(&QueryParams::Positional(vec![
+                        Value::Uuid(device_id),
+                        Value::Text(owner),
+                        Value::Uuid(application),
+                    ])),
+                )
+                .await
+                .map_err(error)?;
+            rows[0]
+                .rows
+                .iter()
+                .map(|row| decode_selection(&row.values, resource_kind))
+                .collect()
+        })
+    }
+
+    fn list_device_kind(
+        &self,
+        device_id: Id,
+        resource_kind: ResourceKind,
+    ) -> io::Result<Vec<Selection>> {
+        let table = selection_table(resource_kind)?;
+        let client = self.client.clone();
+        run(async move {
+            let rows = client
+                .execute_sql(
+                    &format!("SELECT device_id, owner_subject, application_id, resource_id FROM {table} WHERE device_id = $1 AND selected = TRUE ORDER BY owner_subject, application_id, resource_id"),
+                    Some(&QueryParams::Positional(vec![Value::Uuid(device_id)])),
+                )
+                .await
+                .map_err(error)?;
+            rows[0]
+                .rows
+                .iter()
+                .map(|row| decode_selection(&row.values, resource_kind))
+                .collect()
+        })
+    }
+}
+
+fn decode_selection(values: &[Value], resource_kind: ResourceKind) -> io::Result<Selection> {
+    let device_id = decode(&values[0], "device_id").map_err(error)?;
+    let user_id = decode::<String>(&values[1], "owner_subject")
+        .map_err(error)?
+        .parse()
+        .map_err(error)?;
+    let application_id = decode(&values[2], "application_id").map_err(error)?;
+    let resource_id = decode(&values[3], "resource_id").map_err(error)?;
+    Ok(Selection {
+        device_id,
+        user_id,
+        application_id,
+        resource_kind,
+        resource_id,
+    })
+}
+
+fn selection_table(resource_kind: ResourceKind) -> io::Result<&'static str> {
+    match resource_kind {
+        ResourceKind::Sql => Ok("storage_sql_selections"),
+        ResourceKind::Kv => Ok("storage_kv_selections"),
+        ResourceKind::FileSystem => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "filesystem Selection is not supported",
+        )),
+    }
 }
 
 fn validate(device_id: Id, scope: &impl StorageNamespace) -> io::Result<()> {
@@ -217,7 +253,7 @@ fn validate(device_id: Id, scope: &impl StorageNamespace) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "invalid SQL Selection namespace or Device ID",
+            "invalid Selection namespace or Device ID",
         ));
     }
     Ok(())

@@ -25,6 +25,7 @@ use management_service::{
     ManagementService,
     ofdb::{DbPermissionRepo, DbRoleRepo, provision_initial_operator, up},
 };
+use of_model::storage::namespace::StorageNamespace;
 use of_model::{
     contract::{
         authorization_details::{
@@ -45,10 +46,12 @@ use of_model::{
         permission_evaluation::MANAGEMENT_APPLICATION_URI,
     },
 };
+use ofdb_kv::Value as KvValue;
 use serde_json::{Value, json};
 use storage_server::{
     DeviceClient, IdpClient, RouterState, StorageRuntime, build_shared_http_runtime_with_server,
 };
+use storage_service::database_runtime::DatabaseRuntime;
 use tokio::{
     net::TcpListener,
     sync::RwLock,
@@ -58,6 +61,43 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 const DATABASE_STREAM_KIND: u8 = 1;
+
+#[derive(Clone)]
+struct KvNamespace {
+    user: String,
+    application: Id,
+}
+
+impl StorageNamespace for KvNamespace {
+    fn user_sub(&self) -> &str {
+        &self.user
+    }
+
+    fn application_id(&self) -> Id {
+        self.application
+    }
+}
+
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "commit consumes the KV transaction"
+)]
+async fn seed_kv(runtime: &DatabaseRuntime, scope: &KvNamespace, marker: &str) -> Id {
+    let (resource, database) = runtime
+        .create_kv(scope, Some(marker.to_owned()))
+        .expect("create KV Resource");
+    let mut transaction = database
+        .client()
+        .transaction()
+        .await
+        .expect("open KV transaction");
+    transaction
+        .set("replica-proof", KvValue::Text(marker.to_owned()), None)
+        .await
+        .expect("write KV proof");
+    transaction.commit().await.expect("commit KV proof");
+    resource.id
+}
 
 #[derive(Clone, Default)]
 struct DeviceDirectory {
@@ -196,11 +236,37 @@ async fn build_storage_runtime(
     user_two: Id,
     application: Id,
 ) -> (EmbeddedDatabase, StorageRuntime) {
-    let replica_root = root.join("replicas");
-    fs::create_dir_all(&replica_root).expect("create Device Replica root");
     let database = EmbeddedDatabase::open(root.join("control"))
         .await
         .expect("open owner database");
+    let runtime = build_storage_runtime_with_database(
+        root,
+        mock_base,
+        server,
+        &database,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+    )
+    .await;
+    (database, runtime)
+}
+
+async fn build_storage_runtime_with_database(
+    root: &Path,
+    mock_base: &str,
+    server: Server,
+    database: &EmbeddedDatabase,
+    manager: Id,
+    management_application: Id,
+    user_one: Id,
+    user_two: Id,
+    application: Id,
+) -> StorageRuntime {
+    let replica_root = root.join("replicas");
+    fs::create_dir_all(&replica_root).expect("create Device Replica root");
     let client = database.client();
     up(&client).await.expect("Management schema");
     provision_initial_operator(&client, manager, management_application)
@@ -238,7 +304,7 @@ async fn build_storage_runtime(
         root,
         &replica_root,
         "/storage",
-        &database,
+        database,
         server,
         CancellationToken::new(),
     )
@@ -252,7 +318,7 @@ async fn build_storage_runtime(
     runtime
         .start_background_tasks()
         .expect("start Storage replication");
-    (database, runtime)
+    runtime
 }
 
 async fn bind_endpoint(lookup: &MemoryLookup) -> Endpoint {
@@ -319,12 +385,13 @@ async fn select_resource(
     let (status, body) = request(
         router,
         "PUT",
-        "/storage/sql-selections",
+        "/storage/selections",
         "management",
         Some(json!({
             "deviceId": device_id,
             "userId": user_id,
             "applicationId": application_id,
+            "resourceKind": "sql",
             "resourceId": resource_id,
         })),
     )
@@ -346,7 +413,7 @@ async fn deselect_resource(
     let (status, body) = request(
         router,
         "DELETE",
-        &format!("/storage/sql-selections/{device_id}/{user_id}/{application_id}/{resource_id}"),
+        &format!("/storage/selections/{device_id}/{user_id}/{application_id}/sql/{resource_id}"),
         "management",
         None,
     )
@@ -355,6 +422,52 @@ async fn deselect_resource(
         status,
         StatusCode::NO_CONTENT,
         "deselect SQL Resource: {body}"
+    );
+}
+
+async fn select_kv_resource(
+    router: &Router,
+    device_id: Id,
+    user_id: Id,
+    application_id: Id,
+    resource_id: &str,
+) {
+    let (status, body) = request(
+        router,
+        "PUT",
+        "/storage/selections",
+        "management",
+        Some(json!({
+            "deviceId": device_id,
+            "userId": user_id,
+            "applicationId": application_id,
+            "resourceKind": "kv",
+            "resourceId": resource_id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "select KV Resource: {body}");
+}
+
+async fn deselect_kv_resource(
+    router: &Router,
+    device_id: Id,
+    user_id: Id,
+    application_id: Id,
+    resource_id: &str,
+) {
+    let (status, body) = request(
+        router,
+        "DELETE",
+        &format!("/storage/selections/{device_id}/{user_id}/{application_id}/kv/{resource_id}"),
+        "management",
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "deselect KV Resource: {body}"
     );
 }
 
@@ -679,6 +792,325 @@ async fn storage_runtime_replicates_selected_sql_for_multiple_users_and_rejects_
     endpoint_one.close().await;
     endpoint_two.close().await;
     unselected_endpoint.close().await;
+    mock_server.abort();
+    drop(database_one);
+    drop(database_two);
+    fs::remove_dir_all(root).expect("remove test state");
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the acceptance covers real Storage KV replication and exact deselection"
+)]
+async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applications() {
+    let root = env::temp_dir().join(format!("storage-kv-replication-selection-{}", Id::now_v7()));
+    fs::create_dir_all(&root).expect("create test root");
+    let manager = Id::now_v7();
+    let management_application = Id::now_v7();
+    let user_one = Id::now_v7();
+    let user_two = Id::now_v7();
+    let application_one = Id::now_v7();
+    let application_two = Id::now_v7();
+    let device_one = Id::now_v7();
+    let device_two = Id::now_v7();
+
+    let database_one = EmbeddedDatabase::open(root.join("device-one/control"))
+        .await
+        .expect("open first owner database");
+    let client_one = database_one.client();
+    up(&client_one).await.expect("first Management schema");
+    provision_initial_operator(&client_one, manager, management_application)
+        .await
+        .expect("first Management administrator policy");
+    let replica_root_one = root.join("device-one/replicas");
+    fs::create_dir_all(&replica_root_one).expect("create first Replica root");
+    let seed_runtime = DatabaseRuntime::with_shared_control(
+        database_one.storage.clone(),
+        client_one,
+        replica_root_one,
+    )
+    .expect("open first Storage database runtime");
+    let namespace_one = KvNamespace {
+        user: user_one.to_string(),
+        application: application_one,
+    };
+    let namespace_two = KvNamespace {
+        user: user_two.to_string(),
+        application: application_two,
+    };
+    let resource_one = seed_kv(&seed_runtime, &namespace_one, "user-one-app-one").await;
+    let resource_two = seed_kv(&seed_runtime, &namespace_two, "user-two-app-two").await;
+    assert_ne!(resource_one, resource_two);
+    drop(seed_runtime);
+
+    let database_two = EmbeddedDatabase::open(root.join("device-two/control"))
+        .await
+        .expect("open second owner database");
+    database_two
+        .database
+        .import_history(
+            database_one
+                .database
+                .export_history()
+                .await
+                .expect("export exact Resource catalog history"),
+        )
+        .await
+        .expect("share exact Resource catalog history");
+
+    let lookup = MemoryLookup::new();
+    let endpoint_one = bind_endpoint(&lookup).await;
+    let endpoint_two = bind_endpoint(&lookup).await;
+    for endpoint in [&endpoint_one, &endpoint_two] {
+        lookup.add_endpoint_info(endpoint.addr());
+    }
+    let server_one = Server::new(endpoint_one.clone(), EndpointIdStore::default());
+    let server_two = Server::new(endpoint_two.clone(), EndpointIdStore::default());
+    let directory = DeviceDirectory::default();
+    for (device_id, endpoint) in [(device_one, &endpoint_one), (device_two, &endpoint_two)] {
+        directory.identities.write().await.insert(
+            device_id,
+            DeviceEndpointIdentity {
+                device_id,
+                endpoint_id: endpoint.id().to_string(),
+                admin_allowed: true,
+            },
+        );
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("Device mock listener");
+    let mock_base = format!("http://{}", listener.local_addr().expect("mock address"));
+    let mock_router = Router::new()
+        .route("/idp/oauth2/token", post(issue_device_token))
+        .route(
+            "/device/devices/endpoints",
+            get(list_approved_device_endpoints),
+        )
+        .route(
+            "/device/devices/endpoints/{endpoint_id}",
+            get(lookup_device_endpoint),
+        )
+        .route(
+            "/device/devices/identities/{device_id}",
+            get(lookup_device_identity),
+        )
+        .with_state(directory.clone());
+    let mock_server = tokio::spawn(async move {
+        axum::serve(listener, mock_router)
+            .await
+            .expect("serve Device API fixture");
+    });
+
+    let root_one = root.join("device-one");
+    let root_two = root.join("device-two");
+    let runtime_one = build_storage_runtime_with_database(
+        &root_one,
+        &mock_base,
+        server_one,
+        &database_one,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application_one,
+    )
+    .await;
+    let runtime_two = build_storage_runtime_with_database(
+        &root_two,
+        &mock_base,
+        server_two,
+        &database_two,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application_one,
+    )
+    .await;
+    let router_one = runtime_one.router();
+    let router_two = runtime_two.router();
+
+    for router in [&router_one, &router_two] {
+        select_kv_resource(
+            router,
+            device_one,
+            user_one,
+            application_one,
+            &resource_one.to_string(),
+        )
+        .await;
+        select_kv_resource(
+            router,
+            device_two,
+            user_one,
+            application_one,
+            &resource_one.to_string(),
+        )
+        .await;
+        select_kv_resource(
+            router,
+            device_one,
+            user_two,
+            application_two,
+            &resource_two.to_string(),
+        )
+        .await;
+        select_kv_resource(
+            router,
+            device_two,
+            user_two,
+            application_two,
+            &resource_two.to_string(),
+        )
+        .await;
+    }
+
+    timeout(Duration::from_secs(10), async {
+        while directory.list_requests.load(Ordering::Relaxed) < 2 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both Storage runtimes load the approved Device inventory");
+    sleep(Duration::from_secs(6)).await;
+
+    runtime_two
+        .shutdown()
+        .await
+        .expect("stop second Storage runtime after initial replication");
+    drop(router_two);
+
+    let second_observer = DatabaseRuntime::with_shared_control(
+        database_two.storage.clone(),
+        database_two.client(),
+        root_two.join("replicas"),
+    )
+    .expect("observe Device two's local KV Replicas");
+    let first_namespace_replica = second_observer
+        .open_kv_existing(&namespace_one, resource_one)
+        .expect("open User one/Application one KV Replica on Device two")
+        .expect("Device two retains the first selected KV Replica");
+    assert_eq!(
+        first_namespace_replica
+            .client()
+            .get("replica-proof")
+            .await
+            .expect("read first User/Application KV history on Device two"),
+        Some(KvValue::Text("user-one-app-one".to_owned()))
+    );
+    let second_namespace_replica = second_observer
+        .open_kv_existing(&namespace_two, resource_two)
+        .expect("open User two/Application two KV Replica on Device two")
+        .expect("Device two retains the second selected KV Replica");
+    assert_eq!(
+        second_namespace_replica
+            .client()
+            .get("replica-proof")
+            .await
+            .expect("read second User/Application KV history on Device two"),
+        Some(KvValue::Text("user-two-app-two".to_owned()))
+    );
+    drop(first_namespace_replica);
+    drop(second_namespace_replica);
+    drop(second_observer);
+
+    let runtime_two = build_storage_runtime_with_database(
+        &root_two,
+        &mock_base,
+        Server::new(endpoint_two.clone(), EndpointIdStore::default()),
+        &database_two,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application_one,
+    )
+    .await;
+    let router_two = runtime_two.router();
+
+    for router in [&router_one, &router_two] {
+        deselect_kv_resource(
+            router,
+            device_two,
+            user_one,
+            application_one,
+            &resource_one.to_string(),
+        )
+        .await;
+    }
+    sleep(Duration::from_millis(300)).await;
+
+    runtime_one
+        .shutdown()
+        .await
+        .expect("stop first Storage runtime");
+    runtime_two
+        .shutdown()
+        .await
+        .expect("stop second Storage runtime");
+    drop(router_one);
+    drop(router_two);
+
+    let replica_root_one = root_one.join("replicas");
+    let replica_root_two = root_two.join("replicas");
+    let first_local = DatabaseRuntime::with_shared_control(
+        database_one.storage.clone(),
+        database_one.client(),
+        replica_root_one,
+    )
+    .expect("reopen first Storage database runtime");
+    let second_local = DatabaseRuntime::with_shared_control(
+        database_two.storage.clone(),
+        database_two.client(),
+        replica_root_two,
+    )
+    .expect("reopen second Storage database runtime");
+    let second_replica = second_local
+        .open_kv_existing(&namespace_two, resource_two)
+        .expect("open selected KV Replica for the other User and Application")
+        .expect("selected KV Replica remains on Device two");
+    assert_eq!(
+        second_replica
+            .client()
+            .get("replica-proof")
+            .await
+            .expect("read replicated KV history"),
+        Some(KvValue::Text("user-two-app-two".to_owned()))
+    );
+    assert!(
+        second_local
+            .get_kv(&namespace_one, resource_one)
+            .expect("deselected KV Resource remains in its namespace")
+            .is_some(),
+        "deselection must not delete the logical Resource"
+    );
+    assert!(
+        second_local
+            .open_kv_existing(&namespace_one, resource_one)
+            .is_err(),
+        "deselection retires only Device two's KV copy"
+    );
+    let first_replica = first_local
+        .open_kv_existing(&namespace_one, resource_one)
+        .expect("source KV Resource remains available")
+        .expect("Device one keeps its selected KV Replica");
+    assert_eq!(
+        first_replica
+            .client()
+            .get("replica-proof")
+            .await
+            .expect("read source KV history"),
+        Some(KvValue::Text("user-one-app-one".to_owned()))
+    );
+
+    drop(first_replica);
+    drop(second_replica);
+    drop(first_local);
+    drop(second_local);
+    endpoint_one.close().await;
+    endpoint_two.close().await;
     mock_server.abort();
     drop(database_one);
     drop(database_two);

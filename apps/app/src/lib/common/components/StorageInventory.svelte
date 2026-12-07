@@ -4,8 +4,8 @@
         Configuration,
         ResourceKind,
         ResourcesApi,
+        type Selection,
         SelectionsApi,
-        type SqlSelection,
         type StorageInventoryResponse,
     } from "@ofsdk/storage-client/generated";
     import { onMount } from "svelte";
@@ -39,7 +39,7 @@
     let applicationId = $state("");
     let deviceId = $state("");
     let items = $state.raw<StorageInventoryResponse["items"]>([]);
-    let selections = $state.raw<SqlSelection[]>([]);
+    let selections = $state.raw<Selection[]>([]);
     let selectionLoading = $state(false);
     let selectionError = $state("");
     let selectionBusyId = $state("");
@@ -173,7 +173,7 @@
         }
         selectionLoading = true;
         try {
-            const response = await selectionsApi.listSqlSelections({
+            const response = await selectionsApi.listSelections({
                 deviceId,
                 userId,
                 applicationId,
@@ -193,17 +193,19 @@
                 status === 401
                     ? "Storage rejected the Management token. Sign in again."
                     : status === 403
-                      ? "Access denied. Your Management policy does not allow SQL Selection."
-                      : "Storage could not read desired SQL Selections. Try again later.";
+                      ? "Access denied. Your Management policy does not allow Storage Selection."
+                      : "Storage could not read desired Selections. Try again later.";
         } finally {
             if (requestGeneration === selectionGeneration)
                 selectionLoading = false;
         }
     }
 
-    function isSelected(resourceId: string) {
+    function isSelected(item: StorageInventoryResponse["items"][number]) {
         return selections.some(
-            (selection) => selection.resourceId === resourceId,
+            (selection) =>
+                selection.resourceKind === item.type &&
+                selection.resourceId === item.id,
         );
     }
 
@@ -214,19 +216,21 @@
         selectionBusyId = item.id;
         selectionError = "";
         try {
-            if (isSelected(item.id)) {
-                await selectionsApi.deleteSqlSelection({
+            if (isSelected(item)) {
+                await selectionsApi.deleteSelection({
                     deviceId,
                     userId,
                     applicationId,
+                    resourceKind: item.type,
                     resourceId: item.id,
                 });
             } else {
-                await selectionsApi.createSqlSelection({
-                    sqlSelection: {
+                await selectionsApi.createSelection({
+                    selection: {
                         deviceId,
                         userId,
                         applicationId,
+                        resourceKind: item.type,
                         resourceId: item.id,
                     },
                 });
@@ -234,7 +238,7 @@
             await loadSelections();
         } catch {
             selectionError =
-                "Storage could not update this SQL Selection. Try again later.";
+                "Storage could not update this Selection. Try again later.";
         } finally {
             selectionBusyId = "";
         }
@@ -396,7 +400,7 @@
                             <td>{item.name ?? "Unnamed"}</td>
                             <td>{typeLabels[item.type]}</td>
                             <td>
-                                {#if item.type === ResourceKind.Sql}
+                                {#if item.type === ResourceKind.Sql || item.type === ResourceKind.Kv}
                                     {#if !deviceId}
                                         Select a Device
                                     {:else if selectionLoading}
@@ -404,7 +408,7 @@
                                     {:else}
                                         <div class="flex flex-col gap-2">
                                             <span>
-                                                {isSelected(item.id)
+                                                {isSelected(item)
                                                     ? "Selected"
                                                     : "Not selected"}
                                             </span>
@@ -418,7 +422,7 @@
                                             >
                                                 {selectionBusyId === item.id
                                                     ? "Saving…"
-                                                    : isSelected(item.id)
+                                                    : isSelected(item)
                                                       ? "Remove selection"
                                                       : "Select for Device"}
                                             </button>

@@ -1,6 +1,6 @@
 # Native Storage replication lifecycle
 
-This document describes low-level native replication behavior, not qualification of every deployment or convergence case. Storage-owned SQL Selection is implemented; focused runtime coverage exercises connected-peer multi-User replication. Offline convergence, complete revocation, and native KV/filesystem Selection are not qualified. Target ownership and current limits are in [Storage design](../storage-service/docs/design.md).
+This document describes low-level native replication behavior, not qualification of every deployment or convergence case. Storage-owned SQL and KV Selection are implemented. Focused runtime coverage exercises connected-peer multi-User SQL replication and KV history replication across multiple Users and Applications. Offline convergence, complete revocation, and filesystem Selection are not qualified. Target ownership and current limits are in [Storage design](../storage-service/docs/design.md).
 
 ## Low-level runtime mechanisms
 
@@ -18,7 +18,7 @@ A policy invalidation fences accepted streams and outbound work before a new adm
 
 Handshake admission, endpoint allowlisting, and queued bytes do not authorize later mutation. Transport, frame, send, receive, and apply paths recheck current trusted policy at their execution boundaries. An admitted operation may finish; learned denial blocks later operations.
 
-The current Device API does not expose Resource Selection. Storage owns SQL Selection. The Management app shows desired Selection separately from Replica readiness, which is not reported. Device revocation stops later authorized work when learned, but does not transfer Resource ownership or remotely erase copies.
+The Device API does not expose Resource Selection. Storage owns SQL and KV Selection; filesystem Selection is unsupported. The Management app shows desired Selection separately from Replica readiness, which is not reported. Device revocation stops later authorized work when learned, but does not transfer Resource ownership or remotely erase copies.
 
 ## Host requirements and limits
 

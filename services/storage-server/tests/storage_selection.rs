@@ -95,7 +95,7 @@ async fn put_selection(app: &Router, token: &str, selection: &Value) -> axum::ht
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/storage/sql-selections")
+                .uri("/storage/selections")
                 .header("authorization", format!("Bearer {token}"))
                 .header("content-type", "application/json")
                 .body(Body::from(selection.to_string()))
@@ -117,7 +117,7 @@ async fn list_selection_status(
         .oneshot(
             Request::builder()
                 .uri(format!(
-                    "/storage/sql-selections?deviceId={device_id}&userId={user_id}&applicationId={application_id}"
+                    "/storage/selections?deviceId={device_id}&userId={user_id}&applicationId={application_id}"
                 ))
                 .header("authorization", format!("Bearer {token}"))
                 .body(Body::empty())
@@ -134,6 +134,7 @@ async fn delete_selection(
     device_id: Id,
     user_id: Id,
     application_id: Id,
+    resource_kind: &str,
     resource_id: Id,
 ) -> axum::http::StatusCode {
     app.clone()
@@ -141,7 +142,7 @@ async fn delete_selection(
             Request::builder()
                 .method("DELETE")
                 .uri(format!(
-                    "/storage/sql-selections/{device_id}/{user_id}/{application_id}/{resource_id}"
+                    "/storage/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}"
                 ))
                 .header("authorization", format!("Bearer {token}"))
                 .body(Body::empty())
@@ -164,7 +165,7 @@ async fn get_selections(
         .oneshot(
             Request::builder()
                 .uri(format!(
-                    "/storage/sql-selections?deviceId={device_id}&userId={user_id}&applicationId={application_id}"
+                    "/storage/selections?deviceId={device_id}&userId={user_id}&applicationId={application_id}"
                 ))
                 .header("authorization", format!("Bearer {token}"))
                 .body(Body::empty())
@@ -197,6 +198,7 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     let owner = Id::now_v7();
     let management_application = Id::now_v7();
     let application = Id::now_v7();
+    let other_application = Id::now_v7();
     let device_id = Id::now_v7();
     let restricted_device_id = Id::now_v7();
     let other_user = Id::now_v7();
@@ -277,19 +279,35 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     let (other_resource, _) = databases
         .create(&other_namespace, Some("Other User SQL Resource".into()))
         .expect("second User SQL Resource");
+    let kv_namespace = Namespace {
+        user: owner.to_string(),
+        application: other_application,
+    };
+    let (kv_resource, _) = databases
+        .create_kv(&kv_namespace, Some("Selected KV".into()))
+        .expect("KV Resource in another Application");
 
     let app = resource_router(state, Some(Arc::clone(&databases)), None);
     let selection = json!({
         "deviceId": device_id,
         "userId": owner,
         "applicationId": application,
+        "resourceKind": "sql",
         "resourceId": resource.id,
     });
     let other_selection = json!({
         "deviceId": device_id,
         "userId": other_user,
         "applicationId": application,
+        "resourceKind": "sql",
         "resourceId": other_resource.id,
+    });
+    let kv_selection = json!({
+        "deviceId": device_id,
+        "userId": owner,
+        "applicationId": other_application,
+        "resourceKind": "kv",
+        "resourceId": kv_resource.id,
     });
 
     assert_eq!(
@@ -301,6 +319,7 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
         "deviceId": restricted_device_id,
         "userId": owner,
         "applicationId": application,
+        "resourceKind": "sql",
         "resourceId": resource.id,
     });
     assert_eq!(
@@ -312,12 +331,37 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
         "deviceId": device_id,
         "userId": owner,
         "applicationId": application,
+        "resourceKind": "sql",
         "resourceId": other_resource.id,
     });
     assert_eq!(
         put_selection(&app, "management", &wrong_namespace).await,
         axum::http::StatusCode::NOT_FOUND,
         "Resource lookup uses the exact User/Application namespace"
+    );
+    let wrong_kind = json!({
+        "deviceId": device_id,
+        "userId": owner,
+        "applicationId": application,
+        "resourceKind": "kv",
+        "resourceId": resource.id,
+    });
+    assert_eq!(
+        put_selection(&app, "management", &wrong_kind).await,
+        axum::http::StatusCode::NOT_FOUND,
+        "Resource lookup uses the exact Resource kind"
+    );
+    let filesystem_selection = json!({
+        "deviceId": device_id,
+        "userId": owner,
+        "applicationId": application,
+        "resourceKind": "filesystem",
+        "resourceId": Id::now_v7(),
+    });
+    assert_eq!(
+        put_selection(&app, "management", &filesystem_selection).await,
+        axum::http::StatusCode::BAD_REQUEST,
+        "filesystem Selection is outside the Storage Selection API"
     );
 
     assert_eq!(
@@ -327,6 +371,11 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     assert_eq!(
         put_selection(&app, "management", &other_selection).await,
         axum::http::StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        put_selection(&app, "management", &kv_selection).await,
+        axum::http::StatusCode::NO_CONTENT,
+        "Storage selects an exact KV Resource in another Application"
     );
     assert_eq!(
         list_selection_status(&app, "denied", device_id, owner, application).await,
@@ -339,7 +388,16 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
         "Device configuration is checked for Selection reads"
     );
     assert_eq!(
-        delete_selection(&app, "denied", device_id, owner, application, resource.id).await,
+        delete_selection(
+            &app,
+            "denied",
+            device_id,
+            owner,
+            application,
+            "sql",
+            resource.id
+        )
+        .await,
         axum::http::StatusCode::FORBIDDEN,
         "Management permission is checked for Selection deletion"
     );
@@ -350,6 +408,7 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
             restricted_device_id,
             owner,
             application,
+            "sql",
             resource.id,
         )
         .await,
@@ -363,6 +422,7 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
             device_id,
             owner,
             application,
+            "sql",
             other_resource.id
         )
         .await,
@@ -377,6 +437,10 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
         get_selections(&app, "management", device_id, other_user, application).await["items"],
         json!([other_selection])
     );
+    assert_eq!(
+        get_selections(&app, "management", device_id, owner, other_application,).await["items"],
+        json!([kv_selection])
+    );
 
     let removed = app
         .clone()
@@ -384,7 +448,7 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
             Request::builder()
                 .method("DELETE")
                 .uri(format!(
-                    "/storage/sql-selections/{device_id}/{owner}/{application}/{}",
+                    "/storage/selections/{device_id}/{owner}/{application}/sql/{}",
                     resource.id
                 ))
                 .header("authorization", "Bearer management")
@@ -401,6 +465,30 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     assert_eq!(
         get_selections(&app, "management", device_id, other_user, application).await["items"],
         json!([other_selection])
+    );
+    assert_eq!(
+        delete_selection(
+            &app,
+            "management",
+            device_id,
+            owner,
+            other_application,
+            "kv",
+            kv_resource.id,
+        )
+        .await,
+        axum::http::StatusCode::NO_CONTENT,
+        "KV deselection removes only the exact typed Selection"
+    );
+    assert_eq!(
+        get_selections(&app, "management", device_id, owner, other_application,).await["items"],
+        json!([])
+    );
+    assert!(
+        databases
+            .get_kv(&kv_namespace, kv_resource.id)
+            .expect("KV Resource remains accessible after deselection")
+            .is_some()
     );
     assert!(
         databases

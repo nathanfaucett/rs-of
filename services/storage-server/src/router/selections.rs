@@ -10,8 +10,8 @@ use of_model::{
         IdentityAction, IdentityResource, MANAGEMENT_APPLICATION_URI, PermissionEvaluationRequest,
         PermissionSubject, PermissionTarget,
     },
-    server::storage::selection::{SqlSelection, SqlSelectionListResponse, SqlSelectionQuery},
-    storage::database_resource::DatabaseId,
+    server::storage::selection::{Selection, SelectionListResponse, SelectionQuery},
+    storage::resource_catalog::ResourceKind,
 };
 
 use crate::device_client::DeviceIdentityFailure;
@@ -20,53 +20,59 @@ use super::resources::ResourceState;
 
 #[utoipa::path(
     put,
-    path = "/storage/sql-selections",
-    request_body = SqlSelection,
+    path = "/storage/selections",
+    request_body = Selection,
     responses(
-        (status = 204, description = "Desired SQL Selection stored"),
-        (status = 400, description = "Invalid Selection tuple"),
+        (status = 204, description = "Desired Resource Selection stored"),
+        (status = 400, description = "Invalid or unsupported Selection tuple"),
         (status = 401, description = "Invalid Management session"),
         (status = 403, description = "Management or Device policy denied"),
-        (status = 404, description = "Device or exact SQL Resource not found"),
+        (status = 404, description = "Device or exact Resource not found"),
         (status = 503, description = "Identity, Management, Device, or Storage unavailable")
     ),
     security(("authorization" = [])),
     tag = "selections"
 )]
-pub async fn create_sql_selection(
+pub async fn create_selection(
     State(state): State<ResourceState>,
     headers: HeaderMap,
-    selection: Result<Json<SqlSelection>, axum::extract::rejection::JsonRejection>,
+    selection: Result<Json<Selection>, axum::extract::rejection::JsonRejection>,
 ) -> Result<StatusCode, StatusCode> {
     let Json(selection) = selection.map_err(|_| StatusCode::BAD_REQUEST)?;
     validate_selection(&selection)?;
     management_actor(&state, &headers).await?;
     require_device(&state, selection.device_id).await?;
     let scope = scope(selection.user_id, selection.application_id)?;
-    let databases = state
-        .databases
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    if databases
-        .get(&scope, selection.resource_id)
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .is_none()
-    {
+    if !has_resource(
+        &state,
+        &scope,
+        selection.resource_kind,
+        selection.resource_id,
+    )? {
         return Err(StatusCode::NOT_FOUND);
     }
-    databases
+    state
+        .databases
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
         .selections()
-        .set(selection.device_id, &scope, selection.resource_id, true)
+        .set(
+            selection.device_id,
+            &scope,
+            selection.resource_kind,
+            selection.resource_id,
+            true,
+        )
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
     get,
-    path = "/storage/sql-selections",
-    params(SqlSelectionQuery),
+    path = "/storage/selections",
+    params(SelectionQuery),
     responses(
-        (status = 200, description = "Current desired SQL Selections", body = SqlSelectionListResponse),
+        (status = 200, description = "Current desired Resource Selections", body = SelectionListResponse),
         (status = 400, description = "Invalid Selection namespace"),
         (status = 401, description = "Invalid Management session"),
         (status = 403, description = "Management or Device policy denied"),
@@ -76,11 +82,11 @@ pub async fn create_sql_selection(
     security(("authorization" = [])),
     tag = "selections"
 )]
-pub async fn list_sql_selections(
+pub async fn list_selections(
     State(state): State<ResourceState>,
     headers: HeaderMap,
-    Query(query): Query<SqlSelectionQuery>,
-) -> Result<Json<SqlSelectionListResponse>, StatusCode> {
+    Query(query): Query<SelectionQuery>,
+) -> Result<Json<SelectionListResponse>, StatusCode> {
     validate_query(&query)?;
     let actor = management_actor(&state, &headers).await?;
     require_device(&state, query.device_id).await?;
@@ -94,68 +100,87 @@ pub async fn list_sql_selections(
         .list(query.device_id, &scope)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .into_iter()
-        .filter_map(
-            |selection| match databases.get(&scope, selection.resource_id) {
-                Ok(Some(_)) => Some(Ok(selection)),
-                Ok(None) => None,
-                Err(_) => Some(Err(StatusCode::SERVICE_UNAVAILABLE)),
-            },
-        )
+        .filter_map(|selection| {
+            match has_resource(
+                &state,
+                &scope,
+                selection.resource_kind,
+                selection.resource_id,
+            ) {
+                Ok(true) => Some(Ok(selection)),
+                Ok(false) => None,
+                Err(error) => Some(Err(error)),
+            }
+        })
         .collect::<Result<Vec<_>, _>>()?;
     require_management_permission(&state, actor).await?;
     require_device(&state, query.device_id).await?;
-    Ok(Json(SqlSelectionListResponse { items }))
+    Ok(Json(SelectionListResponse { items }))
 }
 
 #[utoipa::path(
     delete,
-    path = "/storage/sql-selections/{device_id}/{user_id}/{application_id}/{resource_id}",
+    path = "/storage/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}",
     params(
         ("device_id" = String, Path, description = "Approved Device record ID"),
         ("user_id" = String, Path, description = "Exact Resource owner subject"),
         ("application_id" = String, Path, description = "Exact Application namespace"),
-        ("resource_id" = String, Path, description = "SQL Resource ID")
+        ("resource_kind" = String, Path, description = "SQL or KV Resource kind"),
+        ("resource_id" = String, Path, description = "Exact Resource ID")
     ),
     responses(
-        (status = 204, description = "Desired SQL Selection removed"),
-        (status = 400, description = "Invalid Selection tuple"),
+        (status = 204, description = "Desired Resource Selection removed"),
+        (status = 400, description = "Invalid or unsupported Selection tuple"),
         (status = 401, description = "Invalid Management session"),
         (status = 403, description = "Management or Device policy denied"),
-        (status = 404, description = "Device or exact SQL Resource not found"),
+        (status = 404, description = "Device or exact Resource not found"),
         (status = 503, description = "Identity, Management, Device, or Storage unavailable")
     ),
     security(("authorization" = [])),
     tag = "selections"
 )]
-pub async fn delete_sql_selection(
+pub async fn delete_selection(
     State(state): State<ResourceState>,
     headers: HeaderMap,
-    Path((device_id, user_id, application_id, resource_id)): Path<(Id, Id, Id, DatabaseId)>,
+    Path((device_id, user_id, application_id, resource_kind, resource_id)): Path<(
+        Id,
+        Id,
+        Id,
+        String,
+        Id,
+    )>,
 ) -> Result<StatusCode, StatusCode> {
-    let selection = SqlSelection {
+    let selection = Selection {
         device_id,
         user_id,
         application_id,
+        resource_kind: parse_resource_kind(&resource_kind)?,
         resource_id,
     };
     validate_selection(&selection)?;
     management_actor(&state, &headers).await?;
     require_device(&state, selection.device_id).await?;
     let scope = scope(selection.user_id, selection.application_id)?;
-    let databases = state
-        .databases
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    if databases
-        .get(&scope, selection.resource_id)
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .is_none()
-    {
+    if !has_resource(
+        &state,
+        &scope,
+        selection.resource_kind,
+        selection.resource_id,
+    )? {
         return Err(StatusCode::NOT_FOUND);
     }
-    databases
+    state
+        .databases
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
         .selections()
-        .set(selection.device_id, &scope, selection.resource_id, false)
+        .set(
+            selection.device_id,
+            &scope,
+            selection.resource_kind,
+            selection.resource_id,
+            false,
+        )
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -247,18 +272,50 @@ async fn require_device(state: &ResourceState, device_id: Id) -> Result<(), Stat
     }
 }
 
-fn validate_selection(selection: &SqlSelection) -> Result<(), StatusCode> {
+fn has_resource(
+    state: &ResourceState,
+    scope: &super::resources::StorageNamespace,
+    resource_kind: ResourceKind,
+    resource_id: Id,
+) -> Result<bool, StatusCode> {
+    let databases = state
+        .databases
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    match resource_kind {
+        ResourceKind::Sql => databases
+            .get(scope, resource_id)
+            .map(|resource| resource.is_some())
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE),
+        ResourceKind::Kv => databases
+            .get_kv(scope, resource_id)
+            .map(|resource| resource.is_some())
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE),
+        ResourceKind::FileSystem => Ok(false),
+    }
+}
+
+fn validate_selection(selection: &Selection) -> Result<(), StatusCode> {
     if selection.device_id.is_nil()
         || selection.user_id.is_nil()
         || selection.application_id.is_nil()
         || selection.resource_id.is_nil()
+        || selection.resource_kind == ResourceKind::FileSystem
     {
         return Err(StatusCode::BAD_REQUEST);
     }
     Ok(())
 }
 
-fn validate_query(query: &SqlSelectionQuery) -> Result<(), StatusCode> {
+fn parse_resource_kind(value: &str) -> Result<ResourceKind, StatusCode> {
+    match value {
+        "sql" => Ok(ResourceKind::Sql),
+        "kv" => Ok(ResourceKind::Kv),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+fn validate_query(query: &SelectionQuery) -> Result<(), StatusCode> {
     if query.device_id.is_nil() || query.user_id.is_nil() || query.application_id.is_nil() {
         return Err(StatusCode::BAD_REQUEST);
     }

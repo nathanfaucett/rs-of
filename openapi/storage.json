@@ -240,6 +240,40 @@
         "required": ["mode"],
         "type": "object"
       },
+      "Selection": {
+        "additionalProperties": false,
+        "properties": {
+          "applicationId": {
+            "type": "string"
+          },
+          "deviceId": {
+            "type": "string"
+          },
+          "resourceId": {
+            "type": "string"
+          },
+          "resourceKind": {
+            "$ref": "#/components/schemas/ResourceKind"
+          },
+          "userId": {
+            "type": "string"
+          }
+        },
+        "required": ["deviceId", "userId", "applicationId", "resourceKind", "resourceId"],
+        "type": "object"
+      },
+      "SelectionListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Selection"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["items"],
+        "type": "object"
+      },
       "SqlRequest": {
         "additionalProperties": false,
         "properties": {
@@ -286,37 +320,6 @@
           }
         },
         "required": ["columns", "rows"],
-        "type": "object"
-      },
-      "SqlSelection": {
-        "additionalProperties": false,
-        "properties": {
-          "applicationId": {
-            "type": "string"
-          },
-          "deviceId": {
-            "type": "string"
-          },
-          "resourceId": {
-            "type": "string"
-          },
-          "userId": {
-            "type": "string"
-          }
-        },
-        "required": ["deviceId", "userId", "applicationId", "resourceId"],
-        "type": "object"
-      },
-      "SqlSelectionListResponse": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/SqlSelection"
-            },
-            "type": "array"
-          }
-        },
-        "required": ["items"],
         "type": "object"
       },
       "SqlStatement": {
@@ -1556,6 +1559,187 @@
         }
       }
     },
+    "/selections": {
+      "get": {
+        "operationId": "list_selections",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "deviceId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "applicationId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelectionListResponse"
+                }
+              }
+            },
+            "description": "Current desired Resource Selections"
+          },
+          "400": {
+            "description": "Invalid Selection namespace"
+          },
+          "401": {
+            "description": "Invalid Management session"
+          },
+          "403": {
+            "description": "Management or Device policy denied"
+          },
+          "404": {
+            "description": "Device not found"
+          },
+          "503": {
+            "description": "Identity, Management, Device, or Storage unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["selections"]
+      },
+      "put": {
+        "operationId": "create_selection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Selection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Desired Resource Selection stored"
+          },
+          "400": {
+            "description": "Invalid or unsupported Selection tuple"
+          },
+          "401": {
+            "description": "Invalid Management session"
+          },
+          "403": {
+            "description": "Management or Device policy denied"
+          },
+          "404": {
+            "description": "Device or exact Resource not found"
+          },
+          "503": {
+            "description": "Identity, Management, Device, or Storage unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["selections"]
+      }
+    },
+    "/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}": {
+      "delete": {
+        "operationId": "delete_selection",
+        "parameters": [
+          {
+            "description": "Approved Device record ID",
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact Resource owner subject",
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact Application namespace",
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "SQL or KV Resource kind",
+            "in": "path",
+            "name": "resource_kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact Resource ID",
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Desired Resource Selection removed"
+          },
+          "400": {
+            "description": "Invalid or unsupported Selection tuple"
+          },
+          "401": {
+            "description": "Invalid Management session"
+          },
+          "403": {
+            "description": "Management or Device policy denied"
+          },
+          "404": {
+            "description": "Device or exact Resource not found"
+          },
+          "503": {
+            "description": "Identity, Management, Device, or Storage unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["selections"]
+      }
+    },
     "/setup/owner/admission": {
       "post": {
         "operationId": "owner_setup_admission",
@@ -1793,178 +1977,6 @@
           }
         },
         "tags": ["owner_setup"]
-      }
-    },
-    "/sql-selections": {
-      "get": {
-        "operationId": "list_sql_selections",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "deviceId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "userId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "applicationId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SqlSelectionListResponse"
-                }
-              }
-            },
-            "description": "Current desired SQL Selections"
-          },
-          "400": {
-            "description": "Invalid Selection namespace"
-          },
-          "401": {
-            "description": "Invalid Management session"
-          },
-          "403": {
-            "description": "Management or Device policy denied"
-          },
-          "404": {
-            "description": "Device not found"
-          },
-          "503": {
-            "description": "Identity, Management, Device, or Storage unavailable"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ],
-        "tags": ["selections"]
-      },
-      "put": {
-        "operationId": "create_sql_selection",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SqlSelection"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "Desired SQL Selection stored"
-          },
-          "400": {
-            "description": "Invalid Selection tuple"
-          },
-          "401": {
-            "description": "Invalid Management session"
-          },
-          "403": {
-            "description": "Management or Device policy denied"
-          },
-          "404": {
-            "description": "Device or exact SQL Resource not found"
-          },
-          "503": {
-            "description": "Identity, Management, Device, or Storage unavailable"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ],
-        "tags": ["selections"]
-      }
-    },
-    "/sql-selections/{device_id}/{user_id}/{application_id}/{resource_id}": {
-      "delete": {
-        "operationId": "delete_sql_selection",
-        "parameters": [
-          {
-            "description": "Approved Device record ID",
-            "in": "path",
-            "name": "device_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "Exact Resource owner subject",
-            "in": "path",
-            "name": "user_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "Exact Application namespace",
-            "in": "path",
-            "name": "application_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "SQL Resource ID",
-            "in": "path",
-            "name": "resource_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Desired SQL Selection removed"
-          },
-          "400": {
-            "description": "Invalid Selection tuple"
-          },
-          "401": {
-            "description": "Invalid Management session"
-          },
-          "403": {
-            "description": "Management or Device policy denied"
-          },
-          "404": {
-            "description": "Device or exact SQL Resource not found"
-          },
-          "503": {
-            "description": "Identity, Management, Device, or Storage unavailable"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ],
-        "tags": ["selections"]
       }
     },
     "/version": {

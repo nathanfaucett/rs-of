@@ -125,13 +125,12 @@ pub fn resource_router(
     let mut router = Router::new()
         .route("/storage/catalog/resources", get(list_storage_inventory))
         .route(
-            "/storage/sql-selections",
-            get(super::selections::list_sql_selections)
-                .put(super::selections::create_sql_selection),
+            "/storage/selections",
+            get(super::selections::list_selections).put(super::selections::create_selection),
         )
         .route(
-            "/storage/sql-selections/{device_id}/{user_id}/{application_id}/{resource_id}",
-            axum::routing::delete(super::selections::delete_sql_selection),
+            "/storage/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}",
+            axum::routing::delete(super::selections::delete_selection),
         )
         .route("/storage/kv/create", post(kv::create_kv))
         .route("/storage/kv", get(kv::list_kv))

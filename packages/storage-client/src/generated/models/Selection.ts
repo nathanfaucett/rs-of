@@ -13,12 +13,20 @@
  */
 
 import { mapValues } from '../runtime.js';
+import type { ResourceKind } from './ResourceKind.js';
+import {
+    ResourceKindFromJSON,
+    ResourceKindFromJSONTyped,
+    ResourceKindToJSON,
+    ResourceKindToJSONTyped,
+} from './ResourceKind.js';
+
 /**
  * 
  * @export
- * @interface SqlSelection
+ * @interface Selection
  */
-export interface SqlSelection {
+export interface Selection {
     /**
      * 
      */
@@ -34,26 +42,33 @@ export interface SqlSelection {
     /**
      * 
      */
+    resourceKind: ResourceKind;
+    /**
+     * 
+     */
     userId: string;
 }
 
+
+
 /**
- * Check if a given object implements the SqlSelection interface.
+ * Check if a given object implements the Selection interface.
  */
-export function instanceOfSqlSelection(value: object): value is SqlSelection {
+export function instanceOfSelection(value: object): value is Selection {
     if (!('applicationId' in value) || value['applicationId'] === undefined) return false;
     if (!('deviceId' in value) || value['deviceId'] === undefined) return false;
     if (!('resourceId' in value) || value['resourceId'] === undefined) return false;
+    if (!('resourceKind' in value) || value['resourceKind'] === undefined) return false;
     if (!('userId' in value) || value['userId'] === undefined) return false;
     return true;
 }
 
-export function SqlSelectionFromJSON(json: any): SqlSelection {
-    return SqlSelectionFromJSONTyped(json, false);
+export function SelectionFromJSON(json: any): Selection {
+    return SelectionFromJSONTyped(json, false);
 }
 
-export function SqlSelectionFromJSONTyped(json: any, ignoreDiscriminator: boolean): SqlSelection {
-    if (json && typeof json === "object" && Object.keys(json).some(key => !["applicationId","deviceId","resourceId","userId"].includes(key))) throw new Error("Unexpected SqlSelection field");
+export function SelectionFromJSONTyped(json: any, ignoreDiscriminator: boolean): Selection {
+    if (json && typeof json === "object" && Object.keys(json).some(key => !["applicationId","deviceId","resourceId","resourceKind","userId"].includes(key))) throw new Error("Unexpected Selection field");
     if (json == null) {
         return json;
     }
@@ -62,15 +77,16 @@ export function SqlSelectionFromJSONTyped(json: any, ignoreDiscriminator: boolea
         'applicationId': json['applicationId'],
         'deviceId': json['deviceId'],
         'resourceId': json['resourceId'],
+        'resourceKind': ResourceKindFromJSON(json['resourceKind']),
         'userId': json['userId'],
     };
 }
 
-export function SqlSelectionToJSON(json: any): SqlSelection {
-    return SqlSelectionToJSONTyped(json, false);
+export function SelectionToJSON(json: any): Selection {
+    return SelectionToJSONTyped(json, false);
 }
 
-export function SqlSelectionToJSONTyped(value?: SqlSelection | null, ignoreDiscriminator: boolean = false): any {
+export function SelectionToJSONTyped(value?: Selection | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }
@@ -80,6 +96,7 @@ export function SqlSelectionToJSONTyped(value?: SqlSelection | null, ignoreDiscr
         'applicationId': value['applicationId'],
         'deviceId': value['deviceId'],
         'resourceId': value['resourceId'],
+        'resourceKind': ResourceKindToJSON(value['resourceKind']),
         'userId': value['userId'],
     };
 }
