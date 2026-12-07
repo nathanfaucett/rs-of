@@ -422,6 +422,21 @@ pub(super) async fn normal_use(
         "topology creates one actual Management Device, not one per process"
     );
     let response = http
+        .get(format!("{}/devices", intent.device))
+        .bearer_auth(&device_token)
+        .send()
+        .await
+        .expect("Management Device listing after Create");
+    assert_eq!(response.status(), StatusCode::OK);
+    let management_devices: serde_json::Value = response.json().await.expect("Device records");
+    let management_devices = management_devices.as_array().expect("Device list");
+    assert_eq!(management_devices.len(), 1);
+    assert_eq!(
+        management_devices[0]["publicKey"],
+        public["facts"]["endpoint"]
+    );
+    assert!(management_devices[0].get("ownerSubject").is_none());
+    let response = http
         .post(format!("{}/oauth2/token", intent.idp))
         .form(&[
             (
