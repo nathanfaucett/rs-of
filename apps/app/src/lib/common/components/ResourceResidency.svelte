@@ -12,6 +12,7 @@
     import Field from "$lib/ui/Field.svelte";
 
     let { filesystemId }: { filesystemId: string } = $props();
+    let residencyScopeId = $derived(`residency-scope-${filesystemId}`);
     const desktop = isTauri();
     let accessToken = $state("");
     let requestedMode = $state<ResidencyMode>(ResidencyMode.Full);
@@ -86,7 +87,7 @@
 <fieldset
     disabled={busy || !desktop || !filesystemId}
     class="flex flex-col gap-3"
-    aria-describedby="residency-scope"
+    aria-describedby={residencyScopeId}
 >
     <legend>Local whole-filesystem Residency</legend>
     <Field label="Storage-filesystem User access token">
@@ -136,20 +137,24 @@
             class="btn btn-secondary btn-md"
             type="button"
             onclick={() => residency(false)}
-            disabled={!accessToken.trim()}>Read current local mode</button
+            disabled={!accessToken.trim()}
         >
+            Read current local mode
+        </button>
         <button
             class="btn btn-secondary btn-md"
             type="button"
             onclick={() => residency(true)}
-            disabled={!accessToken.trim()}>Apply local Residency</button
+            disabled={!accessToken.trim()}
         >
+            Apply local Residency
+        </button>
     </div>
 </fieldset>
-<p id="residency-scope">{residencyScope}</p>
+<p id={residencyScopeId}>{residencyScope}</p>
 {#if !desktop}<Alert tone="info">{unavailableMessage}</Alert>{/if}
-{#if currentMode}<Alert tone="info"
-        >{`Current owner-reported local mode: ${currentMode}.`}</Alert
-    >{/if}
+{#if currentMode}<Alert tone="info">
+        {`Current owner-reported local mode: ${currentMode}.`}
+    </Alert>{/if}
 {#if status}<Alert tone="info">{status}</Alert>{/if}
 {#if error}<Alert tone="danger">{error}</Alert>{/if}

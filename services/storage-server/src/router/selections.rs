@@ -15,6 +15,7 @@ use of_model::{
 };
 
 use crate::device_client::DeviceIdentityFailure;
+use file_system::resource::FileSystemId;
 
 use super::resources::ResourceState;
 
@@ -48,7 +49,9 @@ pub async fn create_selection(
         &scope,
         selection.resource_kind,
         selection.resource_id,
-    )? {
+    )
+    .await?
+    {
         return Err(StatusCode::NOT_FOUND);
     }
     state
@@ -95,24 +98,23 @@ pub async fn list_selections(
         .databases
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let items = databases
+    let selections = databases
         .selections()
         .list(query.device_id, &scope)
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .into_iter()
-        .filter_map(|selection| {
-            match has_resource(
-                &state,
-                &scope,
-                selection.resource_kind,
-                selection.resource_id,
-            ) {
-                Ok(true) => Some(Ok(selection)),
-                Ok(false) => None,
-                Err(error) => Some(Err(error)),
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut items = Vec::with_capacity(selections.len());
+    for selection in selections {
+        if has_resource(
+            &state,
+            &scope,
+            selection.resource_kind,
+            selection.resource_id,
+        )
+        .await?
+        {
+            items.push(selection);
+        }
+    }
     require_management_permission(&state, actor).await?;
     require_device(&state, query.device_id).await?;
     Ok(Json(SelectionListResponse { items }))
@@ -125,7 +127,7 @@ pub async fn list_selections(
         ("device_id" = String, Path, description = "Approved Device record ID"),
         ("user_id" = String, Path, description = "Exact Resource owner subject"),
         ("application_id" = String, Path, description = "Exact Application namespace"),
-        ("resource_kind" = String, Path, description = "SQL or KV Resource kind"),
+        ("resource_kind" = String, Path, description = "SQL, KV, or filesystem Resource kind"),
         ("resource_id" = String, Path, description = "Exact Resource ID")
     ),
     responses(
@@ -166,7 +168,9 @@ pub async fn delete_selection(
         &scope,
         selection.resource_kind,
         selection.resource_id,
-    )? {
+    )
+    .await?
+    {
         return Err(StatusCode::NOT_FOUND);
     }
     state
@@ -272,7 +276,7 @@ async fn require_device(state: &ResourceState, device_id: Id) -> Result<(), Stat
     }
 }
 
-fn has_resource(
+async fn has_resource(
     state: &ResourceState,
     scope: &super::resources::StorageNamespace,
     resource_kind: ResourceKind,
@@ -291,7 +295,18 @@ fn has_resource(
             .get_kv(scope, resource_id)
             .map(|resource| resource.is_some())
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE),
-        ResourceKind::FileSystem => Ok(false),
+        ResourceKind::FileSystem => {
+            let id =
+                FileSystemId::parse(&resource_id.to_string()).map_err(|_| StatusCode::NOT_FOUND)?;
+            state
+                .file_systems
+                .as_ref()
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+                .list_resources(scope)
+                .await
+                .map(|resources| resources.iter().any(|resource| resource.id == id))
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+        }
     }
 }
 
@@ -300,7 +315,6 @@ fn validate_selection(selection: &Selection) -> Result<(), StatusCode> {
         || selection.user_id.is_nil()
         || selection.application_id.is_nil()
         || selection.resource_id.is_nil()
-        || selection.resource_kind == ResourceKind::FileSystem
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -311,6 +325,7 @@ fn parse_resource_kind(value: &str) -> Result<ResourceKind, StatusCode> {
     match value {
         "sql" => Ok(ResourceKind::Sql),
         "kv" => Ok(ResourceKind::Kv),
+        "filesystem" => Ok(ResourceKind::FileSystem),
         _ => Err(StatusCode::BAD_REQUEST),
     }
 }

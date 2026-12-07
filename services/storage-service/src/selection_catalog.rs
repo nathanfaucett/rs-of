@@ -11,7 +11,11 @@ use tokio::sync::watch;
 use crate::persistence::{error, run};
 
 const SCHEMA_SQL: &str = include_str!("selection_catalog_schema.sql");
-const SELECTABLE_KINDS: [ResourceKind; 2] = [ResourceKind::Sql, ResourceKind::Kv];
+const SELECTABLE_KINDS: [ResourceKind; 3] = [
+    ResourceKind::Sql,
+    ResourceKind::Kv,
+    ResourceKind::FileSystem,
+];
 
 pub struct SelectionCatalog {
     client: Client,
@@ -239,10 +243,7 @@ fn selection_table(resource_kind: ResourceKind) -> io::Result<&'static str> {
     match resource_kind {
         ResourceKind::Sql => Ok("storage_sql_selections"),
         ResourceKind::Kv => Ok("storage_kv_selections"),
-        ResourceKind::FileSystem => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "filesystem Selection is not supported",
-        )),
+        ResourceKind::FileSystem => Ok("storage_filesystem_selections"),
     }
 }
 

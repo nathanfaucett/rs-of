@@ -1,6 +1,6 @@
 # Storage synchronization
 
-Storage has native and WebSocket synchronization code. Focused tests cover Storage-owned SQL and KV Selection, connected-peer multi-User SQL replication, and native KV replication across multiple Users and Applications; this is not a broad end-to-end pass claim. Offline convergence, complete revocation, and filesystem Selection are not qualified here.
+Storage has native and WebSocket synchronization code. Focused tests cover Storage-owned SQL, KV, and filesystem Selection; connected-peer SQL/KV replication; and local filesystem namespace, deselection, and Residency boundaries. This is not a broad end-to-end pass claim. Connected-peer filesystem metadata exchange has focused Storage/runtime acceptance coverage; broader filesystem synchronization, offline convergence, and complete revocation are not qualified here.
 
 ## Current source behavior
 
@@ -16,7 +16,7 @@ Staging is transient work, not a Resource or a second Replica. Storage creates n
 
 Policy invalidation fences both directions. Execution checks protect later reads, sends, receives, and applies on existing connections. See [native replication lifecycle](../../storage-server/REPLICATION.md).
 
-The Device API does not manage Resource Selection. Storage owns SQL and KV Selection and checks the exact User/Application/Resource-kind/Resource-ID tuple plus Management and Device policy. The current Device contract does not define native Resource placement. Management authorization does not grant Resource access, and Device approval does not select a Resource.
+The Device API does not manage Resource Selection. Storage owns SQL, KV, and filesystem Selection and checks the exact User/Application/Resource-kind/Resource-ID tuple plus Management and Device policy. The current Device contract does not define native Resource placement. Management authorization does not grant Resource access, and Device approval does not select a Resource.
 
 ### WebSocket SQL synchronization
 
@@ -50,7 +50,7 @@ The generated Rust Storage API client contains the HTTP APIs and models. TypeScr
 
 In the accepted target, an Installation Device may hold authorized replicas for multiple Users and Applications. Resource Selection is desired Device replication state; Storage still enforces each Resource's `(User subject, Application)` namespace. Device revocation does not transfer Resource ownership or remotely erase copies.
 
-Device owner/transfer and Device-owned Selection contracts are removed. Storage-owned SQL Selection and connected-peer multi-User replication have focused coverage. KV Selection and native replication have focused coverage across multiple Users and Applications. Filesystem Selection, offline convergence, and complete revocation are not qualified. See [target architecture](../../../docs/architecture.md).
+Device owner/transfer and Device-owned Selection contracts are removed. Storage-owned SQL Selection and connected-peer multi-User replication have focused coverage. KV Selection and native replication have focused coverage across multiple Users and Applications. Filesystem Selection, local deselection/Residency boundaries, and Storage-authorized connected-peer metadata exchange have focused coverage; broader filesystem synchronization, offline convergence, and complete revocation are not qualified. See [target architecture](../../../docs/architecture.md).
 
 Services consume only `ofdb-sql`/`ofdb-kv` in the target: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Transport adapters must not import internal engine or redb crates. Current dependencies are not fully migrated.
 

@@ -383,9 +383,16 @@ fn build_runtime_inner(
         .transpose()
         .map_err(io::Error::other)?;
 
-    let authorizer = state.device_client.clone().map(|device_client| {
-        LocalReplicationAuthorizer::from_storage(device_client, Arc::clone(&databases))
-    });
+    let authorizer = match (state.device_client.clone(), file_systems.clone()) {
+        (Some(device_client), Some(file_systems)) => {
+            Some(LocalReplicationAuthorizer::from_storage(
+                device_client,
+                Arc::clone(&databases),
+                file_systems,
+            ))
+        }
+        _ => None,
+    };
     let replication = match (server, authorizer, file_systems.clone()) {
         (Some(server), Some(authorizer), Some(file_systems)) => {
             Some(StorageReplicationRuntime::start(

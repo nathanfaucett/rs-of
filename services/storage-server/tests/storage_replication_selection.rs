@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     env, fs,
+    net::SocketAddr,
     path::Path,
     sync::{
         Arc,
@@ -19,13 +20,20 @@ use axum::{
     routing::{get, post},
 };
 use db::adapters::EmbeddedDatabase;
+use futures::{SinkExt, StreamExt};
 use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets};
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
 use management_service::{
     ManagementService,
     ofdb::{DbPermissionRepo, DbRoleRepo, provision_initial_operator, up},
 };
-use of_model::storage::namespace::StorageNamespace;
+use of_model::storage::{
+    contract::{
+        request::StorageRequest,
+        response::{StorageErrorCode, StorageResponse},
+    },
+    namespace::StorageNamespace,
+};
 use of_model::{
     contract::{
         authorization_details::{
@@ -47,20 +55,42 @@ use of_model::{
     },
 };
 use ofdb_kv::Value as KvValue;
+use serde::Serialize;
 use serde_json::{Value, json};
 use storage_server::{
     DeviceClient, IdpClient, RouterState, StorageRuntime, build_shared_http_runtime_with_server,
 };
-use storage_service::database_runtime::DatabaseRuntime;
+use storage_service::{
+    database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
+};
 use tokio::{
     net::TcpListener,
     sync::RwLock,
     time::{sleep, timeout},
 };
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 const DATABASE_STREAM_KIND: u8 = 1;
+const FILESYSTEM_STREAM_KIND: u8 = 2;
+const FILESYSTEM_PROTOCOL_VERSION: u8 = 2;
+
+#[derive(Serialize)]
+enum ForgedFileSystemHello {
+    Hello {
+        version: u8,
+        resource: ForgedFileSystemResource,
+        deleted: bool,
+    },
+}
+
+#[derive(Serialize)]
+struct ForgedFileSystemResource {
+    owner_subject: String,
+    application_id: String,
+    filesystem_id: String,
+}
 
 #[derive(Clone)]
 struct KvNamespace {
@@ -216,6 +246,10 @@ fn test_idp_client(
             "user-two".to_owned(),
             introspection(user_two, application, "storage:databases", true),
         ),
+        (
+            "filesystem-user-one".to_owned(),
+            introspection(user_one, application, "storage:filesystems", true),
+        ),
     ]);
     IdpClient::local(move |token| {
         let identity = identities
@@ -249,6 +283,7 @@ async fn build_storage_runtime(
         user_one,
         user_two,
         application,
+        true,
     )
     .await;
     (database, runtime)
@@ -264,6 +299,7 @@ async fn build_storage_runtime_with_database(
     user_one: Id,
     user_two: Id,
     application: Id,
+    start_replication: bool,
 ) -> StorageRuntime {
     let replica_root = root.join("replicas");
     fs::create_dir_all(&replica_root).expect("create Device Replica root");
@@ -315,9 +351,11 @@ async fn build_storage_runtime_with_database(
             .sync_changes()
             .expect("subscribe to current Management policy"),
     );
-    runtime
-        .start_background_tasks()
-        .expect("start Storage replication");
+    if start_replication {
+        runtime
+            .start_background_tasks()
+            .expect("start Storage replication");
+    }
     runtime
 }
 
@@ -469,6 +507,140 @@ async fn deselect_kv_resource(
         StatusCode::NO_CONTENT,
         "deselect KV Resource: {body}"
     );
+}
+
+async fn select_file_system_resource(
+    router: &Router,
+    context: &str,
+    device_id: Id,
+    user_id: Id,
+    application_id: Id,
+    resource_id: &str,
+) {
+    let (status, body) = request(
+        router,
+        "PUT",
+        "/storage/selections",
+        "management",
+        Some(json!({
+            "deviceId": device_id,
+            "userId": user_id,
+            "applicationId": application_id,
+            "resourceKind": "filesystem",
+            "resourceId": resource_id,
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "select filesystem {resource_id} in {context} for Device {device_id}, User {user_id}, Application {application_id}: {body}"
+    );
+}
+
+async fn deselect_file_system_resource(
+    router: &Router,
+    device_id: Id,
+    user_id: Id,
+    application_id: Id,
+    resource_id: &str,
+) {
+    let (status, body) = request(
+        router,
+        "DELETE",
+        &format!(
+            "/storage/selections/{device_id}/{user_id}/{application_id}/filesystem/{resource_id}"
+        ),
+        "management",
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "deselect filesystem: {body}"
+    );
+}
+
+async fn create_file_system_resource(router: &Router, token: &str, name: &str) -> String {
+    let (status, body) = request(
+        router,
+        "POST",
+        "/storage/filesystems",
+        token,
+        Some(json!({ "name": name })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "create filesystem Resource: {body}"
+    );
+    body["id"]
+        .as_str()
+        .expect("filesystem Resource ID")
+        .to_owned()
+}
+
+async fn register_file_system_replica(
+    database: &EmbeddedDatabase,
+    replica_root: &Path,
+    local_peer: iroh::EndpointId,
+    namespace: &KvNamespace,
+    resource_id: &str,
+) {
+    let runtime = ScopedFileSystemRuntime::with_shared(
+        database.storage.clone(),
+        replica_root.to_owned(),
+        local_peer,
+    )
+    .expect("open target filesystem catalog");
+    let resource_id = file_system::FileSystemId::parse(resource_id).expect("filesystem ID");
+    runtime
+        .register_selected_resource(namespace, resource_id)
+        .await
+        .expect("register target filesystem placeholder");
+}
+
+async fn serve_storage_router(router: Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("Storage HTTP listener");
+    let address = listener.local_addr().expect("Storage HTTP address");
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .await
+            .expect("serve Storage HTTP API");
+    });
+    (address, task)
+}
+
+async fn storage_socket_request(
+    address: SocketAddr,
+    token: &str,
+    resource_id: &str,
+    request: StorageRequest,
+) -> StorageResponse {
+    let url = format!("ws://{address}/storage?access_token={token}&filesystem_id={resource_id}");
+    let (mut socket, _) = connect_async(url)
+        .await
+        .expect("connect to public Storage filesystem socket");
+    let request = serde_json::to_string(&request).expect("serialize Storage request");
+    socket
+        .send(Message::Text(request.into()))
+        .await
+        .expect("send Storage request");
+    let response = timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("Storage socket response timeout")
+        .expect("Storage socket closed before response")
+        .expect("read Storage socket response");
+    let Message::Text(response) = response else {
+        panic!("Storage socket returned a non-text response");
+    };
+    let response = serde_json::from_str(response.as_str()).expect("decode Storage response");
+    socket.close(None).await.expect("close Storage socket");
+    response
 }
 
 async fn execute_sql(
@@ -915,6 +1087,7 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
         user_one,
         user_two,
         application_one,
+        true,
     )
     .await;
     let runtime_two = build_storage_runtime_with_database(
@@ -927,6 +1100,7 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
         user_one,
         user_two,
         application_one,
+        true,
     )
     .await;
     let router_one = runtime_one.router();
@@ -1026,6 +1200,7 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
         user_one,
         user_two,
         application_one,
+        true,
     )
     .await;
     let router_two = runtime_two.router();
@@ -1111,6 +1286,597 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
     drop(second_local);
     endpoint_one.close().await;
     endpoint_two.close().await;
+    mock_server.abort();
+    drop(database_one);
+    drop(database_two);
+    fs::remove_dir_all(root).expect("remove test state");
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the acceptance covers a real Storage runtime and filesystem copy lifecycle"
+)]
+async fn storage_runtime_keeps_filesystem_selection_namespace_and_local_residency_distinct() {
+    let root = env::temp_dir().join(format!("storage-filesystem-selection-{}", Id::now_v7()));
+    fs::create_dir_all(&root).expect("create test root");
+    let manager = Id::now_v7();
+    let management_application = Id::now_v7();
+    let user_one = Id::now_v7();
+    let user_two = Id::now_v7();
+    let application_one = Id::now_v7();
+    let application_two = Id::now_v7();
+    let device_id = Id::now_v7();
+
+    let database = EmbeddedDatabase::open(root.join("control"))
+        .await
+        .expect("open owner database");
+    let lookup = MemoryLookup::new();
+    let endpoint = bind_endpoint(&lookup).await;
+    lookup.add_endpoint_info(endpoint.addr());
+    let server = Server::new(endpoint.clone(), EndpointIdStore::default());
+    let directory = DeviceDirectory::default();
+    directory.identities.write().await.insert(
+        device_id,
+        DeviceEndpointIdentity {
+            device_id,
+            endpoint_id: endpoint.id().to_string(),
+            admin_allowed: true,
+        },
+    );
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("Device mock listener");
+    let mock_base = format!("http://{}", listener.local_addr().expect("mock address"));
+    let mock_router = Router::new()
+        .route("/idp/oauth2/token", post(issue_device_token))
+        .route(
+            "/device/devices/endpoints",
+            get(list_approved_device_endpoints),
+        )
+        .route(
+            "/device/devices/endpoints/{endpoint_id}",
+            get(lookup_device_endpoint),
+        )
+        .route(
+            "/device/devices/identities/{device_id}",
+            get(lookup_device_identity),
+        )
+        .with_state(directory);
+    let mock_server = tokio::spawn(async move {
+        axum::serve(listener, mock_router)
+            .await
+            .expect("serve Device API fixture");
+    });
+
+    let replica_root = root.join("replicas");
+    fs::create_dir_all(&replica_root).expect("create Device Replica root");
+    let namespace_one = KvNamespace {
+        user: user_one.to_string(),
+        application: application_one,
+    };
+    let namespace_two = KvNamespace {
+        user: user_two.to_string(),
+        application: application_two,
+    };
+    let file_systems = ScopedFileSystemRuntime::with_shared(
+        database.storage.clone(),
+        replica_root.clone(),
+        endpoint.id(),
+    )
+    .expect("open real local filesystem runtime");
+    let file_system_one = file_systems
+        .create_resource(&namespace_one, Some("User one filesystem".into()))
+        .await
+        .expect("create first filesystem Resource");
+    let file_system_two = file_systems
+        .create_resource(&namespace_two, Some("User two filesystem".into()))
+        .await
+        .expect("create second User/Application filesystem Resource");
+    let first_full = file_systems
+        .open_resource(&namespace_one, file_system_one.id)
+        .await
+        .expect("open first Full filesystem Replica");
+    first_full
+        .write("notes.txt", b"local content")
+        .await
+        .expect("write Full-residency content");
+    drop(first_full);
+
+    let runtime = build_storage_runtime_with_database(
+        &root,
+        &mock_base,
+        server,
+        &database,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application_one,
+        true,
+    )
+    .await;
+    let router = runtime.router();
+    select_file_system_resource(
+        &router,
+        "one-device runtime",
+        device_id,
+        user_one,
+        application_one,
+        &file_system_one.id.as_uuid().to_string(),
+    )
+    .await;
+    select_file_system_resource(
+        &router,
+        "one-device runtime",
+        device_id,
+        user_two,
+        application_two,
+        &file_system_two.id.as_uuid().to_string(),
+    )
+    .await;
+    file_systems
+        .register_selected_resource(&namespace_one, file_system_one.id)
+        .await
+        .expect("register first selected local Replica");
+    file_systems
+        .register_selected_resource(&namespace_two, file_system_two.id)
+        .await
+        .expect("register second selected local Replica");
+
+    let first_selection_uri = format!(
+        "/storage/selections?deviceId={device_id}&userId={user_one}&applicationId={application_one}"
+    );
+    let second_selection_uri = format!(
+        "/storage/selections?deviceId={device_id}&userId={user_two}&applicationId={application_two}"
+    );
+    let (status, selected_one) =
+        request(&router, "GET", &first_selection_uri, "management", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(selected_one["items"][0]["resourceKind"], "filesystem");
+    assert_eq!(
+        selected_one["items"][0]["resourceId"],
+        file_system_one.id.as_uuid().to_string()
+    );
+    let (status, selected_two) =
+        request(&router, "GET", &second_selection_uri, "management", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(selected_two["items"][0]["userId"], user_two.to_string());
+    assert_eq!(
+        selected_two["items"][0]["applicationId"],
+        application_two.to_string()
+    );
+
+    let residency_uri = format!(
+        "/storage/filesystems/{}/residency",
+        file_system_one.id.as_uuid()
+    );
+    let (status, _) = request(
+        &router,
+        "PUT",
+        &residency_uri,
+        "filesystem-user-one",
+        Some(json!({ "mode": "passthrough" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, residency) =
+        request(&router, "GET", &residency_uri, "filesystem-user-one", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(residency["mode"], "passthrough");
+    drop(file_systems);
+    let file_systems =
+        ScopedFileSystemRuntime::with_shared(database.storage.clone(), replica_root, endpoint.id())
+            .expect("observe current Storage filesystem policy");
+    let passthrough = file_systems
+        .open_resource(&namespace_one, file_system_one.id)
+        .await
+        .expect("open Passthrough filesystem Replica");
+    assert!(matches!(
+        passthrough.write("blocked.txt", b"content").await,
+        Err(file_system::Error::PassthroughWrite)
+    ));
+    assert!(matches!(
+        passthrough.read("notes.txt").await,
+        Err(file_system::Error::ContentUnavailable)
+    ));
+    drop(passthrough);
+    let (status, selected_after_residency) =
+        request(&router, "GET", &first_selection_uri, "management", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(selected_after_residency["items"], selected_one["items"]);
+
+    deselect_file_system_resource(
+        &router,
+        device_id,
+        user_one,
+        application_one,
+        &file_system_one.id.as_uuid().to_string(),
+    )
+    .await;
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if file_systems
+                .require_local_copy(&namespace_one, file_system_one.id)
+                .is_err()
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Storage retires the deselected local filesystem Replica");
+    assert!(
+        file_systems
+            .list_resources(&namespace_one)
+            .await
+            .expect("first namespace catalog remains available")
+            .iter()
+            .any(|resource| resource.id == file_system_one.id),
+        "deselection does not tombstone the logical filesystem Resource"
+    );
+    file_systems
+        .require_local_copy(&namespace_two, file_system_two.id)
+        .expect("deselection retains the other namespace's local filesystem Replica");
+    let (status, first_still_exists) = request(
+        &router,
+        "GET",
+        &format!("/storage/filesystems/{}", file_system_one.id.as_uuid()),
+        "filesystem-user-one",
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "Resource access remains independent"
+    );
+    assert_eq!(
+        first_still_exists["id"],
+        file_system_one.id.as_uuid().to_string()
+    );
+    let (status, _) = request(&router, "GET", &residency_uri, "filesystem-user-one", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "Residency needs a local copy");
+    let (status, still_selected) =
+        request(&router, "GET", &second_selection_uri, "management", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(still_selected["items"], selected_two["items"]);
+    let (status, deselected) =
+        request(&router, "GET", &first_selection_uri, "management", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deselected["items"], json!([]));
+
+    runtime.shutdown().await.expect("stop Storage runtime");
+    drop(router);
+    drop(file_systems);
+    endpoint.close().await;
+    mock_server.abort();
+    drop(database);
+    fs::remove_dir_all(root).expect("remove test state");
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "this acceptance proves Storage filesystem metadata policy over real peer runtimes"
+)]
+async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_selected_devices() {
+    let root = env::temp_dir().join(format!("storage-filesystem-peer-policy-{}", Id::now_v7()));
+    fs::create_dir_all(&root).expect("create test root");
+    let manager = Id::now_v7();
+    let management_application = Id::now_v7();
+    let user_one = Id::now_v7();
+    let user_two = Id::now_v7();
+    let application = Id::now_v7();
+    let device_one = Id::now_v7();
+    let device_two = Id::now_v7();
+    let unselected_device = Id::now_v7();
+
+    let lookup = MemoryLookup::new();
+    let endpoint_one = bind_endpoint(&lookup).await;
+    let endpoint_two = bind_endpoint(&lookup).await;
+    let unselected_endpoint = bind_endpoint(&lookup).await;
+    for endpoint in [&endpoint_one, &endpoint_two, &unselected_endpoint] {
+        lookup.add_endpoint_info(endpoint.addr());
+    }
+    let server_one = Server::new(endpoint_one.clone(), EndpointIdStore::default());
+    let server_two = Server::new(endpoint_two.clone(), EndpointIdStore::default());
+    let server_two_id = endpoint_two.id();
+
+    let directory = DeviceDirectory::default();
+    for (device_id, endpoint) in [
+        (device_one, &endpoint_one),
+        (device_two, &endpoint_two),
+        (unselected_device, &unselected_endpoint),
+    ] {
+        directory.identities.write().await.insert(
+            device_id,
+            DeviceEndpointIdentity {
+                device_id,
+                endpoint_id: endpoint.id().to_string(),
+                admin_allowed: true,
+            },
+        );
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("Device mock listener");
+    let mock_base = format!("http://{}", listener.local_addr().expect("mock address"));
+    let mock_router = Router::new()
+        .route("/idp/oauth2/token", post(issue_device_token))
+        .route(
+            "/device/devices/endpoints",
+            get(list_approved_device_endpoints),
+        )
+        .route(
+            "/device/devices/endpoints/{endpoint_id}",
+            get(lookup_device_endpoint),
+        )
+        .route(
+            "/device/devices/identities/{device_id}",
+            get(lookup_device_identity),
+        )
+        .with_state(directory.clone());
+    let mock_server = tokio::spawn(async move {
+        axum::serve(listener, mock_router)
+            .await
+            .expect("serve Device API fixture");
+    });
+
+    let root_one = root.join("device-one");
+    let root_two = root.join("device-two");
+    let database_one = EmbeddedDatabase::open(root_one.join("control"))
+        .await
+        .expect("open first owner database");
+    let database_two = EmbeddedDatabase::open(root_two.join("control"))
+        .await
+        .expect("open second owner database");
+    let mut runtime_one = build_storage_runtime_with_database(
+        &root_one,
+        &mock_base,
+        server_one,
+        &database_one,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        false,
+    )
+    .await;
+    let mut runtime_two = build_storage_runtime_with_database(
+        &root_two,
+        &mock_base,
+        server_two,
+        &database_two,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        false,
+    )
+    .await;
+    let router_one = runtime_one.router();
+    let router_two = runtime_two.router();
+    let filesystem_id =
+        create_file_system_resource(&router_one, "filesystem-user-one", "selected filesystem")
+            .await;
+    let namespace = KvNamespace {
+        user: user_one.to_string(),
+        application,
+    };
+    register_file_system_replica(
+        &database_two,
+        &root_two.join("replicas"),
+        endpoint_two.id(),
+        &namespace,
+        &filesystem_id,
+    )
+    .await;
+
+    let (http_one, http_server_one) = serve_storage_router(router_one.clone()).await;
+    let (http_two, http_server_two) = serve_storage_router(router_two.clone()).await;
+
+    for (label, router) in [("source", &router_one), ("target", &router_two)] {
+        let (status, resources) = request(
+            router,
+            "GET",
+            "/storage/filesystems",
+            "filesystem-user-one",
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "list filesystem catalog on {label}: {resources}"
+        );
+        assert!(
+            resources
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["id"] == filesystem_id)),
+            "exact Resource catalog entry exists on {label}: {resources}"
+        );
+    }
+    for (context, router) in [("source", &router_one), ("target", &router_two)] {
+        for device_id in [device_one, device_two] {
+            select_file_system_resource(
+                router,
+                context,
+                device_id,
+                user_one,
+                application,
+                &filesystem_id,
+            )
+            .await;
+        }
+    }
+    let source_directory = storage_socket_request(
+        http_one,
+        "filesystem-user-one",
+        &filesystem_id,
+        StorageRequest::CreateDir {
+            path: "notes".into(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(source_directory, StorageResponse::DirectoryCreated { .. }),
+        "source directory is created through the public Storage socket: {source_directory:?}"
+    );
+    let source_write = storage_socket_request(
+        http_one,
+        "filesystem-user-one",
+        &filesystem_id,
+        StorageRequest::Write {
+            path: "notes/notes.txt".into(),
+            content: b"metadata-proven-by-offs".to_vec(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(source_write, StorageResponse::Written { .. }),
+        "source content is written through the public Storage socket: {source_write:?}"
+    );
+    runtime_one
+        .start_background_tasks()
+        .expect("start first Storage replication");
+    runtime_two
+        .start_background_tasks()
+        .expect("start second Storage replication");
+    timeout(Duration::from_secs(10), async {
+        while directory.list_requests.load(Ordering::Relaxed) < 2 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both Storage runtimes load the approved Device inventory");
+    sleep(Duration::from_millis(100)).await;
+
+    let entry = timeout(Duration::from_secs(30), async {
+        loop {
+            match storage_socket_request(
+                http_two,
+                "filesystem-user-one",
+                &filesystem_id,
+                StorageRequest::Entry {
+                    path: "notes".into(),
+                },
+            )
+            .await
+            {
+                StorageResponse::Entry { entry } => return entry,
+                StorageResponse::Error { .. } => sleep(Duration::from_millis(100)).await,
+                response => panic!("unexpected Storage metadata response: {response:?}"),
+            }
+        }
+    })
+    .await
+    .expect("selected filesystem metadata reaches the second Storage runtime");
+    assert_eq!(entry.name, "notes");
+    assert_eq!(entry.size, 0);
+    let file_entry = storage_socket_request(
+        http_two,
+        "filesystem-user-one",
+        &filesystem_id,
+        StorageRequest::Entry {
+            path: "notes/notes.txt".into(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            file_entry,
+            StorageResponse::Error {
+                code: StorageErrorCode::ContentUnavailable
+            }
+        ),
+        "file metadata is present, but Full content is not ready on the second Device: {file_entry:?}"
+    );
+
+    select_file_system_resource(
+        &router_two,
+        "target before current-policy removal",
+        unselected_device,
+        user_one,
+        application,
+        &filesystem_id,
+    )
+    .await;
+    deselect_file_system_resource(
+        &router_two,
+        unselected_device,
+        user_one,
+        application,
+        &filesystem_id,
+    )
+    .await;
+    let unselected_uri = format!(
+        "/storage/selections?deviceId={unselected_device}&userId={user_one}&applicationId={application}"
+    );
+    let (status, current_selection) =
+        request(&router_two, "GET", &unselected_uri, "management", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(current_selection["items"], json!([]));
+
+    let connection = unselected_endpoint
+        .connect(server_two_id, DATA_ALPN)
+        .await
+        .expect("approved but unselected Device connects to the Storage protocol");
+    let (mut send, mut receive) = connection
+        .open_bi()
+        .await
+        .expect("open forged filesystem stream");
+    send.write_all(&[FILESYSTEM_STREAM_KIND])
+        .await
+        .expect("send filesystem protocol marker");
+    let hello = postcard::to_allocvec(&ForgedFileSystemHello::Hello {
+        version: FILESYSTEM_PROTOCOL_VERSION,
+        resource: ForgedFileSystemResource {
+            owner_subject: user_one.to_string(),
+            application_id: application.to_string(),
+            filesystem_id: filesystem_id.clone(),
+        },
+        deleted: false,
+    })
+    .expect("encode valid filesystem Hello");
+    let hello_length = u32::try_from(hello.len()).expect("test Hello fits the 32-bit prefix");
+    send.write_all(&hello_length.to_be_bytes())
+        .await
+        .expect("send filesystem Hello frame length");
+    send.write_all(&hello)
+        .await
+        .expect("send valid but unselected Resource claim");
+    send.finish().expect("finish forged filesystem Hello");
+    let mut acknowledgement = [0; 4];
+    let acknowledgement_result = timeout(
+        Duration::from_secs(5),
+        receive.read_exact(&mut acknowledgement),
+    )
+    .await;
+    assert!(
+        matches!(acknowledgement_result, Ok(Err(_))),
+        "Storage must reject a valid Hello from an approved Device with no current Selection"
+    );
+    drop(connection);
+
+    runtime_one
+        .shutdown()
+        .await
+        .expect("stop first Storage runtime");
+    runtime_two
+        .shutdown()
+        .await
+        .expect("stop second Storage runtime");
+    drop(router_one);
+    drop(router_two);
+    http_server_one.abort();
+    http_server_two.abort();
+    endpoint_one.close().await;
+    endpoint_two.close().await;
+    unselected_endpoint.close().await;
     mock_server.abort();
     drop(database_one);
     drop(database_two);
