@@ -7,7 +7,6 @@ use iroh_chain::Server;
 use management_service::{
     ManagementService,
     ofdb::{DbPermissionRepo, DbRoleRepo},
-    service::MANAGEMENT_APPLICATION_URI,
 };
 use of_model::id::Id;
 use storage_service::{
@@ -158,6 +157,7 @@ async fn build_local_runtime_inner(
         }
     };
     let peer = local_peer(client.clone())?;
+    let storage_base = format!("{}/storage", idp_base.trim_end_matches("/idp"));
     let idp = IdpClient::new(
         idp_base,
         "01a22309-c40d-76f8-9d1a-816e5b0fbeb6",
@@ -172,7 +172,7 @@ async fn build_local_runtime_inner(
         "01a22309-c40d-76f8-9d1a-816e5b0fbeb6",
         "local-password",
         idp_base,
-        MANAGEMENT_APPLICATION_URI,
+        &storage_base,
     )
     .map_err(io::Error::other)?;
     let (idp, device) = match http_client {
@@ -182,10 +182,7 @@ async fn build_local_runtime_inner(
         ),
         None => (idp, device),
     };
-    let mut state = RouterState::new(
-        format!("{}/storage", idp_base.trim_end_matches("/idp")),
-        peer.to_string(),
-    )
+    let mut state = RouterState::new(storage_base, peer.to_string())
     .with_idp_client(idp)
     .with_device_client(device);
     if let Some(application_id) = management_application_id {

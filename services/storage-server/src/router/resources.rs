@@ -47,6 +47,7 @@ pub(super) struct ResourceState {
     pub router: RouterState,
     pub databases: Option<Arc<storage_service::database_runtime::DatabaseRuntime>>,
     pub file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
+    pub native_policy: super::native_policy::NativePolicyState,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -121,9 +122,18 @@ pub fn resource_router(
         router,
         databases,
         file_systems,
+        native_policy: super::native_policy::NativePolicyState::default(),
     };
     let mut router = Router::new()
         .route("/storage/catalog/resources", get(list_storage_inventory))
+        .route(
+            "/storage/native/replication/policy/challenge",
+            post(super::native_policy::native_replication_challenge),
+        )
+        .route(
+            "/storage/native/replication/policy",
+            post(super::native_policy::native_replication_policy),
+        )
         .route(
             "/storage/selections",
             get(super::selections::list_selections).put(super::selections::create_selection),

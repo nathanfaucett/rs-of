@@ -797,20 +797,23 @@ impl OwnerFixture {
             .timeout(Duration::from_secs(20))
             .build()
             .expect("owner HTTP client");
-        let idp = idp_server::build_seeded_router(
-            root.path(),
-            &idp_base,
-            "http://localhost:5173",
-            Some("http://localhost:5174"),
-            Some(Arc::clone(&database)),
-            Some(shared.storage()),
-            &[
-                ("other-user".into(), "other-password".into()),
-                ("restricted-user".into(), "restricted-password".into()),
-            ],
-        )
-        .await
-        .expect("IdP owner");
+        let (idp, management_application_id) =
+            idp_server::build_seeded_router_with_management_application(
+                root.path(),
+                &idp_base,
+                "http://localhost:5173",
+                Some("http://localhost:5174"),
+                Some(Arc::clone(&database)),
+                Some(shared.storage()),
+                &[
+                    ("other-user".into(), "other-password".into()),
+                    ("restricted-user".into(), "restricted-password".into()),
+                ],
+            )
+            .await
+            .expect("IdP owner");
+        let management_application_id =
+            management_application_id.expect("seeded Management Application");
         let device = device_server::build_local_router(
             root.path(),
             address.port(),
@@ -822,7 +825,7 @@ impl OwnerFixture {
         .expect("Device owner");
         let replica_root = root.path().join("replicas");
         fs::create_dir(&replica_root).expect("test Replica root");
-        let storage = storage_server::build_local_runtime(
+        let storage = storage_server::build_local_runtime_with_management(
             root.path(),
             &replica_root,
             &idp_base,
@@ -830,6 +833,7 @@ impl OwnerFixture {
             Some(Arc::clone(&database)),
             Some(shared.storage()),
             Some(client.clone()),
+            management_application_id,
         )
         .await
         .expect("Storage owner");
