@@ -69,9 +69,7 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Build frontend dependencies
-        run: |
-          pnpm frontend:prepare
-          pnpm --filter @ofsdk/kv --filter @ofsdk/net run build:wasm
+        run: pnpm frontend:prepare
 
       - name: Configure Pages
         id: pages
