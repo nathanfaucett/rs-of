@@ -9,12 +9,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use file_system::resource::FileSystemId;
 use iroh::{EndpointId, Signature};
 use of_model::{
-    server::storage::{
-        native_replication::{
-            NativeReplicationChallengeResponse, NativeReplicationDevice,
-            NativeReplicationPolicyRequest, NativeReplicationPolicyResponse,
-            NativeReplicationResource,
-        },
+    server::storage::native_replication::{
+        NativeReplicationChallengeResponse, NativeReplicationDevice,
+        NativeReplicationPolicyRequest, NativeReplicationPolicyResponse, NativeReplicationResource,
     },
     storage::resource_catalog::ResourceKind,
 };
@@ -45,7 +42,8 @@ pub async fn native_replication_challenge(
     if state.databases.is_none() || state.router.device_client.is_none() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    let challenge = server_common::random_capability().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let challenge =
+        server_common::random_capability().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let now = Instant::now();
     let mut challenges = state.native_policy.challenges.lock().await;
     challenges.retain(|_, issued| now.duration_since(*issued) < CHALLENGE_TTL);
@@ -223,7 +221,10 @@ pub async fn native_replication_policy(
     }))
 }
 
-fn verify_proof(request: &NativeReplicationPolicyRequest, endpoint: EndpointId) -> Result<(), StatusCode> {
+fn verify_proof(
+    request: &NativeReplicationPolicyRequest,
+    endpoint: EndpointId,
+) -> Result<(), StatusCode> {
     if request.challenge.is_empty() || request.challenge.len() > 512 {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -254,7 +255,10 @@ mod tests {
             challenge: "single-use".into(),
             signature: URL_SAFE_NO_PAD.encode(
                 secret
-                    .sign(format!("storage-native-policy-v1\n{}\nsingle-use", secret.public()).as_bytes())
+                    .sign(
+                        format!("storage-native-policy-v1\n{}\nsingle-use", secret.public())
+                            .as_bytes(),
+                    )
                     .to_bytes(),
             ),
         };
