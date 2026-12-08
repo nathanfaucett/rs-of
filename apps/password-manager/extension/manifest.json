@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Password Manager",
+  "short_name": "PassMgr",
+  "version": "0.0.0",
+  "description": "Offline-first password manager",
+  "icons": {
+    "256": "icon256x256.png"
+  },
+  "action": {
+    "default_popup": "index.html",
+    "default_title": "Password Manager",
+    "default_icon": "icon256x256.png"
+  },
+  "permissions": ["storage", "unlimitedStorage"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  }
+}

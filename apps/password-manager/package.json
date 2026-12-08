@@ -7,6 +7,7 @@
     "dev": "portless run --name password-manager vite dev",
     "dev:logs": "portless run --name password-manager vite dev 2>&1 | tee .vite-dev.log",
     "build": "vite build",
+    "build:chrome-extension": "BUILD_TARGET=chrome-extension vite build",
     "preview": "portless password-manager vite preview",
     "prepare": "svelte-kit sync",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
@@ -18,6 +19,7 @@
     "postinstall": "svelte-kit sync",
     "test": "vitest run",
     "test:offline": "vite build && playwright test --config playwright.offline.config.ts",
+    "test:extension": "BUILD_TARGET=chrome-extension vite build && playwright test --config playwright.extension.config.ts",
     "test:sync": "cargo build --locked -p unified-server && playwright test --config playwright.sync.config.ts"
   },
   "devDependencies": {

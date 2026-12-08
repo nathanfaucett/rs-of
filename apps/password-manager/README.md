@@ -126,6 +126,17 @@ Run `pnpm --filter @ofsdk/password-manager test:offline` after preparing workspa
 
 The browser must allow IndexedDB, Web Crypto, and the relevant service-worker/cache APIs for offline delivery. SQL synchronization does not require Web Locks. Use HTTPS or a secure loopback development context.
 
+## Chrome extension
+
+The web build and the Chrome extension (Manifest V3) are separate targets. `build` is the web app with plain `@sveltejs/adapter-static`. `build:chrome-extension` sets `BUILD_TARGET=chrome-extension`, which switches `svelte.config.js` to `scripts/extension-adapter.mjs`: it extracts the SvelteKit bootstrap into an external script (extension pages forbid inline scripts) and copies `extension/` (`manifest.json` with the `wasm-unsafe-eval` CSP needed for the SQL WASM bundle, plus icons) into `build-extension/`. `src/hooks.ts` maps `/index.html` to the SPA root. The app detects extension pages with `isExtension` in `src/lib/shared/runtime.ts` and skips web service-worker offline setup there.
+
+```bash
+pnpm --filter @ofsdk/password-manager build:chrome-extension
+# Then in Chrome: chrome://extensions → Load unpacked → select apps/password-manager/build-extension
+```
+
+Extension pages are file-based, so there is no SPA fallback: reloading a client-side route (for example `/vault`) fails; reopen through `index.html`, as the popup always does. The extension has no background worker yet; vault data lives in the extension origin's IndexedDB, separate from the web origin. Run `pnpm --filter @ofsdk/password-manager test:extension` to build and load the extension in Chromium and verify vault create/unlock.
+
 ## Reference-app scope
 
 The platform milestones need basic encrypted CRUD, lock/unlock, backup/recovery, OIDC sign-in, Resource synchronization, and offline restart. The reference app is not a qualified production password manager.
@@ -138,6 +149,7 @@ Do not add a second synchronization or identity model for this application. Use 
 pnpm --filter @ofsdk/password-manager test
 pnpm --filter @ofsdk/password-manager check
 pnpm --filter @ofsdk/password-manager test:offline
+pnpm --filter @ofsdk/password-manager test:extension
 pnpm --filter @ofsdk/password-manager test:sync
 ```
 

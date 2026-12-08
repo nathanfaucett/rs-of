@@ -3,6 +3,7 @@ import { isOnline, prepareOffline } from "@ofsdk/svelte-headless";
 import { onMount, untrack } from "svelte";
 import { dev } from "$app/environment";
 import { base } from "$app/paths";
+import { isExtension } from "../runtime";
 import { notifications } from "../state/notifications.svelte";
 import { checkOfflineAssets, offlineError } from "./offline";
 
@@ -32,7 +33,8 @@ async function check() {
 }
 
 onMount(() => {
-    if (!dev) void check();
+    // Extension pages are always local; the web offline cache does not apply.
+    if (!dev && !isExtension) void check();
 });
 
 let wasOnline: boolean | undefined;
