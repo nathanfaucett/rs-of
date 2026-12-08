@@ -6,7 +6,7 @@ use ofdb_sql::SqlTranslator;
 use futures_util::FutureExt;
 use of_model::id::Id;
 
-const INSTALLATION: &str = "https://installation.example";
+
 pub(super) async fn sql(database: &Database, statement: &str) -> Vec<ofdb_sql::QueryResult> {
     database
         .client()
@@ -17,11 +17,10 @@ pub(super) async fn sql(database: &Database, statement: &str) -> Vec<ofdb_sql::Q
 
 pub(super) async fn insert_device(
     database: &Database,
-    owner: &str,
     endpoint: iroh::EndpointId,
     name: &str,
 ) -> Id {
-    let results = sql(database, &format!("INSERT INTO devices (owner_subject, name, public_key, address, state, approved_at, created_at, updated_at) VALUES ('{owner}', '{name}', '{endpoint}', 'local', 1, 1, 1, 1) RETURNING id")).await;
+    let results = sql(database, &format!("INSERT INTO devices (name, public_key, address, admin_allowed, state, approved_at, created_at, updated_at) VALUES ('{name}', '{endpoint}', 'local', true, 1, 1, 1, 1) RETURNING id")).await;
     ofdb_sql::decode(&results[0].rows[0].values[0], "id").expect("generated Device ID")
 }
 

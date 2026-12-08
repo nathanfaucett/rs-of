@@ -22,11 +22,14 @@ pub use database_transport::{DatabaseTransport, SyncTransport};
 #[cfg(feature = "ofdb")]
 pub mod ofdb;
 
-#[cfg(feature = "native")]
+#[cfg(any(feature = "native", feature = "postgres", feature = "remote"))]
 pub mod adapters;
 
+#[cfg(any(feature = "native", feature = "postgres", feature = "remote"))]
+pub use adapters::AdapterError;
+
 #[cfg(feature = "native")]
-pub use adapters::{AdapterError, EmbeddedDatabase, MemoryDatabase};
+pub use adapters::{EmbeddedDatabase, MemoryDatabase};
 
 #[cfg(feature = "postgres")]
 pub use adapters::NetworkDatabase;

@@ -4,20 +4,23 @@ use axum::{
     Json,
     extract::{Path, State},
 };
+use device_service::DeviceRepo;
 use device_service::HostedControlPlane;
-use device_service::ofdb::DbSelectionPolicyRepo;
+use device_service::ofdb::DbDeviceRepo;
+use iroh::SecretKey;
 use management_service::ManagementService;
 use management_service::ofdb::DbPermissionRepo;
 use management_service::ofdb::DbRoleRepo;
 use of_model::id::Id;
 use of_model::idp::contract::error_code::ErrorCode;
 use of_model::idp::contract::permission_evaluation::IdentityAction;
-async fn up(engine: &ofdb_sql::Database) -> Result<(), ofdb_sql::QueryError> {
-    db::ofdb::up(&engine.client()).await?;
-    device_service::ofdb::up(engine).await
-}
 
 use crate::router::{middleware::device_authorization::DeviceAuthorization, state::RouterState};
+
+async fn up(engine: &ofdb_sql::Database) -> Result<(), ofdb_sql::QueryError> {
+    management_service::ofdb::up(&engine.client()).await?;
+    device_service::ofdb::up(engine).await
+}
 
 fn state(engine: Arc<ofdb_sql::Database>) -> RouterState {
     RouterState::new(
@@ -26,63 +29,77 @@ fn state(engine: Arc<ofdb_sql::Database>) -> RouterState {
             DbPermissionRepo::new(engine.client()),
             DbRoleRepo::new(engine.client()),
         )),
-        Arc::new(DbSelectionPolicyRepo::new(engine.client())),
         Arc::new(
             HostedControlPlane::new_with_services(
                 "http://127.0.0.1",
                 "http://127.0.0.1",
                 "https://installation.example",
             )
-            .expect("construct unused control plane"),
+            .expect("construct control plane"),
         ),
         "storage-api",
     )
 }
 
 #[tokio::test]
-async fn restriction_api_updates_exact_device_with_separate_read_and_update_grants() {
+async fn restriction_api_updates_installation_device_with_separate_management_grants() {
     use crate::router::routes::device_restriction::get_device_restriction;
     use crate::router::routes::device_restriction::put_device_restriction;
     use of_model::server::device::device_restriction::DeviceRestriction;
+
     let root = std::env::temp_dir().join(format!("restriction-api-{}.redb", Id::now_v7()));
-    let engine = Arc::new(ofdb_sql::Database::open(&root).expect("open policy"));
-    up(&engine).await.expect("initialize policy");
+    let engine = Arc::new(ofdb_sql::Database::open(&root).expect("open Device database"));
+    up(&engine).await.expect("initialize Device schema");
     let mut state = state(Arc::clone(&engine));
-    let owner = Id::now_v7();
     let administrator = Id::now_v7();
-    let inserted = engine.client().translate_and_execute(&format!("INSERT INTO devices (owner_subject, name, public_key, address, state, approved_at, revoked_at, created_at, updated_at) VALUES ('{owner}', 'test', 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', '', 1, 1, NULL, 1, 1) RETURNING id"), &ofdb_sql::SqlTranslator).await.expect("Management-owned Device");
-    let device: Id =
-        ofdb_sql::decode(&inserted[0].rows[0].values[0], "id").expect("generated Device ID");
-    let owner_api = axum::Router::new().route("/oauth2/token", axum::routing::post(|| async { Json(serde_json::json!({
-        "access_token":"lookup-token", "token_type":"Bearer", "expires_in":300,
-        "scope":"idp.token.validate idp.user.lookup", "iss":"https://installation.example"
-    })) })).route("/users/{user}/active", axum::routing::get(move |Path(user): Path<Id>| async move {
-        if user == owner { axum::http::StatusCode::NO_CONTENT } else { axum::http::StatusCode::NOT_FOUND }
-    }));
+    let devices = Arc::new(DbDeviceRepo::new(engine.client()));
+    let device = devices
+        .create(
+            "test".into(),
+            SecretKey::generate().public().to_string(),
+            "address".into(),
+            Vec::new(),
+            0,
+        )
+        .await
+        .expect("first approved Installation Device");
+    let owner_api = axum::Router::new()
+        .route(
+            "/oauth2/token",
+            axum::routing::post(|| async {
+                Json(serde_json::json!({
+                    "access_token":"lookup-token", "token_type":"Bearer", "expires_in":300,
+                    "scope":"idp.token.validate idp.user.lookup", "iss":"https://installation.example"
+                }))
+            }),
+        )
+        .route(
+            "/users/{user}/active",
+            axum::routing::get(move |Path(user): Path<Id>| async move {
+                if user == administrator {
+                    axum::http::StatusCode::NO_CONTENT
+                } else {
+                    axum::http::StatusCode::NOT_FOUND
+                }
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
-        .expect("owner seam listener");
+        .expect("bind IdP fixture");
     let address = listener.local_addr().expect("address");
     let server = tokio::spawn(async move {
         axum::serve(listener, owner_api)
             .await
-            .expect("owner seam HTTP");
+            .expect("serve IdP fixture");
     });
     let url = format!("http://{address}");
     state.control_plane = Arc::new(
         HostedControlPlane::new_with_services(&url, &url, "https://installation.example")
             .expect("control plane")
             .with_idp_service_client("lookup", "secret", "idp-services")
-            .expect("scoped lookup")
-            .with_local_devices(Arc::new(device_service::ofdb::DbDeviceRepo::new(
-                engine.clone().client(),
-            ))),
+            .expect("scoped IdP lookup")
+            .with_local_devices(Arc::clone(&devices)),
     );
-    state
-        .selection_policies
-        .set_admin_allowed_prevalidated(device, &owner.to_string(), true)
-        .await
-        .expect("prior policy");
     let role = state
         .management_service
         .create_role(Id::nil(), "restriction-admin", None)
@@ -109,21 +126,21 @@ async fn restriction_api_updates_exact_device_with_separate_read_and_update_gran
         .expect("grant administrator");
     let actor = || DeviceAuthorization::new(administrator, Id::now_v7());
     assert!(
-        get_device_restriction(State(state.clone()), Path(device), actor())
+        get_device_restriction(State(state.clone()), Path(device.id), actor())
             .await
             .is_err(),
         "update does not grant read"
     );
     put_device_restriction(
         State(state.clone()),
-        Path(device),
+        Path(device.id),
         actor(),
         Json(DeviceRestriction {
             admin_allowed: false,
         }),
     )
     .await
-    .expect("authorized exact update");
+    .expect("authorized Installation Device update");
     let read = state
         .management_service
         .create_permission(
@@ -139,7 +156,7 @@ async fn restriction_api_updates_exact_device_with_separate_read_and_update_gran
         .await
         .expect("grant read");
     assert!(
-        !get_device_restriction(State(state.clone()), Path(device), actor())
+        !get_device_restriction(State(state.clone()), Path(device.id), actor())
             .await
             .expect("read current restriction")
             .0
@@ -151,18 +168,19 @@ async fn restriction_api_updates_exact_device_with_separate_read_and_update_gran
             Path(Id::now_v7()),
             actor(),
             Json(DeviceRestriction {
-                admin_allowed: true
-            })
+                admin_allowed: true,
+            }),
         )
         .await
         .is_err(),
-        "mismatched owner target rejected"
+        "unknown Device target rejected"
     );
     assert!(
-        !get_device_restriction(State(state.clone()), Path(device), actor())
+        !devices
+            .get(device.id)
             .await
-            .expect("wrong target preserves policy")
-            .0
+            .expect("read Device config")
+            .expect("Device")
             .admin_allowed
     );
     server.abort();
@@ -173,110 +191,48 @@ async fn restriction_api_updates_exact_device_with_separate_read_and_update_gran
 }
 
 #[tokio::test]
-async fn restriction_api_denies_without_installation_grant_and_preserves_policy() {
+async fn restriction_api_denies_without_installation_grant_and_preserves_device_config() {
+    use of_model::server::device::device_restriction::DeviceRestriction;
+
     let root = std::env::temp_dir().join(format!("restriction-policy-{}.redb", Id::now_v7()));
-    let engine = Arc::new(ofdb_sql::Database::open(&root).expect("open policy"));
-    up(&engine).await.expect("initialize policy");
+    let engine = Arc::new(ofdb_sql::Database::open(&root).expect("open Device database"));
+    up(&engine).await.expect("initialize Device schema");
     let state = state(Arc::clone(&engine));
-    let owner = Id::now_v7();
-    let device = Id::now_v7();
-    state
-        .selection_policies
-        .set_admin_allowed_prevalidated(device, &owner.to_string(), false)
+    let devices = DbDeviceRepo::new(engine.client());
+    let device = devices
+        .create(
+            "test".into(),
+            SecretKey::generate().public().to_string(),
+            "address".into(),
+            Vec::new(),
+            0,
+        )
         .await
-        .expect("prior restriction");
-    let request =
-        serde_json::from_value(serde_json::json!({"adminAllowed":true})).expect("typed request");
+        .expect("first approved Installation Device");
+    devices
+        .set_admin_allowed(device.id, false)
+        .await
+        .expect("set retained Device restriction");
     let result = crate::router::routes::device_restriction::put_device_restriction(
         State(state.clone()),
-        Path(device),
-        DeviceAuthorization::new(owner, Id::now_v7()),
-        Json(request),
+        Path(device.id),
+        DeviceAuthorization::new(Id::now_v7(), Id::now_v7()),
+        Json(DeviceRestriction {
+            admin_allowed: true,
+        }),
     )
     .await;
     assert_eq!(
-        result.err().expect("requires installation grant").error,
+        result.err().expect("requires Installation grant").error,
         ErrorCode::AccessDenied
     );
     assert!(
-        !state
-            .selection_policies
-            .get(device, &owner.to_string(), Id::nil())
+        !devices
+            .get(device.id)
             .await
-            .expect("policy unchanged")
-            .expect("policy")
+            .expect("read Device config")
+            .expect("Device")
             .admin_allowed
-    );
-    drop(state);
-    drop(engine);
-    std::fs::remove_file(root).expect("remove fixture");
-}
-
-#[tokio::test]
-async fn deselection_cannot_use_stale_policy_owner_when_idp_binding_is_unavailable() {
-    let root = std::env::temp_dir().join(format!("stale-device-owner-{}.redb", Id::now_v7()));
-    let engine = Arc::new(ofdb_sql::Database::open(&root).expect("open policy"));
-    up(&engine).await.expect("initialize policy");
-    let state = state(Arc::clone(&engine));
-    let owner = Id::now_v7();
-    let app = Id::now_v7();
-    let device = Id::now_v7();
-    let resource = Id::now_v7();
-    let role = state
-        .management_service
-        .create_role(app, "selector", None)
-        .await
-        .expect("role");
-    let permission = state
-        .management_service
-        .create_permission(app, "devices.select", None)
-        .await
-        .expect("permission");
-    state
-        .management_service
-        .add_permission_to_role(app, role.id, permission.id)
-        .await
-        .expect("grant action");
-    state
-        .management_service
-        .add_role_to_user(app, owner, role.id)
-        .await
-        .expect("grant actor");
-    state
-        .selection_policies
-        .set_prevalidated(of_model::device::selection_policy::SelectionPolicy {
-            device_id: device,
-            owner_subject: owner.to_string(),
-            application_id: Some(app),
-            selected_kind: Some("sql".into()),
-            selected_id: Some(resource),
-            admin_allowed: true,
-        })
-        .await
-        .expect("previous locally stored selection");
-    let result = crate::router::routes::device_selection::delete_device_resource_selection(
-        State(state.clone()),
-        Path((
-            device,
-            app,
-            of_model::server::device::device_selection::SelectionKind::Sql,
-            resource,
-        )),
-        DeviceAuthorization::new(owner, app),
-    )
-    .await;
-    assert!(
-        result.is_err(),
-        "policy owner is not current IdP ownership evidence"
-    );
-    assert_eq!(
-        state
-            .selection_policies
-            .selected_resources_for_device(device)
-            .await
-            .expect("selection unchanged")
-            .len(),
-        1
     );
     drop(state);
     drop(engine);

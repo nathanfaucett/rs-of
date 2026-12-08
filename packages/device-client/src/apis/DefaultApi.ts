@@ -69,20 +69,10 @@ import {
     DeviceSelfRevocationRequestToJSON,
 } from '../models/DeviceSelfRevocationRequest.js';
 import {
-    type DeviceTransferRequest,
-    DeviceTransferRequestFromJSON,
-    DeviceTransferRequestToJSON,
-} from '../models/DeviceTransferRequest.js';
-import {
     type HealthResponse,
     HealthResponseFromJSON,
     HealthResponseToJSON,
 } from '../models/HealthResponse.js';
-import {
-    type SelectionRequest,
-    SelectionRequestFromJSON,
-    SelectionRequestToJSON,
-} from '../models/SelectionRequest.js';
 import {
     type TrustedDevice,
     TrustedDeviceFromJSON,
@@ -115,25 +105,6 @@ export interface ApprovePairingRequest {
      * 
      */
     devicePairingApprovalRequest: DevicePairingApprovalRequest;
-}
-
-export interface DeleteDeviceResourceSelectionRequest {
-    /**
-     * Device record ID
-     */
-    deviceId: string;
-    /**
-     * Application ID
-     */
-    applicationId: string;
-    /**
-     * Resource kind
-     */
-    kind: string;
-    /**
-     * Resource ID
-     */
-    resourceId: string;
 }
 
 export interface EnrollDeviceRequest {
@@ -182,17 +153,6 @@ export interface PutDeviceRestrictionRequest {
     deviceRestriction: DeviceRestriction;
 }
 
-export interface PutDeviceSelectionRequest {
-    /**
-     * Device record ID
-     */
-    deviceId: string;
-    /**
-     * 
-     */
-    selectionRequest: SelectionRequest;
-}
-
 export interface RequestPairingRequest {
     /**
      * 
@@ -219,17 +179,6 @@ export interface RevokeSelfRequest {
      * 
      */
     deviceSelfRevocationRequest: DeviceSelfRevocationRequest;
-}
-
-export interface TransferDeviceRequest {
-    /**
-     * Device record ID
-     */
-    deviceId: string;
-    /**
-     * 
-     */
-    deviceTransferRequest: DeviceTransferRequest;
 }
 
 export interface UpdateDeviceOperationRequest {
@@ -282,7 +231,7 @@ export interface DefaultApiInterface {
     approvePairingRequestOpts(requestParameters: ApprovePairingRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved and its legacy owner binding matches the pairing, then verifies the new endpoint signature. Approval does not create a Selection or grant Resource access.
+     * The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.
      * @param {string} deviceId Device record ID
      * @param {DevicePairingApprovalRequest} devicePairingApprovalRequest 
      * @param {*} [options] Override http request option.
@@ -292,36 +241,9 @@ export interface DefaultApiInterface {
     approvePairingRaw(requestParameters: ApprovePairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceInfo>>;
 
     /**
-     * The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved and its legacy owner binding matches the pairing, then verifies the new endpoint signature. Approval does not create a Selection or grant Resource access.
+     * The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.
      */
     approvePairing(requestParameters: ApprovePairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceInfo>;
-
-    /**
-     * Creates request options for deleteDeviceResourceSelection without sending the request
-     * @param {string} deviceId Device record ID
-     * @param {string} applicationId Application ID
-     * @param {string} kind Resource kind
-     * @param {string} resourceId Resource ID
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    deleteDeviceResourceSelectionRequestOpts(requestParameters: DeleteDeviceResourceSelectionRequest): Promise<runtime.RequestOpts>;
-
-    /**
-     * 
-     * @param {string} deviceId Device record ID
-     * @param {string} applicationId Application ID
-     * @param {string} kind Resource kind
-     * @param {string} resourceId Resource ID
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    deleteDeviceResourceSelectionRaw(requestParameters: DeleteDeviceResourceSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
-
-    /**
-     */
-    deleteDeviceResourceSelection(requestParameters: DeleteDeviceResourceSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
     /**
      * Creates request options for device without sending the request
@@ -567,29 +489,6 @@ export interface DefaultApiInterface {
     putDeviceRestriction(requestParameters: PutDeviceRestrictionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
     /**
-     * Creates request options for putDeviceSelection without sending the request
-     * @param {string} deviceId Device record ID
-     * @param {SelectionRequest} selectionRequest 
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    putDeviceSelectionRequestOpts(requestParameters: PutDeviceSelectionRequest): Promise<runtime.RequestOpts>;
-
-    /**
-     * 
-     * @param {string} deviceId Device record ID
-     * @param {SelectionRequest} selectionRequest 
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    putDeviceSelectionRaw(requestParameters: PutDeviceSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
-
-    /**
-     */
-    putDeviceSelection(requestParameters: PutDeviceSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
-
-    /**
      * Creates request options for requestPairing without sending the request
      * @param {DevicePairingRequest} devicePairingRequest 
      * @throws {RequiredError}
@@ -598,7 +497,7 @@ export interface DefaultApiInterface {
     requestPairingRequestOpts(requestParameters: RequestPairingRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * An active User with the Installation permission management.devices.enroll creates a pending pairing. The Device-audience access token identifies the User. The accepting endpoint must already be approved.
+     * An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.
      * @param {DevicePairingRequest} devicePairingRequest 
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -607,7 +506,7 @@ export interface DefaultApiInterface {
     requestPairingRaw(requestParameters: RequestPairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEnrollment>>;
 
     /**
-     * An active User with the Installation permission management.devices.enroll creates a pending pairing. The Device-audience access token identifies the User. The accepting endpoint must already be approved.
+     * An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.
      */
     requestPairing(requestParameters: RequestPairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEnrollment>;
 
@@ -620,7 +519,7 @@ export interface DefaultApiInterface {
     requestPairingOnceRequestOpts(requestParameters: RequestPairingOnceRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved. A legacy or terminal enrollment is not replayable.
+     * Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.
      * @param {DevicePairingRequest} devicePairingRequest 
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -629,7 +528,7 @@ export interface DefaultApiInterface {
     requestPairingOnceRaw(requestParameters: RequestPairingOnceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEnrollment>>;
 
     /**
-     * Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved. A legacy or terminal enrollment is not replayable.
+     * Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.
      */
     requestPairingOnce(requestParameters: RequestPairingOnceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEnrollment>;
 
@@ -642,7 +541,7 @@ export interface DefaultApiInterface {
     revokeDeviceRequestOpts(requestParameters: RevokeDeviceRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * Revoke by Device record ID. The Device-audience access token identifies the active User, who must match the legacy owner and have the Installation permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
+     * Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
      * @param {string} id Device record ID
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -651,7 +550,7 @@ export interface DefaultApiInterface {
     revokeDeviceRaw(requestParameters: RevokeDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
-     * Revoke by Device record ID. The Device-audience access token identifies the active User, who must match the legacy owner and have the Installation permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
+     * Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
      */
     revokeDevice(requestParameters: RevokeDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
@@ -676,30 +575,6 @@ export interface DefaultApiInterface {
      * Revoke the Device identified by its endpoint public key. The signature proves possession of that key. No User token or Management permission is required.
      */
     revokeSelf(requestParameters: RevokeSelfRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
-
-    /**
-     * Creates request options for transferDevice without sending the request
-     * @param {string} deviceId Device record ID
-     * @param {DeviceTransferRequest} deviceTransferRequest 
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    transferDeviceRequestOpts(requestParameters: TransferDeviceRequest): Promise<runtime.RequestOpts>;
-
-    /**
-     * Transfer the legacy owner binding. The Device-audience access token identifies the acting User; ownerSubject names the new owner.
-     * @param {string} deviceId Device record ID
-     * @param {DeviceTransferRequest} deviceTransferRequest 
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    transferDeviceRaw(requestParameters: TransferDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
-
-    /**
-     * Transfer the legacy owner binding. The Device-audience access token identifies the acting User; ownerSubject names the new owner.
-     */
-    transferDevice(requestParameters: TransferDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
     /**
      * Creates request options for trustedDevices without sending the request
@@ -730,7 +605,7 @@ export interface DefaultApiInterface {
     updateDeviceRequestOpts(requestParameters: UpdateDeviceOperationRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * Rename by Device record ID. The Device-audience access token identifies the active User, who must match the legacy owner and have the Installation permission management.devices.rename.
+     * Rename by Device record ID with the Installation permission management.devices.rename.
      * @param {string} id Device record ID
      * @param {UpdateDeviceRequest} updateDeviceRequest 
      * @param {*} [options] Override http request option.
@@ -740,7 +615,7 @@ export interface DefaultApiInterface {
     updateDeviceRaw(requestParameters: UpdateDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceInfo>>;
 
     /**
-     * Rename by Device record ID. The Device-audience access token identifies the active User, who must match the legacy owner and have the Installation permission management.devices.rename.
+     * Rename by Device record ID with the Installation permission management.devices.rename.
      */
     updateDevice(requestParameters: UpdateDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceInfo>;
 
@@ -869,7 +744,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved and its legacy owner binding matches the pairing, then verifies the new endpoint signature. Approval does not create a Selection or grant Resource access.
+     * The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.
      */
     async approvePairingRaw(requestParameters: ApprovePairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceInfo>> {
         const requestOptions = await this.approvePairingRequestOpts(requestParameters);
@@ -879,85 +754,11 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved and its legacy owner binding matches the pairing, then verifies the new endpoint signature. Approval does not create a Selection or grant Resource access.
+     * The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.
      */
     async approvePairing(requestParameters: ApprovePairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceInfo> {
         const response = await this.approvePairingRaw(requestParameters, initOverrides);
         return await response.value();
-    }
-
-    /**
-     * Creates request options for deleteDeviceResourceSelection without sending the request
-     */
-    async deleteDeviceResourceSelectionRequestOpts(requestParameters: DeleteDeviceResourceSelectionRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['deviceId'] == null) {
-            throw new runtime.RequiredError(
-                'deviceId',
-                'Required parameter "deviceId" was null or undefined when calling deleteDeviceResourceSelection().'
-            );
-        }
-
-        if (requestParameters['applicationId'] == null) {
-            throw new runtime.RequiredError(
-                'applicationId',
-                'Required parameter "applicationId" was null or undefined when calling deleteDeviceResourceSelection().'
-            );
-        }
-
-        if (requestParameters['kind'] == null) {
-            throw new runtime.RequiredError(
-                'kind',
-                'Required parameter "kind" was null or undefined when calling deleteDeviceResourceSelection().'
-            );
-        }
-
-        if (requestParameters['resourceId'] == null) {
-            throw new runtime.RequiredError(
-                'resourceId',
-                'Required parameter "resourceId" was null or undefined when calling deleteDeviceResourceSelection().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/{device_id}/selection/{application_id}/{kind}/{resource_id}`;
-        urlPath = urlPath.replace('{device_id}', encodeURIComponent(String(requestParameters['deviceId'])));
-        urlPath = urlPath.replace('{application_id}', encodeURIComponent(String(requestParameters['applicationId'])));
-        urlPath = urlPath.replace('{kind}', encodeURIComponent(String(requestParameters['kind'])));
-        urlPath = urlPath.replace('{resource_id}', encodeURIComponent(String(requestParameters['resourceId'])));
-
-        return {
-            path: urlPath,
-            method: 'DELETE',
-            headers: headerParameters,
-            query: queryParameters,
-        };
-    }
-
-    /**
-     */
-    async deleteDeviceResourceSelectionRaw(requestParameters: DeleteDeviceResourceSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
-        const requestOptions = await this.deleteDeviceResourceSelectionRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.VoidApiResponse(response);
-    }
-
-    /**
-     */
-    async deleteDeviceResourceSelection(requestParameters: DeleteDeviceResourceSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.deleteDeviceResourceSelectionRaw(requestParameters, initOverrides);
     }
 
     /**
@@ -1513,66 +1314,6 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * Creates request options for putDeviceSelection without sending the request
-     */
-    async putDeviceSelectionRequestOpts(requestParameters: PutDeviceSelectionRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['deviceId'] == null) {
-            throw new runtime.RequiredError(
-                'deviceId',
-                'Required parameter "deviceId" was null or undefined when calling putDeviceSelection().'
-            );
-        }
-
-        if (requestParameters['selectionRequest'] == null) {
-            throw new runtime.RequiredError(
-                'selectionRequest',
-                'Required parameter "selectionRequest" was null or undefined when calling putDeviceSelection().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/{device_id}/selection`;
-        urlPath = urlPath.replace('{device_id}', encodeURIComponent(String(requestParameters['deviceId'])));
-
-        return {
-            path: urlPath,
-            method: 'PUT',
-            headers: headerParameters,
-            query: queryParameters,
-            body: SelectionRequestToJSON(requestParameters['selectionRequest']),
-        };
-    }
-
-    /**
-     */
-    async putDeviceSelectionRaw(requestParameters: PutDeviceSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
-        const requestOptions = await this.putDeviceSelectionRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.VoidApiResponse(response);
-    }
-
-    /**
-     */
-    async putDeviceSelection(requestParameters: PutDeviceSelectionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.putDeviceSelectionRaw(requestParameters, initOverrides);
-    }
-
-    /**
      * Creates request options for requestPairing without sending the request
      */
     async requestPairingRequestOpts(requestParameters: RequestPairingRequest): Promise<runtime.RequestOpts> {
@@ -1610,7 +1351,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * An active User with the Installation permission management.devices.enroll creates a pending pairing. The Device-audience access token identifies the User. The accepting endpoint must already be approved.
+     * An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.
      */
     async requestPairingRaw(requestParameters: RequestPairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEnrollment>> {
         const requestOptions = await this.requestPairingRequestOpts(requestParameters);
@@ -1620,7 +1361,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * An active User with the Installation permission management.devices.enroll creates a pending pairing. The Device-audience access token identifies the User. The accepting endpoint must already be approved.
+     * An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.
      */
     async requestPairing(requestParameters: RequestPairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEnrollment> {
         const response = await this.requestPairingRaw(requestParameters, initOverrides);
@@ -1665,7 +1406,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved. A legacy or terminal enrollment is not replayable.
+     * Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.
      */
     async requestPairingOnceRaw(requestParameters: RequestPairingOnceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEnrollment>> {
         const requestOptions = await this.requestPairingOnceRequestOpts(requestParameters);
@@ -1675,7 +1416,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved. A legacy or terminal enrollment is not replayable.
+     * Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.
      */
     async requestPairingOnce(requestParameters: RequestPairingOnceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEnrollment> {
         const response = await this.requestPairingOnceRaw(requestParameters, initOverrides);
@@ -1718,7 +1459,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * Revoke by Device record ID. The Device-audience access token identifies the active User, who must match the legacy owner and have the Installation permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
+     * Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
      */
     async revokeDeviceRaw(requestParameters: RevokeDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.revokeDeviceRequestOpts(requestParameters);
@@ -1728,7 +1469,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * Revoke by Device record ID. The Device-audience access token identifies the active User, who must match the legacy owner and have the Installation permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
+     * Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
      */
     async revokeDevice(requestParameters: RevokeDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.revokeDeviceRaw(requestParameters, initOverrides);
@@ -1778,68 +1519,6 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
      */
     async revokeSelf(requestParameters: RevokeSelfRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.revokeSelfRaw(requestParameters, initOverrides);
-    }
-
-    /**
-     * Creates request options for transferDevice without sending the request
-     */
-    async transferDeviceRequestOpts(requestParameters: TransferDeviceRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['deviceId'] == null) {
-            throw new runtime.RequiredError(
-                'deviceId',
-                'Required parameter "deviceId" was null or undefined when calling transferDevice().'
-            );
-        }
-
-        if (requestParameters['deviceTransferRequest'] == null) {
-            throw new runtime.RequiredError(
-                'deviceTransferRequest',
-                'Required parameter "deviceTransferRequest" was null or undefined when calling transferDevice().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/{device_id}/owner`;
-        urlPath = urlPath.replace('{device_id}', encodeURIComponent(String(requestParameters['deviceId'])));
-
-        return {
-            path: urlPath,
-            method: 'PUT',
-            headers: headerParameters,
-            query: queryParameters,
-            body: DeviceTransferRequestToJSON(requestParameters['deviceTransferRequest']),
-        };
-    }
-
-    /**
-     * Transfer the legacy owner binding. The Device-audience access token identifies the acting User; ownerSubject names the new owner.
-     */
-    async transferDeviceRaw(requestParameters: TransferDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
-        const requestOptions = await this.transferDeviceRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.VoidApiResponse(response);
-    }
-
-    /**
-     * Transfer the legacy owner binding. The Device-audience access token identifies the acting User; ownerSubject names the new owner.
-     */
-    async transferDevice(requestParameters: TransferDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.transferDeviceRaw(requestParameters, initOverrides);
     }
 
     /**
@@ -1931,7 +1610,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * Rename by Device record ID. The Device-audience access token identifies the active User, who must match the legacy owner and have the Installation permission management.devices.rename.
+     * Rename by Device record ID with the Installation permission management.devices.rename.
      */
     async updateDeviceRaw(requestParameters: UpdateDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceInfo>> {
         const requestOptions = await this.updateDeviceRequestOpts(requestParameters);
@@ -1941,7 +1620,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * Rename by Device record ID. The Device-audience access token identifies the active User, who must match the legacy owner and have the Installation permission management.devices.rename.
+     * Rename by Device record ID with the Installation permission management.devices.rename.
      */
     async updateDevice(requestParameters: UpdateDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceInfo> {
         const response = await this.updateDeviceRaw(requestParameters, initOverrides);

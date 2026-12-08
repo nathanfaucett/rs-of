@@ -10,6 +10,7 @@ mod local_copy;
 mod persistence;
 mod replica_root;
 pub mod scoped_file_system;
+pub mod selection_catalog;
 pub mod service;
 
 pub use database_catalog::{DatabaseCatalog, DatabaseId, DatabaseResource};
@@ -19,4 +20,5 @@ pub use of_model::storage::contract::{StorageErrorCode, StorageRequest, StorageR
 pub use of_model::storage::namespace::StorageNamespace;
 pub use persistence::{error as persistence_error, run as persistence_run};
 pub use scoped_file_system::{ScopedFileSystem, ScopedFileSystemRuntime};
+pub use selection_catalog::SelectionCatalog;
 pub use service::{ScopedStorageService, StorageService, StorageServiceError};

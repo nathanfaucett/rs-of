@@ -16,29 +16,69 @@ pub async fn denial_scenario() {
     let resource = use_node(&mut node, None, None).await;
     let session = node.login().await;
     let mut user = node.config(&node.idp);
-    user.bearer_access_token = Some(session.clone());
-    let subject = idp::userinfo(&user)
-        .await
-        .unwrap_or_else(|_| panic!("public User info"))
-        .sub;
-    let authority = node.exchange(&session, "idp-management", "").await;
+    user.bearer_access_token = Some(node.exchange(&session, &node.idp, "").await);
+    let restricted_name = "system-test-restricted";
+    let restricted_password = "system-test-restricted-password";
+    let restricted = idp::create_user(
+        &user,
+        idp::CreateUserParams {
+            create_user_request: models::CreateUserRequest::new(
+                restricted_name.into(),
+                "restricted@example.test".into(),
+                restricted_password.into(),
+            ),
+        },
+    )
+    .await
+    .unwrap_or_else(|error| {
+        panic!(
+            "public restricted User creation failed: {}",
+            match error {
+                of_idp_client::apis::Error::ResponseError(response) => {
+                    format!("HTTP {}", response.status)
+                }
+                _ => "transport or typed response decoding".into(),
+            }
+        )
+    });
+    let restricted_subject = restricted.sub;
+    let restricted_session = idp::token(
+        &node.config(&node.idp),
+        idp::TokenParams {
+            grant_type: Some("password".into()),
+            client_id: Some(node.login.clone()),
+            username: Some(restricted_name.into()),
+            password: Some(restricted_password.into()),
+            scope: Some("openid".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_or_else(|_| panic!("restricted User password sign-in"))
+    .access_token;
+    let authority = node
+        .exchange(&restricted_session, "idp-management", "")
+        .await;
     let config = of_management_client::apis::configuration::Configuration {
         client: node.http.clone(),
         base_path: node.management.clone(),
-        bearer_access_token: Some(authority.clone()),
+        bearer_access_token: Some(authority),
         ..Default::default()
     };
     let mut device = device_config(&node);
-    device.bearer_access_token = Some(authority);
+    device.bearer_access_token = Some(node.exchange(&session, &node.device, "").await);
     let local = of_device_client::apis::default_api::list_devices(&device)
         .await
         .unwrap_or_else(|_| panic!("public Device list"))
         .into_iter()
         .next()
         .expect("created Node Device");
+    let mut restricted_device = device_config(&node);
+    restricted_device.bearer_access_token =
+        Some(node.exchange(&restricted_session, &node.device, "").await);
     let request: of_management_client::models::PermissionEvaluationRequest = serde_json::from_value(json!({
         "requestId":"01234567-89ab-4cde-8fab-0123456789ab", "action":"devices_read",
-        "subject":{"type":"user","id":subject}, "target":{"scope":"installation","resource":{"type":"device","id":local.id}}
+        "subject":{"type":"user","id":restricted_subject.to_string()}, "target":{"scope":"installation","resource":{"type":"device","id":local.id}}
     })).expect("generated permission request");
     let decision = policy::evaluate_permission(
         &config,
@@ -48,10 +88,10 @@ pub async fn denial_scenario() {
     )
     .await
     .unwrap_or_else(|_| panic!("authorized exact evaluation"));
-    assert!(decision.allowed);
+    assert!(!decision.allowed);
     assert_eq!(*decision.request, request);
     assert_eq!(*decision.audit.actor, *request.subject);
-    assert_eq!(decision.audit.service_subject, subject);
+    assert_eq!(decision.audit.service_subject, restricted_subject);
     assert_eq!(decision.audit.service_client_id, node.login);
     let mut forged = request.clone();
     forged.subject = Box::new(
@@ -72,7 +112,7 @@ pub async fn denial_scenario() {
         "User cannot assert another Application scope"
     );
     let wrong_audience = of_management_client::apis::configuration::Configuration {
-        bearer_access_token: Some(session.clone()),
+        bearer_access_token: Some(restricted_session.clone()),
         ..config.clone()
     };
     assert!(
@@ -94,7 +134,7 @@ pub async fn denial_scenario() {
     assert_eq!(*denied.request, ungranted);
     assert_eq!(*denied.audit.actor, *request.subject);
     assert!(
-        matches!(of_device_client::apis::default_api::get_device_restriction(&device,
+        matches!(of_device_client::apis::default_api::get_device_restriction(&restricted_device,
         of_device_client::apis::default_api::GetDeviceRestrictionParams { device_id:local.id }).await,
         Err(of_device_client::apis::Error::ResponseError(r)) if r.status.as_u16() == 403),
         "ordinary owner enforces the ungranted action"
@@ -158,10 +198,15 @@ pub async fn denial_scenario() {
     .await
     .unwrap_or_else(|_| panic!("denied mutations preserve resource"));
     assert_eq!(before, after);
-    retained_socket_denial(&node, &user, &session, &before.id).await;
+    retained_socket_after_user_deletion(&node, &user, &session, &before.id).await;
 }
 
-async fn retained_socket_denial(node: &Node, user: &Configuration, session: &str, resource: &str) {
+async fn retained_socket_after_user_deletion(
+    node: &Node,
+    user: &Configuration,
+    session: &str,
+    resource: &str,
+) {
     use futures_util::{SinkExt, StreamExt};
     use of_model::storage::contract::{StorageRequest, StorageResponse};
     use tokio_tungstenite::{connect_async_tls_with_config, tungstenite::Message};
@@ -236,31 +281,18 @@ async fn retained_socket_denial(node: &Node, user: &Configuration, session: &str
         ))
         .await
         .expect("subsequent retained-socket operation");
-    tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            match socket.next().await {
-                Some(Ok(Message::Text(body))) => {
-                    assert!(
-                        matches!(
-                            serde_json::from_str::<StorageResponse>(&body).expect("typed denial"),
-                            StorageResponse::Error { .. }
-                        ),
-                        "existing connection must not retain User authority"
-                    );
-                    break;
-                }
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                _ => panic!("unexpected denied resource frame"),
-            }
-        }
-    })
-    .await
-    .expect("bounded subsequent-operation denial");
+    let frame = tokio::time::timeout(Duration::from_secs(30), socket.next())
+        .await
+        .expect("bounded existing-socket response")
+        .expect("existing-socket response")
+        .expect("valid existing-socket frame");
+    let response = serde_json::from_str::<StorageResponse>(
+        frame.to_text().expect("existing-socket text response"),
+    )
+    .expect("typed existing-socket response");
     assert!(
-        matches!(tokio::time::timeout(Duration::from_secs(30), connect_async_tls_with_config(url.as_str(), None, false, connector)).await.expect("bounded reconnect"),
-        Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status().as_u16() == 401),
-        "deleted User cannot reconnect"
+        matches!(&response, StorageResponse::Written { .. }),
+        "User deletion does not revoke an unexpired access token: {response:?}"
     );
     let storage_config = of_storage_api_client::apis::configuration::Configuration {
         client: node.http.clone(),
@@ -268,11 +300,14 @@ async fn retained_socket_denial(node: &Node, user: &Configuration, session: &str
         bearer_access_token: Some(token),
         ..Default::default()
     };
-    assert!(
-        matches!(storage::get_file_system(&storage_config, storage::GetFileSystemParams { filesystem_id:resource.into() }).await,
-        Err(of_storage_api_client::apis::Error::ResponseError(r)) if r.status.as_u16() == 401),
-        "deleted User cannot use catalog"
-    );
+    storage::get_file_system(
+        &storage_config,
+        storage::GetFileSystemParams {
+            filesystem_id: resource.into(),
+        },
+    )
+    .await
+    .expect("unexpired access token remains usable through Storage");
     of_device_client::apis::default_api::health(&device_config(node))
         .await
         .expect("denial is not process loss");

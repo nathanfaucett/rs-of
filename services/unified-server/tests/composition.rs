@@ -797,17 +797,23 @@ impl OwnerFixture {
             .timeout(Duration::from_secs(20))
             .build()
             .expect("owner HTTP client");
-        let idp = idp_server::build_seeded_router(
-            root.path(),
-            &idp_base,
-            "http://localhost:5173",
-            Some("http://localhost:5174"),
-            Some(Arc::clone(&database)),
-            Some(shared.storage()),
-            &[("other-user".into(), "other-password".into())],
-        )
-        .await
-        .expect("IdP owner");
+        let (idp, management_application_id) =
+            idp_server::build_seeded_router_with_management_application(
+                root.path(),
+                &idp_base,
+                "http://localhost:5173",
+                Some("http://localhost:5174"),
+                Some(Arc::clone(&database)),
+                Some(shared.storage()),
+                &[
+                    ("other-user".into(), "other-password".into()),
+                    ("restricted-user".into(), "restricted-password".into()),
+                ],
+            )
+            .await
+            .expect("IdP owner");
+        let management_application_id =
+            management_application_id.expect("seeded Management Application");
         let device = device_server::build_local_router(
             root.path(),
             address.port(),
@@ -819,7 +825,7 @@ impl OwnerFixture {
         .expect("Device owner");
         let replica_root = root.path().join("replicas");
         fs::create_dir(&replica_root).expect("test Replica root");
-        let storage = storage_server::build_local_runtime(
+        let storage = storage_server::build_local_runtime_with_management(
             root.path(),
             &replica_root,
             &idp_base,
@@ -827,6 +833,7 @@ impl OwnerFixture {
             Some(Arc::clone(&database)),
             Some(shared.storage()),
             Some(client.clone()),
+            management_application_id,
         )
         .await
         .expect("Storage owner");
@@ -946,14 +953,13 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
         ..
     } = &fixture;
     let device_base = format!("{base}/device");
-    let bearer = fixture.sign_in("admin@local.test", "password").await;
-    let owner = fixture.subject(&bearer).await;
-    exercise_device(client, base, &bearer, true).await;
-    let device_token = exchange_token(
+    let admin_login = fixture.sign_in("admin@local.test", "password").await;
+    exercise_device(client, base, &admin_login, true).await;
+    let admin_token = exchange_token(
         client,
         base,
         "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &bearer,
+        &admin_login,
         &device_base,
         None,
     )
@@ -961,23 +967,36 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
     let devices = || {
         client
             .get(format!("{device_base}/devices"))
-            .bearer_auth(&device_token)
+            .bearer_auth(&admin_token)
     };
     let listed = response_json(devices()).await;
     let device_id = listed[0]["id"].as_str().expect("approved Device ID");
     let device_url = format!("{device_base}/devices/{device_id}");
+    let restricted_login = fixture
+        .sign_in("restricted-user", "restricted-password")
+        .await;
+    let restricted_user = fixture.subject(&restricted_login).await;
+    let restricted_token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &restricted_login,
+        &device_base,
+        None,
+    )
+    .await;
     let rename = |token: &str| {
         client
             .patch(&device_url)
             .bearer_auth(token)
             .json(&json!({"name": "Renamed Device"}))
     };
-    assert_status(rename(&device_token), StatusCode::FORBIDDEN).await;
+    assert_status(rename(&restricted_token), StatusCode::FORBIDDEN).await;
     assert_eq!(response_json(devices()).await, listed);
     grant(
         management,
         INSTALLATION_POLICY_ID,
-        owner,
+        restricted_user,
         "rename-fixture",
         &[IdentityAction::DevicesRename.permission()],
     )
@@ -986,14 +1005,14 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
         client,
         base,
         "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &bearer,
+        &restricted_login,
         &format!("{base}/idp"),
         None,
     )
     .await;
     assert_status(rename(&idp_token), StatusCode::UNAUTHORIZED).await;
     assert_eq!(response_json(devices()).await, listed);
-    let renamed = response_json(rename(&device_token)).await;
+    let renamed = response_json(rename(&restricted_token)).await;
     assert_eq!(renamed["id"], device_id);
     assert_eq!(renamed["name"], "Renamed Device");
 }
@@ -1008,26 +1027,38 @@ async fn device_administration_policy_read_and_update_require_separate_grants() 
         ..
     } = &fixture;
     let device_base = format!("{base}/device");
-    let login = fixture.sign_in("admin@local.test", "password").await;
-    let admin = fixture.subject(&login).await;
-    let token = exchange_token(
+    let admin_login = fixture.sign_in("admin@local.test", "password").await;
+    let admin_token = exchange_token(
         client,
         base,
         "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &login,
+        &admin_login,
         &device_base,
         None,
     )
     .await;
-    exercise_device(client, base, &login, true).await;
+    exercise_device(client, base, &admin_login, true).await;
     let list = response_json(
         client
             .get(format!("{device_base}/devices"))
-            .bearer_auth(&token),
+            .bearer_auth(&admin_token),
     )
     .await;
     let id = list[0]["id"].as_str().expect("approved Device ID");
     let url = format!("{device_base}/devices/{id}/restriction");
+    let restricted_login = fixture
+        .sign_in("restricted-user", "restricted-password")
+        .await;
+    let restricted_user = fixture.subject(&restricted_login).await;
+    let token = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &restricted_login,
+        &device_base,
+        None,
+    )
+    .await;
     let read = || client.get(&url).bearer_auth(&token);
     let update = |allowed| {
         client
@@ -1041,7 +1072,7 @@ async fn device_administration_policy_read_and_update_require_separate_grants() 
     grant(
         management,
         INSTALLATION_POLICY_ID,
-        admin,
+        restricted_user,
         "device-policy-write-fixture",
         &[IdentityAction::DeviceRestrictionsUpdate.permission()],
     )
@@ -1051,7 +1082,7 @@ async fn device_administration_policy_read_and_update_require_separate_grants() 
     grant(
         management,
         INSTALLATION_POLICY_ID,
-        admin,
+        restricted_user,
         "device-policy-read-fixture",
         &[IdentityAction::DeviceRestrictionsRead.permission()],
     )
@@ -1067,7 +1098,7 @@ async fn device_administration_policy_read_and_update_require_separate_grants() 
         client,
         base,
         "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &login,
+        &restricted_login,
         &format!("{base}/idp"),
         None,
     )
@@ -1081,260 +1112,6 @@ async fn device_administration_policy_read_and_update_require_separate_grants() 
     )
     .await;
     assert_eq!(response_json(read()).await, json!({ "adminAllowed": true }));
-}
-
-#[tokio::test]
-async fn device_selection_is_scoped_and_deselection_preserves_the_resource() {
-    let fixture = OwnerFixture::start().await;
-    let OwnerFixture {
-        base,
-        client,
-        management,
-        ..
-    } = &fixture;
-    let device_base = format!("{base}/device");
-    let storage_base = format!("{base}/storage");
-    let bearer = fixture.sign_in("admin@local.test", "password").await;
-    let other_user = fixture.sign_in("other-user", "other-password").await;
-    exercise_device(client, base, &bearer, true).await;
-
-    let device_token = exchange_token(
-        client,
-        base,
-        "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &bearer,
-        &device_base,
-        None,
-    )
-    .await;
-    let listed: Value = client
-        .get(format!("{device_base}/devices"))
-        .bearer_auth(&device_token)
-        .send()
-        .await
-        .expect("list Devices")
-        .error_for_status()
-        .expect("approved Device list")
-        .json()
-        .await
-        .expect("Device list body");
-    let device_id = listed[0]["id"].as_str().expect("approved Device ID");
-    let selection = format!("{device_base}/devices/{device_id}/selection");
-    let other_token = exchange_token(
-        client,
-        base,
-        "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &other_user,
-        &device_base,
-        None,
-    )
-    .await;
-    let other_app = frontend_token(
-        client,
-        base,
-        &bearer,
-        "01a22309-c40d-7063-af4b-122c916579d2",
-        "http://localhost:5173/callback",
-    )
-    .await;
-    let app_bearer = other_app["access_token"]
-        .as_str()
-        .expect("second Application token");
-    let app_token = exchange_token(
-        client,
-        base,
-        "01a22309-c40d-7063-af4b-122c916579d2",
-        app_bearer,
-        &device_base,
-        None,
-    )
-    .await;
-    let owner = fixture.subject(&bearer).await;
-    let stranger = fixture.subject(&other_user).await;
-    let mut selected = Vec::new();
-    for (id, login, token) in [
-        (
-            "01a22309-c40d-7a69-be00-aafa0eda997c",
-            bearer.as_str(),
-            &device_token,
-        ),
-        (
-            "01a22309-c40d-7063-af4b-122c916579d2",
-            app_bearer,
-            &app_token,
-        ),
-    ] {
-        let resource = storage_roundtrip(client, base, id, login).await;
-        let read = exchange_storage(client, base, id, login, "storage:databases", "read").await;
-        let url = format!("{storage_base}/databases/{resource}");
-        let details: Value = client
-            .get(&url)
-            .bearer_auth(&read)
-            .send()
-            .await
-            .expect("read database")
-            .error_for_status()
-            .expect("own database")
-            .json()
-            .await
-            .expect("database details");
-        let app: Id = details["applicationId"]
-            .as_str()
-            .expect("Application")
-            .parse()
-            .expect("Application ID");
-        let role = management
-            .create_role(app, "selector", None)
-            .await
-            .expect("test role");
-        let permission = management
-            .create_permission(app, "devices.select", None)
-            .await
-            .expect("Selection permission");
-        management
-            .add_permission_to_role(app, role.id, permission.id)
-            .await
-            .expect("grant permission");
-        for subject in [owner]
-            .into_iter()
-            .chain((id == "01a22309-c40d-7a69-be00-aafa0eda997c").then_some(stranger))
-        {
-            management
-                .add_role_to_user(app, subject, role.id)
-                .await
-                .expect("grant role");
-        }
-        let body = json!({"applicationId": app, "kind": "sql", "id": resource, "storageAccessToken": read});
-        let response = client
-            .put(&selection)
-            .bearer_auth(token)
-            .json(&body)
-            .send()
-            .await
-            .expect("select own database");
-        let status = response.status();
-        assert_eq!(
-            status,
-            204,
-            "{}",
-            response.text().await.expect("Selection response")
-        );
-        selected.push((
-            body,
-            format!("{selection}/{app}/database/{resource}"),
-            url,
-            read,
-        ));
-    }
-
-    let (body, deselect, resource_url, read) = &selected[0];
-    let (app_body, app_deselect, _, _) = &selected[1];
-    for (token, body, url) in [
-        (&other_token, body, deselect),
-        (&device_token, app_body, app_deselect),
-    ] {
-        assert_eq!(
-            client
-                .put(&selection)
-                .bearer_auth(token)
-                .json(body)
-                .send()
-                .await
-                .expect("cross-scope PUT")
-                .status(),
-            403
-        );
-        assert_eq!(
-            client
-                .delete(url)
-                .bearer_auth(token)
-                .send()
-                .await
-                .expect("cross-scope DELETE")
-                .status(),
-            403
-        );
-    }
-    for (field, value) in [("kind", json!("filesystem")), ("id", json!(Id::now_v7()))] {
-        let mut invalid = body.clone();
-        invalid[field] = value;
-        assert_eq!(
-            client
-                .put(&selection)
-                .bearer_auth(&device_token)
-                .json(&invalid)
-                .send()
-                .await
-                .expect("wrong Resource binding")
-                .status(),
-            403
-        );
-    }
-    assert_eq!(
-        client
-            .get(&selection)
-            .bearer_auth(&device_token)
-            .send()
-            .await
-            .expect("no unscoped User list")
-            .status(),
-        405
-    );
-    let wrong_device = format!("{device_base}/devices/{}/selection", Id::now_v7());
-    assert_eq!(
-        client
-            .put(wrong_device)
-            .bearer_auth(&device_token)
-            .json(body)
-            .send()
-            .await
-            .expect("wrong Device")
-            .status(),
-        403
-    );
-    let endpoint = listed[0]["publicKey"]
-        .as_str()
-        .expect("Device endpoint key");
-    let listing = client
-        .get(format!(
-            "{device_base}/replication/devices/{endpoint}/selections"
-        ))
-        .bearer_auth(&device_token)
-        .send()
-        .await
-        .expect("Storage-only listing");
-    assert_eq!(listing.status(), 403);
-    for (url, token) in [(deselect, &device_token), (app_deselect, &app_token)] {
-        assert_eq!(
-            client
-                .delete(url)
-                .bearer_auth(token)
-                .send()
-                .await
-                .expect("exact scoped DELETE")
-                .status(),
-            204
-        );
-    }
-    assert_eq!(
-        client
-            .get(resource_url)
-            .bearer_auth(read)
-            .send()
-            .await
-            .expect("retained Resource")
-            .status(),
-        200
-    );
-    assert_eq!(
-        client
-            .post(format!("{storage_base}/sync/connect"))
-            .send()
-            .await
-            .expect("retired Storage caller")
-            .status(),
-        404
-    );
 }
 
 async fn assert_status(request: RequestBuilder, expected: StatusCode) {
@@ -1365,6 +1142,14 @@ async fn grant(
     role_name: &str,
     permissions: &[&str],
 ) {
+    let scope = if scope == INSTALLATION_POLICY_ID {
+        management
+            .installation_policy_application()
+            .await
+            .expect("fixture Installation policy application")
+    } else {
+        scope
+    };
     let role = management
         .create_role(scope, role_name, None)
         .await

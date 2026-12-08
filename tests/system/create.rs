@@ -8,12 +8,23 @@ use std::{
     time::{Duration, Instant},
 };
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use of_device_client::{
+    apis::{configuration::Configuration as DeviceConfiguration, default_api as device_api},
+    models as device_models,
+};
 use of_idp_client::{
     apis::{
         configuration::{ApiKey, Configuration},
         default_api as idp, owner_setup_api as owner_setup,
     },
     models,
+};
+use of_management_client::{
+    apis::{
+        configuration::Configuration as ManagementConfiguration, default_api as management_api,
+    },
+    models::PermissionEvaluationRequest,
 };
 use of_storage_api_client::{apis::resources_api as storage, models::CreateResourceRequest};
 use serde_json::json;
@@ -54,6 +65,7 @@ struct Node {
     storage: String,
     issuer: String,
     login: String,
+    management_application: String,
     deleted: Vec<String>,
 }
 
@@ -82,10 +94,12 @@ fn address() -> SocketAddr {
 fn binaries() -> PathBuf {
     std::env::current_exe()
         .expect("test executable")
-        .parent()
-        .expect("deps directory")
-        .parent()
-        .expect("target profile")
+        .ancestors()
+        .find(|path| {
+            path.join("identity-database").is_file()
+                && path.join("examples/system-test-service").is_file()
+        })
+        .expect("shared Cargo target profile with built system-test binaries")
         .to_owned()
 }
 
@@ -138,6 +152,7 @@ impl Node {
             storage: String::new(),
             issuer: String::new(),
             login: String::new(),
+            management_application: String::new(),
             deleted: Vec::new(),
         }
     }
@@ -532,6 +547,10 @@ impl Node {
             .as_str()
             .expect("published operator Client")
             .into();
+        self.management_application = evidence[0]["management_application"]
+            .as_str()
+            .expect("published Management Application")
+            .into();
         self.start_management(None).await;
         self.management_ready().await;
     }
@@ -634,9 +653,9 @@ impl Node {
         let request: of_management_client::models::PermissionEvaluationRequest = serde_json::from_value(json!({
             "requestId":"01234567-89ab-4cde-8fab-0123456789ab", "action":"devices_read", "subject":{"type":"user","id":subject}, "target":{"scope":"installation","resource":{"type":"device","id":null}}
         })).expect("generated permission request model");
-        let result = of_management_client::apis::default_api::evaluate_permission(
+        let result = management_api::evaluate_permission(
             &config,
-            of_management_client::apis::default_api::EvaluatePermissionParams {
+            management_api::EvaluatePermissionParams {
                 permission_evaluation_request: request.clone(),
             },
         )
@@ -705,7 +724,7 @@ impl Node {
     }
 
     async fn exchange(&self, token: &str, audience: &str, scope: &str) -> String {
-        idp::token(&self.config(&self.idp), idp::TokenParams { grant_type:Some("urn:ietf:params:oauth:grant-type:token-exchange".into()), client_id:Some(self.login.clone()), subject_token:Some(token.into()), subject_token_type:Some(models::SubjectTokenType::UrnColonIetfColonParamsColonOauthColonTokenTypeColonAccessToken), resource:Some(audience.into()), scope:(!scope.is_empty()).then(|| scope.into()), authorization_details:(audience == "storage:filesystems").then(|| r#"[{"type":"storage","actions":["read","write"]}]"#.into()), ..Default::default() }).await.unwrap_or_else(|_| panic!("ordinary User token exchange failed")).access_token
+        idp::token(&self.config(&self.idp), idp::TokenParams { grant_type:Some("urn:ietf:params:oauth:grant-type:token-exchange".into()), client_id:Some(self.login.clone()), subject_token:Some(token.into()), subject_token_type:Some(models::SubjectTokenType::UrnColonIetfColonParamsColonOauthColonTokenTypeColonAccessToken), resource:Some(audience.into()), scope:(!scope.is_empty()).then(|| scope.into()), authorization_details:audience.starts_with("storage:").then(|| r#"[{"type":"storage","actions":["read","write"]}]"#.into()), ..Default::default() }).await.unwrap_or_else(|_| panic!("ordinary User token exchange failed")).access_token
     }
 }
 
@@ -742,6 +761,160 @@ pub async fn restart_scenario() {
 
 pub async fn local_restart_scenario() {
     create_node(true, true).await;
+}
+
+pub async fn shared_device_selection_blocker_scenario() {
+    let mut node = Node::new();
+    node.independent().await;
+
+    let login = node.login().await;
+    let mut user_config = node.config(&node.idp);
+    user_config.bearer_access_token = Some(login.clone());
+    let user = idp::userinfo(&user_config)
+        .await
+        .expect("operator User identity");
+    let management_token = node.exchange(&login, "idp-management", "").await;
+    let management = ManagementConfiguration {
+        client: node.http.clone(),
+        base_path: node.management.clone(),
+        bearer_access_token: Some(management_token.clone()),
+        ..Default::default()
+    };
+    assert_device_enrollment_permission(&management, &user.sub).await;
+
+    let device_token = node.exchange(&login, &node.device, "").await;
+    let mut device = device_config(&node);
+    device.bearer_access_token = Some(device_token);
+    let approved_device_id = pair_and_approve_device(&device).await;
+    assert_selection_path_unavailable(
+        &node,
+        &login,
+        &management_token,
+        &user.sub,
+        &approved_device_id,
+    )
+    .await;
+}
+
+async fn assert_device_enrollment_permission(management: &ManagementConfiguration, user_id: &str) {
+    let permission: PermissionEvaluationRequest = serde_json::from_value(json!({
+        "requestId":"01234567-89ab-4cde-8fab-0123456789ab",
+        "action":"devices_enroll",
+        "subject":{"type":"user","id":user_id},
+        "target":{"scope":"installation","resource":{"type":"device","id":null}}
+    }))
+    .expect("generated Management permission request");
+    assert!(
+        management_api::evaluate_permission(
+            management,
+            management_api::EvaluatePermissionParams {
+                permission_evaluation_request: permission,
+            },
+        )
+        .await
+        .expect("public Management Device-enrollment permission")
+        .allowed
+    );
+}
+
+async fn pair_and_approve_device(device: &DeviceConfiguration) -> String {
+    let accepting = device_api::device(device)
+        .await
+        .expect("approved accepting Device");
+    let secret = iroh::SecretKey::generate();
+    let pending = device_api::request_pairing(
+        device,
+        device_api::RequestPairingParams {
+            device_pairing_request: device_models::DevicePairingRequest::new(
+                accepting.public_key,
+                address().to_string(),
+                "Paired system-test Device".into(),
+                secret.public().to_string(),
+            ),
+        },
+    )
+    .await
+    .expect("public Device pairing request");
+    assert_eq!(pending.state, device_models::DeviceState::Pending);
+    let proof = device_api::pairing_approval_payload(
+        device,
+        device_api::PairingApprovalPayloadParams {
+            device_id: pending.id.clone(),
+        },
+    )
+    .await
+    .expect("public Device pairing proof payload");
+    let signature = URL_SAFE_NO_PAD.encode(secret.sign(proof.payload.as_bytes()).to_bytes());
+    let approved = device_api::approve_pairing(
+        device,
+        device_api::ApprovePairingParams {
+            device_id: pending.id,
+            device_pairing_approval_request: device_models::DevicePairingApprovalRequest {
+                signature,
+            },
+        },
+    )
+    .await
+    .expect("public Device pairing approval");
+    assert_eq!(approved.public_key, secret.public().to_string());
+    assert_eq!(approved.state, device_models::DeviceState::Approved);
+    assert_eq!(
+        device_api::list_devices(device)
+            .await
+            .expect("approved Installation Devices")
+            .len(),
+        2
+    );
+    approved.id
+}
+
+async fn assert_selection_path_unavailable(
+    node: &Node,
+    login_token: &str,
+    management_token: &str,
+    user_id: &str,
+    device_id: &str,
+) {
+    let storage_token = node.exchange(login_token, "storage:databases", "").await;
+    let resource = node
+        .http
+        .post(format!("{}/databases/ensure", node.storage))
+        .bearer_auth(storage_token)
+        .json(&json!({
+            "creationKey":"shared-installation-selection",
+            "name":"Shared Installation SQL"
+        }))
+        .send()
+        .await
+        .expect("public Storage SQL Resource creation");
+    assert!(
+        resource.status().is_success(),
+        "SQL Resource: {}",
+        resource.status()
+    );
+    let resource: serde_json::Value = resource.json().await.expect("SQL Resource response");
+
+    let selection = node
+        .http
+        .put(format!("{}/selections", node.storage))
+        .bearer_auth(management_token)
+        .json(&json!({
+            "deviceId":device_id,
+            "userId":user_id,
+            "applicationId":node.management_application,
+            "resourceKind":"sql",
+            "resourceId":resource["id"],
+        }))
+        .send()
+        .await
+        .expect("public Storage SQL Selection");
+    let status = selection.status();
+    let body = selection.text().await.expect("Storage Selection response");
+    assert_eq!(
+        status,
+        reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        "expected current independent Storage Selection boundary: {body}"
+    );
 }
 
 async fn create_node(restart: bool, local: bool) {
@@ -878,8 +1051,8 @@ async fn use_node(node: &mut Node, resource_token: Option<&str>, retained: Optio
     created.id
 }
 
-fn device_config(node: &Node) -> of_device_client::apis::configuration::Configuration {
-    of_device_client::apis::configuration::Configuration {
+fn device_config(node: &Node) -> DeviceConfiguration {
+    DeviceConfiguration {
         client: node.http.clone(),
         base_path: node.device.clone(),
         ..Default::default()

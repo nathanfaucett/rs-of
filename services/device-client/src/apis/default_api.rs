@@ -27,19 +27,6 @@ pub struct ApprovePairingParams {
     pub device_pairing_approval_request: models::DevicePairingApprovalRequest,
 }
 
-/// struct for passing parameters to the method [`delete_device_resource_selection`]
-#[derive(Clone, Debug)]
-pub struct DeleteDeviceResourceSelectionParams {
-    /// Device record ID
-    pub device_id: String,
-    /// Application ID
-    pub application_id: String,
-    /// Resource kind
-    pub kind: String,
-    /// Resource ID
-    pub resource_id: String,
-}
-
 /// struct for passing parameters to the method [`enroll_device`]
 #[derive(Clone, Debug)]
 pub struct EnrollDeviceParams {
@@ -82,14 +69,6 @@ pub struct PutDeviceRestrictionParams {
     pub device_restriction: models::DeviceRestriction,
 }
 
-/// struct for passing parameters to the method [`put_device_selection`]
-#[derive(Clone, Debug)]
-pub struct PutDeviceSelectionParams {
-    /// Device record ID
-    pub device_id: String,
-    pub selection_request: models::SelectionRequest,
-}
-
 /// struct for passing parameters to the method [`request_pairing`]
 #[derive(Clone, Debug)]
 pub struct RequestPairingParams {
@@ -115,14 +94,6 @@ pub struct RevokeSelfParams {
     pub device_self_revocation_request: models::DeviceSelfRevocationRequest,
 }
 
-/// struct for passing parameters to the method [`transfer_device`]
-#[derive(Clone, Debug)]
-pub struct TransferDeviceParams {
-    /// Device record ID
-    pub device_id: String,
-    pub device_transfer_request: models::DeviceTransferRequest,
-}
-
 /// struct for passing parameters to the method [`update_device`]
 #[derive(Clone, Debug)]
 pub struct UpdateDeviceParams {
@@ -144,13 +115,6 @@ pub enum ApproveEnrollmentError {
 pub enum ApprovePairingError {
     Status401(),
     Status403(),
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`delete_device_resource_selection`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum DeleteDeviceResourceSelectionError {
     UnknownValue(serde_json::Value),
 }
 
@@ -245,13 +209,6 @@ pub enum PutDeviceRestrictionError {
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`put_device_selection`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum PutDeviceSelectionError {
-    UnknownValue(serde_json::Value),
-}
-
 /// struct for typed errors of method [`request_pairing`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -283,13 +240,6 @@ pub enum RevokeDeviceError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RevokeSelfError {
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`transfer_device`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum TransferDeviceError {
     UnknownValue(serde_json::Value),
 }
 
@@ -373,7 +323,7 @@ pub async fn approve_enrollment(
     }
 }
 
-/// The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved and its legacy owner binding matches the pairing, then verifies the new endpoint signature. Approval does not create a Selection or grant Resource access.
+/// The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn approve_pairing(
@@ -425,51 +375,6 @@ pub async fn approve_pairing(
         }
     } else {
         let entity: Option<ApprovePairingError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn delete_device_resource_selection(
-    configuration: &configuration::Configuration,
-    params: DeleteDeviceResourceSelectionParams,
-) -> Result<(), Error<DeleteDeviceResourceSelectionError>> {
-    let uri_str = format!(
-        "{}/devices/{device_id}/selection/{application_id}/{kind}/{resource_id}",
-        configuration.base_path,
-        device_id = crate::apis::urlencode(params.device_id),
-        application_id = crate::apis::urlencode(params.application_id),
-        kind = crate::apis::urlencode(params.kind),
-        resource_id = crate::apis::urlencode(params.resource_id)
-    );
-    let mut req_builder = configuration
-        .client
-        .request(reqwest::Method::DELETE, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-
-    if status.as_u16() == 204 {
-        Ok(())
-    } else {
-        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-        let entity: Option<DeleteDeviceResourceSelectionError> =
-            serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,
@@ -1078,47 +983,7 @@ pub async fn put_device_restriction(
     }
 }
 
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn put_device_selection(
-    configuration: &configuration::Configuration,
-    params: PutDeviceSelectionParams,
-) -> Result<(), Error<PutDeviceSelectionError>> {
-    let uri_str = format!(
-        "{}/devices/{device_id}/selection",
-        configuration.base_path,
-        device_id = crate::apis::urlencode(params.device_id)
-    );
-    let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-    req_builder = req_builder.json(&params.selection_request);
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-
-    if status.as_u16() == 204 {
-        Ok(())
-    } else {
-        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-        let entity: Option<PutDeviceSelectionError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// An active User with the Installation permission management.devices.enroll creates a pending pairing. The Device-audience access token identifies the User. The accepting endpoint must already be approved.
+/// An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn request_pairing(
@@ -1174,7 +1039,7 @@ pub async fn request_pairing(
     }
 }
 
-/// Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved. A legacy or terminal enrollment is not replayable.
+/// Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn request_pairing_once(
@@ -1228,7 +1093,7 @@ pub async fn request_pairing_once(
     }
 }
 
-/// Revoke by Device record ID. The Device-audience access token identifies the active User, who must match the legacy owner and have the Installation permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
+/// Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn revoke_device(
@@ -1306,47 +1171,6 @@ pub async fn revoke_self(
     }
 }
 
-/// Transfer the legacy owner binding. The Device-audience access token identifies the acting User; ownerSubject names the new owner.
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn transfer_device(
-    configuration: &configuration::Configuration,
-    params: TransferDeviceParams,
-) -> Result<(), Error<TransferDeviceError>> {
-    let uri_str = format!(
-        "{}/devices/{device_id}/owner",
-        configuration.base_path,
-        device_id = crate::apis::urlencode(params.device_id)
-    );
-    let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-    req_builder = req_builder.json(&params.device_transfer_request);
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-
-    if status.as_u16() == 204 {
-        Ok(())
-    } else {
-        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-        let entity: Option<TransferDeviceError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn trusted_devices(
@@ -1398,7 +1222,7 @@ pub async fn trusted_devices(
     }
 }
 
-/// Rename by Device record ID. The Device-audience access token identifies the active User, who must match the legacy owner and have the Installation permission management.devices.rename.
+/// Rename by Device record ID with the Installation permission management.devices.rename.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn update_device(

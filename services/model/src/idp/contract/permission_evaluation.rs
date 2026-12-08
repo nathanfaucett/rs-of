@@ -56,7 +56,6 @@ pub enum IdentityAction {
     DevicesEnroll,
     DevicesRename,
     DevicesRevoke,
-    DevicesTransfer,
     DeviceRestrictionsRead,
     DeviceRestrictionsUpdate,
     DevicePairingRead,
@@ -64,6 +63,7 @@ pub enum IdentityAction {
     IdpSecuritySync,
     ManagementSecuritySync,
     StorageCatalogRead,
+    StorageSelectionManage,
 }
 
 impl IdentityAction {
@@ -99,7 +99,6 @@ impl IdentityAction {
             Self::DevicesEnroll => "management.devices.enroll",
             Self::DevicesRename => "management.devices.rename",
             Self::DevicesRevoke => "management.devices.revoke",
-            Self::DevicesTransfer => "management.devices.transfer",
             Self::DeviceRestrictionsRead => "management.device_restrictions.read",
             Self::DeviceRestrictionsUpdate => "management.device_restrictions.update",
             Self::DevicePairingRead => "management.device_pairing.read",
@@ -107,6 +106,7 @@ impl IdentityAction {
             Self::IdpSecuritySync => "idp.security.sync",
             Self::ManagementSecuritySync => "management.security.sync",
             Self::StorageCatalogRead => "storage.catalog.read",
+            Self::StorageSelectionManage => "storage.selection.manage",
         }
     }
 
@@ -250,7 +250,6 @@ impl PermissionEvaluationRequest {
                 | A::DevicesEnroll
                 | A::DevicesRename
                 | A::DevicesRevoke
-                | A::DevicesTransfer
                 | A::DeviceRestrictionsRead
                 | A::DeviceRestrictionsUpdate,
                 IdentityResource::Device { id: Some(id) },
@@ -260,7 +259,10 @@ impl PermissionEvaluationRequest {
             }
             (A::IdpSecuritySync | A::KeysRotate, IdentityResource::IdpSecurity)
             | (A::ManagementSecuritySync, IdentityResource::ManagementSecurity)
-            | (A::StorageCatalogRead, IdentityResource::StorageCatalog) => true,
+            | (
+                A::StorageCatalogRead | A::StorageSelectionManage,
+                IdentityResource::StorageCatalog,
+            ) => true,
             _ => false,
         };
         if !valid {

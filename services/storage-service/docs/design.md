@@ -13,7 +13,7 @@ The accepted `rs-of` target assigns ownership as follows:
 
 A Device is an Installation-level approved endpoint. With permission, it may hold replicas for multiple Users and Applications. Selection maps a Resource to a Device as desired replication state. It does not change Resource ownership or grant access by itself.
 
-Current code and contracts still contain the legacy single-User Device owner/transfer model. That model is target for removal. Current legacy cleanup or transfer flows must not be documented as shared-Device support or completed migration. See [target architecture](../../../docs/architecture.md).
+Current contracts use Installation-level Device records. Legacy User ownership, transfer, cleanup, and Device-owned Selection contracts are removed. Storage-owned SQL, KV, and filesystem Selection are implemented. Focused tests cover exact CRUD authorization, connected-peer SQL/KV replication, local filesystem namespace isolation/deselection/Residency boundaries, and Storage-authorized connected-peer filesystem metadata exchange. Broader filesystem synchronization, offline convergence, and complete revocation are not qualified. See [target architecture](../../../docs/architecture.md).
 
 ## Resource isolation
 
@@ -27,7 +27,7 @@ The SQL and KV catalogs use separate tables. Each stores the namespace, Resource
 
 ## Selection and replication
 
-Selection must remain within the Resource namespace and pass the required Device, Management, and Storage checks. Each peer evaluates its own trusted policy. Handshake claims about owners, endpoints, or selections are not evidence.
+Storage Selection supports SQL, KV, and filesystem Resources. It binds the exact `(User subject, Application, Resource kind, Resource ID, Device)` tuple and checks the Resource catalog, Device configuration, and Management permission. Each peer evaluates its own trusted policy. Handshake claims about owners, endpoints, or selections are not evidence.
 
 Both endpoint approval and Resource authorization are required. Endpoint allowlisting and pairing establish no general Resource access. Recheck authorization at send, receive, and apply boundaries, including on existing connections.
 

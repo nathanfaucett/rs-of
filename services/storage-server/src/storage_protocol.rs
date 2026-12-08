@@ -10,14 +10,14 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler},
 };
 use iroh_chain::{DATA_ALPN, Server};
-use of_model::contract::replication::SelectedResource;
+
 use of_model::storage::namespace::StorageNamespace;
 use storage_service::scoped_file_system::ScopedFileSystemRuntime;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     filesystem_transport::{FILESYSTEM_STREAM_KIND, IrohFileTransport, IrohResourceDescriptor},
-    local_replication_authorizer::LocalReplicationAuthorizer,
+    local_replication_authorizer::{LocalReplicationAuthorizer, ReplicaResource},
 };
 
 #[derive(Clone)]
@@ -330,7 +330,7 @@ impl StorageProtocolHandler {
             .authorize(
                 self.server.endpoint().id(),
                 connection.remote_id(),
-                &SelectedResource {
+                &ReplicaResource {
                     owner_subject: resource.owner_subject.clone(),
                     application_id: resource.application_id.clone(),
                     kind: "filesystem".into(),
@@ -381,7 +381,7 @@ impl ProtocolHandler for StorageProtocolHandler {
         }
     }
 }
-pub(crate) fn descriptor(resource: &SelectedResource) -> IrohResourceDescriptor {
+pub(crate) fn descriptor(resource: &ReplicaResource) -> IrohResourceDescriptor {
     IrohResourceDescriptor {
         owner_subject: resource.owner_subject.clone(),
         application_id: resource.application_id.clone(),

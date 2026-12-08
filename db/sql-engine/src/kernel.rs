@@ -1,7 +1,7 @@
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 
-use core::ops::Bound;
+use core::{future::ready, ops::Bound};
 
 use platform::{MaybeSend, MaybeSync};
 
@@ -81,7 +81,7 @@ pub trait KernelTransaction: MaybeSend + MaybeSync {
         U: Future<Output = Result<(), E>> + MaybeSend,
         E: From<crate::EngineError> + MaybeSend,
     {
-        core::future::ready(Err(crate::EngineError::Unsupported("checked commit").into()))
+        ready(Err(crate::EngineError::Unsupported("checked commit").into()))
     }
 
     /// Publishes legacy events only after this transaction commits durably.

@@ -18,6 +18,9 @@ use of_model::idp::contract::permission_evaluation::{
     MANAGEMENT_POLICY_ADMINISTRATION_SCOPE, MANAGEMENT_UI_APPLICATION_URI,
 };
 use of_model::idp::contract::response_type::ResponseType;
+use of_model::idp::contract::service_scopes::{
+    MANAGEMENT_DEVICE_LIST_SCOPE, MANAGEMENT_DEVICE_LOOKUP_SCOPE,
+};
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 
 use crate::{
@@ -35,7 +38,7 @@ pub async fn build_seeded_router(
     origin: &str,
     password_manager_origin: Option<&str>,
     db: Option<Arc<ofdb_sql::Database>>,
-    storage: Option<btree_redb::SharedDatabase>,
+    storage: Option<ofdb_sql::SharedHost>,
     users: &[(String, String)],
 ) -> io::Result<Router> {
     build_seeded_router_with_management_application(
@@ -61,7 +64,7 @@ pub async fn build_seeded_router_with_management_application(
     origin: &str,
     password_manager_origin: Option<&str>,
     db: Option<Arc<ofdb_sql::Database>>,
-    storage: Option<btree_redb::SharedDatabase>,
+    storage: Option<ofdb_sql::SharedHost>,
     users: &[(String, String)],
 ) -> io::Result<(Router, Option<Id>)> {
     std::fs::create_dir_all(data_dir)?;
@@ -82,6 +85,12 @@ pub async fn build_seeded_router_with_management_application(
             ));
         }
     };
+    idp_service::ofdb::up(&engine)
+        .await
+        .map_err(io::Error::other)?;
+    management_service::ofdb::up(&engine)
+        .await
+        .map_err(io::Error::other)?;
 
     let mut config = AppConfig {
         data_dir: data_dir.to_string_lossy().into_owned(),
@@ -122,7 +131,7 @@ pub async fn build_seeded_router_with_management_application(
 
 async fn signer(
     client: ofdb_sql::Client,
-    storage: &btree_redb::SharedDatabase,
+    storage: &ofdb_sql::SharedHost,
     namespace: &str,
     issuer: &str,
 ) -> io::Result<NodeSignerBinding> {
@@ -304,7 +313,14 @@ async fn seed(
                     "storage".into(),
                 ]
             } else {
-                vec!["idp.token.validate".into(), "idp.user.lookup".into()]
+                let mut scopes = vec!["idp.token.validate".into(), "idp.user.lookup".into()];
+                if name == "local-storage" {
+                    scopes.extend([
+                        MANAGEMENT_DEVICE_LIST_SCOPE.into(),
+                        MANAGEMENT_DEVICE_LOOKUP_SCOPE.into(),
+                    ]);
+                }
+                scopes
             },
             allowed_audiences: audiences.clone(),
             token_endpoint_auth_method: if public {

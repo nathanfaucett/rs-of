@@ -14,24 +14,24 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceEndpointIdentity {
+    /// Current Device policy permits Storage replication.
+    #[serde(rename = "adminAllowed")]
+    pub admin_allowed: bool,
     /// Device record ID, not an endpoint public key.
     #[serde(rename = "deviceId")]
     pub device_id: String,
     /// Canonical Iroh endpoint public key.
     #[serde(rename = "endpointId")]
     pub endpoint_id: String,
-    /// User subject in the legacy Device owner binding, not the authenticated request actor or the endpoint identity.
-    #[serde(rename = "ownerSubject")]
-    pub owner_subject: String,
 }
 
 impl DeviceEndpointIdentity {
     #[must_use]
-    pub const fn new(device_id: String, endpoint_id: String, owner_subject: String) -> Self {
+    pub const fn new(admin_allowed: bool, device_id: String, endpoint_id: String) -> Self {
         Self {
+            admin_allowed,
             device_id,
             endpoint_id,
-            owner_subject,
         }
     }
 }

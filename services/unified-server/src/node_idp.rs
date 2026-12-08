@@ -517,6 +517,12 @@ mod tests {
         database: &EmbeddedDatabase,
         spec: NodeIdp<'_>,
     ) -> Router {
+        idp_service::ofdb::up(&database.client())
+            .await
+            .expect("Identity schema");
+        management_service::ofdb::up(&database.client())
+            .await
+            .expect("Management schema");
         build_node_idp(config, database, spec)
             .await
             .expect_err("reopen cannot provision a missing signer");

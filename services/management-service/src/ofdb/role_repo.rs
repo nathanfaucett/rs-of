@@ -1,7 +1,7 @@
+use crate::ofdb::validators::SecurityRow;
+use crate::ofdb::validators::SecurityTable;
+use crate::ofdb::validators::allows_authorization;
 use chrono::{DateTime, Timelike, Utc};
-use db::ofdb::validators::SecurityRow;
-use db::ofdb::validators::SecurityTable;
-use db::ofdb::validators::allows_authorization;
 use of_model::id::Id;
 use of_model::idp::contract::permission_evaluation::INSTALLATION_POLICY_ID;
 use of_model::idp::model::permission::Permission;
@@ -217,14 +217,6 @@ impl DbRoleRepo {
 }
 
 impl RoleRepo for DbRoleRepo {
-    async fn upgrade_storage_catalog_permission(
-        &self,
-        management_application: Id,
-    ) -> ManagementResult<()> {
-        super::bootstrap::upgrade_storage_catalog_permission(&self.engine, management_application)
-            .await
-    }
-
     async fn installation_policy_application(&self) -> ManagementResult<Id> {
         let key = Value::Text(ADMINISTRATOR.into());
         if self

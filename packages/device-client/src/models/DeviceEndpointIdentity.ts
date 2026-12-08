@@ -20,6 +20,10 @@ import { mapValues } from '../runtime.js';
  */
 export interface DeviceEndpointIdentity {
     /**
+     * Current Device policy permits Storage replication.
+     */
+    adminAllowed: boolean;
+    /**
      * Device record ID, not an endpoint public key.
      */
     deviceId: string;
@@ -27,19 +31,15 @@ export interface DeviceEndpointIdentity {
      * Canonical Iroh endpoint public key.
      */
     endpointId: string;
-    /**
-     * User subject in the legacy Device owner binding, not the authenticated request actor or the endpoint identity.
-     */
-    ownerSubject: string;
 }
 
 /**
  * Check if a given object implements the DeviceEndpointIdentity interface.
  */
 export function instanceOfDeviceEndpointIdentity(value: object): value is DeviceEndpointIdentity {
+    if (!('adminAllowed' in value) || value['adminAllowed'] === undefined) return false;
     if (!('deviceId' in value) || value['deviceId'] === undefined) return false;
     if (!('endpointId' in value) || value['endpointId'] === undefined) return false;
-    if (!('ownerSubject' in value) || value['ownerSubject'] === undefined) return false;
     return true;
 }
 
@@ -53,9 +53,9 @@ export function DeviceEndpointIdentityFromJSONTyped(json: any, ignoreDiscriminat
     }
     return {
         
+        'adminAllowed': json['adminAllowed'],
         'deviceId': json['deviceId'],
         'endpointId': json['endpointId'],
-        'ownerSubject': json['ownerSubject'],
     };
 }
 
@@ -70,9 +70,9 @@ export function DeviceEndpointIdentityToJSONTyped(value?: DeviceEndpointIdentity
 
     return {
         
+        'adminAllowed': value['adminAllowed'],
         'deviceId': value['deviceId'],
         'endpointId': value['endpointId'],
-        'ownerSubject': value['ownerSubject'],
     };
 }
 

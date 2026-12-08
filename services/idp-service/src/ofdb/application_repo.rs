@@ -1,11 +1,11 @@
 use core::fmt::{self, Display};
 
 use super::insert::{generated_id, generated_insert};
+use crate::ofdb::validators::SecurityRow;
+use crate::ofdb::validators::SecurityTable;
+use crate::ofdb::validators::allows_token_issuance;
 use crate::repo::{ApplicationRepo, RepoError, RepoResult};
 use chrono::{DateTime, Utc};
-use db::ofdb::validators::SecurityRow;
-use db::ofdb::validators::SecurityTable;
-use db::ofdb::validators::allows_token_issuance;
 use of_model::id::Id;
 use of_model::idp::model::application::Application;
 use ofdb_sql::FromRow;
@@ -332,7 +332,7 @@ fn select(predicate: Option<QueryExpr>) -> Query {
 mod tests {
     use std::sync::Arc;
 
-    use db::ofdb::up;
+    use crate::ofdb::up;
 
     use super::*;
 

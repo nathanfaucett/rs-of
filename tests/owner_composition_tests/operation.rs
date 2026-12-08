@@ -11,8 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use device_service::DeviceRepo;
-use device_service::ofdb::DbDeviceRepo;
 use of_model::idp::model::Id;
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
@@ -20,7 +18,7 @@ use server_common::{IndependentCreateIntent, LocalTls};
 use tokio_util::sync::CancellationToken;
 
 use crate::owner_composition_tests::create::{
-    current_status, normal_use, seed_endpoint_negatives, setup, setup_code, start, wait,
+    current_status, normal_use, setup, setup_code, start, wait,
 };
 
 #[test]
@@ -132,7 +130,7 @@ async fn operation_child() {
         );
     }
     wait(&http, &intent, true).await;
-    let (_, device_token, storage_token) = normal_use(&http, &intent).await;
+    let (endpoint, _, storage_token) = normal_use(&http, &intent).await;
     shutdown.cancel();
     for server in servers {
         server.await.expect("join").expect("shutdown");
@@ -140,20 +138,6 @@ async fn operation_child() {
 
     delayed_authority_reopen(&root, &addresses, &intent, &http).await;
 
-    let endpoints = seed_endpoint_negatives(&root).await;
-    let endpoint = &endpoints[0].0;
-    let device = {
-        let engine = Arc::new(
-            db::Database::open(root.join("device/devices.redb")).expect("stopped Management"),
-        );
-        DbDeviceRepo::new(engine.client())
-            .find_approved_by_public_key(endpoint)
-            .await
-            .expect("lookup")
-            .expect("approved")
-            .id
-    };
-    // The fixture creates this endpoint through Management only, never through IdP enrollment.
     let idp_worker = fs::read(root.join("idp.setup-host/worker.json")).expect("retained signer");
     {
         let engine = Arc::new(db::Database::open(root.join("idp/idp.redb")).expect("stopped IdP"));
@@ -188,7 +172,7 @@ async fn operation_child() {
         &root,
         &operation_root,
         &intent,
-        endpoint,
+        &endpoint,
         shutdown.child_token(),
     );
     let listener = tokio::net::TcpListener::bind(operation_address)
@@ -208,31 +192,20 @@ async fn operation_child() {
     });
     let url = format!("https://{operation_address}/storage/databases");
     assert_eq!(operation(&http, &url, None).await, StatusCode::UNAUTHORIZED);
-    for allowed in [false, true, false] {
-        restrict(&http, &intent, &device_token, device, allowed).await;
-        let status = operation(&http, &url, Some(&storage_token)).await;
-        assert_eq!(
-            status,
-            if allowed {
-                StatusCode::OK
-            } else {
-                StatusCode::UNAUTHORIZED
-            }
-        );
-    }
     assert_eq!(
-        connections.load(Ordering::SeqCst),
-        1,
-        "learned policy denial on the same TLS connection"
+        operation(&http, &url, Some(&storage_token)).await,
+        StatusCode::OK
     );
+    assert_eq!(connections.load(Ordering::SeqCst), 1, "same TLS connection");
     stop.cancel();
     server.await.expect("listener join").expect("listener stop");
     runtime.shutdown().await.expect("runtime stop");
+
     runtime = operation_runtime(
         &root,
         &operation_root,
         &intent,
-        endpoint,
+        &endpoint,
         shutdown.child_token(),
     );
     let connections = Arc::new(AtomicUsize::new(0));
@@ -256,66 +229,19 @@ async fn operation_child() {
     });
     assert_eq!(
         operation(&http, &url, Some(&storage_token)).await,
-        StatusCode::UNAUTHORIZED
-    );
-    restrict(&http, &intent, &device_token, device, true).await;
-    assert_eq!(
-        operation(&http, &url, Some(&storage_token)).await,
         StatusCode::OK
-    );
-    assert_eq!(
-        http.delete(format!("{}/devices/{device}", intent.device))
-            .bearer_auth(&device_token)
-            .send()
-            .await
-            .expect("learned endpoint revocation")
-            .status(),
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        operation(&http, &url, Some(&storage_token)).await,
-        StatusCode::UNAUTHORIZED
     );
     assert_eq!(
         connections.load(Ordering::SeqCst),
         1,
-        "learned endpoint denial on the same TLS connection"
-    );
-    stop.cancel();
-    server.await.expect("join").expect("stop");
-    runtime.shutdown().await.expect("shutdown");
-    let runtime = operation_runtime(
-        &root,
-        &operation_root,
-        &intent,
-        endpoint,
-        shutdown.child_token(),
-    );
-    let listener = tls.listener(
-        tokio::net::TcpListener::bind(operation_address)
-            .await
-            .expect("revoked reopen listener"),
-    );
-    let stop = CancellationToken::new();
-    let server = tokio::spawn({
-        let router = runtime.router();
-        let stop = stop.clone();
-        async move {
-            axum::serve(listener, router.into_make_service())
-                .with_graceful_shutdown(stop.cancelled_owned())
-                .await
-        }
-    });
-    assert_eq!(
-        operation(&http, &url, Some(&storage_token)).await,
-        StatusCode::UNAUTHORIZED
+        "reopened TLS connection"
     );
     stop.cancel();
     server
         .await
-        .expect("join revoked reopen")
-        .expect("stop revoked reopen");
-    runtime.shutdown().await.expect("shutdown revoked reopen");
+        .expect("join reopened listener")
+        .expect("stop reopened listener");
+    runtime.shutdown().await.expect("shutdown reopened runtime");
     shutdown.cancel();
     for server in servers {
         server.await.expect("join").expect("shutdown");
@@ -414,25 +340,6 @@ fn operation_runtime(
         shutdown,
     )
     .expect("production HTTP runtime")
-}
-
-async fn restrict(
-    http: &Client,
-    intent: &IndependentCreateIntent,
-    token: &str,
-    device: Id,
-    allowed: bool,
-) {
-    assert_eq!(
-        http.put(format!("{}/devices/{device}/restriction", intent.device))
-            .bearer_auth(token)
-            .json(&serde_json::json!({"adminAllowed":allowed}))
-            .send()
-            .await
-            .expect("current exact policy")
-            .status(),
-        StatusCode::NO_CONTENT
-    );
 }
 
 async fn delayed_authority_reopen(

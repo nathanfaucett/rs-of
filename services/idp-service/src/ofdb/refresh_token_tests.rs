@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use of_model::id::Id;
-use db::ofdb::up;
+use crate::ofdb::up;
 use ofdb_sql::Database;
 
 use crate::repo::{OAuth2RefreshToken, OAuth2RefreshTokenRepo};

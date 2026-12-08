@@ -20,31 +20,32 @@ The composition source starts the actual binary with fresh state. It covers loca
 
 ## Ignored independent-process scenarios
 
-`tests/system_create.rs` contains five serial, opt-in scenarios:
+`tests/system_create.rs` contains five serial, ignored scenarios:
 
 - independent Create and Resource use;
 - retained restart;
-- permission and Resource denial; and
-- current local-owner Create/restart behavior.
+- permission and Resource denial;
+- current local-owner Create/restart behavior; and
+- paired Device approval followed by the currently unavailable independent Storage Selection path.
 
-They require the `identity-database` binary and an example launcher named `system-test-service` in the same Cargo target profile. Current Cargo metadata contains `identity-database` and `system_create`, but no `system-test-service` example. The scenarios are therefore blocked as checked in; do not report them as qualified.
+The test-only `examples/system-test-service.rs` launcher dispatches `OF_SYSTEM_SERVICE` to the existing IdP, Device, Storage, or Management CLI entry point. It does not implement service logic.
 
-After that launcher is restored, the intended commands are:
+Build the launcher and `identity-database`, then run the scenarios:
 
 ```sh
 cargo build -j 8 -p idp-unified --example system-test-service -p idp-server --bin identity-database
 cargo test -j 8 -p idp-unified --test system_create -- --ignored --test-threads=1 --nocapture
 ```
 
-Use the same Cargo target directory and profile for both commands. The scenarios are ignored because they are expensive and launch processes. Run them serially. The non-ignored private-root regression is separate.
+Use the same Cargo target directory and profile for both commands. These scenarios launch real service processes with isolated temporary state. Run them serially. The non-ignored private-root regression is separate.
 
 ## What the process scenarios cover
 
-The source drives generated clients against independent IdP, Device, Storage, and Management entry points. It checks current Create retries, restart, retained endpoint evidence, token/grant denial, and namespace authorization.
+The source drives generated clients against independent IdP, Device, Storage, and Management entry points. It checks current Create retries, restart, retained endpoint evidence, token/grant denial, and namespace authorization. The Selection-boundary probe verifies Management enrollment permission, approves a paired Device through Device, and creates a SQL Resource through Storage; the independent Storage Selection request then returns the observed `503 Service Unavailable`. The independent Storage builder attaches IdP introspection but no Management policy/application ID or Device client, and starts HTTP-only Storage. The paired key is not a running second Node, so this is not native replication acceptance.
 
-Filesystem cases exercise exact file bytes, deletion/listing behavior, local Residency transitions, Resource deletion, and retained restart. Authorization cases include actor/Application substitution, wrong audience, ungranted Device actions, read-only writes, wrong Resource kinds, and denial on an existing connection.
+Filesystem cases exercise exact file bytes, deletion/listing behavior, local Residency transitions, Resource deletion, and retained restart. Authorization cases cover actor/Application substitution, wrong audience, restricted-User permission decisions, ungranted Device actions, read-only writes, and wrong Resource kinds. The process test also observes that deleting a User does not revoke an already-issued, unexpired access token; the existing Filesystem WebSocket and Storage catalog remain usable with that token.
 
-These tests exercise current legacy lifecycle and single-User owner behavior where present. They do not qualify removal of that model, Installation-level Devices shared by multiple Users, Resource ownership after revocation, or completed `rs-of` migration. See [target architecture](../../docs/architecture.md).
+These tests cover independent setup and one User/Application Resource use. The Selection-boundary probe does not qualify shared Installation Devices across Users and Applications, two-Device offline convergence, learned Device revocation, exact deselection, or Resource ownership after revocation. See [target architecture](../../docs/architecture.md).
 
 ## Safety and qualification boundaries
 

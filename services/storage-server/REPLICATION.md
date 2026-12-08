@@ -1,8 +1,8 @@
 # Native Storage replication lifecycle
 
-This document describes source-checked native replication behavior. It is not a full runtime qualification claim. Target ownership and current migration limits are in [Storage design](../storage-service/docs/design.md).
+This document describes low-level native replication behavior, not qualification of every deployment or convergence case. Storage-owned SQL, KV, and filesystem Selection are implemented. Focused runtime coverage exercises connected-peer SQL/KV replication, local filesystem namespace isolation/deselection/Residency boundaries, and Storage-authorized connected-peer filesystem metadata exchange. Broader filesystem synchronization, offline convergence, and complete revocation are not qualified. Target ownership and current limits are in [Storage design](../storage-service/docs/design.md).
 
-## Event-driven work
+## Low-level runtime mechanisms
 
 Storage has no periodic full-database reconciliation scan. Policy changes, catalog/open events, and peer-inventory changes rebuild admission.
 
@@ -18,7 +18,7 @@ A policy invalidation fences accepted streams and outbound work before a new adm
 
 Handshake admission, endpoint allowlisting, and queued bytes do not authorize later mutation. Transport, frame, send, receive, and apply paths recheck current trusted policy at their execution boundaries. An admitted operation may finish; learned denial blocks later operations.
 
-Selection is desired replication state. Device revocation stops later authorized work when learned, but does not transfer Resource ownership or remotely erase copies. Legacy owner/transfer cleanup in current code is migration work, not the target Device model.
+The Device API does not expose Resource Selection. Storage owns SQL, KV, and filesystem Selection. The Management app shows desired Selection separately from Resource access, local Residency, and Replica readiness, which is not reported. Device revocation stops later authorized work when learned, but does not transfer Resource ownership or remotely erase copies.
 
 ## Host requirements and limits
 

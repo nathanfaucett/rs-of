@@ -16,8 +16,6 @@ use crate::persistence::{error, run};
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct CopyPolicy {
-    #[serde(default)]
-    retired_owners: BTreeSet<String>,
     pending: BTreeSet<(String, Id, Id)>,
     #[serde(default)]
     sql_initializing: BTreeSet<(String, Id, Id)>,
@@ -69,45 +67,13 @@ impl LocalCopyPolicy {
             .lock()
             .map_err(|_error| io::Error::other("local copy policy lock poisoned"))?;
         let policy = self.read()?;
-        if policy.retired_owners.contains(scope.user_sub())
-            || policy.pending.contains(&key(scope, resource))
+        if policy.pending.contains(&key(scope, resource))
             || policy.removed.contains(&key(scope, resource))
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "local copy cleanup is incomplete",
             ));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn require_owner(&self, owner: &str) -> io::Result<()> {
-        let _guard = self
-            .lock
-            .lock()
-            .map_err(|_error| io::Error::other("local copy policy lock poisoned"))?;
-        if self.read()?.retired_owners.contains(owner) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "retired local Device owner",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn set_owner_retired(&self, owner: &str, retired: bool) -> io::Result<()> {
-        let _guard = self
-            .lock
-            .lock()
-            .map_err(|_error| io::Error::other("local copy policy lock poisoned"))?;
-        let mut policy = self.read()?;
-        let changed = if retired {
-            policy.retired_owners.insert(owner.to_owned())
-        } else {
-            policy.retired_owners.remove(owner)
-        };
-        if changed {
-            self.write(&policy)?;
         }
         Ok(())
     }

@@ -74,8 +74,6 @@ pub enum IdentityAction {
     DevicesRename,
     #[serde(rename = "devices_revoke")]
     DevicesRevoke,
-    #[serde(rename = "devices_transfer")]
-    DevicesTransfer,
     #[serde(rename = "device_restrictions_read")]
     DeviceRestrictionsRead,
     #[serde(rename = "device_restrictions_update")]
@@ -90,6 +88,8 @@ pub enum IdentityAction {
     ManagementSecuritySync,
     #[serde(rename = "storage_catalog_read")]
     StorageCatalogRead,
+    #[serde(rename = "storage_selection_manage")]
+    StorageSelectionManage,
 }
 
 impl fmt::Display for IdentityAction {
@@ -124,7 +124,6 @@ impl fmt::Display for IdentityAction {
             Self::DevicesEnroll => write!(f, "devices_enroll"),
             Self::DevicesRename => write!(f, "devices_rename"),
             Self::DevicesRevoke => write!(f, "devices_revoke"),
-            Self::DevicesTransfer => write!(f, "devices_transfer"),
             Self::DeviceRestrictionsRead => write!(f, "device_restrictions_read"),
             Self::DeviceRestrictionsUpdate => write!(f, "device_restrictions_update"),
             Self::DevicePairingRead => write!(f, "device_pairing_read"),
@@ -132,6 +131,7 @@ impl fmt::Display for IdentityAction {
             Self::IdpSecuritySync => write!(f, "idp_security_sync"),
             Self::ManagementSecuritySync => write!(f, "management_security_sync"),
             Self::StorageCatalogRead => write!(f, "storage_catalog_read"),
+            Self::StorageSelectionManage => write!(f, "storage_selection_manage"),
         }
     }
 }

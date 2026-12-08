@@ -1,7 +1,6 @@
 #[cfg(test)]
 mod authority_observation_tests;
-#[cfg(test)]
-mod observation_test_kernel;
+mod schema;
 
 pub(crate) mod application_repo;
 pub(crate) mod client_repo;
@@ -22,4 +21,5 @@ pub use local_identity::LocalIdentity;
 pub use oauth2_authorization_code_repo::DbOAuth2AuthorizationCodeRepo;
 pub use oauth2_refresh_token_repo::DbOAuth2RefreshTokenRepo;
 pub use oauth2_user_consent_repo::DbOAuth2UserConsentRepo;
+pub use schema::{up, validators};
 pub use user_repo::DbUserRepo;

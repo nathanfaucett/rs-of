@@ -10,7 +10,7 @@ use std::{
 use async_lock::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use futures::future::{AbortHandle, Abortable};
 
-use crate::SharedNamespace;
+use crate::shared::SharedNamespace;
 
 #[derive(Clone)]
 pub struct NativeResource<R> {
@@ -588,6 +588,7 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
         drop(backend);
         remove_retired(path)?;
         *removal_complete = true;
+        drop(removal_complete);
         Ok(())
     }
 

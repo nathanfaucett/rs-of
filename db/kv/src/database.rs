@@ -1,8 +1,12 @@
 #[cfg(any(
     feature = "redb",
-    feature = "server",
     feature = "sync",
-    feature = "wasm"
+    all(
+        feature = "server",
+        feature = "indexeddb",
+        target_arch = "wasm32",
+        target_os = "unknown"
+    )
 ))]
 use std::io;
 #[cfg(feature = "redb")]
@@ -16,7 +20,7 @@ use std::{error::Error as StdError, net::SocketAddr};
 
 #[cfg(feature = "redb")]
 use btree_redb::{
-    Bytes, NativeResource, RedbByteBTree, SharedDatabase, open_unretired,
+    Bytes, NativeResource, RedbByteBTree, SharedHost, internal, open_unretired,
     remove_retired as remove_native_retired, table_definition,
 };
 
@@ -188,9 +192,8 @@ impl Database {
     ///
     /// Returns an error for namespace validation or resource initialization failure.
     #[cfg(feature = "redb")]
-    pub fn open_shared(host: &SharedDatabase, name: &str) -> Result<Self, Error> {
-        let namespace = host
-            .namespace(&format!("kv:{name}"))
+    pub fn open_shared(host: &SharedHost, name: &str) -> Result<Self, Error> {
+        let namespace = internal::namespace(host, &format!("kv:{name}"))
             .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
         #[cfg(feature = "sync")]
         let table = namespace.table("kv");

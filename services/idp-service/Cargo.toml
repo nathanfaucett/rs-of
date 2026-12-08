@@ -45,7 +45,7 @@ db = { package = "of-db", path = "../db", default-features = false, features = [
 ] }
 
 bip32 = { version = "0.5", default-features = false, features = [] }
-btree-redb = { package = "ofdb-btree-redb", path = "../../db/btree-redb", default-features = false }
+
 key = { path = "../key", default-features = false, features = ["secure-store"] }
 of-model = { path = "../model", default-features = false, features = ["std"] }
 
@@ -93,8 +93,7 @@ features = ["rt"]
 optional = true
 
 [dev-dependencies]
-# Native SQL observation controls
-futures = { version = "0.3", default-features = false, features = ["std"] }
+# Public SQL facade tests
 ofdb-sql = { path = "../../db/sql", default-features = false, features = [
     "redb",
     "remote",

@@ -27,18 +27,18 @@ After sign-in, Password Manager attaches the same open persistent SQL `Database`
 
 The navigation sidebar shows live sync status. The app configures one SDK-wide sync status callback and owns status display and notice policy. The vault selector has no manual connect, restore, merge, attach, or sync controls. Signing out stops exchange without deleting local vaults. If credential cleanup fails, retry sign-out without clearing browser data. Guarded first-upload, restore, merge, revision, and publication checks remain active; the application automates the workflow, not the safety checks.
 
-Storage authorizes browser WebSocket sync in the current User/Application Resource namespace. The SDK derives `password-manager-v2` as the exact Storage key from the local Database name. It does not find or migrate Resources registered only under `password-manager-v1`. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
+Storage authorizes browser WebSocket sync in the current User/Application Resource namespace. The SDK uses the exact local Database name `password-manager` as the Storage creation key. It does not probe retired creation keys or migrate Resources. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
 
-Browser synchronization qualification must verify remote ciphertext and no plaintext secrets or master password, later updates, fresh-browser restore, and independent-history merge. That real-backend browser evidence is not currently automated. A successful attach alone is not proof of synchronization. Browser synchronization is not a claim of continuous remote delivery, durable replay, two-Device convergence, or production password-manager qualification.
+Automated real-backend Chromium acceptance starts a fresh local unified owner composition with one User and the Password Manager Application. It verifies encrypted first upload, changed remote ciphertext after edits, clean-profile restore, offline edit/deletion merge, no Device Selection request, and sign-out with no further app token exchanges or remote change. It reads SQL rows through authorized Storage operations and checks isolated server persistence for raw test secrets and the master password. This qualifies only that local Chromium workflow. A successful attach alone is not proof of synchronization. It does not qualify production password-manager behavior, other browser engines, continuous remote delivery, durable replay, or native two-Device convergence.
 
 ## Vault format and development data
 
-The current app uses the local SQL Database name and Storage creation key `password-manager-v2`. New secret, folder, and lock-setting records are encrypted with the Account Encryption Key, which the master-password-derived key wraps in the vault authentication record. That envelope also stores the RSA public key and the Account-Key-encrypted private key. On a correct unlock, older v2-auth rows without an Account Encryption Key envelope are verified, fully decrypted and validated, then migrated in one transaction. Transitional rows that already have an envelope but still use the old record key are also migrated. A wrong password or any migration failure leaves the stored records unchanged. The database name and SQL schema do not change. The app does not read, overwrite, delete, or migrate the separate `password-manager-v1` local database or its Storage Resource. Current encrypted backups use format v5, preserve the Account Encryption Key envelope, and authenticate its key fields as AES-GCM additional data. The importer still accepts v4 backups and re-encrypts their records during restore; older backup formats are rejected with guidance to keep the file and use the earlier app.
+The current app uses the local SQL Database name and Storage creation key `password-manager`. New secret, folder, and lock-setting records are encrypted with the Account Encryption Key, which the master-password-derived key wraps in the vault authentication record. That envelope also stores the RSA public key and the Account-Key-encrypted private key. The app accepts only this vault format. It does not migrate older authentication envelopes or ciphertext. Encrypted backups use format v5 and preserve the Account Encryption Key envelope; the importer accepts only this format. Unsupported vault data and backups are refused without changes. Keep the original vault or backup and use the app version that created it.
 
-To reset the v2 development fixture, sign out, lock the vault, and close every other Password Manager tab for this origin. Then run this in the current app tab's browser console. The reset removes the v2 database, its SQL sync journal, and its merge-candidate databases. It stops without deleting anything if pending sync recovery exists. Resolve that recovery before you retry. Type the confirmation phrase to continue. Reload the app after the reset.
+To reset the development fixture, sign out, lock the vault, and close every other Password Manager tab for this origin. Then run this in the current app tab's browser console. The reset removes the current database, its SQL sync journal, and its merge-candidate databases. It stops without deleting anything if pending sync recovery exists. Resolve that recovery before you retry. Type the confirmation phrase to continue. Reload the app after the reset.
 
 ```js
-const databaseName = "password-manager-v2";
+const databaseName = "password-manager";
 const confirmation = `RESET ${databaseName} AND SYNC RECOVERY`;
 if (prompt(`Type "${confirmation}" to continue`) !== confirmation) {
   throw new Error("Reset cancelled.");
@@ -73,24 +73,8 @@ if (databaseNames.includes(journalName)) {
   }
 }
 
-const legacyPrefix = "of:sql:publication:";
-const legacyPending = Object.keys(localStorage).some((key) => {
-  if (!key.startsWith(legacyPrefix)) return false;
-  try {
-    const parts = JSON.parse(key.slice(legacyPrefix.length));
-    return (!Array.isArray(parts) || parts[0] === databaseName) && localStorage.getItem(key) !== null;
-  } catch {
-    return true;
-  }
-});
-if (legacyPending) {
-  throw new Error("Legacy sync recovery exists. Resolve it first. Nothing was deleted.");
-}
-
 const candidatePrefix = "ofdb:sql:of:sql:publication:";
-const oldCandidatePrefix = `ofdb:sql:${databaseName}:storage-binding:pending-merge:`;
 const candidates = databaseNames.filter((name) => {
-  if (name.startsWith(oldCandidatePrefix)) return true;
   if (!name.startsWith(candidatePrefix)) return false;
   const suffix = name.slice(candidatePrefix.length);
   const separator = suffix.lastIndexOf(":");
@@ -118,7 +102,7 @@ for (const name of new Set(resetNames)) {
 }
 ```
 
-This reset does not remove the v1 database or a remote Storage Resource. Test runs use isolated browser profiles.
+This reset affects only the local `password-manager` database. It does not delete a remote Storage Resource. Test runs use isolated browser profiles.
 
 ## Local development
 
@@ -154,6 +138,7 @@ Do not add a second synchronization or identity model for this application. Use 
 pnpm --filter @ofsdk/password-manager test
 pnpm --filter @ofsdk/password-manager check
 pnpm --filter @ofsdk/password-manager test:offline
+pnpm --filter @ofsdk/password-manager test:sync
 ```
 
-Offline checks use a production build and a real service worker. They do not replace remote synchronization qualification. Record failures and qualification limits in CI results rather than claiming success from unit tests.
+Offline checks use a production build and a real service worker. They do not replace remote synchronization qualification. Run `test:sync` with the Portless proxy running on the configured port and Playwright Chromium installed; it builds `unified-server`, starts a fresh owner composition, and exercises the public Management and Password Manager workflows. This acceptance covers Chromium only. Record failures and qualification limits in CI results rather than claiming success from unit tests.

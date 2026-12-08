@@ -181,3 +181,76 @@ async fn remote_client_transaction_commits_and_rolls_back() {
     let _ = shutdown.send(());
     server.await.expect("join server task");
 }
+
+#[tokio::test]
+async fn remote_range_scan_respects_start_and_exclusive_end() {
+    let database = Arc::new(Database::in_memory());
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test listener");
+    let address = listener.local_addr().expect("read test address");
+    drop(listener);
+    let (shutdown, stopped) = oneshot::channel::<()>();
+    let server_database = Arc::clone(&database);
+    let server = tokio::spawn(async move {
+        server_database
+            .serve_tcp(address, async move {
+                let _ = stopped.await;
+            })
+            .await
+            .expect("serve test database");
+    });
+
+    let endpoint = format!("http://{address}");
+    let mut connected = None;
+    for _ in 0..50 {
+        match Client::connect(&endpoint).await {
+            Ok(client) => {
+                connected = Some(client);
+                break;
+            }
+            Err(_) => sleep(Duration::from_millis(10)).await,
+        }
+    }
+    let client = connected.expect("connect remote client");
+    for (key, value) in [
+        ("alpha", 1),
+        ("cat", 2),
+        ("catnip", 3),
+        ("dog", 4),
+        ("t", 5),
+        ("tiger", 6),
+        ("zebra", 7),
+    ] {
+        client
+            .set(key, Value::Integer(value), None)
+            .await
+            .expect("set remote value");
+    }
+
+    let expected = vec![
+        ("cat".into(), Value::Integer(2)),
+        ("catnip".into(), Value::Integer(3)),
+        ("dog".into(), Value::Integer(4)),
+    ];
+    assert_eq!(
+        client.scan("cat", "t").await.expect("scan remote range"),
+        expected
+    );
+
+    let mut transaction = client.transaction().await.expect("start transaction");
+    assert_eq!(
+        transaction
+            .scan("cat", "t")
+            .await
+            .expect("scan range in transaction"),
+        expected
+    );
+    transaction
+        .rollback()
+        .await
+        .expect("roll back read-only transaction");
+
+    let _ = shutdown.send(());
+    server.await.expect("join server task");
+}

@@ -16,6 +16,8 @@ export * from './Registration.js';
 export * from './ResidencyMode.js';
 export * from './ResourceKind.js';
 export * from './ResourceResidency.js';
+export * from './Selection.js';
+export * from './SelectionListResponse.js';
 export * from './SqlRequest.js';
 export * from './SqlResponse.js';
 export * from './SqlResult.js';

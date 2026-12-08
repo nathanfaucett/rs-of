@@ -36,13 +36,13 @@ pub async fn identity_client(config: &AppConfig) -> io::Result<Client> {
             ));
         }
         let client = remote.connect().await?;
-        db::ofdb::validators::validate_identity(&client)
+        idp_service::ofdb::validators::validate_identity(&client)
             .await
             .map_err(io::Error::other)?;
         Ok(client)
     } else {
         let owner = crate::provisioning::open_identity_database(config)?;
-        db::ofdb::validators::validate_identity(&owner.client())
+        idp_service::ofdb::validators::validate_identity(&owner.client())
             .await
             .map_err(io::Error::other)?;
         Ok(owner.client())

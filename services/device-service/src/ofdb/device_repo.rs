@@ -37,10 +37,10 @@ use of_model::device::contract::trusted_device::TrustedDevice;
 const TABLE: &str = "devices";
 const COLUMNS: [&str; 10] = [
     "id",
-    "owner_subject",
     "name",
     "public_key",
     "address",
+    "admin_allowed",
     "state",
     "approved_at",
     "revoked_at",
@@ -65,78 +65,6 @@ impl DbDeviceRepo {
         Self { engine }
     }
 
-    /// Caller verifies exact mutation permission and an active new User in `IdP`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DeviceError`] when stored state is invalid or a database operation fails.
-    #[allow(
-        clippy::significant_drop_tightening,
-        reason = "commit consumes the transaction and releases its resources"
-    )]
-    pub async fn transfer_owned(
-        &self,
-        device_id: Id,
-        old_owner: &str,
-        new_owner: &str,
-    ) -> DeviceResult<bool> {
-        let Some(row) = self.record(device_id).await? else {
-            return Ok(false);
-        };
-        self.ensure_clear(device_id).await?;
-        if row.state != DeviceState::Approved
-            || row.owner_subject != old_owner
-            || old_owner == new_owner
-        {
-            return Ok(false);
-        }
-        let mut transaction = self.engine.transaction().await.map_err(db_error)?;
-        for table in [TABLE, "local_device_enrollments"] {
-            if !transaction
-                .row_conflicts(table, &device_key(table, device_id))
-                .await
-                .map_err(db_error)?
-                .is_empty()
-            {
-                return Err(DeviceError::InvalidInput("conflicted device".into()));
-            }
-        }
-        let Query::Select(mut query) = select() else {
-            unreachable!("Device query is a Select")
-        };
-        query.predicate = Some(QueryExpr::And(
-            Box::new(equals("id", Value::Uuid(device_id))),
-            Box::new(QueryExpr::And(
-                Box::new(equals("owner_subject", Value::Text(old_owner.to_owned()))),
-                Box::new(equals(
-                    "state",
-                    Value::Integer(DeviceState::Approved as i64),
-                )),
-            )),
-        ));
-        let results = transaction
-            .execute(vec![Statement::Query(Query::Select(query))])
-            .await
-            .map_err(db_error)?;
-        if results.iter().all(|result| result.rows.is_empty()) {
-            return Ok(false);
-        }
-        transaction
-            .execute(vec![Statement::Query(Query::Update(QueryUpdate {
-                from: from(),
-                assignments: vec![
-                    assignment("owner_subject", Value::Text(new_owner.to_owned())),
-                    assignment("updated_at", Value::Integer(now().timestamp())),
-                ],
-                predicate: Some(equals("id", Value::Uuid(device_id))),
-                returning: None,
-            }))])
-            .await
-            .map_err(db_error)?;
-        transaction.commit().await.map_err(db_error)?;
-        Ok(true)
-    }
-
     async fn insert_generated_device(
         transaction: &mut ofdb_sql::Transaction,
         mut row: DeviceRow,
@@ -144,7 +72,7 @@ impl DbDeviceRepo {
         let values: Row = row.clone().into();
         let result = transaction
             .translate_and_execute_with_params(
-                "INSERT INTO devices (owner_subject, name, public_key, address, state, approved_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                "INSERT INTO devices (name, public_key, address, admin_allowed, state, approved_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                 Some(&QueryParams::Positional(values.values.into_iter().skip(1).collect())),
                 &SqlTranslator,
             )
@@ -207,11 +135,6 @@ impl DbDeviceRepo {
                     ofdb_sql::decode(&local.values[2], "pairing_accepting_public_key")
                         .map_err(row_error)?;
             }
-        }
-        if rows.iter().any(|row| row.owner_subject.trim().is_empty()) {
-            return Err(DeviceError::InvalidInput(
-                "device record has no owner".into(),
-            ));
         }
         Ok(rows)
     }
@@ -279,16 +202,12 @@ impl DbDeviceRepo {
 impl DeviceRepo for DbDeviceRepo {
     async fn create(
         &self,
-        owner_subject: String,
         name: String,
         public_key: String,
         address: String,
         enrollment_code_hash: Vec<u8>,
         enrollment_expires_at: i64,
     ) -> DeviceResult<Device> {
-        if owner_subject.trim().is_empty() {
-            return Err(DeviceError::InvalidInput("device owner is required".into()));
-        }
         let now = now();
         let state = if self.records().await?.is_empty() {
             DeviceState::Approved
@@ -297,10 +216,10 @@ impl DeviceRepo for DbDeviceRepo {
         };
         let row = DeviceRow {
             id: Id::nil(),
-            owner_subject,
             name,
             public_key,
             address,
+            admin_allowed: true,
             enrollment_code_hash: (state == DeviceState::Pending).then_some(enrollment_code_hash),
             enrollment_expires_at: (state == DeviceState::Pending).then_some(enrollment_expires_at),
             pairing_accepting_public_key: None,
@@ -320,18 +239,22 @@ impl DeviceRepo for DbDeviceRepo {
         address: String,
         accepting_public_key: String,
     ) -> DeviceResult<Device> {
-        let owner_subject = self
+        if self
             .find_approved_by_public_key(&accepting_public_key)
             .await?
-            .ok_or_else(|| DeviceError::InvalidInput("accepting Device is not approved".into()))?
-            .owner_subject;
+            .is_none()
+        {
+            return Err(DeviceError::InvalidInput(
+                "accepting Device is not approved".into(),
+            ));
+        }
         let now = now();
         let row = DeviceRow {
             id: Id::nil(),
-            owner_subject,
             name,
             public_key,
             address,
+            admin_allowed: true,
             enrollment_code_hash: None,
             enrollment_expires_at: None,
             pairing_accepting_public_key: Some(accepting_public_key),
@@ -364,7 +287,7 @@ impl DeviceRepo for DbDeviceRepo {
             Value::Text(request.accepting_public_key.clone()),
         ];
         let mut transaction = self.engine.transaction().await.map_err(db_error)?;
-        let Some(accepting) = pairing_endpoint(&mut transaction, &request.accepting_public_key)
+        let Some(_accepting) = pairing_endpoint(&mut transaction, &request.accepting_public_key)
             .await?
             .filter(|row| row.state == DeviceState::Approved && row.revoked_at.is_none())
         else {
@@ -373,7 +296,6 @@ impl DeviceRepo for DbDeviceRepo {
         if let Some(row) = pairing_endpoint(&mut transaction, &request.public_key).await? {
             if row.state != DeviceState::Pending
                 || row.revoked_at.is_some()
-                || row.owner_subject != accepting.owner_subject
                 || row.name != request.name
                 || row.address != request.address
             {
@@ -397,10 +319,10 @@ impl DeviceRepo for DbDeviceRepo {
             &mut transaction,
             DeviceRow {
                 id: Id::nil(),
-                owner_subject: accepting.owner_subject,
                 name: request.name,
                 public_key: request.public_key,
                 address: request.address,
+                admin_allowed: true,
                 enrollment_code_hash: None,
                 enrollment_expires_at: None,
                 pairing_accepting_public_key: Some(request.accepting_public_key),
@@ -484,6 +406,37 @@ impl DeviceRepo for DbDeviceRepo {
         rows.into_iter().map(TryInto::try_into).collect()
     }
 
+    async fn get(&self, device_id: Id) -> DeviceResult<Option<Device>> {
+        let Some(row) = self.record(device_id).await? else {
+            return Ok(None);
+        };
+        self.ensure_clear(device_id).await?;
+        row.try_into().map(Some)
+    }
+
+    async fn set_admin_allowed(&self, device_id: Id, allowed: bool) -> DeviceResult<bool> {
+        let Some(row) = self.record(device_id).await? else {
+            return Ok(false);
+        };
+        self.ensure_clear(device_id).await?;
+        if row.state == DeviceState::Revoked {
+            return Ok(false);
+        }
+        if row.admin_allowed == allowed {
+            return Ok(true);
+        }
+        let updated_at = now();
+        self.update(
+            device_id,
+            vec![
+                assignment("admin_allowed", Value::Bool(allowed)),
+                assignment("updated_at", Value::Integer(updated_at.timestamp())),
+            ],
+        )
+        .await?;
+        Ok(true)
+    }
+
     async fn list_pending(&self) -> DeviceResult<Vec<Device>> {
         let rows = self.records().await?;
         let mut devices = Vec::new();
@@ -508,11 +461,6 @@ impl DeviceRepo for DbDeviceRepo {
             .ok_or_else(|| DeviceError::InvalidInput("missing device query result".into()))?
             .rows_as::<DeviceRow>()
             .map_err(row_error)?;
-        if rows.iter().any(|row| row.owner_subject.trim().is_empty()) {
-            return Err(DeviceError::InvalidInput(
-                "device record has no owner".into(),
-            ));
-        }
         let mut matching = rows.into_iter().filter(|row| row.public_key == public_key);
         let Some(row) = matching.next() else {
             return Ok(None);
@@ -535,27 +483,13 @@ impl DeviceRepo for DbDeviceRepo {
         row.try_into().map(Some)
     }
 
-    async fn list_owned(&self, owner_subject: &str) -> DeviceResult<Vec<Device>> {
+    async fn list_approved(&self) -> DeviceResult<Vec<TrustedDevice>> {
         let rows = self.records().await?;
         let mut devices = Vec::new();
         for row in rows
             .into_iter()
-            .filter(|row| row.owner_subject == owner_subject)
+            .filter(|row| row.state == DeviceState::Approved && row.revoked_at.is_none())
         {
-            self.ensure_clear(row.id).await?;
-            devices.push(row.try_into()?);
-        }
-        Ok(devices)
-    }
-
-    async fn list_approved(&self, owner_subject: &str) -> DeviceResult<Vec<TrustedDevice>> {
-        let rows = self.records().await?;
-        let mut devices = Vec::new();
-        for row in rows.into_iter().filter(|row| {
-            row.state == DeviceState::Approved
-                && row.revoked_at.is_none()
-                && row.owner_subject == owner_subject
-        }) {
             self.ensure_clear(row.id).await?;
             devices.push(TrustedDevice {
                 public_key: row.public_key,
@@ -649,17 +583,12 @@ impl DeviceRepo for DbDeviceRepo {
         .map(Some)
     }
 
-    async fn rename(
-        &self,
-        owner_subject: &str,
-        device_id: Id,
-        name: String,
-    ) -> DeviceResult<Option<Device>> {
+    async fn rename(&self, device_id: Id, name: String) -> DeviceResult<Option<Device>> {
         let Some(row) = self.record(device_id).await? else {
             return Ok(None);
         };
         self.ensure_clear(device_id).await?;
-        if row.owner_subject != owner_subject || row.state == DeviceState::Revoked {
+        if row.state == DeviceState::Revoked {
             return Ok(None);
         }
         let updated_at = now();
@@ -680,17 +609,12 @@ impl DeviceRepo for DbDeviceRepo {
         .map(Some)
     }
 
-    async fn revoke(
-        &self,
-        owner_subject: &str,
-        device_id: Id,
-        protected_public_key: &str,
-    ) -> DeviceResult<bool> {
+    async fn revoke(&self, device_id: Id, protected_public_key: &str) -> DeviceResult<bool> {
         let Some(row) = self.record(device_id).await? else {
             return Ok(false);
         };
         self.ensure_clear(device_id).await?;
-        if row.owner_subject != owner_subject || row.public_key == protected_public_key {
+        if row.public_key == protected_public_key {
             return Ok(false);
         }
         if row.state == DeviceState::Revoked {
@@ -752,10 +676,10 @@ impl DeviceRepo for DbDeviceRepo {
 #[derive(Clone, Debug)]
 struct DeviceRow {
     id: Uuid,
-    owner_subject: String,
     name: String,
     public_key: String,
     address: String,
+    admin_allowed: bool,
     enrollment_code_hash: Option<Vec<u8>>,
     enrollment_expires_at: Option<i64>,
     pairing_accepting_public_key: Option<String>,
@@ -783,16 +707,16 @@ impl FromRow for DeviceRow {
         };
         Ok(Self {
             id: ofdb_sql::decode(ofdb_sql::value(row, columns, "id")?, "id")?,
-            owner_subject: ofdb_sql::decode(
-                ofdb_sql::value(row, columns, "owner_subject")?,
-                "owner_subject",
-            )?,
             name: ofdb_sql::decode(ofdb_sql::value(row, columns, "name")?, "name")?,
             public_key: ofdb_sql::decode(
                 ofdb_sql::value(row, columns, "public_key")?,
                 "public_key",
             )?,
             address: ofdb_sql::decode(ofdb_sql::value(row, columns, "address")?, "address")?,
+            admin_allowed: ofdb_sql::decode(
+                ofdb_sql::value(row, columns, "admin_allowed")?,
+                "admin_allowed",
+            )?,
             enrollment_code_hash: None,
             enrollment_expires_at: None,
             pairing_accepting_public_key: None,
@@ -823,10 +747,10 @@ impl TryFrom<DeviceRow> for Device {
     fn try_from(row: DeviceRow) -> DeviceResult<Self> {
         Ok(Self {
             id: row.id,
-            owner_subject: row.owner_subject,
             name: row.name,
             public_key: row.public_key,
             address: row.address,
+            admin_allowed: row.admin_allowed,
             state: row.state,
             created_at: timestamp(row.created_at)?,
             updated_at: timestamp(row.updated_at)?,
@@ -839,10 +763,10 @@ impl From<DeviceRow> for Row {
     fn from(row: DeviceRow) -> Self {
         Self::new(vec![
             Value::Uuid(row.id),
-            Value::Text(row.owner_subject),
             Value::Text(row.name),
             Value::Text(row.public_key),
             Value::Text(row.address),
+            Value::Bool(row.admin_allowed),
             Value::Integer(row.state as i64),
             row.approved_at.map_or(Value::Null, Value::Integer),
             row.revoked_at.map_or(Value::Null, Value::Integer),
@@ -1090,19 +1014,11 @@ mod tests {
                 .await
                 .expect("initialize new schema");
             let repo = DbDeviceRepo::new(Arc::clone(&database).client());
-            repo.create(
-                "owner".into(),
-                "primary".into(),
-                "primary".into(),
-                "addr".into(),
-                vec![],
-                0,
-            )
-            .await
-            .expect("approve first local device");
+            repo.create("primary".into(), "primary".into(), "addr".into(), vec![], 0)
+                .await
+                .expect("approve first local device");
             pending = repo
                 .create(
-                    "owner".into(),
                     "pending".into(),
                     "pending".into(),
                     "addr".into(),
@@ -1129,10 +1045,10 @@ mod tests {
             for id in [pending, paired] {
                 assert_eq!(id.get_version_num(), 7);
                 assert!(rows.iter().any(|unit| matches!(&unit.key,
-                    ofdb_sql_history::SyncKey::Row { table, row } if table == "devices" && row == &id
+                    ofdb_sql::history::SyncKey::Row { table, row } if table == "devices" && row == &id
                 )));
                 assert!(!rows.iter().any(|unit| matches!(&unit.key,
-                    ofdb_sql_history::SyncKey::Row { table, row } if table == "local_device_enrollments" && row == &id
+                    ofdb_sql::history::SyncKey::Row { table, row } if table == "local_device_enrollments" && row == &id
                 )));
             }
             let public = database
@@ -1193,11 +1109,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn device_owner_persists_and_pairing_inherits_approved_owner() {
+    async fn installation_devices_pair_without_user_ownership() {
         let repo = repo().await;
         let enrolled = repo
             .create(
-                "subject-a".into(),
                 "primary".into(),
                 "primary-key".into(),
                 "address".into(),
@@ -1205,10 +1120,12 @@ mod tests {
                 0,
             )
             .await
-            .expect("create first device");
+            .expect("create first Installation Device");
         assert_eq!(enrolled.state, DeviceState::Approved);
-        assert_eq!(enrolled.owner_subject, "subject-a");
-        assert_eq!(repo.list().await.expect("list devices"), [enrolled]);
+        assert_eq!(
+            repo.list().await.expect("list Installation Devices"),
+            [enrolled]
+        );
 
         let paired = repo
             .create_pairing(
@@ -1218,23 +1135,25 @@ mod tests {
                 "primary-key".into(),
             )
             .await
-            .expect("create paired device");
-        assert_eq!(paired.owner_subject, "subject-a");
+            .expect("create paired Device");
+        assert_eq!(paired.state, DeviceState::Pending);
         let approved = repo
             .approve_pairing(paired.id)
             .await
             .expect("approve pairing")
-            .expect("paired device exists");
-        assert_eq!(approved.owner_subject, "subject-a");
-        assert_eq!(repo.list().await.expect("list devices")[1], approved);
+            .expect("paired Device exists");
+        assert_eq!(approved.state, DeviceState::Approved);
+        assert_eq!(
+            repo.list().await.expect("list Installation Devices")[1],
+            approved
+        );
     }
 
     #[tokio::test]
-    async fn device_mutations_and_listing_require_owner() {
+    async fn listing_and_mutations_are_installation_scoped() {
         let repo = repo().await;
-        let device = repo
+        let first = repo
             .create(
-                "owner".into(),
                 "primary".into(),
                 "primary-key".into(),
                 "address".into(),
@@ -1242,38 +1161,54 @@ mod tests {
                 0,
             )
             .await
-            .expect("create device");
-        assert!(
-            repo.list_owned("other")
+            .expect("create first Device");
+        let second = repo
+            .create(
+                "secondary".into(),
+                "secondary-key".into(),
+                "address".into(),
+                Vec::new(),
+                0,
+            )
+            .await
+            .expect("create pending Device");
+        let second = repo
+            .approve_by_admin(second.id)
+            .await
+            .expect("approve enrollment")
+            .expect("pending Device exists");
+        assert_eq!(
+            repo.list()
                 .await
-                .expect("list other devices")
-                .is_empty()
+                .expect("list all Installation Devices")
+                .len(),
+            2
+        );
+
+        let renamed = repo
+            .rename(second.id, "renamed".into())
+            .await
+            .expect("rename Device")
+            .expect("Device exists");
+        assert_eq!(renamed.name, "renamed");
+        assert!(
+            repo.revoke(second.id, &first.public_key)
+                .await
+                .expect("revoke Device")
         );
         assert_eq!(
-            repo.list_owned("owner").await.expect("list owned devices"),
-            std::slice::from_ref(&device)
-        );
-        assert!(
-            repo.rename("other", device.id, "changed".into())
+            repo.get(second.id)
                 .await
-                .expect("deny rename")
-                .is_none()
+                .expect("read revoked Device")
+                .expect("Device exists")
+                .state,
+            DeviceState::Revoked
         );
         assert!(
             !repo
-                .revoke("other", device.id, "another-key")
+                .revoke(first.id, "another-key")
                 .await
-                .expect("deny revoke")
-        );
-        assert_eq!(
-            repo.list_owned("owner").await.expect("reload device"),
-            std::slice::from_ref(&device)
-        );
-        assert!(
-            repo.rename("owner", device.id, "renamed".into())
-                .await
-                .expect("rename owned device")
-                .is_some()
+                .expect("keep the last approved Device")
         );
     }
 
@@ -1282,7 +1217,6 @@ mod tests {
         let repo = repo().await;
         let device = repo
             .create(
-                "owner".into(),
                 "approved".into(),
                 "transport-key".into(),
                 "address".into(),
@@ -1308,7 +1242,7 @@ mod tests {
                 .is_none()
         );
         assert!(
-            repo.list_approved("owner")
+            repo.list_approved()
                 .await
                 .expect("list trusted endpoints")
                 .is_empty()
@@ -1326,7 +1260,6 @@ mod tests {
         let repo = repo().await;
         let approved = repo
             .create(
-                "owner".into(),
                 "approved".into(),
                 "transport-key".into(),
                 "address".into(),
@@ -1349,7 +1282,6 @@ mod tests {
         );
 
         repo.create(
-            "owner".into(),
             "pending".into(),
             "pending-key".into(),
             "address".into(),
@@ -1439,7 +1371,6 @@ mod tests {
         let source = DbDeviceRepo::new(source_owner.client());
         let approved = source
             .create(
-                "owner".into(),
                 "approved".into(),
                 "approved-key".into(),
                 "address".into(),
@@ -1450,7 +1381,6 @@ mod tests {
             .expect("create approved Device");
         source
             .create(
-                "other-owner".into(),
                 "pending".into(),
                 "pending-key".into(),
                 "pending-address".into(),
@@ -1499,7 +1429,6 @@ mod tests {
         ] {
             let repo = repo().await;
             repo.create(
-                "owner".into(),
                 "approved".into(),
                 "transport-key".into(),
                 "address".into(),
@@ -1514,7 +1443,6 @@ mod tests {
                 .expect("allow ambiguous endpoint fixture");
             let duplicate = repo
                 .create(
-                    "other-owner".into(),
                     "duplicate".into(),
                     "transport-key".into(),
                     "other-address".into(),
@@ -1529,7 +1457,7 @@ mod tests {
                     .expect("approve duplicate")
                     .expect("pending duplicate exists");
             } else if state == DeviceState::Revoked {
-                repo.revoke("other-owner", duplicate.id, "another-key")
+                repo.revoke(duplicate.id, "another-key")
                     .await
                     .expect("revoke duplicate");
             }
@@ -1543,16 +1471,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn approved_identity_requires_current_conflict_clear_owner() {
-        let first_owner = Database::in_memory();
-        crate::ofdb::schema::up(&first_owner)
+    async fn approved_identity_requires_current_conflict_clear_device() {
+        let first_database = Database::in_memory();
+        crate::ofdb::schema::up(&first_database)
             .await
             .expect("first schema");
-        let first = DbDeviceRepo::new(first_owner.client());
+        let first = DbDeviceRepo::new(first_database.client());
         let device = first
             .create(
-                "owner".into(),
-                "approved".into(),
+                "node".into(),
                 "transport-key".into(),
                 "address".into(),
                 Vec::new(),
@@ -1560,40 +1487,25 @@ mod tests {
             )
             .await
             .expect("create approved Device");
-        assert!(
-            first
-                .transfer_owned(device.id, "owner", "new-owner")
-                .await
-                .expect("transfer Device")
-        );
-        assert_eq!(
-            first
-                .find_approved_by_public_key("transport-key")
-                .await
-                .expect("read current owner")
-                .expect("approved Device exists")
-                .owner_subject,
-            "new-owner"
-        );
-        let second_owner = Database::in_memory();
-        crate::ofdb::schema::up(&second_owner)
+        let second_database = Database::in_memory();
+        crate::ofdb::schema::up(&second_database)
             .await
             .expect("second schema");
-        let second = DbDeviceRepo::new(second_owner.client());
-        sync_devices(&first_owner, &second_owner).await;
-        for (repo, owner) in [(&first, "owner-a"), (&second, "owner-b")] {
+        let second = DbDeviceRepo::new(second_database.client());
+        sync_devices(&first_database, &second_database).await;
+        for (repo, name) in [(&first, "node-a"), (&second, "node-b")] {
             repo.engine
                 .translate_and_execute(
                     &format!(
-                        "UPDATE devices SET owner_subject = '{owner}' WHERE id = CAST('{}' AS UUID)",
+                        "UPDATE devices SET name = '{name}' WHERE id = CAST('{}' AS UUID)",
                         device.id
                     ),
                     &ofdb_sql::SqlTranslator,
                 )
                 .await
-                .expect("concurrent public Device owner change");
+                .expect("concurrent Installation Device update");
         }
-        sync_devices(&first_owner, &second_owner).await;
+        sync_devices(&first_database, &second_database).await;
         for repo in [&first, &second] {
             assert!(matches!(
                 repo.find_approved_by_public_key("transport-key").await,
@@ -1603,11 +1515,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn trusted_devices_are_scoped_to_owner_and_approval() {
+    async fn trusted_devices_are_installation_scoped_and_approval_bound() {
         let repo = repo().await;
         let first = repo
             .create(
-                "owner-a".into(),
                 "first".into(),
                 "key-a".into(),
                 "addr-a".into(),
@@ -1615,10 +1526,9 @@ mod tests {
                 0,
             )
             .await
-            .expect("create approved device");
+            .expect("create first approved Device");
         let second = repo
             .create(
-                "owner-b".into(),
                 "second".into(),
                 "key-b".into(),
                 "addr-b".into(),
@@ -1626,59 +1536,54 @@ mod tests {
                 i64::MAX,
             )
             .await
-            .expect("create pending device");
-        assert!(
-            repo.list_approved("owner-b")
-                .await
-                .expect("list pending owner")
-                .is_empty()
+            .expect("create pending Device");
+        assert_eq!(
+            repo.list_approved().await.expect("list approved Devices"),
+            [of_model::device::contract::trusted_device::TrustedDevice {
+                public_key: first.public_key.clone(),
+                address: first.address.clone(),
+            }]
         );
         repo.approve(second.id, &[1])
             .await
-            .expect("approve device")
-            .expect("pending device exists");
-        let own = repo.list_approved("owner-a").await.expect("list owner a");
-        assert_eq!(own.len(), 1);
-        assert_eq!(own[0].public_key, first.public_key);
-        let other = repo.list_approved("owner-b").await.expect("list owner b");
-        assert_eq!(other.len(), 1);
-        assert_eq!(other[0].public_key, second.public_key);
-        repo.revoke("owner-b", second.id, "key-a")
-            .await
-            .expect("revoke device");
-        assert!(
-            repo.revoke("owner-b", second.id, "key-a")
+            .expect("approve Device")
+            .expect("pending Device exists");
+        assert_eq!(
+            repo.list_approved()
                 .await
-                .expect("retry exact revocation after a lost acknowledgement")
+                .expect("list all trusted Devices")
+                .len(),
+            2
+        );
+        assert!(
+            repo.revoke(second.id, &first.public_key)
+                .await
+                .expect("revoke Device")
+        );
+        assert_eq!(
+            repo.list_approved()
+                .await
+                .expect("list trusted Devices after revocation")
+                .len(),
+            1
         );
         assert!(
             !repo
-                .revoke("owner-a", second.id, "key-a")
+                .revoke(of_model::id::Id::now_v7(), &first.public_key)
                 .await
-                .expect("wrong owner cannot acknowledge revocation")
+                .expect("unknown Device denies revocation")
         );
-        assert!(
-            !repo
-                .revoke("owner-b", second.id, "key-b")
+        assert_eq!(
+            repo.list_approved()
                 .await
-                .expect("protected endpoint cannot acknowledge revocation")
-        );
-        assert!(
-            !repo
-                .revoke("owner-b", of_model::id::Id::now_v7(), "key-a")
-                .await
-                .expect("unknown Device is not a successful revocation")
-        );
-        assert!(
-            repo.list_approved("owner-b")
-                .await
-                .expect("list revoked owner")
-                .is_empty()
+                .expect("first Device remains trusted")[0]
+                .public_key,
+            first.public_key
         );
     }
 
     #[tokio::test]
-    async fn device_owners_survive_database_reopen() {
+    async fn installation_devices_survive_database_reopen() {
         let path = std::env::temp_dir().join(format!(
             "management-device-reopen-{}-{}.redb",
             std::process::id(),
@@ -1698,7 +1603,6 @@ mod tests {
             let repo = DbDeviceRepo::new(engine.client());
             let enrolled = repo
                 .create(
-                    "subject-a".into(),
                     "primary".into(),
                     "primary-key".into(),
                     "address".into(),
@@ -1737,19 +1641,19 @@ mod tests {
                 .iter()
                 .find(|device| device.id == paired_id)
                 .expect("paired device exists after reopen");
-            assert_eq!(enrolled.owner_subject, "subject-a");
-            assert_eq!(paired.owner_subject, "subject-a");
+            assert_eq!(enrolled.state, DeviceState::Approved);
             assert_eq!(paired.state, DeviceState::Approved);
+            assert_eq!(enrolled.public_key, "primary-key");
+            assert_eq!(paired.public_key, "paired-key");
         }
         std::fs::remove_file(path).expect("remove durable test database");
     }
 
     #[tokio::test]
-    async fn device_creation_rejects_empty_owner() {
+    async fn installation_device_creation_requires_no_user_identity() {
         let repo = repo().await;
-        assert!(
-            repo.create(
-                "  ".into(),
+        let device = repo
+            .create(
                 "ownerless".into(),
                 "ownerless-key".into(),
                 "address".into(),
@@ -1757,16 +1661,15 @@ mod tests {
                 0,
             )
             .await
-            .is_err()
-        );
-        assert!(!repo.has_any().await.expect("check device records"));
+            .expect("create Installation Device without a User owner");
+        assert_eq!(device.state, DeviceState::Approved);
+        assert!(repo.has_any().await.expect("check Device records"));
     }
 
     #[tokio::test]
     async fn pairing_rejects_pending_approver() {
         let repo = repo().await;
         repo.create(
-            "subject-a".into(),
             "primary".into(),
             "primary-key".into(),
             "address".into(),
@@ -1776,7 +1679,6 @@ mod tests {
         .await
         .expect("create first device");
         repo.create(
-            "subject-b".into(),
             "pending".into(),
             "pending-key".into(),
             "address".into(),

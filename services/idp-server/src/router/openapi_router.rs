@@ -170,6 +170,105 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(operations.len(), 43, "complete IdP operation inventory");
             assert_eq!(operations.iter().collect::<BTreeSet<_>>().len(), 43);
+            for (path, method, model) in [
+                ("/applications", "post", "Application"),
+                ("/applications/{application_id}", "get", "Application"),
+                ("/applications/{application_id}", "put", "Application"),
+                ("/clients/{client_id}/keys/rotate", "post", "Key"),
+            ] {
+                assert_eq!(
+                    document["paths"][path][method]["responses"]["200"]["content"]["application/json"]
+                        ["schema"]["$ref"],
+                    format!("#/components/schemas/{model}")
+                );
+            }
+            for (path, method, model) in [
+                ("/applications", "get", "Application"),
+                ("/users/{user_id}/consents", "get", "OAuth2UserConsent"),
+                ("/clients/{client_id}/keys", "get", "Key"),
+            ] {
+                let schema = &document["paths"][path][method]["responses"]["200"]["content"]["application/json"]
+                    ["schema"];
+                assert_eq!(schema["type"], "array");
+                assert_eq!(
+                    schema["items"]["$ref"],
+                    format!("#/components/schemas/{model}")
+                );
+            }
+            for (model, fields) in [
+                (
+                    "Application",
+                    &[
+                        "id",
+                        "name",
+                        "uri",
+                        "description",
+                        "created_at",
+                        "updated_at",
+                    ][..],
+                ),
+                (
+                    "OAuth2UserConsent",
+                    &[
+                        "id",
+                        "user_id",
+                        "client_id",
+                        "redirect_uri",
+                        "scope",
+                        "created_at",
+                        "updated_at",
+                    ][..],
+                ),
+                (
+                    "Key",
+                    &[
+                        "id",
+                        "parent_id",
+                        "entity_type",
+                        "entity_id",
+                        "derivation_path",
+                        "derivation_index",
+                        "name",
+                        "hardened",
+                        "public_jwk",
+                        "revoked_at",
+                        "expires_at",
+                        "created_at",
+                        "updated_at",
+                    ][..],
+                ),
+            ] {
+                let properties = document["components"]["schemas"][model]["properties"]
+                    .as_object()
+                    .expect("complete owner response fields");
+                for field in fields {
+                    assert!(properties.contains_key(*field), "missing {model}.{field}");
+                }
+            }
+            for (model, field) in [
+                ("Application", "description"),
+                ("Key", "parent_id"),
+                ("Key", "public_jwk"),
+                ("Key", "revoked_at"),
+                ("Key", "expires_at"),
+            ] {
+                assert!(
+                    document["components"]["schemas"][model]["required"]
+                        .as_array()
+                        .expect("required response fields")
+                        .iter()
+                        .any(|required| required.as_str() == Some(field)),
+                    "missing required {model}.{field}"
+                );
+            }
+            for model in ["Application", "OAuth2UserConsent", "Key"] {
+                for field in ["created_at", "updated_at"] {
+                    assert_eq!(
+                        document["components"]["schemas"][model]["properties"][field]["type"],
+                        "integer"
+                    );
+                }
+            }
             assert!(document["paths"]["/openapi.json"]["get"]["operationId"].is_string());
             assert_eq!(
                 document["paths"]["/applications/{application_id}/clients"]["get"]["operationId"],

@@ -25,11 +25,11 @@ use ofdb_sql::Database;
 
 use crate::config::app_config::AppConfig;
 
-/// Opens and migrates local state; retained-state callers must preflight before this creating open.
+/// Opens, initializes, or validates the local Identity schema without migration.
 pub async fn open_local_identity_database(directory: &Path) -> io::Result<Arc<Database>> {
     fs::create_dir_all(directory)?;
     let engine = Arc::new(Database::open(directory.join("idp.redb")).map_err(io::Error::other)?);
-    db::ofdb::up(&engine.client())
+    idp_service::ofdb::up(&engine.client())
         .await
         .map_err(io::Error::other)?;
     Ok(engine)
@@ -312,7 +312,7 @@ mod tests {
             let database = crate::provisioning::open_local_identity_database(&root)
                 .await
                 .expect("initialize or reopen identity owner");
-            db::ofdb::validators::validate_identity(&database.client())
+            idp_service::ofdb::validators::validate_identity(&database.client())
                 .await
                 .expect("initialized identity schema");
         }

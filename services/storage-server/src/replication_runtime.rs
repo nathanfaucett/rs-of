@@ -1,9 +1,10 @@
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
+use crate::local_replication_authorizer::ReplicaResource;
 use futures::{future::FutureExt, stream::StreamExt};
 use iroh::EndpointId;
+use iroh::protocol::Router as ProtocolRouter;
 use iroh_chain::Server;
-use of_model::contract::replication::SelectedResource;
 use storage_service::{
     database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
 };
@@ -12,15 +13,17 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     data_protocol::DataProtocolHandler, database_protocol::DatabaseProtocolHandler,
-    local_replication_authorizer::LocalReplicationAuthorizer,
+    device_client::DeviceClient, local_replication_authorizer::LocalReplicationAuthorizer,
     storage_protocol::StorageProtocolHandler,
 };
 
 pub struct StorageReplicationRuntime {
     data_handler: DataProtocolHandler,
+    network_router: ProtocolRouter,
     host: ReplicationHost,
     changes: watch::Sender<bool>,
     policy_task: Option<JoinHandle<()>>,
+    peer_refresh_task: Option<JoinHandle<()>>,
     sync_task: Option<JoinHandle<()>>,
     lifetime: CancellationToken,
     #[cfg(test)]
@@ -31,6 +34,7 @@ pub struct StorageReplicationRuntime {
 struct ReplicationHost {
     server: Server,
     authorizer: LocalReplicationAuthorizer,
+    device_client: Option<DeviceClient>,
     databases: Arc<DatabaseRuntime>,
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
     database: DatabaseProtocolHandler,
@@ -94,6 +98,7 @@ impl StorageReplicationRuntime {
     pub fn start(
         server: Server,
         authorizer: LocalReplicationAuthorizer,
+        device_client: Option<DeviceClient>,
         databases: Arc<DatabaseRuntime>,
         file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
         cancellation_token: CancellationToken,
@@ -120,11 +125,14 @@ impl StorageReplicationRuntime {
             .expect("new filesystem content-reader lock is unpoisoned");
         let data_handler =
             DataProtocolHandler::new(database.clone(), file_system.clone(), lifetime.clone());
+        let network_router = server.router(data_handler.clone());
         Self {
             data_handler,
+            network_router,
             host: ReplicationHost {
                 server,
                 authorizer,
+                device_client,
                 databases,
                 file_systems,
                 database,
@@ -134,6 +142,7 @@ impl StorageReplicationRuntime {
             },
             changes: watch::channel(true).0,
             policy_task: None,
+            peer_refresh_task: None,
             sync_task: None,
             lifetime,
             #[cfg(test)]
@@ -192,9 +201,18 @@ impl StorageReplicationRuntime {
         }
         let lifetime = self.lifetime.clone();
         let host = self.host.clone();
+        let change_sender = self.changes.clone();
+        self.peer_refresh_task = host.device_client.clone().map(|device_client| {
+            let server = host.server.clone();
+            let lifetime = lifetime.clone();
+            tokio::spawn(async move {
+                refresh_device_peers(server, device_client, lifetime).await;
+            })
+        });
         let mut changes = self.changes.subscribe();
         let mut databases = host.databases.catalog_changes();
         let mut filesystems = host.file_systems.catalog_changes();
+        let mut selections = host.databases.selections().changes();
         let mut peers = host.server.peers().subscribe_changes();
         #[cfg(test)]
         let mut catalog_wake = self.catalog_wake.clone();
@@ -279,6 +297,10 @@ impl StorageReplicationRuntime {
                         #[cfg(test)]
                         if let Some(gate) = catalog_wake.take() { gate.pause().await; }
                     }
+                    _ = selections.changed() => {
+                        admission.fence();
+                        change_sender.send_modify(|_| {});
+                    }
                     _ = filesystems.changed() => {}
                     () = tokio::time::sleep(retry), if failed => {
                         retry = (retry * 2).min(Duration::from_secs(30));
@@ -299,6 +321,10 @@ impl StorageReplicationRuntime {
             task.abort();
             let _ = task.await;
         }
+        if let Some(task) = self.peer_refresh_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
         if let Some(task) = self.sync_task.take() {
             match task.await {
                 Ok(()) => {}
@@ -306,17 +332,53 @@ impl StorageReplicationRuntime {
                 Err(error) => return Err(io::Error::other(error)),
             }
         }
+        self.network_router
+            .shutdown()
+            .await
+            .map_err(io::Error::other)?;
+        self.host.server.close().await;
         Ok(())
     }
 }
 
+async fn refresh_device_peers(
+    server: Server,
+    device_client: DeviceClient,
+    lifetime: CancellationToken,
+) {
+    let peers = server.peers();
+    let local = server.endpoint().id();
+    let mut retry = Duration::from_secs(30);
+    loop {
+        match device_client.approved_device_endpoints().await {
+            Ok(endpoints) => {
+                peers.replace(
+                    endpoints
+                        .into_iter()
+                        .filter_map(|endpoint| endpoint.parse::<EndpointId>().ok())
+                        .filter(|endpoint| *endpoint != local),
+                );
+                retry = Duration::from_secs(30);
+            }
+            Err(error) => {
+                log::debug!("Storage Device inventory refresh pending: {error}");
+                retry = (retry * 2).min(Duration::from_secs(30));
+            }
+        }
+        tokio::select! {
+            () = lifetime.cancelled() => return,
+            () = tokio::time::sleep(retry) => {}
+        }
+    }
+}
+
 impl ReplicationHost {
-    async fn configure(&self) -> io::Result<BTreeMap<JobKey, SelectedResource>> {
+    async fn configure(&self) -> io::Result<BTreeMap<JobKey, ReplicaResource>> {
         let local = self.server.endpoint().id();
-        // This also completes pending owner cleanup even when the peer inventory is empty.
+
         let selected = self
             .authorizer
-            .selected_resources(local)
+            .replica_resources(local)
             .await
             .map_err(io::Error::other)?;
         for kind in ["sql", "kv"] {
@@ -402,7 +464,7 @@ impl ReplicationHost {
         Ok(desired)
     }
 
-    async fn configure_jobs(&self, jobs: &mut Jobs, desired: BTreeMap<JobKey, SelectedResource>) {
+    async fn configure_jobs(&self, jobs: &mut Jobs, desired: BTreeMap<JobKey, ReplicaResource>) {
         let obsolete = jobs
             .0
             .keys()
@@ -452,7 +514,7 @@ impl ReplicationHost {
     async fn run_resource(
         &self,
         peer: EndpointId,
-        resource: SelectedResource,
+        resource: ReplicaResource,
         deleted: bool,
     ) -> bool {
         let database = crate::database_protocol::descriptor(&resource);
@@ -497,7 +559,7 @@ impl ReplicationHost {
     }
 }
 
-struct ResourceScope<'a>(&'a SelectedResource);
+struct ResourceScope<'a>(&'a ReplicaResource);
 
 impl of_model::storage::namespace::StorageNamespace for ResourceScope<'_> {
     fn user_sub(&self) -> &str {
@@ -511,14 +573,13 @@ impl of_model::storage::namespace::StorageNamespace for ResourceScope<'_> {
     }
 }
 
-#[cfg(test)]
-#[path = "replication_runtime_tests.rs"]
-mod tests;
-
 impl Drop for StorageReplicationRuntime {
     fn drop(&mut self) {
         self.lifetime.cancel();
         if let Some(task) = &self.policy_task {
+            task.abort();
+        }
+        if let Some(task) = &self.peer_refresh_task {
             task.abort();
         }
         if let Some(task) = &self.sync_task {

@@ -141,7 +141,7 @@ pub(crate) async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
         ofdb_sql::Database::open(root.join("management/management.redb"))
             .expect("native Management owner"),
     );
-    db::ofdb::up(&management.client())
+    management_service::ofdb::up(&management.client())
         .await
         .expect("identity policy schema");
     device_service::ofdb::schema::up(&management)

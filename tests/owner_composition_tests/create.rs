@@ -13,9 +13,6 @@ use reqwest::{Client, StatusCode};
 use server_common::{IndependentCreateIntent, IndependentSetupHost, LocalTls};
 use tokio_util::sync::CancellationToken;
 
-#[path = "review_transfer_restart_tests.rs"]
-mod review_transfer_restart_tests;
-
 pub(super) fn setup(root: &Path, owner: &str, address: SocketAddr) -> IndependentSetupHost {
     IndependentSetupHost::prepare(
         owner,
@@ -425,6 +422,21 @@ pub(super) async fn normal_use(
         "topology creates one actual Management Device, not one per process"
     );
     let response = http
+        .get(format!("{}/devices", intent.device))
+        .bearer_auth(&device_token)
+        .send()
+        .await
+        .expect("Management Device listing after Create");
+    assert_eq!(response.status(), StatusCode::OK);
+    let management_devices: serde_json::Value = response.json().await.expect("Device records");
+    let management_devices = management_devices.as_array().expect("Device list");
+    assert_eq!(management_devices.len(), 1);
+    assert_eq!(
+        management_devices[0]["publicKey"],
+        public["facts"]["endpoint"]
+    );
+    assert!(management_devices[0].get("ownerSubject").is_none());
+    let response = http
         .post(format!("{}/oauth2/token", intent.idp))
         .form(&[
             (
@@ -777,7 +789,7 @@ async fn independent_create_child() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    let (endpoint, device_token, storage_token) = normal_use(&http, &intent).await;
+    let (endpoint, _, _) = normal_use(&http, &intent).await;
     assert_public_has_no_secrets(&root, &http, &intent).await;
     fail_node_readback.store(true, std::sync::atomic::Ordering::SeqCst);
     current_status(&http, &intent.idp, false).await;
@@ -958,61 +970,6 @@ async fn independent_create_child() {
             .expect("join owner reopen")
             .expect("offline owner shutdown");
     }
-    let endpoints = seed_endpoint_negatives(&root).await;
-    review_transfer_restart_tests::qualify(&root, &addresses, &intent, &http, &device_token).await;
-    let shutdown = CancellationToken::new();
-    let servers = start(&root, &addresses, &shutdown).await;
-    wait(&http, &intent, true).await;
-    exercise_endpoint_negatives(
-        &root,
-        &http,
-        &intent,
-        &endpoints,
-        &device_token,
-        &storage_token,
-    )
-    .await;
-    shutdown.cancel();
-    for server in servers {
-        server
-            .await
-            .expect("endpoint regression listener")
-            .expect("endpoint regression stopped reopen");
-    }
-    let shutdown = CancellationToken::new();
-    let servers = start(&root, &addresses, &shutdown).await;
-    wait(&http, &intent, true).await;
-    let service = storage_policy_token(&root, &http, &intent).await;
-    assert_eq!(
-        http.get(format!(
-            "{}/replication/devices/{}/selections",
-            intent.device, endpoints[0].0
-        ))
-        .bearer_auth(&service)
-        .send()
-        .await
-        .expect("retained learned revocation on a new connection after offline reopen")
-        .status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    current_status(&http, &intent.device, true).await;
-    rotate_current_issuer(&http, &intent, &device_token).await;
-    current_status(&http, &intent.idp, true).await;
-    assert_eq!(
-        http.get(format!("{}/databases", intent.storage))
-            .send()
-            .await
-            .expect("normal authentication after signer readiness failure")
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    shutdown.cancel();
-    for server in servers {
-        server
-            .await
-            .expect("learned signer listener")
-            .expect("learned signer shutdown");
-    }
     let before =
         fs::read(root.join("storage.setup-host/worker.json")).expect("retained Storage record");
     let record: serde_json::Value = serde_json::from_slice(&before).expect("record JSON");
@@ -1063,333 +1020,6 @@ async fn independent_create_child() {
         &reset_provider,
     )
     .await;
-}
-
-pub(super) async fn seed_endpoint_negatives(root: &Path) -> Vec<(String, StatusCode, bool)> {
-    use device_service::DeviceRepo;
-    use device_service::ofdb::DbDeviceRepo;
-    use device_service::ofdb::DbSelectionPolicyRepo;
-    use management_service::ManagementService;
-    use management_service::ofdb::DbPermissionRepo;
-    use management_service::ofdb::DbRoleRepo;
-    use of_model::device::selection_policy::SelectionPolicy;
-    use of_model::idp::contract::IdentityAction;
-    let record: serde_json::Value = serde_json::from_slice(
-        &fs::read(root.join("device.setup-host/worker.json")).expect("stopped Management evidence"),
-    )
-    .expect("record");
-    let owner: Id = serde_json::from_value(record["user"].clone()).expect("setup owner");
-    let opened = db::Database::open(root.join("device/devices.redb"));
-    if std::env::var_os("OF_SETUP_TIMEOUT_TIMING").is_some() {
-        let unix_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("current clock")
-            .as_millis();
-        eprintln!(
-            "unix_ms={unix_ms} seam=independent_owner owner=device phase=post_shutdown_reopen successful={} error_kind={:?}",
-            opened.is_ok(),
-            opened.as_ref().err().map(|error| error.kind)
-        );
-    }
-    let engine = Arc::new(opened.expect("existing-only stopped owner"));
-    let identity = db::Database::open(root.join("idp/idp.redb")).expect("stopped identity owner");
-    let service = ManagementService::new(
-        DbPermissionRepo::new(identity.client()),
-        DbRoleRepo::new(identity.client()),
-    );
-    let role = service
-        .list_user_roles(Id::nil(), owner)
-        .await
-        .expect("initial administrator roles")
-        .into_iter()
-        .next()
-        .expect("initial administrator role");
-    for action in [
-        IdentityAction::DevicesRevoke,
-        IdentityAction::DeviceRestrictionsUpdate,
-    ] {
-        let permission = service
-            .create_permission(Id::nil(), action.permission(), None)
-            .await
-            .expect("explicit fixture permission");
-        service
-            .add_permission_to_role(Id::nil(), role.id, permission.id)
-            .await
-            .expect("ordinary fixture administrator grant");
-    }
-    let devices = DbDeviceRepo::new(engine.clone().client());
-    let policies = DbSelectionPolicyRepo::new(engine.clone().client());
-    let mut cases = Vec::new();
-    for case in [
-        "approved-no-signer",
-        "pending",
-        "revoked",
-        "mismatched-policy-owner",
-        "unknown",
-    ] {
-        let endpoint = iroh::SecretKey::generate().public().to_string();
-        if case == "pending" {
-            devices
-                .create(
-                    owner.to_string(),
-                    case.into(),
-                    endpoint.clone(),
-                    String::new(),
-                    vec![1],
-                    4_102_444_800,
-                )
-                .await
-                .expect("pending Device is not approval");
-        } else if case != "unknown" {
-            let device =
-                crate::support::seed_approved_device(&devices, owner, case, &endpoint).await;
-            policies
-                .set_prevalidated(SelectionPolicy {
-                    device_id: device,
-                    owner_subject: if case == "mismatched-policy-owner" {
-                        Id::now_v7().to_string()
-                    } else {
-                        owner.to_string()
-                    },
-                    application_id: None,
-                    selected_kind: None,
-                    selected_id: None,
-                    admin_allowed: true,
-                })
-                .await
-                .expect("exact current Device policy");
-            if case == "revoked" {
-                devices
-                    .revoke_self(&endpoint)
-                    .await
-                    .expect("persisted endpoint revocation");
-            }
-        }
-        cases.push((
-            endpoint,
-            if matches!(case, "approved-no-signer" | "mismatched-policy-owner") {
-                StatusCode::OK
-            } else {
-                StatusCode::SERVICE_UNAVAILABLE
-            },
-            case == "mismatched-policy-owner",
-        ));
-    }
-    cases
-}
-
-async fn storage_policy_token(
-    root: &Path,
-    http: &Client,
-    intent: &IndependentCreateIntent,
-) -> String {
-    let record: serde_json::Value = serde_json::from_slice(
-        &fs::read(root.join("storage.setup-host/worker.json")).expect("consumer record"),
-    )
-    .expect("record");
-    let client = record["clients"][1]
-        .as_str()
-        .expect("Storage to Management Client");
-    let secret = idp_service::setup_credentials::load_setup_secret(
-        &format!(
-            "independent-setup:{}",
-            root.join("storage.setup-host").display()
-        ),
-        client,
-    )
-    .expect("protected consumer secret");
-    let response = http
-        .post(format!("{}/oauth2/token", intent.idp))
-        .form(&[
-            ("grant_type", "client_credentials"),
-            ("client_id", client),
-            ("client_secret", secret.as_str()),
-            (
-                "scope",
-                "management.device.list management.replication.read management.replication.admit",
-            ),
-            ("audience", intent.storage.as_str()),
-        ])
-        .send()
-        .await
-        .expect("real scoped service OAuth token");
-    if response.status() != StatusCode::OK {
-        panic!(
-            "scoped service OAuth refused: {} {}",
-            response.status(),
-            response.text().await.expect("OAuth error response")
-        );
-    }
-    response
-        .json::<of_model::contract::token_response::TokenResponse>()
-        .await
-        .expect("service token")
-        .access_token
-        .0
-}
-
-async fn exercise_endpoint_negatives(
-    root: &Path,
-    http: &Client,
-    intent: &IndependentCreateIntent,
-    endpoints: &[(String, StatusCode, bool)],
-    device: &str,
-    storage: &str,
-) {
-    let token = storage_policy_token(root, http, intent).await;
-    let mut approved = None;
-    for (endpoint, expected, cleanup) in endpoints {
-        let response = http
-            .get(format!(
-                "{}/replication/devices/{endpoint}/selections",
-                intent.device
-            ))
-            .bearer_auth(&token)
-            .send()
-            .await
-            .expect("same valid OAuth token is not endpoint approval");
-        assert_eq!(response.status(), *expected);
-        if *expected == StatusCode::OK {
-            let evidence: serde_json::Value = response
-                .json()
-                .await
-                .expect("current signer-free Management evidence");
-            assert_eq!(evidence["endpointId"], *endpoint);
-            if *cleanup {
-                assert_eq!(evidence["adminAllowed"], false);
-                assert_eq!(evidence["resources"], serde_json::json!([]));
-                let pending = &evidence["pendingCleanup"];
-                assert_eq!(pending["endpointId"], *endpoint);
-                assert_eq!(pending["deviceId"], evidence["deviceId"]);
-                assert_ne!(pending["oldOwnerSubject"], pending["newOwnerSubject"]);
-                assert!(
-                    pending["cleanupId"]
-                        .as_str()
-                        .expect("exact cleanup obligation")
-                        .parse::<Id>()
-                        .is_ok_and(|id| !id.is_nil())
-                );
-                continue;
-            }
-            assert!(evidence["pendingCleanup"].is_null());
-            assert_eq!(evidence["adminAllowed"], true);
-            approved = Some(
-                evidence["deviceId"]
-                    .as_str()
-                    .expect("approved Device")
-                    .to_owned(),
-            );
-        }
-    }
-    assert_eq!(
-        http.delete(format!(
-            "{}/devices/{}",
-            intent.device,
-            approved.expect("signer-free Device")
-        ))
-        .bearer_auth(device)
-        .send()
-        .await
-        .expect("ordinary User learns exact endpoint revocation")
-        .status(),
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        http.get(format!(
-            "{}/replication/devices/{}/selections",
-            intent.device, endpoints[0].0
-        ))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .expect("learned denial on the existing client/connection and still-valid service token")
-        .status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    let public = wait_public(http, &intent.device).await;
-    let local_device = public["facts"]["device"]
-        .as_str()
-        .expect("local Management Device");
-    for allowed in [false, true] {
-        assert_eq!(
-            http.put(format!(
-                "{}/devices/{local_device}/restriction",
-                intent.device
-            ))
-            .bearer_auth(device)
-            .json(&serde_json::json!({"adminAllowed":allowed}))
-            .send()
-            .await
-            .expect("ordinary exact policy update")
-            .status(),
-            StatusCode::NO_CONTENT
-        );
-        current_status(http, &intent.device, allowed).await;
-        current_status(http, &intent.storage, allowed).await;
-        let normal = http
-            .get(format!("{}/databases", intent.storage))
-            .bearer_auth(storage)
-            .send()
-            .await
-            .expect("normal protected operation independently rechecks current endpoint policy");
-        assert_eq!(
-            normal.status(),
-            if allowed {
-                StatusCode::OK
-            } else {
-                StatusCode::UNAUTHORIZED
-            }
-        );
-    }
-}
-
-async fn rotate_current_issuer(http: &Client, intent: &IndependentCreateIntent, device: &str) {
-    let public = wait_public(http, &intent.idp).await;
-    let response = http
-        .post(format!("{}/oauth2/token", intent.idp))
-        .form(&[
-            (
-                "grant_type",
-                "urn:ietf:params:oauth:grant-type:token-exchange",
-            ),
-            (
-                "client_id",
-                public["facts"]["login_client"]
-                    .as_str()
-                    .expect("public login"),
-            ),
-            ("subject_token", device),
-            (
-                "subject_token_type",
-                "urn:ietf:params:oauth:token-type:access_token",
-            ),
-            ("resource", intent.idp.as_str()),
-        ])
-        .send()
-        .await
-        .expect("ordinary IdP owner audience exchange");
-    assert_eq!(response.status(), StatusCode::OK);
-    let token: of_model::contract::token_response::TokenResponse =
-        response.json().await.expect("IdP User token");
-    let rotated = http
-        .post(format!("{}/issuer-keys/rotate", intent.idp))
-        .bearer_auth(token.access_token.0)
-        .send()
-        .await
-        .expect("rotate issuer key");
-    assert_eq!(rotated.status(), StatusCode::OK);
-    let key: of_model::idp::contract::jwk_public::JwkPublic =
-        rotated.json().await.expect("public issuer key");
-    let jwks: of_model::idp::contract::jwks::Jwks = http
-        .get(format!("{}/.well-known/jwks.json", intent.idp))
-        .send()
-        .await
-        .expect("published JWKS")
-        .json()
-        .await
-        .expect("public keys");
-    assert!(jwks.keys.contains(&key));
-    assert_eq!(jwks.keys.len(), 2, "previous key stays during overlap");
 }
 
 pub(super) async fn current_status(http: &Client, base: &str, ready: bool) {

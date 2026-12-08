@@ -1,22 +1,37 @@
-use std::{future::Future, pin::Pin, sync::Arc};
-
-use iroh::EndpointId;
-use of_model::contract::replication::{
-    OwnerCopyCleanup, SelectedResource, SelectedResourcesResponse,
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Weak},
 };
-use of_model::device::contract::device_state::DeviceState;
-use of_model::id::Id;
 
-/// Current evidence supplied by trusted IdP and Management services, not by a peer.
+use file_system::resource::FileSystemId;
+use iroh::EndpointId;
+use of_model::{
+    device::contract::device_state::DeviceState,
+    id::Id,
+    storage::{namespace::StorageNamespace, resource_catalog::ResourceKind},
+};
+use storage_service::{
+    database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
+};
+
+use crate::device_client::DeviceClient;
+
 #[derive(Clone, Debug)]
-pub struct DeviceReplicationPolicy {
-    pub device_id: Id,
-    pub endpoint_id: EndpointId,
-    pub owner_subject: String,
-    pub state: DeviceState,
-    pub owner_active: bool,
-    pub admin_allowed: bool,
-    pub resources: Vec<SelectedResource>,
+pub(crate) struct ReplicaResource {
+    pub(crate) owner_subject: String,
+    pub(crate) application_id: String,
+    pub(crate) kind: String,
+    pub(crate) resource_id: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DeviceReplicationPolicy {
+    pub(crate) device_id: Id,
+    pub(crate) endpoint_id: EndpointId,
+    pub(crate) state: DeviceState,
+    pub(crate) admin_allowed: bool,
+    pub(crate) resources: Vec<ReplicaResource>,
 }
 
 type ResolvePolicy = Arc<
@@ -28,197 +43,77 @@ type ResolvePolicy = Arc<
 >;
 
 #[derive(Clone)]
-pub struct LocalReplicationAuthorizer {
+pub(crate) struct LocalReplicationAuthorizer {
     resolve: ResolvePolicy,
 }
 
 impl LocalReplicationAuthorizer {
-    pub fn from_device_client(client: crate::device_client::DeviceClient) -> Self {
-        Self::device_policy(client, None)
-    }
-
-    /// The caller retains the Storage runtimes for the lifetime of the authorizer.
-    pub fn with_device_cleanup(
-        client: crate::device_client::DeviceClient,
-        local_endpoint: EndpointId,
-        copies: crate::copy_retirement::StorageCopyRetirement,
-        cancellation: tokio_util::sync::CancellationToken,
+    pub(crate) fn from_storage(
+        device_client: DeviceClient,
+        databases: Arc<DatabaseRuntime>,
+        file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
     ) -> Self {
-        Self::device_policy(client, Some((local_endpoint, copies, cancellation)))
-    }
-
-    fn device_policy(
-        client: crate::device_client::DeviceClient,
-        local: Option<(
-            EndpointId,
-            crate::copy_retirement::StorageCopyRetirement,
-            tokio_util::sync::CancellationToken,
-        )>,
-    ) -> Self {
-        let acknowledge = client.clone();
-        // The filesystem runtime owns a content reader that calls this authorizer.
-        let local = local.map(|(endpoint, copies, cancellation)| {
-            (
-                endpoint,
-                Arc::downgrade(&copies.databases),
-                Arc::downgrade(&copies.file_systems),
-                cancellation,
-            )
-        });
-        Self::from_callbacks(
-            move |endpoint| {
-                let client = client.clone();
-                async move { client.selected_resources(&endpoint.to_string()).await }
-            },
-            move |pending| {
-                let client = acknowledge.clone();
-                async move { client.acknowledge_owner_cleanup(&pending).await }
-            },
-            local
-                .as_ref()
-                .map(|(endpoint, _, _, cancellation)| (*endpoint, cancellation.clone())),
-            move || {
-                local
-                    .as_ref()
-                    .and_then(|(_, databases, file_systems, _)| {
-                        Some(crate::copy_retirement::StorageCopyRetirement::new(
-                            databases.upgrade()?,
-                            file_systems.upgrade()?,
-                        ))
-                    })
-                    .ok_or_else(|| "Storage cleanup is not ready".into())
-            },
-        )
-    }
-
-    /// Uses the same current-policy and exact cleanup contracts as the Device HTTP API.
-    /// `copies` is resolved only for the local endpoint and may weakly reference a late-bound runtime.
-    pub fn from_callbacks<S, SF, A, AF, C>(
-        selected: S,
-        acknowledge: A,
-        local: Option<(EndpointId, tokio_util::sync::CancellationToken)>,
-        copies: C,
-    ) -> Self
-    where
-        S: Fn(EndpointId) -> SF + Send + Sync + 'static,
-        SF: Future<Output = Result<SelectedResourcesResponse, String>> + Send + 'static,
-        A: Fn(OwnerCopyCleanup) -> AF + Send + Sync + 'static,
-        AF: Future<Output = Result<(), String>> + Send + 'static,
-        C: Fn() -> Result<crate::copy_retirement::StorageCopyRetirement, String>
-            + Send
-            + Sync
-            + 'static,
-    {
-        let selected = Arc::new(selected);
-        let acknowledge = Arc::new(acknowledge);
-        let copies = Arc::new(copies);
-        let cleanup = Arc::new(tokio::sync::Mutex::new(()));
+        // The filesystem's Passthrough reader captures this authorizer.
+        let file_systems = Arc::downgrade(&file_systems);
         Self::new(move |endpoint| {
-            let selected = selected.clone();
-            let acknowledge = acknowledge.clone();
-            let copies = copies.clone();
-            let local = local.clone();
-            let cleanup = cleanup.clone();
+            let device_client = device_client.clone();
+            let databases = Arc::clone(&databases);
+            let file_systems = Weak::clone(&file_systems);
             async move {
-                let local = local.filter(|(local_endpoint, _)| *local_endpoint == endpoint);
-                let _guard = if local.is_some() {
-                    Some(cleanup.lock().await)
-                } else {
-                    None
-                };
-                if local
-                    .as_ref()
-                    .is_some_and(|(_, cancellation)| cancellation.is_cancelled())
-                {
-                    return Err("Storage runtime is stopping".into());
-                }
-                let mut response = selected(endpoint).await?;
-                if let Some(pending) = response.pending_cleanup.clone() {
-                    let (_, cancellation) = local
-                        .as_ref()
-                        .ok_or("remote Device requires owner cleanup")?;
-                    if pending.device_id != response.device_id
-                        || pending.endpoint_id != endpoint.to_string()
-                        || response.endpoint_id != endpoint.to_string()
-                        || pending.new_owner_subject != response.owner_subject
-                        || ![
-                            &pending.device_id,
-                            &pending.cleanup_id,
-                            &pending.old_owner_subject,
-                            &pending.new_owner_subject,
-                        ]
-                        .into_iter()
-                        .all(|id| id.parse::<Id>().is_ok_and(|id| !id.is_nil()))
-                    {
-                        return Err("invalid Management owner cleanup binding".into());
+                let identity = device_client.endpoint_identity(endpoint).await?;
+                let selections = databases
+                    .selections()
+                    .list_device(identity.device_id)
+                    .map_err(|_| "Storage Selection catalog is unavailable".to_owned())?;
+                let mut resources = Vec::with_capacity(selections.len());
+                for selection in selections {
+                    let scope = ResourceNamespace {
+                        user_id: selection.user_id.to_string(),
+                        application_id: selection.application_id,
+                    };
+                    let available = match selection.resource_kind {
+                        ResourceKind::Sql => databases
+                            .get(&scope, selection.resource_id)
+                            .map(|resource| resource.is_some())
+                            .map_err(|_| "Storage Resource catalog is unavailable".to_owned())?,
+                        ResourceKind::Kv => databases
+                            .get_kv(&scope, selection.resource_id)
+                            .map(|resource| resource.is_some())
+                            .map_err(|_| "Storage Resource catalog is unavailable".to_owned())?,
+                        ResourceKind::FileSystem => {
+                            let file_systems = file_systems.upgrade().ok_or_else(|| {
+                                "Storage filesystem runtime is unavailable".to_owned()
+                            })?;
+                            let id = FileSystemId::parse(&selection.resource_id.to_string())
+                                .map_err(|_| "invalid filesystem Selection ID".to_owned())?;
+                            file_systems
+                                .list_registered_resources(&scope)
+                                .await?
+                                .iter()
+                                .any(|resource| resource.id == id)
+                        }
+                    };
+                    if available {
+                        resources.push(ReplicaResource {
+                            owner_subject: scope.user_id,
+                            application_id: selection.application_id.to_string(),
+                            kind: selection.resource_kind.policy_kind().to_owned(),
+                            resource_id: selection.resource_id.to_string(),
+                        });
                     }
-                    copies()?
-                        .remove_owner_copies(&pending.old_owner_subject)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    let current = selected(endpoint).await?;
-                    if current.device_id != response.device_id
-                        || current.endpoint_id != response.endpoint_id
-                        || current.owner_subject != response.owner_subject
-                        || current.pending_cleanup.as_ref() != Some(&pending)
-                    {
-                        return Err("Device owner changed during Storage cleanup".into());
-                    }
-                    if cancellation.is_cancelled() {
-                        return Err("Storage runtime is stopping".into());
-                    }
-                    acknowledge(pending.clone()).await?;
-                    response = selected(endpoint).await?;
-                    if response.device_id != pending.device_id
-                        || response.endpoint_id != pending.endpoint_id
-                        || response.owner_subject != pending.new_owner_subject
-                    {
-                        return Err("Device owner changed after Storage cleanup".into());
-                    }
-                }
-                if response.pending_cleanup.is_some() {
-                    return Err("Device owner cleanup remains pending".into());
-                }
-                let device_id: Id = response
-                    .device_id
-                    .parse()
-                    .map_err(|_| "invalid Management Device ID")?;
-                let endpoint_id: EndpointId = response
-                    .endpoint_id
-                    .parse()
-                    .map_err(|_| "invalid Management endpoint ID")?;
-                if endpoint_id != endpoint
-                    || device_id.is_nil()
-                    || !response
-                        .owner_subject
-                        .parse::<Id>()
-                        .is_ok_and(|owner| !owner.is_nil())
-                {
-                    return Err("invalid Management owner binding".into());
-                }
-                if let Some((_, cancellation)) = local {
-                    if cancellation.is_cancelled() {
-                        return Err("Storage runtime is stopping".into());
-                    }
-                    copies()?
-                        .activate_owner(&response.owner_subject)
-                        .map_err(|error| error.to_string())?;
                 }
                 Ok(DeviceReplicationPolicy {
-                    device_id,
-                    endpoint_id,
-                    owner_subject: response.owner_subject,
+                    device_id: identity.device_id,
+                    endpoint_id: endpoint,
                     state: DeviceState::Approved,
-                    owner_active: true,
-                    admin_allowed: response.admin_allowed,
-                    resources: response.resources,
+                    admin_allowed: identity.admin_allowed,
+                    resources,
                 })
             }
         })
     }
 
-    /// The callback must evaluate current, conflict-clear owner-service state on each call.
-    pub fn new<F, U>(resolve: F) -> Self
+    pub(crate) fn new<F, U>(resolve: F) -> Self
     where
         F: Fn(EndpointId) -> U + Send + Sync + 'static,
         U: Future<Output = Result<DeviceReplicationPolicy, String>> + Send + 'static,
@@ -228,29 +123,24 @@ impl LocalReplicationAuthorizer {
         }
     }
 
-    pub async fn local_owner(&self, endpoint: EndpointId) -> Result<String, String> {
-        Ok(self.policy(endpoint).await?.owner_subject)
-    }
-
-    pub async fn selected_resources(
+    pub(crate) async fn replica_resources(
         &self,
         endpoint: EndpointId,
-    ) -> Result<Vec<SelectedResource>, String> {
-        let policy = self.policy(endpoint).await?;
-        Ok(policy
+    ) -> Result<Vec<ReplicaResource>, String> {
+        Ok(self
+            .policy(endpoint)
+            .await?
             .resources
             .into_iter()
-            .filter(|resource| {
-                valid_resource(resource) && resource.owner_subject == policy.owner_subject
-            })
+            .filter(valid_resource)
             .collect())
     }
 
-    pub async fn authorize(
+    pub(crate) async fn authorize(
         &self,
         local: EndpointId,
         remote: EndpointId,
-        resource: &SelectedResource,
+        resource: &ReplicaResource,
     ) -> bool {
         if local == remote || !valid_resource(resource) {
             return false;
@@ -263,13 +153,12 @@ impl LocalReplicationAuthorizer {
         };
         local_policy.device_id != remote_policy.device_id
             && [&local_policy, &remote_policy].into_iter().all(|policy| {
-                policy.owner_subject == resource.owner_subject
-                    && policy.resources.iter().any(|selected| {
-                        selected.owner_subject == resource.owner_subject
-                            && selected.application_id == resource.application_id
-                            && selected.kind == resource.kind
-                            && selected.resource_id == resource.resource_id
-                    })
+                policy.resources.iter().any(|candidate| {
+                    candidate.owner_subject == resource.owner_subject
+                        && candidate.application_id == resource.application_id
+                        && candidate.kind == resource.kind
+                        && candidate.resource_id == resource.resource_id
+                })
             })
     }
 
@@ -278,20 +167,30 @@ impl LocalReplicationAuthorizer {
         if policy.endpoint_id != endpoint
             || policy.device_id.is_nil()
             || policy.state != DeviceState::Approved
-            || !policy.owner_active
             || !policy.admin_allowed
-            || !policy
-                .owner_subject
-                .parse::<Id>()
-                .is_ok_and(|owner| !owner.is_nil())
         {
-            return Err("local Device/owner policy denied".into());
+            return Err("Device replication policy denied".into());
         }
         Ok(policy)
     }
 }
 
-fn valid_resource(resource: &SelectedResource) -> bool {
+struct ResourceNamespace {
+    user_id: String,
+    application_id: Id,
+}
+
+impl StorageNamespace for ResourceNamespace {
+    fn user_sub(&self) -> &str {
+        &self.user_id
+    }
+
+    fn application_id(&self) -> Id {
+        self.application_id
+    }
+}
+
+fn valid_resource(resource: &ReplicaResource) -> bool {
     matches!(resource.kind.as_str(), "sql" | "kv" | "filesystem")
         && [
             &resource.owner_subject,
@@ -303,136 +202,108 @@ fn valid_resource(resource: &SelectedResource) -> bool {
 }
 
 #[cfg(test)]
-#[path = "local_replication_authorizer_tests.rs"]
-mod native_tests;
-
-#[cfg(test)]
 mod tests {
-    use crate::local_replication_authorizer::DeviceReplicationPolicy;
-    use crate::local_replication_authorizer::LocalReplicationAuthorizer;
-    use of_model::contract::replication::SelectedResource;
-    use of_model::device::contract::device_state::DeviceState;
-    use of_model::id::Id;
+    use std::sync::{Arc, Mutex};
 
-    #[tokio::test]
-    async fn learned_denial_and_failed_local_evaluation_are_checked_on_either_peer() {
-        let local = iroh::SecretKey::generate().public();
-        let remote = iroh::SecretKey::generate().public();
-        let owner = Id::now_v7().to_string();
-        for kind in ["sql", "kv", "filesystem"] {
-            let resource = SelectedResource {
-                owner_subject: owner.clone(),
-                application_id: Id::now_v7().to_string(),
-                kind: kind.into(),
-                resource_id: Id::now_v7().to_string(),
-            };
-            let policies = std::sync::Arc::new(std::sync::Mutex::new([
-                DeviceReplicationPolicy {
-                    device_id: Id::now_v7(),
-                    endpoint_id: local,
-                    owner_subject: owner.clone(),
-                    state: DeviceState::Approved,
-                    owner_active: true,
-                    admin_allowed: true,
-                    resources: vec![resource.clone()],
-                },
-                DeviceReplicationPolicy {
-                    device_id: Id::now_v7(),
-                    endpoint_id: remote,
-                    owner_subject: owner.clone(),
-                    state: DeviceState::Approved,
-                    owner_active: true,
-                    admin_allowed: true,
-                    resources: vec![resource.clone()],
-                },
-            ]));
-            let source = policies.clone();
-            let authorizer = LocalReplicationAuthorizer::new(move |endpoint| {
-                let policy =
-                    source.lock().expect("policy lock")[usize::from(endpoint == remote)].clone();
-                async move { Ok(policy) }
-            });
-            let baseline = policies.lock().expect("policy lock").clone();
-            assert_eq!(
-                authorizer
-                    .selected_resources(local)
-                    .await
-                    .expect("selected resources")
-                    .len(),
-                1
-            );
-            for peer in 0..2 {
-                for mutation in 0..6 {
-                    *policies.lock().expect("policy lock") = baseline.clone();
-                    assert!(authorizer.authorize(local, remote, &resource).await);
-                    {
-                        let mut current = policies.lock().expect("policy lock");
-                        let policy = &mut current[peer];
-                        match mutation {
-                            0 => policy.state = DeviceState::Revoked,
-                            1 => policy.resources.clear(),
-                            2 => policy.admin_allowed = false,
-                            3 => policy.owner_subject = Id::now_v7().to_string(),
-                            4 => policy.endpoint_id = iroh::SecretKey::generate().public(),
-                            _ => policy.owner_active = false,
-                        }
-                    }
-                    assert!(
-                        !authorizer.authorize(local, remote, &resource).await,
-                        "{kind}: peer {peer}, denial {mutation}"
-                    );
-                }
-            }
-            let failed = LocalReplicationAuthorizer::new(|_| async {
-                Err("local owner-service failure".into())
-            });
-            assert!(!failed.authorize(local, remote, &resource).await);
-            assert!(failed.selected_resources(local).await.is_err());
+    use of_model::{device::contract::device_state::DeviceState, id::Id};
+
+    use super::{DeviceReplicationPolicy, LocalReplicationAuthorizer, ReplicaResource};
+
+    fn resource(kind: &str) -> ReplicaResource {
+        ReplicaResource {
+            owner_subject: Id::now_v7().to_string(),
+            application_id: Id::now_v7().to_string(),
+            kind: kind.into(),
+            resource_id: Id::now_v7().to_string(),
+        }
+    }
+
+    fn policy(endpoint_id: iroh::EndpointId, resource: ReplicaResource) -> DeviceReplicationPolicy {
+        DeviceReplicationPolicy {
+            device_id: Id::now_v7(),
+            endpoint_id,
+            state: DeviceState::Approved,
+            admin_allowed: true,
+            resources: vec![resource],
         }
     }
 
     #[tokio::test]
-    async fn current_policy_requires_both_exact_selected_owners_and_restrictions() {
+    async fn learned_device_denial_and_failed_policy_check_fail_closed() {
         let local = iroh::SecretKey::generate().public();
         let remote = iroh::SecretKey::generate().public();
-        let resource = SelectedResource {
-            owner_subject: Id::now_v7().to_string(),
-            application_id: Id::now_v7().to_string(),
-            kind: "sql".into(),
-            resource_id: Id::now_v7().to_string(),
-        };
-        let selected = resource.clone();
+        let replica = resource("sql");
+        let policies = Arc::new(Mutex::new([
+            policy(local, replica.clone()),
+            policy(remote, replica.clone()),
+        ]));
+        let current = policies.clone();
         let authorizer = LocalReplicationAuthorizer::new(move |endpoint| {
-            let resource = selected.clone();
-            async move {
-                Ok(DeviceReplicationPolicy {
-                    device_id: if endpoint == local {
-                        Id::from_u128(0x01900000000070008000000000000001)
-                    } else {
-                        Id::from_u128(0x01900000000070008000000000000002)
-                    },
-                    endpoint_id: endpoint,
-                    owner_subject: resource.owner_subject.clone(),
-                    state: DeviceState::Approved,
-                    owner_active: true,
-                    admin_allowed: true,
-                    resources: vec![resource],
-                })
-            }
+            let policy =
+                current.lock().expect("policy lock")[usize::from(endpoint == remote)].clone();
+            async move { Ok(policy) }
         });
-        assert!(authorizer.authorize(local, remote, &resource).await);
-        let mut forged = resource.clone();
-        forged.owner_subject = Id::now_v7().to_string();
-        assert!(!authorizer.authorize(local, remote, &forged).await);
-        forged = resource.clone();
-        forged.application_id = Id::now_v7().to_string();
-        assert!(!authorizer.authorize(local, remote, &forged).await);
-        forged = resource.clone();
-        forged.kind = "filesystem".into();
-        assert!(!authorizer.authorize(local, remote, &forged).await);
-        forged = resource.clone();
-        forged.resource_id = Id::now_v7().to_string();
-        assert!(!authorizer.authorize(local, remote, &forged).await);
-        assert!(!authorizer.authorize(local, local, &resource).await);
+
+        assert!(authorizer.authorize(local, remote, &replica).await);
+        for peer in 0..2 {
+            let baseline = policies.lock().expect("policy lock").clone();
+            for denial in 0..5 {
+                *policies.lock().expect("policy lock") = baseline.clone();
+                let mut current = policies.lock().expect("policy lock");
+                let policy = &mut current[peer];
+                match denial {
+                    0 => policy.state = DeviceState::Revoked,
+                    1 => policy.resources.clear(),
+                    2 => policy.admin_allowed = false,
+                    3 => policy.endpoint_id = iroh::SecretKey::generate().public(),
+                    _ => policy.device_id = Id::nil(),
+                }
+                drop(current);
+                assert!(
+                    !authorizer.authorize(local, remote, &replica).await,
+                    "peer {peer}, denial {denial}"
+                );
+            }
+        }
+
+        let failed =
+            LocalReplicationAuthorizer::new(|_| async { Err("Device policy unavailable".into()) });
+        assert!(!failed.authorize(local, remote, &replica).await);
+        assert!(failed.replica_resources(local).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn authorization_matches_exact_storage_resource_identity_on_both_devices() {
+        let local = iroh::SecretKey::generate().public();
+        let remote = iroh::SecretKey::generate().public();
+        let replica = resource("sql");
+        let candidate = replica.clone();
+        let authorizer = LocalReplicationAuthorizer::new(move |endpoint| {
+            let resource = candidate.clone();
+            async move { Ok(policy(endpoint, resource)) }
+        });
+
+        assert!(authorizer.authorize(local, remote, &replica).await);
+        for forged in [
+            ReplicaResource {
+                owner_subject: Id::now_v7().to_string(),
+                ..replica.clone()
+            },
+            ReplicaResource {
+                application_id: Id::now_v7().to_string(),
+                ..replica.clone()
+            },
+            ReplicaResource {
+                kind: "filesystem".into(),
+                ..replica.clone()
+            },
+            ReplicaResource {
+                resource_id: Id::now_v7().to_string(),
+                ..replica.clone()
+            },
+        ] {
+            assert!(!authorizer.authorize(local, remote, &forged).await);
+        }
+        assert!(!authorizer.authorize(local, local, &replica).await);
     }
 }

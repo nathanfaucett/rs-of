@@ -63,27 +63,6 @@ export type FileSystemResource = {
     id: string;
     name: string | null;
 };
-/** SQL Database handle with built-in sync transport */
-export declare class SqlDatabaseHandle {
-    private readonly storageClient;
-    private readonly databaseId;
-    private readonly storeIdentity;
-    constructor(storageClient: StorageClient, databaseId: string, storeIdentity: {
-        storeId: string;
-        replicaId: string;
-    });
-    /** Execute SQL query */
-    execute(sql: string, params?: unknown[]): Promise<SqlResponse>;
-    /** Synchronize with remote peer */
-    synchronize(): Promise<void>;
-    /** Get the database ID */
-    get id(): string;
-    /** Get the store identity */
-    get identity(): {
-        storeId: string;
-        replicaId: string;
-    };
-}
 /** Filesystem handle for remote file operations, not local replication. */
 export declare class FilesystemHandle {
     private readonly storageClient;
@@ -121,8 +100,6 @@ export declare class StorageClient {
     static validateServiceBase(value: URL | string): void;
     private readonly options;
     constructor(options: StorageClientOptions);
-    createSqlDatabase(name?: string): Promise<SqlDatabaseHandle>;
-    openSqlDatabase(databaseId: string): Promise<SqlDatabaseHandle>;
     listSqlDatabases(signal?: AbortSignal): Promise<DatabaseResource[]>;
     findSqlDatabaseByCreationKey(creationKey: string, signal?: AbortSignal): Promise<DatabaseResource | undefined>;
     createKvStore(name?: string, signal?: AbortSignal): Promise<DatabaseResource>;

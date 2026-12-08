@@ -36,7 +36,7 @@
     let keys = $state<ClientKey[]>([]);
     let jwkLoadingKeyId = $state<string | null>(null);
     let jwkError = $state<string | null>(null);
-    let jwk = $state<Record<string, unknown> | null>(null);
+    let jwk = $state<ClientKey["publicJwk"]>(null);
     let jwkKeyId = $state<string | null>(null);
     let secretModal = $state<{ clientId: string; clientSecret: string } | null>(
         null,
@@ -174,7 +174,7 @@
         jwkLoadingKeyId = key.id;
         jwkError = null;
         try {
-            jwk = key.public_jwk;
+            jwk = key.publicJwk;
             if (!jwk) throw new Error("This key has no public JWK");
             jwkKeyId = key.id;
             notifications.add("JWK loaded", "success");
@@ -378,19 +378,19 @@
                                     <td data-label="ID">{key.id}</td>
                                     <td data-label="Name">{key.name}</td>
                                     <td data-label="Derivation path">
-                                        {key.derivation_path}
+                                        {key.derivationPath}
                                     </td>
                                     <td data-label="Hardened">
                                         {key.hardened ? "Yes" : "No"}
                                     </td>
                                     <td data-label="Revoked">
-                                        {key.revoked_at
-                                            ? formatTimestamp(key.revoked_at)
+                                        {key.revokedAt
+                                            ? formatTimestamp(key.revokedAt)
                                             : "Active"}
                                     </td>
                                     <td data-label="Expires">
-                                        {key.expires_at
-                                            ? formatTimestamp(key.expires_at)
+                                        {key.expiresAt
+                                            ? formatTimestamp(key.expiresAt)
                                             : "No expiry"}
                                     </td>
                                     <td data-label="Actions">

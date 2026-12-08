@@ -1,5 +1,6 @@
 /* tslint:disable */
 /* eslint-disable */
+export * from './Application.js';
 export * from './ApplicationRegistration.js';
 export * from './ApproveForUserRequest.js';
 export * from './AuthorizationCodeResponse.js';
@@ -16,6 +17,7 @@ export * from './ClientType.js';
 export * from './CodeChallengeMethod.js';
 export * from './CreateUserRequest.js';
 export * from './DeviceAuthorization.js';
+export * from './EntityType.js';
 export * from './ErrorCode.js';
 export * from './ErrorResponse.js';
 export * from './GrantType.js';
@@ -36,7 +38,9 @@ export * from './JwkPublicParametersOneOf1.js';
 export * from './JwkPublicParametersOneOf2.js';
 export * from './Jwks.js';
 export * from './JwsAlgorithm.js';
+export * from './Key.js';
 export * from './KeyUse.js';
+export * from './OAuth2UserConsent.js';
 export * from './OwnerSetupStatus.js';
 export * from './PrincipalType.js';
 export * from './Registration.js';

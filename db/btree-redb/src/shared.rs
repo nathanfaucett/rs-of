@@ -15,13 +15,13 @@ const RETIRED: TableDefinition<&str, bool> = TableDefinition::new("ofdb.shared.r
 type Owners = BTreeMap<String, Weak<dyn Any + Send + Sync>>;
 
 #[derive(Clone, Debug)]
-pub struct SharedDatabase {
+pub struct SharedHost {
     database: Arc<redb::Database>,
     admission: Arc<AsyncMutex<()>>,
     owners: Arc<Mutex<Owners>>,
 }
 
-impl SharedDatabase {
+impl SharedHost {
     /// Creates a shared database at a filesystem path.
     ///
     /// # Errors
@@ -49,7 +49,7 @@ impl SharedDatabase {
     /// # Errors
     ///
     /// Returns an error when the retirement table cannot be initialized.
-    pub fn from_database(database: redb::Database) -> io::Result<Self> {
+    fn from_database(database: redb::Database) -> io::Result<Self> {
         let transaction = database.begin_write().map_err(io::Error::other)?;
         transaction.open_table(RETIRED).map_err(io::Error::other)?;
         transaction.commit().map_err(io::Error::other)?;
@@ -60,18 +60,12 @@ impl SharedDatabase {
         })
     }
 
-    /// Process-local identity for caches; never a persistent resource identity.
-    #[must_use]
-    pub fn instance_id(&self) -> usize {
-        Arc::as_ptr(&self.database) as usize
-    }
-
     /// Opens a validated storage namespace.
     ///
     /// # Errors
     ///
     /// Returns an error for an invalid or retired namespace.
-    pub fn namespace(&self, name: &str) -> io::Result<SharedNamespace> {
+    fn namespace(&self, name: &str) -> io::Result<SharedNamespace> {
         if name.is_empty() || name.len() > 1024 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -89,7 +83,7 @@ impl SharedDatabase {
 
 #[derive(Clone, Debug)]
 pub struct SharedNamespace {
-    host: SharedDatabase,
+    host: SharedHost,
     prefix: String,
 }
 
@@ -234,5 +228,20 @@ impl SharedNamespace {
             transaction.delete_table(table).map_err(io::Error::other)?;
         }
         transaction.commit().map_err(io::Error::other)
+    }
+}
+
+pub mod internal {
+    use std::io;
+
+    use super::SharedHost;
+    pub use super::SharedNamespace;
+
+    /// Opens a storage namespace on the shared host.
+    ///
+    /// # Errors
+    /// Returns an error if the namespace is invalid or retired.
+    pub fn namespace(host: &SharedHost, name: &str) -> io::Result<SharedNamespace> {
+        host.namespace(name)
     }
 }

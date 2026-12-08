@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, io};
+use std::io;
 
 use of_model::{id::Id, storage::database_resource::DatabaseResource};
 use ofdb_sql::{Client, QueryParams, Transaction, Value, decode};
@@ -102,28 +102,4 @@ async fn persist(
         .await
         .map_err(error)?;
     Ok(())
-}
-
-pub fn owner_resources(client: &Client, table: &str, owner: &str) -> io::Result<Vec<(Id, Id)>> {
-    run(async {
-        let rows = client
-            .execute_sql(
-                &format!(
-                    "SELECT application_id, resource_id FROM {table} WHERE owner_subject = $1"
-                ),
-                Some(&QueryParams::Positional(vec![Value::Text(
-                    owner.to_owned(),
-                )])),
-            )
-            .await
-            .map_err(error)?;
-        let mut resources = BTreeSet::new();
-        for row in &rows[0].rows {
-            resources.insert((
-                decode(&row.values[0], "application_id").map_err(error)?,
-                decode(&row.values[1], "resource_id").map_err(error)?,
-            ));
-        }
-        Ok(resources.into_iter().collect())
-    })
 }

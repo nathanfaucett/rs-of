@@ -10,7 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use idp_service::{
     oauth2::NodeSignerBinding,
     ofdb::{DbClientRepo, DbKeyRepo},
-    repo::{ClientRepo, KeyService, PrivateKeyKeyringRepo, UserRepo},
+    repo::{ClientRepo, KeyService, PrivateKeyKeyringRepo},
 };
 use iroh::{SecretKey, endpoint::presets};
 use iroh_chain::{EndpointIdStore, Server};
@@ -321,13 +321,8 @@ impl Fixture {
         let devices = Arc::new(device_service::ofdb::DbDeviceRepo::new(
             device_database.clone().client(),
         ));
-        crate::support::seed_approved_device(
-            devices.as_ref(),
-            owner,
-            "API Node",
-            &binding.endpoint_id,
-        )
-        .await;
+        crate::support::seed_approved_device(devices.as_ref(), "API Node", &binding.endpoint_id)
+            .await;
         let runtime = idp_server::build_runtime(
             &config,
             idp.client(),

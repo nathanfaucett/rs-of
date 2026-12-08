@@ -25,4 +25,6 @@ pub use value::Value;
 
 pub use resource::{NativeResource, NativeTransaction, open_unretired, remove_retired};
 
-pub use shared::{SharedDatabase, SharedNamespace};
+pub use shared::SharedHost;
+#[doc(hidden)]
+pub use shared::internal;

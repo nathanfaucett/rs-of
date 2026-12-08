@@ -1,217 +1,129 @@
-pub use of_model::ofdb::{up, up_device};
-
-/// Schema validation utilities for the IDP owner.
-pub mod validators {
-    use ofdb_sql::Client;
-    use ofdb_sql::QueryError;
-    use ofdb_sql::Row;
-    use ofdb_sql::Uuid;
-    use ofdb_sql::Value;
-
-    /// Validates that all IDP security tables exist and are readable.
-    ///
-    /// # Errors
-    ///
-    /// Returns `QueryError` if a security table cannot be queried.
-    pub async fn validate_identity(client: &Client) -> Result<(), QueryError> {
-        for table in [
-            SecurityTable::User,
-            SecurityTable::Application,
-            SecurityTable::Client,
-            SecurityTable::Device,
-            SecurityTable::Key,
-            SecurityTable::IssuerKey,
-            SecurityTable::OAuthAuthorizationCode,
-            SecurityTable::OAuthRefreshToken,
-            SecurityTable::OAuthUserConsent,
-            SecurityTable::Permission,
-            SecurityTable::Role,
-            SecurityTable::RolePermission,
-            SecurityTable::UserRole,
-        ] {
-            client
-                .execute_sql(&format!("SELECT * FROM {} LIMIT 0", table.name()), None)
-                .await?;
-        }
-        client
-            .execute_sql(
-                "SELECT name, user_id, actions FROM administrator_provisioning LIMIT 0",
-                None,
-            )
-            .await?;
-        Ok(())
+/// Initializes or validates one owner's current SQL schema without changing other owners.
+///
+/// # Errors
+/// Returns an error when the schema is invalid or retained state is incompatible.
+pub async fn initialize(
+    client: &ofdb_sql::Client,
+    schema_sql: &str,
+) -> Result<(), ofdb_sql::QueryError> {
+    let statements = schema_sql
+        .split(';')
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .collect::<Vec<_>>();
+    if statements.is_empty() {
+        return Err(ofdb_sql::QueryError::new(
+            ofdb_sql::QueryErrorKind::Rejected,
+            "current owner schema is empty",
+        ));
     }
 
-    /// Security table identifiers for IDP owner validation.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum SecurityTable {
-        User,
-        Application,
-        Client,
-        Device,
-        Key,
-        IssuerKey,
-        OAuthAuthorizationCode,
-        OAuthRefreshToken,
-        OAuthUserConsent,
-        Permission,
-        Role,
-        RolePermission,
-        UserRole,
+    let reference = ofdb_sql::Database::in_memory();
+    apply(&reference.client(), &statements).await?;
+
+    let table_names = reference.client().schema(&[], None).await?.table_names;
+    let table_refs = table_names.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut expected = reference.client().schema(&table_refs, None).await?;
+    let index_names = expected
+        .indices
+        .iter()
+        .map(|index| index.name.as_str())
+        .collect::<Vec<_>>();
+    let mut actual = client.schema(&table_refs, Some(&index_names)).await?;
+    if !actual
+        .table_names
+        .iter()
+        .any(|name| expected.table_names.contains(name))
+    {
+        return apply(client, &statements).await;
     }
 
-    impl SecurityTable {
-        #[must_use]
-        pub const fn name(self) -> &'static str {
-            match self {
-                Self::User => "users",
-                Self::Application => "applications",
-                Self::Client => "clients",
-                Self::Device => "devices",
-                Self::Key => "keys",
-                Self::IssuerKey => "issuer_keys",
-                Self::OAuthAuthorizationCode => "oauth2_authorization_codes",
-                Self::OAuthRefreshToken => "oauth2_refresh_tokens",
-                Self::OAuthUserConsent => "oauth2_user_consents",
-                Self::Permission => "permissions",
-                Self::Role => "roles",
-                Self::RolePermission => "role_permissions",
-                Self::UserRole => "application_user_roles",
-            }
-        }
-
-        #[must_use]
-        pub const fn is_token_state(self) -> bool {
-            matches!(
-                self,
-                Self::OAuthAuthorizationCode | Self::OAuthRefreshToken | Self::OAuthUserConsent
-            )
-        }
+    expected
+        .tables
+        .sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    expected
+        .indices
+        .sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    actual
+        .tables
+        .sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    actual
+        .indices
+        .sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    if actual.tables == expected.tables && actual.indices == expected.indices {
+        return Ok(());
     }
+    Err(ofdb_sql::QueryError::new(
+        ofdb_sql::QueryErrorKind::Rejected,
+        "retained owner schema is incompatible; initialize a fresh database",
+    ))
+}
 
-    /// A reference to a specific row in a security table.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct SecurityRow {
-        pub table: SecurityTable,
-        pub id: Uuid,
-    }
-
-    impl SecurityRow {
-        #[must_use]
-        pub const fn new(table: SecurityTable, id: Uuid) -> Self {
-            Self { table, id }
-        }
-
-        #[must_use]
-        pub fn key(&self) -> Row {
-            Row::new(vec![Value::Uuid(self.id)])
-        }
-    }
-
-    /// Checks for conflicts across the given security rows.
-    #[allow(
-        clippy::significant_drop_tightening,
-        reason = "rollback consumes each transaction on every exit path"
-    )]
-    async fn clear(engine: &Client, rows: &[SecurityRow]) -> Result<bool, QueryError> {
-        for group in rows.chunk_by(|left, right| left.table == right.table) {
-            let table = group[0].table;
-            let component = if table == SecurityTable::User {
-                "created_at"
-            } else {
-                let keys = group.iter().map(SecurityRow::key).collect::<Vec<_>>();
-                if engine
-                    .row_conflicts_batch(table.name(), &keys)
-                    .await?
-                    .iter()
-                    .any(|conflicts| !conflicts.is_empty())
-                {
-                    return Ok(false);
-                }
-                continue;
-            };
-            // Resolve the public UUID and inspect the composite key in one snapshot.
-            let mut transaction = engine.transaction().await?;
-            let result: Result<bool, QueryError> = async {
-                for row in group {
-                    let selected = transaction
-                        .translate_and_execute(
-                            &format!(
-                                "SELECT {component} FROM {} WHERE id = CAST('{}' AS UUID)",
-                                table.name(),
-                                row.id
-                            ),
-                            &ofdb_sql::SqlTranslator,
-                        )
-                        .await?;
-                    match selected[0].rows.as_slice() {
-                        [] => (),
-                        [selected] => {
-                            let key =
-                                Row::new(vec![Value::Uuid(row.id), selected.values[0].clone()]);
-                            if !transaction
-                                .row_conflicts(table.name(), &key)
-                                .await?
-                                .is_empty()
-                            {
-                                return Ok(false);
-                            }
-                        }
-                        _ => return Ok(false),
-                    }
-                }
-                Ok(true)
-            }
-            .await;
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "commit and rollback consume the transaction"
+)]
+async fn apply(client: &ofdb_sql::Client, statements: &[&str]) -> Result<(), ofdb_sql::QueryError> {
+    let mut transaction = client.transaction().await?;
+    for statement in statements {
+        if let Err(error) = transaction
+            .translate_and_execute(statement, &ofdb_sql::SqlTranslator)
+            .await
+        {
             transaction.rollback().await?;
-            if !result? {
-                return Ok(false);
-            }
+            return Err(error);
         }
-        Ok(true)
     }
-
-    /// Checks that the given authorization rows have no conflicts.
-    ///
-    /// # Errors
-    ///
-    /// Returns `QueryError` if conflict inspection or transaction cleanup fails.
-    pub async fn allows_authorization(
-        engine: &Client,
-        rows: &[SecurityRow],
-    ) -> Result<bool, QueryError> {
-        clear(engine, rows).await
-    }
-
-    /// Checks that the given token issuance rows have no conflicts.
-    ///
-    /// # Errors
-    ///
-    /// Returns `QueryError` if conflict inspection or transaction cleanup fails.
-    pub async fn allows_token_issuance(
-        engine: &Client,
-        rows: &[SecurityRow],
-    ) -> Result<bool, QueryError> {
-        clear(engine, rows).await
-    }
+    transaction.commit().await
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "ofdb")]
-    use super::up;
+    use super::initialize;
+    use ofdb_sql::Database;
 
-    #[cfg(feature = "ofdb")]
-    use ofdb_sql::Database as SqlDatabase;
+    const SCHEMA: &str = "CREATE TABLE records (id UUID PRIMARY KEY, value TEXT); CREATE INDEX records_value ON records (value);";
 
-    #[cfg(feature = "ofdb")]
     #[tokio::test]
-    async fn current_schema_initialization_is_idempotent() {
-        let database = SqlDatabase::in_memory();
+    async fn initializes_only_the_given_schema_and_is_idempotent() {
+        let database = Database::in_memory();
         let client = database.client();
-        up(&client).await.expect("first initialization");
-        up(&client)
+
+        initialize(&client, SCHEMA)
             .await
-            .expect("second initialization (idempotent)");
+            .expect("first initialization");
+        initialize(&client, SCHEMA)
+            .await
+            .expect("second initialization");
+
+        client
+            .execute_sql("SELECT * FROM records LIMIT 0", None)
+            .await
+            .expect("provided table");
+        client
+            .execute_sql("SELECT * FROM users LIMIT 0", None)
+            .await
+            .expect_err("other owner tables remain absent");
+    }
+
+    #[tokio::test]
+    async fn rejects_incompatible_schema_without_repair() {
+        let database = Database::in_memory();
+        let client = database.client();
+        client
+            .execute_sql(
+                "CREATE TABLE records (id UUID PRIMARY KEY, legacy TEXT)",
+                None,
+            )
+            .await
+            .expect("retain unsupported schema");
+
+        initialize(&client, SCHEMA)
+            .await
+            .expect_err("reject incompatible retained schema");
+        client
+            .execute_sql("SELECT legacy FROM records LIMIT 0", None)
+            .await
+            .expect("retained layout is unchanged");
     }
 }

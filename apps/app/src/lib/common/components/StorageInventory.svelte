@@ -1,11 +1,15 @@
 <script lang="ts">
+    import { type DeviceInfo, DeviceState } from "@ofsdk/device-client";
     import {
         Configuration,
         ResourceKind,
         ResourcesApi,
+        type Selection,
+        SelectionsApi,
         type StorageInventoryResponse,
     } from "@ofsdk/storage-client/generated";
     import { onMount } from "svelte";
+    import { listDevices } from "$lib/common/state/devices.svelte";
     import {
         type Application,
         idpAdministration,
@@ -14,9 +18,9 @@
         idpApi,
         ownerAccessToken,
     } from "$lib/common/state/idpClient.svelte";
-    import { managementApi } from "$lib/common/state/managementClient.svelte";
     import { getStorageApiUrl } from "$lib/common/state/storageApiUrl.svelte";
     import { Card, Field } from "$lib/ui";
+    import ResourceResidency from "./ResourceResidency.svelte";
 
     let users = $state<
         {
@@ -27,18 +31,27 @@
         }[]
     >([]);
     let applications = $state<Application[]>([]);
+    let devices = $state.raw<DeviceInfo[]>([]);
+    let approvedDevices = $derived(
+        devices.filter((device) => device.state === DeviceState.Approved),
+    );
     let userId = $state("");
     let applicationId = $state("");
+    let deviceId = $state("");
     let items = $state.raw<StorageInventoryResponse["items"]>([]);
+    let selections = $state.raw<Selection[]>([]);
+    let selectionLoading = $state(false);
+    let selectionError = $state("");
+    let selectionBusyId = $state("");
     let offset = $state(0);
     let hasMore = $state(false);
     let loading = $state(false);
     let unauthorized = $state(false);
     let denied = $state(false);
     let unavailable = $state(false);
-    let upgrading = $state(false);
-    let upgradeFailed = $state(false);
+
     let generation = 0;
+    let selectionGeneration = 0;
     const pageSize = 50;
     const typeLabels = {
         [ResourceKind.Sql]: "SQL database",
@@ -46,53 +59,62 @@
         [ResourceKind.Filesystem]: "Filesystem",
     } satisfies Record<ResourceKind, string>;
 
-    const api = new ResourcesApi(
-        new Configuration({
-            get basePath() {
-                return getStorageApiUrl() ?? undefined;
-            },
-            accessToken: () => ownerAccessToken("idp-management"),
-        }),
-    );
+    const configuration = new Configuration({
+        get basePath() {
+            return getStorageApiUrl() ?? undefined;
+        },
+        accessToken: () => ownerAccessToken("idp-management"),
+    });
+    const api = new ResourcesApi(configuration);
+    const selectionsApi = new SelectionsApi(configuration);
 
     async function loadSelectors() {
         loading = true;
-        const [foundUsers, foundApplications] = await Promise.all([
-            (async () => {
-                const result: typeof users = [];
-                for (let offset = 0; ; offset += 100) {
-                    const page = await idpApi.listUsers({ offset, limit: 100 });
-                    result.push(
-                        ...page.map(
-                            ({ sub, name, preferredUsername, email }) => ({
-                                sub,
-                                name: name ?? null,
-                                preferredUsername: preferredUsername ?? null,
-                                email: email ?? null,
-                            }),
-                        ),
-                    );
-                    if (page.length < 100) break;
-                }
-                return result;
-            })(),
-            (async () => {
-                const result: Application[] = [];
-                for (let offset = 0; ; offset += 100) {
-                    const page = await idpAdministration.listApplications({
-                        offset,
-                        limit: 100,
-                    });
-                    result.push(...page);
-                    if (page.length < 100) break;
-                }
-                return result;
-            })(),
-        ]);
+        const [foundUsers, foundApplications, foundDevices] = await Promise.all(
+            [
+                (async () => {
+                    const result: typeof users = [];
+                    for (let offset = 0; ; offset += 100) {
+                        const page = await idpApi.listUsers({
+                            offset,
+                            limit: 100,
+                        });
+                        result.push(
+                            ...page.map(
+                                ({ sub, name, preferredUsername, email }) => ({
+                                    sub,
+                                    name: name ?? null,
+                                    preferredUsername:
+                                        preferredUsername ?? null,
+                                    email: email ?? null,
+                                }),
+                            ),
+                        );
+                        if (page.length < 100) break;
+                    }
+                    return result;
+                })(),
+                (async () => {
+                    const result: Application[] = [];
+                    for (let offset = 0; ; offset += 100) {
+                        const page = await idpAdministration.listApplications({
+                            offset,
+                            limit: 100,
+                        });
+                        result.push(...page);
+                        if (page.length < 100) break;
+                    }
+                    return result;
+                })(),
+                listDevices(),
+            ],
+        );
         users = foundUsers;
         applications = foundApplications;
+        devices = foundDevices;
         userId = "";
         applicationId = "";
+        deviceId = "";
         await loadInventory();
     }
 
@@ -105,6 +127,10 @@
         unavailable = false;
         offset = 0;
         if (!userId || !applicationId) {
+            selections = [];
+            selectionError = "";
+            selectionLoading = false;
+            selectionGeneration += 1;
             loading = false;
             return;
         }
@@ -134,18 +160,87 @@
         } finally {
             if (requestGeneration === generation) loading = false;
         }
+        if (requestGeneration === generation) void loadSelections();
     }
 
-    async function upgradeStorageAccess() {
-        upgrading = true;
-        upgradeFailed = false;
+    async function loadSelections() {
+        const requestGeneration = ++selectionGeneration;
+        selections = [];
+        selectionError = "";
+        if (!deviceId || !userId || !applicationId) {
+            selectionLoading = false;
+            return;
+        }
+        selectionLoading = true;
         try {
-            await managementApi.upgradeStorageCatalogPermission({});
-            await loadInventory();
-        } catch {
-            upgradeFailed = true;
+            const response = await selectionsApi.listSelections({
+                deviceId,
+                userId,
+                applicationId,
+            });
+            if (requestGeneration === selectionGeneration)
+                selections = response.items;
+        } catch (cause) {
+            if (requestGeneration !== selectionGeneration) return;
+            const status =
+                typeof cause === "object" &&
+                cause !== null &&
+                "response" in cause
+                    ? (cause as { response?: { status?: number } }).response
+                          ?.status
+                    : undefined;
+            selectionError =
+                status === 401
+                    ? "Storage rejected the Management token. Sign in again."
+                    : status === 403
+                      ? "Access denied. Your Management policy does not allow Storage Selection."
+                      : "Storage could not read desired Selections. Try again later.";
         } finally {
-            upgrading = false;
+            if (requestGeneration === selectionGeneration)
+                selectionLoading = false;
+        }
+    }
+
+    function isSelected(item: StorageInventoryResponse["items"][number]) {
+        return selections.some(
+            (selection) =>
+                selection.resourceKind === item.type &&
+                selection.resourceId === item.id,
+        );
+    }
+
+    async function updateSelection(
+        item: StorageInventoryResponse["items"][number],
+    ) {
+        if (!deviceId || !userId || !applicationId) return;
+        selectionBusyId = item.id;
+        selectionError = "";
+        try {
+            if (isSelected(item)) {
+                await selectionsApi.deleteSelection({
+                    deviceId,
+                    userId,
+                    applicationId,
+                    resourceKind: item.type,
+                    resourceId: item.id,
+                });
+            } else {
+                await selectionsApi.createSelection({
+                    selection: {
+                        deviceId,
+                        userId,
+                        applicationId,
+                        resourceKind: item.type,
+                        resourceId: item.id,
+                    },
+                });
+            }
+            await loadSelections();
+        } catch {
+            selectionError =
+                "Storage could not update this Selection. Try again later.";
+        } finally {
+            selectionBusyId = "";
         }
     }
 
@@ -194,7 +289,7 @@
 
 <Card
     title="Storage"
-    description="Resource metadata for one User and Application. This does not grant access to Resource contents."
+    description="Resource metadata for one User and Application. Selection requests placement; it does not grant Resource access or confirm Replica readiness. Residency is local to this Node, and Storage does not report content readiness."
 >
     <div class="flex flex-wrap gap-4">
         <Field label="User">
@@ -203,6 +298,7 @@
                     aria-label="Storage User"
                     bind:value={userId}
                     onchange={loadInventory}
+                    disabled={selectionBusyId !== ""}
                     {...control}
                 >
                     <option value="">Select a User</option>
@@ -223,6 +319,7 @@
                     aria-label="Storage Application"
                     bind:value={applicationId}
                     onchange={loadInventory}
+                    disabled={selectionBusyId !== ""}
                     {...control}
                 >
                     <option value="">Select an Application</option>
@@ -234,8 +331,31 @@
                 </select>
             {/snippet}
         </Field>
+        <Field label="Approved Device">
+            {#snippet children(control)}
+                <select
+                    aria-label="Storage Device"
+                    bind:value={deviceId}
+                    onchange={loadSelections}
+                    disabled={selectionBusyId !== ""}
+                    {...control}
+                >
+                    <option value="">Select an approved Device</option>
+                    {#each approvedDevices as device (device.id)}
+                        <option value={device.id}>
+                            {device.name} — {device.id}
+                        </option>
+                    {/each}
+                </select>
+            {/snippet}
+        </Field>
     </div>
-
+    {#if approvedDevices.length === 0 && !loading}
+        <p role="status">No approved Devices are available for Selection.</p>
+    {/if}
+    {#if selectionError}
+        <p role="alert">{selectionError}</p>
+    {/if}
     {#if loading}
         <p role="status">Loading Storage inventory…</p>
     {:else if unauthorized}
@@ -244,23 +364,10 @@
             again.
         </p>
     {:else if denied}
-        <div role="alert">
-            <p>
-                Access denied. Your Management policy does not have Storage
-                inventory access.
-            </p>
-            <button
-                class="btn btn-secondary btn-sm mt-2"
-                type="button"
-                disabled={upgrading}
-                onclick={() => void upgradeStorageAccess()}
-            >
-                {upgrading ? "Upgrading policy…" : "Upgrade Management policy"}
-            </button>
-            {#if upgradeFailed}
-                <p>Policy upgrade failed. Check your Management permissions.</p>
-            {/if}
-        </div>
+        <p role="alert">
+            Access denied. Your Management policy does not have Storage
+            inventory access.
+        </p>
     {:else if unavailable}
         <p role="alert">
             Storage or a required service is unavailable. Try again later.
@@ -278,15 +385,63 @@
         <div class="overflow-x-auto">
             <table class="table">
                 <thead>
-                    <tr><th>Resource ID</th><th>Name</th><th>Type</th></tr>
+                    <tr>
+                        <th>Resource ID</th>
+                        <th>Name</th>
+                        <th>Type</th>
+                        <th>Desired Selection</th>
+                        <th>Replica readiness</th>
+                        <th>Local Residency</th>
+                    </tr>
                 </thead>
                 <tbody>
                     {#each items as item (`${item.type}:${item.id}`)}
                         <tr>
-                            <td>{item.id}</td><td>
-                                {item.name ?? "Unnamed"}
-                            </td><td>
-                                {typeLabels[item.type]}
+                            <td>{item.id}</td>
+                            <td>{item.name ?? "Unnamed"}</td>
+                            <td>{typeLabels[item.type]}</td>
+                            <td>
+                                {#if !deviceId}
+                                    Select a Device
+                                {:else if selectionLoading}
+                                    Loading…
+                                {:else}
+                                    <div class="flex flex-col gap-2">
+                                        <span>
+                                            {isSelected(item)
+                                                ? "Selected"
+                                                : "Not selected"}
+                                        </span>
+                                        <button
+                                            class="btn btn-secondary btn-sm"
+                                            type="button"
+                                            disabled={selectionBusyId !== ""}
+                                            onclick={() =>
+                                                updateSelection(item)}
+                                        >
+                                            {selectionBusyId === item.id
+                                                ? "Saving…"
+                                                : isSelected(item)
+                                                  ? "Remove selection"
+                                                  : "Select for Device"}
+                                        </button>
+                                    </div>
+                                {/if}
+                            </td>
+                            <td>Not reported by Storage</td>
+                            <td>
+                                {#if item.type === ResourceKind.Filesystem}
+                                    <details>
+                                        <summary>
+                                            Manage this Node's Residency
+                                        </summary>
+                                        <ResourceResidency
+                                            filesystemId={item.id}
+                                        />
+                                    </details>
+                                {:else}
+                                    Not applicable
+                                {/if}
                             </td>
                         </tr>
                     {/each}

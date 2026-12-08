@@ -47,12 +47,13 @@ pub(super) struct ResourceState {
     pub router: RouterState,
     pub databases: Option<Arc<storage_service::database_runtime::DatabaseRuntime>>,
     pub file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
+    pub native_policy: super::native_policy::NativePolicyState,
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct StorageNamespace {
-    user_sub: String,
-    application_id: Id,
+    pub(super) user_sub: String,
+    pub(super) application_id: Id,
 }
 
 impl of_model::storage::namespace::StorageNamespace for StorageNamespace {
@@ -121,9 +122,26 @@ pub fn resource_router(
         router,
         databases,
         file_systems,
+        native_policy: super::native_policy::NativePolicyState::default(),
     };
     let mut router = Router::new()
         .route("/storage/catalog/resources", get(list_storage_inventory))
+        .route(
+            "/storage/native/replication/policy/challenge",
+            post(super::native_policy::native_replication_challenge),
+        )
+        .route(
+            "/storage/native/replication/policy",
+            post(super::native_policy::native_replication_policy),
+        )
+        .route(
+            "/storage/selections",
+            get(super::selections::list_selections).put(super::selections::create_selection),
+        )
+        .route(
+            "/storage/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}",
+            axum::routing::delete(super::selections::delete_selection),
+        )
         .route("/storage/kv/create", post(kv::create_kv))
         .route("/storage/kv", get(kv::list_kv))
         .route("/storage/kv/{id}", get(kv::get_kv).delete(kv::delete_kv))

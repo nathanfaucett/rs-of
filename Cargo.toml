@@ -205,6 +205,7 @@ storage-server = { path = "services/storage-server", default-features = false, f
 ] }
 
 # Generated public clients
+base64 = { version = "0.22", default-features = false, features = ["std"] }
 of-device-client = { path = "services/device-client", default-features = false }
 of-idp-client = { path = "services/idp-client", default-features = false }
 of-management-client = { path = "services/management-client", default-features = false }

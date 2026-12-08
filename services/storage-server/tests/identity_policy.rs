@@ -27,101 +27,17 @@ use of_model::contract::{
     token_type::TokenType,
     token_use::TokenUse,
 };
-use of_model::device::contract::device_state::DeviceState;
+
 use of_model::id::Id;
 use of_model::idp::contract::introspection_response::IntrospectionResponse;
 use storage_server::{
-    DeviceClient, DeviceReplicationPolicy, IdpClient, IdpIntrospectionError,
-    LocalReplicationAuthorizer, RouterState, build_shared_http_runtime, resource_router,
+    DeviceClient, IdpClient, IdpIntrospectionError, RouterState, build_shared_http_runtime,
+    resource_router,
 };
 use storage_service::database_runtime::DatabaseRuntime;
 use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
-
-async fn request_status(client: IdpClient, method: Method) -> StatusCode {
-    let app = resource_router(
-        RouterState::new(
-            "http://storage.local",
-            iroh::SecretKey::generate().public().to_string(),
-        )
-        .with_idp_client(client),
-        None,
-        None,
-    );
-    app.oneshot(
-        Request::builder()
-            .method(method)
-            .uri("/storage/filesystems")
-            .header(AUTHORIZATION, "Bearer user-token")
-            .header("content-type", "application/json")
-            .body(Body::from("{}"))
-            .expect("build storage request"),
-    )
-    .await
-    .expect("storage request must complete")
-    .status()
-}
-
-#[tokio::test]
-async fn identity_failure_returns_without_waiting_for_device_policy() {
-    for (identity_error, expected_status) in [
-        (
-            IdpIntrospectionError::InvalidToken,
-            StatusCode::UNAUTHORIZED,
-        ),
-        (
-            IdpIntrospectionError::ServiceUnavailable,
-            StatusCode::SERVICE_UNAVAILABLE,
-        ),
-    ] {
-        let gate = Arc::new(Semaphore::new(0));
-        let policy = LocalReplicationAuthorizer::new({
-            let gate = Arc::clone(&gate);
-            move |_| {
-                let gate = Arc::clone(&gate);
-                async move {
-                    gate.acquire()
-                        .await
-                        .expect("release policy lookup")
-                        .forget();
-                    Err("policy unavailable".to_owned())
-                }
-            }
-        });
-        let client = IdpClient::local(move |_| async move { Err(identity_error) })
-            .with_local_device_policy(iroh::SecretKey::generate().public(), policy);
-
-        let mut introspection = pin!(client.introspect("invalid-token"));
-        let observed = poll_fn(|cx| Poll::Ready(introspection.as_mut().poll(cx))).await;
-        let identity_ready = observed.is_ready();
-        let result = match observed {
-            Poll::Ready(result) => result,
-            Poll::Pending => {
-                gate.add_permits(1);
-                introspection.await
-            }
-        };
-        assert_eq!(result.err(), Some(identity_error));
-
-        let mut request = pin!(request_status(client.clone(), Method::GET));
-        let observed = poll_fn(|cx| Poll::Ready(request.as_mut().poll(cx))).await;
-        let http_ready = observed.is_ready();
-        let status = match observed {
-            Poll::Ready(status) => status,
-            Poll::Pending => {
-                gate.add_permits(1);
-                request.await
-            }
-        };
-        assert_eq!(status, expected_status);
-        assert!(
-            identity_ready && http_ready,
-            "definite {identity_error:?} must not wait for gated policy: \
-             introspection_ready={identity_ready}, http_ready={http_ready}"
-        );
-    }
-}
 
 fn identity(owner: &str) -> IntrospectionResponse {
     IntrospectionResponse {
@@ -148,20 +64,8 @@ fn identity(owner: &str) -> IntrospectionResponse {
     }
 }
 
-fn approved_policy(endpoint: iroh::EndpointId, owner: &str) -> DeviceReplicationPolicy {
-    DeviceReplicationPolicy {
-        device_id: Id::now_v7(),
-        endpoint_id: endpoint,
-        owner_subject: owner.into(),
-        state: DeviceState::Approved,
-        owner_active: true,
-        admin_allowed: true,
-        resources: vec![],
-    }
-}
-
 #[tokio::test]
-async fn shared_http_runtime_lists_sql_without_device_policy_or_resource_sidecars() {
+async fn shared_http_runtime_lists_storage_resources_without_replica_sidecars() {
     let root = env::temp_dir().join(format!("storage-shared-http-{}", Id::now_v7()));
     let database = EmbeddedDatabase::open(&root).await.expect("embedded host");
     let data_dir = root.join("storage");
@@ -231,7 +135,7 @@ async fn shared_http_runtime_lists_sql_without_device_policy_or_resource_sidecar
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(!data_dir.join("databases").exists());
     assert!(!data_dir.join("filesystems").exists());
-    assert!(runtime.copy_retirement().is_some());
+
     assert!(runtime.data_handler().is_none());
     runtime.shutdown().await.expect("stop shared runtime");
     assert!(shutdown.is_cancelled());
@@ -241,94 +145,8 @@ async fn shared_http_runtime_lists_sql_without_device_policy_or_resource_sidecar
 }
 
 #[tokio::test]
-async fn valid_identity_waits_for_current_policy_and_observes_learned_denials() {
-    let endpoint = iroh::SecretKey::generate().public();
-    let owner = Id::now_v7().to_string();
-    let response = identity(&owner);
-    let baseline = approved_policy(endpoint, &owner);
-    let current = Arc::new(Mutex::new(Ok(baseline.clone())));
-    let gate = Arc::new(Semaphore::new(0));
-    let policy = LocalReplicationAuthorizer::new({
-        let current = Arc::clone(&current);
-        let gate = Arc::clone(&gate);
-        move |_| {
-            let current = Arc::clone(&current);
-            let gate = Arc::clone(&gate);
-            async move {
-                gate.acquire()
-                    .await
-                    .expect("release current policy")
-                    .forget();
-                current.lock().expect("current policy").clone()
-            }
-        }
-    });
-    let client = IdpClient::local(move |_| {
-        let response = response.clone();
-        async move { Ok(response) }
-    })
-    .with_local_device_policy(endpoint, policy);
-
-    let mut pending = pin!(client.introspect("valid-token"));
-    assert!(
-        poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx)))
-            .await
-            .is_pending()
-    );
-    gate.add_permits(1);
-    assert_eq!(
-        pending.await.expect("current approved owner").claims.sub,
-        owner
-    );
-
-    gate.add_permits(32);
-    for denial in 0..7 {
-        let mut evidence = baseline.clone();
-        match denial {
-            0 => evidence.owner_subject = Id::now_v7().to_string(),
-            1 => evidence.state = DeviceState::Revoked,
-            2 => evidence.owner_active = false,
-            3 => evidence.admin_allowed = false,
-            4 => evidence.endpoint_id = iroh::SecretKey::generate().public(),
-            5 => evidence.device_id = Id::nil(),
-            _ => {}
-        }
-        *current.lock().expect("learn current denial") = if denial == 6 {
-            Err("policy unavailable".into())
-        } else {
-            Ok(evidence)
-        };
-        assert_eq!(
-            client.introspect("valid-token").await.err(),
-            Some(IdpIntrospectionError::InvalidToken),
-            "denial {denial}"
-        );
-        assert_eq!(
-            request_status(client.clone(), Method::GET).await,
-            StatusCode::UNAUTHORIZED
-        );
-    }
-    *current.lock().expect("restore current owner") = Ok(baseline);
-    assert_eq!(
-        client
-            .introspect("valid-token")
-            .await
-            .expect("restored current owner")
-            .claims
-            .sub,
-        owner
-    );
-}
-
-#[tokio::test]
 async fn missing_bearer_is_denied_without_identity_or_policy_work() {
-    let client = IdpClient::local(|_| async { panic!("missing bearer must not inspect identity") })
-        .with_local_device_policy(
-            iroh::SecretKey::generate().public(),
-            LocalReplicationAuthorizer::new(|_| async {
-                panic!("missing bearer must not query policy")
-            }),
-        );
+    let client = IdpClient::local(|_| async { panic!("missing bearer must not inspect identity") });
     let response = resource_router(
         RouterState::new(
             "http://storage.local",

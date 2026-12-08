@@ -23,4 +23,4 @@ pub use device_pairing::{
 pub use device_self_revocation::{DeviceSelfRevocationRequest, device_self_revocation_payload};
 pub use device_state::DeviceState;
 pub use trusted_device::TrustedDevice;
-pub use update_device_request::{DeviceTransferRequest, UpdateDeviceRequest};
+pub use update_device_request::UpdateDeviceRequest;

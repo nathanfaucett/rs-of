@@ -3,17 +3,13 @@ use core::fmt;
 #[cfg(feature = "ofdb")]
 use std::io;
 
-use idp_service::{
-    ofdb::LocalIdentity,
-    security_sync::{PUBLIC_IDENTITY_POLICY_TABLES, PublicSecurityTable, public_security_tables},
+use idp_service::security_sync::{
+    PUBLIC_IDENTITY_POLICY_TABLES, PublicSecurityTable, public_security_tables,
 };
-use management_service::LocalPermissions;
 use of_model::device::contract::device_state::DeviceState;
 use of_model::id::Id;
 use of_model::idp::contract::permission_evaluation::IdentityAction;
 use of_model::idp::contract::permission_evaluation::IdentityResource;
-use of_model::idp::contract::permission_evaluation::PermissionEvaluationRequest;
-use of_model::idp::contract::permission_evaluation::PermissionTarget;
 use ofdb_sql::{Client, SyncCandidateView, Value};
 use serde::{Deserialize, Serialize};
 
@@ -218,7 +214,6 @@ pub struct DevicePolicy {
 pub struct Device {
     pub installation: String,
     pub id: Id,
-    pub owner_subject: Id,
     pub name: String,
     pub public_key: Vec<u8>,
     pub address: String,
@@ -231,9 +226,7 @@ pub struct Device {
 
 #[derive(Clone)]
 pub struct SecuritySync<'a> {
-    idp: &'a LocalIdentity,
     devices: &'a DbDeviceRepo,
-    policy: &'a LocalPermissions,
 }
 
 impl fmt::Debug for SecuritySync<'_> {
@@ -244,86 +237,13 @@ impl fmt::Debug for SecuritySync<'_> {
 
 impl<'a> SecuritySync<'a> {
     #[must_use]
-    pub const fn new(
-        idp: &'a LocalIdentity,
-        devices: &'a DbDeviceRepo,
-        policy: &'a LocalPermissions,
-    ) -> Self {
-        Self {
-            idp,
-            devices,
-            policy,
-        }
+    pub const fn new(devices: &'a DbDeviceRepo) -> Self {
+        Self { devices }
     }
 
     /// # Errors
     ///
-    /// Returns permission denied when no history is authorized or policy evaluation fails.
-    pub async fn binding(
-        &self,
-        context: SecurityContext,
-        request: &PermissionEvaluationRequest,
-    ) -> Result<SecurityHistory, io::Error> {
-        let histories = context.histories();
-        if histories.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "no histories for context",
-            ));
-        }
-        for history in histories {
-            let (action, resource) = context.permission();
-            let request = PermissionEvaluationRequest {
-                request_id: request.request_id,
-                subject: request.subject.clone(),
-                action,
-                target: PermissionTarget::Installation { resource },
-            };
-            let permitted = self
-                .policy
-                .evaluate(&request)
-                .await
-                .map_err(|_error| denied())?;
-            if permitted {
-                return Ok(*history);
-            }
-        }
-        Err(denied())
-    }
-
-    /// # Errors
-    ///
-    /// Returns permission denied when the request is not authorized.
-    pub async fn authorize(
-        &self,
-        context: SecurityContext,
-        request: &PermissionEvaluationRequest,
-    ) -> Result<(), io::Error> {
-        self.binding(context, request).await?;
-        Ok(())
-    }
-
-    /// # Errors
-    ///
-    /// Returns permission denied when the request is not authorized or policy evaluation fails.
-    pub async fn check_permission(
-        &self,
-        request: &PermissionEvaluationRequest,
-    ) -> Result<(), io::Error> {
-        if !self
-            .policy
-            .evaluate(request)
-            .await
-            .map_err(|_error| denied())?
-        {
-            return Err(denied());
-        }
-        Ok(())
-    }
-
-    /// # Errors
-    ///
-    /// Returns permission denied when the endpoint, Device, or owner is not currently authorized.
+    /// Returns permission denied when the endpoint is not an approved, admin-enabled Installation Device.
     pub async fn endpoint_binding(&self, endpoint: &str) -> Result<PeerBinding, io::Error> {
         let device = self
             .devices
@@ -331,14 +251,12 @@ impl<'a> SecuritySync<'a> {
             .await
             .map_err(|_error| denied())?
             .ok_or_else(denied)?;
-        let owner = device.owner_subject.parse().map_err(|_error| denied())?;
-        if !self.idp.is_active_user(owner).await? {
+        if !device.admin_allowed {
             return Err(denied());
         }
         Ok(PeerBinding {
             member: device.id,
             endpoint: endpoint.to_owned(),
-            owner,
         })
     }
 
@@ -361,27 +279,56 @@ fn denied() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
-    const INSTALLATION: &str = "test-installation";
+    #[tokio::test]
+    async fn security_sync_requires_an_approved_admin_enabled_installation_device() {
+        let database = ofdb_sql::Database::in_memory();
+        crate::ofdb::schema::up(&database)
+            .await
+            .expect("declare Device schema");
+        let repo = DbDeviceRepo::new(database.client());
+        let approved = repo
+            .create(
+                "approved".into(),
+                "approved-key".into(),
+                "address".into(),
+                Vec::new(),
+                0,
+            )
+            .await
+            .expect("create ownerless approved Device");
+        let binding = SecuritySync::new(&repo)
+            .endpoint_binding(&approved.public_key)
+            .await
+            .expect("approved Installation Device binds");
+        assert_eq!(binding.member, approved.id);
 
-    async fn sql() -> Arc<ofdb_sql::Database> {
-        Arc::new(ofdb_sql::Database::in_memory())
-    }
-
-    async fn histories_keep_schema_selection_with_the_owner() {
-        // Test implementation
-    }
-
-    fn historical_values_reject_secrets_wrong_installation_and_cross_scope_tables() {
-        // Test implementation
-    }
-
-    fn candidate_validation_rejects_unreviewed_tables_in_every_history() {
-        // Test implementation
-    }
-
-    async fn current_owner_binding_and_context_permissions_are_rechecked() {
-        // Test implementation
+        let pending = repo
+            .create(
+                "pending".into(),
+                "pending-key".into(),
+                "address".into(),
+                Vec::new(),
+                0,
+            )
+            .await
+            .expect("create pending Device");
+        assert!(
+            SecuritySync::new(&repo)
+                .endpoint_binding(&pending.public_key)
+                .await
+                .is_err(),
+            "pending Device is not a trusted sync peer"
+        );
+        repo.set_admin_allowed(approved.id, false)
+            .await
+            .expect("restrict Device administration");
+        assert!(
+            SecuritySync::new(&repo)
+                .endpoint_binding(&approved.public_key)
+                .await
+                .is_err(),
+            "restricted Device is not a trusted sync peer"
+        );
     }
 }

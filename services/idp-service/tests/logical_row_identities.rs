@@ -7,7 +7,7 @@ use ofdb_sql::{Database, SyncKey};
 #[tokio::test]
 async fn stable_user_subject_is_preserved_without_choosing_the_logical_row() {
     let source = Database::in_memory();
-    db::ofdb::up(&source.client())
+    idp_service::ofdb::up(&source.client())
         .await
         .expect("fresh IdP schema");
     let subject = Id::new_v5(&Id::NAMESPACE_URL, b"of:test:stable-user");
@@ -32,7 +32,7 @@ async fn stable_user_subject_is_preserved_without_choosing_the_logical_row() {
     // Import only the User history; native peer exchange has its own test.
     history.retain(|unit| matches!(&unit.key, SyncKey::Row { table, .. } if table == "users"));
     let replica = Database::in_memory();
-    db::ofdb::up(&replica.client())
+    idp_service::ofdb::up(&replica.client())
         .await
         .expect("fresh replica schema");
     replica

@@ -1184,11 +1184,8 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
     use futures::poll;
     use history_transport::{Channel, unbounded_channel};
     use ofdb_sql::{
-        SharedDatabase,
-        history::{
-            NativeSyncStageFactory, SessionConfig, SyncError, SyncManifest, SyncRole, SyncStage,
-            SyncStageFactory, SyncTransport,
-        },
+        SharedHost,
+        history::{SessionConfig, SyncError, SyncManifest, SyncRole, SyncTransport},
     };
     use tokio::{sync::Notify, time::timeout};
 
@@ -1209,7 +1206,7 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
         }
     }
 
-    let host = SharedDatabase::in_memory().expect("shared host");
+    let host = SharedHost::in_memory().expect("shared host");
     let control = Database::open_shared(&host, "control").expect("control namespace");
     let winner = Database::open_shared(&host, "winner").expect("writer namespace");
     let waiting = Database::open_shared(&host, "waiting").expect("destination namespace");
@@ -1239,14 +1236,6 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
             .expect("authorization reads the shared host");
         assert_eq!(policy[0].rows.len(), 1);
     };
-
-    let stage_factory =
-        NativeSyncStageFactory::shared(host.namespace("stages").expect("stage namespace"));
-    let mut abandoned_stage = stage_factory.create().await.expect("independent stage");
-    abandoned_stage
-        .append(vec![1])
-        .await
-        .expect("persist staged record");
 
     let checked = AtomicUsize::new(0);
     let winner_done = AtomicUsize::new(0);
@@ -1315,8 +1304,7 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
             () = winner_at_commit.notified() => {},
             result = &mut winner_upload => panic!("winner did not reach its commit check: {result:?}"),
         }
-        // Cleanup must not block this executor while another namespace holds the writer.
-        drop(abandoned_stage);
+
         allow_publish.notify_one();
         let pending = poll!(&mut waiting_upload);
         assert!(pending.is_pending(), "publish bypassed the shared writer: {pending:?}");

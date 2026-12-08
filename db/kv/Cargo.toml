@@ -56,6 +56,7 @@ redb = [
 ]
 server = ["remote", "dep:kv-server"]
 sync = [
+    "in-memory",
     "dep:automerge",
     "dep:postcard",
     "dep:serde",

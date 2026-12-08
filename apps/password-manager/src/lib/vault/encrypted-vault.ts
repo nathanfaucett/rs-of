@@ -10,7 +10,6 @@ import {
 import { decryptLockSettings, encryptLockSettings, type LockSettings } from "./lock";
 import { type Secret, SecretSchema } from "./secrets/secret";
 import {
-  type AsymmetricKeyEnvelope,
   createAuthentication,
   decrypt,
   deriveKey,
@@ -111,55 +110,6 @@ async function readVaultRecords(
       : null
   );
   return { secretRows, folderRows, lockSettingsRow, secrets, folders, lockSettings };
-}
-
-async function migrateVaultRecords(
-  database: VaultDatabase,
-  id: string,
-  accountKey: CryptoKey,
-  records: PersistedVaultRecords,
-  authentication?: string
-): Promise<void> {
-  const statements = await Promise.all([
-    ...records.secretRows.map(async (row, index): Promise<VaultWrite> => {
-      const secret = records.secrets[index];
-      if (!secret) throw new Error("Missing decrypted secret during vault migration.");
-      const encrypted = await encrypt(accountKey, JSON.stringify(secret));
-      return {
-        sql: "UPDATE secrets SET ciphertext = ?, nonce = ? WHERE id = ? AND vault_id = ?",
-        params: [encrypted.ciphertext, encrypted.nonce, row.id, id],
-      };
-    }),
-    ...records.folderRows.map(async (row, index): Promise<VaultWrite> => {
-      const folder = records.folders[index];
-      if (!folder) throw new Error("Missing decrypted folder during vault migration.");
-      const encrypted = await encrypt(accountKey, JSON.stringify(folder));
-      return {
-        sql: "UPDATE folders SET ciphertext = ?, nonce = ? WHERE id = ? AND vault_id = ?",
-        params: [encrypted.ciphertext, encrypted.nonce, row.id, id],
-      };
-    }),
-    ...(records.lockSettingsRow
-      ? [
-          (async (): Promise<VaultWrite> => {
-            const encrypted = JSON.parse(
-              await encryptLockSettings(accountKey, id, records.lockSettings)
-            );
-            return {
-              sql: "UPDATE lock_settings SET ciphertext = ?, nonce = ? WHERE vault_id = ?",
-              params: [encrypted.ciphertext, encrypted.nonce, id],
-            };
-          })(),
-        ]
-      : []),
-  ]);
-  if (authentication) {
-    statements.push({
-      sql: "UPDATE vaults SET authentication = ? WHERE id = ?",
-      params: [authentication, id],
-    });
-  }
-  await database.writeBatch(statements);
 }
 
 export class VaultHandle implements VaultHandleLike {
@@ -644,7 +594,7 @@ export class VaultHandle implements VaultHandleLike {
       throw new Error("The stored Account Encryption Key does not match this unlocked vault.");
     }
     await validateAccountKeyPair(persistedAccountKey, envelope, this.meta);
-    if (envelope.asymmetricKeys?.publicKey !== this.publicKey) {
+    if (envelope.asymmetricKeys.publicKey !== this.publicKey) {
       throw new Error("The stored account key pair does not match this unlocked vault.");
     }
 
@@ -652,7 +602,6 @@ export class VaultHandle implements VaultHandleLike {
     const updatedEnvelope = await rewrapAccountKeyEnvelope(
       oldWrappingKey,
       newWrappingKey,
-      persistedAccountKey,
       envelope,
       this.meta
     );
@@ -742,12 +691,14 @@ export async function unlockEncryptedVault(
 
   const { id: vaultId, salt, iv, createdAt, authentication } = row;
   const meta = { id: vaultId, salt, iv, createdAt };
-  if (!authentication) throw new Error("Unsupported vault: missing vault authentication.");
+  if (!authentication) {
+    throw new Error("Unsupported Password Manager vault format. Keep the vault and backup.");
+  }
   let proof: unknown;
   try {
     proof = JSON.parse(authentication);
   } catch {
-    proof = undefined;
+    throw new Error("Unsupported Password Manager vault format. Keep the vault and backup.");
   }
   const accountKeyEnvelope = parseAccountKeyEnvelope(
     proof && typeof proof === "object"
@@ -756,80 +707,26 @@ export async function unlockEncryptedVault(
     salt,
     meta
   );
+  if (!accountKeyEnvelope) {
+    throw new Error("Unsupported Password Manager vault format. Keep the vault and backup.");
+  }
   const wrappingKey = await deriveKey(password, fromBase64(salt));
   const name = await verifyAuthentication(wrappingKey, meta, authentication);
   let accountKey: CryptoKey;
   let privateKey: CryptoKey;
-  let publicKey: string;
-  let upgradedAuthentication: string | undefined;
-  if (accountKeyEnvelope) {
-    try {
-      accountKey = await unwrapAccountKey(wrappingKey, accountKeyEnvelope, meta);
-      let replacementAsymmetricKeys: AsymmetricKeyEnvelope | undefined;
-      if (accountKeyEnvelope.asymmetricKeys) {
-        privateKey = await validateAccountKeyPair(accountKey, accountKeyEnvelope, meta);
-        publicKey = accountKeyEnvelope.asymmetricKeys.publicKey;
-      } else {
-        const generated = await generateAccountAsymmetricKeyPair(accountKey, meta);
-        replacementAsymmetricKeys = generated.envelope;
-        privateKey = generated.privateKey;
-        publicKey = generated.envelope.publicKey;
-      }
-      if (accountKeyEnvelope.version !== 2 || accountKeyEnvelope.asymmetricKeys === undefined) {
-        const upgradedEnvelope = await rewrapAccountKeyEnvelope(
-          wrappingKey,
-          wrappingKey,
-          accountKey,
-          accountKeyEnvelope,
-          meta,
-          replacementAsymmetricKeys
-        );
-        upgradedAuthentication = await createAuthentication(
-          wrappingKey,
-          meta,
-          name,
-          upgradedEnvelope
-        );
-      }
-    } catch {
-      throw new Error("Wrong password or damaged vault account key envelope.");
-    }
-
-    try {
-      await readVaultRecords(database, vaultId, accountKey);
-    } catch (accountKeyError) {
-      let legacyRecords: PersistedVaultRecords;
-      try {
-        legacyRecords = await readVaultRecords(database, vaultId, wrappingKey);
-      } catch {
-        throw accountKeyError;
-      }
-      await migrateVaultRecords(
-        database,
-        vaultId,
-        accountKey,
-        legacyRecords,
-        upgradedAuthentication
-      );
-      upgradedAuthentication = undefined;
-    }
-  } else {
-    const generated = await generateAccountKeyEnvelope(wrappingKey, meta);
-    accountKey = generated.accountKey;
-    const asymmetric = await generateAccountAsymmetricKeyPair(accountKey, meta);
-    const envelope = { ...generated.envelope, asymmetricKeys: asymmetric.envelope };
-    privateKey = asymmetric.privateKey;
-    publicKey = asymmetric.envelope.publicKey;
-    const legacyRecords = await readVaultRecords(database, vaultId, wrappingKey);
-    const updatedAuthentication = await createAuthentication(wrappingKey, meta, name, envelope);
-    await migrateVaultRecords(database, vaultId, accountKey, legacyRecords, updatedAuthentication);
+  try {
+    accountKey = await unwrapAccountKey(wrappingKey, accountKeyEnvelope, meta);
+    privateKey = await validateAccountKeyPair(accountKey, accountKeyEnvelope, meta);
+    await readVaultRecords(database, vaultId, accountKey);
+  } catch {
+    throw new Error("Wrong password or damaged vault account key envelope.");
   }
-
-  if (upgradedAuthentication) {
-    await database.write("UPDATE vaults SET authentication = ? WHERE id = ?", [
-      upgradedAuthentication,
-      vaultId,
-    ]);
-  }
-  return new VaultHandle(database, meta, name, accountKey, privateKey, publicKey);
+  return new VaultHandle(
+    database,
+    meta,
+    name,
+    accountKey,
+    privateKey,
+    accountKeyEnvelope.asymmetricKeys.publicKey
+  );
 }

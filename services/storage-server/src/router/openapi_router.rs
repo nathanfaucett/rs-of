@@ -17,6 +17,7 @@ use super::resources::{
 };
 use super::routes::health::{__path_health, health};
 use super::routes::version::{__path_version, version};
+use super::selections::{__path_create_selection, __path_delete_selection, __path_list_selections};
 use super::storage_socket::__path_upgrade_socket;
 use of_model::server::storage::residency::{ResidencyMode, ResourceResidency};
 use of_model::server::storage::resources::{
@@ -32,6 +33,9 @@ use of_model::server::storage::resources::{
         execute_sql,
         list_databases,
         list_storage_inventory,
+        create_selection,
+        list_selections,
+        delete_selection,
         get_database,
         get_database_by_creation_key,
         delete_database,
@@ -55,6 +59,8 @@ use of_model::server::storage::resources::{
         StorageInventoryResponse,
         FileSystemResourceResponse,
         FileSystemDetailResponse,
+        of_model::server::storage::selection::Selection,
+        of_model::server::storage::selection::SelectionListResponse,
         ResidencyMode,
         ResourceResidency
     )),
@@ -212,6 +218,8 @@ mod tests {
             "/storage/databases",
             "/storage/databases/{database_id}",
             "/storage/catalog/resources",
+            "/storage/selections",
+            "/storage/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}",
             "/storage/kv/create",
             "/storage/kv",
             "/storage/kv/{id}",
@@ -222,5 +230,9 @@ mod tests {
         ] {
             assert!(document.paths.paths.contains_key(path), "missing {path}");
         }
+        assert!(
+            !document.paths.paths.contains_key("/storage/sql-selections"),
+            "obsolete SQL-specific Selection route remains"
+        );
     }
 }

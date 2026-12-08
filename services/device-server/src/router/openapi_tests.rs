@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{body::Body, http::Request};
 use device_service::HostedControlPlane;
-use device_service::ofdb::DbSelectionPolicyRepo;
+
 use management_service::ManagementService;
 use management_service::ofdb::DbPermissionRepo;
 use management_service::ofdb::DbRoleRepo;
@@ -15,7 +15,7 @@ use crate::router::state::RouterState;
 use crate::router::openapi_router::openapi_router;
 
 #[tokio::test]
-async fn composed_openapi_requires_current_selected_resources_policy() {
+async fn composed_openapi_exposes_installation_device_lifecycle_without_selection() {
     assert_contract(&document().await);
 }
 
@@ -31,7 +31,6 @@ async fn document() -> Value {
             DbPermissionRepo::new(engine.client()),
             DbRoleRepo::new(engine.client()),
         )),
-        Arc::new(DbSelectionPolicyRepo::new(Arc::clone(&engine).client())),
         Arc::new(
             HostedControlPlane::new_with_services(
                 "http://127.0.0.1",
@@ -68,16 +67,17 @@ async fn document() -> Value {
 }
 
 fn assert_contract(document: &Value) {
-    let paths = document["paths"].as_object().expect("complete owner paths");
+    let paths = document["paths"]
+        .as_object()
+        .expect("complete Device paths");
     let operations = paths
         .values()
         .flat_map(|item| item.as_object().expect("path item").values())
         .filter(|operation| operation.get("operationId").is_some())
         .count();
-    assert_eq!(operations, 35, "complete Device operation inventory");
+    assert_eq!(operations, 29, "complete Device operation inventory");
     assert!(paths.contains_key("/openapi.json"));
     for (path, method) in [
-        ("/replication/owner-cleanup", "post"),
         ("/device", "get"),
         ("/devices", "get"),
         ("/devices/endpoints", "get"),
@@ -92,7 +92,8 @@ fn assert_contract(document: &Value) {
         ("/devices/pairings/{device_id}/approve", "post"),
         ("/devices/{id}", "patch"),
         ("/devices/{id}", "delete"),
-        ("/devices/{device_id}/owner", "put"),
+        ("/devices/{device_id}/restriction", "get"),
+        ("/devices/{device_id}/restriction", "put"),
     ] {
         assert!(
             document["paths"][path][method].is_object(),
@@ -105,41 +106,52 @@ fn assert_contract(document: &Value) {
         "https://device.example/device"
     );
 
-    let schema = &document["components"]["schemas"]["SelectedResourcesResponse"];
-    let fields = [
-        "adminAllowed",
-        "deviceId",
-        "endpointId",
-        "ownerSubject",
-        "resources",
-    ];
+    for path in [
+        "/devices/{device_id}/owner",
+        "/devices/{device_id}/selection",
+        "/devices/{device_id}/selection/{application_id}/{kind}/{resource_id}",
+        "/replication/admission",
+        "/replication/devices/{endpoint_id}/selections",
+        "/replication/owner-cleanup",
+        "/replication/selection-snapshots/{endpoint_id}",
+        "/replication/selection-snapshots/{endpoint_id}/admission",
+    ] {
+        assert!(!paths.contains_key(path), "obsolete route {path}");
+    }
+    let schemas = document["components"]["schemas"]
+        .as_object()
+        .expect("Device schemas");
+    for schema in [
+        "DeviceTransferRequest",
+        "OwnerCopyCleanup",
+        "SelectedResource",
+        "SelectedResourcesResponse",
+        "SelectionRequest",
+        "ResourceKind",
+    ] {
+        assert!(!schemas.contains_key(schema), "obsolete schema {schema}");
+    }
+    let identity = &document["components"]["schemas"]["DeviceEndpointIdentity"];
     assert_eq!(
-        schema["properties"]
+        identity["properties"]
             .as_object()
-            .expect("selected resources policy properties")
+            .expect("Device identity properties")
             .keys()
             .map(String::as_str)
             .collect::<Vec<_>>(),
-        [
-            "adminAllowed",
-            "deviceId",
-            "endpointId",
-            "ownerSubject",
-            "pendingCleanup",
-            "resources"
-        ],
+        ["deviceId", "endpointId"]
     );
-    let mut required = schema["required"]
-        .as_array()
-        .expect("required selected resources policy fields")
-        .iter()
-        .map(|field| field.as_str().expect("required field name"))
-        .collect::<Vec<_>>();
-    required.sort_unstable();
-    assert_eq!(required, fields);
-    for field in ["deviceId", "endpointId", "ownerSubject"] {
-        assert_eq!(schema["properties"][field]["type"], "string");
+    assert_eq!(
+        identity["required"],
+        serde_json::json!(["deviceId", "endpointId"])
+    );
+    for schema in ["DeviceInfo", "DeviceEnrollment", "TrustedDevice"] {
+        let properties = document["components"]["schemas"][schema]["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{schema} properties"));
+        assert!(
+            !properties.contains_key("ownerSubject"),
+            "{schema} must not expose User ownership"
+        );
     }
-    assert_eq!(schema["properties"]["adminAllowed"]["type"], "boolean");
-    assert_eq!(schema["properties"]["resources"]["type"], "array");
 }

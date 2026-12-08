@@ -3,8 +3,7 @@ use std::{io, path::Path, sync::Arc};
 use axum::{Router, http::HeaderValue};
 use db::EmbeddedDatabase;
 use device_service::{
-    DeviceIdentity, DeviceRepo, HostedControlPlane, ReplicaStorage,
-    ofdb::{DbDeviceRepo, DbSelectionPolicyRepo},
+    DeviceIdentity, DeviceRepo, HostedControlPlane, ReplicaStorage, ofdb::DbDeviceRepo,
 };
 use idp_service::setup_credentials::SetupRelationship;
 use of_model::id::Id;
@@ -69,7 +68,7 @@ impl NodeRuntime {
         password: Option<&str>,
         cancelled: &CancellationToken,
         shutdown: &CancellationToken,
-    ) -> io::Result<Router> {
+    ) -> io::Result<(Router, storage_server::StorageRuntime)> {
         let replica_root = self
             .replica_storage
             .prepare(password.is_some() && record.device.is_none())?;
@@ -77,6 +76,15 @@ impl NodeRuntime {
         let device_base = format!("{}/device", self.base);
         let storage_base = format!("{}/storage", self.base);
         let engine = self.database.client();
+        idp_service::ofdb::up(&engine)
+            .await
+            .map_err(io::Error::other)?;
+        management_service::ofdb::up(&engine)
+            .await
+            .map_err(io::Error::other)?;
+        device_service::ofdb::schema::up(&self.database.database)
+            .await
+            .map_err(io::Error::other)?;
         let secret = iroh::SecretKey::from_bytes(&record.endpoint);
         let endpoint = secret.public();
         let evaluator = 0;
@@ -146,7 +154,6 @@ impl NodeRuntime {
                 device_server::provision_initial_device(
                     engine.clone(),
                     record.device,
-                    record.user,
                     &endpoint.to_string(),
                     "My Node",
                 )
@@ -159,25 +166,18 @@ impl NodeRuntime {
             .map_err(io::Error::other)?
             .filter(|device| Some(device.id) == record.device)
             .ok_or_else(|| io::Error::other("approved Node Device is missing"))?;
-        let policies = DbSelectionPolicyRepo::new(engine.clone());
-        if policies
-            .local_cleanup_pending(device.id)
-            .await
-            .map_err(io::Error::other)?
-            || !policies
-                .get(device.id, &device.owner_subject, Id::nil())
-                .await
-                .map_err(io::Error::other)?
-                .is_some_and(|policy| policy.admin_allowed)
-        {
-            return Err(io::Error::other("Node Device policy is unavailable"));
+        if !device.admin_allowed {
+            return Err(io::Error::other("Node Device administration is restricted"));
         }
 
-        let network = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .secret_key(secret.clone())
-            .bind()
-            .await
-            .map_err(io::Error::other)?;
+        let server = iroh_chain::Server::bind_with_secret_key(
+            iroh::endpoint::presets::Minimal,
+            secret.clone(),
+            iroh_chain::EndpointIdStore::new(),
+        )
+        .await
+        .map_err(io::Error::other)?;
+        let network = server.endpoint().clone();
         let plane = Arc::new(
             HostedControlPlane::new_with_services(&idp_base, &storage_base, &idp_base)
                 .and_then(|plane| {
@@ -242,15 +242,16 @@ impl NodeRuntime {
                 .map_err(io::Error::other)?
                 .with_http_client(self.client.clone()),
             );
-        let storage = storage_server::build_shared_http_runtime(
+        let mut storage = storage_server::build_shared_http_runtime_with_server(
             storage,
             Path::new(&self.root),
             replica_root,
             "/storage",
-            endpoint,
             &self.database,
+            server,
             shutdown.child_token(),
         )?;
+        storage.set_policy_changes(self.database.database.sync_changes()?);
         let ui = server_common::setup_origin(&self.ui)?;
         let pm = server_common::setup_origin(&self.pm)?;
         let cors = |origins: Vec<HeaderValue>| {
@@ -260,15 +261,14 @@ impl NodeRuntime {
                 .allow_headers(Any)
                 .allow_private_network(true)
         };
-        Ok(compose_router(
-            idp.layer(cors(vec![ui.clone(), pm.clone()])),
-            management.layer(cors(vec![ui.clone()])),
-            device.layer(cors(vec![ui.clone()])),
-            storage.router().layer(cors(vec![ui, pm])),
+        Ok((
+            compose_router(
+                idp.layer(cors(vec![ui.clone(), pm.clone()])),
+                management.layer(cors(vec![ui.clone()])),
+                device.layer(cors(vec![ui.clone()])),
+                storage.router().layer(cors(vec![ui, pm])),
+            ),
+            storage,
         ))
     }
 }
-
-#[cfg(test)]
-#[path = "node_publish_tests.rs"]
-mod publish_tests;

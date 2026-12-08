@@ -1,0 +1,179 @@
+CREATE TABLE IF NOT EXISTS users (
+    id UUID NOT NULL,
+    handle TEXT,
+    name TEXT,
+    given_name TEXT,
+    family_name TEXT,
+    middle_name TEXT,
+    nickname TEXT,
+    profile TEXT,
+    picture TEXT,
+    website TEXT,
+    sex INTEGER,
+    birthdate TEXT,
+    zoneinfo TEXT,
+    locale TEXT,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER,
+    mfa_totp_secret TEXT,
+    mfa_webauthn_credentials TEXT,
+    blocked INTEGER NOT NULL DEFAULT 0,
+    blocked_at INTEGER,
+    blocked_by UUID,
+    PRIMARY KEY (id, created_at)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS users_id ON users (id);
+CREATE UNIQUE INDEX IF NOT EXISTS users_handle ON users (handle);
+
+CREATE TABLE IF NOT EXISTS user_emails (
+    id UUID PRIMARY KEY,
+    user_id UUID,
+    email TEXT,
+    verified INTEGER,
+    primary_email INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS user_emails_user_email ON user_emails (user_id, email);
+
+CREATE TABLE IF NOT EXISTS user_phone_numbers (
+    id UUID PRIMARY KEY,
+    user_id UUID,
+    phone_number TEXT,
+    verified INTEGER,
+    primary_phone INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS user_phone_numbers_user_phone ON user_phone_numbers (user_id, phone_number);
+
+CREATE TABLE IF NOT EXISTS local_user_password_verifiers (
+    user_id TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS keys (
+    id UUID PRIMARY KEY,
+    parent_id UUID,
+    entity_type INTEGER,
+    entity_id UUID,
+    derivation_path TEXT,
+    derivation_index INTEGER NOT NULL,
+    hardened INTEGER,
+    name TEXT,
+    revoked_at INTEGER,
+    expires_at INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER,
+    public_jwk TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS keys_derivation_path ON keys (derivation_path);
+CREATE UNIQUE INDEX IF NOT EXISTS keys_parent_derivation_index ON keys (parent_id, derivation_index);
+
+CREATE TABLE IF NOT EXISTS applications (
+    id UUID PRIMARY KEY,
+    name TEXT,
+    uri TEXT,
+    description TEXT,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS applications_uri ON applications (uri);
+
+CREATE TABLE IF NOT EXISTS clients (
+    id UUID PRIMARY KEY,
+    application_id UUID,
+    client_id TEXT,
+    secret_revision UUID,
+    client_id_issued_at INTEGER,
+    client_secret_expires_at INTEGER,
+    client_name TEXT,
+    client_uri TEXT,
+    redirect_uris TEXT,
+    client_type INTEGER,
+    profile INTEGER,
+    token_endpoint_auth_method INTEGER,
+    allowed_grant_types TEXT,
+    response_types TEXT,
+    allowed_scopes TEXT,
+    allowed_audiences TEXT,
+    logo_uri TEXT,
+    contacts TEXT,
+    terms_of_service_uri TEXT,
+    policy_uri TEXT,
+    software_statement TEXT,
+    software_id TEXT,
+    software_version TEXT,
+    revoked_at INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS clients_client_id ON clients (client_id);
+
+CREATE TABLE IF NOT EXISTS local_client_secret_verifiers (
+    id UUID PRIMARY KEY,
+    client_id UUID NOT NULL,
+    secret_revision UUID NOT NULL,
+    secret_hash TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS local_client_secret_verifiers_client_id ON local_client_secret_verifiers (client_id);
+
+CREATE TABLE IF NOT EXISTS oauth2_authorization_codes (
+    id UUID PRIMARY KEY,
+    code_hash TEXT,
+    client_id TEXT,
+    user_id UUID,
+    key_id UUID,
+    redirect_uri TEXT,
+    scopes TEXT,
+    resource TEXT,
+    authorization_details TEXT,
+    code_challenge TEXT,
+    code_challenge_method INTEGER,
+    nonce TEXT,
+    expires_at INTEGER,
+    consumed_at INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS oauth2_authorization_codes_code_hash ON oauth2_authorization_codes (code_hash);
+
+CREATE TABLE IF NOT EXISTS oauth2_user_consents (
+    id UUID PRIMARY KEY,
+    user_id UUID,
+    client_id TEXT,
+    redirect_uri TEXT,
+    scope TEXT,
+    authorization_details TEXT,
+    revoked_at INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS oauth2_user_consents_user_client_redirect_scope ON oauth2_user_consents (user_id, client_id, redirect_uri, scope);
+
+CREATE TABLE IF NOT EXISTS oauth2_refresh_tokens (
+    id UUID PRIMARY KEY,
+    token_hash TEXT,
+    client_id UUID,
+    user_id UUID,
+    scopes TEXT,
+    resource TEXT,
+    authorization_details TEXT,
+    expires_at INTEGER,
+    consumed_at INTEGER,
+    revoked_at INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS oauth2_refresh_tokens_token_hash ON oauth2_refresh_tokens (token_hash);
+
+CREATE TABLE IF NOT EXISTS issuer_keys (
+    id UUID PRIMARY KEY,
+    issuer TEXT NOT NULL,
+    active_issuer TEXT,
+    key_id UUID NOT NULL,
+    public_jwk TEXT NOT NULL,
+    expires_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS issuer_keys_key_id ON issuer_keys (key_id);
+CREATE UNIQUE INDEX IF NOT EXISTS issuer_keys_active ON issuer_keys (active_issuer);

@@ -1,13 +1,6 @@
+use crate::support::native::{Fixture, Gate, assert_no_response, response, send};
 use of_model::contract::authorization_details::StorageAuthorizationAction;
 use of_model::storage::contract::{StorageRequest, StorageResponse};
-use tokio_util::sync::CancellationToken;
-
-use crate::support::native::{
-    Fixture, Gate, Listener, StorageNamespace, assert_no_response, registration, response, send,
-};
-
-#[path = "native_api_qualification_tests.rs"]
-mod qualification_tests;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_owner_cutover_captures_initial_secrets_and_reuses_reopened_owner() {

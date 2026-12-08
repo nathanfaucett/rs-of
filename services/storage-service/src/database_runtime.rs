@@ -15,7 +15,7 @@ use of_model::{
     },
 };
 use ofdb_kv::{Client as KvClient, Database as KvDatabase, Value as KvValue};
-use ofdb_sql::{Client as SqlClient, Database, SharedDatabase as SqlSharedDatabase};
+use ofdb_sql::{Client as SqlClient, Database, SharedHost as SqlSharedHost};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::{
@@ -23,6 +23,7 @@ use crate::{
     local_copy::{CopyScope, LocalCopyPolicy},
     persistence::{error, run},
     replica_root::ReplicaRoot,
+    selection_catalog::SelectionCatalog,
 };
 
 type DatabaseKey = (String, Id, DatabaseId);
@@ -33,6 +34,7 @@ pub struct DatabaseRuntime {
     kv_copies: KvClient,
     catalog: DatabaseCatalog,
     kv_catalog: DatabaseCatalog,
+    selections: SelectionCatalog,
     kv_local_copies: LocalCopyPolicy,
     local_copies: LocalCopyPolicy,
     open: Mutex<BTreeMap<DatabaseKey, Arc<Database>>>,
@@ -57,6 +59,7 @@ impl DatabaseRuntime {
     pub fn new(control_root: PathBuf, replica_root: PathBuf) -> io::Result<Self> {
         let replica_root = ReplicaRoot::open(&replica_root)?;
         let catalog = DatabaseCatalog::new(control_root.clone())?;
+        let selections = SelectionCatalog::new(control_root.join("selection-catalog.redb"))?;
         let local_copies = LocalCopyPolicy::new(control_root.join("database-local-copies.json"));
         let kv_copies = KvDatabase::open(control_root.join("database-kv-copies.redb"))
             .map_err(error)?
@@ -65,6 +68,7 @@ impl DatabaseRuntime {
             root: replica_root,
             kv_catalog: catalog.kv(),
             catalog,
+            selections,
             kv_local_copies: LocalCopyPolicy::with_store(kv_copies.clone()),
             kv_copies,
             local_copies,
@@ -86,7 +90,7 @@ impl DatabaseRuntime {
         reason = "preserve the shared-control constructor API"
     )]
     pub fn with_shared_control(
-        storage: SqlSharedDatabase,
+        storage: SqlSharedHost,
         client: SqlClient,
         replica_root: PathBuf,
     ) -> io::Result<Self> {
@@ -95,12 +99,14 @@ impl DatabaseRuntime {
             KvDatabase::open_shared(&storage, "storage-database-copy-policy").map_err(error)?;
         let kv_policy =
             KvDatabase::open_shared(&storage, "storage-kv-copy-policy").map_err(error)?;
-        let catalog = DatabaseCatalog::with_client(client);
+        let catalog = DatabaseCatalog::with_client(client.clone())?;
+        let selections = SelectionCatalog::with_client(client)?;
         Ok(Self {
             root: replica_root,
             kv_copies: kv_policy.client(),
             kv_catalog: catalog.kv(),
             catalog,
+            selections,
             kv_local_copies: LocalCopyPolicy::with_store(kv_policy.client()),
             local_copies: LocalCopyPolicy::with_store(policy.client()),
             open: Mutex::new(BTreeMap::new()),
@@ -127,6 +133,10 @@ impl DatabaseRuntime {
         self.changes.subscribe()
     }
 
+    pub fn selections(&self) -> &SelectionCatalog {
+        &self.selections
+    }
+
     /// Creates and opens a database Resource.
     ///
     /// # Errors
@@ -145,7 +155,6 @@ impl DatabaseRuntime {
             .open
             .lock()
             .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
-        self.local_copies.require_owner(scope.user_sub())?;
         self.root.require_available()?;
         let resource = self.catalog.create(scope, name)?;
         let database = self.copy_path(scope, resource.id).and_then(|path| {
@@ -183,7 +192,6 @@ impl DatabaseRuntime {
             .open
             .lock()
             .map_err(|_error| io::Error::other("runtime lock poisoned"))?;
-        self.local_copies.require_owner(scope.user_sub())?;
         self.root.require_available()?;
         let (resource, initializing) = self.catalog.reserve(scope, key, name)?;
         self.require_local_copy(scope, resource.id)?;
@@ -479,54 +487,6 @@ impl DatabaseRuntime {
         self.local_copies.complete(scope, id)
     }
 
-    /// Permits new local copies for an owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the local copy policy cannot be updated.
-    pub fn activate_owner(&self, owner: &str) -> io::Result<()> {
-        self.local_copies.set_owner_retired(owner, false)?;
-        self.kv_local_copies.set_owner_retired(owner, false)
-    }
-
-    /// Retires and removes all managed local database copies for an owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if owner retirement or any copy removal fails.
-    pub async fn remove_owner_copies(&self, owner: &str) -> io::Result<()> {
-        let (resources, kv_resources) = {
-            let _open = self
-                .open
-                .lock()
-                .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
-            let _kv = self
-                .kv_open
-                .lock()
-                .map_err(|_error| io::Error::other("database KV runtime lock poisoned"))?;
-            self.local_copies.set_owner_retired(owner, true)?;
-            self.kv_local_copies.set_owner_retired(owner, true)?;
-            (
-                self.catalog.owner_resources(owner)?,
-                self.kv_catalog.owner_resources(owner)?,
-            )
-        };
-        let mut result = Ok(());
-        for (app, id) in resources {
-            let removal = self
-                .remove_local_copy(&CopyScope(owner.to_owned(), app), id)
-                .await;
-            result = result.and(removal);
-        }
-        for (app, id) in kv_resources {
-            let removal = self
-                .remove_kv_local_copy(&CopyScope(owner.to_owned(), app), id)
-                .await;
-            result = result.and(removal);
-        }
-        result
-    }
-
     fn register_selected(&self, scope: &impl StorageNamespace, id: DatabaseId) -> io::Result<bool> {
         if self.catalog.lifecycle(scope, id)?.is_none() {
             self.local_copies.set_sql_initializing(scope, id, true)?;
@@ -596,7 +556,6 @@ impl DatabaseRuntime {
         name: Option<String>,
     ) -> io::Result<(DatabaseResource, Arc<KvDatabase>)> {
         let mut open = self.lock_kv()?;
-        self.kv_local_copies.require_owner(scope.user_sub())?;
         self.root.require_available()?;
         let resource = self.kv_catalog.create(scope, name)?;
         match self.open_kv_copy(scope, resource.id, &mut open, true) {
@@ -1095,7 +1054,7 @@ fn create_replica_parent(root: &Path, path: &Path) -> io::Result<()> {
 mod tests {
     use std::{env, fs, io, path::Path, process, slice, time::Duration};
 
-    use db::{adapters::EmbeddedDatabase, ofdb::up};
+    use db::adapters::EmbeddedDatabase;
     use of_model::{
         id::Id,
         storage::{database_resource::DatabaseResource, namespace::StorageNamespace},
@@ -1305,8 +1264,8 @@ mod tests {
             subject: "owner",
             application: Id::now_v7(),
         };
-        up(&left.client()).await.expect("left schema");
-        let left_catalog = DatabaseCatalog::with_client(left.client());
+        let left_catalog =
+            DatabaseCatalog::with_client(left.client()).expect("left Storage catalog");
         let (resource, pending) = left_catalog
             .reserve(&scope, "same-key", Some("left".into()))
             .expect("reserve independently on left");
@@ -1319,8 +1278,8 @@ mod tests {
 
         // The later independent creation has the greater Logical Row ID.
         sleep(Duration::from_millis(2)).await;
-        up(&right.client()).await.expect("right schema");
-        let right_catalog = DatabaseCatalog::with_client(right.client());
+        let right_catalog =
+            DatabaseCatalog::with_client(right.client()).expect("right Storage catalog");
         let (resource, pending) = right_catalog
             .reserve(&scope, "same-key", Some("right".into()))
             .expect("reserve independently on right");
@@ -1365,8 +1324,8 @@ mod tests {
             application: Id::now_v7(),
         };
         let id = Id::now_v7();
-        up(&source.client()).await.expect("source schema");
-        let source_catalog = DatabaseCatalog::with_client(source.client());
+        let source_catalog =
+            DatabaseCatalog::with_client(source.client()).expect("source Storage catalog");
         source_catalog
             .apply_tombstone(&scope, id)
             .expect("learn deletion without registration");
@@ -1374,15 +1333,16 @@ mod tests {
             .import_history(source.export_history().await.expect("deletion history"))
             .await
             .expect("receive deletion before registration");
-        let receiver_catalog = DatabaseCatalog::with_client(receiver.client());
+        let receiver_catalog =
+            DatabaseCatalog::with_client(receiver.client()).expect("receiver Storage catalog");
         assert!(
             !receiver_catalog
                 .register_selected(&scope, id)
                 .expect("deny local registration")
         );
 
-        up(&late.client()).await.expect("late schema");
-        let late_catalog = DatabaseCatalog::with_client(late.client());
+        let late_catalog =
+            DatabaseCatalog::with_client(late.client()).expect("late Storage catalog");
         assert!(
             late_catalog
                 .register_selected(&scope, id)
@@ -1589,7 +1549,8 @@ mod tests {
         peer.import_history(history)
             .await
             .expect("replicate catalog rows");
-        let peer_catalog = DatabaseCatalog::with_client(peer.client());
+        let peer_catalog =
+            DatabaseCatalog::with_client(peer.client()).expect("peer Storage catalog");
         assert_eq!(
             peer_catalog.list(&scope).expect("replicated Resource"),
             slice::from_ref(&resource)
@@ -1649,6 +1610,11 @@ mod tests {
         };
         let replica_root = root.with_extension("replicas");
         let database = EmbeddedDatabase::open(&root).await.expect("host database");
+        database
+            .client()
+            .execute_sql("CREATE TABLE control_probe (id UUID PRIMARY KEY)", None)
+            .await
+            .expect("explicit control schema");
         let runtime = shared_runtime(&database, &replica_root);
         let (resource, sql) = runtime
             .create(&scope, Some("saved".into()))
@@ -1721,9 +1687,10 @@ mod tests {
         kv.client().get("saved").await.unwrap_err();
         database
             .client()
-            .execute_sql("SELECT * FROM users", None)
+            .execute_sql("SELECT * FROM control_probe", None)
             .await
             .expect("control plane survives retirement");
+
         assert!(root.join("unified.redb").is_file());
         assert_eq!(fs::read_dir(&root).expect("single file layout").count(), 1);
         assert!(replica_root.join("databases").is_dir());
@@ -1836,79 +1803,6 @@ mod tests {
             );
             drop(runtime);
             drop(source);
-            fs::remove_dir_all(root).expect("remove fixture");
-        }
-    }
-
-    #[tokio::test]
-    async fn owner_cleanup_retires_interrupted_initialization_after_restart() {
-        for content in ["staging", "published", "corrupt-published"] {
-            let root = env::temp_dir().join(format!("initializing-cleanup-{}", Id::now_v7()));
-            let scope = Scope {
-                subject: "owner",
-                application: Id::now_v7(),
-            };
-            let runtime = standalone_runtime(&root);
-            let (resource, initializing) = runtime
-                .catalog
-                .reserve(&scope, "interrupted", None)
-                .expect("durable creation intent");
-            assert!(initializing);
-            let path = super::database_path(&root.join("replicas"), &scope, resource.id)
-                .expect("content path");
-            fs::create_dir_all(path.parent().expect("content directory"))
-                .expect("interrupted initialization creates its content directory");
-            let stage = path.with_extension("initializing.redb");
-            fs::write(&stage, b"interrupted staging bytes").expect("interrupted staging");
-            if content == "published" {
-                drop(Database::open(&path).expect("published but not acknowledged"));
-            } else if content == "corrupt-published" {
-                fs::write(&path, b"interrupted published bytes")
-                    .expect("corrupt unacknowledged content");
-            }
-            assert!(
-                runtime
-                    .open_selected(&scope, resource.id)
-                    .expect("not publicly ready")
-                    .is_none()
-            );
-            assert!(
-                runtime
-                    .get(&scope, resource.id)
-                    .expect("public lookup")
-                    .is_none()
-            );
-            drop(runtime);
-            let runtime = standalone_runtime(&root);
-            runtime
-                .remove_owner_copies("owner")
-                .await
-                .expect("retire initializing intent");
-            assert!(!path.exists());
-            assert!(!stage.exists());
-            runtime.ensure(&scope, "interrupted", None).unwrap_err();
-            drop(runtime);
-            let runtime = standalone_runtime(&root);
-            runtime
-                .remove_owner_copies("owner")
-                .await
-                .expect("idempotent cleanup retry");
-            runtime
-                .reconcile_selected_copies(&[])
-                .await
-                .expect("no permanently pending cleanup");
-            runtime.activate_owner("owner").expect("owner reactivation");
-            assert!(
-                runtime.ensure(&scope, "interrupted", None).is_err(),
-                "per-resource retirement survives owner activation"
-            );
-            assert!(
-                runtime
-                    .get(&scope, resource.id)
-                    .expect("still not ready")
-                    .is_none()
-            );
-            drop(runtime);
             fs::remove_dir_all(root).expect("remove fixture");
         }
     }
@@ -2050,55 +1944,6 @@ mod tests {
         );
         drop(restarted);
         fs::remove_dir_all(root).expect("remove fixture");
-    }
-
-    #[tokio::test]
-    async fn transfer_cleanup_covers_created_copies_but_preserves_other_owner() {
-        let root = env::temp_dir().join(format!("owner-cleanup-{}", Id::now_v7()));
-        let scope = Scope {
-            subject: "old",
-            application: Id::now_v7(),
-        };
-        let other = Scope {
-            subject: "other",
-            application: scope.application,
-        };
-        let runtime = standalone_runtime(&root);
-        let (old, old_handle) = runtime
-            .create(&scope, None)
-            .expect("created unselected old-owner copy");
-        let (unrelated, other_handle) = runtime.create(&other, None).expect("other owner copy");
-        runtime
-            .remove_owner_copies("old")
-            .await
-            .expect("all covered old-owner copies retired");
-        runtime.open(&scope, old.id).unwrap_err();
-        old_handle
-            .client()
-            .translate_and_execute("CREATE TABLE denied (id UUID PRIMARY KEY)", &SqlTranslator)
-            .await
-            .unwrap_err();
-        assert!(
-            runtime
-                .open(&other, unrelated.id)
-                .expect("other owner survives")
-                .is_some()
-        );
-        assert_eq!(runtime.list(&scope).expect("catalog preserved"), vec![old]);
-        assert!(
-            runtime.create(&scope, None).is_err(),
-            "learned old-owner fence denies new catalog admission"
-        );
-        drop(runtime);
-        let restarted = standalone_runtime(&root);
-        assert!(
-            restarted.create(&scope, None).is_err(),
-            "owner fence survives restart"
-        );
-        drop(restarted);
-        drop(old_handle);
-        drop(other_handle);
-        fs::remove_dir_all(root).expect("cleanup fixture");
     }
 
     #[tokio::test]

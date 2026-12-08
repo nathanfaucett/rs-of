@@ -40,4 +40,4 @@ Only the issuer can consume grants or issue replacements. A relying Node can con
 
 ## Current migration boundary
 
-Current code and generated contracts still contain legacy single-User Device owner/transfer terminology and behavior. The target removes that model in favor of Installation-level Devices that may hold authorized replicas for multiple Users and Applications. Do not treat existing legacy flows as evidence that the target model is implemented.
+Current Device contracts use Installation-level records without User ownership or transfer. Storage-owned Resource Selection is pending, so the ability to place shared Resource replicas on Devices is not qualified.

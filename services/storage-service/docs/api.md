@@ -12,7 +12,7 @@ Resource deletion creates a Tombstone and removes local runtime/catalog availabi
 
 ## Explicit database creation
 
-Database HTTP requests use the verified User/Application namespace, not serving Device ownership or Selection. Database ensure is explicit creation or reopen; authentication and metadata reads do not provision a database. A stable creation key identifies a logical Resource within the verified subject/Application namespace. Retrying the same key converges on the same derived Resource identity; changing it deliberately selects a different identity.
+Database HTTP requests use the verified User/Application namespace; they do not derive it from the serving Device or its Selection. Database ensure is explicit creation or reopen; authentication and metadata reads do not provision a database. A stable creation key identifies a logical Resource within the verified subject/Application namespace. Retrying the same key converges on the same derived Resource identity; changing it deliberately selects a different identity.
 
 The current identity derivation uses UUIDv5 over the verified subject, canonical Application ID, and creation key. A read-only creation-key lookup returns only an existing live Resource in that namespace. An initializing Resource is unavailable, not absent. The lookup does not open or create a copy. Names remain non-unique labels. Disconnected Nodes can derive the same identity without global create serialization or globally ordered writes.
 
@@ -28,8 +28,8 @@ Current wire bounds include a 256 KiB request body, 1–32 statements, 16 KiB SQ
 
 Authorization and namespace are rechecked around transaction admission and response publication without holding an owner transaction across identity or network calls. Denial after commit can suppress the response but cannot undo committed work. Client timeout or cancellation after send is not proof of rollback; reconcile before retrying.
 
-## Device target and current legacy behavior
+## Device target and current behavior
 
 The target Device context owns Device records and configuration. Management only authorizes administration. Selection maps a Resource to an Installation-level Device and can serve multiple permitted User/Application namespaces on that Device.
 
-Current contracts and implementation still include single-User Device owner/transfer behavior and legacy cleanup. These are not the target model and do not prove migration is complete. Device revocation never transfers Resource ownership or remotely erases copies. See [Storage design](design.md).
+Current Device contracts have no User owner, transfer, cleanup, or Device-owned Selection behavior. Storage owns SQL, KV, and filesystem Selection through its generated API and clients. It checks Management permission, approved Device configuration, and the exact User/Application/Resource-kind/Resource-ID tuple independently. Callers use the generated kind-tagged contract, with no legacy alias. SQL and KV Selection state remains in separate tables; filesystem Selection uses a third table, so existing Selection state needs no data migration. The Management app shows desired Selection separately from Resource access, local Residency, and Replica readiness. Focused acceptance covers connected-peer filesystem metadata exchange under current Storage Selection; broader filesystem synchronization and readiness reporting are not qualified. Device revocation never transfers Resource ownership or remotely erases copies. See [Storage design](design.md).

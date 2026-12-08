@@ -1,9 +1,9 @@
 use core::fmt::{self, Display};
 
 use super::insert::{generated_id, generated_insert};
+use crate::ofdb::validators::{SecurityRow, SecurityTable, allows_authorization};
 use crate::repo::{KeyRepo, RepoError, RepoResult};
 use chrono::{DateTime, Utc};
-use db::ofdb::validators::{SecurityRow, SecurityTable, allows_authorization};
 use of_model::id::Id;
 use of_model::idp::contract::entity_type::EntityType;
 use of_model::idp::contract::jwk_public::JwkPublic;
@@ -502,7 +502,7 @@ fn select(predicate: Option<QueryExpr>) -> Query {
 mod tests {
     use std::sync::Arc;
 
-    use db::ofdb::up;
+    use crate::ofdb::up;
 
     use super::*;
 

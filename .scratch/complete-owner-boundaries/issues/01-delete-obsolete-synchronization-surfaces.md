@@ -5,11 +5,18 @@
 **Blocked by:** None (can start immediately).
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
-- [ ] Obsolete crates, commands, exports, methods, adapters, tests, and documentation are deleted rather than deprecated or feature-flagged.
-- [ ] No exported synchronization method returns success without performing work.
-- [ ] No placeholder synchronization backend remains presented as a supported API.
-- [ ] Native host IPC remains limited to lifecycle, verified local HTTPS, protected setup, trust consent, reset, and protected maintenance.
-- [ ] Password Manager and the management application build against the retained supported clients.
-- [ ] Manifests, generated declarations, lockfiles, and build scripts contain no dependencies made obsolete by the deletions.
-- [ ] Focused application and package checks pass; broader product qualification remains explicitly assigned to later tickets.
+- [x] Obsolete crates, commands, exports, methods, adapters, tests, and documentation are deleted rather than deprecated or feature-flagged.
+- [x] No exported synchronization method returns success without performing work.
+- [x] No placeholder synchronization backend remains presented as a supported API.
+- [x] Native host IPC remains limited to lifecycle, verified local HTTPS, protected setup, trust consent, reset, and protected maintenance.
+- [x] Password Manager and the management application build against the retained supported clients.
+- [x] Manifests, generated declarations, lockfiles, and build scripts contain no dependencies made obsolete by the deletions.
+- [x] Focused application and package checks pass; broader product qualification remains explicitly assigned to later tickets.
+
+## Comments
+
+- Resolution: deleted the unused Rust SDK, inactive Tauri source, legacy SQL handle/create/open methods, and placeholder collection sync adapter. Kept the Application SDK, SQL facade, Storage runtime, and native lifecycle IPC. Updated architecture guidance.
+- Checks passed: `pnpm frontend:prepare`, `pnpm sdk:build`; storage-client test/check/build (42 tests); storage-db-collection test/check/build/lint (50); SDK test/check/build (126); app test/build (60); Password Manager check/test/build (133) and isolated authentication tests (3).
+- Follow-up: Biome formatting on the changed Storage Client source resolved its lint failure. Storage Client check, 42 tests, build, and lint passed. Rebuilding IdP client declarations also resolved the app type errors; app check passed with 0 errors and 0 warnings. Acceptance 7 is complete. Full sync/system qualification remains assigned to later tickets.

@@ -79,6 +79,7 @@ of-model = { path = "../model", default-features = false, features = [
     "std",
 ] }
 iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
+iroh-chain = { path = "../../net/iroh-chain", default-features = false }
 
 # Serialization
 serde = { version = "1.0", default-features = false, features = [

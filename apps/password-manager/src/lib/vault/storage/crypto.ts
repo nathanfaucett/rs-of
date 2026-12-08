@@ -6,7 +6,6 @@ export interface VaultMeta {
 }
 
 export const PBKDF2_ITERATIONS = 600_000;
-export const LEGACY_ACCOUNT_KEY_ENVELOPE_VERSION = 1;
 export const ACCOUNT_KEY_ENVELOPE_VERSION = 2;
 
 export interface AsymmetricKeyEnvelope {
@@ -18,8 +17,8 @@ export interface AsymmetricKeyEnvelope {
 }
 
 export interface AccountKeyEnvelope {
-  version: typeof LEGACY_ACCOUNT_KEY_ENVELOPE_VERSION | typeof ACCOUNT_KEY_ENVELOPE_VERSION;
-  context?: VaultMeta;
+  version: typeof ACCOUNT_KEY_ENVELOPE_VERSION;
+  context: VaultMeta;
   kdf: {
     algorithm: "PBKDF2-SHA-512";
     iterations: typeof PBKDF2_ITERATIONS;
@@ -29,7 +28,7 @@ export interface AccountKeyEnvelope {
     ciphertext: string;
     nonce: string;
   };
-  asymmetricKeys?: AsymmetricKeyEnvelope;
+  asymmetricKeys: AsymmetricKeyEnvelope;
 }
 
 export function accountKeyAdditionalData(context: VaultMeta): Uint8Array<ArrayBuffer> {
@@ -110,7 +109,7 @@ export async function deriveKey(password: string, salt: ArrayBuffer): Promise<Cr
 export async function generateAccountKeyEnvelope(
   wrappingKey: CryptoKey,
   context: VaultMeta
-): Promise<{ accountKey: CryptoKey; envelope: AccountKeyEnvelope }> {
+): Promise<{ accountKey: CryptoKey; envelope: Omit<AccountKeyEnvelope, "asymmetricKeys"> }> {
   const rawAccountKey = crypto.getRandomValues(new Uint8Array(32));
   try {
     const accountKey = await crypto.subtle.importKey(
@@ -193,61 +192,27 @@ export async function generateAccountAsymmetricKeyPair(
 async function decryptPrivateKeyBytes(
   accountKey: CryptoKey,
   envelope: AsymmetricKeyEnvelope,
-  context: VaultMeta | undefined,
-  version: AccountKeyEnvelope["version"]
+  context: VaultMeta
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const algorithm = {
-    name: "AES-GCM",
-    iv: fromBase64(envelope.encryptedPrivateKey.nonce),
-  };
-  if (version === ACCOUNT_KEY_ENVELOPE_VERSION) {
-    if (!context) throw new Error("Missing Password Manager account key context.");
-    return new Uint8Array(
-      await crypto.subtle.decrypt(
-        {
-          ...algorithm,
-          additionalData: accountPrivateKeyAdditionalData(context, envelope.publicKey),
-        },
-        accountKey,
-        fromBase64(envelope.encryptedPrivateKey.ciphertext)
-      )
-    );
-  }
   return new Uint8Array(
     await crypto.subtle.decrypt(
-      algorithm,
+      {
+        name: "AES-GCM",
+        iv: fromBase64(envelope.encryptedPrivateKey.nonce),
+        additionalData: accountPrivateKeyAdditionalData(context, envelope.publicKey),
+      },
       accountKey,
       fromBase64(envelope.encryptedPrivateKey.ciphertext)
     )
   );
 }
 
-async function encryptPrivateKeyBytes(
-  accountKey: CryptoKey,
-  pkcs8: Uint8Array<ArrayBuffer>,
-  context: VaultMeta,
-  publicKey: string
-): Promise<AsymmetricKeyEnvelope["encryptedPrivateKey"]> {
-  const nonce = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt(
-    {
-      name: "AES-GCM",
-      iv: nonce,
-      additionalData: accountPrivateKeyAdditionalData(context, publicKey),
-    },
-    accountKey,
-    pkcs8
-  );
-  return { ciphertext: toBase64(ciphertext), nonce: toBase64(nonce) };
-}
-
 export async function unwrapAccountPrivateKey(
   accountKey: CryptoKey,
   envelope: AsymmetricKeyEnvelope,
-  context: VaultMeta | undefined,
-  version: AccountKeyEnvelope["version"]
+  context: VaultMeta
 ): Promise<CryptoKey> {
-  const pkcs8 = await decryptPrivateKeyBytes(accountKey, envelope, context, version);
+  const pkcs8 = await decryptPrivateKeyBytes(accountKey, envelope, context);
   try {
     return await crypto.subtle.importKey(
       "pkcs8",
@@ -263,7 +228,7 @@ export async function unwrapAccountPrivateKey(
 
 export async function validateAccountKeyEnvelope(envelope: AccountKeyEnvelope): Promise<void> {
   const parsed = parseAccountKeyEnvelope(envelope, envelope.kdf.salt);
-  if (!parsed?.asymmetricKeys) return;
+  if (!parsed) throw new Error("Invalid Password Manager account key envelope.");
   try {
     const publicKey = await crypto.subtle.importKey(
       "spki",
@@ -284,11 +249,8 @@ async function unwrapAccountKeyBytes(
   envelope: AccountKeyEnvelope,
   expectedContext?: VaultMeta
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const context = envelope.version === ACCOUNT_KEY_ENVELOPE_VERSION ? envelope.context : undefined;
-  if (
-    envelope.version === ACCOUNT_KEY_ENVELOPE_VERSION &&
-    (!context || (expectedContext && !sameVaultMeta(context, expectedContext)))
-  ) {
+  const context = envelope.context;
+  if (expectedContext && !sameVaultMeta(context, expectedContext)) {
     throw new Error("Invalid Password Manager account key context.");
   }
   return new Uint8Array(
@@ -296,7 +258,7 @@ async function unwrapAccountKeyBytes(
       {
         name: "AES-GCM",
         iv: fromBase64(envelope.wrappedAccountKey.nonce),
-        ...(context ? { additionalData: accountKeyAdditionalData(context) } : {}),
+        additionalData: accountKeyAdditionalData(context),
       },
       wrappingKey,
       fromBase64(envelope.wrappedAccountKey.ciphertext)
@@ -330,12 +292,8 @@ export async function validateAccountKeyPair(
 ): Promise<CryptoKey> {
   await validateAccountKeyEnvelope(envelope);
   const asymmetricKeys = envelope.asymmetricKeys;
-  if (!asymmetricKeys) throw new Error("Missing Password Manager account key pair.");
-  if (envelope.version === ACCOUNT_KEY_ENVELOPE_VERSION) {
-    const envelopeContext = envelope.context;
-    if (!envelopeContext || !sameVaultMeta(envelopeContext, context)) {
-      throw new Error("Invalid Password Manager account key context.");
-    }
+  if (!sameVaultMeta(envelope.context, context)) {
+    throw new Error("Invalid Password Manager account key context.");
   }
   const publicKey = await crypto.subtle.importKey(
     "spki",
@@ -344,12 +302,7 @@ export async function validateAccountKeyPair(
     false,
     ["encrypt"]
   );
-  const privateKey = await unwrapAccountPrivateKey(
-    accountKey,
-    asymmetricKeys,
-    envelope.version === ACCOUNT_KEY_ENVELOPE_VERSION ? envelope.context : context,
-    envelope.version
-  );
+  const privateKey = await unwrapAccountPrivateKey(accountKey, asymmetricKeys, envelope.context);
   const challenge = crypto.getRandomValues(new Uint8Array(32));
   const ciphertext = await crypto.subtle.encrypt({ name: "RSA-OAEP" }, publicKey, challenge);
   const plaintext = new Uint8Array(
@@ -367,36 +320,11 @@ export async function validateAccountKeyPair(
 export async function rewrapAccountKeyEnvelope(
   oldWrappingKey: CryptoKey,
   newWrappingKey: CryptoKey,
-  accountKey: CryptoKey,
   envelope: AccountKeyEnvelope,
-  context: VaultMeta,
-  replacementAsymmetricKeys?: AsymmetricKeyEnvelope
+  context: VaultMeta
 ): Promise<AccountKeyEnvelope> {
   const rawAccountKey = await unwrapAccountKeyBytes(oldWrappingKey, envelope, context);
   try {
-    let asymmetricKeys = replacementAsymmetricKeys ?? envelope.asymmetricKeys;
-    if (!asymmetricKeys) throw new Error("Missing Password Manager account key pair.");
-    if (envelope.version === LEGACY_ACCOUNT_KEY_ENVELOPE_VERSION && !replacementAsymmetricKeys) {
-      const pkcs8 = await decryptPrivateKeyBytes(
-        accountKey,
-        asymmetricKeys,
-        undefined,
-        envelope.version
-      );
-      try {
-        asymmetricKeys = {
-          publicKey: asymmetricKeys.publicKey,
-          encryptedPrivateKey: await encryptPrivateKeyBytes(
-            accountKey,
-            pkcs8,
-            context,
-            asymmetricKeys.publicKey
-          ),
-        };
-      } finally {
-        pkcs8.fill(0);
-      }
-    }
     const nonce = crypto.getRandomValues(new Uint8Array(12));
     const ciphertext = await crypto.subtle.encrypt(
       { name: "AES-GCM", iv: nonce, additionalData: accountKeyAdditionalData(context) },
@@ -412,7 +340,7 @@ export async function rewrapAccountKeyEnvelope(
         salt: context.salt,
       },
       wrappedAccountKey: { ciphertext: toBase64(ciphertext), nonce: toBase64(nonce) },
-      asymmetricKeys,
+      asymmetricKeys: envelope.asymmetricKeys,
     };
   } finally {
     rawAccountKey.fill(0);
@@ -439,34 +367,45 @@ export function parseAccountKeyEnvelope(
   expectedContext?: VaultMeta
 ): AccountKeyEnvelope | undefined {
   if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Invalid Password Manager account key envelope.");
+  }
+  const envelope = value as {
+    version?: unknown;
+    context?: unknown;
+    kdf?: unknown;
+    wrappedAccountKey?: unknown;
+    asymmetricKeys?: unknown;
+  };
+  if (envelope.version !== ACCOUNT_KEY_ENVELOPE_VERSION) {
+    throw new Error(
+      "Unsupported Password Manager vault format. Keep the vault and backup; this app does not migrate older formats."
+    );
+  }
   try {
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
-    const envelope = value as {
-      version?: unknown;
-      context?: unknown;
-      kdf?: unknown;
-      wrappedAccountKey?: unknown;
-      asymmetricKeys?: unknown;
-    };
-    const isCurrent = envelope.version === ACCOUNT_KEY_ENVELOPE_VERSION;
-    const hasAsymmetricKeys = Object.hasOwn(envelope, "asymmetricKeys");
-    const expectedKeys = isCurrent
-      ? ["version", "context", "kdf", "wrappedAccountKey", "asymmetricKeys"]
-      : hasAsymmetricKeys
-        ? ["version", "kdf", "wrappedAccountKey", "asymmetricKeys"]
-        : ["version", "kdf", "wrappedAccountKey"];
     if (
-      !hasKeys(envelope, expectedKeys) ||
-      (envelope.version !== LEGACY_ACCOUNT_KEY_ENVELOPE_VERSION && !isCurrent) ||
+      !hasKeys(envelope, ["version", "context", "kdf", "wrappedAccountKey", "asymmetricKeys"]) ||
+      !envelope.context ||
+      typeof envelope.context !== "object" ||
+      Array.isArray(envelope.context) ||
       !envelope.kdf ||
       typeof envelope.kdf !== "object" ||
       Array.isArray(envelope.kdf) ||
       !envelope.wrappedAccountKey ||
       typeof envelope.wrappedAccountKey !== "object" ||
-      Array.isArray(envelope.wrappedAccountKey)
+      Array.isArray(envelope.wrappedAccountKey) ||
+      !envelope.asymmetricKeys ||
+      typeof envelope.asymmetricKeys !== "object" ||
+      Array.isArray(envelope.asymmetricKeys)
     ) {
       throw new Error();
     }
+    const context = envelope.context as {
+      id?: unknown;
+      salt?: unknown;
+      iv?: unknown;
+      createdAt?: unknown;
+    };
     const kdf = envelope.kdf as {
       algorithm?: unknown;
       iterations?: unknown;
@@ -476,7 +415,22 @@ export function parseAccountKeyEnvelope(
       ciphertext?: unknown;
       nonce?: unknown;
     };
+    const asymmetricKeys = envelope.asymmetricKeys as {
+      publicKey?: unknown;
+      encryptedPrivateKey?: unknown;
+    };
     if (
+      !hasKeys(context, ["id", "salt", "iv", "createdAt"]) ||
+      typeof context.id !== "string" ||
+      typeof context.salt !== "string" ||
+      context.salt !== expectedSalt ||
+      !hasByteLength(context.salt, 16) ||
+      typeof context.iv !== "string" ||
+      !hasByteLength(context.iv, 12) ||
+      typeof context.createdAt !== "string" ||
+      !context.createdAt ||
+      Number.isNaN(Date.parse(context.createdAt)) ||
+      (expectedContext && !sameVaultMeta(context as unknown as VaultMeta, expectedContext)) ||
       !hasKeys(kdf, ["algorithm", "iterations", "salt"]) ||
       kdf.algorithm !== "PBKDF2-SHA-512" ||
       kdf.iterations !== PBKDF2_ITERATIONS ||
@@ -487,78 +441,28 @@ export function parseAccountKeyEnvelope(
       typeof wrappedAccountKey.ciphertext !== "string" ||
       !hasByteLength(wrappedAccountKey.ciphertext, 48) ||
       typeof wrappedAccountKey.nonce !== "string" ||
-      !hasByteLength(wrappedAccountKey.nonce, 12)
+      !hasByteLength(wrappedAccountKey.nonce, 12) ||
+      !hasKeys(asymmetricKeys, ["publicKey", "encryptedPrivateKey"]) ||
+      typeof asymmetricKeys.publicKey !== "string" ||
+      !hasMinimumByteLength(asymmetricKeys.publicKey, 294) ||
+      !asymmetricKeys.encryptedPrivateKey ||
+      typeof asymmetricKeys.encryptedPrivateKey !== "object" ||
+      Array.isArray(asymmetricKeys.encryptedPrivateKey)
     ) {
       throw new Error();
     }
-    if (isCurrent) {
-      if (
-        !envelope.context ||
-        typeof envelope.context !== "object" ||
-        Array.isArray(envelope.context)
-      ) {
-        throw new Error();
-      }
-      const context = envelope.context as {
-        id?: unknown;
-        salt?: unknown;
-        iv?: unknown;
-        createdAt?: unknown;
-      };
-      if (
-        !hasKeys(context, ["id", "salt", "iv", "createdAt"]) ||
-        typeof context.id !== "string" ||
-        typeof context.salt !== "string" ||
-        context.salt !== expectedSalt ||
-        !hasByteLength(context.salt, 16) ||
-        typeof context.iv !== "string" ||
-        !hasByteLength(context.iv, 12) ||
-        typeof context.createdAt !== "string" ||
-        !context.createdAt ||
-        Number.isNaN(Date.parse(context.createdAt))
-      ) {
-        throw new Error();
-      }
-      if (expectedContext && !sameVaultMeta(context as unknown as VaultMeta, expectedContext)) {
-        throw new Error();
-      }
-    }
-    if (hasAsymmetricKeys) {
-      const asymmetricKeys = envelope.asymmetricKeys;
-      if (
-        !asymmetricKeys ||
-        typeof asymmetricKeys !== "object" ||
-        Array.isArray(asymmetricKeys) ||
-        !hasKeys(asymmetricKeys, ["publicKey", "encryptedPrivateKey"])
-      ) {
-        throw new Error();
-      }
-      const keys = asymmetricKeys as {
-        publicKey?: unknown;
-        encryptedPrivateKey?: unknown;
-      };
-      if (
-        typeof keys.publicKey !== "string" ||
-        !hasMinimumByteLength(keys.publicKey, 294) ||
-        !keys.encryptedPrivateKey ||
-        typeof keys.encryptedPrivateKey !== "object" ||
-        Array.isArray(keys.encryptedPrivateKey)
-      ) {
-        throw new Error();
-      }
-      const encryptedPrivateKey = keys.encryptedPrivateKey as {
-        ciphertext?: unknown;
-        nonce?: unknown;
-      };
-      if (
-        !hasKeys(encryptedPrivateKey, ["ciphertext", "nonce"]) ||
-        typeof encryptedPrivateKey.ciphertext !== "string" ||
-        !hasMinimumByteLength(encryptedPrivateKey.ciphertext, 16) ||
-        typeof encryptedPrivateKey.nonce !== "string" ||
-        !hasByteLength(encryptedPrivateKey.nonce, 12)
-      ) {
-        throw new Error();
-      }
+    const encryptedPrivateKey = asymmetricKeys.encryptedPrivateKey as {
+      ciphertext?: unknown;
+      nonce?: unknown;
+    };
+    if (
+      !hasKeys(encryptedPrivateKey, ["ciphertext", "nonce"]) ||
+      typeof encryptedPrivateKey.ciphertext !== "string" ||
+      !hasMinimumByteLength(encryptedPrivateKey.ciphertext, 16) ||
+      typeof encryptedPrivateKey.nonce !== "string" ||
+      !hasByteLength(encryptedPrivateKey.nonce, 12)
+    ) {
+      throw new Error();
     }
     return value as AccountKeyEnvelope;
   } catch {

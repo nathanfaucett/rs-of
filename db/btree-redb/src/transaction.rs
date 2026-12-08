@@ -287,7 +287,7 @@ impl NativeWriteTransaction {
         let _invalidations = self.mutations.invalidations();
         let shared_admission = match &self.backend {
             WriteBackend::Shared(transaction) => transaction.writer_admission().await,
-            _ => None,
+            WriteBackend::Native { .. } => None,
         };
         match self.backend {
             WriteBackend::Native { inner, .. } => {

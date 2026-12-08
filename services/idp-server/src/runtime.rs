@@ -102,7 +102,7 @@ pub async fn identity_client(config: &AppConfig) -> io::Result<ofdb_sql::Client>
             ));
         }
         let client = remote.connect().await?;
-        db::ofdb::validators::validate_identity(&client)
+        idp_service::ofdb::validators::validate_identity(&client)
             .await
             .map_err(io::Error::other)?;
         return Ok(client);
@@ -111,6 +111,9 @@ pub async fn identity_client(config: &AppConfig) -> io::Result<ofdb_sql::Client>
         db::EmbeddedDatabase::open_file(std::path::Path::new(&config.data_dir).join("idp.redb"))
             .await
             .map_err(io::Error::other)?;
+    idp_service::ofdb::up(&database.client())
+        .await
+        .map_err(io::Error::other)?;
     Ok(database.client())
 }
 

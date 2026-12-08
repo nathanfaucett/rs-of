@@ -5,8 +5,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-#[cfg(feature = "network")]
-use iroh::EndpointId;
 use of_idp_client::apis::configuration::Configuration;
 use of_idp_client::apis::default_api::TokenParams;
 use of_idp_client::apis::default_api::token;
@@ -31,11 +29,6 @@ pub enum IdpIntrospectionError {
 #[derive(Clone)]
 pub struct IdpClient {
     backend: IdpBackend,
-    #[cfg(feature = "network")]
-    local_device_policy: Option<(
-        EndpointId,
-        crate::local_replication_authorizer::LocalReplicationAuthorizer,
-    )>,
 }
 
 type InspectToken = Arc<
@@ -108,8 +101,6 @@ impl IdpClient {
                 client,
                 cached_token: Arc::new(Mutex::new(None)),
             }),
-            #[cfg(feature = "network")]
-            local_device_policy: None,
         })
     }
 
@@ -123,38 +114,14 @@ impl IdpClient {
             backend: IdpBackend::Local {
                 inspect: Arc::new(move |token| Box::pin(inspect(token))),
             },
-            #[cfg(feature = "network")]
-            local_device_policy: None,
         }
-    }
-
-    #[cfg(feature = "network")]
-    pub fn with_local_device_policy(
-        mut self,
-        endpoint: EndpointId,
-        policy: crate::local_replication_authorizer::LocalReplicationAuthorizer,
-    ) -> Self {
-        self.local_device_policy = Some((endpoint, policy));
-        self
     }
 
     pub async fn introspect(
         &self,
         token: &str,
     ) -> Result<IntrospectionResponse, IdpIntrospectionError> {
-        let response = self.inspect_identity(token).await?;
-        #[cfg(feature = "network")]
-        if let Some((endpoint, policy)) = &self.local_device_policy {
-            let owner = policy
-                .local_owner(*endpoint)
-                .await
-                .map_err(|_| IdpIntrospectionError::InvalidToken)?;
-
-            if response.claims.sub != owner {
-                return Err(IdpIntrospectionError::InvalidToken);
-            }
-        }
-        Ok(response)
+        self.inspect_identity(token).await
     }
 
     /// Inspects the IdP identity only. The caller must separately authorize Device and Resource access.
@@ -451,100 +418,6 @@ mod tests {
         ));
         server.abort();
         let _ = server.await;
-    }
-
-    #[cfg(feature = "network")]
-    #[tokio::test]
-    async fn local_introspection_checks_current_device_owner_without_endpoint_enumeration() {
-        use std::sync::{Arc, Mutex};
-
-        use of_model::contract::{
-            principal_type::PrincipalType, standard_claims::StandardClaims, token_type::TokenType,
-            token_use::TokenUse,
-        };
-        use of_model::device::contract::device_state::DeviceState;
-        use of_model::id::Id;
-        use of_model::idp::contract::introspection_response::IntrospectionResponse;
-
-        let endpoint = iroh::SecretKey::generate().public();
-        let owner = Id::now_v7().to_string();
-        let response = IntrospectionResponse {
-            claims: StandardClaims {
-                r#type: TokenType::Bearer,
-                r#use: TokenUse::Access,
-                exp: i64::MAX,
-                iat: 0,
-                nbf: 0,
-                iss: ISSUER.into(),
-                aud: "https://storage.example".into(),
-                client_id: "application-client".into(),
-                sub: owner.clone(),
-                principal_type: PrincipalType::User,
-                resource: None,
-                authorization_details: None,
-                scope: vec![],
-            },
-            application_id: Id::now_v7().to_string(),
-        };
-        let client = IdpClient::local(move |token| {
-            assert_eq!(token, "user-token");
-            let response = response.clone();
-            async move { Ok(response) }
-        });
-        assert_eq!(
-            client
-                .introspect("user-token")
-                .await
-                .expect("inspect-only owner call")
-                .claims
-                .sub,
-            owner
-        );
-        let evidence = Arc::new(Mutex::new(
-            crate::local_replication_authorizer::DeviceReplicationPolicy {
-                device_id: Id::now_v7(),
-                endpoint_id: endpoint,
-                owner_subject: owner.clone(),
-                state: DeviceState::Approved,
-                owner_active: true,
-                admin_allowed: true,
-                resources: vec![],
-            },
-        ));
-        let current = evidence.clone();
-        let policy =
-            crate::local_replication_authorizer::LocalReplicationAuthorizer::new(move |_| {
-                let policy = current.lock().expect("current owner evidence").clone();
-                async move { Ok(policy) }
-            });
-        let client = client.with_local_device_policy(endpoint, policy);
-        assert_eq!(
-            client
-                .introspect("user-token")
-                .await
-                .expect("approved owner with empty selection")
-                .claims
-                .sub,
-            owner
-        );
-        let baseline = evidence.lock().expect("approved policy").clone();
-        for denial in 0..5 {
-            let mut policy = baseline.clone();
-            match denial {
-                0 => policy.owner_subject = Id::now_v7().to_string(),
-                1 => policy.state = DeviceState::Revoked,
-                2 => policy.owner_active = false,
-                3 => policy.admin_allowed = false,
-                _ => policy.endpoint_id = iroh::SecretKey::generate().public(),
-            }
-            *evidence.lock().expect("learn current owner denial") = policy;
-            assert!(matches!(
-                client.introspect("user-token").await,
-                Err(crate::idp_client::IdpIntrospectionError::InvalidToken)
-            ));
-        }
-        *evidence.lock().expect("restore current owner") = baseline;
-        assert!(client.introspect("user-token").await.is_ok());
     }
 
     #[test]

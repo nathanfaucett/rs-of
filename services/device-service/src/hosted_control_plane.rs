@@ -42,7 +42,9 @@ use crate::device_identity::DeviceIdentity;
 
 #[cfg(feature = "ofdb")]
 use crate::device_repo::DeviceRepo;
+#[cfg(feature = "ofdb")]
 use crate::ofdb::DbDeviceRepo;
+#[cfg(feature = "ofdb")]
 use of_model::device::contract::device_state::DeviceState;
 
 #[derive(Clone)]
@@ -452,33 +454,29 @@ impl HostedControlPlane {
 
     /// # Errors
     ///
-    /// Returns an error when the endpoint is invalid, unapproved, or has no active owner.
+    /// Returns an error when the endpoint is invalid or unapproved.
     pub async fn get_storage_endpoint_identity(
         &self,
         endpoint_id: &str,
     ) -> Result<DeviceEndpointIdentity, String> {
-        self.read_storage_endpoint_identity(endpoint_id, true).await
+        self.read_storage_endpoint_identity(endpoint_id).await
     }
 
-    /// Checks the approved Device and active owner without renewing the `IdP` service credential.
+    /// Checks the approved Device without renewing the `IdP` service credential.
     ///
     /// # Errors
-    /// Returns an error when the current Device and owner cannot be confirmed without renewal.
+    /// Returns an error when the current Device cannot be confirmed without renewal.
     pub async fn get_storage_endpoint_identity_read_only(
         &self,
         endpoint_id: &str,
     ) -> Result<DeviceEndpointIdentity, String> {
-        self.read_storage_endpoint_identity(endpoint_id, false)
-            .await
+        self.read_storage_endpoint_identity(endpoint_id).await
     }
 
     async fn read_storage_endpoint_identity(
         &self,
         endpoint_id: &str,
-        renew: bool,
     ) -> Result<DeviceEndpointIdentity, String> {
-        #[cfg(not(feature = "ofdb"))]
-        let _ = renew;
         let endpoint = endpoint_id
             .parse::<EndpointId>()
             .map_err(|_error| "invalid endpoint ID")?;
@@ -492,19 +490,14 @@ impl HostedControlPlane {
                 .find_approved_by_public_key(endpoint_id)
                 .await
                 .map_err(|error| error.to_string())?
-                .ok_or("endpoint has no uniquely approved Management Device")?;
-            let owner = device
-                .owner_subject
-                .parse::<Id>()
-                .map_err(|_error| "invalid Device owner")?;
-            if device.id.is_nil() || owner.is_nil() || owner.to_string() != device.owner_subject {
-                return Err("invalid Device owner binding".into());
+                .ok_or("endpoint has no uniquely approved Installation Device")?;
+            if device.id.is_nil() {
+                return Err("invalid Device ID".into());
             }
-            self.check_active_user(owner, renew).await?;
             Ok(DeviceEndpointIdentity {
                 device_id: device.id,
-                owner_subject: device.owner_subject,
                 endpoint_id: endpoint_id.to_owned(),
+                admin_allowed: device.admin_allowed,
             })
         }
         #[cfg(not(feature = "ofdb"))]

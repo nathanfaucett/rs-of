@@ -10,7 +10,6 @@ use crate::security_sync::public_device_columns;
 pub struct PeerBinding {
     pub member: Id,
     pub endpoint: String,
-    pub owner: Id,
 }
 
 /// # Errors
@@ -69,13 +68,6 @@ fn field<'a>(table: &CandidateTable, row: &'a CandidateRow, column: &str) -> Opt
         .and_then(|index| row.row.values.get(index))
 }
 
-fn uuid(table: &CandidateTable, row: &CandidateRow, column: &str) -> Option<Id> {
-    match field(table, row, column) {
-        Some(Value::Uuid(id)) => Some(*id),
-        _ => None,
-    }
-}
-
 fn text<'a>(table: &CandidateTable, row: &'a CandidateRow, column: &str) -> Option<&'a str> {
     match field(table, row, column) {
         Some(Value::Text(text)) => Some(text),
@@ -88,15 +80,8 @@ fn validate_device(
     row: &CandidateRow,
     bindings: &[PeerBinding],
 ) -> Result<(), String> {
-    let owner = text(table, row, "owner_subject")
-        .map(|owner| owner.parse::<Id>().map_err(|_error| invalid()))
-        .transpose()?;
-    if owner.is_some_and(|id| id.is_nil()) {
-        return Err(invalid());
-    }
     if let Some(binding) = bindings.iter().find(|binding| binding.member == row.id)
-        && (text(table, row, "public_key").is_some_and(|endpoint| endpoint != binding.endpoint)
-            || owner.is_some_and(|owner| owner != binding.owner))
+        && text(table, row, "public_key").is_some_and(|endpoint| endpoint != binding.endpoint)
     {
         return Err(invalid());
     }
@@ -104,34 +89,7 @@ fn validate_device(
 }
 
 #[must_use]
-pub fn permits_device_value(table: &str, column: &str, value: &Value) -> bool {
-    if table == "device_selection_denials" {
-        return match (column, value) {
-            (_, Value::Null) => true, // Schema defaults are not complete rows.
-            ("id", Value::Uuid(id)) => rfc_uuid(id, 7),
-            ("selection_id", Value::Uuid(id)) => rfc_uuid(id, 5),
-            _ => false,
-        };
-    }
-    if matches!(
-        table,
-        "device_selection_policies" | "device_resource_selections"
-    ) {
-        match (column, value) {
-            ("id", Value::Uuid(id)) => return rfc_uuid(id, 5),
-            ("device_id" | "application_id" | "selected_id", Value::Uuid(id)) => {
-                return !id.is_nil();
-            }
-            ("selected_kind", Value::Text(kind)) => {
-                return matches!(kind.as_str(), "sql" | "kv" | "filesystem");
-            }
-            ("admin_allowed" | "selected", Value::Bool(_)) => return true,
-            ("device_key", Value::Text(key)) => {
-                return Id::parse_str(key).is_ok_and(|id| !id.is_nil());
-            }
-            _ => {}
-        }
-    }
+pub fn permits_device_value(_table: &str, column: &str, value: &Value) -> bool {
     match (column, value) {
         ("id", Value::Uuid(id)) => !id.is_nil() && id.get_version_num() == 7,
         ("id", Value::Text(id)) => {
@@ -142,13 +100,10 @@ pub fn permits_device_value(table: &str, column: &str, value: &Value) -> bool {
             "state" | "approved_at" | "revoked_at" | "created_at" | "updated_at",
             Value::Integer(_),
         )
-        | ("owner_subject" | "name" | "public_key" | "address", Value::Text(_)) => true,
+        | ("admin_allowed", Value::Bool(_))
+        | ("name" | "public_key" | "address", Value::Text(_)) => true,
         _ => false,
     }
-}
-
-const fn rfc_uuid(id: &Id, version: usize) -> bool {
-    id.get_version_num() == version && id.as_bytes()[8] & 0xc0 == 0x80
 }
 
 /// # Errors
@@ -168,18 +123,7 @@ pub fn validate_device_history(
         {
             return Err(invalid());
         }
-        if table.name == "device_selection_denials" {
-            for row in table.rows.iter().filter(|row| !row.deleted) {
-                if !row.conflicts.is_empty()
-                    || !rfc_uuid(&row.id, 7)
-                    || uuid(table, row, "id") != Some(row.id)
-                    || !uuid(table, row, "selection_id").is_some_and(|id| rfc_uuid(&id, 5))
-                    || row.row.values.len() != table.columns.len()
-                {
-                    return Err(invalid());
-                }
-            }
-        }
+
         if table.name != "devices" {
             continue;
         }

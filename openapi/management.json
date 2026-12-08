@@ -82,14 +82,14 @@
           "devices_enroll",
           "devices_rename",
           "devices_revoke",
-          "devices_transfer",
           "device_restrictions_read",
           "device_restrictions_update",
           "device_pairing_read",
           "device_pairing_update",
           "idp_security_sync",
           "management_security_sync",
-          "storage_catalog_read"
+          "storage_catalog_read",
+          "storage_selection_manage"
         ],
         "type": "string"
       },
@@ -1077,21 +1077,6 @@
           },
           "503": {
             "description": "Identity or policy authority unavailable"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/upgrades/storage-catalog": {
-      "post": {
-        "operationId": "upgrade_storage_catalog_permission",
-        "responses": {
-          "204": {
-            "description": "Storage catalog permission upgrade applied"
           }
         },
         "security": [

@@ -104,7 +104,7 @@ impl FileSystemCatalog {
     ///
     /// Returns an error if the catalog database cannot be opened.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn open_shared(host: &ofdb_kv::SharedDatabase, name: &str) -> Result<Self, Error> {
+    pub fn open_shared(host: &ofdb_kv::SharedHost, name: &str) -> Result<Self, Error> {
         let database =
             Database::open_shared(host, &format!("{name}:catalog")).map_err(metadata_error)?;
         Ok(Self {

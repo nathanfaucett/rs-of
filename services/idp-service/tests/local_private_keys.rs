@@ -9,7 +9,7 @@ use idp_service::repo::{
 fn local_private_keys_persist_without_an_os_credential_store() {
     let root = std::env::temp_dir().join(format!("local-private-{}", of_model::id::Id::now_v7()));
     std::fs::create_dir(&root).expect("database directory");
-    let database = btree_redb::SharedDatabase::create(root.join("unified.redb")).expect("database");
+    let database = ofdb_kv::SharedHost::create(root.join("unified.redb")).expect("database");
     let repo = PrivateKeyKeyringRepo::new_local(&database).expect("database-backed local keys");
     let key = repo.ensure_master_key("local").expect("create local key");
     drop(repo);
@@ -20,8 +20,7 @@ fn local_private_keys_persist_without_an_os_credential_store() {
         .expect("restore private keys with the database only");
     std::fs::remove_dir(root).expect("remove original path");
     let root = restored;
-    let database =
-        btree_redb::SharedDatabase::create(root.join("unified.redb")).expect("reopen database");
+    let database = ofdb_kv::SharedHost::create(root.join("unified.redb")).expect("reopen database");
     let reopened = PrivateKeyKeyringRepo::new_local(&database).expect("reopen local keys");
     assert_eq!(
         reopened
@@ -49,7 +48,7 @@ fn local_private_keys_persist_without_an_os_credential_store() {
     drop(reopened);
     drop(database);
     let database =
-        btree_redb::SharedDatabase::create(root.join("unified.redb")).expect("reopen after delete");
+        ofdb_kv::SharedHost::create(root.join("unified.redb")).expect("reopen after delete");
     let reopened = PrivateKeyKeyringRepo::new_local(&database).expect("retained key deletion");
     assert!(
         reopened
