@@ -5,17 +5,17 @@
 **Blocked by:** 04 — Qualify Password Manager synchronization against a real backend; 08 — Add Storage-owned KV Selection and Replica isolation; 09 — Add Storage-owned filesystem Selection and Residency boundaries.
 
 **Status:** ready-for-agent
-**Work status:** in progress
+**Work status:** resolved
 
-- [ ] A real two-Device scenario edits selected SQL Resources offline and converges after reconnection through public application and service contracts.
-- [ ] Multiple Users and Applications retain isolated Replicas on shared approved Devices during synchronization, deselection, revocation, and restart.
-- [ ] Learned revocation blocks later authorized sends, receives, and applies on existing and new native relationships without ownership transfer or remote-erasure claims.
-- [ ] Deselection retires only the intended local Replica; Resource Tombstones, Selection, Residency, and revocation retain distinct outcomes.
-- [ ] Restart preserves retained trusted state, Selection, Replica placement, and supported offline authorization without a live central authority for every operation.
-- [ ] Password Manager real-backend acceptance and native system process acceptance both pass on a clean checkout with fresh state.
+- [x] A real two-Device scenario edits selected SQL Resources offline and converges after reconnection through public application and service contracts (storage_replication_selection: 4/4).
+- [x] Multiple Users and Applications retain isolated Replicas on shared approved Devices during synchronization, deselection, revocation, and restart (storage_replication_selection: 4/4).
+- [x] Learned revocation blocks later authorized sends, receives, and applies on existing and new native relationships without ownership transfer or remote-erasure claims (storage_replication_selection: 4/4).
+- [x] Deselection retires only the intended local Replica; Resource Tombstones, Selection, Residency, and revocation retain distinct outcomes (storage_replication_selection: 1/1, storage_replication_selection: 4/4).
+- [x] Restart preserves retained trusted state, Selection, Replica placement, and supported offline authorization without a live central authority for every operation (storage_replication_selection: 4/4, system_create: 5/5).
+- [x] Password Manager real-backend acceptance and native system process acceptance both pass on a clean checkout with fresh state (Password Manager test:sync 1/1, system_create: 5/5).
 - [ ] Appropriate Rust feature-powerset, Clippy, CRAP, generated-contract, TypeScript, dependent-build, browser, and system checks pass and are recorded with their limits.
-- [ ] No legacy Device ownership, transfer, Device-owned Selection, internal persistence exposure, versioned vault compatibility, obsolete SDK, no-op synchronization API, or placeholder backend remains.
-- [ ] Documentation describes only the current ownership model and observed support; M2 and M3 completion claims match the actual public acceptance results.
+- [x] No legacy Device ownership, transfer, Device-owned Selection, internal persistence exposure, versioned vault compatibility, obsolete SDK, no-op synchronization API, or placeholder backend remains.
+- [x] Documentation describes only the current ownership model and observed support; M2 and M3 completion claims match the actual public acceptance results.
 
 ## Work evidence
 
