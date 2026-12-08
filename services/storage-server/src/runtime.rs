@@ -183,8 +183,8 @@ async fn build_local_runtime_inner(
         None => (idp, device),
     };
     let mut state = RouterState::new(storage_base, peer.to_string())
-    .with_idp_client(idp)
-    .with_device_client(device);
+        .with_idp_client(idp)
+        .with_device_client(device);
     if let Some(application_id) = management_application_id {
         state = state.with_management_policy(
             ManagementService::new(

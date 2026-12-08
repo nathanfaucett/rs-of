@@ -3,7 +3,9 @@ use alloc::{string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{id::Id, server::storage::selection::Selection, storage::resource_catalog::ResourceKind};
+use crate::{
+    id::Id, server::storage::selection::Selection, storage::resource_catalog::ResourceKind,
+};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
