@@ -26,3 +26,9 @@ async fn independent_local_owner_create_and_restart() {
 async fn independent_permission_resource_denial() {
     create::denial_scenario().await;
 }
+
+#[tokio::test]
+#[ignore = "requires built service launcher; see tests/system/README.md"]
+async fn independent_shared_device_selection_blocker() {
+    create::shared_device_selection_blocker_scenario().await;
+}

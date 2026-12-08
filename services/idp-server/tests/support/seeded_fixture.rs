@@ -18,6 +18,9 @@ use of_model::idp::contract::permission_evaluation::{
     MANAGEMENT_POLICY_ADMINISTRATION_SCOPE, MANAGEMENT_UI_APPLICATION_URI,
 };
 use of_model::idp::contract::response_type::ResponseType;
+use of_model::idp::contract::service_scopes::{
+    MANAGEMENT_DEVICE_LIST_SCOPE, MANAGEMENT_DEVICE_LOOKUP_SCOPE,
+};
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 
 use crate::{
@@ -310,7 +313,14 @@ async fn seed(
                     "storage".into(),
                 ]
             } else {
-                vec!["idp.token.validate".into(), "idp.user.lookup".into()]
+                let mut scopes = vec!["idp.token.validate".into(), "idp.user.lookup".into()];
+                if name == "local-storage" {
+                    scopes.extend([
+                        MANAGEMENT_DEVICE_LIST_SCOPE.into(),
+                        MANAGEMENT_DEVICE_LOOKUP_SCOPE.into(),
+                    ]);
+                }
+                scopes
             },
             allowed_audiences: audiences.clone(),
             token_endpoint_auth_method: if public {
