@@ -1,0 +1,85 @@
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish apps
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+      pages: write
+      id-token: write
+    container:
+      image: ghcr.io/${{ github.repository }}:ci-${{ hashFiles('.github/ci/Dockerfile', 'package.json') }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: /root/.local/share/pnpm/store
+          key: ${{ runner.os }}-trixie-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-trixie-pnpm-
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Build frontend dependencies
+        run: |
+          pnpm frontend:prepare
+          pnpm --filter @ofsdk/kv --filter @ofsdk/net run build:wasm
+
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Build app
+        env:
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/app
+        run: pnpm --filter @ofsdk/app build
+
+      - name: Build password manager
+        env:
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/password-manager
+        run: pnpm --filter @ofsdk/password-manager build
+
+      - name: Assemble Pages artifact
+        run: |
+          mkdir -p .pages/app .pages/password-manager
+          cp -R apps/app/build/. .pages/app/
+          cp -R apps/password-manager/build/. .pages/password-manager/
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .pages
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
