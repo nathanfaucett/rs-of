@@ -607,7 +607,7 @@ impl Database {
         indices: Option<&[&str]>,
     ) -> SqlResult<schema::SchemaSnapshot> {
         database_call!(self, |engine| conflict_stage(|| async {
-            let table_names = engine.table_names().await?;
+            let table_names = Box::pin(engine.table_names()).await?;
             if !tables
                 .iter()
                 .all(|name| table_names.iter().any(|existing| existing == name))
@@ -617,7 +617,7 @@ impl Database {
                     ..schema::SchemaSnapshot::default()
                 });
             }
-            let (tables, indices, _) = engine.observe_schema(tables, indices).await?;
+            let (tables, indices, _) = Box::pin(engine.observe_schema(tables, indices)).await?;
             Ok(schema::SchemaSnapshot {
                 table_names,
                 tables,

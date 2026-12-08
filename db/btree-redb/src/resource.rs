@@ -588,6 +588,7 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
         drop(backend);
         remove_retired(path)?;
         *removal_complete = true;
+        drop(removal_complete);
         Ok(())
     }
 

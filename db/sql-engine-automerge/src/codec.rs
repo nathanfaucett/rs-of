@@ -585,17 +585,6 @@ impl AutomergeRowCodec {
     ///
     /// Returns an error if the document cannot be decoded.
     pub fn is_unedited_insert(state: &[u8], columns: &[String]) -> EngineResult<bool> {
-        let mut document = AutoCommit::load(state).map_err(EngineError::custom)?;
-        let changes = document.get_changes(&[]);
-        let [insert, stamp] = changes.as_slice() else {
-            return Ok(false);
-        };
-        if !document.get_missing_deps(&[]).is_empty()
-            || !insert.deps().is_empty()
-            || stamp.deps() != [insert.hash()]
-        {
-            return Ok(false);
-        }
         fn initial_puts(change: &Change) -> Option<BTreeSet<String>> {
             let mut keys = BTreeSet::new();
             for op in change.decode().operations {
@@ -611,6 +600,18 @@ impl AutomergeRowCodec {
                 }
             }
             Some(keys)
+        }
+
+        let mut document = AutoCommit::load(state).map_err(EngineError::custom)?;
+        let changes = document.get_changes(&[]);
+        let [insert, stamp] = changes.as_slice() else {
+            return Ok(false);
+        };
+        if !document.get_missing_deps(&[]).is_empty()
+            || !insert.deps().is_empty()
+            || stamp.deps() != [insert.hash()]
+        {
+            return Ok(false);
         }
         Ok(initial_puts(insert).is_some_and(|keys| {
             keys.len() == columns.len() + 1
