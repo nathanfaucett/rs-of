@@ -13,8 +13,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  ci-image:
+    name: Select CI image
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Select CI image
+        id: image
+        shell: bash
+        env:
+          IMAGE_REPOSITORY: ghcr.io/${{ github.repository }}
+        run: |
+          echo "image=${IMAGE_REPOSITORY,,}:ci-${{ hashFiles('.github/ci/Dockerfile', 'package.json') }}" >> "${GITHUB_OUTPUT}"
+
   publish:
     name: Build and publish apps
+    needs: ci-image
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -24,7 +44,7 @@ jobs:
       pages: write
       id-token: write
     container:
-      image: ghcr.io/${{ github.repository }}:ci-${{ hashFiles('.github/ci/Dockerfile', 'package.json') }}
+      image: ${{ needs.ci-image.outputs.image }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
