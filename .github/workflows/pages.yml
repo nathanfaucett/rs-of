@@ -97,17 +97,6 @@ jobs:
       - name: Build frontend dependencies
         run: pnpm frontend:prepare
 
-      - name: Set Pages source to GitHub Actions
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          curl -sf -X PUT \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/${{ github.repository }}/pages" \
-            -d '{"build_type":"workflow","source":{"branch":"main","path":"/"}}'
-
       - name: Configure Pages
         id: pages
         uses: actions/configure-pages@v5

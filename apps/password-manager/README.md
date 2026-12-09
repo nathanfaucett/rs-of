@@ -128,7 +128,7 @@ The browser must allow IndexedDB, Web Crypto, and the relevant service-worker/ca
 
 ## Chrome extension
 
-The web build and the Chrome extension (Manifest V3) are separate targets. `build` is the web app with plain `@sveltejs/adapter-static`. `build:chrome-extension` sets `BUILD_TARGET=chrome-extension`, which switches `svelte.config.js` to `scripts/extension-adapter.mjs`: it extracts the SvelteKit bootstrap into an external script (extension pages forbid inline scripts) and copies `extension/` (`manifest.json` with the `wasm-unsafe-eval` CSP needed for the SQL WASM bundle, plus icons) into `build-extension/`. `src/hooks.ts` maps `/index.html` to the SPA root. The app detects extension pages with `isExtension` in `src/lib/shared/runtime.ts` and skips web service-worker offline setup there.
+The web build and the Chrome extension (Manifest V3) are separate targets. `build` is the web app with plain `@sveltejs/adapter-static`. `build:chrome-extension` sets `BUILD_TARGET=chrome-extension`, which switches `svelte.config.js` to `scripts/extension-adapter.mjs`: it extracts the SvelteKit bootstrap into an external script (extension pages forbid inline scripts) and copies `extension/` (`manifest.json` with the `wasm-unsafe-eval` CSP needed for the SQL WASM bundle, plus icons) into `build-extension/`. `src/hooks.ts` maps `/index.html` to the SPA root. `kit.appDir` is `app` instead of the default `_app` because Chrome reserves `_`-prefixed names inside extension directories. The app detects extension pages with `isExtension` in `src/lib/shared/runtime.ts` and skips web service-worker offline setup there.
 
 ```bash
 pnpm --filter @ofsdk/password-manager build:chrome-extension

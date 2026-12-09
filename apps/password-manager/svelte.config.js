@@ -16,6 +16,8 @@ const config = {
   preprocess: vitePreprocess(),
   kit: {
     env: { dir: process.env.OF_APP_ENV_DIR ?? "." },
+    // Not "_app": Chrome reserves "_"-prefixed names in extension directories.
+    appDir: "app",
     serviceWorker: { register: false },
     // adapter-auto only supports some environments, see https://svelte.dev/docs/kit/adapter-auto for a list.
     // If your environment is not supported, or you settled on a specific environment, switch out the adapter.

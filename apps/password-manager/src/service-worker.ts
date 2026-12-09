@@ -8,7 +8,7 @@ const shell = `${base}/`;
 const assets = [...new Set([shell, ...build, ...files])];
 
 async function checkDeployment(): Promise<void> {
-  const response = await fetch(`${base}/_app/version.json`, {
+  const response = await fetch(`${base}/app/version.json`, {
     cache: "no-store",
   });
   if (!response.ok || (await response.json()).version !== version) {
