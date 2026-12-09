@@ -4,6 +4,7 @@ import { sveltekit } from "@sveltejs/kit/vite";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, loadEnv } from "vite";
 import devtoolsJson from "vite-plugin-devtools-json";
+import { VitePWA } from "vite-plugin-pwa";
 
 const { OF_APP_ENV_DIR: envDir, PORT, PORTLESS_URL } = process.env;
 
@@ -34,9 +35,37 @@ export default defineConfig(({ command, mode, isPreview }) => {
     }
   }
 
+  const base = process.env.VITE_BASE_PATH ?? "/";
+
   return {
     ...(envDir === undefined ? {} : { envDir }),
-    plugins: [tailwindcss(), sveltekit(), devtoolsJson()],
+    base,
+    plugins: [
+      tailwindcss(),
+      sveltekit(),
+      devtoolsJson(),
+      VitePWA({
+        registerType: "autoUpdate",
+        includeAssets: ["favicon.svg"],
+        manifest: {
+          name: "Password Manager",
+          short_name: "Password Manager",
+          description: "Secure password manager with local encryption",
+          theme_color: "#ffffff",
+          background_color: "#ffffff",
+          display: "standalone",
+          scope: base,
+          start_url: base,
+          icons: [
+            {
+              src: "icon256x256.png",
+              sizes: "256x256",
+              type: "image/png",
+            },
+          ],
+        },
+      }),
+    ],
     ssr: {
       external: ["lucide-svelte"],
     },
