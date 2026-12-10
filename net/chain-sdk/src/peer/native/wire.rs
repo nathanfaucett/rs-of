@@ -4,7 +4,7 @@ use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use ofdb_sql::history::MAX_MESSAGE_BYTES;
 use tokio::sync::watch;
 
-use super::{NativeChainError, transport};
+use super::{NativeChainError, Protocol, kv, transport};
 use crate::{ChainTransport, SyncTransport};
 
 const CLOSED: VarInt = VarInt::from_u32(0);
@@ -17,10 +17,13 @@ impl Drop for SessionConnection {
     }
 }
 
+#[derive(Debug)]
 pub struct Wire {
     send: SendStream,
     recv: RecvStream,
     binding: [u8; 32],
+    max_frame: usize,
+    remaining: usize,
     approval: watch::Receiver<()>,
 }
 
@@ -30,15 +33,26 @@ impl Wire {
         send: SendStream,
         recv: RecvStream,
         approval: watch::Receiver<()>,
+        protocol: Protocol,
     ) -> Result<Self, NativeChainError> {
         let mut binding = [0; 32];
+        let (label, max_frame, remaining): (&[u8], _, _) = match protocol {
+            Protocol::Sql => (b"EXPORTER-of-chain-sql-v1", MAX_MESSAGE_BYTES, usize::MAX),
+            Protocol::Kv => (
+                b"EXPORTER-of-chain-kv-v1",
+                kv::max_frame(),
+                kv::MAX_SESSION_BYTES,
+            ),
+        };
         connection
-            .export_keying_material(&mut binding, b"EXPORTER-of-chain-sql-v1", b"")
+            .export_keying_material(&mut binding, label, b"")
             .map_err(transport)?;
         Ok(Self {
             send,
             recv,
             binding,
+            max_frame,
+            remaining,
             approval,
         })
     }
@@ -51,6 +65,17 @@ impl Wire {
         {
             return Err(NativeChainError::Transport);
         }
+        Ok(())
+    }
+
+    fn charge(&mut self, len: usize) -> io::Result<()> {
+        if len > self.max_frame {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        self.remaining = self
+            .remaining
+            .checked_sub(len + 4)
+            .ok_or(ErrorKind::InvalidData)?;
         Ok(())
     }
 
@@ -67,10 +92,8 @@ impl SyncTransport for Wire {
 
     async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
         self.check()?;
-        if frame.len() > MAX_MESSAGE_BYTES {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        let len = u32::try_from(frame.len()).expect("SQL frame limit fits u32");
+        self.charge(frame.len())?;
+        let len = u32::try_from(frame.len()).expect("Chain frame limit fits u32");
         self.send
             .write_all(&len.to_be_bytes())
             .await
@@ -92,9 +115,7 @@ impl SyncTransport for Wire {
             .map_err(io::Error::other)?;
         self.check()?;
         let len = u32::from_be_bytes(prefix) as usize;
-        if len > MAX_MESSAGE_BYTES {
-            return Err(ErrorKind::InvalidData.into());
-        }
+        self.charge(len)?;
         let mut frame = vec![0; len];
         self.recv
             .read_exact(&mut frame)

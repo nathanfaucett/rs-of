@@ -91,6 +91,7 @@ impl TrustFile {
 /// Key material is held by the platform credential store, not the trust file.
 pub struct NativeChainTrust {
     peer: ChainPeer,
+    kv: runtime::KvStores,
     secret: Option<SecretKey>,
     allowed: EndpointIdStore,
     file: TrustFile,
@@ -202,6 +203,7 @@ impl NativeChainTrust {
         }
         Ok(Self {
             peer,
+            kv: runtime::KvStores::default(),
             secret: Some(secret),
             allowed,
             file,

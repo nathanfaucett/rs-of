@@ -4710,6 +4710,7 @@ dependencies = [
  "iroh-chain",
  "key",
  "keyring-core",
+ "ofdb-kv",
  "ofdb-sql",
  "postcard",
  "serde",
