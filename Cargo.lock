@@ -4701,6 +4701,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "of-chain-sdk"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "ofdb-sql",
+ "tokio",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "of-db"
 version = "0.1.0"
 dependencies = [

@@ -21,6 +21,9 @@ See [target architecture](../docs/architecture.md#networking-and-synchronization
 | `iroh-chain` | Native endpoint, pairing, mesh, routing, and stream contracts |
 | `iroh-chain-wasm` | Browser WebAssembly bindings |
 
+The experimental [Chain SDK](chain-sdk/) uses a controlled transport to
+demonstrate direct, mutually approved SQL exchange. It does not use Iroh yet.
+
 The TypeScript wrapper is `packages/net`. It is a private workspace package, not a published public SDK.
 
 ## Development
