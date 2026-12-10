@@ -19,6 +19,7 @@
 ## Verification and shared seams
 
 - Real HTTP tests cover challenge expiry, room and Endpoint binding, invalid and replayed proofs, rejected unknown fields and oversized requests, and presence expiry.
-- Linux Iroh tests cover SQL discovery and recovery with newer history, a known address without presence, and an admitted filesystem session that completes after rendezvous stops. The forced relay-only run passed with a separate local Iroh relay process and direct IP transports disabled. This is not WAN, NAT, or browser qualification.
+- Linux Iroh tests cover SQL discovery and recovery with newer history, a known address without presence, and an admitted filesystem session that completes after rendezvous stops. The forced relay-only run passed with a separate local Iroh relay 1.4.1 process and direct IP transports disabled. This is not WAN, NAT, or browser qualification.
 - `heartbeat` and `resolve_rendezvous` are independent of data transport and local ACL ownership. Callers still schedule heartbeats and issue connection attempts. Ticket 08 owns Password Manager wiring; commit, wake, and focus triggers were not verified through that application.
 - New transient v1 HTTP wire only. No migration and no change to the existing native ChainTrust, SQL, KV, or filesystem wire contracts.
+- The SDK feature powerset, strict Clippy, package format, diff check, and coverage-backed CRAP passed (146 production functions, none above threshold). The standalone service answered a malformed HTTP request with 400.
