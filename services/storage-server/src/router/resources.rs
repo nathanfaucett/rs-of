@@ -813,6 +813,19 @@ pub async fn delete_file_system(
     }
 }
 
+fn unix_time_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs().min(i64::MAX as u64) as i64)
+}
+
+fn file_system_response(resource: FileSystemResource) -> FileSystemResourceResponse {
+    FileSystemResourceResponse {
+        id: resource.id.as_uuid().to_string(),
+        name: resource.name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,18 +906,5 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    }
-}
-
-fn unix_time_seconds() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs().min(i64::MAX as u64) as i64)
-}
-
-fn file_system_response(resource: FileSystemResource) -> FileSystemResourceResponse {
-    FileSystemResourceResponse {
-        id: resource.id.as_uuid().to_string(),
-        name: resource.name,
     }
 }

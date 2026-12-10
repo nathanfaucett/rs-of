@@ -78,7 +78,7 @@ pub async fn denial_scenario() {
         Some(node.exchange(&restricted_session, &node.device, "").await);
     let request: of_management_client::models::PermissionEvaluationRequest = serde_json::from_value(json!({
         "requestId":"01234567-89ab-4cde-8fab-0123456789ab", "action":"devices_read",
-        "subject":{"type":"user","id":restricted_subject.to_string()}, "target":{"scope":"installation","resource":{"type":"device","id":local.id}}
+        "subject":{"type":"user","id":restricted_subject.clone()}, "target":{"scope":"installation","resource":{"type":"device","id":local.id}}
     })).expect("generated permission request");
     let decision = policy::evaluate_permission(
         &config,

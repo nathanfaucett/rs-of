@@ -1,11 +1,11 @@
 use axum::{
     Json,
     extract::{Form, State},
-    http::HeaderMap,
+    http::{HeaderMap, header::AUTHORIZATION},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use of_model::contract::token_response::TokenResponse;
-use of_model::idp::contract::{
+use of_model::idp::contract::{error_code::ErrorCode, 
     error_response::ErrorResponse, oauth2_client_auth::OAuth2ClientAuth,
     token_endpoint_auth_method::TokenEndpointAuthMethod, token_request::TokenRequest,
 };
@@ -27,7 +27,7 @@ fn parse_client_auth(
     headers: &HeaderMap,
     request: &TokenRequest,
 ) -> Result<Option<OAuth2ClientAuth>, ErrorResponse> {
-    if !headers.contains_key(axum::http::header::AUTHORIZATION) {
+    if !headers.contains_key(AUTHORIZATION) {
         return Ok(match request {
             TokenRequest::ClientCredentials(request) => Some(OAuth2ClientAuth {
                 client_id: request.client_id.clone(),
@@ -43,28 +43,28 @@ fn parse_client_auth(
 pub(super) fn parse_basic_client_auth(
     headers: &HeaderMap,
 ) -> Result<Option<OAuth2ClientAuth>, ErrorResponse> {
-    let Some(value) = headers.get(axum::http::header::AUTHORIZATION) else {
+    let Some(value) = headers.get(AUTHORIZATION) else {
         return Ok(None);
     };
     let raw = value.to_str().map_err(|_| {
-        ErrorResponse::new(of_model::idp::contract::error_code::ErrorCode::InvalidClient)
+        ErrorResponse::new(ErrorCode::InvalidClient)
             .with_description("invalid authorization header encoding")
     })?;
 
     let Some(encoded) = raw.strip_prefix("Basic ") else {
         return Err(ErrorResponse::new(
-            of_model::idp::contract::error_code::ErrorCode::InvalidClient,
+            ErrorCode::InvalidClient,
         )
         .with_description("unsupported token endpoint authorization method"));
     };
 
     let decoded = STANDARD.decode(encoded).map_err(|_| {
-        ErrorResponse::new(of_model::idp::contract::error_code::ErrorCode::InvalidClient)
+        ErrorResponse::new(ErrorCode::InvalidClient)
             .with_description("invalid basic authorization token")
     })?;
 
     let decoded = String::from_utf8(decoded).map_err(|_| {
-        ErrorResponse::new(of_model::idp::contract::error_code::ErrorCode::InvalidClient)
+        ErrorResponse::new(ErrorCode::InvalidClient)
             .with_description("invalid basic authorization token")
     })?;
 
@@ -74,7 +74,7 @@ pub(super) fn parse_basic_client_auth(
 
     if client_id.is_empty() {
         return Err(ErrorResponse::new(
-            of_model::idp::contract::error_code::ErrorCode::InvalidClient,
+            ErrorCode::InvalidClient,
         )
         .with_description("client_id is required in basic authorization"));
     }

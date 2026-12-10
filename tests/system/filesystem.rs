@@ -36,7 +36,7 @@ pub(super) fn connection(
     url.query_pairs_mut()
         .append_pair("access_token", token)
         .append_pair("filesystem_id", resource);
-    let connector = if node.storage.starts_with("https:") {
+    let connector = node.storage.starts_with("https:").then(|| {
         let pem = fs::read(node.root.path().join("roots.pem")).expect("isolated native roots");
         let mut roots = rustls::RootCertStore::empty();
         for certificate in CertificateDer::pem_slice_iter(&pem) {
@@ -44,14 +44,12 @@ pub(super) fn connection(
                 .add(certificate.expect("fixture CA certificate"))
                 .expect("trusted fixture CA");
         }
-        Some(Connector::Rustls(Arc::new(
+        Connector::Rustls(Arc::new(
             rustls::ClientConfig::builder()
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
-        )))
-    } else {
-        None
-    };
+        ))
+    });
     (url, connector)
 }
 

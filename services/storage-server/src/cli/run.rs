@@ -344,10 +344,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn local_reset_requires_explicit_os_trust_removal() {
-        assert!(
-            CliArgs::<StorageCommand>::try_parse_from(["storage-server", "reset-independent"])
-                .is_err()
-        );
+        CliArgs::<StorageCommand>::try_parse_from(["storage-server", "reset-independent"]).unwrap_err();
         CliArgs::<StorageCommand>::try_parse_from([
             "storage-server",
             "reset-independent",

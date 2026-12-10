@@ -959,13 +959,13 @@ async fn use_node(node: &mut Node, resource_token: Option<&str>, retained: Optio
         token.to_owned()
     } else {
         let token = node.login().await;
-        assert!(!token.is_empty());
+        assert_ne!(token, "");
         let mut user_config = node.config(&node.idp);
         user_config.bearer_access_token = Some(token.clone());
         let user = idp::userinfo(&user_config)
             .await
             .unwrap_or_else(|_| panic!("ordinary User info failed"));
-        assert!(!user.sub.is_empty());
+        assert_ne!(user.sub, "");
         node.policy_permission(
             &node.exchange(&token, "idp-management", "").await,
             &user.sub,

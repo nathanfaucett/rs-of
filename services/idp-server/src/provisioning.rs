@@ -9,7 +9,7 @@ use idp_service::{
     oauth2::service::OAuth2Service,
     ofdb::{
         DbApplicationRepo, DbClientRepo, DbIssuerKeyRepo, DbKeyRepo, DbOAuth2AuthorizationCodeRepo,
-        DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo,
+        DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo, up,
     },
     repo::{
         ApplicationRepo, ClientRepo, KeyService, PrivateKeyKeyringRepo, PrivateKeyRepo,
@@ -17,19 +17,20 @@ use idp_service::{
 };
 use of_model::id::Id;
 use of_model::idp::contract::client_credentials_grant_request::ClientCredentialsGrantRequest;
+use of_model::idp::contract::application_registration::ApplicationRegistration;
 use of_model::idp::contract::client_registration::ClientRegistration;
 use of_model::idp::contract::error_response::ErrorResponse;
 use of_model::idp::contract::oauth2_client_auth::OAuth2ClientAuth;
 use of_model::idp::contract::token_request::TokenRequest;
 use ofdb_sql::Database;
 
-use crate::config::app_config::AppConfig;
+use crate::{config::app_config::AppConfig, runtime::identity_client};
 
 /// Opens, initializes, or validates the local Identity schema without migration.
 pub async fn open_local_identity_database(directory: &Path) -> io::Result<Arc<Database>> {
     fs::create_dir_all(directory)?;
     let engine = Arc::new(Database::open(directory.join("idp.redb")).map_err(io::Error::other)?);
-    idp_service::ofdb::up(&engine.client())
+    up(&engine.client())
         .await
         .map_err(io::Error::other)?;
     Ok(engine)
@@ -124,7 +125,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
 
     pub async fn open_with_private_keys(config: &AppConfig, private_keys: P) -> io::Result<Self> {
         if config.identity_database.is_some() {
-            let client = crate::runtime::identity_client(config).await?;
+            let client = identity_client(config).await?;
             fs::create_dir_all(&config.data_dir)?;
             return Ok(Self::with_client(config, client, None, private_keys));
         }
@@ -233,7 +234,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         }
         let mut current: ClientRegistration = client.into();
         current.application =
-            of_model::idp::contract::application_registration::ApplicationRegistration {
+            ApplicationRegistration {
                 name: Some(application.name),
                 uri: application.uri,
                 description: application.description,
@@ -282,7 +283,7 @@ mod tests {
 
     use of_model::id::Id;
 
-    use crate::config::app_config::AppConfig;
+    use crate::{config::app_config::AppConfig, runtime::identity_client};
 
     #[tokio::test]
     async fn local_identity_open_initializes_schema_and_reset_preflight_never_replaces_it() {

@@ -268,7 +268,7 @@ mod tests {
         let failed =
             LocalReplicationAuthorizer::new(|_| async { Err("Device policy unavailable".into()) });
         assert!(!failed.authorize(local, remote, &replica).await);
-        assert!(failed.replica_resources(local).await.is_err());
+        failed.replica_resources(local).await.unwrap_err();
     }
 
     #[tokio::test]

@@ -2,13 +2,13 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use of_model::idp::contract::{
+use of_model::{id::Id, idp::contract::{
     client_registration::ClientRegistration,
     client_type::ClientType,
     error_code::ErrorCode,
     error_response::ErrorResponse,
     permission_evaluation::{IdentityAction, IdentityResource, PermissionTarget},
-};
+}};
 
 use crate::router::{
     middleware::{
@@ -231,7 +231,7 @@ pub async fn rotate_client_secret(
 }
 
 pub const fn client_target(
-    application_id: of_model::id::Id,
+    application_id: Id,
     infrastructure: bool,
     client_id: Option<String>,
 ) -> PermissionTarget {
@@ -249,7 +249,7 @@ pub const fn client_target(
 #[cfg(test)]
 mod tests {
     use super::client_target;
-    use of_model::id::Id;
+    use Id;
     use of_model::idp::contract::permission_evaluation::IdentityAction;
     use of_model::idp::contract::permission_evaluation::PermissionEvaluationRequest;
     use of_model::idp::contract::permission_evaluation::PermissionSubject;

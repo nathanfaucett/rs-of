@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[must_use]
 pub fn canonical_documents() -> BTreeMap<&'static str, OpenApi> {
     let mut documents = BTreeMap::from([
         ("idp", idp_server::openapi_document("", "/idp")),

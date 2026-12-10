@@ -441,49 +441,35 @@ mod tests {
 
     #[test]
     fn validates_service_urls_and_client_configuration() {
-        assert!(
-            IdpClient::new(
+        IdpClient::new(
                 "http://127.0.0.1:3000/idp",
                 CLIENT_ID,
                 CLIENT_SECRET,
                 ISSUER,
                 AUDIENCE
-            )
-            .is_ok()
-        );
-        assert!(
-            IdpClient::new(
+            ).unwrap();
+        IdpClient::new(
                 "https://idp.example/idp",
                 CLIENT_ID,
                 CLIENT_SECRET,
                 ISSUER,
                 AUDIENCE
-            )
-            .is_ok()
-        );
-        assert!(
-            IdpClient::new(
+            ).unwrap();
+        IdpClient::new(
                 "http://idp.example",
                 CLIENT_ID,
                 CLIENT_SECRET,
                 ISSUER,
                 AUDIENCE
-            )
-            .is_err()
-        );
-        assert!(
-            IdpClient::new("https://idp.example", "", CLIENT_SECRET, ISSUER, AUDIENCE).is_err()
-        );
-        assert!(
-            IdpClient::new(
+            ).unwrap_err();
+        IdpClient::new("https://idp.example", "", CLIENT_SECRET, ISSUER, AUDIENCE).unwrap_err();
+        IdpClient::new(
                 "https://idp.example",
                 CLIENT_ID,
                 CLIENT_SECRET,
                 "http://issuer.example",
                 AUDIENCE
-            )
-            .is_err()
-        );
+            ).unwrap_err();
     }
 
     #[tokio::test]
@@ -556,7 +542,7 @@ mod tests {
         )
         .expect("create test IdP client");
 
-        assert!(http(&client).service_access_token(true).await.is_err());
+        http(&client).service_access_token(true).await.unwrap_err();
         server.join().expect("join test HTTP server");
         assert!(matches!(
             redirect_listener.accept(),
@@ -585,7 +571,7 @@ mod tests {
         )
         .expect("create test IdP client");
 
-        assert!(http(&client).service_access_token(true).await.is_err());
+        http(&client).service_access_token(true).await.unwrap_err();
         assert!(
             http(&client)
                 .cached_token
@@ -615,7 +601,7 @@ mod tests {
         )
         .expect("create test IdP client");
 
-        assert!(http(&client).service_access_token(true).await.is_err());
+        http(&client).service_access_token(true).await.unwrap_err();
         assert!(
             http(&client)
                 .cached_token

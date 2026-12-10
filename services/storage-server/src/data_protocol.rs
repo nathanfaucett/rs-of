@@ -114,6 +114,14 @@ impl ProtocolHandler for DataProtocolHandler {
     }
 }
 
+impl core::fmt::Debug for DataProtocolHandler {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("DataProtocolHandler")
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -251,13 +259,5 @@ mod tests {
         server.endpoint().close().await;
         peer_endpoint.close().await;
         let _ = std::fs::remove_dir_all(root);
-    }
-}
-
-impl core::fmt::Debug for DataProtocolHandler {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter
-            .debug_struct("DataProtocolHandler")
-            .finish_non_exhaustive()
     }
 }

@@ -59,8 +59,8 @@ async fn local_runtime_accepts_shared_and_owner_databases_without_setup_or_mesh(
                 )
                 .await
                 .expect("WS route response");
-            assert_ne!(response.status(), StatusCode::NOT_FOUND);
-        }
+            assert_ne!(response.status(), StatusCode::NOT_FOUND)
+        };
         assert_eq!(root.join("unified.redb").exists(), !injected);
         assert!(!root.join("storage-local.peer").exists());
         assert!(!root.join("databases").exists());

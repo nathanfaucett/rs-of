@@ -77,7 +77,7 @@ fn ws_frames_reject_flags_truncation_trailing_bytes_crc_and_oversize() {
         FrameCodec::decode(&changed),
         Err(FrameError::FrameTooLarge { .. })
     ));
-    assert!(SyncMessage::decode(&[5, 0]).is_err());
+    SyncMessage::decode(&[5, 0]).unwrap_err();
 }
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -159,8 +159,8 @@ impl Fixture {
             .expect("shared runtime")
         } else {
             storage_service::database_runtime::DatabaseRuntime::new(
-                directory.0,
-                replica_root,
+                &directory.0,
+                &replica_root,
             )
             .expect("server databases")
         };
@@ -360,13 +360,10 @@ async fn ws_sql_replica_in_shared_control_runtime_retires_without_leaving_stage_
         .await
         .expect("resource retirement");
     assert!(!replica.exists());
-    assert!(
-        target
+    target
             .client()
             .execute_sql("SELECT * FROM documents", None)
-            .await
-            .is_err()
-    );
+            .await.unwrap_err();
     assert!(fixture.directory.0.join("server/unified.redb").is_file());
     assert_eq!(
         std::fs::read_dir(fixture.directory.0.join("server"))
@@ -391,7 +388,7 @@ async fn ws_real_typed_sql_exchange_is_scoped_and_retries_after_revocation() {
     sql(&source, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('kept')").await;
     let target = fixture
         .databases
-        .open_selected(&fixture.namespace, fixture.identity.store_id.into())
+        .open_selected(&fixture.namespace, fixture.identity.store_id)
         .expect("target")
         .expect("selected");
     let other = fixture
@@ -401,7 +398,7 @@ async fn ws_real_typed_sql_exchange_is_scoped_and_retries_after_revocation() {
                 subject: "bob".into(),
                 application_id: fixture.namespace.application_id,
             },
-            fixture.identity.store_id.into(),
+            fixture.identity.store_id,
         )
         .expect("other namespace")
         .expect("other selected");
@@ -492,7 +489,7 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
     sql(&source, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('denied')").await;
     let target = fixture
         .databases
-        .open_selected(&fixture.namespace, fixture.identity.store_id.into())
+        .open_selected(&fixture.namespace, fixture.identity.store_id)
         .expect("target")
         .expect("selected");
     let before = target
@@ -659,12 +656,11 @@ async fn ws_pull_does_not_provision_a_selected_resource() {
             response,
             SyncMessage::Abort(AbortReason::BackendUnavailable)
         );
-        assert!(
+        assert_eq!(
             fixture
                 .databases
                 .list(&fixture.namespace)
-                .expect("catalog")
-                .is_empty()
+                .expect("catalog"), [] as [storage_service::DatabaseResource; 0]
         );
     }
 }
@@ -1330,7 +1326,7 @@ async fn ws_retirement_fences_compare_waiting_to_publish_across_path_reuse() {
         values(&other).await,
         [ofdb_sql::Value::Text("private".into())]
     );
-    assert!(target.history_manifest().await.is_err());
+    target.history_manifest().await.unwrap_err();
 }
 
 #[tokio::test]

@@ -492,7 +492,7 @@ mod tests {
             " ".repeat(65_537),
         ] {
             *evidence.lock().expect("replace endpoint evidence") = (StatusCode::OK, body);
-            assert!(client.approved_device_endpoints().await.is_err());
+            client.approved_device_endpoints().await.unwrap_err();
         }
         for status in [
             StatusCode::UNAUTHORIZED,
@@ -501,16 +501,15 @@ mod tests {
             StatusCode::FOUND,
         ] {
             *evidence.lock().expect("replace endpoint denial") = (status, "{}".into());
-            assert!(client.approved_device_endpoints().await.is_err());
+            client.approved_device_endpoints().await.unwrap_err();
         }
         *evidence.lock().expect("learn endpoint revocation") =
             (StatusCode::OK, r#"{"endpointIds":[]}"#.into());
-        assert!(
+        assert_eq!(
             client
                 .approved_device_endpoints()
                 .await
-                .expect("current empty membership")
-                .is_empty()
+                .expect("current empty membership"), [] as [std::string::String; 0]
         );
         server.abort();
         let _ = server.await;
@@ -518,17 +517,14 @@ mod tests {
 
     #[test]
     fn validates_service_urls_and_credentials() {
-        assert!(
-            DeviceClient::new(
+        DeviceClient::new(
                 "http://127.0.0.1:3000/device",
                 "http://127.0.0.1:3000/idp",
                 CLIENT_ID,
                 CLIENT_SECRET,
                 ISSUER,
                 AUDIENCE,
-            )
-            .is_ok()
-        );
+            ).unwrap();
         assert!(
             DeviceClient::new(
                 "http://device.example",
@@ -630,7 +626,7 @@ mod tests {
         )
         .expect("create test Management client");
 
-        assert!(client.service_access_token().await.is_err());
+        client.service_access_token().await.unwrap_err();
         server.join().expect("join test HTTP server");
         assert!(matches!(
             redirect_listener.accept(),
@@ -660,7 +656,7 @@ mod tests {
         )
         .expect("create test Management client");
 
-        assert!(client.service_access_token().await.is_err());
+        client.service_access_token().await.unwrap_err();
         assert!(
             client
                 .cached_token
@@ -691,7 +687,7 @@ mod tests {
         )
         .expect("create test Management client");
 
-        assert!(client.service_access_token().await.is_err());
+        client.service_access_token().await.unwrap_err();
         assert!(
             client
                 .cached_token

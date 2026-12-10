@@ -1,17 +1,18 @@
 use std::{
-    path::Path,
     env,
     fs,
     io::{self, Write},
+    path::{Path, PathBuf},
     process,
     thread,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use bip32::DerivationPath;
 use idp_service::{
     oauth2::node_signer::NodeSignerBinding,
-    ofdb::DbIssuerKeyRepo,
+    ofdb::{DbIssuerKeyRepo, DbKeyRepo},
     repo::{
         appliccation_repo::ApplicationRepo, client_repo::ClientRepo, error::RepoError,
         key_repo::KeyRepo, key_service::KeyService, private_key_repo::PrivateKeyRepo,
@@ -30,7 +31,9 @@ use of_model::idp::contract::grant_type::GrantType;
 use of_model::idp::contract::jwk_public::JwkPublic;
 use of_model::idp::contract::jwk_public_parameters::JwkPublicParameters;
 use of_model::idp::contract::jws_algorithm::JwsAlgorithm;
+use of_model::idp::contract::error_code::ErrorCode;
 use of_model::idp::contract::key_use::KeyUse;
+use of_model::idp::contract::permission_evaluation::{MANAGEMENT_UI_APPLICATION_URI, MANAGEMENT_POLICY_ADMINISTRATION_SCOPE};
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 use of_model::idp::model::client::Client;
 use of_model::idp::model::key::Key;
@@ -39,7 +42,7 @@ use ofdb_sql::Value;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
-use crate::provisioning::OwnerProvisioner;
+use crate::{config::app_config::AppConfig, provisioning::OwnerProvisioner};
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case", deny_unknown_fields)]
@@ -317,7 +320,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                 invalid("captured root metadata is missing or inactive; explicit recovery required")
             })?;
         validate_metadata_root(&initial, entity, id)?;
-        let paths = KeyService::<idp_service::ofdb::DbKeyRepo, P>::private_paths(&initial)
+        let paths = KeyService::<DbKeyRepo, P>::private_paths(&initial)
             .map_err(io::Error::other)?;
         if reference["paths"] != json!(paths.iter().map(ToString::to_string).collect::<Vec<_>>()) {
             return Err(invalid(
@@ -394,7 +397,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                 Ok(existing)
             }
             Err(error)
-                if error.error == of_model::idp::contract::error_code::ErrorCode::InvalidClient =>
+                if error.error == ErrorCode::InvalidClient =>
             {
                 self.create_setup_client(request).await?;
                 self.oauth2
@@ -424,7 +427,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             .await
             .map_err(|_| invalid("existing public login Client is missing or inactive"))?;
         if expected.application.uri
-            == of_model::idp::contract::permission_evaluation::MANAGEMENT_UI_APPLICATION_URI
+            == MANAGEMENT_UI_APPLICATION_URI
             && expected.allowed_audiences.first() == Some(&existing.application.uri)
         {
             expected
@@ -784,7 +787,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         self.ensure_client_root_locked(external).await
     }
 
-    fn client_reference_path(&self, external: &str) -> io::Result<std::path::PathBuf> {
+    fn client_reference_path(&self, external: &str) -> io::Result<PathBuf> {
         let identity = external.strip_prefix("user:").unwrap_or(external);
         let id: Id = identity.parse().map_err(io::Error::other)?;
         if id.is_nil() || id.to_string() != identity {
@@ -1340,7 +1343,7 @@ fn node_signer_public(binding: &NodeSignerBinding, private: &DerivedKey) -> io::
     })
 }
 
-fn write_durable_json(path: &std::path::Path, record: &JsonValue) -> io::Result<()> {
+fn write_durable_json(path: &Path, record: &JsonValue) -> io::Result<()> {
     let directory = path.parent().expect("inventory directory");
     fs::create_dir_all(directory)?;
     if !fs::symlink_metadata(directory)?.file_type().is_dir() {
@@ -1389,8 +1392,7 @@ fn delete_verified<P: PrivateKeyRepo>(
 }
 
 const LOGIN_SCOPES: [&str; 3] = ["openid", "profile", "email"];
-const POLICY_SCOPE: &str =
-    of_model::idp::contract::permission_evaluation::MANAGEMENT_POLICY_ADMINISTRATION_SCOPE;
+const POLICY_SCOPE: &str = MANAGEMENT_POLICY_ADMINISTRATION_SCOPE;
 const OPERATOR_SCOPES: [&str; 4] = [
     LOGIN_SCOPES[0],
     LOGIN_SCOPES[1],
@@ -1472,15 +1474,15 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 fn now() -> io::Result<i64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_secs()
         .try_into()
         .map_err(io::Error::other)
 }
 
-impl crate::config::app_config::AppConfig {
+impl AppConfig {
     pub fn retained_node_signer_binding(
         &self,
         member: Id,

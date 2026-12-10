@@ -620,7 +620,7 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
         .await
         .expect("revoked frame is checked");
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(right.entry("revoked.txt").await.is_err());
+        right.entry("revoked.txt").await.unwrap_err();
 
         tokio::time::timeout(Duration::from_secs(5), async {
             assert!(

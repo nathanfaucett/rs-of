@@ -133,7 +133,7 @@ mod tests {
             iroh::SecretKey::generate().public(),
             iroh::SecretKey::generate().public(),
         ];
-        ids.sort_by_key(|id| id.to_string());
+        ids.sort_by_key(std::string::ToString::to_string);
         let resource = DatabaseResourceDescriptor {
             kind: DatabaseKind::Sql,
             owner_subject: "owner".into(),
@@ -186,7 +186,7 @@ mod tests {
             iroh::SecretKey::generate().public(),
             iroh::SecretKey::generate().public(),
         ];
-        ids.sort_by_key(|id| id.to_string());
+        ids.sort_by_key(std::string::ToString::to_string);
         let resource = DatabaseResourceDescriptor {
             kind: DatabaseKind::Sql,
             owner_subject: "owner".into(),

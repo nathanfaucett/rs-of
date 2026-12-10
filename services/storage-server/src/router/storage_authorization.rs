@@ -273,14 +273,14 @@ mod tests {
     fn rejects_client_principals_for_user_storage_access() {
         let mut response = response();
         response.claims.principal_type = PrincipalType::Client;
-        assert!(storage_authorization(response).is_err());
+        storage_authorization(response).unwrap_err();
     }
 
     #[test]
     fn rejects_mismatched_resource_audience() {
         let mut response = response();
         response.claims.aud = "another-resource".to_owned();
-        assert!(storage_authorization(response).is_err());
+        storage_authorization(response).unwrap_err();
     }
 
     #[test]
@@ -291,6 +291,6 @@ mod tests {
                 actions: Vec::new(),
             },
         )]);
-        assert!(storage_authorization(response).is_err());
+        storage_authorization(response).unwrap_err();
     }
 }

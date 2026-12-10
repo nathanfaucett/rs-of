@@ -1,4 +1,4 @@
-use crate::router::{middleware::authorization::authorize_bearer_client, state::RouterState};
+use crate::{management_owner::active_management_user, router::{middleware::authorization::authorize_bearer_client, state::RouterState}};
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
@@ -31,7 +31,7 @@ pub async fn active_user(
     {
         return Err(ErrorResponse::new(ErrorCode::AccessDenied));
     }
-    crate::management_owner::active_management_user(&state, user_id)
+    active_management_user(&state, user_id)
         .await
         .map_err(|_| ErrorResponse::new(ErrorCode::NotFound))?;
     Ok(StatusCode::NO_CONTENT)

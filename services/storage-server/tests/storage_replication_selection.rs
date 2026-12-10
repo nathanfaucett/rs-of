@@ -603,7 +603,7 @@ async fn register_file_system_replica(
 ) {
     let runtime = ScopedFileSystemRuntime::with_shared(
         database.storage.clone(),
-        &replica_root,
+        replica_root,
         local_peer,
     )
     .expect("open target filesystem catalog");
