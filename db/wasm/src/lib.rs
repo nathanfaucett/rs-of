@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[cfg(all(feature = "chain-webrtc", target_arch = "wasm32"))]
+mod chain_webrtc;
 mod kv;
 #[cfg(feature = "sync")]
 mod kv_sync;
@@ -9,8 +11,6 @@ mod sql_history;
 mod sql_migration;
 #[cfg(all(feature = "sync", target_arch = "wasm32"))]
 mod sql_replica;
-#[cfg(all(feature = "chain-webrtc", target_arch = "wasm32"))]
-mod sql_webrtc;
 mod sync;
 mod value;
 

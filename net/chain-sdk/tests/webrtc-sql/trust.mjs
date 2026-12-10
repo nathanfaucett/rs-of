@@ -8,7 +8,7 @@ export async function qualifyTrust(page, origin) {
   const first = await page.evaluate(async ({ chain, name }) => {
     const wasm = await import('/ofdb_wasm.js');
     await wasm.default();
-    const { WebRtcSqlPeer: Peer } = wasm;
+    const { WebRtcChainPeer: Peer } = wasm;
     const other = new Peer(chain, 'test/trust');
     const remote = other.public_key();
     const peer = await Peer.create_local(name, chain, 'test/trust');
@@ -23,7 +23,7 @@ export async function qualifyTrust(page, origin) {
   const next = await page.evaluate(async ({ chain, name, remote }) => {
     const wasm = await import('/ofdb_wasm.js');
     await wasm.default();
-    const { WebRtcSqlPeer: Peer } = wasm;
+    const { WebRtcChainPeer: Peer } = wasm;
     const peer = await Peer.open_local(name, chain, 'test/trust');
     const approved = peer.is_approved(Uint8Array.from(remote));
     await peer.revoke(Uint8Array.from(remote));
@@ -34,7 +34,7 @@ export async function qualifyTrust(page, origin) {
   const last = await page.evaluate(async ({ chain, name, remote }) => {
     const wasm = await import('/ofdb_wasm.js');
     await wasm.default();
-    const { WebRtcSqlPeer: Peer } = wasm;
+    const { WebRtcChainPeer: Peer } = wasm;
     let rejected = 0;
     for (const open of [
       () => Peer.open_local(name, chain, 'test/wrong'),

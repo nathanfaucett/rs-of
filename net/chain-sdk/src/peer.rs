@@ -27,6 +27,9 @@ pub mod native;
 #[path = "replica.rs"]
 mod replica;
 
+#[cfg(feature = "kv")]
+mod kv;
+
 mod pairing;
 pub use pairing::PairingInvitation;
 
@@ -49,11 +52,11 @@ pub enum ChainError {
 impl Display for ChainError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::InvalidRegistration => "invalid Chain or SQL registration",
+            Self::InvalidRegistration => "invalid Chain or store registration",
             Self::Randomness => "system randomness unavailable",
             Self::Denied => "Chain admission denied",
-            Self::Busy => "Chain SQL exchange already active",
-            Self::ExchangeFailed => "Chain SQL exchange failed",
+            Self::Busy => "Chain exchange already active",
+            Self::ExchangeFailed => "Chain exchange failed",
         })
     }
 }
@@ -67,6 +70,8 @@ pub struct ChainPeer {
     key: EndpointKey,
     acl: Mutex<BTreeMap<EndpointPublicKey, watch::Sender<()>>>,
     stores: BTreeMap<Uuid, Database>,
+    #[cfg(feature = "kv")]
+    kv_stores: BTreeMap<Uuid, kv::Store>,
     #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
     replicas: BTreeMap<Uuid, replica::ValidatedSql>,
     sessions: Sessions,
@@ -97,6 +102,8 @@ impl ChainPeer {
             key,
             acl: Mutex::default(),
             stores: BTreeMap::new(),
+            #[cfg(feature = "kv")]
+            kv_stores: BTreeMap::new(),
             #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
             replicas: BTreeMap::new(),
             sessions: Mutex::default(),

@@ -27,10 +27,18 @@ pub use browser::BrowserWebRtc;
 
 pub const MAX_FRAGMENT: usize = 16 * 1024;
 #[cfg(any(
-    feature = "webrtc-native",
+    all(
+        feature = "webrtc-native",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ),
     all(feature = "webrtc-browser", target_arch = "wasm32")
 ))]
-const QUEUE_MESSAGES: usize = MAX_MESSAGE_BYTES.div_ceil(MAX_FRAGMENT) + 1;
+fn queue_messages() -> usize {
+    MAX_MESSAGE_BYTES
+        .max(ofdb_kv::SyncConfig::default().max_frame_bytes)
+        .div_ceil(MAX_FRAGMENT)
+        + 1
+}
 
 /// One single-use message channel. Implementations must bound the incoming
 /// message and queue before copying, apply backpressure, and close on drop.
@@ -47,6 +55,7 @@ pub trait DataChannel: platform::MaybeSend {
 pub struct WebRtcTransport<C> {
     channel: C,
     binding: [u8; 32],
+    frame_limit: usize,
 }
 
 impl<C> Debug for WebRtcTransport<C> {
@@ -65,7 +74,20 @@ impl<C: DataChannel> WebRtcTransport<C> {
         Ok(Self {
             channel,
             binding: binding::derive(offer, answer)?,
+            frame_limit: MAX_MESSAGE_BYTES,
         })
+    }
+
+    #[cfg(any(
+        all(
+            feature = "webrtc-native",
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        ),
+        all(feature = "webrtc-browser", target_arch = "wasm32")
+    ))]
+    fn limit_kv(mut self) -> Self {
+        self.frame_limit = ofdb_kv::SyncConfig::default().max_frame_bytes;
+        self
     }
 }
 
@@ -73,7 +95,7 @@ impl<C: DataChannel> SyncTransport for WebRtcTransport<C> {
     type Error = io::Error;
 
     async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
-        if frame.is_empty() || frame.len() > MAX_MESSAGE_BYTES {
+        if frame.is_empty() || frame.len() > self.frame_limit {
             return Err(ErrorKind::InvalidData.into());
         }
         let size = u32::try_from(frame.len()).map_err(io::Error::other)?;
@@ -88,7 +110,7 @@ impl<C: DataChannel> SyncTransport for WebRtcTransport<C> {
         let header = self.channel.receive_message().await?;
         let size = u32::from_be_bytes(header.try_into().map_err(|_error| ErrorKind::InvalidData)?)
             as usize;
-        if size == 0 || size > MAX_MESSAGE_BYTES {
+        if size == 0 || size > self.frame_limit {
             return Err(ErrorKind::InvalidData.into());
         }
         let mut frame = Vec::with_capacity(size);
@@ -110,7 +132,7 @@ impl<C: DataChannel> ChainTransport for WebRtcTransport<C> {
 
     async fn finish(&mut self, role: SyncRole) -> io::Result<()> {
         // Without this exchange, closing a PeerConnection can discard the last
-        // SQL frame even though its send was accepted into the SCTP queue.
+        // history frame even though its send was accepted into the SCTP queue.
         const FIN: &[u8] = b"of-chain/webrtc-finish\x01";
         const ACK: &[u8] = b"of-chain/webrtc-finish-ack\x01";
         match role {

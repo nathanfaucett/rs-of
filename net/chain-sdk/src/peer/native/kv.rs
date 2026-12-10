@@ -1,21 +1,19 @@
 use std::collections::{BTreeMap, btree_map::Entry};
-use std::future::ready;
-use std::io;
 use std::sync::{Arc, Mutex};
 
 use iroh::EndpointAddr;
-use ofdb_kv::{Database, SyncConfig, SyncRole, SyncTransport, history::VERSION};
+use ofdb_kv::{Database, SyncConfig, SyncRole};
 use ofdb_sql::SyncRole as AdmissionRole;
 use tokio::sync::{Semaphore, watch};
 use uuid::Uuid;
 
 use super::{NativeChainError, NativeChainPeer, NativeChainTrust, Protocol, Wire};
 use crate::admission::{authenticate, verifying_key};
+use crate::kv::{attachment, check, exchange, parse_attachment};
 use crate::{ChainError, SyncTransport as ChainFrames};
 
 pub const ALPN: &[u8] = b"of-chain/direct-kv/1";
 pub const MAX_SESSION_BYTES: usize = 256 * 1024 * 1024;
-const ATTACHMENT: &[u8] = b"of-chain/kv\x01";
 
 pub fn max_frame() -> usize {
     SyncConfig::default().max_frame_bytes
@@ -147,19 +145,13 @@ impl NativeChainTrust {
                 return Err(ChainError::Denied);
             }
         }
-        let check = || {
-            approval
-                .has_changed()
-                .map(|_| ())
-                .map_err(|_error| ChainError::Denied)
-        };
-        check()?;
+        check(&approval)?;
         let database = if let Some(database) = self.kv_database(id) {
             database
         } else {
             let open = store.open.as_ref().ok_or(ChainError::Denied)?;
             let database = Arc::new(open().map_err(|_error| ChainError::ExchangeFailed)?);
-            check()?;
+            check(&approval)?;
             *store.database.lock().expect("KV store lock") = Some(Arc::clone(&database));
             database
         };
@@ -168,13 +160,7 @@ impl NativeChainTrust {
                 .await
                 .map_err(|_error| ChainError::Denied)?;
         }
-        Box::pin(
-            database.exchange_history(wire, history_role, SyncConfig::default(), || {
-                ready(check().map_err(|error| error.to_string()))
-            }),
-        )
-        .await
-        .map_err(|_error| ChainError::ExchangeFailed)
+        exchange(&database, wire, history_role, &approval).await
     }
 }
 
@@ -193,31 +179,5 @@ impl NativeChainPeer {
             return Err(ChainError::Denied.into());
         }
         self.synchronize_protocol(remote, id, Protocol::Kv).await
-    }
-}
-
-fn attachment(id: Uuid) -> Vec<u8> {
-    let mut frame = ATTACHMENT.to_vec();
-    frame.push(VERSION);
-    frame.extend_from_slice(id.as_bytes());
-    frame
-}
-
-fn parse_attachment(frame: &[u8]) -> Result<Uuid, ChainError> {
-    let Some((&VERSION, id)) = frame.strip_prefix(ATTACHMENT).and_then(<[u8]>::split_first) else {
-        return Err(ChainError::Denied);
-    };
-    Uuid::from_slice(id).map_err(|_error| ChainError::Denied)
-}
-
-impl SyncTransport for Wire {
-    type Error = io::Error;
-
-    async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
-        ChainFrames::send(self, frame).await
-    }
-
-    async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
-        ChainFrames::receive(self).await
     }
 }

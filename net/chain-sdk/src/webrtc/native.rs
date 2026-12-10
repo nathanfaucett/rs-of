@@ -17,7 +17,7 @@ use webrtc_rs::peer_connection::configuration::RTCConfiguration;
 use webrtc_rs::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy;
 use webrtc_rs::peer_connection::sdp::session_description::RTCSessionDescription;
 
-use super::{DataChannel, MAX_FRAGMENT, QUEUE_MESSAGES, WebRtcTransport};
+use super::{DataChannel, MAX_FRAGMENT, WebRtcTransport, queue_messages};
 use crate::{ChainError, ChainPeer, EndpointPublicKey, Uuid};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -132,14 +132,41 @@ impl NativeWebRtc {
         id: Uuid,
         answer: Option<String>,
     ) -> Result<(), ChainError> {
+        let wire = self.connect(peer, remote, answer).await?;
+        peer.synchronize(remote, id, wire).await
+    }
+
+    /// Runs mutual Chain admission and canonical KV on this single-use connection.
+    ///
+    /// # Errors
+    /// Rejects wrong roles, failed connection setup, and failed Chain exchanges.
+    pub async fn synchronize_kv(
+        self,
+        peer: &ChainPeer,
+        remote: EndpointPublicKey,
+        id: Uuid,
+        answer: Option<String>,
+    ) -> Result<(), ChainError> {
+        if !peer.is_approved(remote) {
+            return Err(ChainError::Denied);
+        }
+        let wire = self.connect(peer, remote, answer).await?.limit_kv();
+        peer.synchronize_kv(remote, id, wire).await
+    }
+
+    async fn connect(
+        self,
+        peer: &ChainPeer,
+        remote: EndpointPublicKey,
+        answer: Option<String>,
+    ) -> Result<WebRtcTransport<Channel>, ChainError> {
         if self.offerer != (peer.public_key() < remote) || self.offerer != answer.is_some() {
             return Err(ChainError::Denied);
         }
-        let wire = platform::timeout(SETUP_TIMEOUT, self.into_transport(answer))
+        platform::timeout(SETUP_TIMEOUT, self.into_transport(answer))
             .await
             .map_err(|_error| ChainError::Denied)?
-            .map_err(|_error| ChainError::Denied)?;
-        peer.synchronize(remote, id, wire).await
+            .map_err(|_error| ChainError::Denied)
     }
 
     async fn into_transport(
@@ -221,7 +248,7 @@ impl Channel {
                 return Err(io::Error::other(error));
             }
         };
-        let (send, messages) = mpsc::channel(QUEUE_MESSAGES);
+        let (send, messages) = mpsc::channel(queue_messages());
         let (fail, failed) = watch::channel(None);
         let close = fail.clone();
         dc.on_close(Box::new(move || {

@@ -104,7 +104,7 @@ try {
         const wasm = await import('/ofdb_wasm.js');
         await wasm.default();
         const db = await wasm.SqlDatabase.open('webrtc-gate');
-        const peer = await wasm.WebRtcSqlPeer[create ? 'create_local' : 'open_local']('gate', chain, 'test/webrtc-sql');
+        const peer = await wasm.WebRtcChainPeer[create ? 'create_local' : 'open_local']('gate', chain, 'test/webrtc-sql');
         peer.register_sql(store, db);
         window.gate = { wasm, db, peer, store };
         return [...peer.public_key()];
@@ -171,7 +171,7 @@ try {
         }
         gate.crossedAdmission = false;
         gate.action = undefined;
-        gate.attempt = await gate.wasm.WebRtcSqlAttempt.gather(ice, offer);
+        gate.attempt = await gate.wasm.WebRtcChainAttempt.gather(ice, offer);
         await gate.peer.publish_signal(Uint8Array.from(remote), attempt, gate.attempt);
         return gate.attempt.sdp;
       }, { remote, attempt, ice, offer, mode });
