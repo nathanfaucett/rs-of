@@ -280,7 +280,7 @@ pub fn build_http_runtime(
     )
 }
 
-/// Builds HTTPS Storage on a shared embedded database with the supplied IdP and Device clients.
+/// Builds HTTPS Storage on a shared embedded database with the supplied `IdP` and Device clients.
 ///
 /// # Errors
 /// Returns an error if resource runtimes cannot open retained state.
@@ -356,7 +356,7 @@ fn build_runtime_inner(
             Some(storage),
         ),
         None => (
-            DatabaseRuntime::new(&data_dir.join("databases"), &replica_root)?,
+            DatabaseRuntime::new(&data_dir.join("databases"), replica_root)?,
             None,
         ),
     };
@@ -366,12 +366,12 @@ fn build_runtime_inner(
             match shared_storage {
                 Some(storage) => ScopedFileSystemRuntime::with_shared(
                     storage.clone(),
-                    &replica_root,
+                    replica_root,
                     endpoint,
                 ),
                 None => ScopedFileSystemRuntime::new(
                     data_dir.join("filesystems"),
-                    &replica_root,
+                    replica_root,
                     endpoint,
                 ),
             }

@@ -267,9 +267,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn local_reset_requires_explicit_os_trust_removal() {
-        assert!(
-            CliArgs::<IdpCommand>::try_parse_from(["idp-server", "reset-independent"]).is_err()
-        );
+        CliArgs::<IdpCommand>::try_parse_from(["idp-server", "reset-independent"]).unwrap_err();
         CliArgs::<IdpCommand>::try_parse_from([
             "idp-server",
             "reset-independent",

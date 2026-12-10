@@ -21,7 +21,7 @@ use crate::router::{middleware::authorization::StandardAuthorization, state::Rou
         ("authorization" = [])
     )
 )]
-pub(crate) async fn authorize_json(
+pub async fn authorize_json(
     State(state): State<RouterState>,
     actor: StandardAuthorization,
     Json(request): Json<AuthorizationRequest>,
@@ -46,13 +46,13 @@ pub(crate) async fn authorize_json(
     ),
     responses((status = 303, description = "Authorization UI redirect"))
 )]
-pub(crate) async fn authorize_query(
+pub async fn authorize_query(
     State(state): State<RouterState>,
     RawQuery(raw_query): RawQuery,
     Query(query): Query<AuthorizationUiRequest>,
 ) -> Result<Redirect, ErrorResponse> {
     validate_ui_request(&query)?;
-    let mut redirect_url = state.ui_base_uri.clone();
+    let mut redirect_url = state.ui_base_uri;
     let query_string = raw_query.ok_or_else(|| ErrorResponse::new(ErrorCode::InvalidRequest))?;
 
     if !redirect_url.ends_with('/') {

@@ -7,7 +7,7 @@ use iroh_chain::Server;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
-pub(crate) struct ReplicationAdmission {
+pub struct ReplicationAdmission {
     lifetime: CancellationToken,
     state: Arc<Mutex<State>>,
 }

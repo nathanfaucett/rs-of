@@ -6,11 +6,11 @@ use setup::independent_create::IndependentCreateControl;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) fn socket_path(control: &IndependentCreateControl) -> io::Result<PathBuf> {
+pub fn socket_path(control: &IndependentCreateControl) -> io::Result<PathBuf> {
     Ok(control.directory().canonicalize()?.join("identity.sock"))
 }
 
-pub(crate) async fn serve(
+pub async fn serve(
     control: IndependentCreateControl,
     mut owners: watch::Receiver<Option<Arc<Database>>>,
     shutdown: CancellationToken,

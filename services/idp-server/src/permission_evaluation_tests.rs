@@ -60,9 +60,7 @@ fn permission_evaluator_configuration_requires_https_and_credentials() {
     ] {
         assert!(ManagementPermissionClient::new(&config(uri)).is_err());
     }
-    assert!(
-        ManagementPermissionClient::new(&config("https://management.test/management/")).is_ok()
-    );
+    ManagementPermissionClient::new(&config("https://management.test/management/")).unwrap();
     let mut invalid = config("https://management.test");
     invalid.client_id.clear();
     assert!(ManagementPermissionClient::new(&invalid).is_err());

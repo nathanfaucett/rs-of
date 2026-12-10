@@ -168,7 +168,7 @@ async fn serve_socket<A>(
     }
 }
 
-fn allows<S>(access: &StorageSocketAccess<S>, request: &StorageRequest) -> bool {
+const fn allows<S>(access: &StorageSocketAccess<S>, request: &StorageRequest) -> bool {
     match request {
         StorageRequest::Read { .. }
         | StorageRequest::Entry { .. }

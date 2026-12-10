@@ -12,7 +12,7 @@ impl crate::config::app_config::AppConfig {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub struct LocalPasswordVerifier(String);
 
@@ -144,7 +144,7 @@ fn private_permissions(metadata: &fs::Metadata) -> io::Result<()> {
     }
 }
 
-fn require_unix_provisioning() -> io::Result<()> {
+const fn require_unix_provisioning() -> io::Result<()> {
     #[cfg(unix)]
     {
         Ok(())
@@ -165,20 +165,21 @@ pub fn create_private_directory(path: &Path, recursive: bool) -> io::Result<()> 
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
+        builder.mode(0o700)
+    };
     builder.recursive(recursive).create(path)?;
     sync_ancestry(path)
 }
 
+#[must_use]
 pub fn private_options(create_new: bool) -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(create_new);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
+        options.mode(0o600)
+    };
     options
 }
 

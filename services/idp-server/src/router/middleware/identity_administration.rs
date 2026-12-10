@@ -13,7 +13,7 @@ use of_model::idp::contract::permission_evaluation::{
 
 use crate::router::{middleware::authorization::StandardAuthorization, state::RouterState};
 
-pub(crate) async fn require_identity_permission(
+pub async fn require_identity_permission(
     state: &RouterState,
     actor: &StandardAuthorization,
     action: IdentityAction,
@@ -23,7 +23,7 @@ pub(crate) async fn require_identity_permission(
         .await
 }
 
-pub(crate) async fn require_identity_permission_for_audience(
+pub async fn require_identity_permission_for_audience(
     state: &RouterState,
     actor: &StandardAuthorization,
     audience: &str,
@@ -81,7 +81,7 @@ pub(crate) async fn require_identity_permission_for_audience(
     Ok(())
 }
 
-pub(crate) fn infrastructure_client(client: &ClientRegistration) -> bool {
+pub fn infrastructure_client(client: &ClientRegistration) -> bool {
     client.allowed_grant_types.is_empty()
         || client
             .allowed_grant_types

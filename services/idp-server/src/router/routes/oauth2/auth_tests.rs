@@ -173,7 +173,7 @@ async fn authorize_ui_entry_denies_malformed_onboarding_without_redirecting() {
 #[test]
 fn authorize_json_code_issuance_still_requires_client_id() {
     let mut request = serde_json::json!({"response_type":"code", "application_id":"password-manager.aicacia.com", "registration":"{}", "redirect_uri":"https://password-manager.aicacia.com/callback"});
-    assert!(serde_json::from_value::<AuthorizationRequest>(request.clone()).is_err());
+    serde_json::from_value::<AuthorizationRequest>(request.clone()).unwrap_err();
     request["client_id"] = "server-issued-client".into();
-    assert!(serde_json::from_value::<AuthorizationRequest>(request).is_ok());
+    serde_json::from_value::<AuthorizationRequest>(request).unwrap();
 }

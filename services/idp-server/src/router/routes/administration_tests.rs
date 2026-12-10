@@ -215,10 +215,9 @@ fn initial_operator_lists_login_infrastructure_mixed_and_empty_client_pages() {
         assert_eq!(login.len(), 1);
         assert_eq!(login[0].client_id.as_deref(), Some(LOGIN_CLIENT));
         assert_eq!(login[0].application.uri, MANAGEMENT_UI_APPLICATION_URI);
-        assert!(
+        assert_eq!(
             client_page(call(&router, &token, empty_application.id, 0, 100).await)
-                .await
-                .is_empty()
+                .await, [] as [of_model::idp::contract::ClientRegistration; 0]
         );
 
         for (uri, name) in [
@@ -274,10 +273,9 @@ fn initial_operator_lists_login_infrastructure_mixed_and_empty_client_pages() {
                 .len(),
             1
         );
-        assert!(
+        assert_eq!(
             client_page(call(&router, &token, management_application, 2, 1).await)
-                .await
-                .is_empty()
+                .await, [] as [of_model::idp::contract::ClientRegistration; 0]
         );
         cleanup(fixture, router).await;
     });
@@ -317,10 +315,9 @@ fn application_only_policy_cannot_omit_infrastructure_clients_from_a_mixed_page(
                 .len(),
             1
         );
-        assert!(
+        assert_eq!(
             client_page(call(&router, &token, login_application, 100, 1).await)
-                .await
-                .is_empty()
+                .await, [] as [of_model::idp::contract::ClientRegistration; 0]
         );
 
         let empty_application = fixture

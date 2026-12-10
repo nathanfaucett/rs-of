@@ -16,7 +16,7 @@ use of_model::idp::contract::token_request::TokenRequest;
 
 use crate::{config::app_config::AppConfig, provisioning::OwnerProvisioner};
 
-pub(crate) struct OwnerFixture {
+pub struct OwnerFixture {
     pub(crate) state: crate::router::state::RouterState,
     pub(crate) server: iroh_chain::Server,
     pub(crate) issuer: String,
@@ -25,11 +25,11 @@ pub(crate) struct OwnerFixture {
     pub(crate) management: Arc<ofdb_sql::Database>,
 }
 
-pub(crate) async fn owner_fixture() -> OwnerFixture {
+pub async fn owner_fixture() -> OwnerFixture {
     owner_fixture_for_issuer(format!("https://installation-{}.test/idp", Id::now_v7())).await
 }
 
-pub(crate) async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
+pub async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
     let root = std::env::temp_dir().join(format!("idp-owner-test-{}", Id::now_v7()));
     let mut config = AppConfig {
         data_dir: root.to_string_lossy().into_owned(),
@@ -164,7 +164,7 @@ pub(crate) async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
     let state = crate::router::state::RouterState::new(
         "https://ui.test",
         "idp-services",
-        engine.clone(),
+        engine,
         Arc::new(provisioner.oauth2),
         Some(Arc::new(device_service::ofdb::DbDeviceRepo::new(
             management.clone().client(),
@@ -186,11 +186,11 @@ pub(crate) async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
     }
 }
 
-pub(crate) async fn user_token(fixture: &OwnerFixture, audience: &str) -> String {
+pub async fn user_token(fixture: &OwnerFixture, audience: &str) -> String {
     user_token_with_details(fixture, audience, None).await
 }
 
-pub(crate) async fn user_token_with_details(
+pub async fn user_token_with_details(
     fixture: &OwnerFixture,
     audience: &str,
     authorization_details: Option<
@@ -248,7 +248,7 @@ pub(crate) async fn user_token_with_details(
         .0
 }
 
-pub(crate) struct TestStore(std::sync::Arc<keyring_core::mock::Store>);
+pub struct TestStore(std::sync::Arc<keyring_core::mock::Store>);
 impl TestStore {
     pub(crate) fn new() -> Arc<keyring_core::CredentialStore> {
         Arc::new(Self(

@@ -97,7 +97,7 @@ mod tests {
         assert_eq!(claims.sub, fixture.owner.to_string());
         assert_eq!(claims.client_id, "human-client");
         assert!(!application_id.is_nil());
-        assert!(control.validate_actor_token("invalid-token").await.is_err());
+        control.validate_actor_token("invalid-token").await.unwrap_err();
         fixture
             .state
             .oauth2_service

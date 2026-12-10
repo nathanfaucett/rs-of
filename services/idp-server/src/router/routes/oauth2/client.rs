@@ -12,7 +12,7 @@ use crate::router::{middleware::authorization::StandardAuthorization, state::Rou
     params(("client_id" = String, Path)),
     responses((status = 200, description = "Public client consent metadata", body = ClientConsentMetadata)),
     security(("authorization" = [])))]
-pub(crate) async fn get_client(
+pub async fn get_client(
     State(state): State<RouterState>,
     Path(client_id): Path<String>,
     actor: StandardAuthorization,

@@ -265,13 +265,10 @@ async fn provision(
     runtime: &mut Option<StorageRuntime>,
     shutdown: &CancellationToken,
 ) -> io::Result<()> {
-    let mut record = match control.read_record::<Record>()? {
-        Some(record) => record,
-        None => {
-            let record = Record::new();
-            control.write_record(&record)?;
-            record
-        }
+    let mut record = if let Some(record) = control.read_record::<Record>()? { record } else {
+        let record = Record::new();
+        control.write_record(&record)?;
+        record
     };
     record.validate()?;
     if record.complete {
@@ -331,15 +328,15 @@ async fn provision(
     control.write_record(&record)?;
     let serving_at = Instant::now();
     if runtime.is_none() {
-        if !record.domain_attempted {
+        if record.domain_attempted {
+            existing(config)?;
+        } else {
             if Path::new(&config.data_dir).exists() {
                 return Err(io::Error::other("unattempted Storage root exists"));
             }
             config.replica_storage.prepare(true)?;
             record.domain_attempted = true;
             control.write_record(&record)?;
-        } else {
-            existing(config)?;
         }
         *runtime = Some(build(config, control, &command.intent, &record, shutdown)?);
     }

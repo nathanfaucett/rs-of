@@ -86,11 +86,13 @@ impl RouterState {
         })
     }
 
+    #[must_use]
     pub fn with_local_permissions(mut self, client: LocalPermissions) -> Self {
         self.local_permissions = Some(Arc::new(client));
         self
     }
 
+    #[must_use]
     pub fn with_management_permissions(mut self, client: ManagementPermissionClient) -> Self {
         self.management_permissions = Some(Arc::new(client));
         self
@@ -101,6 +103,7 @@ impl RouterState {
         self
     }
 
+    #[must_use]
     pub fn with_hosted_control_plane(mut self, control_plane: Arc<HostedControlPlane>) -> Self {
         self.hosted_control_plane = Some(control_plane);
         self

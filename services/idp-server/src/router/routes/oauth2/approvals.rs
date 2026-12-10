@@ -16,7 +16,7 @@ use crate::router::{middleware::authorization::StandardAuthorization, state::Rou
         ("authorization" = [])
     )
 )]
-pub(crate) async fn is_allowed_for_user(
+pub async fn is_allowed_for_user(
     State(state): State<RouterState>,
     actor: StandardAuthorization,
     Json(request): Json<IsAllowedForUserRequest>,
@@ -42,7 +42,7 @@ pub(crate) async fn is_allowed_for_user(
         ("authorization" = [])
     )
 )]
-pub(crate) async fn approve_for_user(
+pub async fn approve_for_user(
     State(state): State<RouterState>,
     actor: StandardAuthorization,
     Json(request): Json<ApproveForUserRequest>,

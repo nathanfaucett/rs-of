@@ -75,7 +75,7 @@ mod tests {
         let config = super::load_config(&path).expect("optional absent config");
         assert_eq!(config.data_dir, "idp-data");
         std::fs::write(&path, "server: [not-a-server]").expect("malformed retained config");
-        assert!(super::load_config(&path).is_err());
+        super::load_config(&path).unwrap_err();
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 

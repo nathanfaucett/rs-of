@@ -21,7 +21,7 @@ use crate::router::{
 #[utoipa::path(post, path = "/oauth2/register", request_body = ClientRegistration,
     responses((status = 200, description = "Register client", body = ClientRegistration)),
     security(("authorization" = [])))]
-pub(crate) async fn register(
+pub async fn register(
     State(state): State<RouterState>,
     actor: StandardAuthorization,
     Json(body): Json<ClientRegistration>,
@@ -93,7 +93,7 @@ pub(crate) async fn register(
     params(("client_id" = String, Path)),
     responses((status = 200, description = "Get client", body = ClientRegistration)),
     security(("authorization" = [])))]
-pub(crate) async fn get_register(
+pub async fn get_register(
     State(state): State<RouterState>,
     Path(client_id): Path<String>,
     actor: StandardAuthorization,
@@ -122,7 +122,7 @@ pub(crate) async fn get_register(
 #[utoipa::path(delete, path = "/oauth2/register/{client_id}",
     params(("client_id" = String, Path)), responses((status = 200, description = "Delete client")),
     security(("authorization" = [])))]
-pub(crate) async fn delete_register(
+pub async fn delete_register(
     State(state): State<RouterState>,
     Path(client_id): Path<String>,
     actor: StandardAuthorization,
@@ -152,7 +152,7 @@ pub(crate) async fn delete_register(
     params(("client_id" = String, Path)), request_body = ClientRegistration,
     responses((status = 200, description = "Update client", body = ClientRegistration)),
     security(("authorization" = [])))]
-pub(crate) async fn put_register(
+pub async fn put_register(
     State(state): State<RouterState>,
     Path(client_id): Path<String>,
     actor: StandardAuthorization,
@@ -196,7 +196,7 @@ pub(crate) async fn put_register(
     params(("client_id" = String, Path)),
     responses((status = 200, description = "Rotated client secret", body = String)),
     security(("authorization" = [])))]
-pub(crate) async fn rotate_client_secret(
+pub async fn rotate_client_secret(
     State(state): State<RouterState>,
     Path(client_id): Path<String>,
     actor: StandardAuthorization,
@@ -230,7 +230,7 @@ pub(crate) async fn rotate_client_secret(
     Ok(Json(secret))
 }
 
-pub(crate) fn client_target(
+pub const fn client_target(
     application_id: of_model::id::Id,
     infrastructure: bool,
     client_id: Option<String>,

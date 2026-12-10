@@ -11,7 +11,7 @@ use crate::router::{middleware::authorization::StandardAuthorization, state::Rou
         ("authorization" = [])
     )
 )]
-pub(crate) async fn userinfo(
+pub async fn userinfo(
     State(state): State<RouterState>,
     actor: StandardAuthorization,
 ) -> Result<Json<UserInfo>, ErrorResponse> {

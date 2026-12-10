@@ -29,6 +29,7 @@ impl RouterState {
         }
     }
 
+    #[must_use]
     pub fn with_management_policy(
         mut self,
         service: ManagementService<DbPermissionRepo, DbRoleRepo>,
@@ -39,11 +40,13 @@ impl RouterState {
         self
     }
 
+    #[must_use]
     pub fn with_idp_client(mut self, idp_client: IdpClient) -> Self {
         self.idp_client = Some(idp_client);
         self
     }
 
+    #[must_use]
     pub fn with_device_client(mut self, device_client: DeviceClient) -> Self {
         self.device_client = Some(device_client);
         self

@@ -538,15 +538,14 @@ impl ReplicationHost {
             if result.is_ok() && deleted {
                 return true;
             }
-            if result.is_ok() {
-                if let Some(changes) = subscription.as_mut() {
+            if result.is_ok()
+                && let Some(changes) = subscription.as_mut() {
                     if changes.events().next().await.is_none() {
                         return false;
                     }
                     retry = Duration::from_millis(100);
                     continue;
                 }
-            }
             if let Err(error) = result {
                 log::debug!(
                     "Storage {} sync with {peer} pending: {error}",

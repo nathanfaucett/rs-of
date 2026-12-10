@@ -8,7 +8,7 @@ use crate::router::{
     middleware::authorization::authorize_bearer_any_principal, state::RouterState,
 };
 
-pub(crate) async fn authorize_storage_bearer(
+pub async fn authorize_storage_bearer(
     state: &RouterState,
     bearer: &str,
 ) -> Result<IntrospectionResponse, ErrorResponse> {
@@ -57,11 +57,8 @@ mod tests {
         assert_eq!(inspected.claims.authorization_details, details);
 
         let other = user_token(&fixture, "storage:other").await;
-        assert!(
-            authorize_storage_bearer(&fixture.state, &other)
-                .await
-                .is_err()
-        );
+        authorize_storage_bearer(&fixture.state, &other)
+                .await.unwrap_err();
         fixture.server.endpoint().close().await;
         let root = fixture.root.clone();
         drop(fixture);

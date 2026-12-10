@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 
 use super::resources::{ResourceState, StorageNamespace};
 
-const CHALLENGE_TTL: Duration = Duration::from_secs(5 * 60);
+const CHALLENGE_TTL: Duration = Duration::from_mins(5);
 const MAX_CHALLENGES: usize = 128;
 
 #[derive(Clone, Default)]

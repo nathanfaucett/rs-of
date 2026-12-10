@@ -1,10 +1,10 @@
-pub(crate) mod active_user;
-pub(crate) mod administration;
-pub(crate) mod health;
-pub(crate) mod issuer_keys;
+pub mod active_user;
+pub mod administration;
+pub mod health;
+pub mod issuer_keys;
 
-pub(crate) mod oauth2;
+pub mod oauth2;
 
-pub(crate) mod userinfo;
-pub(crate) mod version;
-pub(crate) mod well_known;
+pub mod userinfo;
+pub mod version;
+pub mod well_known;

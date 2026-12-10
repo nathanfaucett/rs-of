@@ -21,7 +21,7 @@ use crate::{
 };
 
 #[derive(Clone)]
-pub(crate) struct StorageProtocolHandler {
+pub struct StorageProtocolHandler {
     server: Server,
     authorizer: LocalReplicationAuthorizer,
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
@@ -381,7 +381,7 @@ impl ProtocolHandler for StorageProtocolHandler {
         }
     }
 }
-pub(crate) fn descriptor(resource: &ReplicaResource) -> IrohResourceDescriptor {
+pub fn descriptor(resource: &ReplicaResource) -> IrohResourceDescriptor {
     IrohResourceDescriptor {
         owner_subject: resource.owner_subject.clone(),
         application_id: resource.application_id.clone(),

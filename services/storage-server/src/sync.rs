@@ -393,7 +393,7 @@ impl WireSocket {
                     return SyncMessage::decode(&frame.payload).map_err(io::Error::other);
                 }
                 Some(Ok(Message::Ping(bytes) | Message::Pong(bytes))) => {
-                    self.account(bytes.len())?
+                    self.account(bytes.len())?;
                 }
                 Some(Ok(Message::Close(_))) | None => {
                     return Err(io::Error::new(
@@ -579,16 +579,16 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
     let database = match intent {
         Intent::Check(_) | Intent::Resolve(_) => state
             .databases
-            .open_existing_for_receipt(&namespace, auth.store_id.into()),
+            .open_existing_for_receipt(&namespace, auth.store_id),
         Intent::RevisionedPull | Intent::Compare(_) => state
             .databases
-            .open_existing_for_pull(&namespace, auth.store_id.into()),
+            .open_existing_for_pull(&namespace, auth.store_id),
         Intent::Exchange if auth.direction == AttachDirection::Pull => state
             .databases
-            .open_existing_for_pull(&namespace, auth.store_id.into()),
+            .open_existing_for_pull(&namespace, auth.store_id),
         _ => state
             .databases
-            .open_existing(&namespace, auth.store_id.into()),
+            .open_existing(&namespace, auth.store_id),
     }
     .map_err(|_| AbortReason::BackendUnavailable)?
     .ok_or(AbortReason::BackendUnavailable)?;

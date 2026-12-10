@@ -310,7 +310,7 @@ async fn has_resource(
     }
 }
 
-fn validate_selection(selection: &Selection) -> Result<(), StatusCode> {
+const fn validate_selection(selection: &Selection) -> Result<(), StatusCode> {
     if selection.device_id.is_nil()
         || selection.user_id.is_nil()
         || selection.application_id.is_nil()
@@ -330,7 +330,7 @@ fn parse_resource_kind(value: &str) -> Result<ResourceKind, StatusCode> {
     }
 }
 
-fn validate_query(query: &SelectionQuery) -> Result<(), StatusCode> {
+const fn validate_query(query: &SelectionQuery) -> Result<(), StatusCode> {
     if query.device_id.is_nil() || query.user_id.is_nil() || query.application_id.is_nil() {
         return Err(StatusCode::BAD_REQUEST);
     }

@@ -40,6 +40,7 @@ pub struct StorageAuthorization {
 }
 
 impl StorageAuthorization {
+    #[must_use]
     pub fn is_current(&self) -> bool {
         self.expires_at > unix_time_seconds()
     }

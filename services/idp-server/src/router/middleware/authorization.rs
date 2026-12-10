@@ -54,14 +54,14 @@ pub async fn authorize_bearer(
     .await
 }
 
-pub(crate) async fn authorize_bearer_any_principal(
+pub async fn authorize_bearer_any_principal(
     router_state: &RouterState,
     authorization_string: &str,
 ) -> Result<StandardAuthorization, ErrorResponse> {
     authorize_bearer_with_principal(router_state, authorization_string, None).await
 }
 
-pub(crate) async fn authorize_bearer_client(
+pub async fn authorize_bearer_client(
     router_state: &RouterState,
     authorization_string: &str,
 ) -> Result<StandardAuthorization, ErrorResponse> {
@@ -125,8 +125,7 @@ fn authorization_from_header(
         }
         Err(e) => {
             log::warn!(
-                "invalid authorization header cannot be parsed as string: {}",
-                e
+                "invalid authorization header cannot be parsed as string: {e}"
             );
             Err(ErrorResponse::new(ErrorCode::NotAuthorized)
                 .with_description("invalid authorization header cannot be parsed as string"))

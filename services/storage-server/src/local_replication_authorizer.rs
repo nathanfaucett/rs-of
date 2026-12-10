@@ -17,7 +17,7 @@ use storage_service::{
 use crate::device_client::DeviceClient;
 
 #[derive(Clone, Debug)]
-pub(crate) struct ReplicaResource {
+pub struct ReplicaResource {
     pub(crate) owner_subject: String,
     pub(crate) application_id: String,
     pub(crate) kind: String,
@@ -25,7 +25,7 @@ pub(crate) struct ReplicaResource {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct DeviceReplicationPolicy {
+pub struct DeviceReplicationPolicy {
     pub(crate) device_id: Id,
     pub(crate) endpoint_id: EndpointId,
     pub(crate) state: DeviceState,
@@ -42,7 +42,7 @@ type ResolvePolicy = Arc<
 >;
 
 #[derive(Clone)]
-pub(crate) struct LocalReplicationAuthorizer {
+pub struct LocalReplicationAuthorizer {
     resolve: ResolvePolicy,
 }
 

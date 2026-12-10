@@ -124,12 +124,11 @@ impl NodeCreate {
             }
             restore
         };
-        if restore {
-            if let Err(error) = self.build(&runtime, None, &shutdown, &shutdown).await {
+        if restore
+            && let Err(error) = self.build(&runtime, None, &shutdown, &shutdown).await {
                 eprintln!("Cannot open retained Node Installation: {error}");
                 self.node.publish(Descriptor::Blocked { create: true });
             }
-        }
         loop {
             let (password, cancelled) = tokio::select! {
                 biased;
@@ -210,11 +209,10 @@ impl NodeCreate {
         {
             return Err(StatusCode::BAD_REQUEST);
         }
-        if let Some(record) = &state.record {
-            if record.device.is_some() || record.administrator != request.administrator {
+        if let Some(record) = &state.record
+            && (record.device.is_some() || record.administrator != request.administrator) {
                 return Err(StatusCode::CONFLICT);
             }
-        }
         let password = request
             .password
             .filter(|password| (8..=4096).contains(&password.len()) && !password.trim().is_empty())

@@ -370,13 +370,10 @@ async fn provision(
     runtime: &mut Option<IdpRuntime>,
     owners: &tokio::sync::watch::Sender<Option<Arc<ofdb_sql::Database>>>,
 ) -> io::Result<()> {
-    let mut record = match control.read_record::<Record>()? {
-        Some(record) => record,
-        None => {
-            let record = Record::new();
-            control.write_record(&record)?;
-            record
-        }
+    let mut record = if let Some(record) = control.read_record::<Record>()? { record } else {
+        let record = Record::new();
+        control.write_record(&record)?;
+        record
     };
     record.validate()?;
     let intent = &command.intent;
@@ -469,7 +466,9 @@ async fn provision(
     }
     let opened_at = Instant::now();
     if owner.is_none() {
-        if !record.domain_attempted {
+        if record.domain_attempted {
+            open(config, intent, &record, owner).await?;
+        } else {
             if Path::new(&config.data_dir).exists() {
                 return Err(io::Error::other("unattempted IdP store exists"));
             }
@@ -478,8 +477,6 @@ async fn provision(
             *owner = Some(Arc::new(
                 OwnerProvisioner::open(&runtime_config(config, intent, &record)?).await?,
             ));
-        } else {
-            open(config, intent, &record, owner).await?;
         }
     }
     log::debug!(

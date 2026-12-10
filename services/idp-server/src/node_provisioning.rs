@@ -498,7 +498,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         let mut unique = clients.clone();
         unique.sort();
         unique.dedup();
-        if record.as_object().map(|fields| fields.len()) != Some(7)
+        if record.as_object().map(serde_json::Map::len) != Some(7)
             || !matches!(record["version"].as_u64(), Some(3))
             || record["issuer"] != self.oauth2.oauth_config.issuer
             || record["key_namespace"] != self.key_namespace
@@ -807,7 +807,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         }
         let record: JsonValue = serde_json::from_slice(&fs::read(path)?)?;
         let shape = record["version"] == 3
-            && record.as_object().map(|fields| fields.len()) == Some(9)
+            && record.as_object().map(serde_json::Map::len) == Some(9)
             && record["mode"] == "metadata-root";
         if !shape
             || record["issuer"] != self.oauth2.oauth_config.issuer
@@ -1352,8 +1352,8 @@ fn write_durable_json(path: &std::path::Path, record: &JsonValue) -> io::Result<
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
+        options.mode(0o600)
+    };
     let mut file = options.open(&temporary)?;
     file.write_all(&serde_json::to_vec(record)?)?;
     file.sync_all()?;
@@ -1507,6 +1507,7 @@ impl crate::config::app_config::AppConfig {
         Ok(binding)
     }
 
+    #[must_use]
     pub fn operator_login_registration(
         &self,
         client_id: Id,

@@ -5,14 +5,16 @@ use of_model::server::storage::resources::FileSystemResourceResponse;
 use of_model::server::storage::resources::{
     CreateResourceRequest, StorageInventoryEntry, StorageInventoryQuery, StorageInventoryResponse,
 };
+use of_model::storage::namespace::StorageNamespace as ModelStorageNamespace;
 use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
+use std::io::ErrorKind;
 use file_system::resource::FileSystemId;
 use file_system::resource::FileSystemResource;
 use iroh::EndpointId;
@@ -27,12 +29,13 @@ use of_model::idp::contract::permission_evaluation::{
 use of_model::storage::database_resource::DatabaseId;
 use of_model::storage::database_resource::DatabaseResource;
 use of_model::storage::resource_catalog::ResourceKind;
+use storage_service::database_runtime::DatabaseRuntime;
 use storage_service::scoped_file_system::ScopedFileSystemRuntime;
 
 use crate::router::{
     state::RouterState,
     storage_authorization::{
-        StorageAuthorization, authorize_storage_token, inspect_storage_token_read_only,
+        StorageAuthorization, StorageAuthorizationError, authorize_storage_token, inspect_storage_token_read_only,
         scoped_file_system_socket_router,
     },
 };
@@ -46,7 +49,7 @@ pub mod sql;
 #[derive(Clone)]
 pub struct ResourceState {
     pub router: RouterState,
-    pub databases: Option<Arc<storage_service::database_runtime::DatabaseRuntime>>,
+    pub databases: Option<Arc<DatabaseRuntime>>,
     pub file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
     pub native_policy: super::native_policy::NativePolicyState,
 }
@@ -57,7 +60,7 @@ pub struct StorageNamespace {
     pub(super) application_id: Id,
 }
 
-impl of_model::storage::namespace::StorageNamespace for StorageNamespace {
+impl ModelStorageNamespace for StorageNamespace {
     fn user_sub(&self) -> &str {
         &self.user_sub
     }
@@ -79,10 +82,16 @@ impl of_model::storage::namespace::StorageNamespace for StorageNamespace {
     (status = 503, description = "Content unavailable", body = sql::DatabaseFailure)),
     security(("authorization" = [])),
     tag = "resources")]
+/// Ensures a database exists, creating it if necessary.
+///
+/// # Errors
+///
+/// Returns an error if the authorization fails, the caller lacks write permission,
+/// the request is malformed, the creation key is invalid, or the database service is unavailable.
 pub async fn ensure_database(
     State(state): State<ResourceState>,
     headers: HeaderMap,
-    request: Result<Json<EnsureDatabaseRequest>, axum::extract::rejection::JsonRejection>,
+    request: Result<Json<EnsureDatabaseRequest>, JsonRejection>,
 ) -> Result<Json<DatabaseResource>, sql::SqlError> {
     let (scope, _, can_write) = namespace(
         authorization(&state, &headers, "storage:databases")
@@ -102,9 +111,9 @@ pub async fn ensure_database(
         .ensure(&scope, &request.creation_key, request.name)
         .map_err(|error| {
             sql::status(match error.kind() {
-                std::io::ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
-                std::io::ErrorKind::AlreadyExists => StatusCode::GONE,
-                std::io::ErrorKind::PermissionDenied => StatusCode::CONFLICT,
+                ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
+                ErrorKind::AlreadyExists => StatusCode::GONE,
+                ErrorKind::PermissionDenied => StatusCode::CONFLICT,
                 _ => StatusCode::SERVICE_UNAVAILABLE,
             })
         })?;
@@ -116,7 +125,7 @@ pub async fn ensure_database(
 
 pub fn resource_router(
     router: RouterState,
-    databases: Option<Arc<storage_service::database_runtime::DatabaseRuntime>>,
+    databases: Option<Arc<DatabaseRuntime>>,
     file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
 ) -> Router {
     let state = ResourceState {
@@ -141,7 +150,7 @@ pub fn resource_router(
         )
         .route(
             "/storage/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}",
-            axum::routing::delete(super::selections::delete_selection),
+            delete(super::selections::delete_selection),
         )
         .route("/storage/kv/create", post(kv::create_kv))
         .route("/storage/kv", get(kv::list_kv))
@@ -155,7 +164,7 @@ pub fn resource_router(
             "/storage/databases/{database_id}/sql",
             post(sql::execute_sql),
         )
-        .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
+        .layer(DefaultBodyLimit::max(256 * 1024))
         .route(
             "/storage/databases",
             post(create_database).get(list_databases),
@@ -218,10 +227,10 @@ async fn resource_authorization(
         None => authorize_storage_token(idp_client, token).await,
     }
     .map_err(|error| match error {
-        crate::router::storage_authorization::StorageAuthorizationError::InvalidToken => {
+        StorageAuthorizationError::InvalidToken => {
             StatusCode::UNAUTHORIZED
         }
-        crate::router::storage_authorization::StorageAuthorizationError::ServiceUnavailable => {
+        StorageAuthorizationError::ServiceUnavailable => {
             StatusCode::SERVICE_UNAVAILABLE
         }
     })?;
@@ -538,7 +547,7 @@ pub async fn get_database_by_creation_key(
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
         .get_by_creation_key(&scope, &query.creation_key)
         .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::InvalidInput {
+            if error.kind() == ErrorKind::InvalidInput {
                 StatusCode::BAD_REQUEST
             } else {
                 StatusCode::SERVICE_UNAVAILABLE

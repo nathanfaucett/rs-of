@@ -4,7 +4,7 @@ use setup::independent_setup::IndependentSetupHost;
 
 use crate::config::app_config::AppConfig;
 
-pub(crate) fn load_config(path: &Path) -> io::Result<AppConfig> {
+pub fn load_config(path: &Path) -> io::Result<AppConfig> {
     let raw = config::Config::builder()
         .add_source(config::File::from(path).required(false))
         .add_source(config::Environment::with_prefix("STORAGE"))

@@ -43,7 +43,7 @@ use of_model::id::Id;
 use crate::{config::app_config::AppConfig, provisioning::OwnerProvisioner};
 
 #[derive(Clone, Default)]
-pub(crate) struct Secrets {
+pub struct Secrets {
     values: Arc<Mutex<HashMap<(String, String), String>>>,
     pub(crate) fail: Arc<AtomicBool>,
     fail_delete: Arc<AtomicBool>,
@@ -2107,7 +2107,7 @@ async fn secure_store_interruption_reuses_retained_signer_and_reset_remains_fail
             .to_string()
             .contains("secure-store")
     );
-    assert!(provisioner.verify_node_signer(&binding).await.is_err());
+    provisioner.verify_node_signer(&binding).await.unwrap_err();
     secrets.interrupt_after_store.store(false, Ordering::SeqCst);
     let writes = secrets.store_calls.load(Ordering::SeqCst);
     secrets.discard_write.store(true, Ordering::SeqCst);
@@ -2167,7 +2167,7 @@ async fn secure_store_interruption_reuses_retained_signer_and_reset_remains_fail
         secrets.values.lock().expect("secret map").is_empty(),
         "retry must not mint a replacement approved secret"
     );
-    assert!(!public.kid.is_empty());
+    assert_ne!(public.kid, "");
     drop(provisioner);
     std::fs::remove_dir_all(root).expect("remove isolated owner");
 }
@@ -2234,7 +2234,7 @@ async fn real_os_initial_node_signer_survives_native_reopen_and_offline_reset() 
         .delete_local_secrets(binding.member_id, binding.key_id, owner, &[])
         .await
         .expect("real OS offline idempotent reset retry");
-    assert!(reopened.verify_node_signer(&binding).await.is_err());
+    reopened.verify_node_signer(&binding).await.unwrap_err();
     assert!(
         reopened
             .ensure_initial_node(&binding, owner, "Isolated real OS Node")
@@ -2323,12 +2323,9 @@ async fn infrastructure_client_first_ensure_validates_reused_application() {
             let error =
                 created.expect_err("first ensure must reject a reused Application mismatch");
             assert!(error.to_string().contains("application conflicts"));
-            assert!(
-                owner
+            owner
                     .ensure_setup_infrastructure_client(registration)
-                    .await
-                    .is_err()
-            );
+                    .await.unwrap_err();
         } else {
             let created = created.expect("matching reused Application permits fresh creation");
             let retried = owner
@@ -2617,12 +2614,9 @@ async fn operator_login_registration_retries_exactly_without_private_signer_mate
     conflicting
         .allowed_audiences
         .push("https://other.test".into());
-    assert!(
-        owner
+    owner
             .ensure_setup_public_login_client(conflicting)
-            .await
-            .is_err()
-    );
+            .await.unwrap_err();
     assert!(secrets.values.lock().expect("secret map").is_empty());
     drop(owner);
     std::fs::remove_dir_all(root).expect("remove owner fixture");
@@ -2653,11 +2647,8 @@ async fn retained_signer_checks_both_host_acknowledgement_and_owner_preparation(
         .prepare_setup_client_slots(&[])
         .await
         .expect("ready inventory");
-    assert!(
-        owner
-            .prepare_retained_node_signer(&binding, true, None)
-            .is_err()
-    );
+    owner
+            .prepare_retained_node_signer(&binding, true, None).unwrap_err();
     assert_eq!(
         secrets.store_calls.load(Ordering::SeqCst),
         0,
@@ -2674,16 +2665,10 @@ async fn retained_signer_checks_both_host_acknowledgement_and_owner_preparation(
     );
     let mut substituted = public.clone();
     substituted.kid = Id::now_v7().to_string();
-    assert!(
-        owner
-            .prepare_retained_node_signer(&binding, true, Some(&substituted))
-            .is_err()
-    );
-    assert!(
-        owner
-            .prepare_retained_node_signer(&binding, false, Some(&public))
-            .is_err()
-    );
+    owner
+            .prepare_retained_node_signer(&binding, true, Some(&substituted)).unwrap_err();
+    owner
+            .prepare_retained_node_signer(&binding, false, Some(&public)).unwrap_err();
     owner
         .ensure_initial_user(user, "admin", "initial-password")
         .await
@@ -2733,39 +2718,24 @@ fn retained_binding_rejects_configuration_and_endpoint_substitution() {
         serde_json::to_value(&exact).expect("binding"),
         serde_json::to_value(&binding).expect("expected binding")
     );
-    assert!(
-        config
-            .retained_node_signer_binding(binding.member_id, binding.key_id, None)
-            .is_err()
-    );
-    assert!(
-        config
+    config
+            .retained_node_signer_binding(binding.member_id, binding.key_id, None).unwrap_err();
+    config
             .retained_node_signer_binding(
                 binding.member_id,
                 Id::now_v7(),
                 Some(&binding.endpoint_id)
-            )
-            .is_err()
-    );
+            ).unwrap_err();
     let other = iroh::SecretKey::generate().public().to_string();
-    assert!(
-        config
-            .retained_node_signer_binding(binding.member_id, binding.key_id, Some(&other))
-            .is_err()
-    );
+    config
+            .retained_node_signer_binding(binding.member_id, binding.key_id, Some(&other)).unwrap_err();
     config.oauth2.local_signer = None;
-    assert!(
-        config
+    config
             .retained_node_signer_binding(
                 binding.member_id,
                 binding.key_id,
                 Some("invalid-endpoint")
-            )
-            .is_err()
-    );
-    assert!(
-        config
-            .retained_node_signer_binding(Id::nil(), binding.key_id, Some(&binding.endpoint_id))
-            .is_err()
-    );
+            ).unwrap_err();
+    config
+            .retained_node_signer_binding(Id::nil(), binding.key_id, Some(&binding.endpoint_id)).unwrap_err();
 }
