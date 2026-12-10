@@ -190,8 +190,8 @@ async fn discovery_and_recovery_reconcile_sql_over_relay_only() {
 }
 
 async fn discovery_and_recovery(
-    preset: impl Preset + Clone,
-    setup: impl Fn(&NativeChainPeer) -> EndpointAddr,
+    preset: impl Preset + Clone + Send,
+    setup: fn(&NativeChainPeer) -> EndpointAddr,
 ) {
     use ofdb_sql::Database;
     use tokio::time::timeout;
