@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+**Work status:** resolved
+
 - [ ] The browser candidate creates or restores a persistent Endpoint identity and independent Chain ACL without sending private keys to rendezvous.
 - [ ] A real browser and native Peer complete mutual authenticated admission and SQL history exchange through the public Chain SDK.
 - [ ] Offline edits and deletions converge, and restart preserves local identity, ACL, and SQL history.
