@@ -16,6 +16,10 @@ use crate::admission::{
     verifying_key,
 };
 
+#[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+#[path = "replica.rs"]
+mod replica;
+
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,6 +52,8 @@ pub struct ChainPeer {
     key: EndpointKey,
     acl: Mutex<BTreeMap<EndpointPublicKey, watch::Sender<()>>>,
     stores: BTreeMap<Uuid, Database>,
+    #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+    replicas: BTreeMap<Uuid, replica::ValidatedSql>,
     sessions: Sessions,
 }
 
@@ -76,6 +82,8 @@ impl ChainPeer {
             key,
             acl: Mutex::default(),
             stores: BTreeMap::new(),
+            #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+            replicas: BTreeMap::new(),
             sessions: Mutex::default(),
         })
     }
@@ -121,6 +129,10 @@ impl ChainPeer {
     /// # Errors
     /// Rejects an already registered store ID.
     pub fn register_sql(&mut self, id: Uuid, database: Database) -> Result<(), ChainError> {
+        #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+        if self.replicas.contains_key(&id) {
+            return Err(ChainError::InvalidRegistration);
+        }
         let Entry::Vacant(slot) = self.stores.entry(id) else {
             return Err(ChainError::InvalidRegistration);
         };
@@ -156,7 +168,15 @@ impl ChainPeer {
             .ok_or(ChainError::Denied)?
             .subscribe();
         let check = approval.clone();
-        let database = self.stores.get(&id).ok_or(ChainError::Denied)?;
+        let database = self.stores.get(&id);
+        #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+        let replica = self.replicas.get(&id);
+        let registered = database.is_some();
+        #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+        let registered = registered || replica.is_some();
+        if !registered {
+            return Err(ChainError::Denied);
+        }
         let remote = verifying_key(peer)?;
         let role = if self.public_key() < peer {
             SyncRole::Initiator
@@ -176,8 +196,20 @@ impl ChainPeer {
                 &remote,
             )
             .await?;
+            #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+            if let Some(replica) = replica {
+                let scope = replica::ReplicaScope::new(
+                    self.chain,
+                    &self.protocol,
+                    id,
+                    self.public_key(),
+                    peer,
+                );
+                return replica.exchange(&mut wire, &check, role, scope).await;
+            }
             attach_sql(&mut wire, role, id).await?;
             database
+                .ok_or(ChainError::Denied)?
                 .exchange_resource_history(&mut wire, &SessionConfig::default(), role, || {
                     let active = check.has_changed().is_ok();
                     ready(
