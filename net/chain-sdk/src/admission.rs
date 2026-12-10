@@ -32,18 +32,16 @@ impl EndpointKey {
         Ok(Self(SigningKey::from_bytes(&seed)))
     }
 
+    /// Restores an Endpoint from a caller-protected seed.
+    #[must_use]
+    pub fn from_seed(seed: &[u8; 32]) -> Self {
+        Self(SigningKey::from_bytes(seed))
+    }
+
     #[must_use]
     pub fn public_key(&self) -> EndpointPublicKey {
         self.0.verifying_key().to_bytes()
     }
-}
-
-#[cfg(all(
-    feature = "native",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
-pub fn endpoint_key_from_seed(seed: &[u8; 32]) -> EndpointKey {
-    EndpointKey(SigningKey::from_bytes(seed))
 }
 
 #[cfg(all(
@@ -58,11 +56,19 @@ pub fn sign(key: &EndpointKey, message: &[u8]) -> [u8; 64] {
 ///
 /// Bound incoming frames before allocation (at most SQL's `MAX_MESSAGE_BYTES`)
 /// and bound queued bytes. Dropping the handle must close or reset the channel.
-pub trait ChainTransport: SyncTransport + Send {
+pub trait ChainTransport: SyncTransport + platform::MaybeSend {
     /// Returns the same binding to both ends, derived locally from this channel's
     /// security context and unique to this session. Do not accept it from a peer
     /// frame or use a public room ID, address, or constant.
     fn channel_binding(&self) -> [u8; 32];
+
+    /// Allows a buffered transport to finish delivery before the owned handle closes.
+    fn finish(
+        &mut self,
+        _role: SyncRole,
+    ) -> impl Future<Output = Result<(), Self::Error>> + platform::MaybeSend {
+        async { Ok(()) }
+    }
 }
 
 pub fn verifying_key(key: EndpointPublicKey) -> Result<VerifyingKey, ChainError> {

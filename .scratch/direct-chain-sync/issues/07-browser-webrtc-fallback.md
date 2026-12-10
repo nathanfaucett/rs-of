@@ -7,10 +7,10 @@
 **Status:** ready-for-agent
 
 - [ ] Rendezvous carries bounded SDP offers, answers, and ICE candidates using glare-safe negotiation without carrying application history or ACL state.
-- [ ] Signed session authentication binds both Endpoint public keys, the Chain UUID, fresh nonces, and the DTLS/SDP transcript before application data exchange.
+- [x] Signed session authentication binds both Endpoint public keys, the Chain UUID, fresh nonces, and the DTLS/SDP transcript before application data exchange.
 - [ ] A signaling intermediary cannot substitute an unapproved Endpoint key or replay an old acceptance.
-- [ ] Reliable ordered DataChannels adapt the same canonical SQL history frames used by other transports.
-- [ ] Fragmentation, reassembly, message-size checks, queued-byte limits, and backpressure prevent unbounded browser memory use.
+- [x] Reliable ordered DataChannels adapt the same canonical SQL history frames used by other transports.
+- [x] Fragmentation, reassembly, message-size checks, queued-byte limits, and backpressure prevent unbounded browser memory use.
 - [ ] Deterministic SQL roles and per-data-store session gates survive simultaneous offers and reconnects.
 - [ ] Browser-native SQL restore and offline merge pass the same external acceptance suite used for the Iroh WASM candidate.
 - [ ] TURN-only connectivity, rendezvous loss during an established session, restart, and active-session revocation have explicit passing evidence.
@@ -64,19 +64,60 @@ object with `urls` (a `turn:` URL), `username`, and `credential`. The local
 fixture used UDP and a loopback coturn instance that permitted loopback peer
 addresses. Do not enable loopback peers on a public TURN server.
 
-### Remaining gate blockers
+## Increment: authenticated browser/native SQL
 
-1. Implement production browser and native WebRTC peers, including browser
-   Endpoint identity and independent ACL persistence, and signaling lifecycle.
-2. Derive `ChainTransport::channel_binding` from the actual negotiated DTLS/SDP
-   context on each endpoint. Run existing mutual Chain admission before any
-   store attachment or history. Prove substitution and replay fail against a
-   malicious signaling intermediary, not just the honest-service write checks.
-3. Implement a single-use, ordered, bounded DataChannel adapter: fragmentation,
-   reassembly, frame and queue limits, backpressure, cancellation, and close.
-   Pass it to existing Chain SQL admission and reconciliation; do not fork SQL
-   history. Verify per-store session exclusion and reconnect.
-4. Run browser/native SQL restore and offline merge/delete with persistent
-   identity, ACL and SQL state. Repeat with TURN-only, rendezvous loss during
-   an admitted session, restart, and active revocation. Do not select a default
-   browser transport until these checks pass.
+The optional browser and native WebRTC adapters now use the public
+`ChainPeer::synchronize` seam. The same signed admission binds both Endpoint
+keys, Chain and application protocol, fresh nonces, and the transport binding.
+The binding hashes the installed offer/answer DTLS certificate fingerprints
+and ICE credentials in offerer/answerer order. WebRTC verifies the certificate
+fingerprints. The adapters do not use the room ID or trust signing assertions
+from rendezvous. The existing Chain ACL and store attachment checks gate
+canonical SQL exchange. No SQL or persisted-data format changed. WebRTC adds
+its own framing and finish messages and is not enabled by default.
+
+### Evidence
+
+- The public adapter test first failed because the feature did not exist. It
+  now checks 1 MiB frame round-trip and invalid length/fragment rejection. A
+  changed SDP fingerprint denies both mutually approved Peers at the public
+  Chain SQL seam. The existing SQL suite also checks replay and session gating.
+- The first external SQL restore failed after successful admission and store
+  attachment: the native Peer closed before Chromium received the last queued
+  SQL frame. The adapters now exchange finish markers inside the Chain deadline
+  and hold the per-store gate until finish.
+- Linux x86-64 Chromium `158.0.8127.18`, Playwright `1.65.0`, Rust `webrtc`
+  `0.14.0`, and local coturn `4.6.1`: the same test passed direct and with both
+  ICE stacks set to relay-only and both SDPs required to list relay candidates.
+  One-sided approval failed and the native database acquired no test table.
+  Mutual approval restored the database, including an exact 96 KiB SQL value,
+  to native redb. A browser page reload and native process restart reused the
+  caller-supplied keys and reapplied independent approvals. Offline insertion
+  on both sides and browser deletion converged in IndexedDB and redb. Each run
+  stopped rendezvous after SDP exchange and before invoking browser sync.
+
+```sh
+wasm-pack build db/wasm --target web --dev --out-dir ../../.tmp/webrtc-wasm -- --locked --features chain-webrtc
+cargo build --locked -p of-chain-sdk --features native --bin chain-rendezvous
+cargo test --locked -p of-chain-sdk --features native,webrtc-native --test webrtc --no-run
+node net/chain-sdk/tests/webrtc-sql/run.mjs <playwright-index.mjs> <chromium-binary> .tmp/webrtc-wasm <webrtc-test-executable> target/debug/chain-rendezvous
+```
+
+Use the executable path printed by Cargo. For TURN, supply `CHAIN_TEST_TURN`
+as in the signaling probe. The fixture uses the actual Endpoint keys for
+rendezvous publication, but drives signaling outside the SDK. The test uses
+one browser offerer and one native answerer.
+
+### Remaining qualification
+
+- No app-owned protected browser identity and ACL store or production
+  rendezvous orchestration. The optional wrapper accepts a protected seed,
+  keeps ACL state in memory, and does not choose a database or trust a Peer.
+- No real-browser/native evidence for native offerer, concurrent attempts,
+  live active-session revocation, or a hostile intermediary relaying two live
+  DTLS sessions. The public transport test changes the SDP binding and the
+  existing Chain suite covers replay; neither substitutes for the live tests.
+- Rendezvous shutdown was verified after signaling, not injected mid-session.
+  Relay-only evidence is local UDP; no WAN, NAT, mobile, or other browser claim.
+- No external dependency prevented the tested path. The incomplete acceptance
+  gate still prevents selecting a default browser transport.
