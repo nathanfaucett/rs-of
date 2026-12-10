@@ -3,6 +3,7 @@
 mod client;
 mod service;
 
+use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 use std::net::SocketAddr;
 
@@ -25,7 +26,7 @@ struct RoomEndpoint {
     endpoint: EndpointId,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Setup {
     ips: Vec<SocketAddr>,
@@ -96,4 +97,4 @@ impl Display for RendezvousError {
     }
 }
 
-impl std::error::Error for RendezvousError {}
+impl Error for RendezvousError {}

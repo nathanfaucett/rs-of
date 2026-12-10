@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use iroh::SecretKey;
+use iroh::endpoint::presets::Preset;
+use iroh::{EndpointAddr, SecretKey};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, sleep};
@@ -8,7 +9,7 @@ use url::Url;
 
 use super::{Direct, loopback, new_trust, test_keys};
 use of_chain_sdk::rendezvous::{Rendezvous, RendezvousClient};
-use of_chain_sdk::{NativeChainTrust, Uuid};
+use of_chain_sdk::{NativeChainPeer, NativeChainTrust, Uuid};
 
 fn pair(root: &Path, chain: Uuid) -> (NativeChainTrust, NativeChainTrust) {
     let keys = test_keys();
@@ -73,12 +74,9 @@ async fn signed_endpoint_presence_expires_without_heartbeat() {
             .is_none()
     );
     assert!(
-        peer.heartbeat(
-            &client,
-            iroh::EndpointAddr::new(SecretKey::generate().public())
-        )
-        .await
-        .is_err()
+        peer.heartbeat(&client, EndpointAddr::new(SecretKey::generate().public()))
+            .await
+            .is_err()
     );
     sleep(Duration::from_millis(1100)).await;
     assert!(
@@ -163,10 +161,9 @@ async fn discovery_and_recovery_reconcile_sql_over_loopback() {
 #[tokio::test]
 #[ignore = "requires a running Iroh relay at CHAIN_TEST_RELAY"]
 async fn discovery_and_recovery_reconcile_sql_over_relay_only() {
-    use iroh::endpoint::{
-        Builder,
-        presets::{Minimal, Preset},
-    };
+    use std::env::var;
+
+    use iroh::endpoint::{Builder, presets::Minimal};
     use iroh::{RelayMode, RelayUrl};
 
     #[derive(Clone)]
@@ -180,7 +177,7 @@ async fn discovery_and_recovery_reconcile_sql_over_relay_only() {
         }
     }
 
-    let url: RelayUrl = std::env::var("CHAIN_TEST_RELAY")
+    let url: RelayUrl = var("CHAIN_TEST_RELAY")
         .expect("relay URL configured")
         .parse()
         .expect("valid relay URL");
@@ -193,10 +190,9 @@ async fn discovery_and_recovery_reconcile_sql_over_relay_only() {
 }
 
 async fn discovery_and_recovery(
-    preset: impl iroh::endpoint::presets::Preset + Clone,
-    setup: impl Fn(&of_chain_sdk::NativeChainPeer) -> iroh::EndpointAddr,
+    preset: impl Preset + Clone,
+    setup: impl Fn(&NativeChainPeer) -> EndpointAddr,
 ) {
-    use iroh::EndpointAddr;
     use ofdb_sql::Database;
     use tokio::time::timeout;
 
@@ -298,8 +294,8 @@ async fn discovery_and_recovery(
 async fn admitted_filesystem_session_finishes_after_rendezvous_stops() {
     use std::sync::Arc;
 
-    use file_system::{FILESYSTEM_SYNC_PROTOCOL_VERSION, FileSystem, RemoteOperation};
-    use iroh::{EndpointAddr, EndpointId};
+    use file_system::{FILESYSTEM_SYNC_PROTOCOL_VERSION, FileSystem, RemoteOperation, Residency};
+    use iroh::EndpointId;
     use tokio::sync::Notify;
     use tokio::time::timeout;
 
@@ -326,7 +322,7 @@ async fn admitted_filesystem_session_finishes_after_rendezvous_stops() {
     .await
     .expect("open source");
     source
-        .set_residency("", file_system::Residency::Full)
+        .set_residency("", Residency::Full)
         .await
         .expect("Full source");
     source.write("note", b"present").await.expect("write note");

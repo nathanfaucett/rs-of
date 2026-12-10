@@ -10,6 +10,7 @@ use axum::http::{StatusCode, header::CACHE_CONTROL};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use ed25519_dalek::Signature;
+use tokio::time::timeout;
 use uuid::Version;
 
 use super::{MAX_BODY, Nonce, ROUTE, Request, RoomEndpoint, Setup, transcript};
@@ -56,7 +57,7 @@ impl Rendezvous {
 }
 
 async fn exchange(State(service): State<Rendezvous>, body: Body) -> Result<Response, StatusCode> {
-    let bytes = tokio::time::timeout(Duration::from_secs(5), to_bytes(body, MAX_BODY))
+    let bytes = timeout(Duration::from_secs(5), to_bytes(body, MAX_BODY))
         .await
         .map_err(|_error| StatusCode::REQUEST_TIMEOUT)?
         .map_err(|_error| StatusCode::PAYLOAD_TOO_LARGE)?;
@@ -87,6 +88,7 @@ async fn exchange(State(service): State<Rendezvous>, body: Body) -> Result<Respo
             let mut nonce = [0; 32];
             getrandom::fill(&mut nonce).map_err(|_error| StatusCode::SERVICE_UNAVAILABLE)?;
             rooms.pending.insert(nonce, (key, now + CHALLENGE_TTL));
+            drop(rooms);
             Ok(([(CACHE_CONTROL, "no-store")], axum::Json(nonce)).into_response())
         }
         Request::Register {
@@ -118,6 +120,7 @@ async fn exchange(State(service): State<Rendezvous>, body: Body) -> Result<Respo
             }
             rooms.pending.remove(&nonce);
             rooms.presence.insert(key, (setup, now + service.ttl));
+            drop(rooms);
             Ok(StatusCode::NO_CONTENT.into_response())
         }
         Request::Lookup { .. } => {
@@ -125,7 +128,8 @@ async fn exchange(State(service): State<Rendezvous>, body: Body) -> Result<Respo
                 .presence
                 .get(&key)
                 .filter(|(_, expiry)| *expiry > now)
-                .map(|(setup, _)| setup);
+                .map(|(setup, _)| setup.clone());
+            drop(rooms);
             Ok(([(CACHE_CONTROL, "no-store")], axum::Json(setup)).into_response())
         }
     }

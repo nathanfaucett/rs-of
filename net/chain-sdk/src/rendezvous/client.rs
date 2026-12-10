@@ -1,6 +1,8 @@
 use std::time::Duration;
 
 use iroh::{EndpointAddr, EndpointId};
+use reqwest::header::CONTENT_TYPE;
+use reqwest::redirect::Policy;
 use reqwest::{Client, StatusCode};
 use serde::de::DeserializeOwned;
 use url::Url;
@@ -42,7 +44,7 @@ impl RendezvousClient {
             .pop_if_empty()
             .extend(ROUTE.split('/'));
         let http = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(Policy::none())
             .timeout(Duration::from_secs(2))
             .build()
             .map_err(|_error| RendezvousError::Unavailable)?;
@@ -76,7 +78,7 @@ impl RendezvousClient {
         let response = self
             .http
             .post(self.url.clone())
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(CONTENT_TYPE, "application/json")
             .body(body)
             .send()
             .await
@@ -129,8 +131,8 @@ impl RendezvousClient {
                 .collect(),
             relays: addr
                 .relay_urls()
-                .cloned()
                 .take(super::MAX_ADDRESSES + 1)
+                .cloned()
                 .collect(),
         };
         if !setup.valid() {
