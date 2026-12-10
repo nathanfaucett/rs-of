@@ -12,7 +12,7 @@ default = ["native-replica"]
 native-replica = ["ofdb-sql/redb", "dep:postcard", "dep:sha2"]
 native = [
     "ofdb-sql/redb", "dep:ofdb-kv", "dep:iroh", "dep:iroh-chain", "dep:key", "dep:tempfile",
-    "dep:file-system", "dep:axum", "dep:reqwest", "tokio/net", "tokio/rt",
+    "dep:file-system", "dep:axum", "dep:reqwest",
 ]
 
 [dependencies]

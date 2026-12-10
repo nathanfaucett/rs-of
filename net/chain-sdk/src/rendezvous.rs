@@ -25,7 +25,7 @@ struct RoomEndpoint {
     endpoint: EndpointId,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Setup {
     ips: Vec<SocketAddr>,

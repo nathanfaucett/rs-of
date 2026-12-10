@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use iroh::SecretKey;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -5,8 +7,28 @@ use tokio::time::{Duration, sleep};
 use url::Url;
 
 use super::{Direct, loopback, new_trust, test_keys};
-use of_chain_sdk::Uuid;
 use of_chain_sdk::rendezvous::{Rendezvous, RendezvousClient};
+use of_chain_sdk::{NativeChainTrust, Uuid};
+
+fn pair(root: &Path, chain: Uuid) -> (NativeChainTrust, NativeChainTrust) {
+    let keys = test_keys();
+    let a = new_trust(root, "a", &keys, chain);
+    let b = new_trust(root, "b", &keys, chain);
+    a.approve(b.public_key()).expect("approve B");
+    b.approve(a.public_key()).expect("approve A");
+    if a.public_key() < b.public_key() {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+async fn listener() -> (TcpListener, Url) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind HTTP");
+    let address = listener.local_addr().expect("HTTP address");
+    let url = Url::parse(&format!("http://{address}/")).expect("HTTP URL");
+    (listener, url)
+}
 
 fn serve(listener: TcpListener, ttl: Duration) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -18,12 +40,7 @@ fn serve(listener: TcpListener, ttl: Duration) -> JoinHandle<()> {
 
 #[tokio::test]
 async fn signed_endpoint_presence_expires_without_heartbeat() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind HTTP");
-    let base = Url::parse(&format!(
-        "http://{}/",
-        listener.local_addr().expect("HTTP address")
-    ))
-    .expect("HTTP URL");
+    let (listener, base) = listener().await;
     let server = serve(listener, Duration::from_secs(1));
     let client = RendezvousClient::new(base).expect("client");
     let root = tempfile::tempdir().expect("trust root");
@@ -80,14 +97,12 @@ async fn wire_rejects_wrong_identity_room_signature_and_replay() {
     use reqwest::StatusCode;
     use serde_json::{Value, json};
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind HTTP");
-    let base = format!(
-        "http://{}/chain-rendezvous/v1",
-        listener.local_addr().expect("HTTP address")
-    );
+    let (listener, base) = listener().await;
+    let base = base.join("chain-rendezvous/v1").expect("control URL");
     let _server = serve(listener, Duration::from_secs(60));
     let http = reqwest::Client::new();
-    let post = |body: String| http.post(&base).body(body).send();
+    let post = |body: String| http.post(base.clone()).body(body).send();
+    let status = |body| async { post(body).await.expect("control response").status() };
     let victim = SecretKey::generate();
     let attacker = SecretKey::generate();
     let chain = Uuid::new_v4();
@@ -107,68 +122,26 @@ async fn wire_rejects_wrong_identity_room_signature_and_replay() {
     message.extend_from_slice(setup.to_string().as_bytes());
     let mut register = json!({"op": "register", "key": key, "nonce": nonce, "setup": setup,
         "signature": attacker.sign(&message).to_bytes().to_vec()});
-    assert_eq!(
-        post(register.to_string())
-            .await
-            .expect("bad proof")
-            .status(),
-        StatusCode::FORBIDDEN
-    );
+    assert_eq!(status(register.to_string()).await, StatusCode::FORBIDDEN);
     register["signature"] = json!(victim.sign(&message).to_bytes().to_vec());
     let mut wrong_key = register.clone();
     wrong_key["key"]["endpoint"] = json!(attacker.public());
-    assert_eq!(
-        post(wrong_key.to_string())
-            .await
-            .expect("wrong endpoint")
-            .status(),
-        StatusCode::FORBIDDEN
-    );
+    assert_eq!(status(wrong_key.to_string()).await, StatusCode::FORBIDDEN);
     wrong_key = register.clone();
     wrong_key["key"]["chain"] = json!(Uuid::new_v4());
-    assert_eq!(
-        post(wrong_key.to_string())
-            .await
-            .expect("wrong Chain")
-            .status(),
-        StatusCode::FORBIDDEN
-    );
+    assert_eq!(status(wrong_key.to_string()).await, StatusCode::FORBIDDEN);
     let mut modified = register.clone();
     modified["setup"]["ips"] = json!(["127.0.0.1:4321"]);
-    assert_eq!(
-        post(modified.to_string())
-            .await
-            .expect("tampered setup")
-            .status(),
-        StatusCode::FORBIDDEN
-    );
+    assert_eq!(status(modified.to_string()).await, StatusCode::FORBIDDEN);
     modified["setup"]["sql"] = json!("SELECT * FROM vault");
+    assert_eq!(status(modified.to_string()).await, StatusCode::BAD_REQUEST);
+    assert_eq!(status("{".into()).await, StatusCode::BAD_REQUEST);
     assert_eq!(
-        post(modified.to_string())
-            .await
-            .expect("unexpected SQL field")
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post("{".into()).await.expect("malformed").status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post("x".repeat(4097)).await.expect("oversize").status(),
+        status("x".repeat(4097)).await,
         StatusCode::PAYLOAD_TOO_LARGE
     );
-    assert_eq!(
-        post(register.to_string())
-            .await
-            .expect("valid proof")
-            .status(),
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        post(register.to_string()).await.expect("replay").status(),
-        StatusCode::FORBIDDEN
-    );
+    assert_eq!(status(register.to_string()).await, StatusCode::NO_CONTENT);
+    assert_eq!(status(register.to_string()).await, StatusCode::FORBIDDEN);
     let lookup = json!({"op": "lookup", "key": key});
     let hint: Value = serde_json::from_slice(
         &post(lookup.to_string())
@@ -229,24 +202,14 @@ async fn discovery_and_recovery(
 
     use super::execute;
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind HTTP");
+    let (listener, base) = listener().await;
     let listen = listener.local_addr().expect("HTTP address");
     let server = serve(listener, Duration::from_secs(60));
-    let client = RendezvousClient::new(Url::parse(&format!("http://{listen}/")).expect("base URL"))
-        .expect("client");
+    let client = RendezvousClient::new(base).expect("client");
     let root = tempfile::tempdir().expect("trust root");
-    let keys = test_keys();
     let chain = Uuid::new_v4();
     let store = Uuid::new_v4();
-    let a = new_trust(root.path(), "a", &keys, chain);
-    let b = new_trust(root.path(), "b", &keys, chain);
-    a.approve(b.public_key()).expect("approve B");
-    b.approve(a.public_key()).expect("approve A");
-    let (mut a, mut b) = if a.public_key() < b.public_key() {
-        (a, b)
-    } else {
-        (b, a)
-    };
+    let (mut a, mut b) = pair(root.path(), chain);
     let left = Database::in_memory();
     let right = Database::in_memory();
     a.register_sql(store, left.clone()).expect("register left");
@@ -342,27 +305,13 @@ async fn admitted_filesystem_session_finishes_after_rendezvous_stops() {
 
     use of_chain_sdk::FilesystemRegistration;
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind HTTP");
-    let base = Url::parse(&format!(
-        "http://{}/",
-        listener.local_addr().expect("HTTP address")
-    ))
-    .expect("HTTP URL");
+    let (listener, base) = listener().await;
     let server = serve(listener, Duration::from_secs(60));
     let client = RendezvousClient::new(base).expect("client");
     let root = tempfile::tempdir().expect("trust root");
-    let keys = test_keys();
     let chain = Uuid::new_v4();
     let store = Uuid::new_v4();
-    let a = new_trust(root.path(), "a", &keys, chain);
-    let b = new_trust(root.path(), "b", &keys, chain);
-    a.approve(b.public_key()).expect("approve B");
-    b.approve(a.public_key()).expect("approve A");
-    let (mut a, mut b) = if a.public_key() < b.public_key() {
-        (a, b)
-    } else {
-        (b, a)
-    };
+    let (mut a, mut b) = pair(root.path(), chain);
     let claim = FilesystemRegistration {
         chain,
         store,
@@ -447,18 +396,15 @@ async fn a_valid_proof_cannot_use_an_expired_challenge() {
     use reqwest::StatusCode;
     use serde_json::json;
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind HTTP");
-    let base = format!(
-        "http://{}/chain-rendezvous/v1",
-        listener.local_addr().expect("HTTP address")
-    );
+    let (listener, base) = listener().await;
+    let base = base.join("chain-rendezvous/v1").expect("control URL");
     let server = serve(listener, Duration::from_secs(60));
     let http = reqwest::Client::new();
     let identity = SecretKey::generate();
     let chain = Uuid::new_v4();
     let key = json!({"chain": chain, "endpoint": identity.public()});
     let response = http
-        .post(&base)
+        .post(base.clone())
         .body(json!({"op": "challenge", "key": key}).to_string())
         .send()
         .await

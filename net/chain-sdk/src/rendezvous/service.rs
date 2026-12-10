@@ -48,7 +48,6 @@ impl Rendezvous {
     }
 
     /// Mount at the public rendezvous base URL. Terminate HTTPS before this router.
-    #[must_use]
     pub fn router(self) -> Router {
         Router::new()
             .route(&format!("/{ROUTE}"), post(exchange))
@@ -59,9 +58,9 @@ impl Rendezvous {
 async fn exchange(State(service): State<Rendezvous>, body: Body) -> Result<Response, StatusCode> {
     let bytes = tokio::time::timeout(Duration::from_secs(5), to_bytes(body, MAX_BODY))
         .await
-        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
-        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
-    let request = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+        .map_err(|_error| StatusCode::REQUEST_TIMEOUT)?
+        .map_err(|_error| StatusCode::PAYLOAD_TOO_LARGE)?;
+    let request = serde_json::from_slice(&bytes).map_err(|_error| StatusCode::BAD_REQUEST)?;
     let key = match &request {
         Request::Challenge { key } | Request::Register { key, .. } | Request::Lookup { key } => {
             *key
@@ -70,11 +69,12 @@ async fn exchange(State(service): State<Rendezvous>, body: Body) -> Result<Respo
     if key.chain.get_version() != Some(Version::Random) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let public = verifying_key(*key.endpoint.as_bytes()).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let public =
+        verifying_key(*key.endpoint.as_bytes()).map_err(|_error| StatusCode::BAD_REQUEST)?;
     let mut rooms = service
         .state
         .lock()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_error| StatusCode::INTERNAL_SERVER_ERROR)?;
     let now = Instant::now();
     match request {
         Request::Challenge { .. } => {
@@ -85,7 +85,7 @@ async fn exchange(State(service): State<Rendezvous>, body: Body) -> Result<Respo
                 return Err(StatusCode::SERVICE_UNAVAILABLE);
             }
             let mut nonce = [0; 32];
-            getrandom::fill(&mut nonce).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            getrandom::fill(&mut nonce).map_err(|_error| StatusCode::SERVICE_UNAVAILABLE)?;
             rooms.pending.insert(nonce, (key, now + CHALLENGE_TTL));
             Ok(([(CACHE_CONTROL, "no-store")], axum::Json(nonce)).into_response())
         }
@@ -105,10 +105,11 @@ async fn exchange(State(service): State<Rendezvous>, body: Body) -> Result<Respo
             {
                 return Err(StatusCode::FORBIDDEN);
             }
-            let proof = Signature::from_slice(&signature).map_err(|_| StatusCode::FORBIDDEN)?;
+            let proof =
+                Signature::from_slice(&signature).map_err(|_error| StatusCode::FORBIDDEN)?;
             public
                 .verify_strict(&transcript(key, nonce, &setup), &proof)
-                .map_err(|_| StatusCode::FORBIDDEN)?;
+                .map_err(|_error| StatusCode::FORBIDDEN)?;
             if rooms.presence.len() >= MAX_ENTRIES {
                 rooms.presence.retain(|_, (_, expiry)| *expiry > now);
             }

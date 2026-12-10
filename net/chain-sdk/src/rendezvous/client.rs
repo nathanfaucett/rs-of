@@ -38,14 +38,14 @@ impl RendezvousClient {
             return Err(RendezvousError::Invalid);
         }
         base.path_segments_mut()
-            .map_err(|_| RendezvousError::Invalid)?
+            .map_err(|_error| RendezvousError::Invalid)?
             .pop_if_empty()
             .extend(ROUTE.split('/'));
         let http = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(2))
             .build()
-            .map_err(|_| RendezvousError::Unavailable)?;
+            .map_err(|_error| RendezvousError::Unavailable)?;
         Ok(Self { http, url: base })
     }
 
@@ -69,7 +69,7 @@ impl RendezvousClient {
     }
 
     async fn request(&self, request: Request) -> Result<reqwest::Response, RendezvousError> {
-        let body = serde_json::to_vec(&request).map_err(|_| RendezvousError::Invalid)?;
+        let body = serde_json::to_vec(&request).map_err(|_error| RendezvousError::Invalid)?;
         if body.len() > MAX_BODY {
             return Err(RendezvousError::Invalid);
         }
@@ -80,7 +80,7 @@ impl RendezvousClient {
             .body(body)
             .send()
             .await
-            .map_err(|_| RendezvousError::Unavailable)?;
+            .map_err(|_error| RendezvousError::Unavailable)?;
         match response.status() {
             status if status.is_success() => Ok(response),
             status if status.is_client_error() => Err(RendezvousError::Invalid),
@@ -94,14 +94,14 @@ impl RendezvousClient {
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| RendezvousError::Unavailable)?
+            .map_err(|_error| RendezvousError::Unavailable)?
         {
             if chunk.len() > MAX_BODY - bytes.len() {
                 return Err(RendezvousError::Invalid);
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes).map_err(|_| RendezvousError::Invalid)
+        serde_json::from_slice(&bytes).map_err(|_error| RendezvousError::Invalid)
     }
 
     /// Registers or refreshes the local Endpoint with a one-use signed challenge.
