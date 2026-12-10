@@ -1154,7 +1154,7 @@ async fn persisted_node_binding_reopens_for_real_offline_issuance_and_rotation()
         engine
             .import_history(state)
             .await
-            .expect("restore local fixture state")
+            .expect("restore local fixture state");
     };
     drop(service);
     drop(source);

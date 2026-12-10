@@ -1212,7 +1212,7 @@ mod tests {
                 .create_client(registration(ClientType::Confidential, Some("local-secret")))
                 .await
                 .expect("create confidential client")
-                .id
+                .id;
         };
         {
             let database = Arc::new(Database::open(&path).expect("reopen identity offline"));
@@ -1268,7 +1268,7 @@ mod tests {
             assert!(
                 !verify_password("local-secret", &client.client_secret_hash)
                     .expect("missing local verifier denies")
-            )
+            );
         };
         std::fs::remove_file(path).expect("remove client fixture");
     }

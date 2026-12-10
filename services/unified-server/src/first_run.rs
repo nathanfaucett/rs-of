@@ -213,6 +213,19 @@ fn prepare_root(root: &Path) -> io::Result<()> {
     validate_root(root)
 }
 
+fn flatten(result: Option<Result<io::Result<()>, JoinError>>) -> io::Result<()> {
+    result
+        .expect("running setup tasks")
+        .map_err(io::Error::other)?
+}
+
+async fn drain(jobs: &mut JoinSet<io::Result<()>>, mut result: io::Result<()>) -> io::Result<()> {
+    while let Some(job) = jobs.join_next().await {
+        result = result.and(flatten(Some(job)));
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs::Permissions, os::unix::fs::PermissionsExt};
@@ -235,17 +248,4 @@ mod tests {
             .await
             .expect("database reopen after close");
     }
-}
-
-fn flatten(result: Option<Result<io::Result<()>, JoinError>>) -> io::Result<()> {
-    result
-        .expect("running setup tasks")
-        .map_err(io::Error::other)?
-}
-
-async fn drain(jobs: &mut JoinSet<io::Result<()>>, mut result: io::Result<()>) -> io::Result<()> {
-    while let Some(job) = jobs.join_next().await {
-        result = result.and(flatten(Some(job)));
-    }
-    result
 }
