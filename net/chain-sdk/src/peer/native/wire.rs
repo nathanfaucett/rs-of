@@ -43,6 +43,10 @@ impl Wire {
         })
     }
 
+    pub fn into_streams(self) -> (SendStream, RecvStream) {
+        (self.send, self.recv)
+    }
+
     pub async fn finish(&mut self) -> Result<(), NativeChainError> {
         self.check().map_err(transport)?;
         self.send.finish().map_err(transport)?;

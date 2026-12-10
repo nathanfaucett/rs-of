@@ -4,7 +4,7 @@ use std::fmt::{self, Display, Formatter};
 mod trust;
 
 pub use key::SecretStore;
-pub use trust::{NativeChainPeer, NativeChainTrust};
+pub use trust::{FilesystemRegistration, NativeChainPeer, NativeChainTrust};
 
 use crate::ChainError;
 

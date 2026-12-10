@@ -198,3 +198,6 @@ async fn revocation_closes_an_open_iroh_session_before_admission() {
     remote.close().await;
     peer.close().await.expect("close responder");
 }
+
+#[path = "native/filesystem.rs"]
+mod filesystem;

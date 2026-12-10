@@ -16,6 +16,7 @@ name = "file_system"
 
 [features]
 default = []
+iroh = ["dep:iroh", "tokio/io-util"]
 browser = [
     "dep:js-sys",
     "dep:serde-wasm-bindgen",
@@ -57,6 +58,7 @@ bytes = { version = "1.11", default-features = false, features = [
 ] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+iroh = { version = "1.4", default-features = false, features = ["tls-ring"], optional = true }
 # Staged-content cleanup from synchronous Drop
 futures = { version = "0.3", default-features = false, features = [
     "executor",

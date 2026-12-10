@@ -1,6 +1,6 @@
 # Direct Chain SDK
 
-`of-chain-sdk` exchanges application-registered SQL history without Installation
+`of-chain-sdk` exchanges application-registered SQL history and native filesystem replicas without Installation
 services. Each Peer has an independent ACL. A Chain UUID is a namespace, not
 proof of access.
 
@@ -43,6 +43,50 @@ cargo test -p of-chain-sdk --features native --test native \
   -- --ignored --exact process::separate_processes_restart_merge_and_require_reapproval_after_key_recovery
 ```
 
+## Native filesystems
+
+Before binding, call `NativeChainTrust::register_filesystem` on each Peer with
+its exact Chain UUID, application protocol, filesystem store UUID, metadata
+protocol version, and a dedicated local Replica path. To narrow access, use
+`register_filesystem_with_policy` for metadata export/import, file operations,
+and content publication. Registration is caller-owned and must be repeated
+after restart. Approving an Endpoint does not register a store. A Peer can only
+introduce a missing Replica at a path already registered locally; it cannot
+supply a host path. Use a private parent directory controlled by the application.
+
+Call `synchronize_filesystem` on the lower-key Peer to exchange and acknowledge
+metadata. This does not download content or choose Residency. Call
+`materialize_file` for each missing revision, using a connected authorized
+provider. Either Peer can request content. The requesting Peer must have the
+expected metadata; the provider must have the requested revision locally.
+`FileSystem::local_content_len` checks local availability without a network
+request. Before mounting, set Full Residency through `FileSystem::set_residency`;
+that check fails if any required content is missing. A restarted filesystem
+handle needs its Residency set again. The SDK does not implement transparent
+Passthrough reads or advertise all bytes as available after metadata sync.
+
+Metadata and read-only file sessions use distinct Iroh ALPNs and recheck mutual
+admission and the exact store/version. Each session has one stream, bounded
+frames and queues, and a deadline. Metadata transfers one bounded snapshot in
+each direction; a snapshot that exceeds the frame limit fails. One content
+session serves one revision-bound handle. Revocation closes active sessions and
+fences later operations, including snapshot import and content publication. It
+does not undo an admitted atomic commit or erase a delivered copy.
+
+Run the real Linux mount and peer process test with working FUSE and an isolated,
+unlocked Secret Service session:
+
+```sh
+cargo test -p of-chain-sdk --features native --test native \
+  -- --ignored --exact filesystem::mount_process::full_mounts_converge_after_process_restart_and_offline_mutations
+```
+
+The filesystem adapter reuses the bounded Iroh implementation from Storage,
+now in `file_system::iroh_transport`. Storage keeps its existing framing and
+admission. Chain uses authenticated streams restricted to one plane; the
+filesystem facade owns snapshot reconciliation and staged content publication.
+No existing SQL, Storage, filesystem persistence, or ChainTrust format changes.
+
 ## Validated SQL on caller-supplied channels
 
 `ChainPeer::register_sql` is for already trusted SQL stores. For restore and
@@ -74,7 +118,7 @@ are not qualified.
 
 ## Limits and compatibility
 
-The native Iroh path exchanges routine history for stores the application already trusts.
+The native Iroh SQL path exchanges routine history for stores the application already trusts.
 It does not validate a vault, introduce a missing store, or implement guarded
 publication. Do not use it to restore a vault or merge independently created
 vaults. Iroh is tested on Linux loopback between separate processes with relays

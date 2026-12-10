@@ -28,7 +28,7 @@ cli = [
     "dep:cli",
     "dep:env_logger",
 ]
-network = ["dep:tokio", "dep:tokio-util", "dep:futures"]
+network = ["dep:tokio", "dep:tokio-util", "dep:futures", "file-system/iroh"]
 sync = ["network", "dep:futures-util", "dep:crc32fast"]
 completions = ["cli/completions", "clap_complete"]
 utoipa = ["device-service/utoipa", "of-model/utoipa"]
@@ -64,8 +64,7 @@ of-idp-client = { path = "../idp-client", default-features = false }
 server-common = { path = "../server-common", default-features = false, features = [
 ] }
 setup = { workspace = true, optional = true }
-file-system = { path = "../../fs/file-system", default-features = false, features = [
-] }
+file-system = { path = "../../fs/file-system", default-features = false }
 of-model = { path = "../model", default-features = false, features = [
     "axum",
     "std",

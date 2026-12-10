@@ -1965,6 +1965,7 @@ dependencies = [
  "futures",
  "futures-core",
  "futures-util",
+ "iroh",
  "js-sys",
  "ofdb-kv",
  "ofdb-platform",
@@ -4705,6 +4706,8 @@ name = "of-chain-sdk"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "file-system",
+ "file-system-fuse",
  "getrandom 0.4.4",
  "iroh",
  "iroh-chain",

@@ -1,4 +1,4 @@
-//! Direct Chain SQL synchronization for trusted and application-validated stores.
+//! Direct Chain synchronization for SQL stores and native filesystems.
 #![forbid(unsafe_code)]
 
 mod admission;
@@ -15,4 +15,6 @@ pub use uuid::Uuid;
     feature = "native",
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
-pub use peer::native::{NativeChainError, NativeChainPeer, NativeChainTrust, SecretStore};
+pub use peer::native::{
+    FilesystemRegistration, NativeChainError, NativeChainPeer, NativeChainTrust, SecretStore,
+};

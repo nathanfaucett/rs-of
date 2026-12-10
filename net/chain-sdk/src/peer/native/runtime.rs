@@ -16,10 +16,14 @@ use crate::peer::SESSION_TIMEOUT;
 mod wire;
 use wire::{SessionConnection, Wire};
 
+#[path = "filesystem.rs"]
+mod filesystem;
+pub use filesystem::{FilesystemRegistration, RegisteredFilesystem};
+
 const ALPN: &[u8] = b"of-chain/direct-sql/1";
 const MAX_PENDING: usize = 32;
 
-/// A Chain Peer listening for authenticated, explicitly approved SQL exchanges.
+/// A Chain Peer listening for authenticated, explicitly approved exchanges.
 #[derive(Debug)]
 pub struct NativeChainPeer {
     router: Router,
@@ -29,7 +33,7 @@ pub struct NativeChainPeer {
 
 impl NativeChainTrust {
     /// Starts Iroh with the caller's explicit discovery and relay configuration.
-    /// Register local SQL databases before starting the listener.
+    /// Register local stores before starting the listener.
     ///
     /// # Errors
     /// Returns an error if Iroh cannot bind.
@@ -46,6 +50,14 @@ impl NativeChainTrust {
             .accept(
                 ALPN,
                 Incoming(Arc::clone(&trust), Semaphore::new(MAX_PENDING)),
+            )
+            .accept(
+                filesystem::METADATA,
+                filesystem::Incoming::new(&trust, filesystem::METADATA),
+            )
+            .accept(
+                filesystem::CONTENT,
+                filesystem::Incoming::new(&trust, filesystem::CONTENT),
             )
             .spawn();
         Ok(NativeChainPeer {

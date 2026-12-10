@@ -10,7 +10,7 @@ publish = false
 [features]
 default = ["native-replica"]
 native-replica = ["ofdb-sql/redb", "dep:postcard", "dep:sha2"]
-native = ["ofdb-sql/redb", "dep:iroh", "dep:iroh-chain", "dep:key", "dep:tempfile"]
+native = ["ofdb-sql/redb", "dep:iroh", "dep:iroh-chain", "dep:key", "dep:tempfile", "dep:file-system"]
 
 [dependencies]
 ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
@@ -26,6 +26,7 @@ uuid = { version = "1.29", default-features = false, features = ["serde", "v4"] 
 zeroize = { version = "1.8", default-features = false }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+file-system = { version = "0.1", path = "../../fs/file-system", default-features = false, features = ["iroh"], optional = true }
 iroh = { version = "1.4", default-features = false, features = ["tls-ring"], optional = true }
 iroh-chain = { version = "0.1", path = "../iroh-chain", default-features = false, optional = true }
 key = { version = "0.1", path = "../../services/key", default-features = false, features = ["secure-store"], optional = true }
@@ -36,6 +37,9 @@ tempfile = { version = "3.27", default-features = false }
 keyring-core = { version = "1.0", default-features = false }
 ofdb-sql = { version = "0.1", path = "../../db/sql", default-features = false, features = ["sql"] }
 tokio = { version = "1.52", default-features = false, features = ["macros", "rt", "sync"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+file-system-fuse = { version = "0.1", path = "../../fs/file-system-fuse", default-features = false }
 
 [[test]]
 name = "native"
