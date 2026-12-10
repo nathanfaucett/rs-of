@@ -17,6 +17,7 @@ import {
 import { type SqlNamedSyncStatus, storageSqlPeer, watchSqlSync } from "./sql-sync.js";
 import { ContextSocket } from "./storage.js";
 
+export { openChainTrustBackup } from "./chain-trust-backup.js";
 export type { SqlNamedSyncStatus };
 export type ApplicationSyncStatus = SqlNamedSyncStatus & Readonly<{ databaseName: string }>;
 

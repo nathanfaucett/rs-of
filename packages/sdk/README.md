@@ -140,3 +140,20 @@ See the [Storage SQL contract](../../services/storage-service/docs/api.md)
 for identity derivation, offline-Node limits, wire values, request/result bounds and
 atomic rollback. The app owns default selection, schema/version transactions and
 collection lifecycle. The SDK owns none of those policies and selects no Devices.
+
+
+## Optional ChainTrust backup
+
+On an explicit User backup or restore action, call `openChainTrustBackup(sdk,
+consent)` after sign-in. The adapter does not provision or transfer anything
+until called. It uses the current generation's `sdk.storage()` capability and
+stops working when that login ends or changes. `upload(clientId, sealed)`
+returns the SQL Resource ID to retain for recovery. `download(databaseId,
+clientId)` performs a read only. It returns opaque bytes; pass them to the local
+ChainTrust restore interface for authentication and revision checks. Do not
+pass keys, vault data, or decrypted trust state to this adapter. Uploads replace
+one client's copy, so serialize uploads and keep only one writer per backup ID.
+
+This is a separate capability, not a sync attachment or fallback. It has SDK
+contract coverage with controlled HTTP responses. Password Manager does not
+bind it to a UI yet. Real IdP/Storage browser acceptance is not qualified.

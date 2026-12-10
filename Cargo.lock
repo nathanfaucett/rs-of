@@ -4715,6 +4715,7 @@ dependencies = [
  "keyring-core",
  "ofdb-sql",
  "postcard",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
