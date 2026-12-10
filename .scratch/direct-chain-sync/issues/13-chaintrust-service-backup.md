@@ -22,3 +22,7 @@
 - Application SDK contract tests cover explicit consent and sign-in, opaque upload and download, offline failure, and retirement on account change. The real Storage SQL route verifies write, replacement, read, and cross-User denial with a test IdP identity fixture.
 - Password Manager UI and browser ChainTrust binding are deferred to 08. Real-backend Chromium acceptance was not run; 01 records the pre-existing IdP keyring panic. The combined acceptance item remains open.
 - Local native trust is v2 with no migration. Backup starts at v1; existing direct wire protocols and Storage HTTP contracts are unchanged.
+
+### Acceptance follow-up
+
+- The Storage SQL owner-route test passed for opaque backup write, replacement, read, and cross-User denial using the existing IdP fixture. The Application SDK suite passed separately. Issue 01's Chromium scenario does not exercise ChainTrust backup. Combined ChainTrust acceptance remains open.
