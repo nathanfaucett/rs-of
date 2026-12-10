@@ -1,7 +1,13 @@
 #![allow(clippy::redundant_pub_crate, reason = "public API for startup")]
-#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
+#![allow(
+    clippy::map_err_ignore,
+    reason = "error conversion without original error preservation"
+)]
 #![allow(clippy::absolute_paths, reason = "fully qualified paths in startup")]
-#![allow(clippy::missing_errors_doc, reason = "errors are propagated via Result")]
+#![allow(
+    clippy::missing_errors_doc,
+    reason = "errors are propagated via Result"
+)]
 #[cfg(feature = "independent")]
 use std::{io, net::SocketAddr, path::Path};
 

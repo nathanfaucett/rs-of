@@ -149,8 +149,8 @@ async fn restart(mut f: Fixture) -> Fixture {
     drop(f.databases);
     f.databases = std::sync::Arc::new(
         storage_service::DatabaseRuntime::new(
-            f._directory.0.join("databases"),
-            f._directory.0.join("replicas"),
+            &f._directory.0.join("databases"),
+            &f._directory.0.join("replicas"),
         )
         .expect("reopen Storage owner"),
     );
@@ -270,8 +270,8 @@ async fn disconnected_nodes_derive_the_same_identity_and_learned_tombstones_win(
         .expect("test Replica root");
     let other_runtime = std::sync::Arc::new(
         storage_service::DatabaseRuntime::new(
-            f._directory.0.join("offline-other/control"),
-            f._directory.0.join("offline-other/replicas"),
+            &f._directory.0.join("offline-other/control"),
+            &f._directory.0.join("offline-other/replicas"),
         )
         .expect("independent offline Node root"),
     );
@@ -487,7 +487,7 @@ fn creation_crash_worker() {
     let root = std::env::var_os("OF_SQL_CRASH_ROOT").expect("parent supplies isolated root");
     let root = std::path::PathBuf::from(root);
     let runtime =
-        storage_service::DatabaseRuntime::new(root.join("control"), root.join("replicas"))
+        storage_service::DatabaseRuntime::new(&root.join("control"), &root.join("replicas"))
             .expect("child Storage runtime");
     let scope = crate::support::native::StorageNamespace {
         user_sub: "crash-test-user".into(),
@@ -546,8 +546,8 @@ async fn creation_crash_recovers_at_public_owner_boundary() {
     child.kill().expect("interrupt creation process");
     child.wait().expect("reap interrupted process");
     let runtime = storage_service::DatabaseRuntime::new(
-        root.path().join("control"),
-        root.path().join("replicas"),
+        &root.path().join("control"),
+        &root.path().join("replicas"),
     )
     .expect("restart owner");
     let scope = crate::support::native::StorageNamespace {
@@ -931,8 +931,8 @@ async fn corrupt_acknowledged_content_fails_selected_open_ensure_and_execution_a
             f.storage_listener.stop().await;
             f.databases = std::sync::Arc::new(
                 storage_service::DatabaseRuntime::new(
-                    f._directory.0.join("unused"),
-                    f._directory.0.join("replicas"),
+                    &f._directory.0.join("unused"),
+                    &f._directory.0.join("replicas"),
                 )
                 .expect("release every issued owner"),
             );

@@ -404,13 +404,13 @@ impl Fixture {
         let files = Arc::new(
             ScopedFileSystemRuntime::new(
                 directory.0.join("files"),
-                replica_root.clone(),
+                &replica_root.clone(),
                 identity.endpoint().id(),
             )
             .expect("native filesystems"),
         );
         let databases = Arc::new(
-            DatabaseRuntime::new(directory.0.join("databases"), replica_root)
+            DatabaseRuntime::new(&directory.0.join("databases"), &replica_root)
                 .expect("native databases"),
         );
         let scope = StorageNamespace {

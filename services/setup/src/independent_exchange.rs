@@ -1,7 +1,5 @@
 use std::{
-    env,
-    io,
-    process,
+    env, io, process,
     time::{Duration, Instant},
 };
 
@@ -11,17 +9,21 @@ use serde::{Deserialize, Serialize};
 use crate::independent_create::IndependentCreateControl;
 use crate::independent_operation::IndependentCreateIntent;
 use crate::independent_operation::IndependentOwnerPublic;
-use tokio::task;
-use tokio_util::sync::CancellationToken;
 use of_idp_client::apis::configuration::Configuration;
 #[allow(unused_imports, reason = "used in register function")]
-use of_idp_client::apis::owner_setup_api::{owner_setup_challenge, OwnerSetupChallengeParams, owner_setup_register, OwnerSetupRegisterParams};
-
-
+use of_idp_client::apis::owner_setup_api::{
+    OwnerSetupChallengeParams, OwnerSetupRegisterParams, owner_setup_challenge,
+    owner_setup_register,
+};
+use tokio::task;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
-#[allow(clippy::struct_field_names, reason = "field name matches domain terminology")]
+#[allow(
+    clippy::struct_field_names,
+    reason = "field name matches domain terminology"
+)]
 pub struct Challenge {
     operation: IndependentCreateIntent,
     recipient: String,
@@ -29,13 +31,19 @@ pub struct Challenge {
     challenge: String,
 }
 
-#[allow(clippy::struct_field_names, reason = "field name matches domain terminology")]
+#[allow(
+    clippy::struct_field_names,
+    reason = "field name matches domain terminology"
+)]
 pub struct OutstandingChallenge {
     bound: Challenge,
     expires: Instant,
 }
 
-#[allow(clippy::struct_field_names, reason = "field name matches domain terminology")]
+#[allow(
+    clippy::struct_field_names,
+    reason = "field name matches domain terminology"
+)]
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Registration {
@@ -52,7 +60,8 @@ pub struct Registration {
 #[allow(clippy::map_err_ignore, reason = "getrandom error is not actionable")]
 pub fn random_capability() -> io::Result<String> {
     let mut random = [0u8; 32];
-    getrandom::fill(&mut random).map_err(|_foo| io::Error::other("secure randomness unavailable"))?;
+    getrandom::fill(&mut random)
+        .map_err(|_foo| io::Error::other("secure randomness unavailable"))?;
     Ok(random.iter().fold(String::new(), |mut s, byte| {
         use std::fmt::Write;
         write!(s, "{byte:02x}").unwrap();
@@ -81,7 +90,7 @@ impl IndependentCreateControl {
         }
         Ok(format!("registration-{id}.json"))
     }
-#[allow(clippy::absolute_paths, reason = "internal crate references")]
+    #[allow(clippy::absolute_paths, reason = "internal crate references")]
     /// Check if a registration is confirmed.
     ///
     /// # Errors
@@ -118,7 +127,10 @@ impl IndependentCreateControl {
 
     /// Worker-only initiation. The capability is delivered only to the exact recipient,
     /// never returned through an app-facing challenge-initiation route.
-#[allow(clippy::significant_drop_tightening, reason = "lock held for registration update")]
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "lock held for registration update"
+    )]
     /// Register a recipient.
     ///
     /// # Errors
@@ -214,7 +226,10 @@ pub async fn public(
 }
 
 #[allow(clippy::too_many_lines, reason = "HTTP handler with multiple steps")]
-#[allow(clippy::significant_drop_tightening, reason = "locks held for critical sections")]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "locks held for critical sections"
+)]
 #[utoipa::path(post, tag = "default", path = "/setup/owner/challenge", operation_id = "challenge", request_body = Challenge, security(()), description = "Worker handoff over verified HTTPS. Requires an active exact Setup operation and operation-bound recipient challenge; discovery grants no authority. Never log capability or registration credentials.", responses((status = 204, description = "Exact handoff accepted"), (status = 400, description = "Invalid registration"), (status = 403, description = "Operation or challenge denied"), (status = 409, description = "Owner not ready"), (status = 503, description = "Owner unavailable")))]
 pub async fn challenge(
     State(control): State<IndependentCreateControl>,
@@ -286,7 +301,10 @@ pub async fn challenge(
                 client: control.http_client(),
                 ..Default::default()
             };
-            let Ok(registration) = serde_json::to_value(reply).and_then(serde_json::from_value) else { return StatusCode::SERVICE_UNAVAILABLE };
+            let Ok(registration) = serde_json::to_value(reply).and_then(serde_json::from_value)
+            else {
+                return StatusCode::SERVICE_UNAVAILABLE;
+            };
             tokio::select! {
                 biased;
                 () = active.cancelled() => return StatusCode::FORBIDDEN,
@@ -331,7 +349,10 @@ pub async fn challenge(
     StatusCode::NO_CONTENT
 }
 
-#[allow(clippy::significant_drop_tightening, reason = "locks held for critical sections")]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "locks held for critical sections"
+)]
 #[utoipa::path(post, tag = "default", path = "/setup/owner/register", operation_id = "register", request_body = Registration, security(()), description = "Worker handoff over verified HTTPS. Requires an active exact Setup operation and operation-bound recipient challenge; discovery grants no authority. Never log capability or registration credentials.", responses((status = 204, description = "Exact handoff accepted"), (status = 400, description = "Invalid registration"), (status = 403, description = "Operation or challenge denied"), (status = 409, description = "Owner not ready"), (status = 503, description = "Owner unavailable")))]
 pub async fn register(
     State(control): State<IndependentCreateControl>,
@@ -442,8 +463,7 @@ mod lifecycle_tests;
 #[allow(clippy::cloned_ref_to_slice_refs, reason = "test comparison")]
 mod tests {
     use std::{
-        fs,
-        io,
+        fs, io,
         sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},

@@ -1,13 +1,12 @@
 use crate::canonical_openapi_router;
+use crate::independent_exchange;
 use crate::independent_exchange::{OutstandingChallenge, random_capability};
+use crate::independent_openapi::OwnerSetupStatus;
 use crate::setup_files::{present, private_options, read_private, sync_ancestry};
 use crate::setup_server::serve_setup;
-use crate::independent_exchange;
-use crate::independent_openapi::OwnerSetupStatus;
 use crate::{
     IndependentCreateIntent, IndependentCreateRequest, IndependentOwnerPublic,
-    IndependentSetupHost, SetupAdmission,
-    setup_origin, setup_origin_guard,
+    IndependentSetupHost, SetupAdmission, setup_origin, setup_origin_guard,
 };
 use axum::{
     Json, Router,
@@ -23,9 +22,9 @@ use axum::{
 use of_idp_client::apis::configuration::Configuration;
 use of_idp_client::apis::owner_setup_api::owner_setup_owner_public;
 use serde::{Serialize, de::DeserializeOwned};
+use std::future;
 use std::{
-    env,
-    fs,
+    env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
     pin::Pin,
@@ -34,7 +33,6 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use std::future;
 use tokio::sync::{Mutex, mpsc};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
@@ -235,10 +233,7 @@ impl IndependentCreateHost {
                 &self.control.0.base,
             ))
             .layer(setup_cors)
-            .layer(middleware::from_fn_with_state(
-                origin,
-                setup_origin_guard,
-            ));
+            .layer(middleware::from_fn_with_state(origin, setup_origin_guard));
         let setup = if self.host.settings.prefix.is_empty() {
             setup
         } else {
@@ -283,8 +278,7 @@ impl IndependentCreateHost {
         let path = format!("{}/setup/owner/status", self.host.settings.prefix);
         let admission = self.host.admission_path();
         let shutdown = self.control.0.shutdown.clone();
-        serve_setup(self, tls, address, router, path, admission, shutdown)
-            .await
+        serve_setup(self, tls, address, router, path, admission, shutdown).await
     }
 }
 
@@ -398,10 +392,9 @@ impl IndependentCreateControl {
     /// # Errors
     /// Returns an error if the document cannot be written or renamed.
     pub(crate) fn write_document<T: Serialize>(&self, name: &str, value: &T) -> io::Result<()> {
-        let path = self.directory().join(format!(
-            ".worker-{}",
-            random_capability()?
-        ));
+        let path = self
+            .directory()
+            .join(format!(".worker-{}", random_capability()?));
         let mut file = private_options(true).open(&path)?;
         file.write_all(&serde_json::to_vec(value)?)?;
         file.sync_all()?;
@@ -529,8 +522,14 @@ impl IndependentCreateControl {
     ///
     /// # Errors
     /// Returns an error if cancelled, write fails, or admission retire fails.
-    #[allow(clippy::future_not_send, reason = "record reference is only used before first await")]
-    #[allow(clippy::significant_drop_tightening, reason = "lock held for entire operation")]
+    #[allow(
+        clippy::future_not_send,
+        reason = "record reference is only used before first await"
+    )]
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "lock held for entire operation"
+    )]
     pub async fn finish<T: Serialize>(
         &self,
         command: &IndependentCreateCommand,
@@ -722,12 +721,10 @@ impl IndependentCreateControl {
                 ..Default::default()
             };
             let response = owner_setup_owner_public(&configuration)
-                    .await
-                    .map_err(|_foo| {
-                        io::Error::other(
-                            "owner HTTPS discovery unavailable or operation not admitted",
-                        )
-                    })?;
+                .await
+                .map_err(|_foo| {
+                    io::Error::other("owner HTTPS discovery unavailable or operation not admitted")
+                })?;
             serde_json::from_value(serde_json::to_value(response)?)?
         };
         if public.operation != *intent
@@ -773,7 +770,10 @@ fn matches_proxy_intent(origin: Option<&str>, intent: &IndependentCreateIntent) 
     })
 }
 
-#[allow(clippy::significant_drop_tightening, reason = "locks held for critical sections")]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "locks held for critical sections"
+)]
 async fn accept(
     control: IndependentCreateControl,
     headers: HeaderMap,
@@ -783,7 +783,9 @@ async fn accept(
         return error.into_response();
     }
     let intent = request.intent;
-    let Ok(canonical) = intent.canonical() else { return StatusCode::BAD_REQUEST.into_response() };
+    let Ok(canonical) = intent.canonical() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     if intent.base(control.owner()).ok() != Some(control.0.base.as_str())
         || !matches_proxy_intent(control.0.proxy_origin.as_deref(), &intent)
         || (control.owner() == "idp"
@@ -795,7 +797,10 @@ async fn accept(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    #[allow(clippy::significant_drop_tightening, reason = "lock held for entire critical section")]
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "lock held for entire critical section"
+    )]
     let (intent_clone, cancellation) = {
         let mut state = control.0.lifecycle.lock().await;
         if control.0.shutdown.is_cancelled() {
@@ -836,7 +841,10 @@ async fn accept(
         })
         .is_err()
     {
-        #[allow(clippy::significant_drop_tightening, reason = "lock held for error recovery")]
+        #[allow(
+            clippy::significant_drop_tightening,
+            reason = "lock held for error recovery"
+        )]
         let mut state = control.0.lifecycle.lock().await;
         state.active = None;
         state.view = "unfinished";
@@ -850,11 +858,10 @@ pub(crate) async fn recover(
     headers: HeaderMap,
 ) -> Response {
     match control.0.admission.bound_intent(&headers) {
-        Ok(Some(intent)) => serde_json::from_str::<IndependentCreateIntent>(&intent)
-            .map_or_else(
-                |_| StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                |intent| Json(intent).into_response(),
-            ),
+        Ok(Some(intent)) => serde_json::from_str::<IndependentCreateIntent>(&intent).map_or_else(
+            |_| StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            |intent| Json(intent).into_response(),
+        ),
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => error.into_response(),
     }

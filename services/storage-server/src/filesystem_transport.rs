@@ -1,6 +1,12 @@
-#![allow(clippy::manual_let_else, reason = "match for destructuring with error handling")]
+#![allow(
+    clippy::manual_let_else,
+    reason = "match for destructuring with error handling"
+)]
 #![allow(clippy::option_if_let_else, reason = "explicit if-else for clarity")]
-#![allow(clippy::cast_possible_truncation, reason = "frame length fits in u32 for protocol")]
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "frame length fits in u32 for protocol"
+)]
 use std::{
     collections::BTreeMap,
     io::{Error, ErrorKind},
@@ -871,7 +877,10 @@ async fn write_frame(send: &mut SendStream, frame: &[u8]) -> Result<(), Error> {
     send.flush().await.map_err(Error::other)
 }
 
-#[allow(clippy::needless_pass_by_value, reason = "Error is used in format string")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Error is used in format string"
+)]
 fn service_error(error: FileServiceError) -> Error {
     Error::other(format!("remote file service error: {error:?}"))
 }

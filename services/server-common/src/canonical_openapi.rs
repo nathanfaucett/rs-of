@@ -46,7 +46,10 @@ pub fn canonical_openapi_router<S: Clone + Send + Sync + 'static>(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+    #![allow(
+        clippy::absolute_paths,
+        reason = "test code uses fully qualified paths"
+    )]
     #[test]
     fn canonical_openapi_normalizes_only_origin_server_urls() {
         for (base, prefix, expected) in [

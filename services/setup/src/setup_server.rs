@@ -10,7 +10,13 @@ use std::{
     time::Duration,
 };
 
-use axum::{Router, extract::Request, http::StatusCode, response::Response, serve::{Listener as AxumListener, IncomingStream}};
+use axum::{
+    Router,
+    extract::Request,
+    http::StatusCode,
+    response::Response,
+    serve::{IncomingStream, Listener as AxumListener},
+};
 use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -86,11 +92,14 @@ pub async fn serve_setup<G: Send + 'static>(
 }
 
 #[cfg(feature = "testing")]
-#[allow(clippy::too_many_arguments, reason = "required by test infrastructure setup")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "required by test infrastructure setup"
+)]
 /// # Errors
 /// Returns an error if the TLS listener cannot bind, the native HTTPS verification fails,
 /// or the server shuts down unexpectedly.
-pub async fn serve_setup_verified<G: Send + 'static> (
+pub async fn serve_setup_verified<G: Send + 'static>(
     guard: G,
     tls: LocalTls,
     address: SocketAddr,
@@ -115,7 +124,10 @@ pub async fn serve_setup_verified<G: Send + 'static> (
     .await
 }
 
-#[allow(clippy::too_many_arguments, reason = "internal setup function with many configuration parameters")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal setup function with many configuration parameters"
+)]
 async fn serve_setup_inner<G: Send + 'static>(
     guard: G,
     tls: LocalTls,
@@ -172,9 +184,7 @@ async fn serve_setup_inner<G: Send + 'static>(
         }
     }
     cancellation.cancel();
-    let stopped = if let Ok(result) =
-        timeout(Duration::from_secs(10), server.join_next()).await
-    {
+    let stopped = if let Ok(result) = timeout(Duration::from_secs(10), server.join_next()).await {
         result
             .expect("one setup listener task")
             .map_err(io::Error::other)
@@ -240,7 +250,10 @@ where
 mod teardown_tests;
 
 #[cfg(test)]
-#[allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#[allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
 #[allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
 mod tests {
 
@@ -383,8 +396,10 @@ mod tests {
     }
 }
 
-
 #[cfg(all(test, unix))]
-#[allow(clippy::duplicate_mod, reason = "conditionally compiled for different test environments")]
+#[allow(
+    clippy::duplicate_mod,
+    reason = "conditionally compiled for different test environments"
+)]
 #[path = "setup_server_teardown_tests.rs"]
 mod lifecycle_tests;

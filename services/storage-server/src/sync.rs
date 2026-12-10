@@ -586,9 +586,7 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
         Intent::Exchange if auth.direction == AttachDirection::Pull => state
             .databases
             .open_existing_for_pull(&namespace, auth.store_id),
-        _ => state
-            .databases
-            .open_existing(&namespace, auth.store_id),
+        _ => state.databases.open_existing(&namespace, auth.store_id),
     }
     .map_err(|_| AbortReason::BackendUnavailable)?
     .ok_or(AbortReason::BackendUnavailable)?;

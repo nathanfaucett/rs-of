@@ -423,10 +423,10 @@ fn select(predicate: Option<QueryExpr>) -> Query {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, fs};
     use crate::ofdb::up;
     use chrono::Duration;
     use std::sync::Arc;
+    use std::{env, fs};
 
     #[tokio::test]
     async fn concurrent_consumers_have_one_winner() {

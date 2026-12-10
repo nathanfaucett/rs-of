@@ -1,5 +1,8 @@
 #![allow(clippy::redundant_pub_crate, reason = "public API for config module")]
-#![allow(clippy::inconsistent_struct_constructor, reason = "default constructor field order differs from struct definition")]
+#![allow(
+    clippy::inconsistent_struct_constructor,
+    reason = "default constructor field order differs from struct definition"
+)]
 use std::path::{Path, PathBuf};
 
 use device_service::ReplicaStorage;

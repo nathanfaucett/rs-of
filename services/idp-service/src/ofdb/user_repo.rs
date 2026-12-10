@@ -1022,14 +1022,8 @@ mod tests {
                 .await
                 .expect("read local password")
                 .expect("local verifier persisted");
-            assert!(
-                verify_password("second-password", &credential)
-                    .expect("valid verifier")
-            );
-            assert!(
-                !verify_password("first-password", &credential)
-                    .expect("valid verifier")
-            );
+            assert!(verify_password("second-password", &credential).expect("valid verifier"));
+            assert!(!verify_password("first-password", &credential).expect("valid verifier"));
             database
                 .client()
                 .translate_and_execute(

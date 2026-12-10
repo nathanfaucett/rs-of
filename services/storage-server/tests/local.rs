@@ -1,5 +1,8 @@
 #![cfg(feature = "network")]
-#![allow(clippy::absolute_paths, reason = "Test code uses std and external crates directly")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "Test code uses std and external crates directly"
+)]
 
 use std::{env, fs, sync::Arc};
 
@@ -60,7 +63,7 @@ async fn local_runtime_accepts_shared_and_owner_databases_without_setup_or_mesh(
                 )
                 .await
                 .expect("WS route response");
-            assert_ne!(response.status(), StatusCode::NOT_FOUND)
+            assert_ne!(response.status(), StatusCode::NOT_FOUND);
         };
         assert_eq!(root.join("unified.redb").exists(), !injected);
         assert!(!root.join("storage-local.peer").exists());

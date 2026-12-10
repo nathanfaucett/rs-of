@@ -1,10 +1,22 @@
-#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
 #![allow(clippy::too_many_lines, reason = "comprehensive integration test")]
-#![allow(clippy::semicolon_outside_block, reason = "test code uses blocks for scoping")]
+#![allow(
+    clippy::semicolon_outside_block,
+    reason = "test code uses blocks for scoping"
+)]
 #![allow(clippy::assert_is_empty, reason = "explicit empty check for clarity")]
 #![allow(clippy::unused_async_trait_impl, reason = "trait impl requires async")]
-#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
-#![allow(clippy::assertions_on_result_states, reason = "explicit error check for clarity")]
+#![allow(
+    clippy::map_err_ignore,
+    reason = "error conversion without original error preservation"
+)]
+#![allow(
+    clippy::assertions_on_result_states,
+    reason = "explicit error check for clarity"
+)]
 use core::{fmt, iter::once};
 
 use chrono::{DateTime, Timelike, Utc};

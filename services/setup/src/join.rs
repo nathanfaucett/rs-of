@@ -809,7 +809,10 @@ async fn verify_installation(client: &Client, intent: &Intent) -> Result<()> {
         }
         return Ok(());
     }
-    #[allow(clippy::items_after_statements, reason = "inner async function defined after statements")]
+    #[allow(
+        clippy::items_after_statements,
+        reason = "inner async function defined after statements"
+    )]
     async fn owner(response: reqwest::Response) -> Result<IndependentOwnerPublic> {
         if response.status() != StatusCode::OK {
             return Err(Failure::Remote);

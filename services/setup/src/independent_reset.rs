@@ -207,10 +207,9 @@ impl IndependentReset {
     }
 
     fn save(&self) -> io::Result<()> {
-        let temporary = self.journal_path.with_extension(format!(
-            "json.{}",
-            random_capability()?
-        ));
+        let temporary = self
+            .journal_path
+            .with_extension(format!("json.{}", random_capability()?));
         let mut file = private_options(true).open(&temporary)?;
         file.write_all(&serde_json::to_vec(&self.journal)?)?;
         file.sync_all()?;
@@ -358,7 +357,11 @@ fn ca_fingerprint(directory: &Path) -> io::Result<String> {
         .common
         .hash_provider
         .hash(&der);
-    Ok(hash.as_ref().iter().fold(String::new(), |mut s, b| { use std::fmt::Write; write!(s, "{b:02x}").unwrap(); s }))
+    Ok(hash.as_ref().iter().fold(String::new(), |mut s, b| {
+        use std::fmt::Write;
+        write!(s, "{b:02x}").unwrap();
+        s
+    }))
 }
 
 /// Explicit local operation. Native authorization/elevation is delegated to platform tools.
@@ -414,7 +417,10 @@ fn uninstall_local_ca_with(
             return Ok(());
         }
     }
-    #[allow(unreachable_code, reason = "platform-specific branches cover all supported OSes")]
+    #[allow(
+        unreachable_code,
+        reason = "platform-specific branches cover all supported OSes"
+    )]
     Err(io::Error::other(
         "OS CA removal unavailable or denied; local TLS evidence retained",
     ))

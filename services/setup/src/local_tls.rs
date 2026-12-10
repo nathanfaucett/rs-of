@@ -109,7 +109,10 @@ impl LocalTls {
         }
         let certificate = read_private(&directory.join("server.der"))?;
         let key = read_private(&directory.join("server.key"))?;
-        #[allow(deprecated, reason = "rustls ring provider is deprecated but still functional; post-quantum not required for local TLS")]
+        #[allow(
+            deprecated,
+            reason = "rustls ring provider is deprecated but still functional; post-quantum not required for local TLS"
+        )]
         #[allow(clippy::absolute_paths, reason = "external crate reference")]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let server = rustls::ServerConfig::builder_with_provider(provider)
@@ -169,10 +172,11 @@ impl LocalTls {
                 .common
                 .hash_provider
                 .hash(&fs::read(self.directory.join("ca.der"))?);
-            let fingerprint: String = digest
-                .as_ref()
-                .iter()
-                .fold(String::new(), |mut s, b| { use std::fmt::Write; write!(s, "{b:02x}").unwrap(); s });
+            let fingerprint: String = digest.as_ref().iter().fold(String::new(), |mut s, b| {
+                use std::fmt::Write;
+                write!(s, "{b:02x}").unwrap();
+                s
+            });
             if let Some((directory, refresh)) = linux_trust_store(Path::is_dir)
                 && install_linux_ca(&path, &fingerprint, directory, refresh, &mut run)
             {

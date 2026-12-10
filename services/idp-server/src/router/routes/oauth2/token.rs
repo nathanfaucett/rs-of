@@ -5,8 +5,8 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use of_model::contract::token_response::TokenResponse;
-use of_model::idp::contract::{error_code::ErrorCode, 
-    error_response::ErrorResponse, oauth2_client_auth::OAuth2ClientAuth,
+use of_model::idp::contract::{
+    error_code::ErrorCode, error_response::ErrorResponse, oauth2_client_auth::OAuth2ClientAuth,
     token_endpoint_auth_method::TokenEndpointAuthMethod, token_request::TokenRequest,
 };
 
@@ -52,10 +52,8 @@ pub(super) fn parse_basic_client_auth(
     })?;
 
     let Some(encoded) = raw.strip_prefix("Basic ") else {
-        return Err(ErrorResponse::new(
-            ErrorCode::InvalidClient,
-        )
-        .with_description("unsupported token endpoint authorization method"));
+        return Err(ErrorResponse::new(ErrorCode::InvalidClient)
+            .with_description("unsupported token endpoint authorization method"));
     };
 
     let decoded = STANDARD.decode(encoded).map_err(|_| {
@@ -73,10 +71,8 @@ pub(super) fn parse_basic_client_auth(
     let client_secret = parts.next();
 
     if client_id.is_empty() {
-        return Err(ErrorResponse::new(
-            ErrorCode::InvalidClient,
-        )
-        .with_description("client_id is required in basic authorization"));
+        return Err(ErrorResponse::new(ErrorCode::InvalidClient)
+            .with_description("client_id is required in basic authorization"));
     }
 
     Ok(Some(OAuth2ClientAuth {

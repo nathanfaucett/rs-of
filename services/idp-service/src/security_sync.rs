@@ -346,12 +346,11 @@ mod tests {
     #[cfg(feature = "ofdb")]
     use crate::ofdb::up;
     #[cfg(feature = "ofdb")]
+    use of_model::id::Id;
+    #[cfg(feature = "ofdb")]
     use ofdb_sql::Database;
     #[cfg(feature = "ofdb")]
     use std::sync::Arc;
-    #[cfg(feature = "ofdb")]
-    use of_model::id::Id;
-    
 
     #[test]
     fn public_identity_history_excludes_management_devices_and_local_enrollments() {
@@ -498,7 +497,10 @@ mod tests {
 
     #[cfg(feature = "ofdb")]
     #[tokio::test]
-    #[allow(clippy::too_many_lines, reason = "complex test validating all security table projections")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "complex test validating all security table projections"
+    )]
     async fn projections_match_query_columns_and_validate_record_types() {
         let engine = Arc::new(Database::in_memory());
         up(&engine.client())

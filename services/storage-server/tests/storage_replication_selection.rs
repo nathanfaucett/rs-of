@@ -1,5 +1,8 @@
 #![cfg(feature = "network")]
-#![allow(clippy::absolute_paths, reason = "Test code uses std and external crates directly")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "Test code uses std and external crates directly"
+)]
 
 use std::{
     collections::HashMap,
@@ -602,12 +605,9 @@ async fn register_file_system_replica(
     namespace: &KvNamespace,
     resource_id: &str,
 ) {
-    let runtime = ScopedFileSystemRuntime::with_shared(
-        database.storage.clone(),
-        replica_root,
-        local_peer,
-    )
-    .expect("open target filesystem catalog");
+    let runtime =
+        ScopedFileSystemRuntime::with_shared(database.storage.clone(), replica_root, local_peer)
+            .expect("open target filesystem catalog");
     let resource_id = file_system::FileSystemId::parse(resource_id).expect("filesystem ID");
     runtime
         .register_selected_resource(namespace, resource_id)
@@ -1721,9 +1721,12 @@ async fn storage_runtime_keeps_filesystem_selection_namespace_and_local_residenc
     assert_eq!(status, StatusCode::OK);
     assert_eq!(residency["mode"], "passthrough");
     drop(file_systems);
-    let file_systems =
-        ScopedFileSystemRuntime::with_shared(database.storage.clone(), &replica_root, endpoint.id())
-            .expect("observe current Storage filesystem policy");
+    let file_systems = ScopedFileSystemRuntime::with_shared(
+        database.storage.clone(),
+        &replica_root,
+        endpoint.id(),
+    )
+    .expect("observe current Storage filesystem policy");
     let passthrough = file_systems
         .open_resource(&namespace_one, file_system_one.id)
         .await

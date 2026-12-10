@@ -1,7 +1,16 @@
-#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
 #![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
-#![allow(clippy::significant_drop_tightening, reason = "test code with intentional lock scope")]
-#![allow(clippy::significant_drop_in_scrutinee, reason = "test code with intentional lock scope")]
+#![allow(
+    clippy::significant_drop_tightening,
+    reason = "test code with intentional lock scope"
+)]
+#![allow(
+    clippy::significant_drop_in_scrutinee,
+    reason = "test code with intentional lock scope"
+)]
 use std::{
     fs,
     io::ErrorKind,

@@ -895,8 +895,9 @@ mod tests {
         control.validate_actor_token("actor").await.unwrap();
         control.verify_access_token("actor").await.unwrap();
         control
-                .active_user(ID.parse().expect("User ID"))
-                .await.unwrap();
+            .active_user(ID.parse().expect("User ID"))
+            .await
+            .unwrap();
         active.store(false, Ordering::SeqCst);
         assert!(
             control
@@ -965,20 +966,26 @@ mod tests {
             );
         }
         control
-                .validate_actor_token("client-principal")
-                .await.unwrap();
+            .validate_actor_token("client-principal")
+            .await
+            .unwrap();
         control
-                .verify_access_token("client-principal")
-                .await.unwrap_err();
+            .verify_access_token("client-principal")
+            .await
+            .unwrap_err();
         control
-                .get_storage_endpoint_identity(&endpoint)
-                .await.unwrap_err();
+            .get_storage_endpoint_identity(&endpoint)
+            .await
+            .unwrap_err();
         for device in [
             Id::nil(),
             ID.parse().expect("Device ID"),
             APP_ID.parse().expect("Application ID"),
         ] {
-            control.get_storage_device_identity(device).await.unwrap_err();
+            control
+                .get_storage_device_identity(device)
+                .await
+                .unwrap_err();
         }
     }
 
@@ -1265,33 +1272,37 @@ mod tests {
         let control_plane =
             HostedControlPlane::new("http://127.0.0.1:1").expect("create test control plane");
         control_plane
-                .lookup_storage_resource(
-                    "secret",
-                    APP_ID.parse().expect("valid application ID"),
-                    ResourceKind::Sql,
-                    "../filesystems/id"
-                )
-                .await.unwrap_err();
+            .lookup_storage_resource(
+                "secret",
+                APP_ID.parse().expect("valid application ID"),
+                ResourceKind::Sql,
+                "../filesystems/id",
+            )
+            .await
+            .unwrap_err();
         control_plane
-                .lookup_storage_resource(
-                    "secret",
-                    APP_ID.parse().expect("valid application ID"),
-                    ResourceKind::Sql,
-                    ID
-                )
-                .await.unwrap_err();
+            .lookup_storage_resource(
+                "secret",
+                APP_ID.parse().expect("valid application ID"),
+                ResourceKind::Sql,
+                ID,
+            )
+            .await
+            .unwrap_err();
     }
 
     #[tokio::test]
     async fn device_lookup_without_management_owner_cannot_fall_back_to_idp() {
         let control = HostedControlPlane::new("http://127.0.0.1:1").expect("unused IdP");
         control
-                .get_storage_device_identity(ID.parse().expect("Device ID"))
-                .await.unwrap_err();
+            .get_storage_device_identity(ID.parse().expect("Device ID"))
+            .await
+            .unwrap_err();
         let endpoint = iroh::SecretKey::generate().public().to_string();
         control
-                .get_storage_endpoint_identity(&endpoint)
-                .await.unwrap_err();
+            .get_storage_endpoint_identity(&endpoint)
+            .await
+            .unwrap_err();
     }
 
     #[tokio::test]
@@ -1299,8 +1310,9 @@ mod tests {
         let control_plane =
             HostedControlPlane::new("http://127.0.0.1:1").expect("create test control plane");
         control_plane
-                .get_storage_device_identity(ID.parse().expect("valid device ID"))
-                .await.unwrap_err();
+            .get_storage_device_identity(ID.parse().expect("valid device ID"))
+            .await
+            .unwrap_err();
     }
 
     #[test]
@@ -1380,7 +1392,8 @@ mod tests {
                 "accepted issuer {issuer}"
             );
         }
-        HostedControlPlane::new_with_issuer("ftp://api.example", "https://idp.example").unwrap_err();
+        HostedControlPlane::new_with_issuer("ftp://api.example", "https://idp.example")
+            .unwrap_err();
     }
 
     #[test]

@@ -2,7 +2,6 @@
 use core::convert::Infallible;
 use core::{fmt::Display, pin::Pin};
 
-
 #[cfg(not(feature = "std"))]
 use alloc::{
     boxed::Box,
@@ -16,9 +15,7 @@ use crate::database::native_error;
 use crate::error::from_engine;
 #[allow(unused_imports, reason = "used in test module")]
 use history::{
-    HistoryPublication,
-    HistoryRevision,
-    SessionConfig, SyncError, SyncResult, SyncRole,
+    HistoryPublication, HistoryRevision, SessionConfig, SyncError, SyncResult, SyncRole,
     SyncTransport,
 };
 #[allow(unused_imports, reason = "used in test module")]

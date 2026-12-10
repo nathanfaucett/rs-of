@@ -1,9 +1,6 @@
 #![cfg(all(feature = "native", feature = "remote", feature = "server"))]
 
-use std::{
-    net::TcpListener,
-    time::Duration,
-};
+use std::{net::TcpListener, time::Duration};
 
 use db::{adapters::RemoteDatabase, remote::RemoteDatabaseConfig};
 use ofdb_sql::Database as SqlDatabase;

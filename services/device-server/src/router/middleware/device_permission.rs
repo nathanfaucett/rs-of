@@ -1,5 +1,11 @@
-#![allow(clippy::redundant_pub_crate, reason = "public API for middleware composition")]
-#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "public API for middleware composition"
+)]
+#![allow(
+    clippy::map_err_ignore,
+    reason = "error conversion without original error preservation"
+)]
 use of_model::id::Id;
 use of_model::idp::contract::error_code::ErrorCode;
 use of_model::idp::contract::error_response::ErrorResponse;

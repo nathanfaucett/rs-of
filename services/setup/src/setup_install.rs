@@ -51,7 +51,9 @@ impl Installation {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0);
-        let Ok(child) = command.spawn() else { return false };
+        let Ok(child) = command.spawn() else {
+            return false;
+        };
         let pid = Pid::from_raw(child.id().cast_signed())
             .expect("spawned installer has a positive platform PID");
         state.child = Some(pid);
@@ -69,8 +71,8 @@ impl Installation {
                 WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
             ) {
                 Ok(Some(_)) => break true,
-                Ok(None) => {},
-                Err(err) if err == Errno::INTR => {},
+                Ok(None) => {}
+                Err(err) if err == Errno::INTR => {}
                 Err(_) => break false,
             }
         };

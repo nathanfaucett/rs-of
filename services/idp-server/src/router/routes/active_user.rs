@@ -1,4 +1,7 @@
-use crate::{management_owner::active_management_user, router::{middleware::authorization::authorize_bearer_client, state::RouterState}};
+use crate::{
+    management_owner::active_management_user,
+    router::{middleware::authorization::authorize_bearer_client, state::RouterState},
+};
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},

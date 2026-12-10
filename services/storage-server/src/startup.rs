@@ -119,8 +119,7 @@ mod tests {
 
     #[test]
     fn fresh_owner_routing_settings_are_not_relationship_credentials() {
-        let root =
-            env::temp_dir().join(format!("storage-routing-{}", of_model::id::Id::now_v7()));
+        let root = env::temp_dir().join(format!("storage-routing-{}", of_model::id::Id::now_v7()));
         let config = crate::config::app_config::AppConfig {
             data_dir: root.join("storage").to_string_lossy().into_owned(),
             idp_api_base_uri: "https://127.0.0.1:3000".into(),

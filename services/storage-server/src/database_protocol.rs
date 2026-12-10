@@ -1,9 +1,24 @@
-#![allow(clippy::redundant_pub_crate, reason = "public structs for protocol identification")]
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "public structs for protocol identification"
+)]
 #![allow(clippy::absolute_paths, reason = "fully qualified internal paths")]
-#![allow(clippy::significant_drop_tightening, reason = "temporary with significant Drop in select! macro")]
-#![allow(clippy::cast_possible_truncation, reason = "frame length fits in u32 for protocol")]
-#![allow(clippy::inconsistent_struct_constructor, reason = "struct constructor field order differs from definition")]
-#![allow(clippy::large_futures, reason = "comprehensive protocol exchange with large futures")]
+#![allow(
+    clippy::significant_drop_tightening,
+    reason = "temporary with significant Drop in select! macro"
+)]
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "frame length fits in u32 for protocol"
+)]
+#![allow(
+    clippy::inconsistent_struct_constructor,
+    reason = "struct constructor field order differs from definition"
+)]
+#![allow(
+    clippy::large_futures,
+    reason = "comprehensive protocol exchange with large futures"
+)]
 #![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
 use std::{io, pin::Pin, sync::Arc};
 

@@ -39,11 +39,13 @@ pub async fn reset_independent(
             let intent = reset
                 .intent()
                 .ok_or_else(|| io::Error::other("worker intent missing"))?;
-            let ids = [references.user,
+            let ids = [
+                references.user,
                 references.login,
                 references.member,
                 references.key,
-                references.client];
+                references.client,
+            ];
             if references.version != 2
                 || ids.iter().any(Id::is_nil)
                 || ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id))

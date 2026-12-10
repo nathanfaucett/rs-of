@@ -1,4 +1,7 @@
-#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
+#![allow(
+    clippy::map_err_ignore,
+    reason = "error conversion without original error preservation"
+)]
 use axum::{
     Json,
     extract::{Path, State},

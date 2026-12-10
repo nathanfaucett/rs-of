@@ -1,6 +1,12 @@
-#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
 #![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
-#![allow(clippy::assertions_on_result_states, reason = "test code uses assert for error checking")]
+#![allow(
+    clippy::assertions_on_result_states,
+    reason = "test code uses assert for error checking"
+)]
 use of_model::device::device::Device;
 use serde_json::json;
 

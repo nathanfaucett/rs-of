@@ -1,8 +1,20 @@
-#![allow(clippy::renamed_function_params, reason = "trait impl parameter names differ from default")]
+#![allow(
+    clippy::renamed_function_params,
+    reason = "trait impl parameter names differ from default"
+)]
 #![allow(clippy::too_many_lines, reason = "comprehensive integration test")]
-#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
-#![allow(clippy::large_futures, reason = "comprehensive integration test with large futures")]
-#![allow(clippy::assertions_on_result_states, reason = "explicit error check for clarity")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
+#![allow(
+    clippy::large_futures,
+    reason = "comprehensive integration test with large futures"
+)]
+#![allow(
+    clippy::assertions_on_result_states,
+    reason = "explicit error check for clarity"
+)]
 #![allow(clippy::assert_is_empty, reason = "explicit empty check for clarity")]
 use std::{
     collections::HashMap,

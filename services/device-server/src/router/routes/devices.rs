@@ -1,5 +1,11 @@
-#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
-#![allow(clippy::absolute_paths, reason = "fully qualified paths in device routes")]
+#![allow(
+    clippy::map_err_ignore,
+    reason = "error conversion without original error preservation"
+)]
+#![allow(
+    clippy::absolute_paths,
+    reason = "fully qualified paths in device routes"
+)]
 #![allow(clippy::map_unwrap_or, reason = "map_or_default for Result")]
 use axum::{
     Json,

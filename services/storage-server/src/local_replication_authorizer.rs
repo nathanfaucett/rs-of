@@ -47,7 +47,10 @@ pub struct LocalReplicationAuthorizer {
 }
 
 impl LocalReplicationAuthorizer {
-    #[allow(clippy::needless_pass_by_value, reason = "Downgraded to Weak immediately")]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "Downgraded to Weak immediately"
+    )]
     pub(crate) fn from_storage(
         device_client: DeviceClient,
         databases: Arc<DatabaseRuntime>,
@@ -228,7 +231,10 @@ mod tests {
         }
     }
 
-    #[allow(clippy::significant_drop_tightening, reason = "Guard dropped before await in outer scope")]
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "Guard dropped before await in outer scope"
+    )]
     #[tokio::test]
     async fn learned_device_denial_and_failed_policy_check_fail_closed() {
         let local = iroh::SecretKey::generate().public();
@@ -251,7 +257,10 @@ mod tests {
             for denial in 0..5 {
                 *policies.lock().expect("policy lock") = baseline.clone();
                 {
-                    #[allow(clippy::significant_drop_tightening, reason = "Guard dropped before await in outer scope")]
+                    #[allow(
+                        clippy::significant_drop_tightening,
+                        reason = "Guard dropped before await in outer scope"
+                    )]
                     let mut current = policies.lock().expect("policy lock");
                     let policy = &mut current[peer];
                     match denial {

@@ -1,10 +1,10 @@
+use rustix::fs::OFlags;
+use rustix::process;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
     path::{Component, Path, PathBuf},
 };
-use rustix::fs::OFlags;
-use rustix::process;
 
 pub(crate) fn require_unix_bootstrap() -> io::Result<()> {
     if cfg!(unix) {

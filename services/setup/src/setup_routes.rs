@@ -25,7 +25,10 @@ struct SetupState {
     scope: SetupScope,
 }
 
-#[allow(clippy::absolute_paths, reason = "external crate reference in async block")]
+#[allow(
+    clippy::absolute_paths,
+    reason = "external crate reference in async block"
+)]
 async fn healthy(state: Arc<SetupState>) -> bool {
     matches!(
         tokio::task::spawn_blocking(move || {
@@ -56,8 +59,8 @@ pub fn setup_origin(value: &str) -> io::Result<HeaderValue> {
     if matches!(value, "tauri://localhost" | "http://tauri.localhost") {
         return HeaderValue::from_str(value).map_err(io::Error::other);
     }
-    let url =
-        reqwest::Url::parse(value).map_err(|_foo| io::Error::other("setup UI origin is invalid"))?;
+    let url = reqwest::Url::parse(value)
+        .map_err(|_foo| io::Error::other("setup UI origin is invalid"))?;
     if url.scheme() != "https"
         || url.host_str().is_none()
         || !url.username().is_empty()

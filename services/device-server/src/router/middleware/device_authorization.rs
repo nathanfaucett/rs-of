@@ -1,5 +1,11 @@
-#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
-#![allow(clippy::absolute_paths, reason = "fully qualified paths in device authorization")]
+#![allow(
+    clippy::map_err_ignore,
+    reason = "error conversion without original error preservation"
+)]
+#![allow(
+    clippy::absolute_paths,
+    reason = "fully qualified paths in device authorization"
+)]
 #![allow(clippy::uninlined_format_args, reason = "simple error formatting")]
 #![allow(clippy::missing_const_for_fn, reason = "constructor for convenience")]
 use axum::extract::{FromRef, FromRequestParts};

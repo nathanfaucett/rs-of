@@ -58,7 +58,8 @@ mod tests {
 
         let other = user_token(&fixture, "storage:other").await;
         authorize_storage_bearer(&fixture.state, &other)
-                .await.unwrap_err();
+            .await
+            .unwrap_err();
         fixture.server.endpoint().close().await;
         let root = fixture.root.clone();
         drop(fixture);

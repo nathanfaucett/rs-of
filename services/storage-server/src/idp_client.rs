@@ -1,8 +1,8 @@
 use std::{
-    pin::Pin,
-    sync::{Arc, Mutex},
     fmt::Debug,
     net::IpAddr,
+    pin::Pin,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -219,9 +219,12 @@ impl HttpIdpClient {
             },
         )
         .await
-        .map_err(|e| format!("IdP token endpoint is unavailable or rejected the Storage service client: {e}"))?;
+        .map_err(|e| {
+            format!("IdP token endpoint is unavailable or rejected the Storage service client: {e}")
+        })?;
         let token: TokenResponse = serde_json::from_value(
-            serde_json::to_value(response).map_err(|e| format!("invalid IdP token response: {e}"))?,
+            serde_json::to_value(response)
+                .map_err(|e| format!("invalid IdP token response: {e}"))?,
         )
         .map_err(|e| format!("invalid IdP token response: {e}"))?;
         if token.token_type != TokenType::Bearer
@@ -259,10 +262,10 @@ impl HttpIdpClient {
         renew: bool,
     ) -> Result<IntrospectionResponse, IdpIntrospectionError> {
         let started = Instant::now();
-        let caller_token = self
-            .service_access_token(renew)
-            .await
-            .map_err(|e| { log::debug!("service_access_token error: {e}"); IdpIntrospectionError::ServiceUnavailable })?;
+        let caller_token = self.service_access_token(renew).await.map_err(|e| {
+            log::debug!("service_access_token error: {e}");
+            IdpIntrospectionError::ServiceUnavailable
+        })?;
         log::debug!(
             "Storage authentication phase=service-token elapsed_ms={}",
             started.elapsed().as_millis()
@@ -284,11 +287,15 @@ impl HttpIdpClient {
             }
             _ => IdpIntrospectionError::ServiceUnavailable,
         })?;
-        let response: IntrospectionResponse = serde_json::from_value(
-            serde_json::to_value(response)
-                .map_err(|e| { log::debug!("serde_json to_value error: {e}"); IdpIntrospectionError::ServiceUnavailable })?,
-        )
-        .map_err(|e| { log::debug!("serde_json from_value error: {e}"); IdpIntrospectionError::ServiceUnavailable })?;
+        let response: IntrospectionResponse =
+            serde_json::from_value(serde_json::to_value(response).map_err(|e| {
+                log::debug!("serde_json to_value error: {e}");
+                IdpIntrospectionError::ServiceUnavailable
+            })?)
+            .map_err(|e| {
+                log::debug!("serde_json from_value error: {e}");
+                IdpIntrospectionError::ServiceUnavailable
+            })?;
         log::debug!(
             "Storage authentication phase=introspection elapsed_ms={}",
             started.elapsed().as_millis()
@@ -442,34 +449,38 @@ mod tests {
     #[test]
     fn validates_service_urls_and_client_configuration() {
         IdpClient::new(
-                "http://127.0.0.1:3000/idp",
-                CLIENT_ID,
-                CLIENT_SECRET,
-                ISSUER,
-                AUDIENCE
-            ).unwrap();
+            "http://127.0.0.1:3000/idp",
+            CLIENT_ID,
+            CLIENT_SECRET,
+            ISSUER,
+            AUDIENCE,
+        )
+        .unwrap();
         IdpClient::new(
-                "https://idp.example/idp",
-                CLIENT_ID,
-                CLIENT_SECRET,
-                ISSUER,
-                AUDIENCE
-            ).unwrap();
+            "https://idp.example/idp",
+            CLIENT_ID,
+            CLIENT_SECRET,
+            ISSUER,
+            AUDIENCE,
+        )
+        .unwrap();
         IdpClient::new(
-                "http://idp.example",
-                CLIENT_ID,
-                CLIENT_SECRET,
-                ISSUER,
-                AUDIENCE
-            ).unwrap_err();
+            "http://idp.example",
+            CLIENT_ID,
+            CLIENT_SECRET,
+            ISSUER,
+            AUDIENCE,
+        )
+        .unwrap_err();
         IdpClient::new("https://idp.example", "", CLIENT_SECRET, ISSUER, AUDIENCE).unwrap_err();
         IdpClient::new(
-                "https://idp.example",
-                CLIENT_ID,
-                CLIENT_SECRET,
-                "http://issuer.example",
-                AUDIENCE
-            ).unwrap_err();
+            "https://idp.example",
+            CLIENT_ID,
+            CLIENT_SECRET,
+            "http://issuer.example",
+            AUDIENCE,
+        )
+        .unwrap_err();
     }
 
     #[tokio::test]

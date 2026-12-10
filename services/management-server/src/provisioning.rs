@@ -1,5 +1,11 @@
-#![allow(clippy::absolute_paths, reason = "fully qualified paths in provisioning logic")]
-#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "fully qualified paths in provisioning logic"
+)]
+#![allow(
+    clippy::map_err_ignore,
+    reason = "error conversion without original error preservation"
+)]
 use std::{io, sync::Arc};
 
 use of_model::id::Id;
@@ -143,10 +149,14 @@ mod tests {
             identity_socket_deadline_ms: 50,
             ..Default::default()
         };
-        crate::provisioning::identity_client(&config).await.unwrap_err();
+        crate::provisioning::identity_client(&config)
+            .await
+            .unwrap_err();
         std::fs::write(root.join("not-a-socket"), b"retained evidence").expect("ordinary file");
         config.identity_socket = Some(root.join("not-a-socket"));
-        crate::provisioning::identity_client(&config).await.unwrap_err();
+        crate::provisioning::identity_client(&config)
+            .await
+            .unwrap_err();
         assert_eq!(
             std::fs::read(root.join("not-a-socket")).expect("file untouched"),
             b"retained evidence"
@@ -156,7 +166,9 @@ mod tests {
             tokio::net::UnixListener::bind(config.identity_socket.as_ref().expect("socket"))
                 .expect("stalled listener");
         let started = Instant::now();
-        crate::provisioning::identity_client(&config).await.unwrap_err();
+        crate::provisioning::identity_client(&config)
+            .await
+            .unwrap_err();
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "stalled socket must be bounded"
@@ -237,7 +249,9 @@ mod tests {
             data_dir: root.to_string_lossy().into_owned(),
             ..Default::default()
         };
-        crate::provisioning::identity_client(&config).await.unwrap_err();
+        crate::provisioning::identity_client(&config)
+            .await
+            .unwrap_err();
         config.identity_database = Some(db::remote::RemoteDatabaseConfig {
             endpoint: "http://sql.example:50051".into(),
             ca_certificate: None,
@@ -245,7 +259,9 @@ mod tests {
             client_key: None,
             deadline_ms: 100,
         });
-        crate::provisioning::identity_client(&config).await.unwrap_err();
+        crate::provisioning::identity_client(&config)
+            .await
+            .unwrap_err();
         assert!(!root.exists());
     }
 }
@@ -289,29 +305,29 @@ mod initial_administrator_tests {
         provision_initial_administrator(Arc::clone(&engine), user, &actions)
             .await
             .expect("exact retry");
-            assert!(
-                provision_initial_administrator(Arc::clone(&engine), Id::now_v7(), &actions)
-                    .await
-                    .is_err()
-            );
-            assert!(
-                provision_initial_administrator(
-                    Arc::clone(&engine),
-                    user,
-                    &[
-                        IdentityAction::DevicePairingRead,
-                        IdentityAction::DevicePairingUpdate
-                    ]
-                )
+        assert!(
+            provision_initial_administrator(Arc::clone(&engine), Id::now_v7(), &actions)
                 .await
                 .is_err()
-            );
-            assert!(
-                LocalPermissions::new(engine.client())
-                    .evaluate(&request)
-                    .await
-                    .expect("offline permission")
-            );
+        );
+        assert!(
+            provision_initial_administrator(
+                Arc::clone(&engine),
+                user,
+                &[
+                    IdentityAction::DevicePairingRead,
+                    IdentityAction::DevicePairingUpdate
+                ]
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            LocalPermissions::new(engine.client())
+                .evaluate(&request)
+                .await
+                .expect("offline permission")
+        );
         std::fs::remove_file(path).expect("remove database");
     }
 }

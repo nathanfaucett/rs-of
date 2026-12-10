@@ -265,7 +265,9 @@ async fn provision(
     runtime: &mut Option<StorageRuntime>,
     shutdown: &CancellationToken,
 ) -> io::Result<()> {
-    let mut record = if let Some(record) = control.read_record::<Record>()? { record } else {
+    let mut record = if let Some(record) = control.read_record::<Record>()? {
+        record
+    } else {
         let record = Record::new();
         control.write_record(&record)?;
         record

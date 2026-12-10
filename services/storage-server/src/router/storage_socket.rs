@@ -181,12 +181,15 @@ const fn allows<S>(access: &StorageSocketAccess<S>, request: &StorageRequest) ->
     }
 }
 
-
 fn unix_time_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| {
-            duration.as_secs().min(i64::MAX as u64).try_into().unwrap_or(i64::MAX)
+            duration
+                .as_secs()
+                .min(i64::MAX as u64)
+                .try_into()
+                .unwrap_or(i64::MAX)
         })
 }
 async fn send_response(socket: &mut WebSocket, response: StorageResponse) -> Result<(), ()> {
@@ -208,7 +211,10 @@ mod tests {
 
     struct Session;
 
-    #[allow(clippy::manual_async_fn, reason = "Trait requires fn returning impl Future")]
+    #[allow(
+        clippy::manual_async_fn,
+        reason = "Trait requires fn returning impl Future"
+    )]
     impl StorageSession for Session {
         fn execute_session(
             &self,

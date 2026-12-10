@@ -243,9 +243,10 @@ async fn metadata_lookup_needs_no_local_credential_storage() {
         .expect("registration remains");
     assert_eq!(metadata.client_secret_hash, "");
     fixture
-            .repo
-            .find_client_by_id(fixture.client.id)
-            .await.unwrap_err();
+        .repo
+        .find_client_by_id(fixture.client.id)
+        .await
+        .unwrap_err();
     fixture
         .sql("UPDATE clients SET client_name = 'still writable'")
         .await;
@@ -310,10 +311,11 @@ async fn cancelled_admission_does_not_prevent_a_fresh_lookup() {
         .await
         .expect("hold a public SQL transaction");
     tokio::time::timeout(
-            Duration::from_millis(20),
-            fixture.repo.find_client_by_id(fixture.client.id),
-        )
-        .await.unwrap_err();
+        Duration::from_millis(20),
+        fixture.repo.find_client_by_id(fixture.client.id),
+    )
+    .await
+    .unwrap_err();
     held.rollback()
         .await
         .expect("release public SQL transaction");

@@ -1,4 +1,7 @@
-#![allow(clippy::absolute_paths, reason = "fully qualified paths in runtime setup")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "fully qualified paths in runtime setup"
+)]
 use crate::router::{openapi_router::openapi_router, state::RouterState};
 use axum::Router;
 use db::local_client;

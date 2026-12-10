@@ -1,7 +1,16 @@
-#![allow(clippy::redundant_pub_crate, reason = "public constants for protocol identification")]
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "public constants for protocol identification"
+)]
 #![allow(clippy::absolute_paths, reason = "fully qualified internal paths")]
-#![allow(clippy::return_self_not_must_use, reason = "builder pattern returns Self")]
-#![allow(clippy::renamed_function_params, reason = "trait impl parameter names differ from default")]
+#![allow(
+    clippy::return_self_not_must_use,
+    reason = "builder pattern returns Self"
+)]
+#![allow(
+    clippy::renamed_function_params,
+    reason = "trait impl parameter names differ from default"
+)]
 use std::{io, pin::Pin, sync::Arc};
 
 use iroh::{
@@ -132,8 +141,8 @@ mod tests {
         database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
     };
 
-    use crate::local_replication_authorizer::LocalReplicationAuthorizer;
     use super::*;
+    use crate::local_replication_authorizer::LocalReplicationAuthorizer;
 
     #[tokio::test]
     async fn stalled_handshake_does_not_block_other_streams_and_shutdown_cleans_tasks() {

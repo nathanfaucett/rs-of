@@ -1,4 +1,7 @@
-#![allow(clippy::absolute_paths, reason = "fully qualified paths in test fixtures")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "fully qualified paths in test fixtures"
+)]
 use axum::extract::{FromRef, FromRequestParts};
 use http::{HeaderValue, header::AUTHORIZATION, request::Parts};
 use of_model::contract::standard_claims::StandardClaims;
@@ -69,12 +72,11 @@ where
     }
 }
 
-use of_model::contract::principal_type::PrincipalType;
 use management_service::service::MANAGEMENT_APPLICATION_URI;
+use of_model::contract::principal_type::PrincipalType;
 
 fn management_audience(claims: &StandardClaims) -> bool {
-    claims.principal_type == PrincipalType::User
-        && claims.aud == MANAGEMENT_APPLICATION_URI
+    claims.principal_type == PrincipalType::User && claims.aud == MANAGEMENT_APPLICATION_URI
 }
 
 fn authorization_from_header(
@@ -103,9 +105,7 @@ fn authorization_from_header(
             Ok(&authorization_string[AUTHORIZATION_BEARER_PREFIX.len()..])
         }
         Err(e) => {
-            log::warn!(
-                "invalid authorization header cannot be parsed as string: {e}"
-            );
+            log::warn!("invalid authorization header cannot be parsed as string: {e}");
             Err(ErrorResponse::new(ErrorCode::NotAuthorized)
                 .with_description("invalid authorization header cannot be parsed as string"))
         }

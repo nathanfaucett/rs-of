@@ -1,4 +1,7 @@
-#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
 use std::{io, path::Path};
 
 use crate::config::app_config::AppConfig;

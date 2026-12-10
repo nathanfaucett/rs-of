@@ -1098,7 +1098,10 @@ where
         .await
     }
 
-    #[allow(clippy::too_many_lines, reason = "complex client credentials grant logic")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "complex client credentials grant logic"
+    )]
     async fn client_credentials(
         &self,
         request: ClientCredentialsGrantRequest,
@@ -1816,7 +1819,10 @@ where
         .await
     }
 
-    #[allow(clippy::too_many_lines, reason = "complex token issuance logic with many parameters")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "complex token issuance logic with many parameters"
+    )]
     async fn issue_tokens_with_refresh(
         &self,
         client: &Client,

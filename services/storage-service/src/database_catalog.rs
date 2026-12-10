@@ -86,11 +86,7 @@ impl DatabaseCatalog {
     /// # Errors
     /// Returns an error if the retained catalog schema is incompatible.
     pub fn with_client(client: Client) -> io::Result<Self> {
-        run(async {
-            initialize(&client, SCHEMA_SQL)
-                .await
-                .map_err(error)
-        })?;
+        run(async { initialize(&client, SCHEMA_SQL).await.map_err(error) })?;
         Ok(Self {
             client,
             table: CatalogTable::Sql,

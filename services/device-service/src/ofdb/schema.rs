@@ -1,4 +1,7 @@
-#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
 use core::slice;
 
 use db::ofdb::initialize;
@@ -184,10 +187,7 @@ mod tests {
         ] {
             engine
                 .client()
-                .translate_and_execute(
-                    &format!("SELECT * FROM {table}"),
-                    &ofdb_sql::SqlTranslator
-                )
+                .translate_and_execute(&format!("SELECT * FROM {table}"), &ofdb_sql::SqlTranslator)
                 .await
                 .unwrap_err();
         }

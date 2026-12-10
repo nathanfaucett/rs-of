@@ -1,5 +1,11 @@
-#![allow(clippy::missing_errors_doc, reason = "errors are propagated via Result")]
-#![allow(clippy::absolute_paths, reason = "fully qualified paths in runtime setup")]
+#![allow(
+    clippy::missing_errors_doc,
+    reason = "errors are propagated via Result"
+)]
+#![allow(
+    clippy::absolute_paths,
+    reason = "fully qualified paths in runtime setup"
+)]
 use std::sync::Arc;
 
 use axum::Router;

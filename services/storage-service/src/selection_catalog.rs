@@ -1,11 +1,11 @@
 use std::{fmt, fs, io, path::PathBuf};
 
+use db::ofdb::initialize;
 use of_model::{
     id::Id,
     server::storage::selection::Selection,
     storage::{namespace::StorageNamespace, resource_catalog::ResourceKind},
 };
-use db::ofdb::initialize;
 use ofdb_sql::{Client, Database, QueryParams, Value, decode};
 use tokio::sync::watch;
 
@@ -39,11 +39,7 @@ impl SelectionCatalog {
     }
 
     pub(crate) fn with_client(client: Client) -> io::Result<Self> {
-        run(async {
-            initialize(&client, SCHEMA_SQL)
-                .await
-                .map_err(error)
-        })?;
+        run(async { initialize(&client, SCHEMA_SQL).await.map_err(error) })?;
         Ok(Self {
             client,
             changes: watch::channel(()).0,

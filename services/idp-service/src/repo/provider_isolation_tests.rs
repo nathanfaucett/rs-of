@@ -19,8 +19,6 @@ use crate::repo::RawKeyringRepo;
 use keyring_core::api::CredentialStoreApi;
 use keyring_core::mock::{Cred, Store as KeyringStore};
 
-
-
 struct Store(Arc<KeyringStore>);
 
 impl Store {
@@ -54,8 +52,10 @@ impl CredentialStoreApi for Store {
 
 #[test]
 fn repositories_pin_the_startup_default_and_injection_does_not_replace_it() {
-    let first_store: Arc<dyn CredentialStoreApi + Send + Sync> = Store::new().expect("startup mock store");
-    let second_store: Arc<dyn CredentialStoreApi + Send + Sync> = Store::new().expect("injected mock store");
+    let first_store: Arc<dyn CredentialStoreApi + Send + Sync> =
+        Store::new().expect("startup mock store");
+    let second_store: Arc<dyn CredentialStoreApi + Send + Sync> =
+        Store::new().expect("injected mock store");
     keyring_core::set_default_store(Arc::clone(&first_store));
     let private = PrivateKeyKeyringRepo::new("startup-service").expect("mock startup provider");
     let raw = RawKeyringRepo::new("startup-service").expect("mock startup raw provider");
@@ -68,7 +68,8 @@ fn repositories_pin_the_startup_default_and_injection_does_not_replace_it() {
         .expect("store startup signer");
     raw.store("user", "client", "secret", b"startup-secret")
         .expect("store startup raw secret");
-    let injected = PrivateKeyKeyringRepo::new_with_store("startup-service", Arc::clone(&second_store));
+    let injected =
+        PrivateKeyKeyringRepo::new_with_store("startup-service", Arc::clone(&second_store));
     assert!(Arc::ptr_eq(
         &keyring_core::get_default_store().expect("startup default retained"),
         &first_store
@@ -104,14 +105,17 @@ fn repositories_pin_the_startup_default_and_injection_does_not_replace_it() {
 
 #[test]
 fn overlapping_private_repositories_retain_signers_through_reopen() {
-    let first_store: Arc<dyn CredentialStoreApi + Send + Sync> = Store::new().expect("first mock store");
-    let second_store: Arc<dyn CredentialStoreApi + Send + Sync> = Store::new().expect("second mock store");
+    let first_store: Arc<dyn CredentialStoreApi + Send + Sync> =
+        Store::new().expect("first mock store");
+    let second_store: Arc<dyn CredentialStoreApi + Send + Sync> =
+        Store::new().expect("second mock store");
     let (stored_tx, stored_rx) = mpsc::channel();
     let (replaced_tx, replaced_rx) = mpsc::channel();
     let (checked_tx, checked_rx) = mpsc::channel();
     thread::scope(|scope| {
         let first = scope.spawn(move || {
-            let repo = PrivateKeyKeyringRepo::new_with_store("same-service", Arc::clone(&first_store));
+            let repo =
+                PrivateKeyKeyringRepo::new_with_store("same-service", Arc::clone(&first_store));
             let signer = DerivedKey::new(
                 XPrv::new([1; 32]).expect("first signer"),
                 DerivationPath::default(),
@@ -152,7 +156,8 @@ fn overlapping_private_repositories_retain_signers_through_reopen() {
         });
         let second = scope.spawn(move || {
             stored_rx.recv().expect("first fixture is live");
-            let repo = PrivateKeyKeyringRepo::new_with_store("same-service", Arc::clone(&second_store));
+            let repo =
+                PrivateKeyKeyringRepo::new_with_store("same-service", Arc::clone(&second_store));
             let signer = DerivedKey::new(
                 XPrv::new([2; 32]).expect("second signer"),
                 DerivationPath::default(),
@@ -190,7 +195,8 @@ fn overlapping_private_repositories_retain_signers_through_reopen() {
 fn independent_device_endpoint_slot_keeps_its_exact_reference_and_fails_closed() {
     use crate::setup_credentials::{create_setup_secret, delete_setup_secrets, load_setup_secret};
 
-    let store: Arc<dyn CredentialStoreApi + Send + Sync> = Store::new().expect("isolated independent provider");
+    let store: Arc<dyn CredentialStoreApi + Send + Sync> =
+        Store::new().expect("isolated independent provider");
     keyring_core::set_default_store(Arc::clone(&store));
     let service = "independent-setup:/isolated/device/setup-host";
     create_setup_secret(service, "endpoint").expect("fresh independent Device endpoint");

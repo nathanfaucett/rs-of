@@ -1098,14 +1098,11 @@ mod observation_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::HashMap,
-        sync::Mutex,
-    };
+    use std::{collections::HashMap, sync::Mutex};
 
     use of_model::idp::contract::{
-        application_registration::ApplicationRegistration,
-        grant_type::GrantType, response_type::ResponseType,
+        application_registration::ApplicationRegistration, grant_type::GrantType,
+        response_type::ResponseType,
     };
 
     use crate::{
@@ -1294,7 +1291,8 @@ mod tests {
         ));
         let repo = DbClientRepo::new(database.client(), keys);
         repo.create_client(registration(ClientType::Confidential, Some("local-secret")))
-                .await.unwrap_err();
+            .await
+            .unwrap_err();
         let rows = database
             .client()
             .translate_and_execute("SELECT id FROM clients", &ofdb_sql::SqlTranslator)

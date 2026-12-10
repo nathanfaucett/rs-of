@@ -1,4 +1,3 @@
-
 use of_model::idp::contract::permission_evaluation::{INSTALLATION_POLICY_ID, IdentityAction};
 
 use of_model::idp::contract::permission_evaluation::PermissionEvaluationRequest;
@@ -381,10 +380,11 @@ mod tests {
     async fn initial_administrator_has_every_installation_permission() {
         use super::{APPLICATION_POLICY_ADMINISTRATION, INITIAL_ADMINISTRATOR_ACTIONS};
         use crate::ofdb::provision_initial_administrator;
-        use of_model::idp::contract::permission_evaluation::{INSTALLATION_POLICY_ID, IdentityAction};
         use of_model::idp::contract::permission_evaluation::{
-            IdentityResource, PermissionEvaluationRequest, PermissionSubject,
-            PermissionTarget,
+            INSTALLATION_POLICY_ID, IdentityAction,
+        };
+        use of_model::idp::contract::permission_evaluation::{
+            IdentityResource, PermissionEvaluationRequest, PermissionSubject, PermissionTarget,
         };
         let engine = ofdb_sql::Database::in_memory();
         up(&engine.client())
@@ -528,7 +528,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines, reason = "complex integration test with multiple setup phases")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "complex integration test with multiple setup phases"
+    )]
     async fn initial_operator_policy_is_bound_to_management() {
         use super::INITIAL_ADMINISTRATOR_ACTIONS;
         use crate::ofdb::provision_initial_operator;
@@ -723,13 +726,9 @@ mod tests {
                 .expect("list previous Role grants"),
         );
 
-        provision_initial_administrator(
-            &client,
-            administrator,
-            &INITIAL_ADMINISTRATOR_ACTIONS,
-        )
-        .await
-        .expect_err("previous administrator receipt must be rejected");
+        provision_initial_administrator(&client, administrator, &INITIAL_ADMINISTRATOR_ACTIONS)
+            .await
+            .expect_err("previous administrator receipt must be rejected");
 
         let after = (
             service
@@ -753,7 +752,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines, reason = "complex integration test with multiple scenarios")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "complex integration test with multiple scenarios"
+    )]
     async fn stale_peer_cannot_restore_deleted_policy_or_grants() {
         for delete_role in [true, false] {
             let left = ofdb_sql::Database::in_memory();

@@ -119,9 +119,7 @@ impl SetupRelationship {
                     idp.into(),
                     MANAGEMENT_APPLICATION_URI.into(),
                     "storage:databases".into(),
-                    ResourceKind::Kv
-                        .storage_audience()
-                        .into(),
+                    ResourceKind::Kv.storage_audience().into(),
                     "storage:filesystems".into(),
                 ],
                 _ => vec![audience.into()],
@@ -137,8 +135,6 @@ impl SetupRelationship {
         }
     }
 }
-
-
 
 /// Call only after persisting an owner-local attempted-material fence for this exact slot.
 ///

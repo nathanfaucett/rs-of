@@ -1,4 +1,7 @@
-#![allow(clippy::absolute_paths, reason = "fully qualified external types in trait impl")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "fully qualified external types in trait impl"
+)]
 use axum::http::header::AUTHORIZATION;
 use utoipa::{
     Modify,

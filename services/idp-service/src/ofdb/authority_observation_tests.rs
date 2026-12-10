@@ -226,7 +226,8 @@ async fn key_reads_filter_current_revocation_expiry_and_entity() {
     assert_eq!(
         repo.list_by_entity_type_and_id(EntityType::Client, entity)
             .await
-            .expect("exact entity type"), [] as [of_model::idp::model::Key; 0]
+            .expect("exact entity type"),
+        [] as [of_model::idp::model::Key; 0]
     );
     assert_eq!(
         repo.list_active()
@@ -282,9 +283,11 @@ async fn unrelated_malformed_key_rows_refuse_all_reads_and_release_admission() {
         );
         repo.list_active().await.unwrap_err();
         repo.list_by_entity_type_and_id(EntityType::User, entity)
-                .await.unwrap_err();
+            .await
+            .unwrap_err();
         repo.find_active_entity_root_key(EntityType::User, entity)
-                .await.unwrap_err();
+            .await
+            .unwrap_err();
         fixture
             .sql(&format!(
                 "UPDATE keys SET {repair} WHERE id = CAST('{bad}' AS UUID)"
@@ -308,12 +311,16 @@ async fn empty_and_deleted_keys_are_fresh_on_the_next_call() {
     let repo = DbKeyRepo::new(fixture.remote.clone());
     let entity = Id::now_v7();
     let id = Id::now_v7();
-    assert_eq!(repo.list_active().await.expect("empty list"), [] as [of_model::idp::model::Key; 0]);
+    assert_eq!(
+        repo.list_active().await.expect("empty list"),
+        [] as [of_model::idp::model::Key; 0]
+    );
     assert!(repo.find_by_id(id).await.expect("missing key").is_none());
     assert_eq!(
         repo.list_by_entity_type_and_id(EntityType::User, entity)
             .await
-            .expect("empty entity"), [] as [of_model::idp::model::Key; 0]
+            .expect("empty entity"),
+        [] as [of_model::idp::model::Key; 0]
     );
     let id = fixture.key(entity, None, 10).await;
     assert!(repo.find_by_id(id).await.expect("new key").is_some());

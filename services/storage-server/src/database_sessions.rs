@@ -1,4 +1,7 @@
-#![allow(clippy::redundant_pub_crate, reason = "public structs for database sessions")]
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "public structs for database sessions"
+)]
 #![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
 use std::{
     collections::BTreeMap,
@@ -115,10 +118,7 @@ impl Drop for SessionPermit {
 
 #[cfg(test)]
 mod tests {
-    use core::{
-        future::poll_fn,
-        task::Poll,
-    };
+    use core::{future::poll_fn, task::Poll};
 
     use tokio_util::sync::CancellationToken;
 

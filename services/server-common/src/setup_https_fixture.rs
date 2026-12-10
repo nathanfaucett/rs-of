@@ -1,4 +1,7 @@
-#![allow(clippy::absolute_paths, reason = "test fixture uses fully qualified paths")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test fixture uses fully qualified paths"
+)]
 use std::{
     fs,
     net::SocketAddr,
@@ -108,7 +111,10 @@ pub fn parent(
 /// # Panics
 /// Panics if environment variables are missing, the host cannot be prepared,
 /// or the system clock is before Unix epoch.
-#[allow(clippy::too_many_lines, reason = "comprehensive integration test helper")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "comprehensive integration test helper"
+)]
 pub async fn child(
     owner: &str,
     prepare: impl Fn(&Path, &str, SocketAddr) -> std::io::Result<Option<IndependentSetupHost>>,

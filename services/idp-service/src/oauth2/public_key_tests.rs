@@ -1,10 +1,28 @@
-#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
 #![allow(clippy::too_many_lines, reason = "comprehensive integration test")]
-#![allow(clippy::items_after_statements, reason = "test code uses imports after statements")]
-#![allow(clippy::large_futures, reason = "comprehensive integration test with large futures")]
-#![allow(clippy::assertions_on_result_states, reason = "explicit error check for clarity")]
-#![allow(clippy::semicolon_if_nothing_returned, reason = "test code uses set() for side effects")]
-#![allow(clippy::semicolon_outside_block, reason = "test code uses blocks for scoping")]
+#![allow(
+    clippy::items_after_statements,
+    reason = "test code uses imports after statements"
+)]
+#![allow(
+    clippy::large_futures,
+    reason = "comprehensive integration test with large futures"
+)]
+#![allow(
+    clippy::assertions_on_result_states,
+    reason = "explicit error check for clarity"
+)]
+#![allow(
+    clippy::semicolon_if_nothing_returned,
+    reason = "test code uses set() for side effects"
+)]
+#![allow(
+    clippy::semicolon_outside_block,
+    reason = "test code uses blocks for scoping"
+)]
 use super::{
     DbApplicationRepo, DbClientRepo, DbKeyRepo, DbOAuth2AuthorizationCodeRepo,
     DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo, KeyService, OAuth2Config,
@@ -486,7 +504,10 @@ async fn id_tokens_bind_the_principal_root_for_owner_local_verification() {
         )
         .expect("sign altered binding");
         assert!(
-            public_verifier.verify_token_principal(&invalid).await.is_err(),
+            public_verifier
+                .verify_token_principal(&invalid)
+                .await
+                .is_err(),
             "missing/wrong signed root must deny"
         );
     }
@@ -517,7 +538,10 @@ async fn id_tokens_bind_the_principal_root_for_owner_local_verification() {
     )
     .await;
     assert!(
-        public_verifier.verify_token_principal(&token).await.is_err(),
+        public_verifier
+            .verify_token_principal(&token)
+            .await
+            .is_err(),
         "locally learned root revocation denies ID Principal verification"
     );
 }

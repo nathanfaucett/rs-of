@@ -245,7 +245,11 @@ impl SetupAdmission {
             local.directory.sync_all()?;
             let mut bytes = [0u8; 32];
             getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
-            let code: String = bytes.iter().fold(String::new(), |mut s, b| { use std::fmt::Write; write!(s, "{b:02x}").unwrap(); s });
+            let code: String = bytes.iter().fold(String::new(), |mut s, b| {
+                use std::fmt::Write;
+                write!(s, "{b:02x}").unwrap();
+                s
+            });
             if history_backed {
                 local.lock.write_all(code.as_bytes())?;
                 local.lock.sync_all()?;
@@ -269,8 +273,11 @@ impl SetupAdmission {
     }
 
     /// Read the current code through the host-local handle, never through HTTP.
-    #[allow(clippy::significant_drop_tightening, reason = "lock held for current code retrieval")]
-pub(crate) fn current_code(&self) -> Result<Option<String>> {
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "lock held for current code retrieval"
+    )]
+    pub(crate) fn current_code(&self) -> Result<Option<String>> {
         let mut local = self.inner.lock().map_err(unavailable)?;
         if local.failed {
             return Err(SetupAdmissionError::Unavailable);
@@ -288,10 +295,10 @@ pub(crate) fn current_code(&self) -> Result<Option<String>> {
     /// admission proof: even valid retired state is healthy. Reveals no code or
     /// intent, and performs synchronous IO like the authorized operations.
     /// Check health.
-///
-/// # Errors
-/// Returns an error if the health check fails.
-pub fn health(&self) -> Result<()> {
+    ///
+    /// # Errors
+    /// Returns an error if the health check fails.
+    pub fn health(&self) -> Result<()> {
         let mut local = self.inner.lock().map_err(unavailable)?;
         if local.failed {
             return Err(SetupAdmissionError::Unavailable);
@@ -305,20 +312,20 @@ pub fn health(&self) -> Result<()> {
 
     /// Check one explicit `Authorization: Setup <64 lowercase hex>` header.
     /// Check admission.
-///
-/// # Errors
-/// Returns an error if the check fails.
-pub fn check(&self, headers: &HeaderMap) -> Result<()> {
+    ///
+    /// # Errors
+    /// Returns an error if the check fails.
+    pub fn check(&self, headers: &HeaderMap) -> Result<()> {
         self.authorized(headers, |_, _| Ok(()))
     }
 
     /// Read the retained nonsecret intent with current setup authorization only.
     /// Does not bind, persist, or authorize a later request.
     /// Get the bound intent.
-///
-/// # Errors
-/// Returns an error if the bound intent cannot be retrieved.
-pub fn bound_intent(&self, headers: &HeaderMap) -> Result<Option<String>> {
+    ///
+    /// # Errors
+    /// Returns an error if the bound intent cannot be retrieved.
+    pub fn bound_intent(&self, headers: &HeaderMap) -> Result<Option<String>> {
         let mut intent = None;
         self.authorized(headers, |_, retained| {
             if !retained.intent.is_empty() {
@@ -334,10 +341,10 @@ pub fn bound_intent(&self, headers: &HeaderMap) -> Result<Option<String>> {
     /// Never include raw passwords/secrets. This module cannot validate the host's
     /// operation contract or decide whether two different payloads mean a retry.
     /// Bind an intent.
-///
-/// # Errors
-/// Returns an error if the bind fails.
-pub fn bind(&self, headers: &HeaderMap, intent: &str) -> Result<()> {
+    ///
+    /// # Errors
+    /// Returns an error if the bind fails.
+    pub fn bind(&self, headers: &HeaderMap, intent: &str) -> Result<()> {
         valid_intent(intent)?;
         self.authorized(headers, |local, retained| {
             if retained.intent.is_empty() {
@@ -353,11 +360,14 @@ pub fn bind(&self, headers: &HeaderMap, intent: &str) -> Result<()> {
 
     /// Host lifecycle observation only, not mutation authority or an HTTP recovery contract.
     /// Get the host intent.
-///
-/// # Errors
-/// Returns an error if the host intent cannot be retrieved.
-#[allow(clippy::significant_drop_tightening, reason = "lock held for host intent retrieval")]
-pub fn host_intent(&self) -> Result<Option<String>> {
+    ///
+    /// # Errors
+    /// Returns an error if the host intent cannot be retrieved.
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "lock held for host intent retrieval"
+    )]
+    pub fn host_intent(&self) -> Result<Option<String>> {
         let mut local = self.inner.lock().map_err(unavailable)?;
         if local.failed {
             return Err(SetupAdmissionError::Unavailable);
@@ -373,11 +383,14 @@ pub fn host_intent(&self) -> Result<Option<String>> {
 
     /// Inspect durable finalization without granting setup authority or exposing its code.
     /// Check if retired.
-///
-/// # Errors
-/// Returns an error if the check fails.
-#[allow(clippy::significant_drop_tightening, reason = "lock held for retirement check")]
-pub fn is_retired(&self) -> Result<bool> {
+    ///
+    /// # Errors
+    /// Returns an error if the check fails.
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "lock held for retirement check"
+    )]
+    pub fn is_retired(&self) -> Result<bool> {
         let mut local = self.inner.lock().map_err(unavailable)?;
         if local.failed {
             return Err(SetupAdmissionError::Unavailable);
@@ -394,12 +407,18 @@ pub fn is_retired(&self) -> Result<bool> {
     /// Read-only exact-result lookup after retirement; this grants no mutation authority.
     /// The host must additionally authenticate the completed User through its normal owner API.
     /// Check if retired matches.
-///
-/// # Errors
-/// Returns an error if the check fails.
-#[allow(clippy::significant_drop_tightening, reason = "lock held for retirement match check")]
-#[allow(clippy::absolute_paths, reason = "external crate references in match arms")]
-pub fn retired_matches(&self, intent: &str) -> Result<bool> {
+    ///
+    /// # Errors
+    /// Returns an error if the check fails.
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "lock held for retirement match check"
+    )]
+    #[allow(
+        clippy::absolute_paths,
+        reason = "external crate references in match arms"
+    )]
+    pub fn retired_matches(&self, intent: &str) -> Result<bool> {
         valid_intent(intent)?;
         let mut local = self.inner.lock().map_err(unavailable)?;
         if local.failed {
@@ -417,11 +436,14 @@ pub fn retired_matches(&self, intent: &str) -> Result<bool> {
     /// Explicitly retire the bound operation after successful host completion.
     /// Retirement removes the retained code and survives restart.
     /// Retire an intent.
-///
-/// # Errors
-/// Returns an error if the retire fails.
-#[allow(clippy::significant_drop_tightening, reason = "lock held for retire operation")]
-pub fn retire(&self, headers: &HeaderMap, intent: &str) -> Result<()> {
+    ///
+    /// # Errors
+    /// Returns an error if the retire fails.
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "lock held for retire operation"
+    )]
+    pub fn retire(&self, headers: &HeaderMap, intent: &str) -> Result<()> {
         valid_intent(intent)?;
         self.authorized(headers, |local, retained| {
             retire_retained(local, retained, intent)
@@ -431,11 +453,14 @@ pub fn retire(&self, headers: &HeaderMap, intent: &str) -> Result<()> {
     /// Retire an already bound operation after the host verifies completion.
     /// This is host lifecycle authority, not an HTTP authorization substitute.
     /// Retire host.
-///
-/// # Errors
-/// Returns an error if the retire fails.
-#[allow(clippy::significant_drop_tightening, reason = "lock held for host retire operation")]
-pub fn retire_host(&self, intent: &str) -> Result<()> {
+    ///
+    /// # Errors
+    /// Returns an error if the retire fails.
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "lock held for host retire operation"
+    )]
+    pub fn retire_host(&self, intent: &str) -> Result<()> {
         valid_intent(intent)?;
         let mut local = self.inner.lock().map_err(unavailable)?;
         if local.failed {
@@ -483,7 +508,7 @@ pub async fn setup_admission_middleware(
     next: Next,
 ) -> Response {
     let headers = request.headers().clone();
-#[allow(clippy::absolute_paths, reason = "external crate reference")]
+    #[allow(clippy::absolute_paths, reason = "external crate reference")]
     match tokio::task::spawn_blocking(move || admission.check(&headers)).await {
         Ok(Ok(())) => next.run(request).await,
         Ok(Err(error)) => error.into_response(),

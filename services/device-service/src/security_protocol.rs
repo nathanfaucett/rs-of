@@ -365,7 +365,10 @@ mod test_fixtures {
 
 #[cfg(test)]
 mod sync_tests {
-    #![allow(clippy::similar_names, reason = "test code with similar variable names for clarity")]
+    #![allow(
+        clippy::similar_names,
+        reason = "test code with similar variable names for clarity"
+    )]
     include!("security_sync_tests.rs");
 }
 

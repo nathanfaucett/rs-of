@@ -1,4 +1,7 @@
-#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
 use std::{
     io,
     sync::{
@@ -158,11 +161,8 @@ impl Fixture {
             )
             .expect("shared runtime")
         } else {
-            storage_service::database_runtime::DatabaseRuntime::new(
-                &directory.0,
-                &replica_root,
-            )
-            .expect("server databases")
+            storage_service::database_runtime::DatabaseRuntime::new(&directory.0, &replica_root)
+                .expect("server databases")
         };
         let databases = Arc::new(databases);
         let expires_at = Arc::new(AtomicI64::new(i64::MAX));
@@ -361,9 +361,10 @@ async fn ws_sql_replica_in_shared_control_runtime_retires_without_leaving_stage_
         .expect("resource retirement");
     assert!(!replica.exists());
     target
-            .client()
-            .execute_sql("SELECT * FROM documents", None)
-            .await.unwrap_err();
+        .client()
+        .execute_sql("SELECT * FROM documents", None)
+        .await
+        .unwrap_err();
     assert!(fixture.directory.0.join("server/unified.redb").is_file());
     assert_eq!(
         std::fs::read_dir(fixture.directory.0.join("server"))
@@ -657,10 +658,8 @@ async fn ws_pull_does_not_provision_a_selected_resource() {
             SyncMessage::Abort(AbortReason::BackendUnavailable)
         );
         assert_eq!(
-            fixture
-                .databases
-                .list(&fixture.namespace)
-                .expect("catalog"), [] as [storage_service::DatabaseResource; 0]
+            fixture.databases.list(&fixture.namespace).expect("catalog"),
+            [] as [storage_service::DatabaseResource; 0]
         );
     }
 }

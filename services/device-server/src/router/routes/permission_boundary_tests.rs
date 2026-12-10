@@ -1,5 +1,11 @@
-#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
-#![allow(clippy::needless_pass_by_value, reason = "test helper function signature")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
+#![allow(
+    clippy::needless_pass_by_value,
+    reason = "test helper function signature"
+)]
 #![allow(clippy::too_many_lines, reason = "comprehensive integration test")]
 use std::sync::Arc;
 

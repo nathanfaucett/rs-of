@@ -1,5 +1,8 @@
 #![cfg(feature = "ofdb")]
-#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
 
 use idp_service::{ofdb::DbUserRepo, password_config::PasswordConfig, repo::UserRepo};
 use of_model::id::Id;
@@ -23,7 +26,10 @@ async fn stable_user_subject_is_preserved_without_choosing_the_logical_row() {
     let row = history
         .iter()
         .find_map(|unit| {
-            #[allow(clippy::match_wildcard_for_single_variants, reason = "matching single variant")]
+            #[allow(
+                clippy::match_wildcard_for_single_variants,
+                reason = "matching single variant"
+            )]
             match &unit.key {
                 SyncKey::Row { table, row } if table == "users" => Some(*row),
                 _ => None,

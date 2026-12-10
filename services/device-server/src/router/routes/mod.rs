@@ -1,4 +1,7 @@
-#![allow(clippy::redundant_pub_crate, reason = "public API for route composition")]
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "public API for route composition"
+)]
 pub(crate) mod device;
 pub(crate) mod device_restriction;
 

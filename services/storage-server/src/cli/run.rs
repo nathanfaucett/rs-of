@@ -1,13 +1,31 @@
-#![allow(clippy::too_many_lines, reason = "main CLI entry point with many configuration steps")]
-#![allow(clippy::missing_panics_doc, reason = "panics are for unrecoverable setup errors")]
-#![allow(clippy::missing_errors_doc, reason = "errors are propagated via Result")]
+#![allow(
+    clippy::too_many_lines,
+    reason = "main CLI entry point with many configuration steps"
+)]
+#![allow(
+    clippy::missing_panics_doc,
+    reason = "panics are for unrecoverable setup errors"
+)]
+#![allow(
+    clippy::missing_errors_doc,
+    reason = "errors are propagated via Result"
+)]
 #![allow(clippy::uninlined_format_args, reason = "simple error formatting")]
 #![allow(clippy::absolute_paths, reason = "fully qualified paths in CLI setup")]
 #![allow(clippy::ip_constant, reason = "explicit localhost address")]
 #![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
-#![allow(clippy::needless_borrows_for_generic_args, reason = "explicit borrows for clarity")]
-#![allow(clippy::or_fun_call, reason = "unwrap_or with function call for clarity")]
-#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
+#![allow(
+    clippy::needless_borrows_for_generic_args,
+    reason = "explicit borrows for clarity"
+)]
+#![allow(
+    clippy::or_fun_call,
+    reason = "unwrap_or with function call for clarity"
+)]
+#![allow(
+    clippy::map_err_ignore,
+    reason = "error conversion without original error preservation"
+)]
 #![allow(clippy::ignored_unit_patterns, reason = "match on unit type")]
 use std::{
     io,
@@ -344,7 +362,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn local_reset_requires_explicit_os_trust_removal() {
-        CliArgs::<StorageCommand>::try_parse_from(["storage-server", "reset-independent"]).unwrap_err();
+        CliArgs::<StorageCommand>::try_parse_from(["storage-server", "reset-independent"])
+            .unwrap_err();
         CliArgs::<StorageCommand>::try_parse_from([
             "storage-server",
             "reset-independent",

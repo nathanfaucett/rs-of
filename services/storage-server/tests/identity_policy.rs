@@ -1,5 +1,8 @@
 #![cfg(feature = "network")]
-#![allow(clippy::absolute_paths, reason = "Test code uses std and external crates directly")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "Test code uses std and external crates directly"
+)]
 
 use std::{
     env, fs,

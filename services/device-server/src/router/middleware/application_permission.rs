@@ -1,5 +1,11 @@
-#![allow(clippy::redundant_pub_crate, reason = "public API for middleware composition")]
-#![allow(clippy::absolute_paths, reason = "fully qualified paths in application permission")]
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "public API for middleware composition"
+)]
+#![allow(
+    clippy::absolute_paths,
+    reason = "fully qualified paths in application permission"
+)]
 use crate::router::{
     middleware::device_authorization::DeviceAuthorization, state::ManagementRouterService,
 };

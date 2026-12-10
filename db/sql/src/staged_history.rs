@@ -100,7 +100,12 @@ impl Database {
         Q: FnOnce() -> Result<(), String> + MaybeSend,
     {
         let tag = tag.into();
-        #[allow(clippy::manual_let_else, unreachable_patterns, irrefutable_let_patterns, reason = "pattern depends on enabled features")]
+        #[allow(
+            clippy::manual_let_else,
+            unreachable_patterns,
+            irrefutable_let_patterns,
+            reason = "pattern depends on enabled features"
+        )]
         let DatabaseBackend::InMemory(stage) = &staged.backend else {
             return Err(EngineError::Unsupported(
                 "local publication requires an in-memory candidate",

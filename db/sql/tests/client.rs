@@ -626,7 +626,10 @@ async fn native_exchange_rejects_a_detached_replica() {
 
 #[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
 #[tokio::test]
-#[allow(clippy::too_many_lines, reason = "complex integration test with multiple setup phases")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "complex integration test with multiple setup phases"
+)]
 async fn native_exchange_leaves_no_named_stage_and_fails_on_write_denial() {
     use std::{
         fs,
@@ -1164,8 +1167,7 @@ async fn first_upload_rechecks_authorization_after_waiting_for_destination_write
         source.history_manifest().await.expect("source manifest"),
         before
     );
-    assert_eq!
-        (
+    assert_eq!(
         fs::read_dir(directory.path())
             .expect("destination directory")
             .count(),
@@ -1175,7 +1177,10 @@ async fn first_upload_rechecks_authorization_after_waiting_for_destination_write
 }
 
 #[cfg(all(feature = "redb", feature = "validated-history"))]
-#[allow(clippy::too_many_lines, reason = "complex integration test with multiple setup phases")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "complex integration test with multiple setup phases"
+)]
 #[allow(dead_code, reason = "test function conditionally compiled")]
 async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads() {
     use core::{
@@ -1247,7 +1252,10 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
     let allow_publish = Notify::new();
     let winner_at_commit = Notify::new();
     let release_winner = Notify::new();
-    #[allow(clippy::items_after_statements, reason = "local async helper function for test clarity")]
+    #[allow(
+        clippy::items_after_statements,
+        reason = "local async helper function for test clarity"
+    )]
     async fn upload<Q, U>(
         source: &Database,
         target: &Database,
@@ -1336,7 +1344,10 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
 }
 
 #[cfg(all(feature = "redb", feature = "validated-history"))]
-#[allow(clippy::too_many_lines, reason = "complex integration test with multiple setup phases")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "complex integration test with multiple setup phases"
+)]
 #[allow(dead_code, reason = "test function conditionally compiled")]
 async fn publication_receipt_persists_across_reopen_without_entering_sql_history() {
     use core::future::ready;
@@ -1429,8 +1440,7 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
     sent.expect("owner exchange completed");
     received.expect("guarded publication committed");
     for root in [source_root.path(), directory.path()] {
-        assert_eq!
-            (
+        assert_eq!(
             fs::read_dir(root).expect("Replica directory").count(),
             1,
             "completed exchange leaves only its Replica file"

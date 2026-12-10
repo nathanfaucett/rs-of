@@ -28,6 +28,8 @@ use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
+#[cfg(unix)]
+use crate::cli::provision_service_client::run as provision_run;
 use crate::{
     config::app_config::AppConfig,
     runtime::build_oauth_runtime,
@@ -36,8 +38,6 @@ use crate::{
 };
 #[cfg(all(unix, feature = "independent"))]
 use crate::{independent_create::serve_independent_create, independent_reset::reset_independent};
-#[cfg(unix)]
-use crate::cli::provision_service_client::run as provision_run;
 
 #[derive(Parser, Debug)]
 enum IdpCommand {
@@ -83,7 +83,10 @@ enum IdpCommand {
 /// # Errors
 ///
 /// Returns an error if configuration loading, runtime initialization, or server startup fails.
-#[allow(clippy::too_many_lines, reason = "CLI entry point with multiple command branches")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "CLI entry point with multiple command branches"
+)]
 pub async fn run() -> io::Result<()> {
     let args = CliArgs::<IdpCommand>::parse();
     #[cfg(all(unix, feature = "independent"))]
@@ -136,9 +139,7 @@ pub async fn run() -> io::Result<()> {
     // Check for public base URL (set by portless via PORTLESS_URL or manually via PUBLIC_BASE_URL)
     let has_public_base = public_base_url().is_some();
     // Override port from PORT env var (set by portless)
-    let portless_port = env::var("PORT")
-        .ok()
-        .and_then(|p| p.parse::<u16>().ok());
+    let portless_port = env::var("PORT").ok().and_then(|p| p.parse::<u16>().ok());
     if let Some(base_url) = public_base_url() {
         let mut config = Arc::try_unwrap(app_config).unwrap_or_else(|arc| (*arc).clone());
         config.api_public_uri = base_url.trim_end_matches('/').to_string();
@@ -177,8 +178,11 @@ pub async fn run() -> io::Result<()> {
         #[cfg(feature = "independent")]
         if let Some(setup) = prepare_setup(&app_config, address)? {
             let shutdown = shutdown_signal(cancellation_token.clone());
-            let serving =
-                serve_independent_create(Arc::clone(&app_config), setup, cancellation_token.clone());
+            let serving = serve_independent_create(
+                Arc::clone(&app_config),
+                setup,
+                cancellation_token.clone(),
+            );
             tokio::pin!(shutdown, serving);
             return select! {
                 result = &mut serving => result,

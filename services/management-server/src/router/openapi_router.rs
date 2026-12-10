@@ -1,4 +1,7 @@
-#![allow(clippy::absolute_paths, reason = "fully qualified paths in router construction")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "fully qualified paths in router construction"
+)]
 use server_common::SecurityAddon;
 use utoipa::OpenApi;
 use utoipa::openapi::{OpenApi as OpenApiDocument, RefOr, Schema, Server};

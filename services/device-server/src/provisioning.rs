@@ -1,9 +1,24 @@
-#![allow(clippy::missing_errors_doc, reason = "errors are propagated via Result")]
-#![allow(clippy::absolute_paths, reason = "fully qualified paths in provisioning")]
-#![allow(clippy::significant_drop_tightening, reason = "temporary with significant Drop in async block")]
-#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
+#![allow(
+    clippy::missing_errors_doc,
+    reason = "errors are propagated via Result"
+)]
+#![allow(
+    clippy::absolute_paths,
+    reason = "fully qualified paths in provisioning"
+)]
+#![allow(
+    clippy::significant_drop_tightening,
+    reason = "temporary with significant Drop in async block"
+)]
+#![allow(
+    clippy::map_err_ignore,
+    reason = "error conversion without original error preservation"
+)]
 #![allow(clippy::redundant_pub_crate, reason = "public API for internal use")]
-#![allow(clippy::items_after_test_module, reason = "test module followed by implementation")]
+#![allow(
+    clippy::items_after_test_module,
+    reason = "test module followed by implementation"
+)]
 use std::{
     fs, io,
     path::{Component, Path},

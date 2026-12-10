@@ -1,4 +1,7 @@
-#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
 #![allow(clippy::too_many_lines, reason = "comprehensive integration test")]
 #![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
 use std::{fs, path::Path};

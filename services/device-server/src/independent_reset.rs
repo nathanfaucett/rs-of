@@ -1,6 +1,15 @@
-#![allow(clippy::struct_excessive_bools, reason = "References tracks multiple independent boolean states")]
-#![allow(clippy::missing_errors_doc, reason = "errors are propagated via Result")]
-#![allow(clippy::absolute_paths, reason = "fully qualified paths in independent reset")]
+#![allow(
+    clippy::struct_excessive_bools,
+    reason = "References tracks multiple independent boolean states"
+)]
+#![allow(
+    clippy::missing_errors_doc,
+    reason = "errors are propagated via Result"
+)]
+#![allow(
+    clippy::absolute_paths,
+    reason = "fully qualified paths in independent reset"
+)]
 #[cfg(feature = "independent")]
 use std::{io, path::Path};
 

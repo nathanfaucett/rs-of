@@ -1,8 +1,11 @@
 #![allow(clippy::too_many_lines, reason = "comprehensive integration test")]
-#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "test code uses fully qualified paths"
+)]
+use rustix::process::{Pid, Signal, WaitOptions, kill_process, set_child_subreaper, waitpid};
 use std::{
-    env,
-    fs,
+    env, fs,
     net::{SocketAddr, TcpListener},
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -13,9 +16,8 @@ use std::{
 use tokio::{
     net::TcpListener as TokioTcpListener,
     task,
-    time::{timeout, sleep},
+    time::{sleep, timeout},
 };
-use rustix::process::{Pid, Signal, WaitOptions, kill_process, set_child_subreaper, waitpid};
 use tokio_util::sync::CancellationToken;
 
 use crate::independent_setup::IndependentSetupHost;

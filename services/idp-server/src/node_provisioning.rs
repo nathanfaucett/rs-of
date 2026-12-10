@@ -1,10 +1,8 @@
 use std::{
-    env,
-    fs,
+    env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process,
-    thread,
+    process, thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -27,13 +25,15 @@ use of_model::idp::contract::client_profile::ClientProfile;
 use of_model::idp::contract::client_registration::ClientRegistration;
 use of_model::idp::contract::client_type::ClientType;
 use of_model::idp::contract::entity_type::EntityType;
+use of_model::idp::contract::error_code::ErrorCode;
 use of_model::idp::contract::grant_type::GrantType;
 use of_model::idp::contract::jwk_public::JwkPublic;
 use of_model::idp::contract::jwk_public_parameters::JwkPublicParameters;
 use of_model::idp::contract::jws_algorithm::JwsAlgorithm;
-use of_model::idp::contract::error_code::ErrorCode;
 use of_model::idp::contract::key_use::KeyUse;
-use of_model::idp::contract::permission_evaluation::{MANAGEMENT_UI_APPLICATION_URI, MANAGEMENT_POLICY_ADMINISTRATION_SCOPE};
+use of_model::idp::contract::permission_evaluation::{
+    MANAGEMENT_POLICY_ADMINISTRATION_SCOPE, MANAGEMENT_UI_APPLICATION_URI,
+};
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 use of_model::idp::model::client::Client;
 use of_model::idp::model::key::Key;
@@ -66,8 +66,8 @@ struct SetupOperation {
 
 impl SetupOperation {
     fn new(file: fs::File, operation: &'static str) -> Self {
-        let diagnostic_identity = env::var_os("OF_SETUP_SECRET_LOCK_DIAGNOSTIC")
-            .map(|_| setup_operation_identity(&file));
+        let diagnostic_identity =
+            env::var_os("OF_SETUP_SECRET_LOCK_DIAGNOSTIC").map(|_| setup_operation_identity(&file));
         if let Some(identity) = &diagnostic_identity {
             trace_setup_operation("acquired", operation, identity);
         }
@@ -148,9 +148,7 @@ fn trace_setup_operation_holder(file: &fs::File, operation: &str) {
                     continue;
                 }
                 let fd = entry.file_name();
-                if let Ok(info) =
-                    fs::read_to_string(Path::new("/proc/self/fdinfo").join(&fd))
-                {
+                if let Ok(info) = fs::read_to_string(Path::new("/proc/self/fdinfo").join(&fd)) {
                     trace_setup_operation(
                         "matching_fd",
                         operation,
@@ -320,8 +318,8 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                 invalid("captured root metadata is missing or inactive; explicit recovery required")
             })?;
         validate_metadata_root(&initial, entity, id)?;
-        let paths = KeyService::<DbKeyRepo, P>::private_paths(&initial)
-            .map_err(io::Error::other)?;
+        let paths =
+            KeyService::<DbKeyRepo, P>::private_paths(&initial).map_err(io::Error::other)?;
         if reference["paths"] != json!(paths.iter().map(ToString::to_string).collect::<Vec<_>>()) {
             return Err(invalid(
                 "captured root metadata conflicts with retained identity",
@@ -396,9 +394,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                 verify_public_login_registration(&existing, &request)?;
                 Ok(existing)
             }
-            Err(error)
-                if error.error == ErrorCode::InvalidClient =>
-            {
+            Err(error) if error.error == ErrorCode::InvalidClient => {
                 self.create_setup_client(request).await?;
                 self.oauth2
                     .get_client(&client_id)
@@ -426,8 +422,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             .get_client(id)
             .await
             .map_err(|_| invalid("existing public login Client is missing or inactive"))?;
-        if expected.application.uri
-            == MANAGEMENT_UI_APPLICATION_URI
+        if expected.application.uri == MANAGEMENT_UI_APPLICATION_URI
             && expected.allowed_audiences.first() == Some(&existing.application.uri)
         {
             expected

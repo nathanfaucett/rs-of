@@ -379,7 +379,8 @@ impl DatabaseRuntime {
             self.changes.send_replace(());
         }
         drop(open);
-        Ok(())    }
+        Ok(())
+    }
 
     /// Returns whether a database Resource has a deletion Tombstone.
     ///
@@ -1817,7 +1818,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines, reason = "complex test with multiple setup and verification steps")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "complex test with multiple setup and verification steps"
+    )]
     async fn local_copy_retirement_fences_stale_handles_when_reselection_reuses_paths() {
         let root = env::temp_dir().join(format!("database-retirement-{}", Id::now_v7()));
         let scope = Scope {

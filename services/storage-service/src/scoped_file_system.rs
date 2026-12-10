@@ -119,11 +119,13 @@ where
         shared: Option<KvSharedHost>,
     ) -> io::Result<Self> {
         let replica_root = ReplicaRoot::open(replica_root)?;
-        let local_copies = if let Some(storage) = &shared { LocalCopyPolicy::with_store(
-            KvDatabase::open_shared(storage, "storage-filesystem-copy-policy")
-                .map_err(error)?
-                .client(),
-        ) } else {
+        let local_copies = if let Some(storage) = &shared {
+            LocalCopyPolicy::with_store(
+                KvDatabase::open_shared(storage, "storage-filesystem-copy-policy")
+                    .map_err(error)?
+                    .client(),
+            )
+        } else {
             fs::create_dir_all(&root)?;
             LocalCopyPolicy::new(root.join("filesystem-local-copies.json"))
         };
@@ -1251,9 +1253,8 @@ mod tests {
             .execute_sql("CREATE TABLE control_probe (id UUID PRIMARY KEY)", None)
             .await
             .expect("explicit control schema");
-        let runtime =
-            ScopedFileSystemRuntime::with_shared(database.storage(), &replica_root, 1_u8)
-                .expect("runtime");
+        let runtime = ScopedFileSystemRuntime::with_shared(database.storage(), &replica_root, 1_u8)
+            .expect("runtime");
         let resource = runtime
             .create_resource(&namespace, Some("Documents".into()))
             .await
@@ -1287,9 +1288,8 @@ mod tests {
         drop(runtime);
         drop(database);
         let database = EmbeddedDatabase::open(&root).await.expect("restart host");
-        let runtime =
-            ScopedFileSystemRuntime::with_shared(database.storage(), &replica_root, 1_u8)
-                .expect("restart runtime");
+        let runtime = ScopedFileSystemRuntime::with_shared(database.storage(), &replica_root, 1_u8)
+            .expect("restart runtime");
         assert_eq!(
             runtime.list_resources(&namespace).await.expect("catalog"),
             vec![resource.clone(), passthrough.clone()]

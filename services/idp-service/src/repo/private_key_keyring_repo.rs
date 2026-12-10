@@ -1,4 +1,7 @@
-#![allow(irrefutable_let_patterns, reason = "pattern match on enum variant that is always Keyring")]
+#![allow(
+    irrefutable_let_patterns,
+    reason = "pattern match on enum variant that is always Keyring"
+)]
 use core::fmt;
 
 use alloc::{format, sync::Arc};
@@ -21,7 +24,10 @@ pub mod local_private_keys;
 enum PrivateKeyStorage {
     Keyring(Arc<keyring_core::CredentialStore>),
     #[cfg(feature = "local-private-keys")]
-    #[allow(dead_code, reason = "feature-gated variant field is intentionally unused when feature is disabled")]
+    #[allow(
+        dead_code,
+        reason = "feature-gated variant field is intentionally unused when feature is disabled"
+    )]
     Local(local_private_keys::LocalPrivateKeys),
 }
 
@@ -75,7 +81,6 @@ impl PrivateKeyKeyringRepo {
         })
     }
 }
-
 
 impl PrivateKeyRepo for PrivateKeyKeyringRepo {
     fn load(

@@ -128,6 +128,7 @@ const fn denied() -> ErrorResponse {
 #[cfg(test)]
 mod tests {
     use super::bind_actor;
+    use management_service::service::MANAGEMENT_APPLICATION_URI;
     use of_model::contract::{
         principal_type::PrincipalType, standard_claims::StandardClaims, token_type::TokenType,
         token_use::TokenUse,
@@ -139,7 +140,6 @@ mod tests {
     use of_model::idp::contract::permission_evaluation::PermissionEvaluationRequest;
     use of_model::idp::contract::permission_evaluation::PermissionSubject;
     use of_model::idp::contract::permission_evaluation::PermissionTarget;
-    use management_service::service::MANAGEMENT_APPLICATION_URI;
 
     #[test]
     fn actor_binding_requires_the_distinct_idp_relationship_or_the_same_user() {

@@ -14,7 +14,6 @@ use axum::{
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     routing::{delete, get, post},
 };
-use std::io::ErrorKind;
 use file_system::resource::FileSystemId;
 use file_system::resource::FileSystemResource;
 use iroh::EndpointId;
@@ -29,14 +28,15 @@ use of_model::idp::contract::permission_evaluation::{
 use of_model::storage::database_resource::DatabaseId;
 use of_model::storage::database_resource::DatabaseResource;
 use of_model::storage::resource_catalog::ResourceKind;
+use std::io::ErrorKind;
 use storage_service::database_runtime::DatabaseRuntime;
 use storage_service::scoped_file_system::ScopedFileSystemRuntime;
 
 use crate::router::{
     state::RouterState,
     storage_authorization::{
-        StorageAuthorization, StorageAuthorizationError, authorize_storage_token, inspect_storage_token_read_only,
-        scoped_file_system_socket_router,
+        StorageAuthorization, StorageAuthorizationError, authorize_storage_token,
+        inspect_storage_token_read_only, scoped_file_system_socket_router,
     },
 };
 
@@ -45,7 +45,10 @@ pub(super) mod kv;
 #[path = "sql.rs"]
 pub mod sql;
 
-#[allow(private_interfaces, reason = "ResourceState is internal to router module")]
+#[allow(
+    private_interfaces,
+    reason = "ResourceState is internal to router module"
+)]
 #[derive(Clone)]
 pub struct ResourceState {
     pub router: RouterState,
@@ -227,12 +230,8 @@ async fn resource_authorization(
         None => authorize_storage_token(idp_client, token).await,
     }
     .map_err(|error| match error {
-        StorageAuthorizationError::InvalidToken => {
-            StatusCode::UNAUTHORIZED
-        }
-        StorageAuthorizationError::ServiceUnavailable => {
-            StatusCode::SERVICE_UNAVAILABLE
-        }
+        StorageAuthorizationError::InvalidToken => StatusCode::UNAUTHORIZED,
+        StorageAuthorizationError::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
     })?;
     if read_only_renew.is_some() && !auth.is_current() {
         return Err(StatusCode::UNAUTHORIZED);
@@ -813,12 +812,15 @@ pub async fn delete_file_system(
     }
 }
 
-
 fn unix_time_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| {
-            duration.as_secs().min(i64::MAX as u64).try_into().unwrap_or(i64::MAX)
+            duration
+                .as_secs()
+                .min(i64::MAX as u64)
+                .try_into()
+                .unwrap_or(i64::MAX)
         })
 }
 fn file_system_response(resource: FileSystemResource) -> FileSystemResourceResponse {

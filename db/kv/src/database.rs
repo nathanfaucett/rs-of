@@ -237,10 +237,7 @@ impl Database {
     ///
     /// Returns an error for invalid storage, schema incompatibility, or resource initialization.
     #[cfg(feature = "redb")]
-    pub fn open_with_table(
-        path: impl AsRef<Path>,
-        table: impl AsRef<str>,
-    ) -> Result<Self, Error> {
+    pub fn open_with_table(path: impl AsRef<Path>, table: impl AsRef<str>) -> Result<Self, Error> {
         let path = path.as_ref();
         Self::open_native(path, table.as_ref(), !path.exists())
     }
@@ -293,7 +290,10 @@ impl Database {
         })
     }
 
-    #[allow(clippy::implicit_clone, reason = "explicit conversion from &str to String")]
+    #[allow(
+        clippy::implicit_clone,
+        reason = "explicit conversion from &str to String"
+    )]
     pub(crate) async fn query_get(&self, key: &str) -> Result<Option<Value>, Error> {
         let now = current_time_millis();
         match &self.storage {

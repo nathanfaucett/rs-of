@@ -1,24 +1,32 @@
 use std::{io, path::Path, sync::Arc};
 
 use axum::Router;
-use device_service::{DeviceIdentity, HostedControlPlane, ofdb::DbDeviceRepo};
 use db::EmbeddedDatabase;
+use device_service::{DeviceIdentity, HostedControlPlane, ofdb::DbDeviceRepo};
 use idp_service::{
     oauth2::service::OAuth2Service,
     ofdb::{
         DbApplicationRepo, DbClientRepo, DbKeyRepo, DbOAuth2AuthorizationCodeRepo,
-        DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo, up, validators::validate_identity,
+        DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo, up,
+        validators::validate_identity,
     },
     repo::{KeyService, PrivateKeyKeyringRepo},
 };
 use iroh_chain::Server;
 use management_service::LocalPermissions;
-use of_model::{id::Id, idp::contract::{introspection_response::IntrospectionResponse, error_response::ErrorResponse}};
+use of_model::{
+    id::Id,
+    idp::contract::{error_response::ErrorResponse, introspection_response::IntrospectionResponse},
+};
 
-use crate::{config::app_config::AppConfig, management_owner::{authorize_management_bearer, active_management_user}, storage_owner::authorize_storage_bearer};
 use crate::management_permission_client::ManagementPermissionClient;
 use crate::router::openapi_router::openapi_router;
 use crate::router::state::RouterState;
+use crate::{
+    config::app_config::AppConfig,
+    management_owner::{active_management_user, authorize_management_bearer},
+    storage_owner::authorize_storage_bearer,
+};
 
 pub struct IdpRuntime {
     pub(crate) router: Router,
@@ -29,8 +37,7 @@ impl IdpRuntime {
     pub async fn authorize_management_bearer(
         &self,
         bearer: &str,
-    ) -> Result<IntrospectionResponse, String>
-    {
+    ) -> Result<IntrospectionResponse, String> {
         authorize_management_bearer(&self.state, bearer).await
     }
 
@@ -41,10 +48,7 @@ impl IdpRuntime {
     pub async fn authorize_storage_bearer(
         &self,
         bearer: &str,
-    ) -> Result<
-        IntrospectionResponse,
-        ErrorResponse,
-    > {
+    ) -> Result<IntrospectionResponse, ErrorResponse> {
         authorize_storage_bearer(&self.state, bearer).await
     }
 
@@ -87,10 +91,7 @@ pub async fn build_runtime(
 
 pub async fn identity_client(config: &AppConfig) -> io::Result<ofdb_sql::Client> {
     if let Some(remote) = &config.identity_database {
-        if Path::new(&config.data_dir)
-            .join("idp.redb")
-            .try_exists()?
-        {
+        if Path::new(&config.data_dir).join("idp.redb").try_exists()? {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "remote identity consumer cannot also own idp.redb",
@@ -103,18 +104,13 @@ pub async fn identity_client(config: &AppConfig) -> io::Result<ofdb_sql::Client>
             ));
         }
         let client = remote.connect().await?;
-        validate_identity(&client)
-            .await
-            .map_err(io::Error::other)?;
+        validate_identity(&client).await.map_err(io::Error::other)?;
         return Ok(client);
     }
-    let database =
-        EmbeddedDatabase::open_file(Path::new(&config.data_dir).join("idp.redb"))
-            .await
-            .map_err(io::Error::other)?;
-    up(&database.client())
+    let database = EmbeddedDatabase::open_file(Path::new(&config.data_dir).join("idp.redb"))
         .await
         .map_err(io::Error::other)?;
+    up(&database.client()).await.map_err(io::Error::other)?;
     Ok(database.client())
 }
 

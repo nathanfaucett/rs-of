@@ -96,10 +96,7 @@ impl ManagementPermissionClient {
             .map_err(|_err| unavailable())?;
         let claims = state
             .oauth2_service
-            .validate_access_token(
-                &token.access_token.0,
-                MANAGEMENT_APPLICATION_URI,
-            )
+            .validate_access_token(&token.access_token.0, MANAGEMENT_APPLICATION_URI)
             .await
             .map_err(|_err| unavailable())?;
         let service_subject = claims.sub.parse::<Id>().map_err(|_err| unavailable())?;

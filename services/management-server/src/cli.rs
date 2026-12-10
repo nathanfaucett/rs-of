@@ -1,4 +1,7 @@
-#![allow(clippy::absolute_paths, reason = "fully qualified paths in CLI command handling")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "fully qualified paths in CLI command handling"
+)]
 use std::{io, net::IpAddr, path::Path, sync::Arc};
 
 use clap::Parser;
@@ -36,8 +39,9 @@ pub async fn run() -> io::Result<()> {
         return crate::independent_reset::reset_independent(&config, *remove_os_trust).await;
     }
     let required = |name: &str| {
-        std::env::var(name)
-            .map_err(|_err| io::Error::new(io::ErrorKind::InvalidInput, format!("{name} is required")))
+        std::env::var(name).map_err(|_err| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("{name} is required"))
+        })
     };
     let control = HostedControlPlane::new_with_services(
         &config.idp_api_base,
@@ -121,7 +125,8 @@ mod tests {
         ])
         .expect("standalone policy serving");
         for command in ["create", "join"] {
-            CliArgs::<ManagementCommand>::try_parse_from(["management-server", command]).unwrap_err();
+            CliArgs::<ManagementCommand>::try_parse_from(["management-server", command])
+                .unwrap_err();
         }
     }
 }
