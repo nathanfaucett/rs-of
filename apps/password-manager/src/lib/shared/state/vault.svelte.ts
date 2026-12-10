@@ -1,4 +1,5 @@
 import { goto } from "$app/navigation";
+import { resolve } from "$app/paths";
 import { createInactivityLock, type LockSettings } from "$lib/vault/lock";
 import { openSharedDatabase } from "$lib/vault/storage/shared-database";
 import type { VaultHandleLike } from "$lib/vault/types";
@@ -72,7 +73,7 @@ async function createVault(password: string, name: string) {
     return;
   }
   activateVault(vault, settings);
-  await goto("/vault");
+  await goto(resolve("/vault"));
 }
 
 async function unlockExistingVault(password: string, { id }: VaultIdentity) {
@@ -85,7 +86,7 @@ async function unlockExistingVault(password: string, { id }: VaultIdentity) {
     if (request !== session) return;
     activateVault(vault, settings);
     activated = true;
-    await goto("/vault");
+    await goto(resolve("/vault"));
   } finally {
     if (!activated) await vault.close();
   }
@@ -138,7 +139,7 @@ async function lockVault() {
     request === session &&
     (vaultState.status === "select-vault" || vaultState.status === "error")
   )
-    await goto("/");
+    await goto(resolve("/"));
 }
 
 async function showVaultSelector() {
