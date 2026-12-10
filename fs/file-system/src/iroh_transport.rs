@@ -984,6 +984,10 @@ fn service_error(error: FileServiceError) -> Error {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::absolute_paths,
+    reason = "retain Storage lint scope for moved protocol fixtures"
+)]
 mod authorization_tests {
     use std::{
         collections::BTreeMap,
@@ -994,7 +998,7 @@ mod authorization_tests {
         time::Duration,
     };
 
-    use tokio::sync::{Mutex as TokioMutex, broadcast, mpsc, oneshot, watch};
+    use tokio::sync::{Mutex as TokioMutex, Semaphore, broadcast, mpsc, oneshot, watch};
 
     use super::{FrameAuthorizer, Inner, close_stream, send_response};
     use crate::{FileResponse, FileServiceError};
@@ -1006,6 +1010,9 @@ mod authorization_tests {
             let peer = iroh::SecretKey::generate().public();
             let inner = Arc::new(Inner {
                 peer,
+                plane: None,
+                metadata_ready: watch::channel(false).0,
+                content_request: Arc::new(Semaphore::new(1)),
                 authorize_frame: None,
                 outgoing: std::sync::Mutex::new(Some(outgoing)),
                 metadata: std::sync::Mutex::new(Some(broadcast::channel(1).0)),
@@ -1016,18 +1023,18 @@ mod authorization_tests {
                 transport_handles: AtomicUsize::new(1),
                 shutdown: watch::channel(false).0,
             });
-            let handle = file_system::FileHandleId(uuid::Uuid::now_v7());
+            let handle = crate::FileHandleId(uuid::Uuid::now_v7());
             let operation = if read {
-                file_system::FileOperation::Read {
+                crate::FileOperation::Read {
                     handle,
                     offset: 0,
                     length: 3,
                 }
             } else {
-                file_system::FileOperation::Close { handle }
+                crate::FileOperation::Close { handle }
             };
             let transport = super::IrohFileTransport {
-                inner: inner.clone(),
+                inner: Arc::clone(&inner),
             };
             let task = tokio::spawn(async move { transport.rpc(operation).await });
             requests.recv().await.expect("request enqueued");
@@ -1093,6 +1100,9 @@ mod authorization_tests {
         let peer = iroh::EndpointId::from_bytes(&[0; 32]).expect("valid fixed endpoint ID");
         let inner = Arc::new(Inner {
             peer,
+            plane: None,
+            metadata_ready: watch::channel(false).0,
+            content_request: Arc::new(Semaphore::new(1)),
             authorize_frame: Some(authorize),
             outgoing: std::sync::Mutex::new(Some(outgoing)),
             metadata: std::sync::Mutex::new(Some(metadata)),
@@ -1141,6 +1151,9 @@ mod authorization_tests {
         let peer = iroh::EndpointId::from_bytes(&[0; 32]).expect("valid fixed endpoint ID");
         let inner = Arc::new(Inner {
             peer,
+            plane: None,
+            metadata_ready: watch::channel(false).0,
+            content_request: Arc::new(Semaphore::new(1)),
             authorize_frame: Some(authorize),
             outgoing: std::sync::Mutex::new(Some(outgoing)),
             metadata: std::sync::Mutex::new(Some(metadata)),
@@ -1187,4 +1200,9 @@ mod authorization_tests {
 
 #[cfg(test)]
 #[path = "iroh_transport_tests.rs"]
+#[allow(
+    clippy::absolute_paths,
+    clippy::too_many_lines,
+    reason = "retain Storage lint scope for moved wire scenarios"
+)]
 mod tests;

@@ -8,7 +8,7 @@ use std::{
 use std::pin::Pin;
 
 #[cfg(not(target_arch = "wasm32"))]
-use bytes::Bytes;
+use bytes::Bytes as ContentBytes;
 #[cfg(not(target_arch = "wasm32"))]
 use futures_core::Stream;
 use futures_util::stream::try_unfold;
@@ -193,7 +193,8 @@ where
             Ok(Some((bytes, (handle, next_offset))))
         });
         #[cfg(not(target_arch = "wasm32"))]
-        let content: Pin<Box<dyn Stream<Item = Result<Bytes, Error>> + Send>> = Box::pin(content);
+        let content: Pin<Box<dyn Stream<Item = Result<ContentBytes, Error>> + Send>> =
+            Box::pin(content);
         #[cfg(target_arch = "wasm32")]
         let content = Box::pin(content);
         self.file_system
