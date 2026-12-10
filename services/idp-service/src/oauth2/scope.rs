@@ -1,3 +1,5 @@
+#![allow(unused_imports, reason = "used in no_std builds")]
+
 #[cfg(not(feature = "std"))]
 use alloc::{
     format,

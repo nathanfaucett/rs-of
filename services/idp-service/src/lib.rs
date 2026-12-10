@@ -1,5 +1,6 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
+#![allow(unused_imports, reason = "used in no_std builds")]
 
 extern crate alloc;
 
