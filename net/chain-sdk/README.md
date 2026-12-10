@@ -234,3 +234,41 @@ format starts at v1. Invitation JSON, native Iroh ALPNs, controlled Chain
 admission, and SQL history wire and data formats are unchanged. Native KV
 retains its separate v1 ALPN and existing KV database and history formats.
 No existing Installation state is imported.
+
+## Experimental WebRTC SQL
+
+The optional rendezvous router can exchange complete SDP offers and answers
+with ICE candidates gathered before publication. The lower Endpoint key offers;
+the higher key answers the same attempt. One attempt per Chain and Endpoint
+pair can live for at most 30 seconds. Attempts are in memory only. The route
+limits each SDP to 16 KiB, each request to 64 KiB, and the server to 256 live
+attempts. It does not carry store IDs, ACLs, or history.
+
+Publication uses the existing one-use rendezvous challenge and a separate
+Ed25519 signature domain. Description lookup is a public hint for callers who
+know the Chain and Endpoint pair. The service sees SDP, including ICE addresses
+and short-lived ICE credentials. Do not treat a lookup or an open DataChannel as Chain admission.
+
+Opt in with `of-chain-sdk/webrtc-native` for `NativeWebRtc`, or
+`ofdb-wasm/chain-webrtc` for `WebRtcSqlPeer` and `WebRtcSqlAttempt`. Connect the
+same registered store IDs on both Peers. Give each Peer the other independently
+approved Endpoint key. The lower key gathers a complete offer, and the higher
+key gathers an answer from that offer. Pass the answer to the offerer's
+`synchronize` call. Each attempt can be used only once. The caller owns the SDP
+exchange, seed and ACL storage, database registration, and retry policy. The
+browser accepts a caller-protected seed but does not persist it or the ACL.
+
+The adapters use one newly created reliable, ordered `DataChannel` and bind
+mutual Chain admission to the negotiated offer and answer's DTLS SHA-256
+fingerprints and ICE credentials. Store attachment follows admission. Both
+ends use canonical SQL history: IndexedDB memory staging in the browser and the
+existing native facade on native. Only use this API for an already trusted SQL
+database. It does not replace application-specific validation or guarded Replica
+publication. The adapter adds transport framing, not a new SQL wire format.
+
+The receiver checks frame size before reassembly (1 MiB); fragments are at most
+16 KiB, with a 65-message adapter queue. The sender waits for the channel's
+buffer to drain below its threshold before sending more. These are adapter
+limits, not bounds on the browser's internal WebRTC stack. Setup and exchange
+have deadlines. Revocation cancels Chain work and checks approval before apply;
+it cannot undo an issued commit. No default browser transport is enabled.

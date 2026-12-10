@@ -16,9 +16,9 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::NativeChainError;
-use crate::admission::{endpoint_key_from_seed, verifying_key};
+use crate::admission::verifying_key;
 use crate::peer::pairing::check_invitation;
-use crate::{ChainError, ChainPeer, EndpointPublicKey, PairingInvitation};
+use crate::{ChainError, ChainPeer, EndpointKey, EndpointPublicKey, PairingInvitation};
 
 #[path = "backup.rs"]
 mod backup;
@@ -202,7 +202,7 @@ impl NativeChainTrust {
         seed: &[u8; 32],
     ) -> Result<Self, NativeChainError> {
         let secret = SecretKey::from_bytes(seed);
-        let peer = ChainPeer::new(record.chain, &record.protocol, endpoint_key_from_seed(seed))?;
+        let peer = ChainPeer::new(record.chain, &record.protocol, EndpointKey::from_seed(seed))?;
         if secret.public() != record.endpoint || secret.public().as_bytes() != &peer.public_key() {
             return Err(NativeChainError::TrustUnavailable);
         }

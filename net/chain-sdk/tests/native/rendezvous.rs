@@ -426,3 +426,113 @@ async fn a_valid_proof_cannot_use_an_expired_challenge() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     server.abort();
 }
+
+async fn signaling_nonce(response: reqwest::Response) -> [u8; 32] {
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    serde_json::from_slice(&response.bytes().await.expect("challenge body")).expect("nonce")
+}
+
+#[tokio::test]
+async fn webrtc_signaling_pairs_only_signed_descriptions_in_key_order() {
+    use reqwest::StatusCode;
+    use serde_json::{Value, json};
+
+    let (listener, base) = listener().await;
+    let _server = serve(listener, Duration::from_secs(2));
+    let http = reqwest::Client::new();
+    let (a, b) = (SecretKey::generate(), SecretKey::generate());
+    let (low, high) = if a.public().as_bytes() < b.public().as_bytes() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    let chain = Uuid::new_v4();
+    let attempt = Uuid::new_v4();
+    let post = |path, body: Value| {
+        http.post(base.join(path).expect("control URL"))
+            .body(body.to_string())
+            .send()
+    };
+    let publish = |sender: &SecretKey,
+                   recipient: &SecretKey,
+                   signing_key: &SecretKey,
+                   kind: &str,
+                   attempt: Uuid| {
+        let key = json!({"chain": chain, "endpoint": sender.public()});
+        let sdp = format!("v=0\r\ns={kind}\r\na=candidate:1 1 udp 1 127.0.0.1 9000 typ host\r\n");
+        let endpoints = (sender.public(), recipient.public());
+        let signing_key = signing_key.clone();
+        let kind = kind.to_owned();
+        let challenge = post("chain-rendezvous/v1", json!({"op":"challenge", "key":key}));
+        async move {
+            let nonce = signaling_nonce(challenge.await.expect("challenge")).await;
+            let (sender, recipient) = endpoints;
+            let mut transcript = b"of-chain/webrtc-signal\x01".to_vec();
+            transcript.extend_from_slice(chain.as_bytes());
+            transcript.extend_from_slice(sender.as_bytes());
+            transcript.extend_from_slice(recipient.as_bytes());
+            transcript.extend_from_slice(&nonce);
+            transcript.extend_from_slice(attempt.as_bytes());
+            transcript.push(u8::from(kind == "answer"));
+            transcript.extend_from_slice(sdp.as_bytes());
+            json!({"op":"publish", "key":key, "recipient":recipient, "nonce":nonce,
+                "attempt":attempt, "kind":kind, "sdp":sdp,
+                "signature": signing_key.sign(&transcript).to_bytes().to_vec()})
+        }
+    };
+    let exchange = |body| post("chain-rendezvous/webrtc/v1", body);
+    let status = |body| async { exchange(body).await.expect("signal response").status() };
+    let offer = publish(low, high, low, "offer", attempt).await;
+    let answer = publish(high, low, high, "answer", attempt).await;
+    let lookup = |chain| {
+        json!({"op":"lookup", "chain":chain, "offerer":low.public(),
+        "answerer":high.public()})
+    };
+    assert_eq!(status(answer.clone()).await, StatusCode::CONFLICT);
+    assert_eq!(
+        status(publish(high, low, high, "offer", attempt).await).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        status(publish(low, high, high, "offer", attempt).await).await,
+        StatusCode::FORBIDDEN
+    );
+    let mut changed = offer.clone();
+    changed["sdp"] = json!("v=0\r\ns=changed\r\n");
+    assert_eq!(status(changed).await, StatusCode::FORBIDDEN);
+    changed = offer.clone();
+    changed["sdp"] = json!("x".repeat(16_385));
+    assert_eq!(status(changed).await, StatusCode::BAD_REQUEST);
+    assert_eq!(status(offer.clone()).await, StatusCode::NO_CONTENT);
+    assert_eq!(status(offer.clone()).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        status(publish(low, high, low, "offer", Uuid::new_v4()).await).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        status(publish(high, low, high, "answer", Uuid::new_v4()).await).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(status(answer.clone()).await, StatusCode::NO_CONTENT);
+    for (room, expected) in [
+        (
+            chain,
+            json!({"attempt":attempt, "offer":offer["sdp"],
+        "answer":answer["sdp"]}),
+        ),
+        (Uuid::new_v4(), Value::Null),
+    ] {
+        let response = exchange(lookup(room)).await.expect("lookup");
+        assert_eq!(response.status(), StatusCode::OK);
+        let description: Value = serde_json::from_slice(&response.bytes().await.expect("body"))
+            .expect("description pair");
+        assert_eq!(description, expected);
+    }
+    sleep(Duration::from_millis(2100)).await;
+    let response = exchange(lookup(chain)).await.expect("lookup after expiry");
+    assert_eq!(response.text().await.expect("expired response"), "null");
+    assert_eq!(
+        status(publish(low, high, low, "offer", Uuid::new_v4()).await).await,
+        StatusCode::NO_CONTENT
+    );
+}

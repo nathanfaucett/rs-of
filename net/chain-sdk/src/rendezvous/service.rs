@@ -1,10 +1,12 @@
+mod webrtc;
+
 use std::collections::HashMap;
 use std::fmt::{self, Debug, Formatter};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::State;
 use axum::http::{StatusCode, header::CACHE_CONTROL};
 use axum::response::{IntoResponse, Response};
@@ -34,6 +36,7 @@ impl Debug for Rendezvous {
 
 #[derive(Default)]
 struct Rooms {
+    webrtc: webrtc::Attempts,
     pending: HashMap<Nonce, (RoomEndpoint, Instant)>,
     presence: HashMap<RoomEndpoint, (Setup, Instant)>,
 }
@@ -52,15 +55,20 @@ impl Rendezvous {
     pub fn router(self) -> Router {
         Router::new()
             .route(&format!("/{ROUTE}"), post(exchange))
+            .route(webrtc::ROUTE, post(webrtc::exchange))
             .with_state(self)
     }
 }
 
-async fn exchange(State(service): State<Rendezvous>, body: Body) -> Result<Response, StatusCode> {
-    let bytes = timeout(Duration::from_secs(5), to_bytes(body, MAX_BODY))
+async fn read_control_body(body: Body, limit: usize) -> Result<Bytes, StatusCode> {
+    timeout(Duration::from_secs(5), to_bytes(body, limit))
         .await
         .map_err(|_error| StatusCode::REQUEST_TIMEOUT)?
-        .map_err(|_error| StatusCode::PAYLOAD_TOO_LARGE)?;
+        .map_err(|_error| StatusCode::PAYLOAD_TOO_LARGE)
+}
+
+async fn exchange(State(service): State<Rendezvous>, body: Body) -> Result<Response, StatusCode> {
+    let bytes = read_control_body(body, MAX_BODY).await?;
     let request = serde_json::from_slice(&bytes).map_err(|_error| StatusCode::BAD_REQUEST)?;
     let key = match &request {
         Request::Challenge { key } | Request::Register { key, .. } | Request::Lookup { key } => {

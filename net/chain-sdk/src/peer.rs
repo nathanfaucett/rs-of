@@ -2,13 +2,14 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::{self, Debug, Display, Formatter};
+#[cfg(not(target_arch = "wasm32"))]
 use std::future::ready;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use ofdb_sql::{Database, SessionConfig, SyncRole};
+use platform::timeout;
 use tokio::sync::watch;
-use tokio::time::timeout;
 use uuid::{Uuid, Version};
 
 use crate::admission::{
@@ -54,7 +55,7 @@ impl Display for ChainError {
 
 impl Error for ChainError {}
 
-/// One ephemeral Endpoint and its independent local ACL for a Chain.
+/// One Endpoint and its independent in-memory ACL for a Chain.
 pub struct ChainPeer {
     chain: Uuid,
     protocol: String,
@@ -152,7 +153,7 @@ impl ChainPeer {
     /// Runs one exchange on an owned, fresh channel.
     ///
     /// The lower public key initiates. Supply a new channel after any result.
-    /// Call from a Tokio runtime with time enabled.
+    /// On native platforms, call from a Tokio runtime with time enabled.
     ///
     /// # Errors
     /// Fails on a concurrent attempt for this peer and store, failed mutual
@@ -167,7 +168,7 @@ impl ChainPeer {
         wire: T,
     ) -> Result<(), ChainError>
     where
-        T::Error: Display + Send,
+        T::Error: Display + platform::MaybeSend,
     {
         let mut approval = self.approval(peer)?;
         let registered = self.stores.contains_key(&id);
@@ -183,6 +184,14 @@ impl ChainPeer {
             biased;
             _ = approval.changed() => Err(ChainError::Denied),
             result = timeout(SESSION_TIMEOUT, exchange) => result.unwrap_or(Err(ChainError::Denied)),
+        }
+    }
+
+    fn role(&self, peer: EndpointPublicKey) -> SyncRole {
+        if self.public_key() < peer {
+            SyncRole::Initiator
+        } else {
+            SyncRole::Responder
         }
     }
 
@@ -203,14 +212,10 @@ impl ChainPeer {
         approval: watch::Receiver<()>,
     ) -> Result<(), ChainError>
     where
-        T::Error: Display + Send,
+        T::Error: Display + platform::MaybeSend,
     {
         let remote = verifying_key(peer)?;
-        let role = if self.public_key() < peer {
-            SyncRole::Initiator
-        } else {
-            SyncRole::Responder
-        };
+        let role = self.role(peer);
         let _known_session = requested
             .map(|id| Session::acquire(&self.sessions, (peer, id)))
             .transpose()?;
@@ -221,7 +226,11 @@ impl ChainPeer {
         {
             let scope =
                 replica::ReplicaScope::new(self.chain, &self.protocol, id, self.public_key(), peer);
-            return replica.exchange(wire, &approval, role, scope).await;
+            replica.exchange(wire, &approval, role, scope).await?;
+            return wire
+                .finish(role)
+                .await
+                .map_err(|_error| ChainError::ExchangeFailed);
         }
         let id = match requested {
             Some(id) => id,
@@ -237,19 +246,25 @@ impl ChainPeer {
             accept_sql(wire, id).await?;
             Some(session)
         };
-        database
-            .exchange_resource_history(wire, &SessionConfig::default(), role, || {
-                ready(
-                    approval
-                        .has_changed()
-                        .is_ok()
-                        .then_some(())
-                        .ok_or_else(|| "Chain admission denied".into()),
-                )
-            })
+        let check = || {
+            approval
+                .has_changed()
+                .is_ok()
+                .then_some(())
+                .ok_or_else(|| "Chain admission denied".into())
+        };
+        let config = SessionConfig::default();
+        #[cfg(not(target_arch = "wasm32"))]
+        let exchange = database.exchange_resource_history(wire, &config, role, || ready(check()));
+        #[cfg(target_arch = "wasm32")]
+        let exchange =
+            database.exchange_resource_history_memory_checked(wire, &config, role, check);
+        exchange
             .await
             .map_err(|_error| ChainError::ExchangeFailed)?;
-        Ok(())
+        wire.finish(role)
+            .await
+            .map_err(|_error| ChainError::ExchangeFailed)
     }
 }
 

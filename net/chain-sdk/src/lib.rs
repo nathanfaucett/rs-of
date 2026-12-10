@@ -10,6 +10,8 @@ mod peer;
 pub mod rendezvous;
 #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
 mod replica_wire;
+#[cfg(feature = "webrtc")]
+pub mod webrtc;
 
 pub use admission::{ChainTransport, EndpointKey, EndpointPublicKey};
 pub use ofdb_sql::SyncTransport;
