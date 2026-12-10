@@ -4705,6 +4705,7 @@ dependencies = [
 name = "of-chain-sdk"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "ed25519-dalek",
  "file-system",
  "file-system-fuse",
@@ -4716,6 +4717,7 @@ dependencies = [
  "ofdb-kv",
  "ofdb-sql",
  "postcard",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",

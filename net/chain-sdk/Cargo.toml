@@ -10,7 +10,10 @@ publish = false
 [features]
 default = ["native-replica"]
 native-replica = ["ofdb-sql/redb", "dep:postcard", "dep:sha2"]
-native = ["ofdb-sql/redb", "dep:ofdb-kv", "dep:iroh", "dep:iroh-chain", "dep:key", "dep:tempfile", "dep:file-system"]
+native = [
+    "ofdb-sql/redb", "dep:ofdb-kv", "dep:iroh", "dep:iroh-chain", "dep:key", "dep:tempfile",
+    "dep:file-system", "dep:axum", "dep:reqwest",
+]
 
 [dependencies]
 ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
@@ -26,6 +29,8 @@ uuid = { version = "1.29", default-features = false, features = ["serde", "v4"] 
 zeroize = { version = "1.8", default-features = false }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"], optional = true }
 file-system = { version = "0.1", path = "../../fs/file-system", default-features = false, features = ["iroh"], optional = true }
 ofdb-kv = { version = "0.1", path = "../../db/kv", default-features = false, features = ["redb", "sync"], optional = true }
 iroh = { version = "1.4", default-features = false, features = ["tls-ring"], optional = true }
@@ -44,6 +49,11 @@ file-system-fuse = { version = "0.1", path = "../../fs/file-system-fuse", defaul
 
 [[test]]
 name = "native"
+required-features = ["native"]
+
+[[bin]]
+name = "chain-rendezvous"
+path = "src/rendezvous_server.rs"
 required-features = ["native"]
 
 [lints]

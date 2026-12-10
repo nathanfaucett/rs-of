@@ -130,6 +130,7 @@ async fn iroh_exchanges_sql_only_after_mutual_approval() {
     b.close().await.expect("close B");
 }
 
+#[derive(Clone)]
 struct Direct;
 
 impl Preset for Direct {
@@ -204,3 +205,6 @@ mod filesystem;
 
 #[path = "native/kv.rs"]
 mod kv;
+
+#[path = "native/rendezvous.rs"]
+mod rendezvous;
