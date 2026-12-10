@@ -339,3 +339,7 @@ async fn restored_endpoint_cannot_sync_until_the_other_peer_approves_it() {
     peer.close().await.expect("close peer");
     restored.close().await.expect("close restored client");
 }
+
+#[cfg(feature = "native")]
+#[path = "native/browser_candidate.rs"]
+mod browser_candidate;
