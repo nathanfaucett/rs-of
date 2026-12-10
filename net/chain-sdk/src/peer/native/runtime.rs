@@ -20,7 +20,38 @@ use wire::{SessionConnection, Wire};
 mod filesystem;
 pub use filesystem::{FilesystemRegistration, RegisteredFilesystem};
 
-const ALPN: &[u8] = b"of-chain/direct-sql/1";
+#[path = "kv.rs"]
+mod kv;
+pub use kv::KvStores;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Protocol {
+    Sql,
+    Kv,
+}
+
+impl Protocol {
+    const fn alpn(self) -> &'static [u8] {
+        match self {
+            Self::Sql => b"of-chain/direct-sql/1",
+            Self::Kv => kv::ALPN,
+        }
+    }
+
+    async fn exchange(
+        self,
+        trust: &NativeChainTrust,
+        key: [u8; 32],
+        store: Option<Uuid>,
+        wire: &mut Wire,
+        approval: watch::Receiver<()>,
+    ) -> Result<(), ChainError> {
+        match self {
+            Self::Sql => Box::pin(trust.peer.exchange_sql(key, store, wire, approval)).await,
+            Self::Kv => Box::pin(trust.exchange_kv(key, store, wire, approval)).await,
+        }
+    }
+}
 const MAX_PENDING: usize = 32;
 
 /// A Chain Peer listening for authenticated, explicitly approved exchanges.
@@ -48,8 +79,20 @@ impl NativeChainTrust {
         let trust = Arc::new(self);
         let router = Router::builder(server.endpoint().clone())
             .accept(
-                ALPN,
-                Incoming(Arc::clone(&trust), Semaphore::new(MAX_PENDING)),
+                Protocol::Sql.alpn(),
+                Incoming(
+                    Arc::clone(&trust),
+                    Semaphore::new(MAX_PENDING),
+                    Protocol::Sql,
+                ),
+            )
+            .accept(
+                Protocol::Kv.alpn(),
+                Incoming(
+                    Arc::clone(&trust),
+                    Semaphore::new(MAX_PENDING),
+                    Protocol::Kv,
+                ),
             )
             .accept(
                 filesystem::METADATA,
@@ -90,6 +133,16 @@ impl NativeChainPeer {
         remote: EndpointAddr,
         store: Uuid,
     ) -> Result<(), NativeChainError> {
+        self.synchronize_protocol(remote, store, Protocol::Sql)
+            .await
+    }
+
+    async fn synchronize_protocol(
+        &self,
+        remote: EndpointAddr,
+        store: Uuid,
+        protocol: Protocol,
+    ) -> Result<(), NativeChainError> {
         let key = *remote.id.as_bytes();
         if self.trust.public_key() >= key {
             return Err(ChainError::Denied.into());
@@ -104,15 +157,14 @@ impl NativeChainPeer {
             let connection = self
                 .router
                 .endpoint()
-                .connect(remote, ALPN)
+                .connect(remote, protocol.alpn())
                 .await
                 .map_err(transport)?;
             let connection = SessionConnection(connection);
             let (send, recv) = connection.0.open_bi().await.map_err(transport)?;
-            let mut wire = Wire::new(&connection.0, send, recv, check.clone())?;
-            self.trust
-                .peer
-                .exchange_sql(key, Some(store), &mut wire, check)
+            let mut wire = Wire::new(&connection.0, send, recv, check.clone(), protocol)?;
+            protocol
+                .exchange(&self.trust, key, Some(store), &mut wire, check)
                 .await?;
             wire.finish().await
         })
@@ -129,7 +181,7 @@ impl NativeChainPeer {
 }
 
 #[derive(Debug)]
-struct Incoming(Arc<NativeChainTrust>, Semaphore);
+struct Incoming(Arc<NativeChainTrust>, Semaphore, Protocol);
 
 impl ProtocolHandler for Incoming {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
@@ -147,10 +199,9 @@ impl ProtocolHandler for Incoming {
         let check = approval.clone();
         let _ = run_approved(approval, async {
             let (send, recv) = connection.0.accept_bi().await.map_err(transport)?;
-            let mut wire = Wire::new(&connection.0, send, recv, check.clone())?;
-            self.0
-                .peer
-                .exchange_sql(key, None, &mut wire, check)
+            let mut wire = Wire::new(&connection.0, send, recv, check.clone(), self.2)?;
+            self.2
+                .exchange(&self.0, key, None, &mut wire, check)
                 .await?;
             wire.finish().await?;
             connection.0.closed().await;

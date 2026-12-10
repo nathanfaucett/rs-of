@@ -202,6 +202,9 @@ async fn revocation_closes_an_open_iroh_session_before_admission() {
 #[path = "native/filesystem.rs"]
 mod filesystem;
 
+#[path = "native/kv.rs"]
+mod kv;
+
 #[test]
 fn backup_restores_one_client_with_rotation_and_a_retained_revision_floor() {
     let root = tempfile::tempdir().expect("trust root");

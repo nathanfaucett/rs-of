@@ -12,6 +12,9 @@ use tokio::task::spawn_blocking;
 
 use super::{Direct, execute, loopback};
 
+#[path = "kv_process.rs"]
+mod kv_process;
+
 #[test]
 #[ignore = "requires an isolated, unlocked Linux Secret Service session"]
 fn separate_processes_restart_merge_and_require_reapproval_after_key_recovery() {
@@ -79,6 +82,10 @@ async fn peer_process() {
         _ => panic!("unexpected peer mode"),
     }
     .expect("persisted ChainTrust");
+    if let Ok(mode) = env::var("CHAIN_TEST_KV") {
+        kv_process::run(trust, &root, store, &mode).await;
+        return;
+    }
     let db = Database::open(root.join("store.redb")).expect("durable SQL database");
     trust.register_sql(store, db.clone()).expect("register SQL");
     let peer = trust.bind(Direct).await.expect("bind Iroh");
@@ -165,7 +172,26 @@ impl PeerProcess {
     }
 
     pub fn spawn(root: &Path, mode: &str, chain: Uuid, store: Uuid, child_test: &str) -> Self {
-        let mut child = Command::new(env::current_exe().expect("peer test executable"))
+        Self::spawn_child(root, mode, chain, store, child_test, None)
+    }
+
+    fn start_with_kv(root: &Path, mode: &str, chain: Uuid, store: Uuid, kv: &str) -> Self {
+        Self::spawn_child(root, mode, chain, store, "process::peer_process", Some(kv))
+    }
+
+    fn spawn_child(
+        root: &Path,
+        mode: &str,
+        chain: Uuid,
+        store: Uuid,
+        child_test: &str,
+        kv: Option<&str>,
+    ) -> Self {
+        let mut command = Command::new(env::current_exe().expect("peer test executable"));
+        if let Some(kv) = kv {
+            command.env("CHAIN_TEST_KV", kv);
+        }
+        let mut child = command
             .args(["--exact", child_test, "--ignored", "--nocapture"])
             .env("CHAIN_TEST_ROOT", root)
             .env("CHAIN_TEST_ID", chain.to_string())
