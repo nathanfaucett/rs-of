@@ -4,6 +4,13 @@ use std::{
     io,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::pin::Pin;
+
+#[cfg(not(target_arch = "wasm32"))]
+use bytes::Bytes;
+#[cfg(not(target_arch = "wasm32"))]
+use futures_core::Stream;
 use futures_util::stream::try_unfold;
 use ofdb_kv::KvSnapshot;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -185,11 +192,15 @@ where
             })?;
             Ok(Some((bytes, (handle, next_offset))))
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        let content: Pin<Box<dyn Stream<Item = Result<Bytes, Error>> + Send>> = Box::pin(content);
+        #[cfg(target_arch = "wasm32")]
+        let content = Box::pin(content);
         self.file_system
             .store_content(
                 entry.meta.file_id,
                 revision,
-                Box::pin(content),
+                content,
                 &self.control,
                 provider,
             )
@@ -206,6 +217,93 @@ where
             self.fetch(path).await?;
         }
         self.file_system.set_residency(path, residency).await
+    }
+
+    /// Exchanges one snapshot in each direction on a dedicated, ordered metadata
+    /// transport. Returns only after both sides acknowledge their imports.
+    ///
+    /// # Errors
+    /// Returns an error on denial, closure, invalid sequencing, or storage failure.
+    pub async fn reconcile_once(mut self, peer: PeerId, initiator: bool) -> Result<(), Error> {
+        if initiator {
+            self.send_snapshot(peer.clone()).await?;
+        }
+        let SyncMessage::SnapshotDelta { snapshots } = self.next_metadata(&peer).await? else {
+            return Err(Error::InvalidSyncFrame("expected snapshot".to_owned()));
+        };
+        self.import_snapshots(peer.clone(), snapshots).await?;
+        if !initiator {
+            self.send_snapshot(peer.clone()).await?;
+            self.expect_receipt(&peer).await?;
+        }
+        // On this one-shot transport, the request acknowledges the preceding import.
+        self.admit(peer.clone(), RemoteOperation::ExportSnapshots)
+            .await?;
+        self.wait(self.transport.send(
+            peer.clone(),
+            SyncMessage::SnapshotRequest { peer: peer.clone() },
+        ))
+        .await?
+        .map_err(transport_error)?;
+        if initiator {
+            self.expect_receipt(&peer).await?;
+        }
+        Ok(())
+    }
+
+    async fn send_snapshot(&self, peer: PeerId) -> Result<(), Error> {
+        self.admit(peer.clone(), RemoteOperation::ExportSnapshots)
+            .await?;
+        let snapshots = self.export_snapshots().await?;
+        self.wait(
+            self.transport
+                .send(peer, SyncMessage::SnapshotDelta { snapshots }),
+        )
+        .await?
+        .map_err(transport_error)
+    }
+
+    async fn next_metadata(&mut self, expected: &PeerId) -> Result<SyncMessage<PeerId>, Error> {
+        let (peer, message) = self
+            .control
+            .wait(self.incoming.recv())
+            .await?
+            .map_err(transport_error)?;
+        if &peer != expected {
+            return Err(Error::PermissionDenied);
+        }
+        Ok(message)
+    }
+
+    async fn expect_receipt(&mut self, peer: &PeerId) -> Result<(), Error> {
+        match self.next_metadata(peer).await? {
+            SyncMessage::SnapshotRequest { .. } => Ok(()),
+            SyncMessage::SnapshotDelta { .. } => Err(Error::InvalidSyncFrame(
+                "expected import receipt".to_owned(),
+            )),
+        }
+    }
+
+    /// Serves file operations without announcing or applying metadata.
+    ///
+    /// # Errors
+    /// Returns an error for cancellation, retirement, lag, or execution failure.
+    pub async fn serve_files(mut self) -> Result<(), Error> {
+        loop {
+            let session = tokio::select! {
+                biased;
+                () = self.control.cancelled() => return Err(Error::Cancelled),
+                () = self.file_system.owner.retired() => return Err(Error::PermissionDenied),
+                result = self.sessions.recv() => result,
+            };
+            match session {
+                Ok((peer, operation, response)) => {
+                    self.receive_session(peer, operation, response).await?;
+                }
+                Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                Err(error) => return Err(transport_error(error)),
+            }
+        }
     }
 
     /// Runs synchronization until cancellation or channel closure.
@@ -345,27 +443,34 @@ where
                     .await
             }
             SyncMessage::SnapshotDelta { snapshots } => {
-                let _execution = self.wait(self.file_system.owner.execution.lock()).await?;
-                match self.admit(peer, RemoteOperation::ImportSnapshots).await {
-                    Ok(()) => {}
-                    Err(Error::PermissionDenied) => return Ok(()),
-                    Err(error) => return Err(error),
+                match self.import_snapshots(peer, snapshots).await {
+                    Err(Error::PermissionDenied) => self.file_system.owner.check(),
+                    result => result,
                 }
-                let access = self.file_system.access().await?;
-                access
-                    .database()
-                    .import_snapshots(snapshots)
-                    .await
-                    .map_err(metadata_error)?;
-                self.last_snapshots = access
-                    .database()
-                    .export_snapshots()
-                    .await
-                    .map_err(metadata_error)?;
-                drop(access);
-                Ok(())
             }
         }
+    }
+
+    async fn import_snapshots(
+        &mut self,
+        peer: PeerId,
+        snapshots: Vec<KvSnapshot>,
+    ) -> Result<(), Error> {
+        let _execution = self.wait(self.file_system.owner.execution.lock()).await?;
+        self.admit(peer, RemoteOperation::ImportSnapshots).await?;
+        let access = self.file_system.access().await?;
+        access
+            .database()
+            .import_snapshots(snapshots)
+            .await
+            .map_err(metadata_error)?;
+        self.last_snapshots = access
+            .database()
+            .export_snapshots()
+            .await
+            .map_err(metadata_error)?;
+        drop(access);
+        Ok(())
     }
 
     #[allow(

@@ -22,7 +22,8 @@ use crate::{ChainError, ChainPeer, EndpointPublicKey, PairingInvitation};
 
 #[path = "runtime.rs"]
 mod runtime;
-pub use runtime::NativeChainPeer;
+use runtime::RegisteredFilesystem;
+pub use runtime::{FilesystemRegistration, NativeChainPeer};
 
 const FORMAT: u8 = 1;
 
@@ -91,6 +92,7 @@ impl TrustFile {
 /// Key material is held by the platform credential store, not the trust file.
 pub struct NativeChainTrust {
     peer: ChainPeer,
+    filesystems: BTreeMap<Uuid, RegisteredFilesystem>,
     secret: Option<SecretKey>,
     allowed: EndpointIdStore,
     file: TrustFile,
@@ -202,6 +204,7 @@ impl NativeChainTrust {
         }
         Ok(Self {
             peer,
+            filesystems: BTreeMap::new(),
             secret: Some(secret),
             allowed,
             file,

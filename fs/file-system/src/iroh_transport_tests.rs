@@ -7,8 +7,8 @@ use std::{
     time::Duration,
 };
 
+use crate::{FileHandle, FileSessionService, FileSystem, OpenRequest, Residency};
 use bytes::Bytes;
-use file_system::{FileHandle, FileSessionService, FileSystem, OpenRequest, Residency};
 use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets};
 use uuid::Uuid;
 

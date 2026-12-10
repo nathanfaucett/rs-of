@@ -113,12 +113,12 @@ async fn peer_process() {
     peer.close().await.expect("close Iroh");
 }
 
-fn key(argument: Value) -> [u8; 32] {
+pub fn key(argument: Value) -> [u8; 32] {
     let id: EndpointId = serde_json::from_value(argument).expect("endpoint identity");
     *id.as_bytes()
 }
 
-async fn next_command() -> Option<(String, Value)> {
+pub async fn next_command() -> Option<(String, Value)> {
     let mut line = String::new();
     let size = spawn_blocking(move || {
         let size = io::stdin()
@@ -131,17 +131,17 @@ async fn next_command() -> Option<(String, Value)> {
     (size.0 != 0).then(|| serde_json::from_str(&size.1).expect("peer command JSON"))
 }
 
-fn report(value: &Value) {
+pub fn report(value: &Value) {
     println!("CHAIN {value}");
     io::stdout().flush().expect("peer report output");
 }
 
-fn approve_both(a: &mut PeerProcess, b: &mut PeerProcess) {
+pub fn approve_both(a: &mut PeerProcess, b: &mut PeerProcess) {
     a.send(&json!(["approve", b.addr.id]));
     b.send(&json!(["approve", a.addr.id]));
 }
 
-fn sync_pair(a: &mut PeerProcess, b: &mut PeerProcess) -> bool {
+pub fn sync_pair(a: &mut PeerProcess, b: &mut PeerProcess) -> bool {
     let (one, other) = if a.addr.id.as_bytes() < b.addr.id.as_bytes() {
         (a, b)
     } else {
@@ -152,22 +152,21 @@ fn sync_pair(a: &mut PeerProcess, b: &mut PeerProcess) -> bool {
         .expect("sync result")
 }
 
-struct PeerProcess {
+pub struct PeerProcess {
     child: Child,
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
-    addr: EndpointAddr,
+    pub addr: EndpointAddr,
 }
 
 impl PeerProcess {
     fn start(root: &Path, mode: &str, chain: Uuid, store: Uuid) -> Self {
+        Self::spawn(root, mode, chain, store, "process::peer_process")
+    }
+
+    pub fn spawn(root: &Path, mode: &str, chain: Uuid, store: Uuid, child_test: &str) -> Self {
         let mut child = Command::new(env::current_exe().expect("peer test executable"))
-            .args([
-                "--exact",
-                "process::peer_process",
-                "--ignored",
-                "--nocapture",
-            ])
+            .args(["--exact", child_test, "--ignored", "--nocapture"])
             .env("CHAIN_TEST_ROOT", root)
             .env("CHAIN_TEST_ID", chain.to_string())
             .env("CHAIN_TEST_STORE", store.to_string())
@@ -188,7 +187,7 @@ impl PeerProcess {
         }
     }
 
-    fn send(&mut self, command: &Value) -> Value {
+    pub fn send(&mut self, command: &Value) -> Value {
         writeln!(self.input.as_mut().expect("live peer process"), "{command}")
             .expect("send peer command");
         read_report(&mut self.output)
@@ -202,7 +201,7 @@ impl PeerProcess {
         self.send(&json!(["rows", null]))
     }
 
-    fn stop(mut self) {
+    pub fn stop(mut self) {
         drop(self.input.take());
         assert!(self.child.wait().expect("join child process").success());
     }

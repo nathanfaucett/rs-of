@@ -53,3 +53,6 @@ pub use sync::{MetadataSync, SyncMessage};
 pub use transport::{
     FileSessionService, IncomingMessage, SessionRequest, SessionResponse, Transport,
 };
+
+#[cfg(all(feature = "iroh", not(target_arch = "wasm32")))]
+pub mod iroh_transport;
