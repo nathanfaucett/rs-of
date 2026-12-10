@@ -4,7 +4,7 @@ use device_service::HostedControlPlane;
 use idp_server::IdpRuntime;
 use storage_server::IdpClient;
 
-pub(crate) fn storage_introspection_error(
+pub fn storage_introspection_error(
     error: of_model::idp::contract::ErrorResponse,
 ) -> storage_server::IdpIntrospectionError {
     use of_model::idp::contract::ErrorCode;
@@ -18,7 +18,7 @@ pub(crate) fn storage_introspection_error(
     }
 }
 
-pub(crate) fn local_storage_idp_client(idp: Arc<IdpRuntime>) -> IdpClient {
+pub fn local_storage_idp_client(idp: Arc<IdpRuntime>) -> IdpClient {
     IdpClient::local(move |token| {
         let idp = Arc::clone(&idp);
         async move {
@@ -29,7 +29,7 @@ pub(crate) fn local_storage_idp_client(idp: Arc<IdpRuntime>) -> IdpClient {
     })
 }
 
-pub(crate) fn build_control_plane(
+pub fn build_control_plane(
     idp: Arc<IdpRuntime>,
     devices: Arc<device_service::ofdb::DbDeviceRepo>,
     idp_api_base: &str,
@@ -54,7 +54,7 @@ pub(crate) fn build_control_plane(
     )
 }
 
-pub(crate) fn attach_security(
+pub fn attach_security(
     protocol: device_service::security_protocol::SecurityProtocol,
     handler: storage_server::DataProtocolHandler,
 ) -> storage_server::DataProtocolHandler {

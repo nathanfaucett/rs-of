@@ -1,11 +1,11 @@
-pub(crate) mod client_onboarding;
-pub(crate) mod identity;
-pub(crate) mod native;
-pub(crate) mod owner_adapters;
+pub mod client_onboarding;
+pub mod identity;
+pub mod native;
+pub mod owner_adapters;
 
-pub(crate) mod timing;
+pub mod timing;
 
-pub(crate) async fn seed_approved_device(
+pub async fn seed_approved_device(
     repo: &impl device_service::DeviceRepo,
     name: &str,
     endpoint: &str,

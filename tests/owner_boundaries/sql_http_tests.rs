@@ -789,8 +789,8 @@ async fn response_revalidation_runs_after_commit_without_holding_the_sql_owner()
                 .status(),
             401
         );
-        drop(owner);
-    }
+        drop(owner)
+    };
     f.stop().await;
 }
 

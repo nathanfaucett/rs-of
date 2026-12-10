@@ -154,8 +154,8 @@ async fn operation_child() {
         assert!(
             !signers.is_empty(),
             "valid issuer still has token-signing trust"
-        );
-    }
+        )
+    };
     let retained = setup(&root, "storage", addresses[2]);
     let tls = retained.tls().clone();
     drop(retained);
@@ -395,11 +395,9 @@ async fn delayed_authority_reopen(
                 .get(format!("{}/databases", intent.storage))
                 .send()
                 .await
-            {
-                if response.status() == StatusCode::UNAUTHORIZED {
+                && response.status() == StatusCode::UNAUTHORIZED {
                     break;
                 }
-            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

@@ -190,8 +190,8 @@ async fn remote_setup_child() {
             root.join("source/shared-sql.json"),
             serde_json::to_vec(&shared).expect("remote config JSON"),
         )
-        .expect("remote config");
-    }
+        .expect("remote config")
+    };
     for config in [&shared.0, &shared.1] {
         tokio::time::timeout(Duration::from_secs(10), async {
             while config.connect().await.is_err() {

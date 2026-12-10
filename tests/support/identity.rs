@@ -23,7 +23,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 #[derive(serde::Deserialize, serde::Serialize)]
-pub(crate) struct PermissionFixture {
+pub struct PermissionFixture {
     pub(crate) local_signer: idp_service::oauth2::NodeSignerBinding,
     pub(crate) application_id: of_model::idp::model::Id,
     pub(crate) other_application_id: of_model::idp::model::Id,
@@ -35,7 +35,7 @@ pub(crate) struct PermissionFixture {
     pub(crate) consent_id: of_model::idp::model::Id,
 }
 
-pub(crate) async fn seed_idp(
+pub async fn seed_idp(
     root: &std::path::Path,
     issuer: &str,
     endpoint_id: &str,
@@ -49,7 +49,7 @@ pub(crate) async fn seed_idp(
     seed_idp_with_config(root, &config, endpoint_id, approved_peer_id).await
 }
 
-pub(crate) async fn seed_idp_with_config(
+pub async fn seed_idp_with_config(
     root: &std::path::Path,
     config: &idp_server::AppConfig,
     endpoint_id: &str,
@@ -57,7 +57,7 @@ pub(crate) async fn seed_idp_with_config(
 ) -> PermissionFixture {
     let issuer = config.oauth2.issuer.as_str();
     let owner = idp_server::OwnerProvisioner::open_with_private_keys(
-        &config,
+        config,
         PrivateKeyKeyringRepo::new_with_store(issuer, test_keyring_store()),
     )
     .await
@@ -303,11 +303,11 @@ pub(crate) async fn seed_idp_with_config(
     }
 }
 
-pub(crate) async fn seed_permissions(root: &std::path::Path, fixture: &mut PermissionFixture) {
+pub async fn seed_permissions(root: &std::path::Path, fixture: &mut PermissionFixture) {
     seed_permissions_at(&root.join("idp/idp.redb"), fixture).await;
 }
 
-pub(crate) async fn seed_permissions_at(path: &std::path::Path, fixture: &mut PermissionFixture) {
+pub async fn seed_permissions_at(path: &std::path::Path, fixture: &mut PermissionFixture) {
     fs::create_dir_all(path.parent().expect("database directory"))
         .expect("create Management data directory");
     let engine = Arc::new(Database::open(path).expect("open Management fixture"));
@@ -317,7 +317,7 @@ pub(crate) async fn seed_permissions_at(path: &std::path::Path, fixture: &mut Pe
     seed_permissions_on(engine.client(), fixture).await;
 }
 
-pub(crate) async fn seed_permissions_on(engine: db::Client, fixture: &mut PermissionFixture) {
+pub async fn seed_permissions_on(engine: db::Client, fixture: &mut PermissionFixture) {
     use management_service::{
         ManagementService,
         ofdb::{DbPermissionRepo, DbRoleRepo},
@@ -418,7 +418,7 @@ pub(crate) async fn seed_permissions_on(engine: db::Client, fixture: &mut Permis
         .expect("assign registrar");
 }
 
-pub(crate) async fn user_token(
+pub async fn user_token(
     client: &reqwest::Client,
     base: &str,
     username: &str,
@@ -490,7 +490,7 @@ async fn post_password_grant(
         .expect("post password grant")
 }
 
-pub(crate) async fn expect_status(
+pub async fn expect_status(
     response: reqwest::Response,
     expected: http::StatusCode,
 ) -> serde_json::Value {
@@ -530,7 +530,7 @@ async fn infrastructure_token(
         .to_owned()
 }
 
-pub(crate) async fn run_lifecycle_http_checks(
+pub async fn run_lifecycle_http_checks(
     client: &reqwest::Client,
     base: &str,
     management_base: &str,
@@ -809,7 +809,7 @@ pub(crate) async fn run_lifecycle_http_checks(
         http::StatusCode::OK,
     )
     .await;
-    assert!(consents.as_array().expect("consent array").is_empty());
+    assert_eq!(consents.as_array().expect("consent array").as_slice(), []);
     expect_status(
         exchange_user_token(client, base, &deleted_user, "idp-services").await,
         http::StatusCode::OK,
@@ -866,7 +866,7 @@ pub(crate) async fn run_lifecycle_http_checks(
     .await;
 }
 
-pub(crate) async fn assert_client_read_isolation(
+pub async fn assert_client_read_isolation(
     client: &reqwest::Client,
     base: &str,
     admin: &str,
@@ -928,7 +928,7 @@ pub(crate) async fn assert_client_read_isolation(
     registration
 }
 
-pub(crate) async fn run_permission_http_checks(
+pub async fn run_permission_http_checks(
     client: &reqwest::Client,
     base: &str,
     management_base: &str,
@@ -1373,7 +1373,7 @@ impl keyring_core::api::CredentialStoreApi for ModifierTolerantTestStore {
     }
 }
 
-pub(crate) fn test_keyring_store() -> Arc<keyring_core::CredentialStore> {
+pub fn test_keyring_store() -> Arc<keyring_core::CredentialStore> {
     // Default-opening owner APIs share one startup backend; unique issuers isolate fixture entries.
     static STORE: std::sync::OnceLock<Arc<keyring_core::CredentialStore>> =
         std::sync::OnceLock::new();

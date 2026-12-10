@@ -44,7 +44,7 @@ impl log::Log for SetupTimingLog {
 
 static SETUP_TIMING_LOG: SetupTimingLog = SetupTimingLog;
 
-pub(crate) fn capture_setup_timings() {
+pub fn capture_setup_timings() {
     log::set_logger(&SETUP_TIMING_LOG).expect("isolated timing logger");
     log::set_max_level(log::LevelFilter::Debug);
 }

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::identity::{expect_status, user_token};
 
-pub(crate) async fn run_checks(
+pub async fn run_checks(
     client: &Client,
     base: &str,
     template: &Value,
@@ -108,7 +108,7 @@ pub(crate) async fn run_checks(
     let id = created["client_id"]
         .as_str()
         .expect("server-issued identity");
-    assert!(!id.is_empty());
+    assert_ne!(id, "");
     assert_ne!(id, "password-manager-web");
     assert!(created.get("client_secret").is_none());
     let apps = expect_status(
@@ -306,7 +306,7 @@ pub(crate) async fn run_checks(
     .await;
     assert_eq!(authorized["state"], "generated-client-pkce");
     let code = authorized["code"].as_str().expect("authorization code");
-    assert!(!code.is_empty());
+    assert_ne!(code, "");
     let token_url = format!("{base}/idp/oauth2/token");
     for (client_id, code_verifier, error) in [
         ("password-manager-web", verifier, "invalid_client"),
@@ -349,7 +349,7 @@ pub(crate) async fn run_checks(
     let access_token = tokens["access_token"]
         .as_str()
         .expect("issued access token");
-    assert!(!access_token.is_empty());
+    assert_ne!(access_token, "");
     assert!(tokens.get("client_secret").is_none());
     let sdk_metadata = expect_status(
         client

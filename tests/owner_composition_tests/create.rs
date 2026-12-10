@@ -144,7 +144,7 @@ pub(super) async fn start(
             );
             async move {
                 task.await.inspect_err(|error| {
-                    eprintln!("Independent fixture owner=idp stopped: {error}")
+                    eprintln!("Independent fixture owner=idp stopped: {error}");
                 })
             }
         }),
@@ -156,7 +156,7 @@ pub(super) async fn start(
             );
             async move {
                 task.await.inspect_err(|error| {
-                    eprintln!("Independent fixture owner=device stopped: {error}")
+                    eprintln!("Independent fixture owner=device stopped: {error}");
                 })
             }
         }),
@@ -168,7 +168,7 @@ pub(super) async fn start(
             );
             async move {
                 task.await.inspect_err(|error| {
-                    eprintln!("Independent fixture owner=storage stopped: {error}")
+                    eprintln!("Independent fixture owner=storage stopped: {error}");
                 })
             }
         }),
@@ -469,7 +469,7 @@ pub(super) async fn normal_use(
         .expect("authenticated Storage");
     assert_eq!(response.status(), StatusCode::OK);
     let catalog: serde_json::Value = response.json().await.expect("empty catalog");
-    assert!(catalog.as_array().expect("catalog list").is_empty());
+    assert_eq!(catalog.as_array().expect("catalog list").as_slice(), []);
     (
         public["facts"]["endpoint"]
             .as_str()
@@ -1202,11 +1202,10 @@ pub(super) fn setup_code(root: &Path, owner: &str) -> String {
 pub(super) async fn wait_public(http: &Client, base: &str) -> serde_json::Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
-        if let Ok(response) = http.get(format!("{base}/setup/owner/public")).send().await {
-            if response.status() == StatusCode::OK {
+        if let Ok(response) = http.get(format!("{base}/setup/owner/public")).send().await
+            && response.status() == StatusCode::OK {
                 return response.json().await.expect("public owner evidence");
             }
-        }
         assert!(
             tokio::time::Instant::now() < deadline,
             "bounded owner discovery"

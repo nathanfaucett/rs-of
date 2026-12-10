@@ -43,7 +43,7 @@ use storage_server::{
     StorageSocketAuthorizer, resource_router, scoped_file_system_socket_authorizer, storage_router,
 };
 
-pub(crate) struct StorageNamespace {
+pub struct StorageNamespace {
     pub(crate) user_sub: String,
     pub(crate) application_id: Id,
 }
@@ -56,7 +56,7 @@ impl of_model::storage::namespace::StorageNamespace for StorageNamespace {
     }
 }
 
-pub(crate) struct TestDirectory(pub(crate) std::path::PathBuf);
+pub struct TestDirectory(pub(crate) std::path::PathBuf);
 impl TestDirectory {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("native-api-{}", Id::now_v7()));
@@ -71,7 +71,7 @@ impl Drop for TestDirectory {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Gate {
+pub struct Gate {
     pub(crate) reached: Arc<tokio::sync::Notify>,
     pub(crate) resume: Arc<tokio::sync::Notify>,
 }
@@ -88,7 +88,7 @@ impl Gate {
     }
 }
 
-pub(crate) fn registration(
+pub fn registration(
     name: &str,
     grants: Vec<GrantType>,
     scopes: Vec<String>,
@@ -125,7 +125,7 @@ pub(crate) fn registration(
     }
 }
 
-pub(crate) struct Listener {
+pub struct Listener {
     pub(crate) base: String,
     pub(crate) cancellation: CancellationToken,
     pub(crate) task: Option<JoinHandle<()>>,
@@ -161,9 +161,9 @@ impl Listener {
     }
 }
 
-pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-pub(crate) struct Fixture {
+pub struct Fixture {
     pub(crate) control: Arc<device_service::HostedControlPlane>,
     pub(crate) issuer: String,
     pub(crate) binding: NodeSignerBinding,
@@ -224,7 +224,7 @@ impl Fixture {
             .expect("native owner provisioning");
         let owner = Id::now_v7();
         let service_client = Id::now_v7();
-        assert!(provisioner.prepare_node_signer(&binding).is_err());
+        provisioner.prepare_node_signer(&binding).unwrap_err();
         provisioner
             .prepare_fresh_setup_secret_inventory(owner, &[service_client])
             .await
@@ -583,11 +583,11 @@ impl Fixture {
     }
 }
 
-pub(crate) struct GatedAuthorizer<A> {
+pub struct GatedAuthorizer<A> {
     actual: A,
     gate: Gate,
 }
-pub(crate) struct GatedSession<S> {
+pub struct GatedSession<S> {
     actual: S,
     gate: Gate,
 }
@@ -619,7 +619,7 @@ impl<S: StorageSession> StorageSession for GatedSession<S> {
         result
     }
 }
-pub(crate) async fn send(socket: &mut Socket, request: StorageRequest) {
+pub async fn send(socket: &mut Socket, request: StorageRequest) {
     socket
         .send(Message::Text(
             serde_json::to_string(&request).expect("request").into(),
@@ -627,7 +627,7 @@ pub(crate) async fn send(socket: &mut Socket, request: StorageRequest) {
         .await
         .expect("send established socket request");
 }
-pub(crate) async fn response(socket: &mut Socket) -> StorageResponse {
+pub async fn response(socket: &mut Socket) -> StorageResponse {
     let message = socket
         .next()
         .await
@@ -635,7 +635,7 @@ pub(crate) async fn response(socket: &mut Socket) -> StorageResponse {
         .expect("valid response frame");
     serde_json::from_str(message.to_text().expect("text response")).expect("resource response")
 }
-pub(crate) async fn assert_no_response(socket: &mut Socket) {
+pub async fn assert_no_response(socket: &mut Socket) {
     while let Some(message) = socket.next().await {
         match message {
             Ok(Message::Text(_) | Message::Binary(_)) => {
