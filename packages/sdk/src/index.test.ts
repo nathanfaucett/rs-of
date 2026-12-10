@@ -1,6 +1,6 @@
 import type { Database } from "@ofsdk/sql";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ApplicationSdk } from "./index.js";
+import { ApplicationSdk, openChainTrustBackup } from "./index.js";
 
 const values = new Map<string, string>();
 const metadata = {
@@ -1223,4 +1223,52 @@ it("keeps the login when another tab wins an overlapping token renewal", async (
   } finally {
     date.mockRestore();
   }
+});
+
+it("uses Storage only after sign-in and consent and retires backup access on account change", async () => {
+  const client = "01890f4e-7c00-7000-8000-000000000001";
+  const ciphertext = new Uint8Array(40).fill(42);
+  let stored: unknown;
+  const isOffline = vi.fn(() => false);
+  const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
+    if (String(url).endsWith("/databases/ensure")) {
+      expect(JSON.parse(String(init?.body)).creationKey).toBe(`chain-trust-backup:${client}`);
+      return Response.json({ id: "backup-db", name: null });
+    }
+    if (String(url).endsWith("/databases/backup-db/sql")) {
+      if (isOffline()) throw new Error("Offline");
+      const { statements } = JSON.parse(String(init?.body));
+      if (statements.length === 2) {
+        expect(statements[1].params).toEqual([
+          { type: "text", value: client },
+          { type: "blob", value: [...ciphertext] },
+        ]);
+        stored = statements[1].params[1];
+        return Response.json({ results: [] });
+      }
+      expect(statements[0].params).toEqual([{ type: "text", value: client }]);
+      return Response.json({ results: [{ columns: ["sealed"], rows: [[stored]] }] });
+    }
+    return service(url, init);
+  });
+  const sdk = new ApplicationSdk({ ...options(), fetch });
+  expect(() => openChainTrustBackup(sdk, true)).toThrow("Sign in");
+  await sdk.handleSigninCallback(await callback(sdk));
+  const before = fetch.mock.calls.length;
+  expect(() => openChainTrustBackup(sdk, false)).toThrow("consent");
+  const backup = openChainTrustBackup(sdk, true);
+  expect(fetch).toHaveBeenCalledTimes(before);
+  await expect(backup.upload(client, ciphertext)).resolves.toBe("backup-db");
+  await expect(backup.download("backup-db", client)).resolves.toEqual(ciphertext);
+  const snapshot = sdk.session;
+  isOffline.mockReturnValue(true);
+  await expect(backup.download("backup-db", client)).rejects.toThrow();
+  expect(sdk.session).toBe(snapshot);
+  const next = await callback(sdk);
+  subject = "bob";
+  await sdk.handleSigninCallback(next);
+  const retired = fetch.mock.calls.length;
+  await expect(backup.download("backup-db", client)).rejects.toThrow("ended");
+  expect(fetch).toHaveBeenCalledTimes(retired);
+  sdk.dispose();
 });

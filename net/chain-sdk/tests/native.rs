@@ -13,6 +13,7 @@ use iroh::endpoint::{
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use keyring_core::{Entry, api::CredentialStoreApi, mock};
 use ofdb_sql::{Database, QueryResult, SqlTranslator};
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use tokio::time::{Duration, timeout};
 
 use of_chain_sdk::{
@@ -208,3 +209,133 @@ mod kv;
 
 #[path = "native/rendezvous.rs"]
 mod rendezvous;
+
+#[test]
+fn backup_restores_one_client_with_rotation_and_a_retained_revision_floor() {
+    let root = tempfile::tempdir().expect("trust root");
+    let keys = test_keys();
+    let chain = Uuid::new_v4();
+    let recovery_key = [19; 32];
+    let a = new_trust(root.path(), "backup-a", &keys, chain);
+    let b = new_trust(root.path(), "backup-b", &keys, chain);
+    a.approve(b.public_key()).expect("approve B");
+    b.approve(a.public_key()).expect("approve A");
+    let (client, floor) = a.backup_checkpoint();
+    let old = a.seal_backup(&recovery_key).expect("seal A");
+    let (nonce, ciphertext) = old.split_first_chunk::<NONCE_LEN>().expect("backup nonce");
+    let mut decoded = ciphertext.to_vec();
+    let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &recovery_key).expect("recovery key"));
+    let payload = key
+        .open_in_place(
+            Nonce::assume_unique_for_key(*nonce),
+            Aad::from(b"of-chain/trust-backup/1"),
+            &mut decoded,
+        )
+        .expect("authenticate sealed snapshot");
+    let snapshot: serde_json::Value = serde_json::from_slice(payload).expect("decode snapshot");
+    let public_a = iroh::EndpointId::from_bytes(&a.public_key()).expect("A public key");
+    let public_b = iroh::EndpointId::from_bytes(&b.public_key()).expect("B public key");
+    assert_eq!(
+        snapshot,
+        serde_json::json!({
+            "client": client, "revision": floor, "chain": chain, "protocol": "example/vault",
+            "endpoint": public_a, "acl": { (public_b.to_string()): true },
+        })
+    );
+    a.revoke(b.public_key()).expect("revoke B");
+    let (_, latest) = a.backup_checkpoint();
+    let current = a.seal_backup(&recovery_key).expect("seal current A");
+    let other = b.seal_backup(&recovery_key).expect("seal B");
+    let destination = tempfile::tempdir().expect("restore root");
+    let restore = |bytes: &[u8], minimum| {
+        NativeChainTrust::restore_backup(
+            destination.path(),
+            &keys,
+            &recovery_key,
+            client,
+            minimum,
+            bytes,
+        )
+    };
+    let mut tampered = current.clone();
+    tampered[20] ^= 1;
+    restore(&tampered, latest).expect_err("authenticate before restore");
+    restore(&other, floor).expect_err("reject another client");
+    restore(&old, latest).expect_err("reject older revision");
+    let restored = restore(&current, latest).expect("restore current A");
+    assert_eq!(restored.chain(), chain);
+    assert_ne!(restored.public_key(), a.public_key());
+    assert_eq!(restored.peer_state(b.public_key()), Some(false));
+    assert_eq!(restored.peer_state(a.public_key()), None);
+    assert_eq!(b.peer_state(restored.public_key()), None);
+    let checkpoint = restored.backup_checkpoint();
+    assert_eq!(checkpoint, (client, latest + 1));
+    drop(restored);
+    restore(&current, 0).expect_err("do not overwrite existing trust");
+    let reopened = NativeChainTrust::open(destination.path(), &keys).expect("restart restored A");
+    assert_eq!(reopened.backup_checkpoint(), checkpoint);
+    assert_eq!(reopened.peer_state(b.public_key()), Some(false));
+
+    let second = tempfile::tempdir().expect("empty restore root");
+    let withheld =
+        NativeChainTrust::restore_backup(second.path(), &keys, &recovery_key, client, floor, &old)
+            .expect("cannot detect withholding without the latest checkpoint");
+    assert_eq!(withheld.peer_state(b.public_key()), Some(true));
+    assert_eq!(b.peer_state(withheld.public_key()), None);
+}
+
+#[tokio::test]
+async fn restored_endpoint_cannot_sync_until_the_other_peer_approves_it() {
+    let root = tempfile::tempdir().expect("trust root");
+    let keys = test_keys();
+    let chain = Uuid::new_v4();
+    let store = Uuid::new_v4();
+    let recovery_key = [29; 32];
+    let previous = new_trust(root.path(), "previous", &keys, chain);
+    let mut peer = new_trust(root.path(), "peer", &keys, chain);
+    peer.approve(previous.public_key())
+        .expect("approve old key");
+    previous.approve(peer.public_key()).expect("approve peer");
+    let (client, revision) = previous.backup_checkpoint();
+    let sealed = previous.seal_backup(&recovery_key).expect("seal backup");
+    let destination = tempfile::tempdir().expect("empty restore root");
+    let mut restored = NativeChainTrust::restore_backup(
+        destination.path(),
+        &keys,
+        &recovery_key,
+        client,
+        revision,
+        &sealed,
+    )
+    .expect("restore offline");
+    let source = Database::in_memory();
+    let target = Database::in_memory();
+    execute(&source, "CREATE TABLE items (id UUID PRIMARY KEY)").await;
+    peer.register_sql(store, source).expect("register source");
+    restored
+        .register_sql(store, target.clone())
+        .expect("register target");
+    let peer = peer.bind(Direct).await.expect("bind peer");
+    let restored = restored.bind(Direct).await.expect("bind restored client");
+    let key = restored.trust().public_key();
+    let (initiator, responder) = if key < peer.trust().public_key() {
+        (&restored, &peer)
+    } else {
+        (&peer, &restored)
+    };
+    let address = loopback(responder);
+    assert!(initiator.synchronize(address.clone(), store).await.is_err());
+    target
+        .client()
+        .translate_and_execute("SELECT * FROM items", &SqlTranslator)
+        .await
+        .expect_err("no history before approval");
+    peer.trust().approve(key).expect("approve new key");
+    initiator
+        .synchronize(address, store)
+        .await
+        .expect("sync without Storage");
+    execute(&target, "SELECT * FROM items").await;
+    peer.close().await.expect("close peer");
+    restored.close().await.expect("close restored client");
+}

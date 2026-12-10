@@ -16,8 +16,8 @@ on the other Peer. The invitation does not start discovery or carry credentials.
 ## Native Iroh
 
 Enable `native` to create or reopen `NativeChainTrust` in a dedicated local
-directory. It persists only public identity, a credential reference, and the
-local ACL. Pass the application's platform `SecretStore`; use the unlocked
+directory. It persists public identity, a credential reference, the local ACL,
+and a client backup ID and revision. Pass the application's platform `SecretStore`; use the unlocked
 `default` collection on Linux Secret Service unless the application has its own.
 Missing or mismatched keys fail closed. Explicit recovery creates a new key and
 keeps the local ACL. Remote Peers must approve the new key and can revoke the old
@@ -108,7 +108,35 @@ The filesystem adapter reuses the bounded Iroh implementation from Storage,
 now in `file_system::iroh_transport`. Storage keeps its existing framing and
 admission. Chain uses authenticated streams restricted to one plane; the
 filesystem facade owns snapshot reconciliation and staged content publication.
-No existing SQL, Storage, filesystem persistence, or ChainTrust format changes.
+The filesystem adapter does not change existing SQL, Storage, or filesystem persistence formats.
+
+## Optional ChainTrust backup
+
+Direct admission reads only local trust. Backup is a separate, explicit action.
+Use `backup_checkpoint` to retain the client backup ID and latest local revision
+outside the Service Node. Use `seal_backup` with a dedicated, random 32-byte
+recovery key. Keep that key outside Storage. Do not use a vault password or an
+Account Encryption Key. The format uses AES-256-GCM with a random nonce and
+an authenticated format domain. The sealed snapshot contains the selected
+client ID, Chain UUID, protocol, Endpoint public key, independent ACL (including
+revocations), and revision. It does not contain credential references, private
+keys, or vault data. The sealed payload limit is 60 KiB.
+
+Authenticate and explicitly consent before sending the sealed bytes to Storage.
+The [Application SDK adapter](../../packages/sdk/README.md#optional-chaintrust-backup)
+uses existing authenticated SQL operations. Keep the returned database ID with
+recovery metadata. Restore with `NativeChainTrust::restore_backup`, the trusted
+client ID, and the latest retained revision floor. It verifies the snapshot
+before writing trust, rejects obsolete revisions below that floor, and only
+writes into an empty trust directory. It never compares server timestamps or
+combines ACLs. A Service Node can delete or withhold a newer backup. If no floor
+was retained, older valid backups can be indistinguishable from current ones.
+Do not use multiple writers for the same backup ID: a revision floor cannot
+distinguish copies from divergent histories with the same revision.
+
+Restore always creates a new Endpoint key. Each desired Peer must approve it
+independently before they can exchange data; revoke the old key separately when
+needed. Direct sync never checks Storage or falls back to it after failure.
 
 ## Validated SQL on caller-supplied channels
 
@@ -200,8 +228,9 @@ publication. Do not use it to restore a vault or merge independently created
 vaults. Native Iroh has separate-process Linux loopback coverage. Other platforms,
 WAN, and NAT traversal are not qualified.
 
-Native ChainTrust, invitation JSON, and the native Iroh ALPN start at v1, with no
-migration or downgrade. Existing controlled Chain admission and SQL history
-wire and data formats are unchanged. Native KV uses a separate v1 ALPN and the
-existing KV database and history formats. No migration or fallback is needed.
+Native local ChainTrust is v2; v1 trust directories are rejected without
+migration. Use a new directory and re-pair development Peers. The backup
+format starts at v1. Invitation JSON, native Iroh ALPNs, controlled Chain
+admission, and SQL history wire and data formats are unchanged. Native KV
+retains its separate v1 ALPN and existing KV database and history formats.
 No existing Installation state is imported.

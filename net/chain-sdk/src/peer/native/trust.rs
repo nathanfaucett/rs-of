@@ -20,17 +20,22 @@ use crate::admission::{endpoint_key_from_seed, verifying_key};
 use crate::peer::pairing::check_invitation;
 use crate::{ChainError, ChainPeer, EndpointPublicKey, PairingInvitation};
 
+#[path = "backup.rs"]
+mod backup;
+
 #[path = "runtime.rs"]
 mod runtime;
 use runtime::RegisteredFilesystem;
 pub use runtime::{FilesystemRegistration, NativeChainPeer};
 
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     version: u8,
+    client: Uuid,
+    revision: u64,
     chain: Uuid,
     protocol: String,
     endpoint: EndpointId,
@@ -56,6 +61,13 @@ impl TrustFile {
             path: root.join("chain-trust.json"),
             _lock: lock,
         })
+    }
+
+    fn require_empty(&self) -> Result<(), NativeChainError> {
+        match self.path.symlink_metadata() {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            _ => Err(NativeChainError::TrustUnavailable),
+        }
     }
 
     fn load(&self) -> Result<Record, NativeChainError> {
@@ -118,13 +130,12 @@ impl NativeChainTrust {
         protocol: &str,
     ) -> Result<Self, NativeChainError> {
         let file = TrustFile::lock(root)?;
-        match file.path.symlink_metadata() {
-            Err(error) if error.kind() == ErrorKind::NotFound => (),
-            _ => return Err(NativeChainError::TrustUnavailable),
-        }
+        file.require_empty()?;
         let seed = new_seed()?;
         let record = Record {
             version: FORMAT,
+            client: Uuid::new_v4(),
+            revision: 1,
             chain,
             protocol: protocol.into(),
             endpoint: SecretKey::from_bytes(&seed).public(),
@@ -160,6 +171,7 @@ impl NativeChainTrust {
         let file = TrustFile::lock(root)?;
         let mut record = file.load()?;
         let seed = new_seed()?;
+        record.revision = next_revision(record.revision)?;
         record.endpoint = SecretKey::from_bytes(&seed).public();
         record.key_reference = Uuid::new_v4();
         Self::save_identity(file, record, secrets, &seed)
@@ -294,11 +306,14 @@ impl NativeChainTrust {
             return Err(ChainError::Denied.into());
         }
         let mut record = self.record.lock().expect("trust lock");
-        let previous = record.acl.insert(key, active);
+        let previous = record.acl.get(&key).copied();
         if previous == Some(active) {
             return self.file.sync_directory();
         }
+        record.revision = next_revision(record.revision)?;
+        record.acl.insert(key, active);
         if let Err(error) = self.file.replace(&record) {
+            record.revision -= 1;
             if let Some(previous) = previous {
                 record.acl.insert(key, previous);
             } else {
@@ -326,4 +341,10 @@ fn new_seed() -> Result<Zeroizing<[u8; 32]>, ChainError> {
 
 fn unavailable<E>(_error: E) -> NativeChainError {
     NativeChainError::TrustUnavailable
+}
+
+fn next_revision(revision: u64) -> Result<u64, NativeChainError> {
+    revision
+        .checked_add(1)
+        .ok_or(NativeChainError::TrustUnavailable)
 }

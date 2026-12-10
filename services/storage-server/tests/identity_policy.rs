@@ -341,10 +341,72 @@ async fn initializing_creation_key_is_unavailable_only_in_the_owner_namespace() 
         ensure().await.expect("resume initialization").status(),
         StatusCode::OK
     );
-    assert_eq!(
-        lookup("owner").await.expect("initialized key").status(),
-        StatusCode::OK
-    );
+    let resource = lookup("owner").await.expect("read owner resource");
+    assert_eq!(resource.status(), StatusCode::OK);
+    let resource: serde_json::Value = serde_json::from_slice(
+        &to_bytes(resource.into_body(), 4096)
+            .await
+            .expect("resource body"),
+    )
+    .expect("decode resource");
+    let id = resource["id"].as_str().expect("database ID");
+    assert_backup_slot_is_owner_scoped(&app, id).await;
     drop(app);
     fs::remove_dir_all(root).expect("remove isolated data");
+}
+
+async fn assert_backup_slot_is_owner_scoped(app: &Router, id: &str) {
+    let slot = serde_json::json!({"type": "text", "value": "01890f4e-7c00-7000-8000-000000000001"});
+    let sql = |token, statements| {
+        app.clone().oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/storage/databases/{id}/sql"))
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"statements": statements}).to_string(),
+                ))
+                .expect("SQL request"),
+        )
+    };
+    for byte in [7, 42] {
+        let written = sql("owner", serde_json::json!([
+            {"sql": "CREATE TABLE IF NOT EXISTS chain_trust_backup (id TEXT PRIMARY KEY, sealed BLOB NOT NULL)", "params": []},
+            {"sql": "INSERT INTO chain_trust_backup (id, sealed) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET sealed = EXCLUDED.sealed",
+             "params": [slot, {"type": "blob", "value": [byte]}]},
+        ])).await.expect("write sealed bytes");
+        let status = written.status();
+        let body = to_bytes(written.into_body(), 4096)
+            .await
+            .expect("write response body");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "write {byte}: {}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+    let read = serde_json::json!([
+        {"sql": "SELECT sealed FROM chain_trust_backup WHERE id = $1", "params": [slot]},
+    ]);
+    let stored = sql("owner", read.clone()).await.expect("read sealed bytes");
+    assert_eq!(stored.status(), StatusCode::OK);
+    let stored: serde_json::Value = serde_json::from_slice(
+        &to_bytes(stored.into_body(), 4096)
+            .await
+            .expect("SQL response body"),
+    )
+    .expect("decode SQL response");
+    assert_eq!(
+        stored["results"][0]["rows"],
+        serde_json::json!([[{"type": "blob", "value": [42]}]])
+    );
+    assert_eq!(
+        sql("other", read)
+            .await
+            .expect("cross-namespace read")
+            .status(),
+        StatusCode::NOT_FOUND
+    );
 }
