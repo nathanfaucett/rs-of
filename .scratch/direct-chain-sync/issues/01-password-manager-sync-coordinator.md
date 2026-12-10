@@ -21,3 +21,9 @@
 - Focused Chromium: 16 passed (auth/session and vault commit suites). Full Password Manager Chromium suite: 133 passed with `--maxWorkers=2`; an initial default-worker run timed out in an unchanged wrong-password test. Production build and offline Chromium acceptance: 3 passed. Package lint passed.
 - Package type check is blocked by five errors in unchanged `vite.config.ts` (environment access and manifest field types) and `NewItemMenu.svelte` (possibly undefined trigger).
 - Real-backend Chromium `test:sync` built `unified-server` and reached Node setup, but stopped before sign-in or encrypted exchange. The unchanged IdP `PrivateKeyKeyringRepo::load` panicked at `private_key_keyring_repo.rs:92`: unified setup uses the `Local` backend, but `load` requires `Keyring`. Stopped the run after the Node exited. Signed-in lifecycle is verified with the SDK test double only; real Storage sync is not qualified by this ticket.
+
+### Acceptance follow-up
+
+- The existing IdP persistence test reproduced the setup panic before the fix and passed after it. The repository now sends load, store, and delete to the selected backend. Keyring-only provider tests and focused Clippy passed. No persisted format, API, or wire change.
+- The unchanged real-backend Chromium scenario passed against a fresh unified Node: encrypted upload and edit, sign-out, clean-profile restore, and offline history merge. Built the backend separately and ran the existing Playwright config directly after the wrapper timed out rebuilding. Frontend preparation regenerated the SQL WASM lockfile locally; that unrelated generated change is not committed.
+- The current Password Manager unit suite is not qualified: two workers failed the empty-store test; one worker failed the restored folder order assertion. Each run passed 132 of 133 tests. Both affected files passed in isolation (11 tests). The combined acceptance item remains open.
