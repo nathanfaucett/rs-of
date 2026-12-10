@@ -1,7 +1,9 @@
 use std::{
     pin::Pin,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
+    fmt::Debug,
+    net::IpAddr,
+    time::{Duration, Instant, SystemTime},
 };
 
 use of_idp_client::apis::configuration::Configuration;
@@ -30,6 +32,12 @@ pub struct IdpClient {
     backend: IdpBackend,
 }
 
+impl std::fmt::Debug for IdpClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdpClient").finish()
+    }
+}
+
 type InspectToken = Arc<
     dyn Fn(
             String,
@@ -52,7 +60,7 @@ struct HttpIdpClient {
     issuer: String,
     audience: String,
     client: Client,
-    cached_token: std::sync::Arc<Mutex<Option<CachedToken>>>,
+    cached_token: Arc<Mutex<Option<CachedToken>>>,
 }
 
 struct CachedToken {
@@ -61,12 +69,18 @@ struct CachedToken {
 }
 
 impl IdpClient {
+    #[must_use]
     pub fn with_http_client(mut self, client: Client) -> Self {
         if let IdpBackend::Http(http) = &mut self.backend {
             http.client = client;
         }
         self
     }
+    /// Creates a new HTTP-backed `IdP` client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the client ID, secret, or audience is empty, or if the URLs are invalid.
     pub fn new(
         base_url: &str,
         client_id: &str,
@@ -89,7 +103,7 @@ impl IdpClient {
             .timeout(Duration::from_secs(10))
             .redirect(Policy::none())
             .build()
-            .map_err(|_| "could not create IdP HTTP client".to_owned())?;
+            .map_err(|e| format!("could not create IdP HTTP client: {e}"))?;
         Ok(Self {
             backend: IdpBackend::Http(HttpIdpClient {
                 base_url,
@@ -103,7 +117,7 @@ impl IdpClient {
         })
     }
 
-    /// The callback must read current local IdP authority without writing on every invocation.
+    /// The callback must read current local `IdP` authority without writing on every invocation.
     pub fn local<F, U>(inspect: F) -> Self
     where
         F: Fn(String) -> U + Send + Sync + 'static,
@@ -116,6 +130,11 @@ impl IdpClient {
         }
     }
 
+    /// Inspects the current identity using the configured `IdP` backend.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the `IdP` rejects the token or is unavailable.
     pub async fn introspect(
         &self,
         token: &str,
@@ -123,11 +142,11 @@ impl IdpClient {
         self.inspect_identity(token).await
     }
 
-    /// Inspects the IdP identity only. The caller must separately authorize Device and Resource access.
+    /// Inspects the `IdP` identity only. The caller must separately authorize Device and Resource access.
     ///
     /// # Errors
     ///
-    /// Returns an error when the IdP rejects the token or is unavailable.
+    /// Returns an error when the `IdP` rejects the token or is unavailable.
     pub async fn inspect_identity(
         &self,
         token: &str,
@@ -165,19 +184,22 @@ impl HttpIdpClient {
     }
 
     async fn service_access_token(&self, renew: bool) -> Result<String, String> {
-        if let Some(token) = self
-            .cached_token
-            .lock()
-            .map_err(|_| "IdP service token cache is unavailable".to_owned())?
-            .as_ref()
-            .filter(|token| {
-                token
-                    .valid_until
-                    .duration_since(SystemTime::now())
-                    .is_ok_and(|remaining| remaining > RENEWAL_MARGIN)
-            })
-            .map(|token| token.value.clone())
-        {
+        let cached_token_value = {
+            let cached = self
+                .cached_token
+                .lock()
+                .map_err(|e| format!("IdP service token cache is unavailable: {e}"))?;
+            cached
+                .as_ref()
+                .filter(|token| {
+                    token
+                        .valid_until
+                        .duration_since(SystemTime::now())
+                        .is_ok_and(|remaining| remaining > RENEWAL_MARGIN)
+                })
+                .map(|token| token.value.clone())
+        };
+        if let Some(token) = cached_token_value {
             return Ok(token);
         }
         if !renew {
@@ -197,13 +219,11 @@ impl HttpIdpClient {
             },
         )
         .await
-        .map_err(|_| {
-            "IdP token endpoint is unavailable or rejected the Storage service client".to_owned()
-        })?;
+        .map_err(|e| format!("IdP token endpoint is unavailable or rejected the Storage service client: {e}"))?;
         let token: TokenResponse = serde_json::from_value(
-            serde_json::to_value(response).map_err(|_| "invalid IdP token response".to_owned())?,
+            serde_json::to_value(response).map_err(|e| format!("invalid IdP token response: {e}"))?,
         )
-        .map_err(|_| "invalid IdP token response".to_owned())?;
+        .map_err(|e| format!("invalid IdP token response: {e}"))?;
         if token.token_type != TokenType::Bearer
             || token.issuer.as_deref() != Some(self.issuer.as_str())
             || !token.scope.as_deref().is_some_and(|scope| {
@@ -225,7 +245,7 @@ impl HttpIdpClient {
         *self
             .cached_token
             .lock()
-            .map_err(|_| "IdP service token cache is unavailable".to_owned())? =
+            .map_err(|e| format!("IdP service token cache is unavailable: {e}"))? =
             Some(CachedToken {
                 value: value.clone(),
                 valid_until,
@@ -238,11 +258,11 @@ impl HttpIdpClient {
         token: &str,
         renew: bool,
     ) -> Result<IntrospectionResponse, IdpIntrospectionError> {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let caller_token = self
             .service_access_token(renew)
             .await
-            .map_err(|_| IdpIntrospectionError::ServiceUnavailable)?;
+            .map_err(|e| { log::debug!("service_access_token error: {e}"); IdpIntrospectionError::ServiceUnavailable })?;
         log::debug!(
             "Storage authentication phase=service-token elapsed_ms={}",
             started.elapsed().as_millis()
@@ -266,9 +286,9 @@ impl HttpIdpClient {
         })?;
         let response: IntrospectionResponse = serde_json::from_value(
             serde_json::to_value(response)
-                .map_err(|_| IdpIntrospectionError::ServiceUnavailable)?,
+                .map_err(|e| { log::debug!("serde_json to_value error: {e}"); IdpIntrospectionError::ServiceUnavailable })?,
         )
-        .map_err(|_| IdpIntrospectionError::ServiceUnavailable)?;
+        .map_err(|e| { log::debug!("serde_json from_value error: {e}"); IdpIntrospectionError::ServiceUnavailable })?;
         log::debug!(
             "Storage authentication phase=introspection elapsed_ms={}",
             started.elapsed().as_millis()
@@ -278,7 +298,7 @@ impl HttpIdpClient {
 }
 
 fn validate_http_url(value: &str, description: &str) -> Result<Url, String> {
-    let url = Url::parse(value).map_err(|_| format!("invalid {description}"))?;
+    let url = Url::parse(value).map_err(|e| format!("invalid {description}: {e}"))?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host().is_none()
         || url.query().is_some()
@@ -298,7 +318,7 @@ fn is_loopback(url: &Url) -> bool {
     };
     host.eq_ignore_ascii_case("localhost")
         || host
-            .parse::<std::net::IpAddr>()
+            .parse::<IpAddr>()
             .is_ok_and(|address| address.is_loopback())
 }
 
