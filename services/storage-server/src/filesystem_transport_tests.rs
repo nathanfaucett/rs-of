@@ -764,11 +764,11 @@ async fn shutdown_during_live_multichunk_file_read_closes_stream() {
                     if pause_flag.load(Ordering::SeqCst)
                         && check_count.fetch_add(1, Ordering::SeqCst) == 3
                     {
-                        if let Some(signal) = pause_signal
+                        let signal = pause_signal
                             .lock()
                             .expect("pause signal lock poisoned")
-                            .take()
-                        {
+                            .take();
+                        if let Some(signal) = signal {
                             let _ = signal.send(());
                         }
                         core::future::pending::<()>().await;

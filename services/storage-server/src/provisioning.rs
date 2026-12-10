@@ -87,7 +87,7 @@ mod tests {
             fs::remove_dir(root.join("filesystems")).expect("remove filesystem fixture");
             std::os::unix::fs::symlink(root.join("databases"), root.join("filesystems"))
                 .expect("symlink child");
-            assert!(config.require_provisioned_storage().is_err())
+            assert!(config.require_provisioned_storage().is_err());
         };
         fs::remove_dir_all(root).expect("remove storage fixture");
     }

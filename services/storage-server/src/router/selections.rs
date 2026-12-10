@@ -353,5 +353,7 @@ fn scope(
 fn unix_time_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs().min(i64::MAX as u64) as i64)
+        .map_or(0, |duration| {
+            duration.as_secs().min(i64::MAX as u64).try_into().unwrap_or(i64::MAX)
+        })
 }

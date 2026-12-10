@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use device_service::DeviceRepo;
 use idp_service::oauth2::node_signer::NodeSignerBinding;
 use idp_service::repo::client_repo::ClientRepo;
 use iroh::SecretKey;
@@ -148,7 +149,6 @@ pub async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
         .await
         .expect("device schema");
     let devices = device_service::ofdb::DbDeviceRepo::new(management.client());
-    use device_service::DeviceRepo;
     let device = devices
         .create(
             owner.to_string(),
@@ -250,6 +250,10 @@ pub async fn user_token_with_details(
 
 pub struct TestStore(std::sync::Arc<keyring_core::mock::Store>);
 impl TestStore {
+    #[allow(
+        clippy::new_ret_no_self,
+        reason = "Test helper returns CredentialStore, not Self"
+    )]
     pub(crate) fn new() -> Arc<keyring_core::CredentialStore> {
         Arc::new(Self(
             keyring_core::mock::Store::new().expect("test keyring"),

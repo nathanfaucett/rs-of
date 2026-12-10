@@ -127,7 +127,7 @@ fn private_permissions(metadata: &fs::Metadata) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o077 == 0 {
+        if metadata.permissions().mode().trailing_zeros() >= 6 {
             return Ok(());
         }
         Err(invalid(
@@ -144,7 +144,15 @@ fn private_permissions(metadata: &fs::Metadata) -> io::Result<()> {
     }
 }
 
-const fn require_unix_provisioning() -> io::Result<()> {
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "cfg-dependent return prevents const"
+)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "cfg-dependent error return required"
+)]
+fn require_unix_provisioning() -> io::Result<()> {
     #[cfg(unix)]
     {
         Ok(())

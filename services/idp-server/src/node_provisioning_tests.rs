@@ -62,7 +62,11 @@ struct StorePause {
 }
 
 impl PrivateKeyRepo for Secrets {
-    fn load(&self, namespace: &str, path: &DerivationPath) -> RepoResult<Option<DerivedKey>> {
+    fn load(
+        &self,
+        namespace: &str,
+        derivation_path: &DerivationPath,
+    ) -> RepoResult<Option<DerivedKey>> {
         self.load_calls.fetch_add(1, Ordering::SeqCst);
         if self.fail_load.load(Ordering::SeqCst) {
             return Err(RepoError::InvalidInput(
@@ -73,11 +77,11 @@ impl PrivateKeyRepo for Secrets {
             .values
             .lock()
             .expect("secret map")
-            .get(&(namespace.into(), path.to_string()))
-            .map(|value| DerivedKey::from_xprv(value.clone(), path.clone()))
+            .get(&(namespace.into(), derivation_path.to_string()))
+            .map(|value| DerivedKey::from_xprv(value.clone(), derivation_path.clone()))
             .transpose()?)
     }
-    fn store(&self, namespace: &str, key: &DerivedKey) -> RepoResult<()> {
+    fn store(&self, namespace: &str, derived_key: &DerivedKey) -> RepoResult<()> {
         self.store_calls.fetch_add(1, Ordering::SeqCst);
         if self.fail.load(Ordering::SeqCst) {
             return Err(RepoError::InvalidInput(
@@ -96,8 +100,8 @@ impl PrivateKeyRepo for Secrets {
                 .expect("release paused store");
         }
         self.values.lock().expect("secret map").insert(
-            (namespace.into(), key.derivation_path().to_string()),
-            key.to_xprv_string().to_string(),
+            (namespace.into(), derived_key.derivation_path().to_string()),
+            derived_key.to_xprv_string().to_string(),
         );
         if self.interrupt_after_store.load(Ordering::SeqCst) {
             return Err(RepoError::InvalidInput(
@@ -106,7 +110,7 @@ impl PrivateKeyRepo for Secrets {
         }
         Ok(())
     }
-    fn delete(&self, namespace: &str, path: &DerivationPath) -> RepoResult<()> {
+    fn delete(&self, namespace: &str, derivation_path: &DerivationPath) -> RepoResult<()> {
         if self.fail_delete.load(Ordering::SeqCst) {
             return Err(RepoError::InvalidInput(
                 "injected secure-store deletion failure".into(),
@@ -118,7 +122,7 @@ impl PrivateKeyRepo for Secrets {
         self.values
             .lock()
             .expect("secret map")
-            .remove(&(namespace.into(), path.to_string()));
+            .remove(&(namespace.into(), derivation_path.to_string()));
         Ok(())
     }
 }
@@ -2324,8 +2328,9 @@ async fn infrastructure_client_first_ensure_validates_reused_application() {
                 created.expect_err("first ensure must reject a reused Application mismatch");
             assert!(error.to_string().contains("application conflicts"));
             owner
-                    .ensure_setup_infrastructure_client(registration)
-                    .await.unwrap_err();
+                .ensure_setup_infrastructure_client(registration)
+                .await
+                .unwrap_err();
         } else {
             let created = created.expect("matching reused Application permits fresh creation");
             let retried = owner
@@ -2615,8 +2620,9 @@ async fn operator_login_registration_retries_exactly_without_private_signer_mate
         .allowed_audiences
         .push("https://other.test".into());
     owner
-            .ensure_setup_public_login_client(conflicting)
-            .await.unwrap_err();
+        .ensure_setup_public_login_client(conflicting)
+        .await
+        .unwrap_err();
     assert!(secrets.values.lock().expect("secret map").is_empty());
     drop(owner);
     std::fs::remove_dir_all(root).expect("remove owner fixture");
@@ -2648,7 +2654,8 @@ async fn retained_signer_checks_both_host_acknowledgement_and_owner_preparation(
         .await
         .expect("ready inventory");
     owner
-            .prepare_retained_node_signer(&binding, true, None).unwrap_err();
+        .prepare_retained_node_signer(&binding, true, None)
+        .unwrap_err();
     assert_eq!(
         secrets.store_calls.load(Ordering::SeqCst),
         0,
@@ -2666,9 +2673,11 @@ async fn retained_signer_checks_both_host_acknowledgement_and_owner_preparation(
     let mut substituted = public.clone();
     substituted.kid = Id::now_v7().to_string();
     owner
-            .prepare_retained_node_signer(&binding, true, Some(&substituted)).unwrap_err();
+        .prepare_retained_node_signer(&binding, true, Some(&substituted))
+        .unwrap_err();
     owner
-            .prepare_retained_node_signer(&binding, false, Some(&public)).unwrap_err();
+        .prepare_retained_node_signer(&binding, false, Some(&public))
+        .unwrap_err();
     owner
         .ensure_initial_user(user, "admin", "initial-password")
         .await
@@ -2719,23 +2728,20 @@ fn retained_binding_rejects_configuration_and_endpoint_substitution() {
         serde_json::to_value(&binding).expect("expected binding")
     );
     config
-            .retained_node_signer_binding(binding.member_id, binding.key_id, None).unwrap_err();
+        .retained_node_signer_binding(binding.member_id, binding.key_id, None)
+        .unwrap_err();
     config
-            .retained_node_signer_binding(
-                binding.member_id,
-                Id::now_v7(),
-                Some(&binding.endpoint_id)
-            ).unwrap_err();
+        .retained_node_signer_binding(binding.member_id, Id::now_v7(), Some(&binding.endpoint_id))
+        .unwrap_err();
     let other = iroh::SecretKey::generate().public().to_string();
     config
-            .retained_node_signer_binding(binding.member_id, binding.key_id, Some(&other)).unwrap_err();
+        .retained_node_signer_binding(binding.member_id, binding.key_id, Some(&other))
+        .unwrap_err();
     config.oauth2.local_signer = None;
     config
-            .retained_node_signer_binding(
-                binding.member_id,
-                binding.key_id,
-                Some("invalid-endpoint")
-            ).unwrap_err();
+        .retained_node_signer_binding(binding.member_id, binding.key_id, Some("invalid-endpoint"))
+        .unwrap_err();
     config
-            .retained_node_signer_binding(Id::nil(), binding.key_id, Some(&binding.endpoint_id)).unwrap_err();
+        .retained_node_signer_binding(Id::nil(), binding.key_id, Some(&binding.endpoint_id))
+        .unwrap_err();
 }

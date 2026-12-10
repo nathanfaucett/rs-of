@@ -39,10 +39,12 @@ impl Gate {
         self.resume.notified().await;
     }
 
+    #[allow(dead_code, reason = "Test support method may be used in future tests")]
     pub async fn reached(&self) {
         self.reached.notified().await;
     }
 
+    #[allow(dead_code, reason = "Test support method may be used in future tests")]
     pub fn release(&self) {
         self.resume.notify_one();
     }

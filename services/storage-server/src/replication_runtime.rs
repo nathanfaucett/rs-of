@@ -95,6 +95,7 @@ impl Drop for Jobs {
 }
 
 impl StorageReplicationRuntime {
+    #[allow(clippy::needless_pass_by_value, reason = "Only child_token() is used")]
     pub fn start(
         server: Server,
         authorizer: LocalReplicationAuthorizer,

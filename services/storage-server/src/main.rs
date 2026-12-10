@@ -1,4 +1,8 @@
+#![allow(clippy::absolute_paths, reason = "std::io::Result in main signature")]
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    storage_server::cli::run().await
+    use storage_server::cli::run;
+
+    run().await
 }

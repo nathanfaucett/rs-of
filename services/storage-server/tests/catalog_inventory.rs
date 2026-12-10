@@ -1,4 +1,16 @@
 #![cfg(feature = "network")]
+#![allow(
+    clippy::absolute_paths,
+    reason = "Test code uses std and external crates directly"
+)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "Integration tests are single scenarios"
+)]
+#![allow(
+    clippy::clone_on_ref_ptr,
+    reason = "Explicit clones in tests clarify ownership"
+)]
 
 use std::{collections::HashMap, env, fs, sync::Arc};
 

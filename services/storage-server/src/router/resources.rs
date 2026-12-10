@@ -813,12 +813,14 @@ pub async fn delete_file_system(
     }
 }
 
+
 fn unix_time_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs().min(i64::MAX as u64) as i64)
+        .map_or(0, |duration| {
+            duration.as_secs().min(i64::MAX as u64).try_into().unwrap_or(i64::MAX)
+        })
 }
-
 fn file_system_response(resource: FileSystemResource) -> FileSystemResourceResponse {
     FileSystemResourceResponse {
         id: resource.id.as_uuid().to_string(),
@@ -835,6 +837,7 @@ mod tests {
     use tower::ServiceExt;
 
     #[derive(Clone)]
+    #[allow(dead_code, reason = "Test type used in trait impl")]
     struct TestNamespace {
         user_sub: String,
         application_id: Id,

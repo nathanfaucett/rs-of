@@ -1,6 +1,8 @@
-use std::{io, net::SocketAddr, path::PathBuf};
+use std::{fs, io, net::SocketAddr, path::PathBuf};
 
 use clap::Parser;
+use idp_service::ofdb::up;
+use tokio::signal::ctrl_c;
 
 #[derive(Parser)]
 struct Args {
@@ -21,8 +23,8 @@ async fn main() -> io::Result<()> {
     let args = Args::parse();
     let (identity, client_ca) = match (&args.certificate, &args.private_key, &args.client_ca) {
         (Some(certificate), Some(key), Some(ca)) => (
-            Some((std::fs::read(certificate)?, std::fs::read(key)?)),
-            Some(std::fs::read(ca)?),
+            Some((fs::read(certificate)?, fs::read(key)?)),
+            Some(fs::read(ca)?),
         ),
         (None, None, None) if args.listen.ip().is_loopback() => (None, None),
         _ => {
@@ -33,12 +35,10 @@ async fn main() -> io::Result<()> {
         }
     };
     let database = ofdb_sql::Database::open(&args.database).map_err(io::Error::other)?;
-    idp_service::ofdb::up(&database.client())
-        .await
-        .map_err(io::Error::other)?;
+    up(&database.client()).await.map_err(io::Error::other)?;
     database
         .serve_tcp_with_mtls(args.listen, identity, client_ca, async {
-            if let Err(error) = tokio::signal::ctrl_c().await {
+            if let Err(error) = ctrl_c().await {
                 eprintln!("shutdown signal: {error}");
             }
         })

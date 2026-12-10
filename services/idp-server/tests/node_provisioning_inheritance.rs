@@ -1,4 +1,13 @@
 #![cfg(target_os = "linux")]
+#![allow(
+    clippy::too_many_lines,
+    reason = "Integration test is a single scenario"
+)]
+#![allow(
+    clippy::absolute_paths,
+    reason = "Test uses std::env and std::fs directly"
+)]
+#![allow(unsafe_op_in_unsafe_fn, reason = "pre_exec requires unsafe")]
 
 use std::{
     collections::HashMap,
@@ -22,6 +31,7 @@ use idp_service::{
 };
 use key::derived_key::DerivedKey;
 use of_model::id::Id;
+use std::{env, fs};
 
 #[derive(Clone, Default)]
 struct Secrets {
@@ -36,17 +46,21 @@ struct StorePause {
 }
 
 impl PrivateKeyRepo for Secrets {
-    fn load(&self, namespace: &str, path: &DerivationPath) -> RepoResult<Option<DerivedKey>> {
+    fn load(
+        &self,
+        namespace: &str,
+        derivation_path: &DerivationPath,
+    ) -> RepoResult<Option<DerivedKey>> {
         Ok(self
             .values
             .lock()
             .expect("secret map")
-            .get(&(namespace.into(), path.to_string()))
-            .map(|value| DerivedKey::from_xprv(value.clone(), path.clone()))
+            .get(&(namespace.into(), derivation_path.to_string()))
+            .map(|value| DerivedKey::from_xprv(value.clone(), derivation_path.clone()))
             .transpose()?)
     }
 
-    fn store(&self, namespace: &str, key: &DerivedKey) -> RepoResult<()> {
+    fn store(&self, namespace: &str, derived_key: &DerivedKey) -> RepoResult<()> {
         self.store_calls.fetch_add(1, Ordering::SeqCst);
         let pause = self.pause_store.lock().expect("store pause").take();
         if let Some(pause) = pause {
@@ -57,24 +71,24 @@ impl PrivateKeyRepo for Secrets {
                 .expect("release paused store");
         }
         self.values.lock().expect("secret map").insert(
-            (namespace.into(), key.derivation_path().to_string()),
-            key.to_xprv_string().to_string(),
+            (namespace.into(), derived_key.derivation_path().to_string()),
+            derived_key.to_xprv_string().to_string(),
         );
         Ok(())
     }
 
-    fn delete(&self, namespace: &str, path: &DerivationPath) -> RepoResult<()> {
+    fn delete(&self, namespace: &str, derivation_path: &DerivationPath) -> RepoResult<()> {
         self.values
             .lock()
             .expect("secret map")
-            .remove(&(namespace.into(), path.to_string()));
+            .remove(&(namespace.into(), derivation_path.to_string()));
         Ok(())
     }
 }
 
 #[tokio::test]
 async fn completed_signer_operation_releases_lock_before_inheriting_child_exec() {
-    let root = std::env::temp_dir().join(format!("inventory-inherited-lock-{}", Id::now_v7()));
+    let root = env::temp_dir().join(format!("inventory-inherited-lock-{}", Id::now_v7()));
     let config = AppConfig {
         data_dir: root.to_string_lossy().into_owned(),
         ..AppConfig::default()
@@ -110,13 +124,14 @@ async fn completed_signer_operation_releases_lock_before_inheriting_child_exec()
             .set_write_timeout(Some(Duration::from_secs(10)))
             .expect("bounded gate write");
     }
-    let mut command = Command::new(std::env::current_exe().expect("test executable"));
+    let mut command = Command::new(env::current_exe().expect("test executable"));
     command
         .arg("--list")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     // Only stack buffers and async-signal-safe socket IO run after fork; timeouts are set above.
+    // SAFETY: pre_exec runs after fork in child process; only async-signal-safe operations used.
     unsafe {
         command.pre_exec(move || {
             if inherited_gate.write(&[1])? != 1 {
@@ -169,7 +184,7 @@ async fn completed_signer_operation_releases_lock_before_inheriting_child_exec()
     let child = child.join();
     let after_exec = owner.verify_prepared_node_signer(&binding);
     drop(owner);
-    std::fs::remove_dir_all(root).expect("remove owned fixture");
+    fs::remove_dir_all(root).expect("remove owned fixture");
 
     inherited.expect("child inherited the held lock before exec");
     assert_eq!(entered, [1]);

@@ -143,13 +143,13 @@ mod tests {
         let lower_outbound = lower.outbound(ids[1], &resource).await;
         let session = higher.session(ids[0], &resource);
         // Hold the exact outbound seam: serial acquired, token not yet published.
+        let higher_inbound = higher.inbound(ids[1], ids[0], &resource);
         let higher_outbound = SessionPermit {
-            _guard: session.serial.clone().lock_owned().await,
             session: session.clone(),
+            _guard: session.serial.clone().lock_owned().await,
             cancellation: CancellationToken::new(),
             outbound: true,
         };
-        let higher_inbound = higher.inbound(ids[1], ids[0], &resource);
         let lower_inbound = lower.inbound(ids[0], ids[1], &resource);
         tokio::pin!(higher_inbound, lower_inbound);
         poll_fn(|cx| {

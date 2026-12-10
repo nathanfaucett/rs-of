@@ -97,7 +97,10 @@ mod tests {
         assert_eq!(claims.sub, fixture.owner.to_string());
         assert_eq!(claims.client_id, "human-client");
         assert!(!application_id.is_nil());
-        control.validate_actor_token("invalid-token").await.unwrap_err();
+        control
+            .validate_actor_token("invalid-token")
+            .await
+            .unwrap_err();
         fixture
             .state
             .oauth2_service
@@ -114,7 +117,9 @@ mod tests {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("valid test clock")
-            .as_secs() as i64;
+            .as_secs()
+            .try_into()
+            .expect("timestamp fits in i64");
         let verified = verify_access_jwt(&jwks, &fixture.issuer, "idp-services", &token, now)
             .expect("verify using only the retained JWKS");
         assert_eq!(verified.application_id, application_id);

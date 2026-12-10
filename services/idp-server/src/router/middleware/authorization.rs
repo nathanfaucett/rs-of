@@ -92,9 +92,9 @@ async fn authorize_bearer_with_principal(
 
     Ok(StandardAuthorization {
         subject,
+        introspection_audiences: access.introspection_audiences,
         claims,
         application_id: access.application_id,
-        introspection_audiences: access.introspection_audiences,
     })
 }
 
@@ -124,9 +124,7 @@ fn authorization_from_header(
             Ok(&authorization_string[AUTHORIZATION_BEARER_PREFIX.len()..])
         }
         Err(e) => {
-            log::warn!(
-                "invalid authorization header cannot be parsed as string: {e}"
-            );
+            log::warn!("invalid authorization header cannot be parsed as string: {e}");
             Err(ErrorResponse::new(ErrorCode::NotAuthorized)
                 .with_description("invalid authorization header cannot be parsed as string"))
         }

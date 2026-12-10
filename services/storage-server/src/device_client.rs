@@ -480,7 +480,7 @@ mod tests {
                 .approved_device_endpoints()
                 .await
                 .expect("approved remote endpoint"),
-            [remote.clone()]
+            vec![remote.clone()]
         );
         for body in [
             serde_json::json!({"endpointIds": [remote.clone(), remote.clone()]}).to_string(),

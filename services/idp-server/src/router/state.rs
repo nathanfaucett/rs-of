@@ -61,11 +61,12 @@ impl RouterState {
         engine: ofdb_sql::Client,
         oauth2_service: Arc<NativeOAuth2Service>,
     ) -> Self {
+        let ui_base_uri = ui_base_uri.into();
         let api_base_uri = api_base_uri.into();
         Self {
-            ui_base_uri: ui_base_uri.into(),
-            service_audience: api_base_uri.clone(),
-            api_base_uri,
+            ui_base_uri,
+            api_base_uri: api_base_uri.clone(),
+            service_audience: api_base_uri,
             engine,
             oauth2_service,
             devices: None,
@@ -98,6 +99,7 @@ impl RouterState {
         self
     }
 
+    #[must_use]
     pub fn with_service_audience(mut self, audience: impl Into<String>) -> Self {
         self.service_audience = audience.into();
         self

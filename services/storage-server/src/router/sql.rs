@@ -80,6 +80,7 @@ pub(super) fn status(status: StatusCode) -> SqlError {
     (status, Json(DatabaseFailure { code }))
 }
 
+#[allow(clippy::needless_pass_by_value, reason = "Error is inspected for kind")]
 fn runtime_error(error: std::io::Error) -> SqlError {
     status(if error.kind() == std::io::ErrorKind::PermissionDenied {
         StatusCode::CONFLICT
@@ -188,6 +189,10 @@ fn bounded_statement(statement: &Statement) -> bool {
         (status = 503, description = "Content or authorization unavailable", body = DatabaseFailure)),
     security(("authorization" = [])),
     tag = "resources::sql")]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "Transaction guard held for entire operation"
+)]
 pub async fn execute_sql(
     State(state): State<ResourceState>,
     headers: HeaderMap,

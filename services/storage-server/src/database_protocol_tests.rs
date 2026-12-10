@@ -18,11 +18,13 @@ struct MemorySyncTransport {
 }
 impl SyncTransport for MemorySyncTransport {
     type Error = io::Error;
+    #[allow(clippy::unused_async_trait_impl, reason = "Trait requires async signature")]
     async fn receive(&mut self) -> io::Result<Vec<u8>> {
         self.incoming
             .pop_front()
             .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "no test frame"))
     }
+    #[allow(clippy::unused_async_trait_impl, reason = "Trait requires async signature")]
     async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
         self.outgoing.push(frame);
         Ok(())

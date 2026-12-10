@@ -56,6 +56,7 @@ pub async fn native_replication_challenge(
         challenges.remove(&oldest);
     }
     challenges.insert(challenge.clone(), now);
+    drop(challenges);
     Ok(Json(NativeReplicationChallengeResponse { challenge }))
 }
 

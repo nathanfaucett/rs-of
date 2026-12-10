@@ -16,8 +16,8 @@ pub async fn serve(
     shutdown: CancellationToken,
 ) -> io::Result<()> {
     let owner = loop {
-        if let Some(owner) = owners.borrow_and_update().clone() {
-            break owner;
+        if owners.borrow_and_update().is_some() {
+            break owners.borrow_and_update().as_ref().unwrap().clone();
         }
         tokio::select! {
             biased;

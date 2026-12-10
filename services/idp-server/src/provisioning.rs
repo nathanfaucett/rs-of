@@ -11,13 +11,11 @@ use idp_service::{
         DbApplicationRepo, DbClientRepo, DbIssuerKeyRepo, DbKeyRepo, DbOAuth2AuthorizationCodeRepo,
         DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo, up,
     },
-    repo::{
-        ApplicationRepo, ClientRepo, KeyService, PrivateKeyKeyringRepo, PrivateKeyRepo,
-    },
+    repo::{ApplicationRepo, ClientRepo, KeyService, PrivateKeyKeyringRepo, PrivateKeyRepo},
 };
 use of_model::id::Id;
-use of_model::idp::contract::client_credentials_grant_request::ClientCredentialsGrantRequest;
 use of_model::idp::contract::application_registration::ApplicationRegistration;
+use of_model::idp::contract::client_credentials_grant_request::ClientCredentialsGrantRequest;
 use of_model::idp::contract::client_registration::ClientRegistration;
 use of_model::idp::contract::error_response::ErrorResponse;
 use of_model::idp::contract::oauth2_client_auth::OAuth2ClientAuth;
@@ -30,9 +28,7 @@ use crate::{config::app_config::AppConfig, runtime::identity_client};
 pub async fn open_local_identity_database(directory: &Path) -> io::Result<Arc<Database>> {
     fs::create_dir_all(directory)?;
     let engine = Arc::new(Database::open(directory.join("idp.redb")).map_err(io::Error::other)?);
-    up(&engine.client())
-        .await
-        .map_err(io::Error::other)?;
+    up(&engine.client()).await.map_err(io::Error::other)?;
     Ok(engine)
 }
 
@@ -233,12 +229,11 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             expected.client_uri = Some(expected.application.uri.clone());
         }
         let mut current: ClientRegistration = client.into();
-        current.application =
-            ApplicationRegistration {
-                name: Some(application.name),
-                uri: application.uri,
-                description: application.description,
-            };
+        current.application = ApplicationRegistration {
+            name: Some(application.name),
+            uri: application.uri,
+            description: application.description,
+        };
         if current != expected {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -283,7 +278,7 @@ mod tests {
 
     use of_model::id::Id;
 
-    use crate::{config::app_config::AppConfig, runtime::identity_client};
+    use crate::config::app_config::AppConfig;
 
     #[tokio::test]
     async fn local_identity_open_initializes_schema_and_reset_preflight_never_replaces_it() {

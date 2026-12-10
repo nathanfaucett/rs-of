@@ -871,6 +871,7 @@ async fn write_frame(send: &mut SendStream, frame: &[u8]) -> Result<(), Error> {
     send.flush().await.map_err(Error::other)
 }
 
+#[allow(clippy::needless_pass_by_value, reason = "Error is used in format string")]
 fn service_error(error: FileServiceError) -> Error {
     Error::other(format!("remote file service error: {error:?}"))
 }
@@ -1023,11 +1024,11 @@ mod authorization_tests {
                 if check_count.fetch_add(1, Ordering::SeqCst) == 0 {
                     true
                 } else {
-                    if let Some(sender) = second_check_tx
+                    let sender = second_check_tx
                         .lock()
                         .expect("authorization signal lock poisoned")
-                        .take()
-                    {
+                        .take();
+                    if let Some(sender) = sender {
                         let _ = sender.send(());
                     }
                     core::future::pending::<bool>().await

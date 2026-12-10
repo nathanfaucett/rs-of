@@ -215,8 +215,8 @@ fn runtime_config(
     record: &Record,
 ) -> io::Result<AppConfig> {
     let mut config = config.clone();
-    config.api_public_uri = intent.idp.clone();
-    config.oauth2.issuer = intent.issuer.clone();
+    config.api_public_uri.clone_from(&intent.idp);
+    config.oauth2.issuer.clone_from(&intent.issuer);
     config.oauth2.local_signer = Some(binding(record)?);
     config.oauth2.trusted_issuer_jwks = None;
     config.service_audience = Some(intent.idp.clone());
@@ -370,7 +370,9 @@ async fn provision(
     runtime: &mut Option<IdpRuntime>,
     owners: &tokio::sync::watch::Sender<Option<Arc<ofdb_sql::Database>>>,
 ) -> io::Result<()> {
-    let mut record = if let Some(record) = control.read_record::<Record>()? { record } else {
+    let mut record = if let Some(record) = control.read_record::<Record>()? {
+        record
+    } else {
         let record = Record::new();
         control.write_record(&record)?;
         record
@@ -578,8 +580,7 @@ async fn provision(
             .await?,
         );
     }
-    control
-        .publish_serving(runtime.as_ref().expect("IdP runtime").router())?;
+    control.publish_serving(runtime.as_ref().expect("IdP runtime").router())?;
     log::debug!(
         "Independent setup owner=idp purpose=create phase=serving elapsed_ms={}",
         serving_at.elapsed().as_millis()

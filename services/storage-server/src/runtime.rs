@@ -363,19 +363,24 @@ fn build_runtime_inner(
     let databases = Arc::new(databases);
     let file_systems = endpoint
         .map(|endpoint| {
-            match shared_storage {
-                Some(storage) => ScopedFileSystemRuntime::with_shared(
-                    storage.clone(),
-                    replica_root,
-                    endpoint,
-                ),
-                None => ScopedFileSystemRuntime::new(
-                    data_dir.join("filesystems"),
-                    replica_root,
-                    endpoint,
-                ),
-            }
-            .map(Arc::new)
+            shared_storage
+                .map_or_else(
+                    || {
+                        ScopedFileSystemRuntime::new(
+                            data_dir.join("filesystems"),
+                            replica_root,
+                            endpoint,
+                        )
+                    },
+                    |storage| {
+                        ScopedFileSystemRuntime::with_shared(
+                            storage.clone(),
+                            replica_root,
+                            endpoint,
+                        )
+                    },
+                )
+                .map(Arc::new)
         })
         .transpose()
         .map_err(io::Error::other)?;

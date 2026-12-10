@@ -1,6 +1,4 @@
-use std::{
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use iroh::EndpointId;
 use iroh_chain::Server;
@@ -20,13 +18,14 @@ struct State {
 
 impl ReplicationAdmission {
     pub(crate) fn new(lifetime: CancellationToken) -> Self {
+        let child = lifetime.child_token();
         Self {
+            lifetime,
             state: Arc::new(Mutex::new(State {
                 generation: 0,
                 ready: true,
-                cancellation: lifetime.child_token(),
+                cancellation: child,
             })),
-            lifetime,
         }
     }
 

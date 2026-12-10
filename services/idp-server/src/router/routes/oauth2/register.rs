@@ -2,13 +2,16 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use of_model::{id::Id, idp::contract::{
-    client_registration::ClientRegistration,
-    client_type::ClientType,
-    error_code::ErrorCode,
-    error_response::ErrorResponse,
-    permission_evaluation::{IdentityAction, IdentityResource, PermissionTarget},
-}};
+use of_model::{
+    id::Id,
+    idp::contract::{
+        client_registration::ClientRegistration,
+        client_type::ClientType,
+        error_code::ErrorCode,
+        error_response::ErrorResponse,
+        permission_evaluation::{IdentityAction, IdentityResource, PermissionTarget},
+    },
+};
 
 use crate::router::{
     middleware::{
@@ -249,7 +252,7 @@ pub const fn client_target(
 #[cfg(test)]
 mod tests {
     use super::client_target;
-    use Id;
+    use of_model::id::Id;
     use of_model::idp::contract::permission_evaluation::IdentityAction;
     use of_model::idp::contract::permission_evaluation::PermissionEvaluationRequest;
     use of_model::idp::contract::permission_evaluation::PermissionSubject;
