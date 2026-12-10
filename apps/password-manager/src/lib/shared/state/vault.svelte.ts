@@ -30,6 +30,7 @@ let vaultListRefresh = 0;
 const commitListeners = new Set<() => void>();
 const vaultRetirementListeners = new Set<(vault: VaultHandleLike) => void>();
 let selector: Promise<void> | null = null;
+let vaultClose: Promise<void> | undefined;
 let commitDatabase: Awaited<ReturnType<typeof openSharedDatabase>> | undefined;
 let stopCommitListener: (() => void) | undefined;
 let initialization: Promise<void> | undefined;
@@ -113,10 +114,16 @@ async function saveLockSettings(settings: LockSettings): Promise<boolean> {
 async function retireVault() {
   const previous = vaultState;
   vaultState = { status: "loading" };
-  if (previous.status === "unlocked") {
-    previous.inactivity.stop();
-    retireVaultViews(previous.vault);
-    await previous.vault.close();
+  if (previous.status !== "unlocked") return vaultClose;
+
+  previous.inactivity.stop();
+  retireVaultViews(previous.vault);
+  const closing = previous.vault.close();
+  vaultClose = closing;
+  try {
+    await closing;
+  } finally {
+    if (vaultClose === closing) vaultClose = undefined;
   }
 }
 

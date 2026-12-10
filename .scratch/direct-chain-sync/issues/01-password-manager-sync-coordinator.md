@@ -6,10 +6,18 @@
 
 **Status:** ready-for-agent
 
-- [ ] Existing local-only, signed-in, sign-out, and offline behavior works through the coordinator without duplicate database attachments or background workers.
-- [ ] The coordinator attaches the same persistent SQL Database with the existing vault history policy and validation.
-- [ ] Existing local, connecting, syncing, synced, and error states retain their user-visible meaning.
-- [ ] Detach, sign-out, vault close, and login replacement complete in a defined order without late attachment or use-after-close races.
-- [ ] Signed-in synchronization remains active while a vault is locked, and local vault use remains available while offline.
+- [x] Existing local-only, signed-in, sign-out, and offline behavior works through the coordinator without duplicate database attachments or background workers.
+- [x] The coordinator attaches the same persistent SQL Database with the existing vault history policy and validation.
+- [x] Existing local, connecting, syncing, synced, and error states retain their user-visible meaning.
+- [x] Detach, sign-out, vault close, and login replacement complete in a defined order without late attachment or use-after-close races.
+- [x] Signed-in synchronization remains active while a vault is locked, and local vault use remains available while offline.
 - [ ] Current Password Manager unit and real-backend Chromium acceptance checks pass without a second synchronization workflow.
-- [ ] The coordinator exposes a documented composition point for direct sync without enabling that path or adding fallback behavior in this ticket.
+- [x] The coordinator exposes a documented composition point for direct sync without enabling that path or adding fallback behavior in this ticket.
+
+## Evidence and limits
+
+- Basis: `direct-chain-sync` at `c356b677`. Scope: Password Manager only; no new sync mode, fallback, data migration, or wire change.
+- Red/green: the replacement test reproduced two attachments during detach; the sign-out test reproduced completion before an in-progress vault close. Both pass with the coordinator and close tracking. Focused Chromium tests also cover delayed database open, detach retry with a live SQL handle, encrypted local data retention, locked-vault sync, and offline unlock.
+- Focused Chromium: 16 passed (auth/session and vault commit suites). Full Password Manager Chromium suite: 133 passed with `--maxWorkers=2`; an initial default-worker run timed out in an unchanged wrong-password test. Production build and offline Chromium acceptance: 3 passed. Package lint passed.
+- Package type check is blocked by five errors in unchanged `vite.config.ts` (environment access and manifest field types) and `NewItemMenu.svelte` (possibly undefined trigger).
+- Real-backend Chromium `test:sync` built `unified-server` and reached Node setup, but stopped before sign-in or encrypted exchange. The unchanged IdP `PrivateKeyKeyringRepo::load` panicked at `private_key_keyring_repo.rs:92`: unified setup uses the `Local` backend, but `load` requires `Keyring`. Stopped the run after the Node exited. Signed-in lifecycle is verified with the SDK test double only; real Storage sync is not qualified by this ticket.
