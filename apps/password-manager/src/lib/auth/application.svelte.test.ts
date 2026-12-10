@@ -1,5 +1,11 @@
 // @vitest-environment playwright
-import type { ApplicationSdk, ApplicationSyncStatus, Session } from "@ofsdk/sdk";
+import type {
+  ApplicationSdk,
+  ApplicationSyncStatus,
+  AttachSqlDatabaseOptions,
+  Session,
+} from "@ofsdk/sdk";
+import { Database } from "@ofsdk/sql";
 import { afterEach, expect, it, vi } from "vitest";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { clearStorage, secureNote } from "../../test/utils";
@@ -42,7 +48,7 @@ function createFakeSdk() {
     async signout() {
       publish("ended");
     },
-    attachSqlDatabase: vi.fn(() => {
+    attachSqlDatabase: vi.fn((_options: AttachSqlDatabaseOptions) => {
       const attachment = { detach: vi.fn(() => detach()) };
       attachments.push(attachment);
       return attachment;
@@ -257,6 +263,11 @@ it("retries a transient detach failure after locking and retaining local data", 
 
   expect(application.logoutError).toContain("Sign-out is incomplete");
   expect(sdk.attachments[0]?.detach).toHaveBeenCalledOnce();
+  const options = sdk.attachSqlDatabase.mock.calls[0]?.[0];
+  if (!options) throw new Error("Expected the SDK attachment options");
+  expect(options.database.storageName).toBe("password-manager");
+  // A failed detach is not proof that the worker stopped borrowing the database.
+  options.database.client().close();
   expect(vaultStateModule.state.status).toBe("select-vault");
   expect(vaultStateModule.vaultData).toBeNull();
   await vaultStateModule.unlockExistingVault(password, identity);
@@ -270,9 +281,91 @@ it("retries a transient detach failure after locking and retaining local data", 
 
   await application.signout();
   expect(sdk.attachments[0]?.detach).toHaveBeenCalledTimes(2);
+  expect(() => options.database.client()).toThrow("SQL handle is closed");
   expect(application.logoutError).toBeNull();
   expect(vaultStateModule.vaultData).toBeNull();
   const unlockedAgain = await vaultStateModule.unlockExistingVault(password, identity);
   expect(unlockedAgain).toBeUndefined();
   expect(vaultStateModule.vaultData?.vault.name).toBe("Detach failure vault");
+});
+
+it("finishes detaching the old login before attaching the replacement", async () => {
+  await vaultStateModule.init();
+  await application.restore();
+  if (!application.isAuthenticated) sdk.authenticate();
+  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce());
+  const pendingDetach = deferred<void>();
+  sdk.setDetach(() => pendingDetach.promise);
+  try {
+    sdk.authenticate();
+    await vi.waitFor(() => expect(sdk.attachments[0]?.detach).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(application.syncStatus).toBe("connecting"));
+    if (!reportSyncStatus) throw new Error("Expected the SDK sync status callback");
+    reportSyncStatus({ status: "synced", databaseName: "password-manager" });
+    expect(application.syncStatus).toBe("connecting");
+    // Give an incorrectly started IndexedDB open time to reach the SDK boundary.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce();
+  } finally {
+    pendingDetach.resolve(undefined);
+  }
+  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledTimes(2));
+});
+
+it("waits for a vault close already in progress when signing out", async () => {
+  await vaultStateModule.init();
+  await application.restore();
+  if (!application.isAuthenticated) sdk.authenticate();
+  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce());
+  await vaultStateModule.createVault("synthetic-lock-race-password", "Closing vault");
+  const active = vaultStateModule.vaultData;
+  if (!active) throw new Error("Expected the vault to be unlocked");
+  const pendingClose = deferred<void>();
+  const close = active.vault.close.bind(active.vault);
+  const closeSpy = vi.spyOn(active.vault, "close").mockImplementation(async () => {
+    const closing = close();
+    await pendingClose.promise;
+    await closing;
+  });
+  const locking = vaultStateModule.lockVault();
+  let signedOut = false;
+  const signingOut = application.signout().then(() => {
+    signedOut = true;
+  });
+  try {
+    await vi.waitFor(() => expect(sdk.attachments[0]?.detach).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(signedOut).toBe(false);
+  } finally {
+    pendingClose.resolve(undefined);
+    await Promise.all([locking, signingOut]);
+    closeSpy.mockRestore();
+  }
+  expect(vaultStateModule.state.status).toBe("select-vault");
+});
+
+it("does not attach a database whose open completes after sign-out starts", async () => {
+  await vaultStateModule.init();
+  const opening = deferred<void>();
+  const pendingOpen = deferred<void>();
+  const open = Database.open.bind(Database);
+  const openSpy = vi.spyOn(Database, "open").mockImplementationOnce(async (...args) => {
+    opening.resolve(undefined);
+    await pendingOpen.promise;
+    return open(...args);
+  });
+  let signingOut = Promise.resolve();
+  try {
+    await application.restore();
+    if (!application.isAuthenticated) sdk.authenticate();
+    await opening.promise;
+    signingOut = application.signout();
+    await vi.waitFor(() => expect(application.isAuthenticated).toBe(false));
+    expect(application.syncStatus).toBe("idle");
+  } finally {
+    pendingOpen.resolve(undefined);
+    await signingOut;
+    openSpy.mockRestore();
+  }
+  expect(sdk.attachSqlDatabase).not.toHaveBeenCalled();
 });

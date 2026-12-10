@@ -6,26 +6,12 @@ import {
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
-import { openSharedDatabase } from "$lib/vault/storage/shared-database";
-import { validateVaultDatabase, vaultHistoryRecords } from "$lib/vault/storage/vault-format";
-
-type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
-type Database = Awaited<ReturnType<typeof openSharedDatabase>>;
-type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
-type Connection = {
-  generation: number;
-  database?: Database;
-  attachment?: Attachment;
-  attaching?: Promise<void>;
-};
+import { syncCoordinator } from "$lib/vault/sync-coordinator.svelte";
 
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
-let connection: Connection | undefined;
-let pendingRelease: Connection | undefined;
-let sessionCleanup: Promise<void> = Promise.resolve();
+let signingOut: Promise<void> | undefined;
 let authenticated = $state(false);
-let status = $state<Status>("idle");
 let error = $state<string | null>(null);
 let logoutError = $state<string | null>(null);
 let setupUrl = $state<string | null>(null);
@@ -52,39 +38,22 @@ function getSdk() {
     ...(scopes === undefined ? {} : { scopes }),
     redirectUri,
     name: "Password Manager",
-    onSyncStatus(next) {
-      if (connection?.database?.storageName === next.databaseName) status = next.status;
-    },
+    onSyncStatus: syncCoordinator.reportStorageStatus,
   })
     .then((sdk) => {
       sdk.subscribe((session) => {
-        const wasAuthenticated = authenticated;
         authenticated = session.status === "authenticated";
-        if (authenticated && connection?.generation === session.generation) return;
-        const previous = connection;
-        connection = undefined;
-        status = "idle";
-        if (previous) pendingRelease = previous;
-        if (previous || (wasAuthenticated && !authenticated)) {
-          sessionCleanup = (async () => {
-            try {
-              if (previous) {
-                await release(previous);
-                if (pendingRelease === previous) pendingRelease = undefined;
-              }
-            } finally {
-              await vaultStateModule.showVaultSelector();
-            }
-          })();
-          void sessionCleanup.catch((cause: unknown) => {
-            console.error("Could not finish sign-out cleanup", cause);
+        if (signingOut !== undefined) return;
+        void syncCoordinator
+          .updateStorageSession(
+            sdk,
+            authenticated ? session.generation : undefined,
+            vaultStateModule.showVaultSelector
+          )
+          .catch((cause: unknown) => {
+            console.error("Could not finish synchronization cleanup", cause);
+            if (!authenticated) logoutError = cleanupError;
           });
-        }
-        if (authenticated) {
-          const next: Connection = { generation: session.generation };
-          connection = next;
-          next.attaching = attach(sdk, next);
-        }
       });
       return sdk;
     })
@@ -93,38 +62,6 @@ function getSdk() {
       throw cause;
     });
   return sdkPromise;
-}
-
-async function release(previous: Connection) {
-  try {
-    await previous.attaching;
-    await previous.attachment?.detach();
-  } finally {
-    previous.database?.close();
-    previous.database = undefined;
-  }
-}
-
-async function attach(sdk: ApplicationSdk, current: Connection) {
-  status = "connecting";
-  let database: Database | undefined;
-  try {
-    database = await openSharedDatabase();
-    if (connection !== current) {
-      database.close();
-      return;
-    }
-    current.database = database;
-    current.attachment = sdk.attachSqlDatabase({
-      database,
-      records: vaultHistoryRecords,
-      validate: validateVaultDatabase,
-    });
-  } catch {
-    if (connection === current) status = "error";
-    if (current.database === database) current.database = undefined;
-    database?.close();
-  }
 }
 
 function showAuthError(cause: unknown, fallback: string) {
@@ -162,7 +99,7 @@ export const application = {
     return authenticated;
   },
   get syncStatus() {
-    return status;
+    return syncCoordinator.status;
   },
   get error() {
     return error;
@@ -176,7 +113,7 @@ export const application = {
   restore,
   async signin() {
     await restore();
-    if (logoutError || authenticated || !sdkPromise) return;
+    if (signingOut !== undefined || logoutError || authenticated || !sdkPromise) return;
     error = null;
     setupUrl = null;
     try {
@@ -186,41 +123,26 @@ export const application = {
     }
   },
   async handleSigninCallback(url: URL) {
-    await (await getSdk()).handleSigninCallback(url);
+    const sdk = await getSdk();
+    if (signingOut !== undefined) throw new Error("Wait for sign-out to finish before signing in.");
+    await sdk.handleSigninCallback(url);
     startup = Promise.resolve();
   },
-  async signout() {
-    let failed = false;
-    const retry = pendingRelease;
-    try {
-      await vaultStateModule.showVaultSelector();
-    } catch {
-      failed = true;
-    }
-    try {
-      await (await getSdk()).signout();
-    } catch {
-      failed = true;
-    }
-    try {
-      if (retry) {
-        await sessionCleanup.catch(() => {});
-        if (pendingRelease === retry) {
-          await release(retry);
-          pendingRelease = undefined;
-          sessionCleanup = Promise.resolve();
-        }
+  signout() {
+    signingOut ??= (async () => {
+      const clearSession = vaultStateModule.showVaultSelector().finally(async () => {
+        await (await getSdk()).signout();
+      });
+      const results = await Promise.allSettled([clearSession, syncCoordinator.stop()]);
+      if (results.some((result) => result.status === "rejected")) {
+        logoutError = cleanupError;
       } else {
-        await sessionCleanup;
+        logoutError = null;
+        error = null;
       }
-    } catch {
-      failed = true;
-    }
-    if (failed) {
-      logoutError = cleanupError;
-    } else {
-      logoutError = null;
-      error = null;
-    }
+    })().finally(() => {
+      signingOut = undefined;
+    });
+    return signingOut;
   },
 };
