@@ -6,7 +6,7 @@ const minBytes = 12 + 16; // AES-GCM nonce and tag
 function clientParam(id: string) {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
     throw new Error("Invalid ChainTrust backup client ID");
-  return { type: "uuid" as const, value: id };
+  return { type: "text" as const, value: id };
 }
 
 function validLength(length: number) {
@@ -34,7 +34,7 @@ export function openChainTrustBackup(sdk: Pick<ApplicationSdk, "storage">, conse
         {
           statements: [
             {
-              sql: "CREATE TABLE IF NOT EXISTS chain_trust_backup (id UUID PRIMARY KEY, sealed BLOB NOT NULL)",
+              sql: "CREATE TABLE IF NOT EXISTS chain_trust_backup (id TEXT PRIMARY KEY, sealed BLOB NOT NULL)",
               params: [],
             },
             {

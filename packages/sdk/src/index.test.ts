@@ -1240,13 +1240,13 @@ it("uses Storage only after sign-in and consent and retires backup access on acc
       const { statements } = JSON.parse(String(init?.body));
       if (statements.length === 2) {
         expect(statements[1].params).toEqual([
-          { type: "uuid", value: client },
+          { type: "text", value: client },
           { type: "blob", value: [...ciphertext] },
         ]);
         stored = statements[1].params[1];
         return Response.json({ results: [] });
       }
-      expect(statements[0].params).toEqual([{ type: "uuid", value: client }]);
+      expect(statements[0].params).toEqual([{ type: "text", value: client }]);
       return Response.json({ results: [{ columns: ["sealed"], rows: [[stored]] }] });
     }
     return service(url, init);

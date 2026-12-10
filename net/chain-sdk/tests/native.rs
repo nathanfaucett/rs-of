@@ -13,6 +13,7 @@ use iroh::endpoint::{
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use keyring_core::{Entry, api::CredentialStoreApi, mock};
 use ofdb_sql::{Database, QueryResult, SqlTranslator};
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use tokio::time::{Duration, timeout};
 
 use of_chain_sdk::{
@@ -217,6 +218,26 @@ fn backup_restores_one_client_with_rotation_and_a_retained_revision_floor() {
     b.approve(a.public_key()).expect("approve A");
     let (client, floor) = a.backup_checkpoint();
     let old = a.seal_backup(&recovery_key).expect("seal A");
+    let (nonce, ciphertext) = old.split_first_chunk::<NONCE_LEN>().expect("backup nonce");
+    let mut decoded = ciphertext.to_vec();
+    let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &recovery_key).expect("recovery key"));
+    let payload = key
+        .open_in_place(
+            Nonce::assume_unique_for_key(*nonce),
+            Aad::from(b"of-chain/trust-backup/1"),
+            &mut decoded,
+        )
+        .expect("authenticate sealed snapshot");
+    let snapshot: serde_json::Value = serde_json::from_slice(payload).expect("decode snapshot");
+    let public_a = iroh::EndpointId::from_bytes(&a.public_key()).expect("A public key");
+    let public_b = iroh::EndpointId::from_bytes(&b.public_key()).expect("B public key");
+    assert_eq!(
+        snapshot,
+        serde_json::json!({
+            "client": client, "revision": floor, "chain": chain, "protocol": "example/vault",
+            "endpoint": public_a, "acl": { (public_b.to_string()): true },
+        })
+    );
     a.revoke(b.public_key()).expect("revoke B");
     let (_, latest) = a.backup_checkpoint();
     let current = a.seal_backup(&recovery_key).expect("seal current A");
@@ -234,9 +255,9 @@ fn backup_restores_one_client_with_rotation_and_a_retained_revision_floor() {
     };
     let mut tampered = current.clone();
     tampered[20] ^= 1;
-    assert!(restore(&tampered, latest).is_err());
-    assert!(restore(&other, floor).is_err());
-    assert!(restore(&old, latest).is_err());
+    restore(&tampered, latest).expect_err("authenticate before restore");
+    restore(&other, floor).expect_err("reject another client");
+    restore(&old, latest).expect_err("reject older revision");
     let restored = restore(&current, latest).expect("restore current A");
     assert_eq!(restored.chain(), chain);
     assert_ne!(restored.public_key(), a.public_key());
@@ -246,7 +267,7 @@ fn backup_restores_one_client_with_rotation_and_a_retained_revision_floor() {
     let checkpoint = restored.backup_checkpoint();
     assert_eq!(checkpoint, (client, latest + 1));
     drop(restored);
-    assert!(restore(&current, 0).is_err());
+    restore(&current, 0).expect_err("do not overwrite existing trust");
     let reopened = NativeChainTrust::open(destination.path(), &keys).expect("restart restored A");
     assert_eq!(reopened.backup_checkpoint(), checkpoint);
     assert_eq!(reopened.peer_state(b.public_key()), Some(false));
