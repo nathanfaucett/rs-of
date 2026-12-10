@@ -38,6 +38,14 @@ impl EndpointKey {
     }
 }
 
+#[cfg(all(
+    feature = "native",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub fn endpoint_key_from_seed(seed: &[u8; 32]) -> EndpointKey {
+    EndpointKey(SigningKey::from_bytes(seed))
+}
+
 /// One confidential, integrity-protected, ordered, single-use channel.
 ///
 /// Bound incoming frames before allocation (at most SQL's `MAX_MESSAGE_BYTES`)
@@ -121,9 +129,7 @@ pub async fn attach_sql<T: ChainTransport>(
     role: SyncRole,
     id: Uuid,
 ) -> Result<(), ChainError> {
-    let mut attachment = b"of-chain/sql\x01".to_vec();
-    attachment.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
-    attachment.extend_from_slice(id.as_bytes());
+    let attachment = sql_attachment(id);
     if role == SyncRole::Initiator {
         send(wire, attachment.clone()).await?;
     }
@@ -134,6 +140,27 @@ pub async fn attach_sql<T: ChainTransport>(
         send(wire, attachment).await?;
     }
     Ok(())
+}
+
+fn sql_attachment(id: Uuid) -> Vec<u8> {
+    let mut attachment = b"of-chain/sql\x01".to_vec();
+    attachment.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
+    attachment.extend_from_slice(id.as_bytes());
+    attachment
+}
+
+pub async fn receive_sql<T: ChainTransport>(wire: &mut T) -> Result<Uuid, ChainError> {
+    let attachment = receive(wire).await?;
+    let split = attachment.len().checked_sub(16).ok_or(ChainError::Denied)?;
+    let id = Uuid::from_slice(&attachment[split..]).map_err(|_error| ChainError::Denied)?;
+    if attachment != sql_attachment(id) {
+        return Err(ChainError::Denied);
+    }
+    Ok(id)
+}
+
+pub async fn accept_sql<T: ChainTransport>(wire: &mut T, id: Uuid) -> Result<(), ChainError> {
+    send(wire, sql_attachment(id)).await
 }
 
 async fn send<T: ChainTransport>(wire: &mut T, frame: Vec<u8>) -> Result<(), ChainError> {
