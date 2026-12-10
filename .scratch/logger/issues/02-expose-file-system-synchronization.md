@@ -1,0 +1,31 @@
+# 02: Expose public offline-first File System synchronization
+
+**What to build:** An application can open the existing offline-first browser File System, attach it through the public SDK/Storage adapter seam, and synchronize file metadata and content through the verified User/Application namespace. This supplies the platform capability Logger needs for images without implementing Logger-specific transport or reconciliation.
+
+**Blocked by:** None (can start immediately)
+
+**Status:** ready-for-agent
+
+## Scope and non-goals
+
+- Extend the existing public File System wrapper, SDK, or Storage adapter where needed to expose the offline-first synchronization behavior already owned by the platform.
+- Keep local OPFS and IndexedDB operation independent of identity and network availability.
+- Use the existing Storage ownership, authorization, connection, revision, and cleanup contracts.
+- Do not build Logger UI, use the server-authoritative Storage collection as an offline store, add Device Selection, or create another synchronization protocol.
+
+## Acceptance checks
+
+- [ ] A caller can open a persistent local File System and attach that exact handle through a public SDK or Storage adapter interface without duplicating Resource identity configuration.
+- [ ] Local file create, write, read, rename, and delete work without sign-in and survive reopen from OPFS and IndexedDB.
+- [ ] Real-backend acceptance covers initial file/content upload and clean-profile restore through the verified User/Application namespace.
+- [ ] Independent offline edits on two browser profiles converge after reconnection without losing file content or metadata.
+- [ ] Detach, sign-out, cancellation, failed connection, and obsolete identity handling clean up according to the existing SDK ownership contracts and never delete local content.
+- [ ] Synchronization status and failures are visible through the public interface; a successful attach alone is not accepted as evidence of synchronization.
+- [ ] Focused File System, SDK/Storage adapter, real composition, check, lint, and browser tests pass, including affected dependents.
+- [ ] Public documentation states the supported browser workflow and remaining replication limits.
+
+## Evidence and qualification limits
+
+The current public TypeScript File System wrapper exposes local operations, while the underlying offline-first WASM interface also contains synchronization operations. The current server-authoritative Storage collection does not provide offline mutation or restore qualification. This ticket must establish the missing public synchronization seam before Logger images depend on it.
+
+## Comments

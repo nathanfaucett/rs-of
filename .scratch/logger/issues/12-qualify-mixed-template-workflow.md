@@ -1,0 +1,34 @@
+# 12: Qualify the complete mixed-template workflow
+
+**What to build:** A user can use every built-in Template, every supported field type, offline-first image persistence, timestamp grouping, Summaries, synchronization, and running-app reminders as one complete Logger workflow, with the final product documentation and qualification limits accurate.
+
+**Blocked by:** 04 — Synchronize Logger through the existing Application SDK; 07 — Add choice fields and safe Log schema changes; 09 — Add timestamped Summaries; 11 — Deliver running-app browser notifications
+
+**Status:** ready-for-agent
+
+## Scope and non-goals
+
+- Run the complete acceptance workflow across Diary, Meals, Walks, Kid Counts, and Bowel Movements.
+- Fix only integration defects exposed by the complete workflow; do not add features that are outside the Logger specification.
+- Update current Logger documentation, support status, and browser qualification limits.
+- Do not add closed-browser notifications, encryption, automatic unit conversion, field quotas, analytics, native packaging, or Logger-specific synchronization protocols.
+
+## Acceptance checks
+
+- [ ] Every Template creates an independent Log with the specified fields, units, image requirements, grouping, and disabled default reminders.
+- [ ] Diary, Meals, Walks, Kid Counts, and Bowel Movements each pass public-UI create, edit, Entry CRUD, image handling, and history workflows.
+- [ ] All field types, number units, choice options, archiving, and replacement behavior preserve historical values.
+- [ ] Unscheduled and repeated Entries are accepted; reminder configuration never restricts Entry creation.
+- [ ] Day, week, month, and ungrouped views derive from occurrence timestamps, and Summaries remain correct across those views.
+- [ ] SQL records and Attachment metadata remain in SQL, while image bytes remain in the offline-first File System; no image blobs are stored in SQL.
+- [ ] The 100 MiB photo corpus still passes first upload, clean-profile restore, incremental addition, offline edit merge, and reopen.
+- [ ] Offline restart works without identity or services; real-backend first upload, changed content, clean restore, merge, sync status, and sign-out pass through the public UI.
+- [ ] Sign-out does not delete local Logger data, and plaintext behavior is documented without claiming OIDC encryption.
+- [ ] Running-app notifications pass controlled-clock permission and duplicate tests; closed-browser reminders are explicitly documented as unsupported.
+- [ ] Focused tests, browser tests, real composition tests, affected dependent checks, check, lint, and production build pass.
+
+## Evidence and qualification limits
+
+This final ticket turns individual slices into qualified end-to-end behavior. Any failed acceptance item blocks completion. Qualification remains limited to the exercised browser, composition, workflows, and recorded limits; it does not imply all browsers, native two-Device convergence, closed-browser notifications, or production health-data handling.
+
+## Comments

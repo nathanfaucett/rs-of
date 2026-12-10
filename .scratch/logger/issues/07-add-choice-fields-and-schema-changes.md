@@ -1,0 +1,31 @@
+# 07: Add choice fields and safe Log schema changes
+
+**What to build:** A user can configure single-select and multi-select fields and evolve a Log without losing historical values. Fields and options can be archived, and incompatible type changes use a replacement field instead of reinterpreting old Entries.
+
+**Blocked by:** 06 — Add number fields and unit options
+
+**Status:** ready-for-agent
+
+## Scope and non-goals
+
+- Add single-select and multi-select fields with stable option identities and configurable labels and order.
+- Add field and option archiving, historical-value display, and a replacement workflow for field type changes.
+- Apply safe schema behavior to every currently supported field type, including numeric, choice, and image fields when present.
+- Do not add permanent historical-value erasure, live Template updates, user-authored reusable Templates, or compatibility shims for development formats.
+
+## Acceptance checks
+
+- [ ] A user can configure and record single-select and multi-select values through the dynamic Entry form.
+- [ ] Entry values reference stable option identities, so option label changes do not change historical meaning.
+- [ ] Archiving a field hides it from new Entry forms while old Entries still display its definition and values.
+- [ ] Archiving an option prevents new selection while preserving historical values that reference it.
+- [ ] A field's type cannot be changed in place after Entries reference it; the UI supports creating a replacement and archiving the old field.
+- [ ] Required-validation changes apply only to new and edited Entries and never block historical reads.
+- [ ] Archived definitions and choice values survive offline reload, synchronization, restore, and independent offline edits when those capabilities are present.
+- [ ] Public-UI tests cover every supported field lifecycle and historical display path; focused tests, check, lint, and build pass.
+
+## Evidence and qualification limits
+
+This ticket preserves historical meaning; it does not provide a trash or retention workflow for Entries. Permanent erasure of archived values and automatic File System garbage collection remain outside the Logger specification.
+
+## Comments
