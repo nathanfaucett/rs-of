@@ -4714,6 +4714,7 @@ dependencies = [
  "iroh-chain",
  "key",
  "keyring-core",
+ "ofdb-kv",
  "ofdb-sql",
  "postcard",
  "reqwest 0.12.28",

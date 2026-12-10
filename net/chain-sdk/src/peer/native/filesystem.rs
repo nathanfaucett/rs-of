@@ -19,7 +19,8 @@ use uuid::Uuid;
 
 use super::wire::{SessionConnection, Wire};
 use super::{
-    MAX_PENDING, NativeChainError, NativeChainPeer, NativeChainTrust, SESSION_TIMEOUT, transport,
+    MAX_PENDING, NativeChainError, NativeChainPeer, NativeChainTrust, Protocol, SESSION_TIMEOUT,
+    transport,
 };
 use crate::admission::{authenticate, verifying_key};
 use crate::{ChainError, SyncTransport};
@@ -274,7 +275,8 @@ async fn exchange(
         connection.accept_bi().await
     }
     .map_err(transport)?;
-    let mut wire = Wire::new(connection, send, recv, approval.clone())?;
+    // Keep the existing admission exporter and frame limit before switching to filesystem framing.
+    let mut wire = Wire::new(connection, send, recv, approval.clone(), Protocol::Sql)?;
     authenticate(
         &mut wire,
         role,
