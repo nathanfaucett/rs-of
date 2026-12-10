@@ -980,6 +980,14 @@ mod history_session;
 #[path = "browser_history_session.rs"]
 mod browser_history_session;
 
+#[cfg(all(
+    feature = "native-stage",
+    feature = "redb",
+    not(target_arch = "wasm32")
+))]
+#[path = "native_replica.rs"]
+mod native_replica;
+
 #[cfg(feature = "validated-history")]
 #[path = "initial_restore.rs"]
 mod initial_restore;
