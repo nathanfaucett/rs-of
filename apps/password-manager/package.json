@@ -56,6 +56,7 @@
     "@ofsdk/sdk": "workspace:*",
     "@ofsdk/sql": "workspace:*",
     "@ofsdk/svelte-headless": "workspace:*",
+    "@ofsdk/ui": "workspace:*",
     "valibot": "^1.4.2"
   }
 }

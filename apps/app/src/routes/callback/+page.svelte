@@ -1,11 +1,11 @@
 <script lang="ts">
+    import { Alert, Card, Page, PageHeader } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
     import { createdClients } from "$lib/common/state/createdClients.svelte";
     import { getOidcClient } from "$lib/common/state/oidc.svelte";
-    import { Alert, Card, Page, PageHeader } from "$lib/ui";
 
     let callbackError = $state("");
     let callbackErrorDescription = $state("");

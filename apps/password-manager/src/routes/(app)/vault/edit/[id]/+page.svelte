@@ -1,9 +1,9 @@
 <script lang="ts">
 import { ArrowLeft } from "@lucide/svelte";
+import { PageHeader } from "@ofsdk/ui";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
-import PageHeader from "$lib/ui/PageHeader.svelte";
 import SecretEditor from "$lib/vault/secrets/components/SecretEditor.svelte";
 
 let { data, params } = $props();

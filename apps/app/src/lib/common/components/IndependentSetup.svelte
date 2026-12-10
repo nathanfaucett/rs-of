@@ -1,7 +1,7 @@
 <script lang="ts">
+    import { Alert, Field } from "@ofsdk/ui";
     import { onDestroy, untrack } from "svelte";
     import { resolve } from "$app/paths";
-    import { Alert, Field } from "$lib/ui";
     import { IndependentSetupSession } from "../state/independentSetup.svelte";
     import {
         independentOwners,

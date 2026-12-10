@@ -26,23 +26,18 @@ export const prerender = false;
 export const load = (async (event) => {
   await event.parent();
 
-  if (!isTauri() && !getIdpApiUrl())
-    redirect(302, resolve("/setup/installation"));
+  if (!isTauri() && !getIdpApiUrl()) redirect(302, resolve("/setup/installation"));
   const node = await nodeSetupStatus(event.fetch);
   if (node && node.route !== "/signin") redirect(302, resolve(node.route));
   const observation = await observeOnboarding(node, event.fetch);
-  if (observation.state !== "ready")
-    redirect(302, resolve("/setup/installation"));
+  if (observation.state !== "ready") redirect(302, resolve("/setup/installation"));
   if (isTauri()) {
     await ensureTauriIdpApiUrl(event.fetch);
     await ensureTauriManagementApiUrl(event.fetch);
     await ensureTauriDeviceApiUrl(event.fetch);
   }
   await ensureOidcClientId(observation).catch(() =>
-    error(
-      503,
-      "Verified public login Client is unavailable. Retry observation.",
-    ),
+    error(503, "Verified public login Client is unavailable. Retry observation.")
   );
 
   const base = getIdpApiUrl();
@@ -62,20 +57,17 @@ export const load = (async (event) => {
       .catch(() =>
         error(
           503,
-          "Issuer discovery unavailable. Your session has been preserved. Retry when the selected IdP is reachable.",
-        ),
+          "Issuer discovery unavailable. Your session has been preserved. Retry when the selected IdP is reachable."
+        )
       );
     if (!metadata.issuer || base !== getIdpApiUrl())
       error(
         502,
-        "Selected IdP issuer evidence is unavailable or changed. Your session has been preserved.",
+        "Selected IdP issuer evidence is unavailable or changed. Your session has been preserved."
       );
     issuer = metadata.issuer;
   }
-  if (
-    !token?.access_token ||
-    (isTauri() && tokenIssuer && tokenIssuer !== issuer)
-  ) {
+  if (!token?.access_token || (isTauri() && tokenIssuer && tokenIssuer !== issuer)) {
     clearOidcSession();
     afterSigninRedirect.setURL(event.url);
     redirect(302, resolve("/signin"));
@@ -114,18 +106,18 @@ export const load = (async (event) => {
     ) {
       error(
         503,
-        "Authentication service unavailable. Your session has been preserved. Retry when the service is reachable.",
+        "Authentication service unavailable. Your session has been preserved. Retry when the service is reachable."
       );
     }
     error(
       502,
-      "Unable to verify your session. Your session has been preserved, but access is not granted. Retry to verify it again.",
+      "Unable to verify your session. Your session has been preserved, but access is not granted. Retry to verify it again."
     );
   }
   if (typeof userInfo?.sub !== "string" || !userInfo.sub.trim()) {
     error(
       502,
-      "Unable to verify your session. Your session has been preserved, but access is not granted. Retry to verify it again.",
+      "Unable to verify your session. Your session has been preserved, but access is not granted. Retry to verify it again."
     );
   }
   return { userInfo: { ...userInfo } };

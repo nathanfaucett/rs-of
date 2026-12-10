@@ -1,6 +1,7 @@
 <script lang="ts">
     import type { ClientRegistration } from "@ofsdk/idp-client";
     import { ClientType, ResponseError } from "@ofsdk/idp-client";
+    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
@@ -13,7 +14,6 @@
     } from "$lib/common/state/idpAdministration";
     import { idpApi } from "$lib/common/state/idpClient.svelte";
     import { notifications } from "$lib/common/state/notifications.svelte";
-    import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 
     const clientId = page.params.clientId ?? "";
     if (!clientId) throw new Error("Client ID is required");

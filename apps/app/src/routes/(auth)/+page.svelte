@@ -1,9 +1,9 @@
 <script lang="ts">
+    import { Card, Page, PageHeader } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import { resolve } from "$app/paths";
     import { deviceApi } from "$lib/common/state/deviceClient.svelte";
     import { idpApi } from "$lib/common/state/idpClient.svelte";
-    import { Card, Page, PageHeader } from "$lib/ui";
     import type { PageProps } from "./$types";
 
     let { data }: PageProps = $props();

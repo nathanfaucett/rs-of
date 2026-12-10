@@ -1,6 +1,6 @@
 <script lang="ts">
+import { Alert, Card, Field, type FieldControl } from "@ofsdk/ui";
 import { onDestroy } from "svelte";
-import { Alert, Card, Field, type FieldControl } from "$lib/ui";
 import { BACKUP_MAX_BYTES, type BackupRestore, prepareBackupRestore } from "./backup";
 import { listVaults, type VaultIdentity } from "./vault";
 

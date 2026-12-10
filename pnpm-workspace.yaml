@@ -5,7 +5,14 @@ packages:
   - "services/tauri-plugin-fetch-api"
 allowBuilds:
   "@openapitools/openapi-generator-cli": true
+  "@ui-sdk/svelte": true
   esbuild: true
   wasm-pack: true
 minimumReleaseAgeExclude:
   - "@aicacia/svelte-forms@0.1.1"
+permissions:
+  "@ui-sdk/core":
+    build: true
+    skills: true
+  "@ui-sdk/svelte":
+    skills: true

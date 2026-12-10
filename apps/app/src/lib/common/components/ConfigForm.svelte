@@ -61,6 +61,7 @@
 
 <script lang="ts">
     import { createForm } from "@aicacia/svelte-forms";
+    import { Alert, Field } from "@ofsdk/ui";
     import {
         getIdpApiUrl,
         setIdpApiUrl,
@@ -70,7 +71,6 @@
         setManagementApiUrl,
     } from "$lib/common/state/managementClient.svelte";
     import { notifications } from "$lib/common/state/notifications.svelte";
-    import { Alert, Field } from "$lib/ui";
 
     interface Props {
         onSaved?: () => void;

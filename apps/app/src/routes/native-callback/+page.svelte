@@ -1,8 +1,8 @@
 <script lang="ts">
     import { handleNativeFetchCallback } from "@ofsdk/native-fetch";
+    import { Alert, Card, Page, PageHeader } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import { page } from "$app/state";
-    import { Alert, Card, Page, PageHeader } from "$lib/ui";
 
     let callbackError = $state("");
 

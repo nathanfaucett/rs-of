@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import DevicePolicy from "$lib/common/components/DevicePolicy.svelte";
     import ListDiscovery from "$lib/common/components/ListDiscovery.svelte";
@@ -23,7 +24,6 @@
         managementPolicyStatus,
     } from "$lib/common/state/managementPolicyError";
     import { notifications } from "$lib/common/state/notifications.svelte";
-    import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 
     let devices = $state<DeviceInfo[]>([]);
     let pendingEnrollments = $state<DeviceEnrollment[]>([]);

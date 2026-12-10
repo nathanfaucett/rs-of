@@ -1,8 +1,8 @@
 <script lang="ts">
+import { Alert, Card, Field, type FieldControl } from "@ofsdk/ui";
 import { onDestroy, untrack } from "svelte";
 import { beforeNavigate } from "$app/navigation";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
-import { Alert, Card, Field, type FieldControl } from "$lib/ui";
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { EditableKind } from "../secret-draft";
 import { createLocalSecretWorkflow } from "../workflow.svelte";

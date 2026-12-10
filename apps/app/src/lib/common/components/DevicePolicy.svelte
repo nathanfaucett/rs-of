@@ -1,14 +1,12 @@
 <script lang="ts">
     import type { DeviceInfo } from "@ofsdk/device-client";
+    import { Alert, Card, Field } from "@ofsdk/ui";
     import * as v from "valibot";
     import { deviceApi } from "$lib/common/state/deviceClient.svelte";
     import {
         managementPolicyError,
         managementPolicyStatus,
     } from "$lib/common/state/managementPolicyError";
-    import Alert from "$lib/ui/Alert.svelte";
-    import Card from "$lib/ui/Card.svelte";
-    import Field from "$lib/ui/Field.svelte";
 
     let { devices }: { devices: DeviceInfo[] } = $props();
     let deviceId = $state("");

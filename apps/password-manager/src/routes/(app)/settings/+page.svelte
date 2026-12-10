@@ -1,7 +1,7 @@
 <script lang="ts">
 import { Lock } from "@lucide/svelte";
+import { Alert } from "@ofsdk/ui";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
-import { Alert } from "$lib/ui";
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
 
 

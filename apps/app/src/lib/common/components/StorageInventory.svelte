@@ -8,6 +8,7 @@
         SelectionsApi,
         type StorageInventoryResponse,
     } from "@ofsdk/storage-client/generated";
+    import { Card, Field } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import { listDevices } from "$lib/common/state/devices.svelte";
     import {
@@ -19,7 +20,6 @@
         ownerAccessToken,
     } from "$lib/common/state/idpClient.svelte";
     import { getStorageApiUrl } from "$lib/common/state/storageApiUrl.svelte";
-    import { Card, Field } from "$lib/ui";
     import ResourceResidency from "./ResourceResidency.svelte";
 
     let users = $state<

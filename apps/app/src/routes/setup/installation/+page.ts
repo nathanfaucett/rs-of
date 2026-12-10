@@ -1,6 +1,6 @@
 import { redirect } from "@sveltejs/kit";
-import { resolve } from "$app/paths";
 import { isTauri } from "@tauri-apps/api/core";
+import { resolve } from "$app/paths";
 import { getIdpApiUrl } from "$lib/common/state/idpClient.svelte";
 import { nodeSetupStatus } from "$lib/common/state/nodeSetup";
 import { observeOnboarding } from "$lib/common/state/onboarding";

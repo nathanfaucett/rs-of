@@ -1,10 +1,10 @@
 <script lang="ts">
 import { Pencil, Trash2 } from "@lucide/svelte";
+import { Alert, Card, Field, type FieldControl } from "@ofsdk/ui";
 import { onDestroy, tick, untrack } from "svelte";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import Dialog from "$lib/shared/components/Dialog.svelte";
-import { Alert, Card, Field, type FieldControl } from "$lib/ui";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { type ItemSort, type ItemTypeFilter, searchItems } from "../search";
 import type { Secret } from "../secret";

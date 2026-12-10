@@ -1,5 +1,6 @@
 <script lang="ts">
     import { ResponseError, type UserInfo } from "@ofsdk/idp-client";
+    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import { resolve } from "$app/paths";
     import ListDiscovery from "$lib/common/components/ListDiscovery.svelte";
@@ -7,7 +8,6 @@
     import { idpApi } from "$lib/common/state/idpClient.svelte";
     import { discoverRows, type ListOrder } from "$lib/common/state/listDiscovery";
     import { notifications } from "$lib/common/state/notifications.svelte";
-    import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 
     const pageSize = 25;
 

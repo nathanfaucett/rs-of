@@ -17,6 +17,7 @@
 
 <script lang="ts">
     import { createForm } from "@aicacia/svelte-forms";
+    import { Field } from "@ofsdk/ui";
     import { isTauri } from "@tauri-apps/api/core";
     import { afterSigninRedirect } from "$lib/common/state/afterSigninRedirect.svelte";
     import { createdClients } from "$lib/common/state/createdClients.svelte";
@@ -29,7 +30,6 @@
         ensureOidcClientId,
         getOidcClient,
     } from "$lib/common/state/oidc.svelte";
-    import { Field } from "$lib/ui";
 
     const form = createForm(SignInSchema(), {
         username: "",

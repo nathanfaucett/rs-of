@@ -1,6 +1,6 @@
 <script lang="ts">
+    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
     import { onMount } from "svelte";
-
     import { resolve } from "$app/paths";
     import ListDiscovery from "$lib/common/components/ListDiscovery.svelte";
     import Modal from "$lib/common/components/Modal.svelte";
@@ -13,7 +13,6 @@
         type ListOrder,
     } from "$lib/common/state/listDiscovery";
     import { notifications } from "$lib/common/state/notifications.svelte";
-    import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 
     import { isApplicationUri } from "./applicationUri";
 

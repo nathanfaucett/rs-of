@@ -1,6 +1,6 @@
 <script lang="ts">
+    import { Card, Page, PageHeader } from "@ofsdk/ui";
     import { resolve } from "$app/paths";
-    import { Card, Page, PageHeader } from "$lib/ui";
 </script>
 
 <Page>

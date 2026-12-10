@@ -4,12 +4,10 @@
         ResourcesResidencyApi,
         StorageOwnerConfiguration,
     } from "@ofsdk/storage-client";
+    import { Alert, Field } from "@ofsdk/ui";
     import { isTauri } from "@tauri-apps/api/core";
     import * as v from "valibot";
     import { ensureLocalhostBaseUrl } from "$lib/common/state/localhostBaseUrl.svelte";
-
-    import Alert from "$lib/ui/Alert.svelte";
-    import Field from "$lib/ui/Field.svelte";
 
     let { filesystemId }: { filesystemId: string } = $props();
     let residencyScopeId = $derived(`residency-scope-${filesystemId}`);

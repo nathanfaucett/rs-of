@@ -8,3 +8,4 @@ export type { PageProps, PageWidth } from "./Page.svelte";
 export { default as Page } from "./Page.svelte";
 export type { PageHeaderProps } from "./PageHeader.svelte";
 export { default as PageHeader } from "./PageHeader.svelte";
+export { cn } from "./util/cn";

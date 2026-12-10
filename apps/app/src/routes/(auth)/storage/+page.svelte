@@ -1,6 +1,6 @@
 <script lang="ts">
+    import { Page, PageHeader } from "@ofsdk/ui";
     import StorageInventory from "$lib/common/components/StorageInventory.svelte";
-    import { Page, PageHeader } from "$lib/ui";
 </script>
 
 <Page>

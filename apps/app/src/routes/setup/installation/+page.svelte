@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { Alert, Card, Page, PageHeader } from "@ofsdk/ui";
     import { invoke } from "@tauri-apps/api/core";
     import { resolve } from "$app/paths";
     import IndependentSetup from "$lib/common/components/IndependentSetup.svelte";
@@ -6,7 +7,6 @@
         type OnboardingObservation,
         observeOnboarding,
     } from "$lib/common/state/onboarding";
-    import { Alert, Card, Page, PageHeader } from "$lib/ui";
 
     import type { PageProps } from "./$types";
     import CreateNode from "./CreateNode.svelte";

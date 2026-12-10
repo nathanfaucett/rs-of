@@ -1,9 +1,9 @@
 <script lang="ts">
+    import { Alert, Page, PageHeader } from "@ofsdk/ui";
     import { isTauri } from "@tauri-apps/api/core";
     import { resolve } from "$app/paths";
     import NativeSetupRecovery from "$lib/common/components/NativeSetupRecovery.svelte";
     import { usesRemoteApis } from "$lib/common/state/setupClient.svelte";
-    import { Alert, Page, PageHeader } from "$lib/ui";
 </script>
 
 <Page>

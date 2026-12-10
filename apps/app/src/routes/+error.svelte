@@ -1,8 +1,8 @@
 <script lang="ts">
+    import { Alert, Page, PageHeader } from "@ofsdk/ui";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
-    import { Alert, Page, PageHeader } from "$lib/ui";
 
     let retrying = $state(false);
     let retryError = $state("");

@@ -1,7 +1,7 @@
 <script lang="ts">
+    import { Alert, Field } from "@ofsdk/ui";
     import { invoke, isTauri } from "@tauri-apps/api/core";
     import { onDestroy, onMount } from "svelte";
-    import { Alert, Field } from "$lib/ui";
     import { resetDevice, usesRemoteApis } from "../state/setupClient.svelte";
 
     let busy = $state(false);

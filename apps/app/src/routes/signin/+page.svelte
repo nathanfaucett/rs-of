@@ -1,6 +1,6 @@
 <script lang="ts">
+    import { Card, Page, PageHeader } from "@ofsdk/ui";
     import { m } from "$lib/paraglide/messages";
-    import { Card, Page, PageHeader } from "$lib/ui";
     import SignIn from "./_SignIn.svelte";
 </script>
 

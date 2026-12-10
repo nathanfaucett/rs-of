@@ -4,9 +4,9 @@
         ClientRegistration,
         CodeChallengeMethod,
     } from "@ofsdk/idp-client";
+    import { Card, Page, PageHeader } from "@ofsdk/ui";
     import { page } from "$app/state";
     import { m } from "$lib/paraglide/messages";
-    import { Card, Page, PageHeader } from "$lib/ui";
     import Authorize from "./_Authorize.svelte";
     import {
         normalizeRegistration,

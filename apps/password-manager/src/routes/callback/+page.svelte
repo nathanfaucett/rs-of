@@ -1,9 +1,9 @@
 <script lang="ts">
+import { Alert, Card, Page, PageHeader } from "@ofsdk/ui";
 import { onMount } from "svelte";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
-import { Alert, Card, Page, PageHeader } from "$lib/ui";
 
 let status = $state<"processing" | "success" | "error">("processing");
 let message = $state("");

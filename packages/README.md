@@ -10,17 +10,18 @@ does not mean that the package is published to npm.
 
 ### Publishable packages
 
-| Package                        | Directory                        | Purpose                                |
-| ------------------------------ | -------------------------------- | -------------------------------------- |
-| `@ofsdk/device-client`         | `packages/device-client`         | Device authority API client            |
-| `@ofsdk/idp-client`            | `packages/idp-client`            | Identity provider API client           |
-| `@ofsdk/management-client`     | `packages/management-client`     | Management API client                  |
-| `@ofsdk/native-fetch`          | `packages/native-fetch`          | Native application fetch bridge        |
-| `@ofsdk/oidc-client`           | `packages/oidc-client`           | OpenID Connect client                  |
-| `@ofsdk/sql`                   | `packages/sql`                   | SQL over IndexedDB with WASM           |
-| `@ofsdk/storage-client`        | `packages/storage-client`        | Storage REST and WebSocket client      |
-| `@ofsdk/storage-db-collection` | `packages/storage-db-collection` | Storage-backed TanStack DB collections |
-| `@ofsdk/svelte-headless`       | `packages/svelte-headless`       | Svelte 5 headless utilities            |
+| Package                        | Directory                        | Purpose                                       |
+| ------------------------------ | -------------------------------- | --------------------------------------------- |
+| `@ofsdk/device-client`         | `packages/device-client`         | Device authority API client                   |
+| `@ofsdk/idp-client`            | `packages/idp-client`            | Identity provider API client                  |
+| `@ofsdk/management-client`     | `packages/management-client`     | Management API client                         |
+| `@ofsdk/native-fetch`          | `packages/native-fetch`          | Native application fetch bridge               |
+| `@ofsdk/oidc-client`           | `packages/oidc-client`           | OpenID Connect client                         |
+| `@ofsdk/sql`                   | `packages/sql`                   | SQL over IndexedDB with WASM                  |
+| `@ofsdk/storage-client`        | `packages/storage-client`        | Storage REST and WebSocket client             |
+| `@ofsdk/storage-db-collection` | `packages/storage-db-collection` | Storage-backed TanStack DB collections        |
+| `@ofsdk/svelte-headless`       | `packages/svelte-headless`       | Svelte 5 headless utilities                   |
+| `@ofsdk/ui`                    | `packages/ui`                    | Shared UI components, tokens, and base styles |
 
 ### Private workspace packages
 

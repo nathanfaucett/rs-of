@@ -9,8 +9,5 @@ export const load: PageLoad = async ({ fetch }) => {
   if (node?.route === "/setup") return { state: node.state };
   if (node) redirect(302, resolve(node.route));
   const observation = await observeOnboarding(node, fetch);
-  throw redirect(
-    302,
-    resolve(observation.state === "ready" ? "/signin" : "/setup/installation"),
-  );
+  throw redirect(302, resolve(observation.state === "ready" ? "/signin" : "/setup/installation"));
 };

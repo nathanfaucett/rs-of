@@ -3,6 +3,7 @@
         PermissionResponse,
         RoleResponse,
     } from "@ofsdk/management-client";
+    import { Alert, Card, Field } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import Modal from "$lib/common/components/Modal.svelte";
     import { managementApi } from "$lib/common/state/managementClient.svelte";
@@ -11,7 +12,6 @@
         managementPolicyStatus,
     } from "$lib/common/state/managementPolicyError";
     import { notifications } from "$lib/common/state/notifications.svelte";
-    import { Alert, Card, Field } from "$lib/ui";
 
     let { applicationId }: { applicationId: string } = $props();
 

@@ -1,6 +1,6 @@
 <script lang="ts">
+    import { Field } from "@ofsdk/ui";
     import type { ListOrder } from "$lib/common/state/listDiscovery";
-    import { Field } from "$lib/ui";
 
     let {
         listScope,

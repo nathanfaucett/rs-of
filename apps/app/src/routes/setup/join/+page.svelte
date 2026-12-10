@@ -1,10 +1,10 @@
 <script lang="ts">
     import type { OidcClient } from "@ofsdk/oidc-client";
+    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import { replaceState } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { clearNodeSetupCode, nodeSetupCode, unifiedNode } from "$lib/common/state/nodeSetup";
-    import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
     import { type JoinIntent, type JoinView, joinAction, joinClient, joinStatus } from "./joinApi";
 
     const storageKey = "node-join-v1";

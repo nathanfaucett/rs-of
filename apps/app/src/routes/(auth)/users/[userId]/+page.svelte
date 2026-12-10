@@ -4,20 +4,19 @@
         type UpdateUserInfoRequest,
         type UserInfo,
     } from "@ofsdk/idp-client";
+    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import * as v from "valibot";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
     import Modal from "$lib/common/components/Modal.svelte";
-
     import {
         type Consent,
         idpAdministration,
     } from "$lib/common/state/idpAdministration";
     import { idpApi } from "$lib/common/state/idpClient.svelte";
     import { notifications } from "$lib/common/state/notifications.svelte";
-    import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
     import UserRoles from "./UserRoles.svelte";
     import UserSecurity from "./UserSecurity.svelte";
 

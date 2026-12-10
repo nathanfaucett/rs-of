@@ -6,7 +6,7 @@ interface Props {
 
 <script lang="ts">
     import type { Notification } from "@ofsdk/svelte-headless";
-    import { Alert } from "$lib/ui";
+    import { Alert } from "@ofsdk/ui";
     import { notifications } from "../state/notifications.svelte";
 
     let { notification }: Props = $props();

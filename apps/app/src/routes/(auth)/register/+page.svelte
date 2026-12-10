@@ -10,11 +10,11 @@
         handleNativeCallbackRequest,
         type NativeRequest,
     } from "@ofsdk/native-fetch";
+    import { Alert, Card, Page, PageHeader } from "@ofsdk/ui";
     import * as v from "valibot";
     import { page } from "$app/state";
     import { idpApi } from "$lib/common/state/idpClient.svelte";
     import { redirectToUrl } from "$lib/common/util/redirectToUrl";
-    import { Alert, Card, Page, PageHeader } from "$lib/ui";
 
     const metadataSchema = v.object({
         application: v.object({ uri: v.pipe(v.string(), v.nonEmpty()) }),

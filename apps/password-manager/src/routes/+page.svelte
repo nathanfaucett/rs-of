@@ -1,11 +1,11 @@
 <script lang="ts">
 import { Eye, EyeOff } from "@lucide/svelte";
+import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
 import { isRedirect } from "@sveltejs/kit";
 import { onMount } from "svelte";
 import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
-import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 import RestoreBackup from "$lib/vault/RestoreBackup.svelte";
 import type { VaultIdentity } from "$lib/vault/vault";

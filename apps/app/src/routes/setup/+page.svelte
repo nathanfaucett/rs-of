@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
@@ -8,7 +9,6 @@
         nodeSetupStatus,
         watchNodeSetupStatus,
     } from "$lib/common/state/nodeSetup";
-    import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 
     import type { PageProps } from "./$types";
 

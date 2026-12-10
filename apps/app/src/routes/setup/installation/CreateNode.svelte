@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
@@ -14,7 +15,6 @@
         readNodeCreateIntent,
         watchNodeSetupStatus,
     } from "$lib/common/state/nodeSetup";
-    import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 
     let code = $state("");
     let administrator = $state("");

@@ -1,7 +1,7 @@
 <script lang="ts">
+import { Card } from "@ofsdk/ui";
 import type { Snippet } from "svelte";
 import { formatTimestamp } from "$lib/shared/util/timestamp";
-import { Card } from "$lib/ui";
 import type { Secret } from "../secret";
 import ProtectedValue from "./ProtectedValue.svelte";
 

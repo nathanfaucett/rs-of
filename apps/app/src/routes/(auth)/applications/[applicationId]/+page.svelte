@@ -7,12 +7,12 @@
         ResponseType,
         TokenEndpointAuthMethod,
     } from "@ofsdk/idp-client";
+    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
     import Modal from "$lib/common/components/Modal.svelte";
-
     import {
         type CreatedClient,
         createdClients,
@@ -24,7 +24,6 @@
     import { idpApi } from "$lib/common/state/idpClient.svelte";
     import { managementPolicyError } from "$lib/common/state/managementPolicyError";
     import { notifications } from "$lib/common/state/notifications.svelte";
-    import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 
     import ApplicationPolicy from "./ApplicationPolicy.svelte";
 

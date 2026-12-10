@@ -1,9 +1,9 @@
 <script lang="ts">
+import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
 import { onMount } from "svelte";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
-import { Alert, Card, Field, Page, PageHeader } from "$lib/ui";
 
 let busy = $state(false);
 

@@ -1,7 +1,7 @@
 <script lang="ts">
+    import { Card, Field, Page, PageHeader } from "@ofsdk/ui";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
-    import { Card, Field, Page, PageHeader } from "$lib/ui";
 
     let clientId = $state("");
 

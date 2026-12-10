@@ -1,5 +1,5 @@
 @import "tailwindcss";
-@import "../lib/ui/tokens.css";
+@import "./tokens.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -14,6 +14,7 @@
   html,
   body {
     @apply relative flex h-full w-full grow flex-col overflow-hidden bg-canvas text-ink;
+    min-width: 320px;
     font-size: 0.9375rem;
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
@@ -95,15 +96,6 @@
     @apply w-full rounded-control border border-line-strong bg-surface px-3 py-2 text-sm text-ink outline-none transition-[border-color,box-shadow] placeholder:text-ink-subtle focus:border-accent focus:ring-2 focus:ring-accent/25 disabled:cursor-not-allowed disabled:bg-surface-muted disabled:opacity-70;
   }
 
-  select {
-    appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'%3E%3Cpath d='M7 10l5 5 5-5'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right 0.6rem center;
-    background-size: 1.1rem;
-    @apply pe-9;
-  }
-
   :where(input[type="checkbox"], input[type="radio"]) {
     @apply size-4 shrink-0 accent-accent;
   }
@@ -166,7 +158,7 @@
   }
 
   .field-label {
-    @apply flex flex-col gap-1.5 text-[0.8125rem] font-medium text-ink;
+    @apply text-[0.8125rem] font-medium text-ink;
   }
 
   .field-label-text {
@@ -187,7 +179,7 @@
 
   /* Data tables */
   .table {
-    @apply w-full border-collapse text-left text-sm wrap-anywhere;
+    @apply w-full border-collapse text-left text-sm;
   }
   .table th {
     @apply border-b border-line px-4 py-2.5 text-xs font-semibold tracking-wide text-ink-muted uppercase;
@@ -200,36 +192,6 @@
   }
   .table tbody tr:hover {
     @apply bg-surface-hover/50;
-  }
-
-  @container management (width < 42rem) {
-    .table,
-    .table tbody,
-    .table tr,
-    .table td {
-      display: block;
-    }
-
-    .table thead {
-      @apply sr-only;
-    }
-
-    .table tbody tr {
-      @apply border-b border-line px-3 py-2;
-    }
-
-    .table tbody tr:last-child {
-      @apply border-b-0;
-    }
-
-    .table td {
-      @apply border-0 px-0 py-1;
-    }
-
-    .table td::before {
-      content: attr(data-label) / "";
-      @apply block text-xs font-semibold text-ink-muted;
-    }
   }
 
   /* Inline code value display */

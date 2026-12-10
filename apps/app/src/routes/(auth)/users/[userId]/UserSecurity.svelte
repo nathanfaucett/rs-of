@@ -1,7 +1,7 @@
 <script lang="ts">
     import { ResponseError, type UserInfo } from "@ofsdk/idp-client";
+    import { Alert, Card } from "@ofsdk/ui";
     import { idpApi } from "$lib/common/state/idpClient.svelte";
-    import { Alert, Card } from "$lib/ui";
 
     let { user }: { user: UserInfo } = $props();
 

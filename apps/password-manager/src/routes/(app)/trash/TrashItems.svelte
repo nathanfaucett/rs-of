@@ -1,8 +1,8 @@
 <script lang="ts">
+	import { Alert, Card } from "@ofsdk/ui";
 	import { onDestroy, tick, untrack } from "svelte";
 	import Dialog from "$lib/shared/components/Dialog.svelte";
 	import { formatTimestamp } from "$lib/shared/util/timestamp";
-	import { Alert, Card } from "$lib/ui";
 	import type { Secret } from "$lib/vault/secrets/secret";
 	import { createLocalSecretWorkflow } from "$lib/vault/secrets/workflow.svelte";
 	import type { VaultHandleLike } from "$lib/vault/types";

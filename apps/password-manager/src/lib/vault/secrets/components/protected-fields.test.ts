@@ -1,6 +1,6 @@
+import { Field, type FieldControl } from "@ofsdk/ui";
 import { createRawSnippet, flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
-import { Field, type FieldControl } from "$lib/ui";
 import PasswordInput from "./PasswordInput.svelte";
 import ProtectedValue from "./ProtectedValue.svelte";
 
