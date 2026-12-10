@@ -1,0 +1,23 @@
+[package]
+name = "of-chain-sdk"
+description = "Application-scoped direct Chain synchronization"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
+getrandom = { version = "0.4", default-features = false }
+ofdb-sql = { version = "0.1", path = "../../db/sql", default-features = false, features = ["native-stage"] }
+tokio = { version = "1.52", default-features = false, features = ["macros", "sync", "time"] }
+uuid = { version = "1.29", default-features = false, features = ["v4"] }
+zeroize = { version = "1.8", default-features = false }
+
+[dev-dependencies]
+ofdb-sql = { version = "0.1", path = "../../db/sql", default-features = false, features = ["sql"] }
+tokio = { version = "1.52", default-features = false, features = ["macros", "rt", "sync"] }
+
+[lints]
+workspace = true

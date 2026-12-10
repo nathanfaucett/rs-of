@@ -99,6 +99,7 @@ members = [
     "fs/file-system-fuse",
     "fs/file-system-wasm",
     "net/iroh-chain",
+    "net/chain-sdk",
     "net/iroh-chain-wasm",
 ]
 exclude = ["db/wasm"]
