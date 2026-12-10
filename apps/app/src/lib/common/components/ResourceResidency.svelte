@@ -4,7 +4,8 @@
         ResourcesResidencyApi,
         StorageOwnerConfiguration,
     } from "@ofsdk/storage-client";
-    import { Alert, Field } from "@ofsdk/ui";
+    import { Alert, Button, Field, Input, Select } from "@ofsdk/ui";;
+
     import { isTauri } from "@tauri-apps/api/core";
     import * as v from "valibot";
     import { ensureLocalhostBaseUrl } from "$lib/common/state/localhostBaseUrl.svelte";
@@ -95,7 +96,7 @@
             "aria-invalid": invalid,
             required,
         })}
-            <input
+            <Input
                 {id}
                 aria-describedby={describedby}
                 aria-invalid={invalid}
@@ -118,7 +119,7 @@
             "aria-invalid": invalid,
             required,
         })}
-            <select
+            <Select
                 {id}
                 aria-describedby={describedby}
                 aria-invalid={invalid}
@@ -127,26 +128,16 @@
             >
                 <option value={ResidencyMode.Full}>Full</option>
                 <option value={ResidencyMode.Passthrough}>Passthrough</option>
-            </select>
+            </Select>
         {/snippet}
     </Field>
     <div class="flex gap-2">
-        <button
-            class="btn btn-secondary btn-md"
-            type="button"
-            onclick={() => residency(false)}
-            disabled={!accessToken.trim()}
-        >
+        <Button variant="secondary" size="md" type="button" onclick={() => residency(false)} disabled={!accessToken.trim()}>
             Read current local mode
-        </button>
-        <button
-            class="btn btn-secondary btn-md"
-            type="button"
-            onclick={() => residency(true)}
-            disabled={!accessToken.trim()}
-        >
+        </Button>
+        <Button variant="secondary" size="md" type="button" onclick={() => residency(true)} disabled={!accessToken.trim()}>
             Apply local Residency
-        </button>
+        </Button>
     </div>
 </fieldset>
 <p id={residencyScopeId}>{residencyScope}</p>

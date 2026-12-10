@@ -1,5 +1,6 @@
 <script lang="ts">
-import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
+import { Alert, Button, Card, Field, Page, PageHeader } from "@ofsdk/ui";;
+
 import { onMount } from "svelte";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
@@ -43,9 +44,9 @@ onMount(() => {
         {:else}
           <Field id="login" label="Sign in with your identity provider">
             <div class="flex flex-col gap-3">
-              <button class="btn btn-primary btn-md w-full" type="button" disabled={busy} onclick={handleLogin}>
+              <Button variant="primary" size="md" class="w-full" type="button" disabled={busy} onclick={handleLogin}>
                 {busy ? "Redirecting…" : "Sign in with IdP"}
-              </button>
+              </Button>
               <p class="text-sm text-muted-foreground text-center">
                 You will be redirected to your identity provider to authenticate.
               </p>

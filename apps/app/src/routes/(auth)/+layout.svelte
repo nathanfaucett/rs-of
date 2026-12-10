@@ -1,5 +1,6 @@
 <script lang="ts" module>
     import { createStorage } from "@ofsdk/svelte-headless";
+    import { Button } from "@ofsdk/ui";
 
     const sidebar = createStorage("management-sidebar-collapsed", false);
     const mobileMenu = createStorage("management-navigation-open", false);
@@ -112,17 +113,10 @@
         class="flex shrink-0 items-center justify-between border-b border-line bg-surface px-3 py-2 lg:hidden"
     >
         <span class="text-sm font-semibold tracking-tight">Management</span>
-        <button
-            bind:this={menuButton}
-            type="button"
-            class="btn btn-ghost btn-md"
-            aria-controls="management-sidebar"
-            aria-expanded={mobileMenu.item}
-            onclick={() => (mobileMenu.item = !mobileMenu.item)}
-        >
+        <Button variant="ghost" size="md" bind:element={menuButton} type="button" aria-controls="management-sidebar" aria-expanded={mobileMenu.item} onclick={() => (mobileMenu.item = !mobileMenu.item)}>
             <Menu size={18} aria-hidden="true" />
             Navigation
-        </button>
+        </Button>
     </div>
 
     <aside
@@ -146,21 +140,13 @@
                 </span>
             {/if}
 
-            <button
-                type="button"
-                class="btn btn-ghost btn-icon shrink-0"
-                onclick={() => (sidebar.item = !sidebar.item)}
-                aria-label={sidebar.item
-                    ? "Expand sidebar"
-                    : "Collapse sidebar"}
-                title={sidebar.item ? "Expand" : "Collapse"}
-            >
+            <Button variant="ghost" size="icon" class="shrink-0" type="button" onclick={() => (sidebar.item = !sidebar.item)} aria-label={sidebar.item ? "Expand sidebar" : "Collapse sidebar"} title={sidebar.item ? "Expand" : "Collapse"}>
                 {#if sidebar.item}
                     <PanelLeftOpen size={18} aria-hidden="true" />
                 {:else}
                     <PanelLeftClose size={18} aria-hidden="true" />
                 {/if}
-            </button>
+            </Button>
         </div>
 
         <nav
@@ -192,7 +178,7 @@
 
         <div class="border-t border-line p-2">
             <ConfigButton collapsed={sidebar.item} />
-            <button
+            <Button
                 type="button"
                 class={[
                     "flex w-full cursor-pointer items-center gap-3 rounded-control px-3 py-2 text-sm font-medium text-ink-muted transition-colors hover:bg-danger-soft hover:text-danger-text",
@@ -206,7 +192,7 @@
                 <span class={sidebar.item ? "lg:hidden" : undefined}>
                     Sign out
                 </span>
-            </button>
+            </Button>
         </div>
     </aside>
 

@@ -3,9 +3,19 @@
         PermissionResponse,
         RoleResponse,
     } from "@ofsdk/management-client";
-    import { Alert, Card, Field } from "@ofsdk/ui";
+    import {
+        Alert,
+        Button,
+        Card,
+        Checkbox,
+        CheckboxGroup,
+        Dialog,
+        Field,
+        Input,
+        Textarea,
+    } from "@ofsdk/ui";
+
     import { onMount } from "svelte";
-    import Modal from "$lib/common/components/Modal.svelte";
     import { managementApi } from "$lib/common/state/managementClient.svelte";
     import {
         managementPolicyError,
@@ -19,7 +29,7 @@
     let rolesError = $state<{ text: string; retry: boolean } | null>(null);
     let roleWriteError = $state<string | null>(null);
     let roleCreateError = $state<string | null>(null);
-    let createRoleModalRef: Modal;
+    let createRoleModalRef: Dialog;
     let creatingRole = $state(false);
     let deletingRoleId = $state<string | null>(null);
     let roles = $state.raw<RoleResponse[]>([]);
@@ -32,14 +42,14 @@
     );
     let permissionWriteError = $state<string | null>(null);
     let permissionCreateError = $state<string | null>(null);
-    let createPermissionModalRef: Modal;
+    let createPermissionModalRef: Dialog;
     let creatingPermission = $state(false);
     let deletingPermissionId = $state<string | null>(null);
     let permissions = $state.raw<PermissionResponse[]>([]);
     let permissionName = $state("");
     let permissionDescription = $state("");
 
-    let editRoleModalRef: Modal;
+    let editRoleModalRef: Dialog;
     let editingRole = $state.raw<RoleResponse | null>(null);
     let editRoleName = $state("");
     let editRoleDescription = $state("");
@@ -361,13 +371,14 @@
 
 {#snippet roleActions()}
     {#if !rolesLoading && !rolesError}
-        <button
-            class="btn btn-primary btn-sm"
+        <Button
+            variant="primary"
+            size="sm"
             type="button"
             onclick={openCreateRole}
         >
             Add role
-        </button>
+        </Button>
     {/if}
 {/snippet}
 <Card title="Roles" actions={roleActions}>
@@ -376,13 +387,14 @@
     {#if rolesError}
         <Alert tone="danger">{rolesError.text}</Alert>
         {#if rolesError.retry}
-            <button
-                class="btn btn-secondary btn-md"
+            <Button
+                variant="secondary"
+                size="md"
                 type="button"
                 onclick={loadRoles}
             >
                 Retry
-            </button>
+            </Button>
         {/if}
     {:else if rolesLoading}
         <Card tone="subtle">Loading roles...</Card>
@@ -413,17 +425,19 @@
                             </td>
                             <td data-label="Actions">
                                 <div class="flex flex-wrap gap-2">
-                                    <button
-                                        class="btn btn-secondary btn-md"
+                                    <Button
+                                        variant="secondary"
+                                        size="md"
                                         type="button"
                                         onclick={() => openEditRole(role)}
                                         disabled={deletingRoleId !== null ||
                                             savingRole}
                                     >
                                         Edit
-                                    </button>
-                                    <button
-                                        class="btn btn-danger btn-md"
+                                    </Button>
+                                    <Button
+                                        variant="danger"
+                                        size="md"
                                         type="button"
                                         onclick={() => onDeleteRole(role)}
                                         disabled={deletingRoleId !== null ||
@@ -432,7 +446,7 @@
                                         {deletingRoleId === role.id
                                             ? "Deleting..."
                                             : "Delete"}
-                                    </button>
+                                    </Button>
                                 </div>
                             </td>
                         </tr>
@@ -445,13 +459,14 @@
 
 {#snippet permissionActions()}
     {#if !permissionsLoading && !permissionsError}
-        <button
-            class="btn btn-primary btn-sm"
+        <Button
+            variant="primary"
+            size="sm"
             type="button"
             onclick={openCreatePermission}
         >
             Add permission
-        </button>
+        </Button>
     {/if}
 {/snippet}
 <Card title="Permissions" actions={permissionActions}>
@@ -462,13 +477,14 @@
     {#if permissionsError}
         <Alert tone="danger">{permissionsError.text}</Alert>
         {#if permissionsError.retry}
-            <button
-                class="btn btn-secondary btn-md"
+            <Button
+                variant="secondary"
+                size="md"
                 type="button"
                 onclick={loadPermissions}
             >
                 Retry
-            </button>
+            </Button>
         {/if}
     {:else if permissionsLoading}
         <Card tone="subtle">Loading permissions...</Card>
@@ -498,8 +514,9 @@
                                 {formatTimestamp(permission.updatedAt)}
                             </td>
                             <td data-label="Actions">
-                                <button
-                                    class="btn btn-danger btn-md"
+                                <Button
+                                    variant="danger"
+                                    size="md"
                                     type="button"
                                     onclick={() =>
                                         onDeletePermission(permission)}
@@ -508,7 +525,7 @@
                                     {deletingPermissionId === permission.id
                                         ? "Deleting..."
                                         : "Delete"}
-                                </button>
+                                </Button>
                             </td>
                         </tr>
                     {/each}
@@ -518,41 +535,43 @@
     {/if}
 </Card>
 
-<Modal bind:this={createRoleModalRef} title="Create Role">
+<Dialog bind:this={createRoleModalRef} title="Create Role">
     <form class="flex flex-col gap-4" onsubmit={onCreateRole}>
         <Field label="Name" required>
             {#snippet children(control)}
-                <input {...control} bind:value={roleName} type="text" />
+                <Input {...control} bind:value={roleName} type="text" />
             {/snippet}
         </Field>
         <Field label="Description">
             {#snippet children(control)}
-                <textarea {...control} bind:value={roleDescription} rows="2"
-                ></textarea>
+                <Textarea {...control} bind:value={roleDescription} rows={2}
+                ></Textarea>
             {/snippet}
         </Field>
         {#if roleCreateError}<Alert tone="danger">{roleCreateError}</Alert>{/if}
         <div class="flex justify-end gap-2">
-            <button
-                class="btn btn-secondary btn-md"
+            <Button
+                variant="secondary"
+                size="md"
                 type="button"
                 onclick={() => createRoleModalRef.close()}
                 disabled={creatingRole}
             >
                 Cancel
-            </button>
-            <button
-                class="btn btn-primary btn-md"
+            </Button>
+            <Button
+                variant="primary"
+                size="md"
                 type="submit"
                 disabled={creatingRole}
             >
                 {creatingRole ? "Creating..." : "Create role"}
-            </button>
+            </Button>
         </div>
     </form>
-</Modal>
+</Dialog>
 
-<Modal bind:this={editRoleModalRef} title="Edit Role">
+<Dialog bind:this={editRoleModalRef} title="Edit Role">
     {#if editingRole}
         <form class="flex flex-col gap-4" onsubmit={onSaveRole}>
             <p class="mb-0 break-all text-sm text-ink-muted">
@@ -560,7 +579,7 @@
             </p>
             <Field label="Name" required>
                 {#snippet children(control)}
-                    <input
+                    <Input
                         {...control}
                         bind:value={editRoleName}
                         type="text"
@@ -570,11 +589,12 @@
             </Field>
             <Field label="Description">
                 {#snippet children(control)}
-                    <textarea
+                    <Textarea
                         {...control}
                         bind:value={editRoleDescription}
-                        rows="2"
-                        disabled={savingRole}></textarea>
+                        rows={2}
+                        disabled={savingRole}
+                    ></Textarea>
                 {/snippet}
             </Field>
             <div class="flex flex-col gap-2">
@@ -582,14 +602,16 @@
                 {#if rolePermissionsError}
                     <Alert tone="danger">{rolePermissionsError.text}</Alert>
                     {#if rolePermissionsError.retry}
-                        <button
-                            class="btn btn-secondary btn-md self-start"
+                        <Button
+                            variant="secondary"
+                            size="md"
+                            class="self-start"
                             type="button"
                             onclick={() => loadRolePermissions()}
                             disabled={savingRole}
                         >
                             Retry
-                        </button>
+                        </Button>
                     {/if}
                 {:else if rolePermissionsLoading}
                     <Card tone="subtle">Loading role permissions...</Card>
@@ -598,40 +620,51 @@
                         No permissions defined. Add a permission first.
                     </p>
                 {:else}
-                    {#each permissions as permission (permission.id)}
-                        <label class="flex items-start gap-2">
-                            <input
-                                type="checkbox"
-                                value={permission.id}
-                                bind:group={editedPermissionIds}
-                                disabled={savingRole}
-                            />
-                            <span>
-                                {permission.name}
-                                {#if permission.description}
-                                    <span class="block text-sm text-ink-muted">
-                                        {permission.description}
-                                    </span>
-                                {/if}
-                            </span>
-                        </label>
-                    {/each}
+                    <CheckboxGroup
+                        bind:value={editedPermissionIds}
+                        disabled={savingRole}
+                        class="flex flex-col gap-2"
+                    >
+                        {#each permissions as permission (permission.id)}
+                            <label
+                                class="flex items-start gap-2"
+                                for={`permission-${permission.id}`}
+                            >
+                                <Checkbox
+                                    id={`permission-${permission.id}`}
+                                    value={permission.id}
+                                />
+                                <span>
+                                    {permission.name}
+                                    {#if permission.description}
+                                        <span
+                                            class="block text-sm text-ink-muted"
+                                        >
+                                            {permission.description}
+                                        </span>
+                                    {/if}
+                                </span>
+                            </label>
+                        {/each}
+                    </CheckboxGroup>
                 {/if}
             </div>
             {#if roleEditError}
                 <Alert tone="danger">{roleEditError}</Alert>
             {/if}
             <div class="flex justify-end gap-2">
-                <button
-                    class="btn btn-secondary btn-md"
+                <Button
+                    variant="secondary"
+                    size="md"
                     type="button"
                     onclick={() => editRoleModalRef.close()}
                     disabled={savingRole}
                 >
                     Cancel
-                </button>
-                <button
-                    class="btn btn-primary btn-md"
+                </Button>
+                <Button
+                    variant="primary"
+                    size="md"
                     type="submit"
                     disabled={savingRole ||
                         (!roleMetadataChanged &&
@@ -639,46 +672,49 @@
                                 rolePermissionsError !== null))}
                 >
                     {savingRole ? "Saving..." : "Save"}
-                </button>
+                </Button>
             </div>
         </form>
     {/if}
-</Modal>
+</Dialog>
 
-<Modal bind:this={createPermissionModalRef} title="Create Permission">
+<Dialog bind:this={createPermissionModalRef} title="Create Permission">
     <form class="flex flex-col gap-4" onsubmit={onCreatePermission}>
         <Field label="Name" required>
             {#snippet children(control)}
-                <input {...control} bind:value={permissionName} type="text" />
+                <Input {...control} bind:value={permissionName} type="text" />
             {/snippet}
         </Field>
         <Field label="Description">
             {#snippet children(control)}
-                <textarea
+                <Textarea
                     {...control}
                     bind:value={permissionDescription}
-                    rows="2"></textarea>
+                    rows={2}
+                ></Textarea>
             {/snippet}
         </Field>
         {#if permissionCreateError}
             <Alert tone="danger">{permissionCreateError}</Alert>
         {/if}
         <div class="flex justify-end gap-2">
-            <button
-                class="btn btn-secondary btn-md"
+            <Button
+                variant="secondary"
+                size="md"
                 type="button"
                 onclick={() => createPermissionModalRef.close()}
                 disabled={creatingPermission}
             >
                 Cancel
-            </button>
-            <button
-                class="btn btn-primary btn-md"
+            </Button>
+            <Button
+                variant="primary"
+                size="md"
                 type="submit"
                 disabled={creatingPermission}
             >
                 {creatingPermission ? "Creating..." : "Create permission"}
-            </button>
+            </Button>
         </div>
     </form>
-</Modal>
+</Dialog>

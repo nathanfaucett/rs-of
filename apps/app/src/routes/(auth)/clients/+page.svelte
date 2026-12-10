@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { Card, Field, Page, PageHeader } from "@ofsdk/ui";
+    import { Button, Card, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
 
@@ -29,7 +30,7 @@
                     "aria-invalid": invalid,
                     required,
                 })}
-                    <input
+                    <Input
                         {id}
                         aria-describedby={describedby}
                         aria-invalid={invalid}
@@ -39,9 +40,7 @@
                 {/snippet}
             </Field>
             <div class="flex justify-end">
-                <button class="btn btn-primary btn-md" type="submit"
-                    >Open client</button
-                >
+                <Button variant="primary" size="md" type="submit">Open client</Button>
             </div>
         </form>
     </Card>

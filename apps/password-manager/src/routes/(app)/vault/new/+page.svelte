@@ -1,6 +1,7 @@
 <script lang="ts">
 import { ArrowLeft } from "@lucide/svelte";
-import { PageHeader } from "@ofsdk/ui";
+import { Button, PageHeader } from "@ofsdk/ui";;
+
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
@@ -25,9 +26,9 @@ function returnToVault() {
         <div class="w-full max-w-3xl mx-auto">
             <PageHeader title="New item" description="Create a new item in your vault.">
                 {#snippet actions()}
-                    <button class="btn btn-ghost btn-md" type="button" onclick={returnToVault} aria-label="Back to vault">
+                    <Button variant="ghost" size="md" type="button" onclick={returnToVault} aria-label="Back to vault">
                         <ArrowLeft class="w-4 h-4 mr-1" /> Back
-                    </button>
+                    </Button>
                 {/snippet}
             </PageHeader>
             {#key kind}

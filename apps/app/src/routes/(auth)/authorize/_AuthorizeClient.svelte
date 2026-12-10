@@ -1,4 +1,5 @@
 <script lang="ts" module>
+    import { Button } from "@ofsdk/ui";
     export interface ClientProps {
         userInfo: OidcUserInfo;
         client: ClientConsentMetadata;
@@ -98,16 +99,6 @@
 {/if}
 
 <div class="mt-4 flex flex-row justify-center gap-4">
-    <button
-        class="btn btn-secondary btn-md"
-        type="button"
-        disabled={disabled || loading}
-        onclick={onDenyInternal}>{m.authorize_button_deny()}</button
-    >
-    <button
-        class="btn btn-primary btn-md"
-        type="button"
-        disabled={disabled || loading}
-        onclick={onAllowInternal}>{m.authorize_button_allow()}</button
-    >
+    <Button variant="secondary" size="md" type="button" disabled={disabled || loading} onclick={onDenyInternal}>{m.authorize_button_deny()}</Button>
+    <Button variant="primary" size="md" type="button" disabled={disabled || loading} onclick={onAllowInternal}>{m.authorize_button_allow()}</Button>
 </div>

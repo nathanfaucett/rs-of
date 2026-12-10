@@ -1,6 +1,7 @@
 <script lang="ts">
 import { Eye, EyeOff } from "@lucide/svelte";
-import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
+import { Alert, Button, Card, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+
 import { isRedirect } from "@sveltejs/kit";
 import { onMount } from "svelte";
 import { resolve } from "$app/paths";
@@ -139,27 +140,27 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
             <Card>
                 <div class="flex flex-col gap-4">
                     {#if application.logoutError}
-                        <button class="btn btn-secondary btn-md" type="button" disabled={signingOut} onclick={signOut}>Retry sign-out</button>
+                        <Button variant="secondary" size="md" type="button" disabled={signingOut} onclick={signOut}>Retry sign-out</Button>
                     {:else if !application.isAuthenticated}
                         <a class="btn btn-secondary btn-md" href={resolve("/login")}>Sign in to sync</a>
                     {:else}
                         <SyncStatus />
-                        <button class="btn btn-secondary btn-md" type="button" disabled={signingOut} onclick={signOut}>Sign out</button>
+                        <Button variant="secondary" size="md" type="button" disabled={signingOut} onclick={signOut}>Sign out</Button>
                     {/if}
-                    <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => { notice = ""; vaultStateModule.state = { status: "restore-vault" }; }}>Restore encrypted backup</button>
+                    <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => { notice = ""; vaultStateModule.state = { status: "restore-vault" }; }}>Restore encrypted backup</Button>
                     {#if vaultStateModule.state.vaults.length > 0}
                         <div class="flex flex-col gap-2">
                             <p class="text-sm font-medium text-muted-foreground">Existing vaults</p>
                             {#each vaultStateModule.state.vaults as identity (identity.id)}
-                                <button class="btn btn-secondary btn-md text-left" type="button" disabled={busy} onclick={() => selectVault(identity)}>
+                                <Button variant="secondary" size="md" class="flex-col items-start gap-0.5 whitespace-normal text-left" type="button" disabled={busy} onclick={() => selectVault(identity)}>
                                     <span class="vault-name">{identity.label}</span>
                                     <span class="block break-all text-xs">ID: {identity.id}</span>
-                                </button>
+                                </Button>
                             {/each}
                         </div>
                         <hr class="my-2" />
                     {/if}
-                    <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={showCreateVault}>Create new vault</button>
+                    <Button variant="primary" size="md" type="button" disabled={busy} onclick={showCreateVault}>Create new vault</Button>
                 </div>
             </Card>
         </Page>
@@ -180,7 +181,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                     {/if}
                     <Field id="vault-name" label="Vault name" required>
                         {#snippet children(control)}
-                            <input
+                            <Input
                                 {...control}
                                 {@attach (element) => element.focus()}
                                 bind:value={vaultName}
@@ -192,7 +193,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                     </Field>
                     <Field id="password" label="Master password" description={`Use at least ${minimumPasswordLength} characters.`} required>
                         {#snippet children(control)}
-                            <input
+                            <Input
                                 {...control}
                                 bind:value={password}
                                 type="password"
@@ -203,7 +204,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                     </Field>
                     <Field id="confirm" label="Confirm password" required>
                         {#snippet children(control)}
-                            <input
+                            <Input
                                 {...control}
                                 bind:value={confirmPassword}
                                 type="password"
@@ -213,21 +214,12 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                         {/snippet}
                     </Field>
                     <div class="flex gap-2">
-                        <button
-                            class="btn btn-secondary btn-md"
-                            type="button"
-                            disabled={busy}
-                            onclick={vaultStateModule.showVaultSelector}
-                        >
+                        <Button variant="secondary" size="md" type="button" disabled={busy} onclick={vaultStateModule.showVaultSelector}>
                             Cancel
-                        </button>
-                        <button
-                            class="btn btn-primary btn-md"
-                            type="submit"
-                            disabled={busy}
-                        >
+                        </Button>
+                        <Button variant="primary" size="md" type="submit" disabled={busy}>
                             {busy ? "Creating…" : "Create vault"}
-                        </button>
+                        </Button>
                     </div>
                 </form>
             </Card>
@@ -246,7 +238,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                     <Field id="password" label="Master password" required>
                         {#snippet children(control)}
                             <div class="flex gap-2">
-                                <input
+                                <Input
                                     {...control}
                                     {@attach (element) => element.focus()}
                                     bind:value={password}
@@ -255,39 +247,23 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                                     autocomplete="current-password"
                                     class="flex-1"
                                 />
-                                <button
-                                    type="button"
-                                    class="btn btn-ghost btn-md self-end"
-                                    onclick={() => showPassword = !showPassword}
-                                    aria-label={showPassword ? "Hide master password" : "Show master password"}
-                                    aria-pressed={showPassword}
-                                    disabled={busy}
-                                >
+                                <Button variant="ghost" size="md" class="self-end" type="button" onclick={() => showPassword = !showPassword} aria-label={showPassword ? "Hide master password" : "Show master password"} aria-pressed={showPassword} disabled={busy}>
                                     {#if showPassword}
                                         <EyeOff class="w-5 h-5" />
                                     {:else}
                                         <Eye class="w-5 h-5" />
                                     {/if}
-                                </button>
+                                </Button>
                             </div>
                         {/snippet}
                     </Field>
                     <div class="flex gap-2">
-                        <button
-                            class="btn btn-secondary btn-md"
-                            type="button"
-                            disabled={busy}
-                            onclick={vaultStateModule.showVaultSelector}
-                        >
+                        <Button variant="secondary" size="md" type="button" disabled={busy} onclick={vaultStateModule.showVaultSelector}>
                             Back
-                        </button>
-                        <button
-                            class="btn btn-primary btn-md"
-                            type="submit"
-                            disabled={busy}
-                        >
+                        </Button>
+                        <Button variant="primary" size="md" type="submit" disabled={busy}>
                             {busy ? "Unlocking…" : "Unlock"}
-                        </button>
+                        </Button>
                     </div>
                 </form>
             </Card>
@@ -296,7 +272,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
         <Page width="narrow">
             <Alert tone="danger" title="Error">{vaultStateModule.state.message}</Alert>
             <div class="mt-4">
-                <button type="button" class="btn btn-secondary btn-md" onclick={vaultStateModule.showVaultSelector}>Try again</button>
+                <Button variant="secondary" size="md" type="button" onclick={vaultStateModule.showVaultSelector}>Try again</Button>
             </div>
         </Page>
     {/if}

@@ -1,10 +1,10 @@
 <script lang="ts">
     import { ResponseError, type UserInfo } from "@ofsdk/idp-client";
-    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
+    import { Alert, Button, Card, Dialog, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+
     import { onMount } from "svelte";
     import { resolve } from "$app/paths";
     import ListDiscovery from "$lib/common/components/ListDiscovery.svelte";
-    import Modal from "$lib/common/components/Modal.svelte";
     import { idpApi } from "$lib/common/state/idpClient.svelte";
     import { discoverRows, type ListOrder } from "$lib/common/state/listDiscovery";
     import { notifications } from "$lib/common/state/notifications.svelte";
@@ -17,7 +17,7 @@
     let offset = $state(0);
     let hasNextPage = $state(false);
 
-    let createModalRef: Modal;
+    let createModalRef: Dialog;
     let creating = $state(false);
     let createError = $state<string | null>(null);
     let newName = $state("");
@@ -120,13 +120,9 @@
 <Page>
     <PageHeader title="Users" description="Page {pageNumber}">
         {#snippet actions()}
-            <button
-                class="btn btn-primary btn-md"
-                type="button"
-                onclick={openCreateModal}
-            >
+            <Button variant="primary" size="md" type="button" onclick={openCreateModal}>
                 Add user
-            </button>
+            </Button>
         {/snippet}
     </PageHeader>
 
@@ -185,25 +181,15 @@
     {/if}
 
     <div class="flex items-center justify-end gap-2">
-        <button
-            class="btn btn-secondary btn-md"
-            type="button"
-            onclick={onPrev}
-            disabled={loading || offset === 0}>Prev</button
-        >
-        <button
-            class="btn btn-secondary btn-md"
-            type="button"
-            onclick={onNext}
-            disabled={loading || !hasNextPage}>Next</button
-        >
+        <Button variant="secondary" size="md" type="button" onclick={onPrev} disabled={loading || offset === 0}>Prev</Button>
+        <Button variant="secondary" size="md" type="button" onclick={onNext} disabled={loading || !hasNextPage}>Next</Button>
     </div>
 
-    <Modal bind:this={createModalRef} title="Create User">
+    <Dialog bind:this={createModalRef} title="Create User">
         <form class="flex flex-col gap-4" onsubmit={onCreateUser}>
             <Field label="Name" required>
                 {#snippet children(control)}
-                    <input
+                    <Input
                         type="text"
                         class="input"
                         bind:value={newName}
@@ -213,7 +199,7 @@
             </Field>
             <Field label="Email" required>
                 {#snippet children(control)}
-                    <input
+                    <Input
                         type="email"
                         class="input"
                         bind:value={newEmail}
@@ -223,7 +209,7 @@
             </Field>
             <Field label="Password" description="Use at least 8 characters." required>
                 {#snippet children(control)}
-                    <input
+                    <Input
                         type="password"
                         class="input"
                         bind:value={newPassword}
@@ -237,20 +223,11 @@
                 <Alert tone="danger">{createError}</Alert>
             {/if}
             <div class="flex justify-end gap-2">
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={() => createModalRef?.close()}
-                    disabled={creating}>Cancel</button
-                >
-                <button
-                    class="btn btn-primary btn-md"
-                    type="submit"
-                    disabled={creating}
-                >
+                <Button variant="secondary" size="md" type="button" onclick={() => createModalRef?.close()} disabled={creating}>Cancel</Button>
+                <Button variant="primary" size="md" type="submit" disabled={creating}>
                     {creating ? "Creating..." : "Create"}
-                </button>
+                </Button>
             </div>
         </form>
-    </Modal>
+    </Dialog>
 </Page>

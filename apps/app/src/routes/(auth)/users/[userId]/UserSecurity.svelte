@@ -1,13 +1,15 @@
 <script lang="ts">
     import { ResponseError, type UserInfo } from "@ofsdk/idp-client";
-    import { Alert, Card } from "@ofsdk/ui";
+    import { Alert, Button, Card } from "@ofsdk/ui";
     import { idpApi } from "$lib/common/state/idpClient.svelte";
 
     let { user }: { user: UserInfo } = $props();
 
     type Action = "mfa" | "block";
     let pending = $state<Action | null>(null);
-    let result = $state<{ tone: "success" | "danger"; message: string } | null>(null);
+    let result = $state<{ tone: "success" | "danger"; message: string } | null>(
+        null,
+    );
     let mfaEnabled = $derived(user.mfaTotpEnabled ?? false);
     let blocked = $derived(user.blocked ?? false);
 
@@ -39,14 +41,22 @@
                     setUserMfaRequest: { method: "totp", enable },
                 });
                 mfaEnabled = enable;
-                result = { tone: "success", message: enable ? "TOTP MFA enabled." : "TOTP MFA disabled." };
+                result = {
+                    tone: "success",
+                    message: enable
+                        ? "TOTP MFA enabled."
+                        : "TOTP MFA disabled.",
+                };
             } else {
                 await idpApi.setUserBlocked({
                     userId,
                     setUserBlockedRequest: { blocked: enable },
                 });
                 blocked = enable;
-                result = { tone: "success", message: enable ? "User blocked." : "User unblocked." };
+                result = {
+                    tone: "success",
+                    message: enable ? "User blocked." : "User unblocked.",
+                };
             }
         } catch (cause) {
             result = { tone: "danger", message: failure(action, cause) };
@@ -58,7 +68,11 @@
     function changeBlock() {
         const label = user.name || user.email;
         const target = label ? `${label} (${user.sub})` : user.sub;
-        if (!blocked && !confirm(`Block ${target}? This prevents new sign-ins.`)) return;
+        if (
+            !blocked &&
+            !confirm(`Block ${target}? This prevents new sign-ins.`)
+        )
+            return;
         void update("block", !blocked);
     }
 </script>
@@ -72,14 +86,19 @@
                     {mfaEnabled ? "Enabled" : "Disabled"}
                 </p>
             </div>
-            <button
-                class="btn {mfaEnabled ? 'btn-secondary' : 'btn-primary'} btn-md"
+            <Button
+                variant={mfaEnabled ? "secondary" : "primary"}
+                size="md"
                 type="button"
                 onclick={() => update("mfa", !mfaEnabled)}
                 disabled={pending !== null}
             >
-                {pending === "mfa" ? "Updating..." : mfaEnabled ? "Disable" : "Enable"}
-            </button>
+                {pending === "mfa"
+                    ? "Updating..."
+                    : mfaEnabled
+                      ? "Disable"
+                      : "Enable"}
+            </Button>
         </div>
         <div class="flex items-center justify-between">
             <div>
@@ -88,14 +107,19 @@
                     {blocked ? "Blocked" : "Active"}
                 </p>
             </div>
-            <button
-                class="btn {blocked ? 'btn-primary' : 'btn-danger'} btn-md"
+            <Button
+                variant={blocked ? "primary" : "danger"}
+                size="md"
                 type="button"
                 onclick={changeBlock}
                 disabled={pending !== null}
             >
-                {pending === "block" ? "Updating..." : blocked ? "Unblock" : "Block"}
-            </button>
+                {pending === "block"
+                    ? "Updating..."
+                    : blocked
+                      ? "Unblock"
+                      : "Block"}
+            </Button>
         </div>
         {#if result}
             <Alert tone={result.tone}>{result.message}</Alert>

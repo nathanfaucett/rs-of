@@ -1,5 +1,6 @@
 <script lang="ts">
-import { Card } from "@ofsdk/ui";
+import { Button, Card } from "@ofsdk/ui";;
+
 import type { Snippet } from "svelte";
 import { formatTimestamp } from "$lib/shared/util/timestamp";
 import type { Secret } from "../secret";
@@ -32,8 +33,8 @@ function websiteHref(value: string): string | undefined {
     <div class="flex min-w-0 flex-col gap-4 wrap-anywhere">
         <h2 tabindex="-1" {@attach (element) => { element.focus(); }}>{record.name}</h2>
         <div class="flex flex-wrap gap-2">
-            <button class="btn btn-primary btn-md" type="button" disabled={!canEdit} onclick={onedit}>Edit</button>
-            <button class="btn btn-secondary btn-md" type="button" disabled={!canEdit} onclick={onclose}>Close details</button>
+            <Button variant="primary" size="md" type="button" disabled={!canEdit} onclick={onedit}>Edit</Button>
+            <Button variant="secondary" size="md" type="button" disabled={!canEdit} onclick={onclose}>Close details</Button>
         </div>
         {@render folderAssignment()}
         <p>Type: {record.kind}</p>

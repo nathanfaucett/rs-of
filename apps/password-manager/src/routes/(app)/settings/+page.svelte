@@ -1,6 +1,7 @@
 <script lang="ts">
 import { Lock } from "@lucide/svelte";
-import { Alert } from "@ofsdk/ui";
+import { Alert, Button } from "@ofsdk/ui";;
+
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
 
@@ -50,17 +51,13 @@ async function downloadBackup() {
 		{#if vaultData}
 		            <LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
 		            <div class="flex gap-2">
-		                <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => void downloadBackup()}>{busy ? "Preparing backup…" : "Download encrypted backup"}</button>
+		                <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => void downloadBackup()}>{busy ? "Preparing backup…" : "Download encrypted backup"}</Button>
 		            </div>
 		            <div class="pt-4 border-t border-line">
-		                <button
-		                    class="btn btn-destructive btn-md flex items-center gap-2"
-		                    type="button"
-		                    onclick={() => void vaultStateModule.lockVault()}
-		                >
+		                <Button variant="danger" size="md" class="flex items-center gap-2" type="button" onclick={() => void vaultStateModule.lockVault()}>
 		                    <Lock class="w-4 h-4" />
 		                    Lock vault
-		                </button>
+		                </Button>
 		            </div>
 		        {/if}
 	</div>

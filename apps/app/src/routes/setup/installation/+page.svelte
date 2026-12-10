@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { Alert, Card, Page, PageHeader } from "@ofsdk/ui";
+    import { Alert, Button, Card, Page, PageHeader } from "@ofsdk/ui";;
+
     import { invoke } from "@tauri-apps/api/core";
     import { resolve } from "$app/paths";
     import IndependentSetup from "$lib/common/components/IndependentSetup.svelte";
@@ -69,11 +70,7 @@
             <Alert tone="info"
                 >Starting bundled services. Readiness has not yet been verified.</Alert
             >
-            <button
-                class="btn btn-secondary btn-md"
-                type="button"
-                onclick={refreshObservation}>Refresh status</button
-            >
+            <Button variant="secondary" size="md" type="button" onclick={refreshObservation}>Refresh status</Button>
         {:else if observation.state === "blocked" && !observation.hosts.some((host) => host.status.state === "unfinished")}
             <Alert tone="danger">{observation.message}</Alert>
             {#if bundled && observation.action === "trust_consent"}
@@ -86,18 +83,8 @@
                     remove installed OS trust.
                 </p>
                 <div class="flex flex-row gap-4">
-                    <button
-                        class="btn btn-primary btn-md"
-                        type="button"
-                        onclick={() => trustConsent(true)}
-                        disabled={busy}>Allow certificate trust</button
-                    >
-                    <button
-                        class="btn btn-secondary btn-md"
-                        type="button"
-                        onclick={() => trustConsent(false)}
-                        disabled={busy}>Not now</button
-                    >
+                    <Button variant="primary" size="md" type="button" onclick={() => trustConsent(true)} disabled={busy}>Allow certificate trust</Button>
+                    <Button variant="secondary" size="md" type="button" onclick={() => trustConsent(false)} disabled={busy}>Not now</Button>
                 </div>
             {/if}
             {#if busy}
@@ -118,19 +105,9 @@
                 {/if}
             {/if}
             <div class="flex flex-row gap-4">
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={refreshObservation}
-                    disabled={busy}>Retry observation</button
-                >
+                <Button variant="secondary" size="md" type="button" onclick={refreshObservation} disabled={busy}>Retry observation</Button>
                 {#if bundled && observation.action !== "repair"}
-                    <button
-                        class="btn btn-primary btn-md"
-                        type="button"
-                        onclick={retryRuntime}
-                        disabled={busy}>Retry local services</button
-                    >
+                    <Button variant="primary" size="md" type="button" onclick={retryRuntime} disabled={busy}>Retry local services</Button>
                 {/if}
             </div>
             {#if ["prerequisite", "trust_consent", "trust_declined"].includes(observation.action)}

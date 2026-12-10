@@ -8,7 +8,8 @@
         SelectionsApi,
         type StorageInventoryResponse,
     } from "@ofsdk/storage-client/generated";
-    import { Card, Field } from "@ofsdk/ui";
+    import { Button, Card, Field, Select } from "@ofsdk/ui";;
+
     import { onMount } from "svelte";
     import { listDevices } from "$lib/common/state/devices.svelte";
     import {
@@ -294,7 +295,7 @@
     <div class="flex flex-wrap gap-4">
         <Field label="User">
             {#snippet children(control)}
-                <select
+                <Select
                     aria-label="Storage User"
                     bind:value={userId}
                     onchange={loadInventory}
@@ -310,12 +311,12 @@
                                 "Unnamed User"} — {user.sub}
                         </option>
                     {/each}
-                </select>
+                </Select>
             {/snippet}
         </Field>
         <Field label="Application">
             {#snippet children(control)}
-                <select
+                <Select
                     aria-label="Storage Application"
                     bind:value={applicationId}
                     onchange={loadInventory}
@@ -328,12 +329,12 @@
                             {application.name} — {application.id}
                         </option>
                     {/each}
-                </select>
+                </Select>
             {/snippet}
         </Field>
         <Field label="Approved Device">
             {#snippet children(control)}
-                <select
+                <Select
                     aria-label="Storage Device"
                     bind:value={deviceId}
                     onchange={loadSelections}
@@ -346,7 +347,7 @@
                             {device.name} — {device.id}
                         </option>
                     {/each}
-                </select>
+                </Select>
             {/snippet}
         </Field>
     </div>
@@ -412,19 +413,13 @@
                                                 ? "Selected"
                                                 : "Not selected"}
                                         </span>
-                                        <button
-                                            class="btn btn-secondary btn-sm"
-                                            type="button"
-                                            disabled={selectionBusyId !== ""}
-                                            onclick={() =>
-                                                updateSelection(item)}
-                                        >
+                                        <Button variant="secondary" size="sm" type="button" disabled={selectionBusyId !== ""} onclick={() => updateSelection(item)}>
                                             {selectionBusyId === item.id
                                                 ? "Saving…"
                                                 : isSelected(item)
                                                   ? "Remove selection"
                                                   : "Select for Device"}
-                                        </button>
+                                        </Button>
                                     </div>
                                 {/if}
                             </td>
@@ -449,23 +444,13 @@
             </table>
         </div>
         <div class="mt-3 flex items-center gap-2">
-            <button
-                class="btn btn-secondary btn-sm"
-                type="button"
-                disabled={offset === 0 || loading}
-                onclick={() => void changePage(Math.max(0, offset - pageSize))}
-            >
+            <Button variant="secondary" size="sm" type="button" disabled={offset === 0 || loading} onclick={() => void changePage(Math.max(0, offset - pageSize))}>
                 Previous
-            </button>
+            </Button>
             <span>Items {offset + 1}–{offset + items.length}</span>
-            <button
-                class="btn btn-secondary btn-sm"
-                type="button"
-                disabled={!hasMore || loading}
-                onclick={() => void changePage(offset + pageSize)}
-            >
+            <Button variant="secondary" size="sm" type="button" disabled={!hasMore || loading} onclick={() => void changePage(offset + pageSize)}>
                 Next
-            </button>
+            </Button>
         </div>
     {/if}
 </Card>

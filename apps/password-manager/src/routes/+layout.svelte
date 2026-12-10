@@ -1,5 +1,5 @@
 <script lang="ts">
-import "../app.css";
+import "@ofsdk/ui/base.css";
 
 import { getTheme } from "@ofsdk/svelte-headless";
 import { onMount } from "svelte";

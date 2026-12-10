@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
+    import { Alert, Button, Card, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
@@ -110,7 +111,7 @@
                 </p>
                 <Field label="Node setup code">
                     {#snippet children({ id })}
-                        <input
+                        <Input
                             {id}
                             type="password"
                             bind:value={code}
@@ -121,32 +122,17 @@
                     {/snippet}
                 </Field>
                 <div class="flex flex-wrap gap-4">
-                    <button
-                        type="button"
-                        class="btn btn-primary btn-md"
-                        disabled={busy}
-                        onclick={() => choose("create")}
-                    >
+                    <Button variant="primary" size="md" type="button" disabled={busy} onclick={() => choose("create")}>
                         Start a new Installation
-                    </button>
-                    <button
-                        type="button"
-                        class="btn btn-secondary btn-md"
-                        disabled={busy}
-                        onclick={() => choose("join")}
-                    >
+                    </Button>
+                    <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => choose("join")}>
                         Join an existing Installation
-                    </button>
+                    </Button>
                 </div>
             {/if}
-            <button
-                type="button"
-                class="btn btn-secondary btn-md"
-                disabled={busy}
-                onclick={checkStatus}
-            >
+            <Button variant="secondary" size="md" type="button" disabled={busy} onclick={checkStatus}>
                 Check Node status
-            </button>
+            </Button>
         </div>
     </Card>
 </Page>

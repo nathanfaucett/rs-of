@@ -10,7 +10,8 @@
         handleNativeCallbackRequest,
         type NativeRequest,
     } from "@ofsdk/native-fetch";
-    import { Alert, Card, Page, PageHeader } from "@ofsdk/ui";
+    import { Alert, Button, Card, Page, PageHeader } from "@ofsdk/ui";;
+
     import * as v from "valibot";
     import { page } from "$app/state";
     import { idpApi } from "$lib/common/state/idpClient.svelte";
@@ -146,23 +147,12 @@
                     2,
                 )}</pre>
             <div class="flex flex-wrap gap-2">
-                <button
-                    class="btn btn-primary btn-md"
-                    type="button"
-                    onclick={accept}
-                    disabled={loading}
-                    >{loading
+                <Button variant="primary" size="md" type="button" onclick={accept} disabled={loading}>{loading
                         ? "Registering…"
                         : registered
                           ? "Retry callback"
-                          : "Approve"}</button
-                >
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={reject}
-                    disabled={loading}>Reject</button
-                >
+                          : "Approve"}</Button>
+                <Button variant="secondary" size="md" type="button" onclick={reject} disabled={loading}>Reject</Button>
             </div>
         {:else}
             <p>

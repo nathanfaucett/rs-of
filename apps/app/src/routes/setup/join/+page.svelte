@@ -1,6 +1,7 @@
 <script lang="ts">
     import type { OidcClient } from "@ofsdk/oidc-client";
-    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
+    import { Alert, Button, Card, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+
     import { onMount } from "svelte";
     import { replaceState } from "$app/navigation";
     import { resolve } from "$app/paths";
@@ -160,31 +161,27 @@
             <form onsubmit={(event) => { event.preventDefault(); if (view.stage === "setup") void prepare(); }}>
                 {#if !node}<Field label="Local join helper">
                     {#snippet children({ id })}
-                        <input {id} type="url" bind:value={helper} disabled={busy || view.stage !== "setup"} class="input" />
+                        <Input {id} type="url" bind:value={helper} disabled={busy || view.stage !== "setup"} class="input" />
                     {/snippet}
                 </Field>{/if}
                 {#if !usingHandoff}
                     <Field label={node ? "Node setup code" : "Local setup code"}>
                         {#snippet children({ id })}
-                            <input {id} type="password" bind:value={code} disabled={busy} autocomplete="off" class="input" />
+                            <Input {id} type="password" bind:value={code} disabled={busy} autocomplete="off" class="input" />
                         {/snippet}
                     </Field>
                 {:else if error}
-                    <button type="button" class="btn btn-secondary btn-md" disabled={busy} onclick={() => {
-                        clearNodeSetupCode("join", code);
-                        code = "";
-                        usingHandoff = false;
-                    }}>Enter Node setup code</button>
+                    <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => { clearNodeSetupCode("join", code); code = ""; usingHandoff = false; }}>Enter Node setup code</Button>
                 {/if}
                 {#if view.stage === "setup"}
                     {#each fields as [key, label] (key)}
                         <Field {label}>
                             {#snippet children({ id })}
-                                <input {id} bind:value={input[key]} disabled={busy} class="input" />
+                                <Input {id} bind:value={input[key]} disabled={busy} class="input" />
                             {/snippet}
                         </Field>
                     {/each}
-                    <button type="submit" class="btn btn-primary btn-md" disabled={busy}>Prepare join</button>
+                    <Button variant="primary" size="md" type="submit" disabled={busy}>Prepare join</Button>
                 {:else}
                     <p>Selected Installation: <strong class="break-all">{view.intent.issuer}</strong></p>
                     {#if view.stage === "pending"}
@@ -199,15 +196,15 @@
                     {#if signedIn}
                         <p>Signed in to the Installation.</p>
                         {#if view.stage === "prepared"}
-                            <button type="button" class="btn btn-primary btn-md" disabled={busy} onclick={() => pair("request")}>Request pairing</button>
+                            <Button variant="primary" size="md" type="button" disabled={busy} onclick={() => pair("request")}>Request pairing</Button>
                         {:else}
-                            <button type="button" class="btn btn-primary btn-md" disabled={busy} onclick={() => pair("approve")}>Approve this Device</button>
+                            <Button variant="primary" size="md" type="button" disabled={busy} onclick={() => pair("approve")}>Approve this Device</Button>
                         {/if}
                     {:else}
-                        <button type="button" class="btn btn-primary btn-md" disabled={busy} onclick={signIn}>Sign in to Installation</button>
+                        <Button variant="primary" size="md" type="button" disabled={busy} onclick={signIn}>Sign in to Installation</Button>
                     {/if}
                 {/if}
-                <button type="button" class="btn btn-secondary btn-md" disabled={busy || !helper} onclick={resume}>Resume join</button>
+                <Button variant="secondary" size="md" type="button" disabled={busy || !helper} onclick={resume}>Resume join</Button>
             </form>
         {/if}
     </Card>

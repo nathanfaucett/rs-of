@@ -3,9 +3,9 @@
         RoleResponse,
         UserApplicationRoleResponse,
     } from "@ofsdk/management-client";
-    import { Alert, Card, Field } from "@ofsdk/ui";
+    import { Alert, Button, Card, Dialog, Field, Select } from "@ofsdk/ui";;
+
     import { onMount } from "svelte";
-    import Modal from "$lib/common/components/Modal.svelte";
     import {
         type Application,
         idpAdministration,
@@ -33,7 +33,7 @@
     let roles = $state.raw<RoleResponse[]>([]);
     let selectedRoleId = $state("");
     let assigning = $state(false);
-    let assignRoleModalRef: Modal;
+    let assignRoleModalRef: Dialog;
     let assignError = $state<string | null>(null);
     let revokingRoleId = $state<string | null>(null);
     let writeError = $state<string | null>(null);
@@ -194,16 +194,9 @@
 
 {#snippet roleActions()}
     {#if !applicationsError}
-        <button
-            class="btn btn-primary btn-sm"
-            type="button"
-            onclick={openAssignRole}
-            disabled={applicationsLoading ||
-                assigning ||
-                revokingRoleId !== null}
-        >
+        <Button variant="primary" size="sm" type="button" onclick={openAssignRole} disabled={applicationsLoading || assigning || revokingRoleId !== null}>
             Assign role
-        </button>
+        </Button>
     {/if}
 {/snippet}
 <Card
@@ -214,13 +207,9 @@
     {#if applicationsError}
         <Alert tone="danger">{applicationsError.text}</Alert>
         {#if applicationsError.retry}
-            <button
-                class="btn btn-secondary btn-md"
-                type="button"
-                onclick={loadApplications}
-            >
+            <Button variant="secondary" size="md" type="button" onclick={loadApplications}>
                 Retry
-            </button>
+            </Button>
         {/if}
     {/if}
     {#if writeError}<Alert tone="danger">{writeError}</Alert>{/if}
@@ -228,13 +217,9 @@
     {#if userRolesError}
         <Alert tone="danger">{userRolesError.text}</Alert>
         {#if userRolesError.retry}
-            <button
-                class="btn btn-secondary btn-md"
-                type="button"
-                onclick={load}
-            >
+            <Button variant="secondary" size="md" type="button" onclick={load}>
                 Retry
-            </button>
+            </Button>
         {/if}
     {:else if userRolesLoading}
         <Card tone="subtle">Loading roles...</Card>
@@ -265,17 +250,11 @@
                             </td>
                             <td data-label="Actions">
                                 {#if userRole.applicationId !== installationPolicyId}
-                                    <button
-                                        class="btn btn-danger btn-md"
-                                        type="button"
-                                        onclick={() => onRevokeRole(userRole)}
-                                        disabled={assigning ||
-                                            revokingRoleId !== null}
-                                    >
+                                    <Button variant="danger" size="md" type="button" onclick={() => onRevokeRole(userRole)} disabled={assigning || revokingRoleId !== null}>
                                         {revokingRoleId === userRole.roleId
                                             ? "Revoking..."
                                             : "Revoke"}
-                                    </button>
+                                    </Button>
                                 {:else}
                                     -
                                 {/if}
@@ -288,11 +267,11 @@
     {/if}
 </Card>
 
-<Modal bind:this={assignRoleModalRef} title="Assign Role">
+<Dialog bind:this={assignRoleModalRef} title="Assign Role">
     <form class="flex flex-col gap-4" onsubmit={onAssignRole}>
         <Field label="Application" required>
             {#snippet children(control)}
-                <select
+                <Select
                     {...control}
                     value={selectedApplicationId}
                     disabled={applicationsLoading || assigning}
@@ -307,12 +286,12 @@
                             {application.name}
                         </option>
                     {/each}
-                </select>
+                </Select>
             {/snippet}
         </Field>
         <Field label="Role" required>
             {#snippet children(control)}
-                <select
+                <Select
                     {...control}
                     bind:value={selectedRoleId}
                     disabled={rolesLoading || assigning}
@@ -321,41 +300,25 @@
                     {#each availableRoles as role (role.id)}
                         <option value={role.id}>{role.name}</option>
                     {/each}
-                </select>
+                </Select>
             {/snippet}
         </Field>
         {#if rolesError}
             <Alert tone="danger">{rolesError.text}</Alert>
             {#if rolesError.retry}
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={loadRoles}
-                >
+                <Button variant="secondary" size="md" type="button" onclick={loadRoles}>
                     Retry
-                </button>
+                </Button>
             {/if}
         {/if}
         {#if assignError}<Alert tone="danger">{assignError}</Alert>{/if}
         <div class="flex justify-end gap-2">
-            <button
-                class="btn btn-secondary btn-md"
-                type="button"
-                onclick={() => assignRoleModalRef.close()}
-                disabled={assigning}
-            >
+            <Button variant="secondary" size="md" type="button" onclick={() => assignRoleModalRef.close()} disabled={assigning}>
                 Cancel
-            </button>
-            <button
-                class="btn btn-primary btn-md"
-                type="submit"
-                disabled={!selectedApplicationId ||
-                    !selectedRoleId ||
-                    rolesLoading ||
-                    assigning}
-            >
+            </Button>
+            <Button variant="primary" size="md" type="submit" disabled={!selectedApplicationId || !selectedRoleId || rolesLoading || assigning}>
                 {assigning ? "Assigning..." : "Assign"}
-            </button>
+            </Button>
         </div>
     </form>
-</Modal>
+</Dialog>

@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { Alert, Field } from "@ofsdk/ui";
+    import { Alert, Button, Field, Input } from "@ofsdk/ui";;
+
     import { onDestroy, untrack } from "svelte";
     import { resolve } from "$app/paths";
     import { IndependentSetupSession } from "../state/independentSetup.svelte";
@@ -10,7 +11,10 @@
     import type { SetupHost } from "../state/setupApi";
     import { readNativeSetupCode } from "../state/setupClient.svelte";
 
-    let { hosts, bundled = false }: {
+    let {
+        hosts,
+        bundled = false,
+    }: {
         hosts: SetupHost[];
         bundled?: boolean;
     } = $props();
@@ -34,20 +38,28 @@
         password = "";
         codes = { idp: "", device: "", storage: "" };
     }
-    async function currentCodes(current: OwnerCodes): Promise<OwnerCodes | null> {
+    async function currentCodes(
+        current: OwnerCodes,
+    ): Promise<OwnerCodes | null> {
         if (!bundled) return current;
         retrieving = true;
         try {
             for (const owner of independentOwners) {
                 if (!active) return null;
-                if (session.hosts.find(
-                    (host) => host.status.owners[0] === owner,
-                )?.status.ready) continue;
+                if (
+                    session.hosts.find(
+                        (host) => host.status.owners[0] === owner,
+                    )?.status.ready
+                )
+                    continue;
                 const code = await readNativeSetupCode(
-                    session.bases[owner], owner,
+                    session.bases[owner],
+                    owner,
                 );
                 if (!code)
-                    throw new Error("Owner capability retired; observe readiness");
+                    throw new Error(
+                        "Owner capability retired; observe readiness",
+                    );
                 current[owner] = code;
             }
             return active ? current : null;
@@ -110,8 +122,9 @@
     <h2 id="independent-setup-title">Create the first Installation</h2>
     <p>
         Each owner requires its own code in its own HTTPS Authorization header.
-        Codes and passwords are transient, never saved. Bundled setup uses one local
-        certificate authority for all owners. Remote deployments require verified HTTPS trust; never bypass certificate warnings.
+        Codes and passwords are transient, never saved. Bundled setup uses one
+        local certificate authority for all owners. Remote deployments require
+        verified HTTPS trust; never bypass certificate warnings.
     </p>
     <p>
         One operation targets the exact three bases below. Accepted work
@@ -138,7 +151,7 @@
                         "aria-invalid": invalid,
                         required,
                     })}
-                        <input
+                        <Input
                             {id}
                             aria-describedby={describedby}
                             aria-invalid={invalid}
@@ -148,8 +161,8 @@
                             autocomplete="off"
                             spellcheck="false"
                             pattern={"[a-f0-9]{64}"}
-                            minlength="64"
-                            maxlength="64"
+                            minlength={64}
+                            maxlength={64}
                             disabled={session.busy || retrieving}
                         />
                     {/snippet}
@@ -163,7 +176,7 @@
                 "aria-invalid": invalid,
                 required,
             })}
-                <input
+                <Input
                     {id}
                     aria-describedby={describedby}
                     aria-invalid={invalid}
@@ -182,7 +195,7 @@
                     "aria-invalid": invalid,
                     required,
                 })}
-                    <input
+                    <Input
                         {id}
                         aria-describedby={describedby}
                         aria-invalid={invalid}
@@ -202,37 +215,19 @@
         {#if session.intent?.issuer}<p>
                 Retained Installation issuer: {session.intent.issuer}
             </p>{/if}
-        <button
-            class="btn btn-primary btn-md"
-            type="submit"
-            disabled={!canSubmit}
-            >{`${session.intent ? "Retry exact" : "Start"} Create across owners`}</button
-        >
-        <button
-            class="btn btn-secondary btn-md"
-            type="button"
-            onclick={recover}
-            disabled={session.busy || retrieving || session.ready}
-            >Recover exact operation across owners</button
-        >
-        <button
-            class="btn btn-secondary btn-md"
-            type="button"
-            onclick={cancel}
-            disabled={session.busy ||
-                retrieving ||
-                session.ready ||
-                !session.intent ||
-                session.observationRequired}
-            >Cancel exact operation across owners</button
-        >
+        <Button variant="primary" size="md" type="submit" disabled={!canSubmit}>
+            {`${session.intent ? "Retry exact" : "Start"} Create across owners`}
+        </Button>
+        <Button variant="secondary" size="md" type="button" onclick={recover} disabled={session.busy || retrieving || session.ready}>
+            Recover exact operation across owners
+        </Button>
+        <Button variant="secondary" size="md" type="button" onclick={cancel} disabled={session.busy || retrieving || session.ready || !session.intent || session.observationRequired}>
+            Cancel exact operation across owners
+        </Button>
     </form>
-    <button
-        class="btn btn-secondary btn-md"
-        type="button"
-        onclick={observe}
-        disabled={session.busy || retrieving}>Observe all owners and verify readiness</button
-    >
+    <Button variant="secondary" size="md" type="button" onclick={observe} disabled={session.busy || retrieving}>
+        Observe all owners and verify readiness
+    </Button>
     {#if session.message}
         {#if session.observationRequired}
             <Alert tone="danger">{session.message}</Alert>
@@ -242,6 +237,8 @@
     {/if}
     {#if session.ready}<a
             class="btn btn-secondary btn-md"
-            href={resolve("/signin")}>Continue to sign in</a
-        >{/if}
+            href={resolve("/signin")}
+        >
+            Continue to sign in
+        </a>{/if}
 </section>

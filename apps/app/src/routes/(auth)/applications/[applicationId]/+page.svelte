@@ -7,12 +7,12 @@
         ResponseType,
         TokenEndpointAuthMethod,
     } from "@ofsdk/idp-client";
-    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
+    import { Alert, Button, Card, Dialog, Field, Input, Page, PageHeader, Select, Textarea } from "@ofsdk/ui";;
+
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
-    import Modal from "$lib/common/components/Modal.svelte";
     import {
         type CreatedClient,
         createdClients,
@@ -46,10 +46,10 @@
 
     let appName = $state("");
     let appDescription = $state("");
-    let editApplicationModalRef: Modal;
+    let editApplicationModalRef: Dialog;
 
     let creatingClient = $state(false);
-    let createClientModalRef: Modal;
+    let createClientModalRef: Dialog;
 
     let clientName = $state("");
     let clientUri = $state("");
@@ -312,22 +312,12 @@
     {:else if application}
         {#snippet applicationActions()}
             <div class="flex flex-wrap gap-2">
-                <button
-                    class="btn btn-secondary btn-sm"
-                    type="button"
-                    onclick={openEditApplication}
-                    disabled={saving || deleting}
-                >
+                <Button variant="secondary" size="sm" type="button" onclick={openEditApplication} disabled={saving || deleting}>
                     Edit
-                </button>
-                <button
-                    class="btn btn-danger btn-sm"
-                    type="button"
-                    onclick={onDeleteApplication}
-                    disabled={saving || deleting}
-                >
+                </Button>
+                <Button variant="danger" size="sm" type="button" onclick={onDeleteApplication} disabled={saving || deleting}>
                     {deleting ? "Deleting..." : "Delete"}
-                </button>
+                </Button>
             </div>
         {/snippet}
         <Card
@@ -353,13 +343,9 @@
         {/key}
 
         {#snippet clientActions()}
-            <button
-                class="btn btn-primary btn-sm"
-                type="button"
-                onclick={() => createClientModalRef.show()}
-            >
+            <Button variant="primary" size="sm" type="button" onclick={() => createClientModalRef.show()}>
                 Add client
-            </button>
+            </Button>
         {/snippet}
         <Card
             title="Clients"
@@ -368,14 +354,9 @@
         >
             {#if clientsError}
                 <Alert tone="danger">{clientsError}</Alert>
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={() => loadClients()}
-                    disabled={clientsLoading}
-                >
+                <Button variant="secondary" size="md" type="button" onclick={() => loadClients()} disabled={clientsLoading}>
                     Retry
-                </button>
+                </Button>
             {/if}
             {#if clientsLoading && applicationClients.length === 0}
                 <Card tone="subtle">Loading clients...</Card>
@@ -409,14 +390,9 @@
                                         {:else}
                                             <span>{client.clientId}</span>
                                         {/if}
-                                        <button
-                                            class="btn btn-secondary btn-sm"
-                                            type="button"
-                                            onclick={() =>
-                                                copyClientId(client.clientId)}
-                                        >
+                                        <Button variant="secondary" size="sm" type="button" onclick={() => copyClientId(client.clientId)}>
                                             Copy ID
-                                        </button>
+                                        </Button>
                                     </td>
                                     <td data-label="Name">
                                         {client.clientName}
@@ -436,11 +412,11 @@
         </Card>
     {/if}
 
-    <Modal bind:this={editApplicationModalRef} title="Edit Application">
+    <Dialog bind:this={editApplicationModalRef} title="Edit Application">
         <form class="flex flex-col gap-4" onsubmit={onSaveApplication}>
             <Field label="Name">
                 {#snippet children(control)}
-                    <input bind:value={appName} type="text" {...control} />
+                    <Input bind:value={appName} type="text" {...control} />
                 {/snippet}
             </Field>
             <Field
@@ -448,7 +424,7 @@
                 description="The URI cannot change after creation."
             >
                 {#snippet children(control)}
-                    <input
+                    <Input
                         value={application?.uri ?? ""}
                         readonly
                         type="text"
@@ -458,84 +434,68 @@
             </Field>
             <Field label="Description">
                 {#snippet children(control)}
-                    <textarea bind:value={appDescription} rows="3" {...control}
-                    ></textarea>
+                    <Textarea bind:value={appDescription} rows={3} {...control}
+                    ></Textarea>
                 {/snippet}
             </Field>
             <div class="flex justify-end gap-2">
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={() => editApplicationModalRef.close()}
-                    disabled={saving}
-                >
+                <Button variant="secondary" size="md" type="button" onclick={() => editApplicationModalRef.close()} disabled={saving}>
                     Cancel
-                </button>
-                <button
-                    class="btn btn-primary btn-md"
-                    type="submit"
-                    disabled={saving || deleting}
-                >
+                </Button>
+                <Button variant="primary" size="md" type="submit" disabled={saving || deleting}>
                     {saving ? "Saving..." : "Save"}
-                </button>
+                </Button>
             </div>
         </form>
-    </Modal>
+    </Dialog>
 
-    <Modal bind:this={createClientModalRef} title="Create Client">
+    <Dialog bind:this={createClientModalRef} title="Create Client">
         <form class="flex flex-col gap-4" onsubmit={onCreateClient}>
             <Field label="Client name" required>
                 {#snippet children(control)}
-                    <input bind:value={clientName} type="text" {...control} />
+                    <Input bind:value={clientName} type="text" {...control} />
                 {/snippet}
             </Field>
             <Field label="Client URI">
                 {#snippet children(control)}
-                    <input bind:value={clientUri} type="url" {...control} />
+                    <Input bind:value={clientUri} type="url" {...control} />
                 {/snippet}
             </Field>
             <Field label="Redirect URIs">
                 {#snippet children(control)}
-                    <textarea
+                    <Textarea
                         bind:value={redirectUrisText}
-                        rows="3"
-                        {...control}></textarea>
+                        rows={3}
+                        {...control}
+                    ></Textarea>
                 {/snippet}
             </Field>
             <Field label="Allowed scopes">
                 {#snippet children(control)}
-                    <textarea
+                    <Textarea
                         bind:value={allowedScopesText}
-                        rows="2"
-                        {...control}></textarea>
+                        rows={2}
+                        {...control}
+                    ></Textarea>
                 {/snippet}
             </Field>
             <Field label="Profile">
                 {#snippet children(control)}
-                    <select bind:value={profile} {...control}>
+                    <Select bind:value={profile} {...control}>
                         {#each profileOptions as option (option)}
                             <option value={option}>{option}</option>
                         {/each}
-                    </select>
+                    </Select>
                 {/snippet}
             </Field>
             <div class="flex justify-end gap-2">
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={() => createClientModalRef.close()}
-                    disabled={creatingClient}
-                >
+                <Button variant="secondary" size="md" type="button" onclick={() => createClientModalRef.close()} disabled={creatingClient}>
                     Cancel
-                </button>
-                <button
-                    class="btn btn-primary btn-md"
-                    type="submit"
-                    disabled={creatingClient}
-                >
+                </Button>
+                <Button variant="primary" size="md" type="submit" disabled={creatingClient}>
                     {creatingClient ? "Creating..." : "Create client"}
-                </button>
+                </Button>
             </div>
         </form>
-    </Modal>
+    </Dialog>
 </Page>

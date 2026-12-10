@@ -1,7 +1,9 @@
 <script lang="ts">
+
+import { Button, Select } from "@ofsdk/ui";;
+
 import { onDestroy } from "svelte";
 import { parse } from "valibot";
-
 import { LOCK_TIMEOUT_OPTIONS, type LockSettings, LockSettingsSchema } from "./lock";
 
 let { settings, onsave }: {
@@ -42,12 +44,12 @@ async function save() {
 <fieldset class="mb-4 flex flex-col gap-2">
     <legend>Automatic lock</legend>
     <label for="lock-timeout">Lock after inactivity</label>
-    <select id="lock-timeout" value={timeout} onchange={(event) => selected = Number(event.currentTarget.value)} disabled={busy}>
+    <Select id="lock-timeout" value={timeout} onchange={(event) => selected = Number(event.currentTarget.value)} disabled={busy}>
         {#each LOCK_TIMEOUT_OPTIONS as opt (opt.value)}
             <option value={opt.value}>{opt.label}</option>
         {/each}
-    </select>
+    </Select>
     <p>Saving applies the timeout now and stores it in this encrypted vault. Reload requires your master password.</p>
-    <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={() => void save()}>{busy ? "Saving lock settings…" : "Save lock settings"}</button>
+    <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => void save()}>{busy ? "Saving lock settings…" : "Save lock settings"}</Button>
     {#if feedback}<p role={failed ? "alert" : "status"}>{feedback}</p>{/if}
 </fieldset>

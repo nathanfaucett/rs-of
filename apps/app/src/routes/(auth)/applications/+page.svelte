@@ -1,9 +1,9 @@
 <script lang="ts">
-    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
+    import { Alert, Button, Card, Dialog, Field, Input, Page, PageHeader, Textarea } from "@ofsdk/ui";;
+
     import { onMount } from "svelte";
     import { resolve } from "$app/paths";
     import ListDiscovery from "$lib/common/components/ListDiscovery.svelte";
-    import Modal from "$lib/common/components/Modal.svelte";
     import {
         type Application,
         idpAdministration,
@@ -20,7 +20,7 @@
 
     let loading = $state(false);
     let creating = $state(false);
-    let createModalRef: Modal;
+    let createModalRef: Dialog;
     let failedOffset = $state<number | null>(null);
     let applications = $state.raw<Application[]>([]);
     let hasNext = $state(false);
@@ -141,13 +141,9 @@
 <Page>
     <PageHeader title="Applications" description="Page {pageNumber}">
         {#snippet actions()}
-            <button
-                class="btn btn-primary btn-md"
-                type="button"
-                onclick={() => createModalRef.show()}
-            >
+            <Button variant="primary" size="md" type="button" onclick={() => createModalRef.show()}>
                 Add application
-            </button>
+            </Button>
         {/snippet}
     </PageHeader>
 
@@ -160,17 +156,9 @@
 
     {#if failedOffset !== null}
         <Alert tone="danger" title="Could not load applications">
-            <button
-                class="btn btn-secondary btn-sm"
-                type="button"
-                disabled={creating}
-                onclick={() => {
-                    if (failedOffset !== null)
-                        void loadApplications(failedOffset);
-                }}
-            >
+            <Button variant="secondary" size="sm" type="button" disabled={creating} onclick={() => { if (failedOffset !== null) void loadApplications(failedOffset); }}>
                 Retry
-            </button>
+            </Button>
         </Alert>
     {/if}
 
@@ -230,29 +218,19 @@
     {/if}
 
     <div class="flex items-center justify-end gap-2">
-        <button
-            class="btn btn-secondary btn-md"
-            type="button"
-            onclick={onPrev}
-            disabled={loading || creating || offset === 0}
-        >
+        <Button variant="secondary" size="md" type="button" onclick={onPrev} disabled={loading || creating || offset === 0}>
             Prev
-        </button>
-        <button
-            class="btn btn-secondary btn-md"
-            type="button"
-            onclick={onNext}
-            disabled={loading || creating || failedOffset !== null || !hasNext}
-        >
+        </Button>
+        <Button variant="secondary" size="md" type="button" onclick={onNext} disabled={loading || creating || failedOffset !== null || !hasNext}>
             Next
-        </button>
+        </Button>
     </div>
 
-    <Modal bind:this={createModalRef} title="Create Application">
+    <Dialog bind:this={createModalRef} title="Create Application">
         <form class="flex flex-col gap-4" onsubmit={onCreateApplication}>
             <Field label="Name" required>
                 {#snippet children(control)}
-                    <input bind:value={name} type="text" {...control} />
+                    <Input bind:value={name} type="text" {...control} />
                 {/snippet}
             </Field>
             <Field
@@ -262,32 +240,23 @@
                 issues={uriIssues}
             >
                 {#snippet children(control)}
-                    <input bind:value={uri} type="text" {...control} />
+                    <Input bind:value={uri} type="text" {...control} />
                 {/snippet}
             </Field>
             <Field label="Description">
                 {#snippet children(control)}
-                    <textarea bind:value={description} rows="3" {...control}
-                    ></textarea>
+                    <Textarea bind:value={description} rows={3} {...control}
+                    ></Textarea>
                 {/snippet}
             </Field>
             <div class="flex justify-end gap-2">
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={() => createModalRef.close()}
-                    disabled={creating}
-                >
+                <Button variant="secondary" size="md" type="button" onclick={() => createModalRef.close()} disabled={creating}>
                     Cancel
-                </button>
-                <button
-                    class="btn btn-primary btn-md"
-                    type="submit"
-                    disabled={creating || loading}
-                >
+                </Button>
+                <Button variant="primary" size="md" type="submit" disabled={creating || loading}>
                     {creating ? "Creating..." : "Create application"}
-                </button>
+                </Button>
             </div>
         </form>
-    </Modal>
+    </Dialog>
 </Page>

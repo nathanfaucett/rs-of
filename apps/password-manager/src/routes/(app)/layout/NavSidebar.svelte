@@ -1,5 +1,6 @@
 <script lang="ts">
 import { ChevronLeft, ChevronRight, Lock, LogIn, Menu, Settings, Trash2, Vault, X } from "@lucide/svelte";
+import { Button } from "@ofsdk/ui";
 import { onMount, tick } from "svelte";
 import { afterNavigate } from "$app/navigation";
 import { resolve } from "$app/paths";
@@ -109,9 +110,9 @@ function wrapDrawerTab(event: KeyboardEvent) {
 			<h1 class="text-lg font-semibold text-ink truncate">{vaultName}</h1>
 		{/if}
 		{#if mobile}
-			<button class="btn btn-ghost btn-md shrink-0" type="button" aria-label="Close navigation" onclick={closeDrawer}>
+			<Button variant="ghost" size="md" class="shrink-0" type="button" aria-label="Close navigation" onclick={closeDrawer}>
 				<X class="w-5 h-5" />
-			</button>
+			</Button>
 		{/if}
 	</div>
 
@@ -134,11 +135,11 @@ function wrapDrawerTab(event: KeyboardEvent) {
 					{#if !compact}<span class="truncate">Sign in to sync</span>{/if}
 				</a>
 			{/if}
-			<button class={['btn btn-secondary btn-md w-full min-w-0', compact && 'px-0']} type="button"
+			<Button variant="secondary" size="md" class={['w-full min-w-0', compact && 'px-0']} type="button"
 				onclick={() => void vaultStateModule.lockVault()} aria-label="Lock vault" title={compact ? "Lock vault" : undefined}>
 				<Lock class="w-5 h-5 shrink-0" />
 				{#if !compact}<span class="truncate">Lock vault</span>{/if}
-			</button>
+			</Button>
 		</div>
 	{/if}
 {/snippet}
@@ -159,10 +160,9 @@ function wrapDrawerTab(event: KeyboardEvent) {
 </nav>
 
 <header class="lg:hidden flex items-center border-b border-line bg-surface px-4 py-2">
-	<button class="btn btn-secondary btn-md" type="button" onclick={openDrawer}
-		aria-label="Open navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded={drawerOpen}>
+	<Button variant="secondary" size="md" type="button" onclick={openDrawer} aria-label="Open navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded={drawerOpen}>
 		<Menu class="w-6 h-6" />
-	</button>
+	</Button>
 </header>
 
 <dialog id="mobile-navigation" bind:this={drawer} aria-label="Main navigation"

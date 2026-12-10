@@ -4,13 +4,13 @@
         type UpdateUserInfoRequest,
         type UserInfo,
     } from "@ofsdk/idp-client";
-    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
+    import { Alert, Button, Card, Dialog, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+
     import { onMount } from "svelte";
     import * as v from "valibot";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
-    import Modal from "$lib/common/components/Modal.svelte";
     import {
         type Consent,
         idpAdministration,
@@ -30,7 +30,7 @@
     let consents = $state<Consent[]>([]);
     let revokingConsentId = $state<string | null>(null);
 
-    let editModalRef: Modal;
+    let editModalRef: Dialog;
     let editName = $state("");
     let editGivenName = $state("");
     let editFamilyName = $state("");
@@ -41,11 +41,11 @@
     let saveError = $state<string | null>(null);
 
     // Delete confirmation
-    let deleteModalRef: Modal;
+    let deleteModalRef: Dialog;
     let deleting = $state(false);
 
     // Reset password
-    let resetPasswordModalRef: Modal;
+    let resetPasswordModalRef: Dialog;
     let resettingPassword = $state(false);
     let resetPasswordDraft = $state("");
     let passwordReset = $state(false);
@@ -297,27 +297,15 @@
         {#snippet actions()}
             <div class="flex flex-wrap items-center gap-2">
                 {#if user}
-                    <button
-                        class="btn btn-secondary btn-md"
-                        type="button"
-                        onclick={startEdit}
-                    >
+                    <Button variant="secondary" size="md" type="button" onclick={startEdit}>
                         Edit
-                    </button>
-                    <button
-                        class="btn btn-secondary btn-md"
-                        type="button"
-                        onclick={confirmResetPassword}
-                    >
+                    </Button>
+                    <Button variant="secondary" size="md" type="button" onclick={confirmResetPassword}>
                         Reset password
-                    </button>
-                    <button
-                        class="btn btn-danger btn-md"
-                        type="button"
-                        onclick={confirmDelete}
-                    >
+                    </Button>
+                    <Button variant="danger" size="md" type="button" onclick={confirmDelete}>
                         Delete
-                    </button>
+                    </Button>
                 {/if}
             </div>
         {/snippet}
@@ -387,18 +375,11 @@
                                         {consent.redirectUri}
                                     </td>
                                     <td data-label="Actions">
-                                        <button
-                                            class="btn btn-danger btn-md"
-                                            type="button"
-                                            onclick={() =>
-                                                onRevokeConsent(consent)}
-                                            disabled={revokingConsentId !==
-                                                null}
-                                        >
+                                        <Button variant="danger" size="md" type="button" onclick={() => onRevokeConsent(consent)} disabled={revokingConsentId !== null}>
                                             {revokingConsentId === consent.id
                                                 ? "Revoking..."
                                                 : "Revoke"}
-                                        </button>
+                                        </Button>
                                     </td>
                                 </tr>
                             {/each}
@@ -409,7 +390,7 @@
         </Card>
     {/if}
 
-    <Modal bind:this={editModalRef} title="Edit Profile">
+    <Dialog bind:this={editModalRef} title="Edit Profile">
         <form
             class="flex flex-col gap-4"
             onsubmit={(event) => {
@@ -419,12 +400,12 @@
         >
             <Field label="Name">
                 {#snippet children(control)}
-                    <input bind:value={editName} type="text" {...control} />
+                    <Input bind:value={editName} type="text" {...control} />
                 {/snippet}
             </Field>
             <Field label="Given name">
                 {#snippet children(control)}
-                    <input
+                    <Input
                         bind:value={editGivenName}
                         type="text"
                         {...control}
@@ -433,7 +414,7 @@
             </Field>
             <Field label="Family name">
                 {#snippet children(control)}
-                    <input
+                    <Input
                         bind:value={editFamilyName}
                         type="text"
                         {...control}
@@ -442,12 +423,12 @@
             </Field>
             <Field label="Email">
                 {#snippet children(control)}
-                    <input bind:value={editEmail} type="email" {...control} />
+                    <Input bind:value={editEmail} type="email" {...control} />
                 {/snippet}
             </Field>
             <Field label="Phone number">
                 {#snippet children(control)}
-                    <input
+                    <Input
                         bind:value={editPhoneNumber}
                         type="tel"
                         {...control}
@@ -456,31 +437,22 @@
             </Field>
             <Field label="Locale">
                 {#snippet children(control)}
-                    <input bind:value={editLocale} type="text" {...control} />
+                    <Input bind:value={editLocale} type="text" {...control} />
                 {/snippet}
             </Field>
             {#if saveError}<Alert tone="danger">{saveError}</Alert>{/if}
             <div class="flex justify-end gap-2">
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={cancelEdit}
-                    disabled={saving}
-                >
+                <Button variant="secondary" size="md" type="button" onclick={cancelEdit} disabled={saving}>
                     Cancel
-                </button>
-                <button
-                    class="btn btn-primary btn-md"
-                    type="submit"
-                    disabled={saving}
-                >
+                </Button>
+                <Button variant="primary" size="md" type="submit" disabled={saving}>
                     {saving ? "Saving..." : "Save"}
-                </button>
+                </Button>
             </div>
         </form>
-    </Modal>
+    </Dialog>
 
-    <Modal bind:this={deleteModalRef} title="Delete User">
+    <Dialog bind:this={deleteModalRef} title="Delete User">
         <div class="flex flex-col gap-4">
             <p class="mb-0">
                 Are you sure you want to delete user <strong>
@@ -488,26 +460,17 @@
                 </strong>? This action cannot be undone.
             </p>
             <form method="dialog" class="flex justify-end gap-2">
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={() => deleteModalRef?.close()}
-                >
+                <Button variant="secondary" size="md" type="button" onclick={() => deleteModalRef?.close()}>
                     Cancel
-                </button>
-                <button
-                    class="btn btn-danger btn-md"
-                    type="submit"
-                    onclick={deleteUser}
-                    disabled={deleting}
-                >
+                </Button>
+                <Button variant="danger" size="md" type="submit" onclick={deleteUser} disabled={deleting}>
                     {deleting ? "Deleting..." : "Delete"}
-                </button>
+                </Button>
             </form>
         </div>
-    </Modal>
+    </Dialog>
 
-    <Modal
+    <Dialog
         bind:this={resetPasswordModalRef}
         title="Reset Password"
         onclose={() => (resetPasswordDraft = "")}
@@ -525,7 +488,7 @@
                         required
                     >
                         {#snippet children(control)}
-                            <input
+                            <Input
                                 class="input"
                                 type="password"
                                 autocomplete="new-password"
@@ -550,23 +513,15 @@
                 <Alert tone="danger">{resetError}</Alert>
             {/if}
             <div class="flex justify-end gap-2">
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={() => resetPasswordModalRef?.close()}
-                >
+                <Button variant="secondary" size="md" type="button" onclick={() => resetPasswordModalRef?.close()}>
                     {passwordReset ? "Done" : "Cancel"}
-                </button>
+                </Button>
                 {#if !passwordReset}
-                    <button
-                        class="btn btn-primary btn-md"
-                        type="submit"
-                        disabled={resettingPassword || !resetDestination}
-                    >
+                    <Button variant="primary" size="md" type="submit" disabled={resettingPassword || !resetDestination}>
                         {resettingPassword ? "Resetting..." : "Reset password"}
-                    </button>
+                    </Button>
                 {/if}
             </div>
         </form>
-    </Modal>
+    </Dialog>
 </Page>

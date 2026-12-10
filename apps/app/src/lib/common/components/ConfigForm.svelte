@@ -61,7 +61,8 @@
 
 <script lang="ts">
     import { createForm } from "@aicacia/svelte-forms";
-    import { Alert, Field } from "@ofsdk/ui";
+    import { Alert, Button, Field, Input } from "@ofsdk/ui";;
+
     import {
         getIdpApiUrl,
         setIdpApiUrl,
@@ -161,7 +162,7 @@
             "aria-describedby": describedby,
             "aria-invalid": invalid,
         })}
-            <input
+            <Input
                 {id}
                 aria-describedby={describedby}
                 aria-invalid={invalid}
@@ -173,14 +174,9 @@
             />
         {/snippet}
     </Field>
-    <button
-        class="btn btn-secondary btn-md"
-        type="button"
-        onclick={detect}
-        disabled={discovering || !serviceBase.trim()}
-    >
+    <Button variant="secondary" size="md" type="button" onclick={detect} disabled={discovering || !serviceBase.trim()}>
         {discovering ? "Checking services…" : "Detect services"}
-    </button>
+    </Button>
     {#if discovery}
         <Alert tone="success">
             {discovery.kind === "unified"
@@ -196,7 +192,7 @@
             "aria-invalid": invalid,
             required,
         })}
-            <input
+            <Input
                 {id}
                 aria-describedby={describedby}
                 aria-invalid={invalid}
@@ -219,7 +215,7 @@
             "aria-invalid": invalid,
             required,
         })}
-            <input
+            <Input
                 {id}
                 aria-describedby={describedby}
                 aria-invalid={invalid}
@@ -239,7 +235,7 @@
             "aria-invalid": invalid,
             required,
         })}
-            <input
+            <Input
                 {id}
                 aria-describedby={describedby}
                 aria-invalid={invalid}
@@ -259,7 +255,7 @@
             "aria-invalid": invalid,
             required,
         })}
-            <input
+            <Input
                 {id}
                 aria-describedby={describedby}
                 aria-invalid={invalid}
@@ -272,7 +268,7 @@
             />
         {/snippet}
     </Field>
-    <button class="btn btn-primary btn-md" type="submit">
+    <Button variant="primary" size="md" type="submit">
         {m.env_config_save()}
-    </button>
+    </Button>
 </form>

@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { Alert, Field } from "@ofsdk/ui";
+    import { Alert, Button, Field, Input, Select } from "@ofsdk/ui";;
+
     import { invoke, isTauri } from "@tauri-apps/api/core";
     import { onDestroy, onMount } from "svelte";
     import { resetDevice, usesRemoteApis } from "../state/setupClient.svelte";
@@ -113,12 +114,7 @@
             repair identity, keys or trust, replace missing evidence, or
             overwrite conflicting evidence. Recovery does not run reset.
         </p>
-        <button
-            class="btn btn-secondary btn-md"
-            type="button"
-            onclick={recover}
-            disabled={busy}>Recover reset references</button
-        >
+        <Button variant="secondary" size="md" type="button" onclick={recover} disabled={busy}>Recover reset references</Button>
     </details>
     <h3>Remote revocation</h3>
     <p>
@@ -135,7 +131,7 @@
                 "aria-invalid": invalid,
                 required,
             })}
-                <select
+                <Select
                     {id}
                     aria-describedby={describedby}
                     aria-invalid={invalid}
@@ -147,7 +143,7 @@
                             value={target.member_id}
                             >{target.member_id} — {target.issuer} — {target.status}</option
                         >{/each}
-                </select>
+                </Select>
             {/snippet}
         </Field>
         <Field label="Surviving peer IdP HTTPS base">
@@ -157,7 +153,7 @@
                 "aria-invalid": invalid,
                 required,
             })}
-                <input
+                <Input
                     {id}
                     aria-describedby={describedby}
                     aria-invalid={invalid}
@@ -175,7 +171,7 @@
                 "aria-invalid": invalid,
                 required,
             })}
-                <input
+                <Input
                     {id}
                     aria-describedby={describedby}
                     aria-invalid={invalid}
@@ -187,12 +183,7 @@
                 />
             {/snippet}
         </Field>
-        <button
-            class="btn btn-danger btn-md"
-            type="button"
-            onclick={revoke}
-            disabled={busy || !member || !peer}>Revoke on surviving peer</button
-        >
+        <Button variant="danger" size="md" type="button" onclick={revoke} disabled={busy || !member || !peer}>Revoke on surviving peer</Button>
     {:else}<p>
             No retained remote revocation targets loaded. This is not proof of
             remote erasure.
@@ -204,7 +195,7 @@
             "aria-invalid": invalid,
             required,
         })}
-            <input
+            <Input
                 {id}
                 aria-describedby={describedby}
                 aria-invalid={invalid}
@@ -215,12 +206,6 @@
             />
         {/snippet}
     </Field>
-    <button
-        class="btn btn-danger btn-md"
-        type="button"
-        onclick={reset}
-        disabled={busy || confirmation !== "RESET"}
-        >Reset bundled Node explicitly</button
-    >
+    <Button variant="danger" size="md" type="button" onclick={reset} disabled={busy || confirmation !== "RESET"}>Reset bundled Node explicitly</Button>
     {#if message}<Alert tone="info">{message}</Alert>{/if}
 </section>

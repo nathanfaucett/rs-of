@@ -1,5 +1,6 @@
 <script lang="ts">
-import { Alert, Card, Field, type FieldControl } from "@ofsdk/ui";
+import { Alert, Button, Card, Field, type FieldControl, Input } from "@ofsdk/ui";;
+
 import { onDestroy } from "svelte";
 import { BACKUP_MAX_BYTES, type BackupRestore, prepareBackupRestore } from "./backup";
 import { listVaults, type VaultIdentity } from "./vault";
@@ -59,20 +60,20 @@ async function restore() {
             {#if collision}
                 <Alert tone="danger">This vault ID already exists. Select the existing vault, or restore in a clean browser profile. Do not delete the source vault.</Alert>
             {/if}
-            <button class="btn btn-primary btn-md" type="button" disabled={busy || collision} onclick={restore}>{busy ? "Restoring…" : "Restore vault"}</button>
+            <Button variant="primary" size="md" type="button" disabled={busy || collision} onclick={restore}>{busy ? "Restoring…" : "Restore vault"}</Button>
         {:else}
             <Field id="backup-file" label="Encrypted backup file" required>
                 {#snippet children(control: FieldControl)}
-                    <input {...control} type="file" accept=".json,application/json" bind:files disabled={busy} />
+                    <input {...control} type="file" accept=".json,application/json" bind:files disabled={busy} class="input" />
                 {/snippet}
             </Field>
             <Field id="backup-password" label="Backup master password" required>
                 {#snippet children(control: FieldControl)}
-                    <input {...control} type="password" autocomplete="off" bind:value={password} disabled={busy} />
+                    <Input {...control} type="password" autocomplete="off" bind:value={password} disabled={busy} />
                 {/snippet}
             </Field>
-            <button class="btn btn-primary btn-md" type="button" disabled={busy} onclick={validate}>{busy ? "Validating…" : "Validate backup"}</button>
+            <Button variant="primary" size="md" type="button" disabled={busy} onclick={validate}>{busy ? "Validating…" : "Validate backup"}</Button>
         {/if}
-        <button class="btn btn-secondary btn-md" type="button" disabled={busy} onclick={oncancel}>Cancel restore</button>
+        <Button variant="secondary" size="md" type="button" disabled={busy} onclick={oncancel}>Cancel restore</Button>
     </div>
 </Card>

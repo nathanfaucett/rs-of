@@ -17,7 +17,8 @@
 
 <script lang="ts">
     import { createForm } from "@aicacia/svelte-forms";
-    import { Field } from "@ofsdk/ui";
+    import { Button, Field, Input } from "@ofsdk/ui";;
+
     import { isTauri } from "@tauri-apps/api/core";
     import { afterSigninRedirect } from "$lib/common/state/afterSigninRedirect.svelte";
     import { createdClients } from "$lib/common/state/createdClients.svelte";
@@ -99,7 +100,7 @@
             "aria-invalid": invalid,
             required,
         })}
-            <input
+            <Input
                 {id}
                 aria-describedby={describedby}
                 aria-invalid={invalid}
@@ -122,7 +123,7 @@
             "aria-invalid": invalid,
             required,
         })}
-            <input
+            <Input
                 {id}
                 aria-describedby={describedby}
                 aria-invalid={invalid}
@@ -135,7 +136,5 @@
             />
         {/snippet}
     </Field>
-    <button class="btn btn-primary btn-md mt-1" type="submit"
-        >{m.sign_in()}</button
-    >
+    <Button variant="primary" size="md" class="mt-1" type="submit">{m.sign_in()}</Button>
 </form>

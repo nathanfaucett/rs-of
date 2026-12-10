@@ -1,4 +1,5 @@
 <script lang="ts" module>
+    import { Button } from "@ofsdk/ui";
     export interface AuthorizeProps {
         userInfo: OidcUserInfo;
         authorizationRequest: PendingAuthorizationRequest;
@@ -171,18 +172,8 @@
             before granting access.
         </p>
         <div class="mt-4 flex flex-row justify-center gap-4">
-            <button
-                class="btn btn-primary btn-md"
-                type="button"
-                disabled={loading}
-                onclick={onRegister}>{m.client_accept()}</button
-            >
-            <button
-                class="btn btn-secondary btn-md"
-                type="button"
-                disabled={loading}
-                onclick={onDeny}>{m.client_reject()}</button
-            >
+            <Button variant="primary" size="md" type="button" disabled={loading} onclick={onRegister}>{m.client_accept()}</Button>
+            <Button variant="secondary" size="md" type="button" disabled={loading} onclick={onDeny}>{m.client_reject()}</Button>
         </div>
     </section>
 {/snippet}
@@ -191,14 +182,9 @@
     <section role="alert">
         <h2>{m.authorize_invalid_request()}</h2>
         <p>{error}</p>
-        <button
-            class="btn btn-secondary btn-md mt-4"
-            type="button"
-            disabled={loading}
-            onclick={onDeny}
-        >
+        <Button variant="secondary" size="md" class="mt-4" type="button" disabled={loading} onclick={onDeny}>
             {m.authorize_button_deny()}
-        </button>
+        </Button>
     </section>
 {:else if error && registration}
     <section role="alert">

@@ -4,26 +4,49 @@ Shared UI components, design tokens, and base styles for the @ofsdk applications
 
 ## Components
 
+Presentational (styled markup over the shared tokens):
+
 - **Alert** — Info, success, warning, danger tones with appropriate ARIA roles
 - **Card** — Titled content sections with default, subtle, and danger tones
-- **Field** — Form field with label, description, validation issues, and required marker (built on [@ui-sdk/svelte](https://www.npmjs.com/package/@ui-sdk/svelte) field primitive)
 - **Page** — Page container with wide (72rem) and narrow (34rem) width variants
 - **PageHeader** — Page title, optional description, and action area
+
+Interactive (built on [@ui-sdk/svelte](https://www.npmjs.com/package/@ui-sdk/svelte) primitives, so keyboard, focus, and ARIA behavior come from the SDK):
+
+- **Button** — `variant` (primary, secondary, ghost, danger, warning), `size` (sm, md, lg, icon), `type` (including `submit`), async `onclick` pending state, `bind:element` for focus management
+- **Checkbox** / **CheckboxGroup** — `bind:checked` / `bind:value` for single and grouped checkboxes
+- **Dialog** — Modal dialog with `bind:this` + `.show()` / `.close()`
+- **Field** — Label, description, validation issues, and required marker on the SDK field primitive (the control's `id`, `aria-labelledby`, `aria-describedby`, and `aria-invalid` are wired by the SDK)
+- **Input** / **Textarea** / **Select** — Form controls with `bind:value`, `disabled`, `readOnly`, `required`
+- **Label** — Standalone label
 
 ## Styling
 
 - **Design tokens** (`tokens.css`) — Light/dark color palette, spacing, radii as CSS custom properties with Tailwind v4 `@theme inline` mapping
-- **Base styles** (`base.css`) — Typography, scrollbars, focus rings, form controls, button classes (`.btn`, `.btn-primary`, etc.), field classes, table classes, `.value` class
-- **App-specific CSS** (extension popup sizing, select dropdown arrows, responsive tables) remains in each application
+- **Base styles** (`base.css`) — Element-tag rules are limited to what has no primitive: box reset, `html`/`body` viewport, `html.extension*` popup sizing, scrollbars, typography, and `:focus-visible`. All component styling lives in `@layer components` classes (`.btn*`, `.input`, `.textarea`, `.select`, `.checkbox`, `.field*`, `.table` incl. responsive stacking, `.value`) consumed by the components above. Applications should not add their own CSS files or `<style>` blocks; app-specific layout belongs in Tailwind utility classes in the markup.
 
 ## Utilities
 
 - `cn(...inputs)` — Minimal class-merge helper (no external dependency)
+- `UiSdk` — Re-export of `@ui-sdk/svelte` for future headless primitives
 
 ## Usage
 
 ```ts
-import { Alert, Card, Field, Page, PageHeader, cn } from "@ofsdk/ui";
+import {
+  Alert,
+  Button,
+  Card,
+  Checkbox,
+  Dialog,
+  Field,
+  Input,
+  Page,
+  PageHeader,
+  Select,
+  Textarea,
+  cn,
+} from "@ofsdk/ui";
 import "@ofsdk/ui/tokens.css";
 import "@ofsdk/ui/base.css";
 ```
@@ -32,8 +55,8 @@ import "@ofsdk/ui/base.css";
 
 This package builds interactive components on **shadcn's UI SDK** (`@ui-sdk/core` + `@ui-sdk/svelte`):
 
-- **Field** uses the SDK field primitive for accessible label/description/error association
-- Future interactive components (Dialog, Select, Menu, etc.) will use SDK primitives
+- **Button, Checkbox, CheckboxGroup, Dialog, Field, Input, Label, Select, Textarea** all wrap SDK primitives and style them with the shared tokens
+- New interactive components must use SDK primitives rather than hand-rolled ARIA wiring
 
 > **⚠️ Beta dependency**: The UI SDK is at `0.1.0-beta.24`. Its APIs may change; the dependency is pinned deliberately. Before building new components on it, read the SDK's shipped documentation:
 >

@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { Alert, Card } from "@ofsdk/ui";
+	import { Alert, Button, Card, Dialog } from "@ofsdk/ui";;
+
 	import { onDestroy, tick, untrack } from "svelte";
-	import Dialog from "$lib/shared/components/Dialog.svelte";
 	import { formatTimestamp } from "$lib/shared/util/timestamp";
 	import type { Secret } from "$lib/vault/secrets/secret";
 	import { createLocalSecretWorkflow } from "$lib/vault/secrets/workflow.svelte";
@@ -44,8 +44,7 @@
 				<h1 bind:this={heading} tabindex="-1" class="text-xl font-semibold">Trash</h1>
 				<p class="text-sm text-ink-subtle">Items stay in Trash until you restore or permanently delete them.</p>
 			</div>
-			<button class="btn btn-secondary btn-md" type="button" disabled={!workflow.canRefresh}
-				onclick={() => void workflow.refresh()}>Refresh</button>
+			<Button variant="secondary" size="md" type="button" disabled={!workflow.canRefresh} onclick={() => void workflow.refresh()}>Refresh</Button>
 		</header>
 
 		{#if workflow.refreshing}
@@ -69,11 +68,10 @@
 				<Dialog title="Delete permanently?" open onclose={cancelDelete}>
 					<p class="wrap-anywhere">Delete {pendingDelete.item.name} permanently? You cannot undo this action. Existing backups can still contain this item.</p>
 					<div class="flex flex-wrap justify-end gap-2">
-						<button bind:this={cancelButton} class="btn btn-secondary btn-md" type="button" onclick={cancelDelete}>Cancel</button>
-						<button class="btn btn-danger btn-md" type="button" disabled={!workflow.canEdit}
-							onclick={() => { if (pendingDelete) void changeItem(pendingDelete.item, pendingDelete.trigger, true); }}>
+						<Button variant="secondary" size="md" bind:element={cancelButton} type="button" onclick={cancelDelete}>Cancel</Button>
+						<Button variant="danger" size="md" type="button" disabled={!workflow.canEdit} onclick={() => { if (pendingDelete) void changeItem(pendingDelete.item, pendingDelete.trigger, true); }}>
 							Delete permanently
-						</button>
+						</Button>
 					</div>
 				</Dialog>
 			{/if}
@@ -92,10 +90,8 @@
 								{/if}
 							</div>
 							<div class="flex flex-wrap gap-2">
-								<button class="btn btn-secondary btn-md" type="button" disabled={!workflow.canEdit} aria-label={`Restore: ${item.name}`}
-									onclick={(event) => void changeItem(item, event.currentTarget, false)}>Restore</button>
-								<button class="btn btn-danger btn-md" type="button" disabled={!workflow.canEdit} aria-label={`Delete permanently: ${item.name}`}
-									onclick={(event) => void requestDelete(item, event.currentTarget)}>Delete permanently</button>
+								<Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} aria-label={`Restore: ${item.name}`} onclick={(event) => void changeItem(item, event.currentTarget, false)}>Restore</Button>
+								<Button variant="danger" size="md" type="button" disabled={!workflow.canEdit} aria-label={`Delete permanently: ${item.name}`} onclick={(event) => void requestDelete(item, event.currentTarget)}>Delete permanently</Button>
 							</div>
 						</li>
 					{/each}

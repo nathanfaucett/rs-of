@@ -1,6 +1,7 @@
 <script lang="ts">
     import type { DeviceInfo } from "@ofsdk/device-client";
-    import { Alert, Card, Field } from "@ofsdk/ui";
+    import { Alert, Button, Card, Field, Select } from "@ofsdk/ui";;
+
     import * as v from "valibot";
     import { deviceApi } from "$lib/common/state/deviceClient.svelte";
     import {
@@ -84,7 +85,7 @@
                 "aria-invalid": invalid,
                 required,
             })}
-                <select
+                <Select
                     {id}
                     aria-describedby={describedby}
                     aria-invalid={invalid}
@@ -103,17 +104,12 @@
                             {device.name} — {device.id}
                         </option>
                     {/each}
-                </select>
+                </Select>
             {/snippet}
         </Field>
-        <button
-            class="btn btn-secondary btn-md"
-            type="button"
-            onclick={readRestriction}
-            disabled={busy || !deviceId}
-        >
+        <Button variant="secondary" size="md" type="button" onclick={readRestriction} disabled={busy || !deviceId}>
             Read current restriction
-        </button>
+        </Button>
         {#if adminAllowed === null}
             <p>No replication policy is set for this Device.</p>
         {:else if adminAllowed !== undefined}
@@ -124,22 +120,12 @@
             </p>
         {/if}
         <div class="flex gap-2">
-            <button
-                class="btn btn-secondary btn-md"
-                type="button"
-                onclick={() => updateRestriction(false)}
-                disabled={busy || !deviceId}
-            >
+            <Button variant="secondary" size="md" type="button" onclick={() => updateRestriction(false)} disabled={busy || !deviceId}>
                 Restrict replication
-            </button>
-            <button
-                class="btn btn-secondary btn-md"
-                type="button"
-                onclick={() => updateRestriction(true)}
-                disabled={busy || !deviceId}
-            >
+            </Button>
+            <Button variant="secondary" size="md" type="button" onclick={() => updateRestriction(true)} disabled={busy || !deviceId}>
                 Allow replication policy
-            </button>
+            </Button>
         </div>
 
         {#if statusMessage}<Alert tone="info">{statusMessage}</Alert>{/if}

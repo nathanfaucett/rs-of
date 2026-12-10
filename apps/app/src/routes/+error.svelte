@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { Alert, Page, PageHeader } from "@ofsdk/ui";
+    import { Alert, Button, Page, PageHeader } from "@ofsdk/ui";;
+
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
@@ -41,12 +42,7 @@
         >{page.error?.message ?? "An unexpected error occurred."}</Alert
     >
     {#if page.status === 502 || page.status === 503}
-        <button
-            class="btn btn-primary btn-md"
-            type="button"
-            onclick={retry}
-            disabled={retrying}>{retrying ? "Retrying…" : "Retry"}</button
-        >
+        <Button variant="primary" size="md" type="button" onclick={retry} disabled={retrying}>{retrying ? "Retrying…" : "Retry"}</Button>
         {#if retryError}
             <Alert tone="danger">{retryError}</Alert>
         {/if}

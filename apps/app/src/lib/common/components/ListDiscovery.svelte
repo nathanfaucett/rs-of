@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Field } from "@ofsdk/ui";
+    import { Field, Input, Select } from "@ofsdk/ui";
     import type { ListOrder } from "$lib/common/state/listDiscovery";
 
     let {
@@ -18,16 +18,16 @@
 <div class="grid gap-3 sm:grid-cols-2">
     <Field label="Search {listScope}" description={fields}>
         {#snippet children(control)}
-            <input type="search" bind:value={search} {...control} />
+            <Input type="search" bind:value={search} {...control} />
         {/snippet}
     </Field>
     <Field label="Sort {listScope}">
         {#snippet children(control)}
-            <select bind:value={order} {...control}>
+            <Select bind:value={order} {...control}>
                 <option value="default">Default order</option>
                 <option value="name-asc">Name (A to Z)</option>
                 <option value="name-desc">Name (Z to A)</option>
-            </select>
+            </Select>
         {/snippet}
     </Field>
 </div>

@@ -1,12 +1,12 @@
 <script lang="ts">
     import type { ClientRegistration } from "@ofsdk/idp-client";
     import { ClientType, ResponseError } from "@ofsdk/idp-client";
-    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
+    import { Alert, Button, Card, Dialog, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
-    import Modal from "$lib/common/components/Modal.svelte";
     import { createdClients } from "$lib/common/state/createdClients.svelte";
     import {
         type ClientKey,
@@ -44,7 +44,7 @@
     let revealingSecret = $state(false);
     let rotatingSecret = $state(false);
 
-    let editModalRef: Modal;
+    let editModalRef: Dialog;
     let clientName = $state("");
     let clientUri = $state("");
     let logoUri = $state("");
@@ -281,42 +281,23 @@
         <Alert tone="danger">
             Could not load the client. Check your connection and try again.
         </Alert>
-        <button
-            class="btn btn-secondary btn-md"
-            type="button"
-            onclick={loadClient}
-        >
+        <Button variant="secondary" size="md" type="button" onclick={loadClient}>
             Retry lookup
-        </button>
+        </Button>
     {:else if client}
         {@const currentClient = client}
         {#snippet cardActions()}
             <div class="flex flex-wrap items-center gap-2">
-                <button
-                    class="btn btn-secondary btn-sm"
-                    type="button"
-                    onclick={openEdit}
-                    disabled={saving || deleting}
-                >
+                <Button variant="secondary" size="sm" type="button" onclick={openEdit} disabled={saving || deleting}>
                     Edit
-                </button>
-                <button
-                    class="btn btn-secondary btn-sm"
-                    type="button"
-                    onclick={revealSecret}
-                    disabled={revealingSecret || rotatingSecret}
-                >
+                </Button>
+                <Button variant="secondary" size="sm" type="button" onclick={revealSecret} disabled={revealingSecret || rotatingSecret}>
                     {revealingSecret ? "Revealing..." : "Reveal secret"}
-                </button>
+                </Button>
                 {#if currentClient.clientType === ClientType.Confidential}
-                    <button
-                        class="btn btn-warning btn-sm"
-                        type="button"
-                        onclick={rotateSecret}
-                        disabled={revealingSecret || rotatingSecret}
-                    >
+                    <Button variant="warning" size="sm" type="button" onclick={rotateSecret} disabled={revealingSecret || rotatingSecret}>
                         {rotatingSecret ? "Rotating..." : "Regenerate secret"}
-                    </button>
+                    </Button>
                 {/if}
             </div>
         {/snippet}
@@ -394,16 +375,11 @@
                                             : "No expiry"}
                                     </td>
                                     <td data-label="Actions">
-                                        <button
-                                            class="btn btn-secondary btn-md"
-                                            type="button"
-                                            onclick={() => onLoadJwk(key)}
-                                            disabled={jwkLoadingKeyId !== null}
-                                        >
+                                        <Button variant="secondary" size="md" type="button" onclick={() => onLoadJwk(key)} disabled={jwkLoadingKeyId !== null}>
                                             {jwkLoadingKeyId === key.id
                                                 ? "Loading..."
                                                 : "View JWK"}
-                                        </button>
+                                        </Button>
                                     </td>
                                 </tr>
                             {/each}
@@ -456,67 +432,53 @@
             description="Deleting this client cannot be undone."
         >
             <div class="flex justify-end">
-                <button
-                    class="btn btn-danger btn-md"
-                    type="button"
-                    onclick={onDeleteClient}
-                    disabled={deleting || saving}
-                >
+                <Button variant="danger" size="md" type="button" onclick={onDeleteClient} disabled={deleting || saving}>
                     {deleting ? "Deleting..." : "Delete client"}
-                </button>
+                </Button>
             </div>
         </Card>
     {/if}
-    <Modal bind:this={editModalRef} title="Edit Client">
+    <Dialog bind:this={editModalRef} title="Edit Client">
         <form class="flex flex-col gap-4" onsubmit={onSave}>
             <Field label="Name">
                 {#snippet children(control)}
-                    <input bind:value={clientName} type="text" {...control} />
+                    <Input bind:value={clientName} type="text" {...control} />
                 {/snippet}
             </Field>
             <Field label="Client URI">
                 {#snippet children(control)}
-                    <input bind:value={clientUri} type="url" {...control} />
+                    <Input bind:value={clientUri} type="url" {...control} />
                 {/snippet}
             </Field>
             <Field label="Logo URI">
                 {#snippet children(control)}
-                    <input bind:value={logoUri} type="url" {...control} />
+                    <Input bind:value={logoUri} type="url" {...control} />
                 {/snippet}
             </Field>
             <Field label="Policy URI">
                 {#snippet children(control)}
-                    <input bind:value={policyUri} type="url" {...control} />
+                    <Input bind:value={policyUri} type="url" {...control} />
                 {/snippet}
             </Field>
             <Field label="Terms of service URI">
                 {#snippet children(control)}
-                    <input bind:value={tosUri} type="url" {...control} />
+                    <Input bind:value={tosUri} type="url" {...control} />
                 {/snippet}
             </Field>
             <div class="flex justify-end gap-2">
-                <button
-                    class="btn btn-secondary btn-md"
-                    type="button"
-                    onclick={() => editModalRef.close()}
-                    disabled={saving}
-                >
+                <Button variant="secondary" size="md" type="button" onclick={() => editModalRef.close()} disabled={saving}>
                     Cancel
-                </button>
-                <button
-                    class="btn btn-primary btn-md"
-                    type="submit"
-                    disabled={saving || deleting}
-                >
+                </Button>
+                <Button variant="primary" size="md" type="submit" disabled={saving || deleting}>
                     {saving ? "Saving..." : "Save"}
-                </button>
+                </Button>
             </div>
         </form>
-    </Modal>
+    </Dialog>
 
     {#if secretModal}
         {@const currentSecret = secretModal}
-        <Modal title="Client Credentials">
+        <Dialog title="Client Credentials">
             <div class="flex flex-col gap-4">
                 <p class="mb-0 text-sm text-ink-muted">
                     Copy these credentials now. The secret will not be shown
@@ -531,27 +493,15 @@
                             Client ID
                         </label>
                         <div class="flex gap-2">
-                            <input
+                            <Input
                                 readonly
                                 id="secret-modal-client-id"
                                 value={currentSecret.clientId}
                                 class="flex-1 rounded-control border border-line bg-surface p-2 text-sm font-mono"
                             />
-                            <button
-                                class="btn btn-secondary btn-md"
-                                type="button"
-                                onclick={() => {
-                                    void navigator.clipboard.writeText(
-                                        currentSecret.clientId,
-                                    );
-                                    notifications.add(
-                                        "Client ID copied",
-                                        "success",
-                                    );
-                                }}
-                            >
+                            <Button variant="secondary" size="md" type="button" onclick={() => { void navigator.clipboard.writeText( currentSecret.clientId, ); notifications.add( "Client ID copied", "success", ); }}>
                                 Copy
-                            </button>
+                            </Button>
                         </div>
                     </div>
                     <div class="flex flex-col gap-2">
@@ -562,40 +512,24 @@
                             Client Secret
                         </label>
                         <div class="flex gap-2">
-                            <input
+                            <Input
                                 readonly
                                 id="secret-modal-client-secret"
                                 value={currentSecret.clientSecret}
                                 class="flex-1 rounded-control border border-line bg-surface p-2 text-sm font-mono"
                             />
-                            <button
-                                class="btn btn-secondary btn-md"
-                                type="button"
-                                onclick={() => {
-                                    void navigator.clipboard.writeText(
-                                        currentSecret.clientSecret,
-                                    );
-                                    notifications.add(
-                                        "Client secret copied",
-                                        "success",
-                                    );
-                                }}
-                            >
+                            <Button variant="secondary" size="md" type="button" onclick={() => { void navigator.clipboard.writeText( currentSecret.clientSecret, ); notifications.add( "Client secret copied", "success", ); }}>
                                 Copy
-                            </button>
+                            </Button>
                         </div>
                     </div>
                 </div>
                 <form method="dialog" class="flex justify-end">
-                    <button
-                        class="btn btn-primary btn-md"
-                        type="submit"
-                        onclick={() => (secretModal = null)}
-                    >
+                    <Button variant="primary" size="md" type="submit" onclick={() => (secretModal = null)}>
                         Done
-                    </button>
+                    </Button>
                 </form>
             </div>
-        </Modal>
+        </Dialog>
     {/if}
 </Page>

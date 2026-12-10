@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { Alert, Card, Field, Page, PageHeader } from "@ofsdk/ui";
+    import { Alert, Button, Card, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
@@ -186,21 +187,13 @@
             {/if}
             <div class="flex flex-wrap gap-4">
                 {#if intent}
-                    <button
-                        type="button"
-                        class="btn btn-secondary btn-md"
-                        onclick={cancel}
-                    >
+                    <Button variant="secondary" size="md" type="button" onclick={cancel}>
                         Cancel Create
-                    </button>
+                    </Button>
                 {/if}
-                <button
-                    type="button"
-                    class="btn btn-secondary btn-md"
-                    onclick={checkStatus}
-                >
+                <Button variant="secondary" size="md" type="button" onclick={checkStatus}>
                     Check Node status
-                </button>
+                </Button>
             </div>
         {:else}
             <form onsubmit={submit} class="flex flex-col gap-4">
@@ -211,7 +204,7 @@
                     </p>
                     <Field label="Node setup code">
                         {#snippet children({ id })}
-                            <input
+                            <Input
                                 {id}
                                 type="password"
                                 bind:value={code}
@@ -221,9 +214,9 @@
                             />
                         {/snippet}
                     </Field>
-                    <button type="submit" class="btn btn-primary btn-md">
+                    <Button variant="primary" size="md" type="submit">
                         Continue
-                    </button>
+                    </Button>
                 {:else}
                     {#if intent}
                         <Alert tone="info">
@@ -234,14 +227,14 @@
                     <Field label="Administrator username">
                         {#snippet children({ id })}
                             {#if intent}
-                                <input
+                                <Input
                                     {id}
                                     value={intent.administrator}
                                     readonly
                                     class="input"
                                 />
                             {:else}
-                                <input
+                                <Input
                                     {id}
                                     bind:value={administrator}
                                     autocomplete="username"
@@ -254,7 +247,7 @@
                     {#if !intent || intent.password_required}
                         <Field label="Administrator password">
                             {#snippet children({ id })}
-                                <input
+                                <Input
                                     {id}
                                     type="password"
                                     bind:value={password}
@@ -269,24 +262,16 @@
                             </p>{/if}
                     {/if}
                     <div class="flex flex-wrap gap-4">
-                        <button type="submit" class="btn btn-primary btn-md">
+                        <Button variant="primary" size="md" type="submit">
                             {intent ? "Retry Create" : "Create"}
-                        </button>
+                        </Button>
                         {#if intent}
-                            <button
-                                type="button"
-                                class="btn btn-secondary btn-md"
-                                onclick={cancel}
-                            >
+                            <Button variant="secondary" size="md" type="button" onclick={cancel}>
                                 Cancel Create
-                            </button>
-                            <button
-                                type="button"
-                                class="btn btn-secondary btn-md"
-                                onclick={checkStatus}
-                            >
+                            </Button>
+                            <Button variant="secondary" size="md" type="button" onclick={checkStatus}>
                                 Check Node status
-                            </button>
+                            </Button>
                         {/if}
                     </div>
                 {/if}

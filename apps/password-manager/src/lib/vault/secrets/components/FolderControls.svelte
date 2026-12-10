@@ -1,4 +1,7 @@
 <script lang="ts">
+
+import { Button, Input } from "@ofsdk/ui";;
+
 import { tick } from "svelte";
 import type { createLocalSecretWorkflow } from "../workflow.svelte";
 
@@ -26,12 +29,9 @@ async function closeForm() {
 <section class="flex flex-col gap-3" aria-label="Folders">
     <p>Names are literal. Slashes do not create a hierarchy. Duplicate names keep separate IDs.</p>
     <div class="flex flex-wrap gap-2">
-        <button class="btn btn-secondary btn-md" type="button" disabled={!workflow.canEdit}
-            onclick={() => openForm({ action: "create", id: "", name: "" })}>New folder</button>
-        <button class="btn btn-secondary btn-md" type="button" disabled={!workflow.canEdit || !selected}
-            onclick={() => { const folder = selected; if (folder) openForm({ action: "rename", ...folder }); }}>Rename folder</button>
-        <button class="btn btn-secondary btn-md" type="button" disabled={!workflow.canEdit || !selected}
-            onclick={() => { const folder = selected; if (folder) openForm({ action: "delete", ...folder }); }}>Delete folder</button>
+        <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={() => openForm({ action: "create", id: "", name: "" })}>New folder</Button>
+        <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit || !selected} onclick={() => { const folder = selected; if (folder) openForm({ action: "rename", ...folder }); }}>Rename folder</Button>
+        <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit || !selected} onclick={() => { const folder = selected; if (folder) openForm({ action: "delete", ...folder }); }}>Delete folder</Button>
     </div>
     {#if form}
         {@const current = form}
@@ -39,14 +39,13 @@ async function closeForm() {
             {#if current.action === "delete"}
                 <p>Delete folder {current.name}? Its direct items, including Trash, will become unfiled. No items or other folders will be deleted.</p>
             {:else}
-                <label class="flex flex-col gap-1">Folder name
-                    <input aria-label="Folder name" required bind:value={current.name} disabled={!workflow.canEdit} {@attach (element) => { element.focus(); }} />
+                <label class="flex flex-col gap-1" for="folder-name-input">Folder name
+                    <Input id="folder-name-input" required bind:value={current.name} disabled={!workflow.canEdit} {@attach (element) => { element.focus(); }} />
                 </label>
             {/if}
             <div class="flex gap-2">
-                <button class="btn btn-primary btn-md" type="submit" disabled={!workflow.canEdit}
-                    {@attach (element) => { if (current.action === "delete") element.focus(); }}>{current.action === "delete" ? "Confirm folder delete" : "Save folder"}</button>
-                <button class="btn btn-secondary btn-md" type="button" disabled={!workflow.canEdit} onclick={() => { void closeForm(); }}>Cancel folder</button>
+                <Button variant="primary" size="md" type="submit" disabled={!workflow.canEdit} {@attach (element) => { if (current.action === "delete") element.focus(); }}>{current.action === "delete" ? "Confirm folder delete" : "Save folder"}</Button>
+                <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={() => { void closeForm(); }}>Cancel folder</Button>
             </div>
         </form>
     {/if}

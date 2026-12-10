@@ -1,5 +1,7 @@
 <script lang="ts">
 import { FolderKanban, Funnel, Grid, HardDrive, Key, Star, X } from "@lucide/svelte";
+import { Button, Checkbox, Input, Select } from "@ofsdk/ui";;
+
 import type { ItemSort, ItemTypeFilter } from "$lib/vault/secrets/search";
 
 interface Props {
@@ -55,9 +57,9 @@ const hasActiveFilters = $derived(searchText || folderFilter !== "all" || itemTy
 			<h2 class="text-base font-semibold text-ink truncate">Filters</h2>
 		</div>
 		{#if hasActiveFilters}
-			<button class="btn btn-ghost btn-sm" type="button" aria-label="Clear filters" onclick={onClearFilters}>
+			<Button variant="ghost" size="sm" type="button" aria-label="Clear filters" onclick={onClearFilters}>
 				<X class="w-3 h-3 mr-1" />Clear
-			</button>
+			</Button>
 		{/if}
 	</div>
 	<div class="flex-1 overflow-y-auto p-2 space-y-3">
@@ -123,8 +125,9 @@ const hasActiveFilters = $derived(searchText || folderFilter !== "all" || itemTy
 			<div class="px-3 py-2 text-sm font-medium text-ink">Item types</div>
 			<div class="p-2 space-y-1">
 				{#each typeFilters as filter (filter.value)}
-					<label class="flex w-full items-center gap-2 px-2 py-1.5 text-sm text-ink rounded transition-colors hover:bg-surface-hover cursor-pointer">
-						<input
+					<label class="flex w-full items-center gap-2 px-2 py-1.5 text-sm text-ink rounded transition-colors hover:bg-surface-hover cursor-pointer" for={`item-type-${filter.value}`}>
+						<Input
+							id={`item-type-${filter.value}`}
 							type="radio"
 							name="item-type"
 							value={filter.value}
@@ -144,12 +147,11 @@ const hasActiveFilters = $derived(searchText || folderFilter !== "all" || itemTy
 		<!-- Favorites Only -->
 		<div class="border border-line rounded-lg bg-surface-muted/30">
 			<div class="p-3">
-				<label class="flex w-full items-center gap-2 px-2 py-1.5 text-sm text-ink rounded transition-colors hover:bg-surface-hover cursor-pointer">
-					<input
-						type="checkbox"
+				<label class="flex w-full items-center gap-2 px-2 py-1.5 text-sm text-ink rounded transition-colors hover:bg-surface-hover cursor-pointer" for="favorites-only">
+					<Checkbox
+						id="favorites-only"
 						checked={favoritesOnly}
-						onchange={(e) => onFavoritesOnlyChange(e.currentTarget.checked)}
-						class="shrink-0"
+						onCheckedChange={(checked) => onFavoritesOnlyChange(checked === true)}
 					/>
 					<span class={["w-4 h-4 flex-shrink-0", { "fill-primary": favoritesOnly, "text-primary": favoritesOnly }]}><Star class="w-4 h-4" /></span>
 					<span class="truncate">Favorites only</span>
@@ -160,17 +162,18 @@ const hasActiveFilters = $derived(searchText || folderFilter !== "all" || itemTy
 		<!-- Sort -->
 		<div class="border border-line rounded-lg bg-surface-muted/30">
 			<div class="p-3">
-				<label class="flex w-full flex-col gap-1.5">
-					<span class="text-xs font-medium text-muted-foreground">Order by</span>
-					<select
+				<label class="flex w-full flex-col gap-1.5" for="sort-order">
+					<span class="text-xs font-medium text-ink-muted">Order by</span>
+					<Select
+						id="sort-order"
 						value={sort}
 						onchange={(e) => onSortChange(e.currentTarget.value as ItemSort)}
-						class="w-full px-3 py-2 text-sm text-ink bg-surface border border-line rounded-lg focus:outline-none focus:ring-2 focus:ring-primary"
+						class="w-full"
 					>
 						{#each sortOptions as option (option.value)}
 							<option value={option.value}>{option.label}</option>
 						{/each}
-					</select>
+					</Select>
 				</label>
 			</div>
 		</div>

@@ -6,7 +6,8 @@
 
 <script lang="ts">
     import type { Notification } from "@ofsdk/svelte-headless";
-    import { Alert } from "@ofsdk/ui";
+    import { Alert, Button } from "@ofsdk/ui";;
+
     import { notifications } from "$lib/common/state/notifications.svelte";
 
     let { notification }: Props = $props();
@@ -30,14 +31,9 @@
     <Alert {tone}>
         <div class="flex items-center justify-between gap-2">
             <span>{notification.message}</span>
-            <button
-                class="btn btn-icon btn-ghost btn-sm shrink-0"
-                type="button"
-                onclick={onDelete}
-                aria-label="Dismiss notification"
-            >
+            <Button variant="ghost" size="icon" class="btn-sm shrink-0" type="button" onclick={onDelete} aria-label="Dismiss notification">
                 <span aria-hidden="true">×</span>
-            </button>
+            </Button>
         </div>
     </Alert>
 </div>
