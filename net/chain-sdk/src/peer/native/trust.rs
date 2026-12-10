@@ -93,6 +93,7 @@ impl TrustFile {
 pub struct NativeChainTrust {
     peer: ChainPeer,
     filesystems: BTreeMap<Uuid, RegisteredFilesystem>,
+    kv: runtime::KvStores,
     secret: Option<SecretKey>,
     allowed: EndpointIdStore,
     file: TrustFile,
@@ -205,6 +206,7 @@ impl NativeChainTrust {
         Ok(Self {
             peer,
             filesystems: BTreeMap::new(),
+            kv: runtime::KvStores::default(),
             secret: Some(secret),
             allowed,
             file,

@@ -201,3 +201,6 @@ async fn revocation_closes_an_open_iroh_session_before_admission() {
 
 #[path = "native/filesystem.rs"]
 mod filesystem;
+
+#[path = "native/kv.rs"]
+mod kv;

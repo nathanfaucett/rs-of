@@ -1,6 +1,7 @@
 # Direct Chain SDK
 
-`of-chain-sdk` exchanges application-registered SQL history and native filesystem replicas without Installation
+`of-chain-sdk` exchanges application-registered SQL and native KV history and
+native filesystem replicas without Installation
 services. Each Peer has an independent ACL. A Chain UUID is a namespace, not
 proof of access.
 
@@ -42,6 +43,28 @@ Service session:
 cargo test -p of-chain-sdk --features native --test native \
   -- --ignored --exact process::separate_processes_restart_merge_and_require_reapproval_after_key_recovery
 ```
+
+## Native KV
+
+Before binding, use `NativeChainTrust::register_kv` for an existing `ofdb_kv::Database`,
+or `allow_kv` with an application-approved opener for an exact store UUID. The
+trust handle supplies the Chain UUID and application protocol. The KV API fixes
+the kind and uses the version of the linked KV history facade. Both peers must
+register or allow the exact UUID. The opener runs only after mutual admission
+and attachment checks; it chooses the local location, not the remote peer.
+`kv_database` returns the opened handle. Re-register on restart; the application
+owns opening the same database. Opening is separate from history reconciliation:
+a failed session can leave an opened database and previously committed batches.
+
+Call `NativeChainPeer::synchronize_kv` from the lower Endpoint key. A store allows
+only one history session at a time, across all peers. Work is not queued; retry
+with a new connection after failure. The native session uses the KV facade's
+8 MiB frame and 64 MiB / 65,536-entry received inventory limits. It adds a 256 MiB
+combined frame budget, a 30-second deadline, at most 32 inbound KV sessions and
+32 outbound native sessions. An application opener must return promptly.
+
+Run `process::kv_process::separate_processes_introduce_and_reconcile_kv_after_restart`
+with the same Linux Secret Service setup as the SQL process test above.
 
 ## Native filesystems
 
@@ -127,4 +150,6 @@ qualified. Rendezvous is separate from invitations and this transport.
 
 Native ChainTrust, invitation JSON, and the native Iroh ALPN start at v1, with no
 migration or downgrade. Existing controlled Chain admission and SQL history
-wire and data formats are unchanged. No existing Installation state is imported.
+wire and data formats are unchanged. Native KV uses a separate v1 ALPN and the
+existing KV database and history formats. No migration or fallback is needed.
+No existing Installation state is imported.
