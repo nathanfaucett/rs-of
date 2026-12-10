@@ -1,4 +1,4 @@
-//! Direct Chain SQL synchronization for application-trusted stores.
+//! Direct Chain SQL synchronization for trusted and application-validated stores.
 #![forbid(unsafe_code)]
 
 mod admission;
@@ -8,5 +8,11 @@ mod replica_wire;
 
 pub use admission::{ChainTransport, EndpointKey, EndpointPublicKey};
 pub use ofdb_sql::SyncTransport;
-pub use peer::{ChainError, ChainPeer};
+pub use peer::{ChainError, ChainPeer, PairingInvitation};
 pub use uuid::Uuid;
+
+#[cfg(all(
+    feature = "native",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub use peer::native::{NativeChainError, NativeChainPeer, NativeChainTrust, SecretStore};

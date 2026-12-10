@@ -12,13 +12,22 @@ use tokio::time::timeout;
 use uuid::{Uuid, Version};
 
 use crate::admission::{
-    ChainTransport, EndpointKey, EndpointPublicKey, MAX_PROTOCOL_BYTES, attach_sql, authenticate,
-    verifying_key,
+    ChainTransport, EndpointKey, EndpointPublicKey, MAX_PROTOCOL_BYTES, accept_sql, attach_sql,
+    authenticate, receive_sql, verifying_key,
 };
+
+#[cfg(all(
+    feature = "native",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub mod native;
 
 #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
 #[path = "replica.rs"]
 mod replica;
+
+mod pairing;
+pub use pairing::PairingInvitation;
 
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -160,73 +169,87 @@ impl ChainPeer {
     where
         T::Error: Display + Send,
     {
-        let mut approval = self
-            .acl
-            .lock()
-            .expect("ACL lock")
-            .get(&peer)
-            .ok_or(ChainError::Denied)?
-            .subscribe();
-        let check = approval.clone();
-        let database = self.stores.get(&id);
+        let mut approval = self.approval(peer)?;
+        let registered = self.stores.contains_key(&id);
         #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
-        let replica = self.replicas.get(&id);
-        let registered = database.is_some();
-        #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
-        let registered = registered || replica.is_some();
+        let registered = registered || self.replicas.contains_key(&id);
         if !registered {
             return Err(ChainError::Denied);
         }
+        let check = approval.clone();
+        let mut wire = wire;
+        let exchange = self.exchange_sql(peer, Some(id), &mut wire, check);
+        tokio::select! {
+            biased;
+            _ = approval.changed() => Err(ChainError::Denied),
+            result = timeout(SESSION_TIMEOUT, exchange) => result.unwrap_or(Err(ChainError::Denied)),
+        }
+    }
+
+    fn approval(&self, peer: EndpointPublicKey) -> Result<watch::Receiver<()>, ChainError> {
+        self.acl
+            .lock()
+            .expect("ACL lock")
+            .get(&peer)
+            .map(watch::Sender::subscribe)
+            .ok_or(ChainError::Denied)
+    }
+
+    async fn exchange_sql<T: ChainTransport>(
+        &self,
+        peer: EndpointPublicKey,
+        requested: Option<Uuid>,
+        wire: &mut T,
+        approval: watch::Receiver<()>,
+    ) -> Result<(), ChainError>
+    where
+        T::Error: Display + Send,
+    {
         let remote = verifying_key(peer)?;
         let role = if self.public_key() < peer {
             SyncRole::Initiator
         } else {
             SyncRole::Responder
         };
-        let _session = Session::acquire(&self.sessions, (peer, id))?;
-
-        let mut wire = wire;
-        let exchange = async {
-            authenticate(
-                &mut wire,
-                role,
-                self.chain,
-                &self.protocol,
-                &self.key,
-                &remote,
-            )
-            .await?;
-            #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
-            if let Some(replica) = replica {
-                let scope = replica::ReplicaScope::new(
-                    self.chain,
-                    &self.protocol,
-                    id,
-                    self.public_key(),
-                    peer,
-                );
-                return replica.exchange(&mut wire, &check, role, scope).await;
-            }
-            attach_sql(&mut wire, role, id).await?;
-            database
-                .ok_or(ChainError::Denied)?
-                .exchange_resource_history(&mut wire, &SessionConfig::default(), role, || {
-                    let active = check.has_changed().is_ok();
-                    ready(
-                        active
-                            .then_some(())
-                            .ok_or_else(|| "Chain admission denied".into()),
-                    )
-                })
-                .await
-                .map_err(|_error| ChainError::ExchangeFailed)?;
-            Ok(())
-        };
-        tokio::select! {
-            biased;
-            _ = approval.changed() => Err(ChainError::Denied),
-            result = timeout(SESSION_TIMEOUT, exchange) => result.unwrap_or(Err(ChainError::Denied)),
+        let _known_session = requested
+            .map(|id| Session::acquire(&self.sessions, (peer, id)))
+            .transpose()?;
+        authenticate(wire, role, self.chain, &self.protocol, &self.key, &remote).await?;
+        #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+        if let Some((id, replica)) =
+            requested.and_then(|id| self.replicas.get(&id).map(|replica| (id, replica)))
+        {
+            let scope =
+                replica::ReplicaScope::new(self.chain, &self.protocol, id, self.public_key(), peer);
+            return replica.exchange(wire, &approval, role, scope).await;
         }
+        let id = match requested {
+            Some(id) => id,
+            None if role == SyncRole::Responder => receive_sql(wire).await?,
+            None => return Err(ChainError::Denied),
+        };
+        let database = self.stores.get(&id).ok_or(ChainError::Denied)?;
+        let _incoming_session = if requested.is_some() {
+            attach_sql(wire, role, id).await?;
+            None
+        } else {
+            let session = Session::acquire(&self.sessions, (peer, id))?;
+            accept_sql(wire, id).await?;
+            Some(session)
+        };
+        database
+            .exchange_resource_history(wire, &SessionConfig::default(), role, || {
+                ready(
+                    approval
+                        .has_changed()
+                        .is_ok()
+                        .then_some(())
+                        .ok_or_else(|| "Chain admission denied".into()),
+                )
+            })
+            .await
+            .map_err(|_error| ChainError::ExchangeFailed)?;
+        Ok(())
     }
 }
 
