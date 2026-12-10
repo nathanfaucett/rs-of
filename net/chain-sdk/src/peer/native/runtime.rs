@@ -16,6 +16,9 @@ use crate::peer::SESSION_TIMEOUT;
 mod wire;
 use wire::{SessionConnection, Wire};
 
+#[path = "rendezvous.rs"]
+mod rendezvous;
+
 #[path = "filesystem.rs"]
 mod filesystem;
 pub use filesystem::{FilesystemRegistration, RegisteredFilesystem};

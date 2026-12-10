@@ -24,7 +24,7 @@ one. Recovery does not delete a previous credential or any SQL history.
 
 Register the same trusted SQL store ID at both ends, then bind with an explicit
 Iroh preset. Pass a fresh Endpoint address to the lower public key to start one
-exchange. The other Peer listens automatically. Iroh authorizes the transport
+exchange, or use the optional rendezvous adapter below. The other Peer listens automatically. Iroh authorizes the transport
 identity using the local allowlist; the SDK then binds mutual Chain admission to
 that connection's TLS exporter before exchanging any store identifier. Revocation
 cancels local work and blocks later frame I/O and pre-apply checks. It does not
@@ -116,14 +116,66 @@ slice is qualified on Linux with controlled channels and reopened databases;
 validated SQL over Iroh, browser direct sync, and Password Manager integration
 are not qualified.
 
+## Native rendezvous
+
+Run `cargo run -p of-chain-sdk --features native --bin chain-rendezvous -- 127.0.0.1:8080`.
+For remote use, put the router behind an HTTPS reverse proxy with request rate
+and connection limits. The native client accepts HTTPS or HTTP to a numeric
+loopback address. Use a dedicated base URL and do not grant this service any
+application or Installation credentials.
+
+`NativeChainPeer::heartbeat` advertises the supplied local Iroh IP/socket and
+relay addresses. Call it periodically (for example every 20 seconds with the
+standalone server's 60-second presence TTL). Each refresh signs a fresh,
+single-use 15-second challenge with the local Endpoint key. The proof binds the
+Chain UUID, Endpoint ID, challenge, and address list. There is no persisted
+state, listing API, message queue, or data plane. Restart invalidates old
+challenges and hints. The v1 HTTP control protocol does not change ChainTrust,
+existing native ALPNs, or persisted application data.
+
+Use `synchronize_with_rendezvous` for SQL or `resolve_rendezvous` before an
+existing native call such as `synchronize_filesystem`. Start attempts from
+commit, wake, focus, and explicit requests without requiring positive presence.
+Both methods keep the caller's known addresses; without a hint, Iroh can still
+use those addresses or its configured discovery. Rendezvous alone cannot
+connect an ID-only address during an outage unless Iroh has another address
+source. New attempts fetch a new hint; an established session does not use
+rendezvous. Applications schedule heartbeats and connection attempts separately.
+
+Presence only indicates a recent signed registration. Anyone who knows a
+Chain UUID and Endpoint ID can request that Endpoint's hint. A registration
+or reply is not proof of reachability or authorization. Never approve an
+Endpoint because of a hint. The native SDK checks the local ACL before looking
+up an address and Iroh and Chain admission still authenticate the session.
+
+The rendezvous operator and its HTTPS proxy see Chain UUIDs, Endpoint public
+keys, client source IPs, advertised socket and relay addresses, and timing.
+Other callers who know the UUID and Endpoint ID can see advertised addresses.
+An untrusted service can withhold or falsify dial hints, not authenticate as
+the approved Endpoint. Advertise only addresses you intend to disclose. An
+Iroh relay can see Endpoint identifiers, connecting IPs, traffic timing, and
+size, but does not receive Chain UUIDs from this control protocol or plaintext
+sync history from the end-to-end encrypted Iroh session. Neither service
+receives private keys or vault secrets from this adapter. Do not log request
+bodies or use a Chain UUID as an authorization credential.
+
+For a relay-only qualification run, configure an actual Iroh relay and run:
+
+```sh
+CHAIN_TEST_RELAY=https://your-relay.example/ cargo test -p of-chain-sdk --features native \
+  --test native rendezvous::discovery_and_recovery_reconcile_sql_over_relay_only -- --ignored --exact
+```
+
+The test disables direct IP transports. A successful local relay run does not
+qualify WAN, NAT traversal, or other platforms.
+
 ## Limits and compatibility
 
 The native Iroh SQL path exchanges routine history for stores the application already trusts.
 It does not validate a vault, introduce a missing store, or implement guarded
 publication. Do not use it to restore a vault or merge independently created
-vaults. Iroh is tested on Linux loopback between separate processes with relays
-and discovery disabled. Other platforms, actual relay routes, and WAN are not
-qualified. Rendezvous is separate from invitations and this transport.
+vaults. Native Iroh has separate-process Linux loopback coverage. Other platforms,
+WAN, and NAT traversal are not qualified.
 
 Native ChainTrust, invitation JSON, and the native Iroh ALPN start at v1, with no
 migration or downgrade. Existing controlled Chain admission and SQL history

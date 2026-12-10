@@ -3,6 +3,11 @@
 
 mod admission;
 mod peer;
+#[cfg(all(
+    feature = "native",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub mod rendezvous;
 #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
 mod replica_wire;
 

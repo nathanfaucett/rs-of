@@ -46,6 +46,14 @@ pub fn endpoint_key_from_seed(seed: &[u8; 32]) -> EndpointKey {
     EndpointKey(SigningKey::from_bytes(seed))
 }
 
+#[cfg(all(
+    feature = "native",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub fn sign(key: &EndpointKey, message: &[u8]) -> [u8; 64] {
+    key.0.sign(message).to_bytes()
+}
+
 /// One confidential, integrity-protected, ordered, single-use channel.
 ///
 /// Bound incoming frames before allocation (at most SQL's `MAX_MESSAGE_BYTES`)

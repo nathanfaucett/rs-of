@@ -130,6 +130,7 @@ async fn iroh_exchanges_sql_only_after_mutual_approval() {
     b.close().await.expect("close B");
 }
 
+#[derive(Clone)]
 struct Direct;
 
 impl Preset for Direct {
@@ -201,3 +202,6 @@ async fn revocation_closes_an_open_iroh_session_before_admission() {
 
 #[path = "native/filesystem.rs"]
 mod filesystem;
+
+#[path = "native/rendezvous.rs"]
+mod rendezvous;
