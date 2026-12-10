@@ -83,7 +83,7 @@ async fn forged_acknowledgement_cannot_deliver_resource_responses() {
                 .expect("authorized resource");
         let request = tokio::spawn(async move {
             transport
-                .rpc(file_system::FileOperation::Open(OpenRequest {
+                .rpc(crate::FileOperation::Open(OpenRequest {
                     path: "file".into(),
                     revision: None,
                 }))
@@ -111,7 +111,7 @@ async fn forged_acknowledgement_cannot_deliver_resource_responses() {
             &mut send,
             &super::encode(&super::WireMessage::<iroh::EndpointId>::Response {
                 id: 1,
-                response: file_system::FileResponse::ReadEnd,
+                response: crate::FileResponse::ReadEnd,
             })
             .expect("encode response"),
         )
@@ -213,7 +213,7 @@ async fn delivered_read_chunk_then_channel_closure_is_not_successful_eof() {
             .await;
             let super::WireMessage::Request {
                 id,
-                operation: file_system::FileOperation::Open(_),
+                operation: crate::FileOperation::Open(_),
             } = super::read_message::<iroh::EndpointId>(&mut recv)
                 .await
                 .expect("receive open")
@@ -224,8 +224,8 @@ async fn delivered_read_chunk_then_channel_closure_is_not_successful_eof() {
                 &mut send,
                 super::WireMessage::Response {
                     id,
-                    response: file_system::FileResponse::Opened {
-                        handle: file_system::FileHandleId(Uuid::now_v7()),
+                    response: crate::FileResponse::Opened {
+                        handle: crate::FileHandleId(Uuid::now_v7()),
                         revision: entry.meta.revision,
                         entry: entry.clone(),
                     },
@@ -234,7 +234,7 @@ async fn delivered_read_chunk_then_channel_closure_is_not_successful_eof() {
             .await;
             let super::WireMessage::Request {
                 id,
-                operation: file_system::FileOperation::Read { .. },
+                operation: crate::FileOperation::Read { .. },
             } = super::read_message::<iroh::EndpointId>(&mut recv)
                 .await
                 .expect("receive read")
@@ -245,13 +245,13 @@ async fn delivered_read_chunk_then_channel_closure_is_not_successful_eof() {
                 &mut send,
                 super::WireMessage::Response {
                     id,
-                    response: file_system::FileResponse::ReadChunk(Bytes::from_static(b"partial")),
+                    response: crate::FileResponse::ReadChunk(Bytes::from_static(b"partial")),
                 },
             )
             .await;
             let super::WireMessage::Request {
                 id,
-                operation: file_system::FileOperation::Open(_),
+                operation: crate::FileOperation::Open(_),
             } = super::read_message::<iroh::EndpointId>(&mut recv)
                 .await
                 .expect("receive delivery barrier")
@@ -262,8 +262,8 @@ async fn delivered_read_chunk_then_channel_closure_is_not_successful_eof() {
                 &mut send,
                 super::WireMessage::Response {
                     id,
-                    response: file_system::FileResponse::Opened {
-                        handle: file_system::FileHandleId(Uuid::now_v7()),
+                    response: crate::FileResponse::Opened {
+                        handle: crate::FileHandleId(Uuid::now_v7()),
                         revision: entry.meta.revision,
                         entry,
                     },
