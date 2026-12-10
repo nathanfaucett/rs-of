@@ -1,16 +1,176 @@
-use of_chain_sdk::webrtc::BrowserWebRtc;
+use std::collections::BTreeSet;
+
+use futures_util::lock::Mutex;
+use js_sys::{Promise, Uint8Array};
+use of_chain_sdk::webrtc::{BrowserWebRtc, SignalKind};
 use of_chain_sdk::{ChainPeer, EndpointKey, EndpointPublicKey, Uuid};
+use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+use zeroize::Zeroizing;
 
 use crate::SqlDatabase;
 
 #[wasm_bindgen]
-pub struct WebRtcSqlPeer(ChainPeer);
+pub struct WebRtcSqlPeer {
+    peer: ChainPeer,
+    trust: Option<StoredTrust>,
+}
+
+#[wasm_bindgen(module = "/src/sql_webrtc_trust.js")]
+extern "C" {
+    type LocalTrust;
+    #[wasm_bindgen(js_name = connectTrust)]
+    fn connect_trust(name: &str, chain: &str, protocol: &str, create: bool) -> Promise;
+    #[wasm_bindgen(method)]
+    fn seed(this: &LocalTrust) -> Promise;
+    #[wasm_bindgen(method)]
+    fn acl(this: &LocalTrust) -> Promise;
+    #[wasm_bindgen(method, js_name = saveAcl)]
+    fn save_acl(this: &LocalTrust, bytes: Uint8Array) -> Promise;
+    #[wasm_bindgen(method)]
+    fn close(this: &LocalTrust);
+}
+
+struct TrustLease(LocalTrust);
+
+impl Drop for TrustLease {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+struct StoredTrust {
+    lease: TrustLease,
+    approvals: Mutex<BTreeSet<EndpointPublicKey>>,
+}
+
+async fn trust_bytes(promise: Promise) -> Result<Uint8Array, JsError> {
+    JsFuture::from(promise)
+        .await
+        .map_err(trust_error)?
+        .dyn_into()
+        .map_err(trust_error)
+}
+
+fn trust_error(error: JsValue) -> JsError {
+    let message = js_sys::Reflect::get(&error, &"message".into())
+        .ok()
+        .and_then(|message| message.as_string());
+    JsError::new(message.as_deref().unwrap_or("Chain trust storage failed"))
+}
+
+impl WebRtcSqlPeer {
+    async fn local(name: &str, chain: &str, protocol: &str, create: bool) -> Result<Self, JsError> {
+        let chain = uuid(chain)?;
+        if name.is_empty() || name.len() > 128 {
+            return Err(JsError::new("invalid local Chain trust name"));
+        }
+        // Validate the scope before creation can write to storage.
+        if protocol.is_empty() || protocol.len() > 128 || chain.get_version_num() != 4 {
+            return Err(JsError::new("invalid Chain trust scope"));
+        }
+        let lease = TrustLease(
+            JsFuture::from(connect_trust(name, &chain.to_string(), protocol, create))
+                .await
+                .map_err(trust_error)?
+                .unchecked_into(),
+        );
+        let bytes = trust_bytes(lease.0.seed()).await?;
+        let seed = Zeroizing::new(bytes.to_vec());
+        bytes.fill(0, 0, bytes.length());
+        let key = EndpointKey::from_seed(
+            seed.as_slice()
+                .try_into()
+                .map_err(|_error| JsError::new("invalid stored seed"))?,
+        );
+        let peer = ChainPeer::new(chain, protocol, key)?;
+        let acl = trust_bytes(lease.0.acl()).await?.to_vec();
+        let (keys, remainder) = acl.as_chunks::<32>();
+        if !remainder.is_empty() || keys.len() > 256 {
+            return Err(JsError::new("invalid stored ACL"));
+        }
+        let mut approvals = BTreeSet::new();
+        for &key in keys {
+            peer.approve(key)?;
+            if !approvals.insert(key) {
+                return Err(JsError::new("duplicate stored approval"));
+            }
+        }
+        Ok(Self {
+            peer,
+            trust: Some(StoredTrust {
+                lease,
+                approvals: Mutex::new(approvals),
+            }),
+        })
+    }
+
+    async fn set_approval(&self, remote: EndpointPublicKey, approved: bool) -> Result<(), JsError> {
+        self.peer.validate_peer_key(remote)?;
+        if let Some(trust) = &self.trust {
+            let mut approvals = trust.approvals.lock().await;
+            let mut updated = approvals.clone();
+            let changed = if approved {
+                updated.insert(remote)
+            } else {
+                updated.remove(&remote)
+            };
+            if changed {
+                if updated.len() > 256 {
+                    return Err(JsError::new("Chain trust ACL limit exceeded"));
+                }
+                let bytes: Vec<u8> = updated.iter().flatten().copied().collect();
+                JsFuture::from(trust.lease.0.save_acl(Uint8Array::from(bytes.as_slice())))
+                    .await
+                    .map_err(trust_error)?;
+                *approvals = updated;
+            }
+            self.apply_approval(remote, approved)?;
+        } else {
+            self.apply_approval(remote, approved)?;
+        }
+        Ok(())
+    }
+
+    fn apply_approval(&self, remote: EndpointPublicKey, approved: bool) -> Result<(), JsError> {
+        if approved {
+            self.peer.approve(remote)?;
+        } else {
+            self.peer.revoke(remote);
+        }
+        Ok(())
+    }
+}
 
 #[wasm_bindgen]
 pub struct WebRtcSqlAttempt {
     session: Option<BrowserWebRtc>,
     sdp: String,
+    kind: SignalKind,
+}
+
+#[wasm_bindgen(module = "/src/sql_webrtc_signal.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = exchangeSignal)]
+    fn exchange_signal(challenge: bool, json: &str) -> Promise;
+}
+
+async fn signal(challenge: bool, message: Value) -> Result<String, JsError> {
+    JsFuture::from(exchange_signal(challenge, &message.to_string()))
+        .await
+        .map_err(trust_error)?
+        .as_string()
+        .ok_or_else(|| JsError::new("invalid rendezvous response"))
+}
+
+fn public_hex(key: EndpointPublicKey) -> String {
+    use std::fmt::Write;
+    let mut output = String::with_capacity(64);
+    for byte in key {
+        write!(&mut output, "{byte:02x}").expect("format Endpoint key");
+    }
+    output
 }
 
 fn uuid(value: &str) -> Result<Uuid, JsError> {
@@ -29,33 +189,103 @@ impl WebRtcSqlPeer {
     #[wasm_bindgen(constructor)]
     pub fn new(chain: &str, protocol: &str, seed: Option<Vec<u8>>) -> Result<Self, JsError> {
         let key = match seed {
-            Some(mut seed) => {
-                let key = <&[u8; 32]>::try_from(seed.as_slice()).map(EndpointKey::from_seed);
-                seed.fill(0);
-                key.map_err(|_error| JsError::new("expected 32 seed bytes"))?
+            Some(seed) => {
+                let seed = Zeroizing::new(seed);
+                EndpointKey::from_seed(
+                    seed.as_slice()
+                        .try_into()
+                        .map_err(|_error| JsError::new("expected 32 seed bytes"))?,
+                )
             }
             None => EndpointKey::generate()?,
         };
-        Ok(Self(ChainPeer::new(uuid(chain)?, protocol, key)?))
+        Ok(Self {
+            peer: ChainPeer::new(uuid(chain)?, protocol, key)?,
+            trust: None,
+        })
+    }
+
+    /// Creates a new origin-local identity and empty ACL. Refuses an existing name.
+    pub async fn create_local(name: &str, chain: &str, protocol: &str) -> Result<Self, JsError> {
+        Self::local(name, chain, protocol, true).await
+    }
+
+    /// Opens an existing record, without creating or recovering a missing key.
+    pub async fn open_local(name: &str, chain: &str, protocol: &str) -> Result<Self, JsError> {
+        Self::local(name, chain, protocol, false).await
     }
 
     pub fn public_key(&self) -> Vec<u8> {
-        self.0.public_key().to_vec()
+        self.peer.public_key().to_vec()
     }
 
-    pub fn approve(&self, peer: &[u8]) -> Result<(), JsError> {
-        Ok(self.0.approve(endpoint(peer)?)?)
+    pub fn is_approved(&self, peer: &[u8]) -> Result<bool, JsError> {
+        Ok(self.peer.is_approved(endpoint(peer)?))
     }
 
-    pub fn revoke(&self, peer: &[u8]) -> Result<(), JsError> {
-        self.0.revoke(endpoint(peer)?);
-        Ok(())
+    pub async fn approve(&self, peer: &[u8]) -> Result<(), JsError> {
+        self.set_approval(endpoint(peer)?, true).await
+    }
+
+    pub async fn revoke(&self, peer: &[u8]) -> Result<(), JsError> {
+        self.set_approval(endpoint(peer)?, false).await
     }
 
     pub fn register_sql(&mut self, store: &str, database: &SqlDatabase) -> Result<(), JsError> {
         Ok(self
-            .0
+            .peer
             .register_sql(uuid(store)?, database.database().clone())?)
+    }
+
+    /// Publishes a local attempt to the same-origin rendezvous router.
+    pub async fn publish_signal(
+        &self,
+        peer: &[u8],
+        id: &str,
+        attempt: &WebRtcSqlAttempt,
+    ) -> Result<(), JsError> {
+        let remote = endpoint(peer)?;
+        let id = uuid(id)?;
+        if !self.peer.is_approved(remote) || attempt.session.is_none() {
+            return Err(JsError::new("inactive Chain signaling attempt or approval"));
+        }
+        let key =
+            json!({"chain": self.peer.chain(), "endpoint": public_hex(self.peer.public_key())});
+        let challenge = signal(true, json!({"op": "challenge", "key": key})).await?;
+        let nonce = serde_json::from_str(&challenge).map_err(JsError::from)?;
+        let signature =
+            self.peer
+                .sign_webrtc_signal(remote, nonce, id, attempt.kind, &attempt.sdp)?;
+        let empty = signal(false, json!({
+            "op": "publish", "key": key, "recipient": public_hex(remote), "nonce": nonce,
+            "attempt": id, "kind": attempt.kind, "sdp": attempt.sdp, "signature": signature.as_slice(),
+        })).await?;
+        if !empty.is_empty() {
+            return Err(JsError::new("unexpected rendezvous publication response"));
+        }
+        Ok(())
+    }
+
+    /// Looks up an untrusted SDP hint for an approved Endpoint. The caller
+    /// checks the attempt UUID before using an answer.
+    pub async fn lookup_signal(&self, peer: &[u8]) -> Result<JsValue, JsError> {
+        let remote = endpoint(peer)?;
+        if !self.peer.is_approved(remote) {
+            return Err(JsError::new("inactive Chain approval"));
+        }
+        let local = self.peer.public_key();
+        let (offerer, answerer) = if local < remote {
+            (local, remote)
+        } else {
+            (remote, local)
+        };
+        let hint = signal(
+            false,
+            json!({"op": "lookup", "chain": self.peer.chain(),
+            "offerer": public_hex(offerer), "answerer": public_hex(answerer) }),
+        )
+        .await?;
+        js_sys::JSON::parse(&hint).map_err(trust_error)
     }
 
     pub async fn synchronize(
@@ -70,7 +300,7 @@ impl WebRtcSqlPeer {
             .take()
             .ok_or_else(|| JsError::new("attempt already used"))?;
         Ok(session
-            .synchronize(&self.0, endpoint(peer)?, uuid(store)?, answer)
+            .synchronize(&self.peer, endpoint(peer)?, uuid(store)?, answer)
             .await?)
     }
 }
@@ -79,10 +309,16 @@ impl WebRtcSqlPeer {
 impl WebRtcSqlAttempt {
     /// Uses an RTCConfiguration, and an offer only when answering.
     pub async fn gather(ice: JsValue, offer: Option<String>) -> Result<Self, JsError> {
+        let kind = if offer.is_some() {
+            SignalKind::Answer
+        } else {
+            SignalKind::Offer
+        };
         let (session, sdp) = BrowserWebRtc::gather(&ice, offer).await?;
         Ok(Self {
             session: Some(session),
             sdp,
+            kind,
         })
     }
 

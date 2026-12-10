@@ -12,6 +12,8 @@ pub mod rendezvous;
 mod replica_wire;
 #[cfg(feature = "webrtc")]
 pub mod webrtc;
+#[cfg(any(feature = "native", feature = "webrtc"))]
+mod webrtc_signal;
 
 pub use admission::{ChainTransport, EndpointKey, EndpointPublicKey};
 pub use ofdb_sql::SyncTransport;

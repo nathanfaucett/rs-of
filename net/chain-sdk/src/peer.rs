@@ -30,6 +30,11 @@ mod replica;
 mod pairing;
 pub use pairing::PairingInvitation;
 
+#[cfg(feature = "webrtc")]
+use crate::admission::sign;
+#[cfg(feature = "webrtc")]
+use crate::webrtc_signal::{SignalKind, transcript};
+
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -103,6 +108,38 @@ impl ChainPeer {
         self.key.public_key()
     }
 
+    /// Identifies the Chain without disclosing local identity material.
+    #[must_use]
+    pub const fn chain(&self) -> Uuid {
+        self.chain
+    }
+
+    /// Signs one bounded rendezvous description for an approved Endpoint.
+    ///
+    /// # Errors
+    /// Rejects malformed signaling metadata or a key without local approval.
+    #[cfg(feature = "webrtc")]
+    pub fn sign_webrtc_signal(
+        &self,
+        remote: EndpointPublicKey,
+        nonce: [u8; 32],
+        attempt: Uuid,
+        kind: SignalKind,
+        sdp: &str,
+    ) -> Result<[u8; 64], ChainError> {
+        let _approval = self.approval(remote)?;
+        let local = self.public_key();
+        if (local < remote) != (kind == SignalKind::Offer)
+            || attempt.get_version() != Some(Version::Random)
+            || sdp.len() > 16 * 1024
+            || !sdp.starts_with("v=0\r\n")
+        {
+            return Err(ChainError::Denied);
+        }
+        let message = transcript(self.chain, local, remote, nonce, attempt, kind, sdp);
+        Ok(sign(&self.key, &message))
+    }
+
     /// Approves a key learned from an independently trusted source.
     ///
     /// # Errors
@@ -111,16 +148,34 @@ impl ChainPeer {
     /// # Panics
     /// Panics if the ACL lock is poisoned.
     pub fn approve(&self, peer: EndpointPublicKey) -> Result<(), ChainError> {
-        verifying_key(peer)?;
-        if peer == self.public_key() {
-            return Err(ChainError::Denied);
-        }
+        self.validate_peer_key(peer)?;
         self.acl
             .lock()
             .expect("ACL lock")
             .entry(peer)
             .or_insert_with(|| watch::channel(()).0);
         Ok(())
+    }
+
+    /// Checks a prospective approval without changing the ACL.
+    ///
+    /// # Errors
+    /// Rejects an invalid, weak, or local key.
+    pub fn validate_peer_key(&self, peer: EndpointPublicKey) -> Result<(), ChainError> {
+        verifying_key(peer)?;
+        if peer == self.public_key() {
+            return Err(ChainError::Denied);
+        }
+        Ok(())
+    }
+
+    /// Reports whether this Endpoint has an active local approval.
+    ///
+    /// # Panics
+    /// Panics if the ACL lock is poisoned.
+    #[must_use]
+    pub fn is_approved(&self, peer: EndpointPublicKey) -> bool {
+        self.approval(peer).is_ok()
     }
 
     /// Cancels work under this approval. Reapproval does not revive older work.

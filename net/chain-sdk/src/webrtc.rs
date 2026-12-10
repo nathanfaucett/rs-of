@@ -5,6 +5,8 @@ use std::io::{self, ErrorKind};
 use ofdb_sql::SyncRole;
 use ofdb_sql::history::MAX_MESSAGE_BYTES;
 
+pub use crate::webrtc_signal::SignalKind;
+
 use crate::{ChainTransport, SyncTransport};
 
 mod binding;

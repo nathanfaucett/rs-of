@@ -44,10 +44,7 @@ impl EndpointKey {
     }
 }
 
-#[cfg(all(
-    feature = "native",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(feature = "native", feature = "webrtc"))]
 pub fn sign(key: &EndpointKey, message: &[u8]) -> [u8; 64] {
     key.0.sign(message).to_bytes()
 }

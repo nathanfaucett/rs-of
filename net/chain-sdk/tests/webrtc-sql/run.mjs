@@ -1,3 +1,4 @@
+import { qualifyTrust } from './trust.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createPrivateKey, createPublicKey, randomBytes, randomUUID, sign } from 'node:crypto';
@@ -13,9 +14,18 @@ import { pathToFileURL } from 'node:url';
 const [playwright, chromium, pkg, nativeBinary, rendezvousBin] = process.argv.slice(2);
 const { chromium: driver } = await import(pathToFileURL(resolve(playwright)).href);
 const turn = process.env.CHAIN_TEST_TURN && JSON.parse(process.env.CHAIN_TEST_TURN);
+const nativeOffers = process.env.CHAIN_TEST_NATIVE_OFFERS === '1';
 const ice = turn && { iceServers: [turn], iceTransportPolicy: 'relay' };
 const server = createServer(async (request, response) => {
   if (request.url === '/favicon.ico') return response.writeHead(204).end();
+  if (request.method === 'POST' && ['/chain-rendezvous/v1', '/chain-rendezvous/webrtc/v1'].includes(request.url)) {
+    try {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const upstream = await fetch(new URL(request.url, rendezvous), { method: 'POST', body: Buffer.concat(chunks) });
+      return response.writeHead(upstream.status).end(Buffer.from(await upstream.arrayBuffer()));
+    } catch { return response.writeHead(502).end(); }
+  }
   if (request.url === '/') return response.end('<!doctype html><title>Chain SQL WebRTC</title>');
   const root = resolve(pkg);
   const file = resolve(root, `.${request.url}`);
@@ -29,12 +39,12 @@ const server = createServer(async (request, response) => {
 const chain = randomUUID();
 const store = randomUUID();
 const payload = randomBytes(48 * 1024).toString('hex');
-const [browserKey, nativeKey] = Array.from({ length: 2 }, () => {
+function generateKey() {
   const seed = randomBytes(32);
   const privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
   const publicKey = Buffer.from(createPublicKey(privateKey).export({ format: 'jwk' }).x, 'base64url');
   return { seed, privateKey, publicKey };
-}).sort((a, b) => Buffer.compare(a.publicKey, b.publicKey));
+}
 const uuidBytes = uuid => Buffer.from(uuid.replaceAll('-', ''), 'hex');
 let rendezvous;
 let signalProcess;
@@ -82,81 +92,176 @@ try {
   browser = await driver.launch({ executablePath: chromium, headless: true });
   const page = await browser.newPage();
   page.on('console', item => { if (item.type() === 'error') console.error(item.text()); });
-  const open = async () => {
-    await page.goto(`http://127.0.0.1:${server.address().port}/`);
-    const key = await page.evaluate(async ({ seed, chain, store, remote }) => {
-      const wasm = await import('/ofdb_wasm.js');
-      await wasm.default();
-      const db = await wasm.SqlDatabase.open('webrtc-gate');
-      const peer = new wasm.WebRtcSqlPeer(chain, 'test/webrtc-sql', Uint8Array.from(seed));
-      peer.approve(Uint8Array.from(remote));
-      peer.register_sql(store, db);
-      window.gate = { wasm, db, peer, store, remote: Uint8Array.from(remote) };
-      return [...peer.public_key()];
-    }, { seed: [...browserKey.seed], chain, store, remote: [...nativeKey.publicKey] });
-    assert.deepEqual(key, [...browserKey.publicKey]);
-  };
-  const query = sql => page.evaluate(sql => window.gate.db.client().execute(sql), sql);
-  await open();
-  await query('CREATE TABLE items (id UUID PRIMARY KEY, name TEXT)');
-  await query("INSERT INTO items (name) VALUES ('retained'), ('deleted offline')");
-  await query('CREATE TABLE payloads (id UUID PRIMARY KEY, body TEXT)');
-  await query(`INSERT INTO payloads (body) VALUES ('${payload}')`);
+  const origin = `http://127.0.0.1:${server.address().port}/`;
+  await page.goto(origin);
+  await qualifyTrust(page, origin);
+  if (nativeBinary) await qualifySql();
 
-  async function synchronize({ approved, edit = false, offerer = browserKey, answerer = nativeKey }) {
-    await startRendezvous();
-    const attempt = randomUUID();
-    const offer = await page.evaluate(async ice => {
-      window.gate.attempt = await window.gate.wasm.WebRtcSqlAttempt.gather(ice);
-      return window.gate.attempt.sdp;
-    }, ice);
-    if (turn) assert.match(offer, / typ relay/);
-    await publish(offerer, answerer, 'offer', attempt, offer);
-    native = spawn(nativeBinary, ['--ignored', '--exact', 'native_chromium_sql_fixture', '--nocapture'],
-      { stdio: ['pipe', 'pipe', 'inherit'] });
-    const done = once(native, 'exit');
-    const lines = createInterface({ input: native.stdout })[Symbol.asyncIterator]();
-    const next = async () => {
-      while (true) {
-        const line = await lines.next();
-        assert(!line.done, 'native fixture finished before its result');
-        if (line.value.startsWith('WIRE ')) return JSON.parse(line.value.slice(5));
-      }
+  async function qualifySql() {
+    const open = async create => {
+      await page.goto(origin);
+      const key = await page.evaluate(async ({ create, chain, store }) => {
+        const wasm = await import('/ofdb_wasm.js');
+        await wasm.default();
+        const db = await wasm.SqlDatabase.open('webrtc-gate');
+        const peer = await wasm.WebRtcSqlPeer[create ? 'create_local' : 'open_local']('gate', chain, 'test/webrtc-sql');
+        peer.register_sql(store, db);
+        window.gate = { wasm, db, peer, store };
+        return [...peer.public_key()];
+      }, { create, chain, store });
+      return Buffer.from(key);
     };
-    native.stdin.end(JSON.stringify({ path: `${dir}/native.redb`, seed: [...nativeKey.seed],
-      remote: [...browserKey.publicKey], chain, store, approved, edit, turn, payload,
-      offer: (await lookup(offerer, answerer, attempt)).offer }) + '\n');
-    const { sdp } = await next();
-    if (turn) assert.match(sdp, / typ relay/);
-    await publish(answerer, offerer, 'answer', attempt, sdp);
-    const { answer } = await lookup(offerer, answerer, attempt);
-    const signalExit = once(signalProcess, 'exit');
-    signalProcess.kill();
-    await signalExit;
-    const sync = page.evaluate(async answer => {
-      const { peer, remote, store, attempt } = window.gate;
-      await peer.synchronize(remote, store, attempt, answer);
-    }, answer);
-    if (approved) await sync.catch(async error => { console.error('native exit', await done); throw error; });
-    else await assert.rejects(sync, /Chain admission denied/);
-    const result = await next();
-    assert.deepEqual(await done, [0, null]);
-    return result;
+    const query = sql => page.evaluate(sql => window.gate.db.client().execute(sql), sql);
+    const browserKey = { publicKey: await open(true) };
+    let nativeKey;
+    for (let tries = 0; tries < 10_000; tries++) {
+      nativeKey = generateKey();
+      if ((Buffer.compare(nativeKey.publicKey, browserKey.publicKey) < 0) === nativeOffers) break;
+      nativeKey = undefined;
+    }
+    assert(nativeKey, 'select the requested fixture key order');
+    const remote = [...nativeKey.publicKey];
+    const [offerer, answerer] = nativeOffers ? [nativeKey, browserKey] : [browserKey, nativeKey];
+    const approveBrowser = () => page.evaluate(remote => window.gate.peer.approve(Uint8Array.from(remote)), remote);
+    await approveBrowser();
+    await query('CREATE TABLE items (id UUID PRIMARY KEY, name TEXT)');
+    await query("INSERT INTO items (name) VALUES ('retained'), ('deleted offline')");
+    await query('CREATE TABLE payloads (id UUID PRIMARY KEY, body TEXT)');
+    await query(`INSERT INTO payloads (body) VALUES ('${payload}')`);
+
+    async function stopRendezvous() {
+      if (signalProcess.exitCode !== null || signalProcess.signalCode !== null) return;
+      const signalExit = once(signalProcess, 'exit');
+      signalProcess.kill();
+      await signalExit;
+    }
+    await page.exposeFunction('stopRendezvous', stopRendezvous);
+    async function gather(attempt, offer, mode) {
+      const sdp = await page.evaluate(async ({ remote, attempt, ice, offer, mode }) => {
+        const gate = window.gate;
+        if (mode === 'revoke' || mode === 'drop') {
+          const original = RTCPeerConnection.prototype.createDataChannel;
+          RTCPeerConnection.prototype.createDataChannel = function (...args) {
+            RTCPeerConnection.prototype.createDataChannel = original;
+            const channel = original.apply(this, args);
+            const pending = [];
+            let handling = false;
+            const decoder = new TextDecoder();
+            // Pause at the first authenticated store attachment, before history apply.
+            const handle = event => {
+              if (!handling && !(event.data instanceof ArrayBuffer && event.data.byteLength === 31
+                && decoder.decode(event.data.slice(0, 12)) === 'of-chain/sql')) return;
+              event.stopImmediatePropagation();
+              pending.push(event.data);
+              if (handling) return;
+              handling = true;
+              gate.crossedAdmission = true;
+              if (mode === 'revoke') {
+                gate.action = gate.peer.revoke(Uint8Array.from(remote));
+              } else {
+                gate.action = window.stopRendezvous().then(() => {
+                  channel.removeEventListener('message', handle);
+                  for (const data of pending) channel.dispatchEvent(new MessageEvent('message', { data }));
+                });
+              }
+            };
+            channel.addEventListener('message', handle);
+            return channel;
+          };
+        }
+        gate.crossedAdmission = false;
+        gate.action = undefined;
+        gate.attempt = await gate.wasm.WebRtcSqlAttempt.gather(ice, offer);
+        await gate.peer.publish_signal(Uint8Array.from(remote), attempt, gate.attempt);
+        return gate.attempt.sdp;
+      }, { remote, attempt, ice, offer, mode });
+      if (turn) assert.match(sdp, / typ relay/);
+      return sdp;
+    }
+
+    async function synchronize({ mode, edit = false }) {
+      await startRendezvous();
+      const attempt = randomUUID();
+      let offer;
+      if (!nativeOffers) {
+        await gather(attempt, undefined, mode);
+        offer = (await lookup(offerer, answerer, attempt)).offer;
+      }
+      native = spawn(nativeBinary, ['--ignored', '--exact', 'native_chromium_sql_fixture', '--nocapture'],
+        { stdio: ['pipe', 'pipe', 'inherit'] });
+      const done = once(native, 'exit');
+      const lines = createInterface({ input: native.stdout })[Symbol.asyncIterator]();
+      const next = async () => {
+        while (true) {
+          const line = await lines.next();
+          assert(!line.done, 'native fixture finished before its result');
+          if (line.value.startsWith('WIRE ')) return JSON.parse(line.value.slice(5));
+        }
+      };
+      const expectSuccess = mode === 'sync' || mode === 'drop';
+      const config = JSON.stringify({ path: `${dir}/native.redb`, seed: [...nativeKey.seed],
+        remote: [...browserKey.publicKey], chain, store, approved: mode !== 'one-sided',
+        expect_success: expectSuccess, edit, turn, payload, offer }) + '\n';
+      if (nativeOffers) native.stdin.write(config);
+      else native.stdin.end(config);
+      const { sdp } = await next();
+      if (turn) assert.match(sdp, / typ relay/);
+      let answer;
+      if (nativeOffers) {
+        await publish(offerer, answerer, 'offer', attempt, sdp);
+        const hint = await page.evaluate(remote => window.gate.peer.lookup_signal(Uint8Array.from(remote)), remote);
+        assert.equal(hint.attempt, attempt);
+        const offerForBrowser = mode === 'substitute' ? substitute(hint.offer) : hint.offer;
+        await gather(attempt, offerForBrowser, mode);
+        const hintForNative = await lookup(offerer, answerer, attempt);
+        native.stdin.end(JSON.stringify(hintForNative.answer) + '\n');
+      } else {
+        await publish(answerer, offerer, 'answer', attempt, sdp);
+        const hint = await page.evaluate(remote => window.gate.peer.lookup_signal(Uint8Array.from(remote)), remote);
+        assert.equal(hint.attempt, attempt);
+        answer = mode === 'substitute' ? substitute(hint.answer) : hint.answer;
+      }
+      const sync = page.evaluate(async ({ answer, remote }) => {
+        const { peer, store, attempt } = window.gate;
+        await peer.synchronize(Uint8Array.from(remote), store, attempt, answer);
+      }, { answer, remote });
+      if (expectSuccess) await sync.catch(async error => { console.error('native exit', await done); throw error; });
+      else await assert.rejects(sync, /Chain admission denied/);
+      if (mode === 'revoke' || mode === 'drop') {
+        assert(await page.evaluate(async () => { await window.gate.action; return window.gate.crossedAdmission; }));
+      }
+      if (mode === 'drop') assert(signalProcess.signalCode, 'rendezvous exited during the admitted session');
+      else await stopRendezvous();
+      const result = await next();
+      assert.deepEqual(await done, [0, null]);
+      return result;
+    }
+    function substitute(sdp) {
+      const altered = sdp.replace(/(a=fingerprint:sha-256 )([a-f0-9]{2})/i,
+        (_, prefix, octet) => prefix + (octet === '00' ? '01' : '00'));
+      assert.notEqual(altered, sdp);
+      return altered;
+    }
+    for (const mode of ['one-sided', 'substitute', 'revoke']) {
+      assert.deepEqual(await synchronize({ mode }), { denied: true });
+      console.log(`Chromium/native SQL denied ${mode}`);
+    }
+    await approveBrowser();
+    const restored = await synchronize({ mode: 'drop' });
+    assert.match(restored.rows, /retained/);
+    assert.match(restored.rows, /deleted offline/);
+    assert.deepEqual(await open(false), browserKey.publicKey);
+    assert(await page.evaluate(remote => window.gate.peer.is_approved(Uint8Array.from(remote)), remote));
+    await query("DELETE FROM items WHERE name = 'deleted offline'");
+    await query("INSERT INTO items (name) VALUES ('browser offline')");
+    const merged = await synchronize({ mode: 'sync', edit: true });
+    const browserRows = await query('SELECT name FROM items ORDER BY name');
+    for (const rows of [merged.rows, browserRows]) {
+      for (const name of ['retained', 'browser offline', 'native offline']) assert(rows.includes(name), rows);
+      assert(!rows.includes('deleted offline'), rows);
+    }
+    console.log(`Chromium ${browser.version()} / native Chain SDK SQL: admitted rendezvous loss, restore, restart and merge/delete (${nativeOffers ? 'native offers' : 'browser offers'}, ${turn ? 'relay-only' : 'direct'})`);
   }
-  assert.deepEqual(await synchronize({ approved: false }), { denied: true });
-  const restored = await synchronize({ approved: true });
-  assert.match(restored.rows, /retained/);
-  assert.match(restored.rows, /deleted offline/);
-  await open();
-  await query("DELETE FROM items WHERE name = 'deleted offline'");
-  await query("INSERT INTO items (name) VALUES ('browser offline')");
-  const merged = await synchronize({ approved: true, edit: true });
-  const browserRows = await query('SELECT name FROM items ORDER BY name');
-  for (const rows of [merged.rows, browserRows]) {
-    for (const name of ['retained', 'browser offline', 'native offline']) assert(rows.includes(name), rows);
-    assert(!rows.includes('deleted offline'), rows);
-  }
-  console.log(`Chromium ${browser.version()} / native Chain SDK SQL: one-sided denial, restore, restart and merge/delete (${turn ? 'relay-only' : 'direct'})`);
 } finally {
   signalProcess?.kill();
   native?.kill();

@@ -122,45 +122,41 @@ async fn changed_dtls_fingerprint_denies_mutually_approved_sql_peers() {
 }
 
 #[cfg(feature = "webrtc-native")]
+#[derive(serde::Deserialize)]
+struct ChromiumFixture {
+    path: String,
+    seed: [u8; 32],
+    remote: [u8; 32],
+    chain: of_chain_sdk::Uuid,
+    store: of_chain_sdk::Uuid,
+    offer: Option<String>,
+    payload: String,
+    approved: bool,
+    expect_success: bool,
+    edit: bool,
+    turn: Option<Turn>,
+}
+
+#[cfg(feature = "webrtc-native")]
+#[derive(serde::Deserialize)]
+struct Turn {
+    urls: String,
+    username: String,
+    credential: String,
+}
+
+#[cfg(feature = "webrtc-native")]
 #[tokio::test]
 #[ignore = "external Chromium SQL gate fixture"]
 async fn native_chromium_sql_fixture() {
-    use std::io::BufRead;
-
     use of_chain_sdk::webrtc::{IceConfig, IceServer, NativeWebRtc};
-    use of_chain_sdk::{ChainPeer, EndpointKey, Uuid};
+    use of_chain_sdk::{ChainPeer, EndpointKey};
     use ofdb_sql::{Database, Row, SqlTranslator};
-    use serde::Deserialize;
     use serde_json::json;
 
-    #[derive(Deserialize)]
-    struct Fixture {
-        path: String,
-        seed: [u8; 32],
-        remote: [u8; 32],
-        chain: Uuid,
-        store: Uuid,
-        offer: String,
-        payload: String,
-        approved: bool,
-        edit: bool,
-        turn: Option<Turn>,
-    }
-
-    #[derive(Deserialize)]
-    struct Turn {
-        urls: String,
-        username: String,
-        credential: String,
-    }
-
-    let input = io::stdin()
-        .lock()
-        .lines()
-        .next()
-        .expect("fixture line")
-        .expect("read fixture");
-    let cfg: Fixture = serde_json::from_str(&input).expect("read WebRTC fixture");
+    let mut input = io::stdin().lines();
+    let config = input.next().expect("fixture line").expect("read fixture");
+    let cfg: ChromiumFixture = serde_json::from_str(&config).expect("read WebRTC fixture");
     let db = Database::open(cfg.path).expect("open native SQL");
     let client = db.client();
     if cfg.edit {
@@ -195,19 +191,32 @@ async fn native_chromium_sql_fixture() {
             })
             .collect(),
     };
-    let (session, sdp) = NativeWebRtc::answer(ice, cfg.offer)
-        .await
-        .expect("native answer");
+    let initiates = cfg.offer.is_none();
+    let (session, sdp) = if let Some(offer) = cfg.offer {
+        NativeWebRtc::answer(ice, offer)
+            .await
+            .expect("native answer")
+    } else {
+        NativeWebRtc::offer(ice).await.expect("native offer")
+    };
     println!("WIRE {}", json!({"sdp": sdp}));
+    let answer = initiates.then(|| {
+        let line = input
+            .next()
+            .expect("SDP answer line")
+            .expect("read SDP answer");
+        serde_json::from_str::<String>(&line).expect("decode SDP answer")
+    });
+    drop(input);
     let result = session
-        .synchronize(&peer, cfg.remote, cfg.store, None)
+        .synchronize(&peer, cfg.remote, cfg.store, answer)
         .await;
     assert_eq!(
         result.is_ok(),
-        cfg.approved,
+        cfg.expect_success,
         "native exchange result: {result:?}"
     );
-    if cfg.approved {
+    if cfg.expect_success {
         let result = client
             .translate_and_execute("SELECT name FROM items ORDER BY name", &SqlTranslator)
             .await

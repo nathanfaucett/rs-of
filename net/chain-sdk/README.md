@@ -254,9 +254,24 @@ Opt in with `of-chain-sdk/webrtc-native` for `NativeWebRtc`, or
 same registered store IDs on both Peers. Give each Peer the other independently
 approved Endpoint key. The lower key gathers a complete offer, and the higher
 key gathers an answer from that offer. Pass the answer to the offerer's
-`synchronize` call. Each attempt can be used only once. The caller owns the SDP
-exchange, seed and ACL storage, database registration, and retry policy. The
-browser accepts a caller-protected seed but does not persist it or the ACL.
+`synchronize` call. Each attempt can be used only once. The caller registers
+trusted databases, confirms each approval, and schedules polling and retry.
+
+On a secure browser origin, `WebRtcSqlPeer.create_local` creates an Endpoint
+identity and empty ACL. `open_local` restores the exact named Chain/protocol
+record or fails without generating a replacement key. The handle holds an
+exclusive Web Lock until released. IndexedDB stores the AES-GCM-sealed seed
+and ACL with a non-extractable Web Crypto key. Approval and revocation update
+local admission only after storage commits. This is origin-local protection,
+not protection against same-origin code or rollback of the browser profile.
+Clear site data only if the User accepts losing this identity and ACL.
+
+Mount or reverse-proxy both `/chain-rendezvous/v1` and
+`/chain-rendezvous/webrtc/v1` on the app's origin to use browser
+`publish_signal` and `lookup_signal`. The client omits credentials and refuses
+redirects. It signs with the local Endpoint key and does not send the seed.
+Check the returned attempt UUID before using an answer. Native callers still
+own their HTTP signaling orchestration.
 
 The adapters use one newly created reliable, ordered `DataChannel` and bind
 mutual Chain admission to the negotiated offer and answer's DTLS SHA-256

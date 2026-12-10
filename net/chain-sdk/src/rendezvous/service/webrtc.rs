@@ -14,6 +14,7 @@ use uuid::{Uuid, Version};
 use super::{Rendezvous, read_control_body};
 use crate::admission::verifying_key;
 use crate::rendezvous::{Nonce, RoomEndpoint};
+use crate::webrtc_signal::{SignalKind as Kind, transcript};
 
 pub const ROUTE: &str = "/chain-rendezvous/webrtc/v1";
 const MAX_BODY: usize = 64 * 1024;
@@ -47,13 +48,6 @@ pub struct Descriptions {
 }
 
 pub type Attempts = HashMap<Pair, (Descriptions, Instant)>;
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Kind {
-    Offer,
-    Answer,
-}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -114,9 +108,9 @@ pub async fn exchange(
             sdp,
             signature,
         } => {
-            let (offerer, answerer, tag) = match kind {
-                Kind::Offer => (key.endpoint, recipient, 0),
-                Kind::Answer => (recipient, key.endpoint, 1),
+            let (offerer, answerer) = match kind {
+                Kind::Offer => (key.endpoint, recipient),
+                Kind::Answer => (recipient, key.endpoint),
             };
             let pair = Pair {
                 chain: key.chain,
@@ -141,14 +135,15 @@ pub async fn exchange(
                 verifying_key(*key.endpoint.as_bytes()).map_err(|_error| StatusCode::FORBIDDEN)?;
             let proof =
                 Signature::from_slice(&signature).map_err(|_error| StatusCode::FORBIDDEN)?;
-            let mut transcript = b"of-chain/webrtc-signal\x01".to_vec();
-            transcript.extend_from_slice(key.chain.as_bytes());
-            transcript.extend_from_slice(key.endpoint.as_bytes());
-            transcript.extend_from_slice(recipient.as_bytes());
-            transcript.extend_from_slice(&nonce);
-            transcript.extend_from_slice(attempt.as_bytes());
-            transcript.push(tag);
-            transcript.extend_from_slice(sdp.as_bytes());
+            let transcript = transcript(
+                key.chain,
+                *key.endpoint.as_bytes(),
+                *recipient.as_bytes(),
+                nonce,
+                attempt,
+                kind,
+                &sdp,
+            );
             public
                 .verify_strict(&transcript, &proof)
                 .map_err(|_error| StatusCode::FORBIDDEN)?;

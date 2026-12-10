@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] Rendezvous carries bounded SDP offers, answers, and ICE candidates using glare-safe negotiation without carrying application history or ACL state.
+- [x] Rendezvous carries bounded SDP offers, answers, and ICE candidates using glare-safe negotiation without carrying application history or ACL state.
 - [x] Signed session authentication binds both Endpoint public keys, the Chain UUID, fresh nonces, and the DTLS/SDP transcript before application data exchange.
 - [ ] A signaling intermediary cannot substitute an unapproved Endpoint key or replay an old acceptance.
 - [x] Reliable ordered DataChannels adapt the same canonical SQL history frames used by other transports.
@@ -104,20 +104,52 @@ node net/chain-sdk/tests/webrtc-sql/run.mjs <playwright-index.mjs> <chromium-bin
 ```
 
 Use the executable path printed by Cargo. For TURN, supply `CHAIN_TEST_TURN`
-as in the signaling probe. The fixture uses the actual Endpoint keys for
-rendezvous publication, but drives signaling outside the SDK. The test uses
-one browser offerer and one native answerer.
+as in the signaling probe. See the latest increment below for both offerer roles.
+
+## Increment: browser trust and both live roles
+
+The opt-in browser handle owns its local identity and up to 256 active
+approvals. It seals both with a non-extractable AES-GCM key in origin-local
+IndexedDB and holds a Web Lock to prevent a stale second owner. Reopening a
+missing, unreadable, or wrong-scope record does not create a new identity.
+Stored state is new to the browser adapter; no SQL, native ChainTrust, or
+signaling wire formats changed. The ephemeral constructor is still available
+for callers who own their keys. This storage does not defend against
+same-origin code, browser profile rollback, eviction, or site-data deletion.
+
+The browser now publishes and reads SDP hints via the same-origin rendezvous
+router with bounded response reads and a deadline. The browser signs the domain-separated transcript that the router verifies; the browser keeps its seed local.
+The external SQL fixture uses an owned browser identity and restores approval
+from storage instead of replaying browser approvals after reload.
+
+Using the versions above, Chromium/native SQL passed direct and local UDP
+TURN-only with either Endpoint offering. The suite verifies a 96 KiB value,
+offline insertion and deletion, and native process and browser page restart.
+Live one-sided approval and fingerprint substitution left an empty native
+store without a test table. The revocation scenario waits for the first
+post-admission store attachment, then commits browser revocation and verifies
+that neither side completes sync and native SQL has no new table. The
+rendezvous-loss scenario stops the rendezvous process at the same admitted
+boundary and lets attachment and SQL finish. The browser test delays delivery
+of the attachment solely to make these conditions deterministic. Separate
+browser checks verify exclusive ownership, failed reopen of a missing or
+wrong-scope record, duplicate creation denial, restored identity, and durable
+revocation. Run the same command above with `CHAIN_TEST_NATIVE_OFFERS=1` to
+exercise the reverse role. The extended relay-only suite can take more than
+75 seconds; use a deadline of at least 140 seconds for each external run.
 
 ### Remaining qualification
 
-- No app-owned protected browser identity and ACL store or production
-  rendezvous orchestration. The optional wrapper accepts a protected seed,
-  keeps ACL state in memory, and does not choose a database or trust a Peer.
-- No real-browser/native evidence for native offerer, concurrent attempts,
-  live active-session revocation, or a hostile intermediary relaying two live
-  DTLS sessions. The public transport test changes the SDP binding and the
-  existing Chain suite covers replay; neither substitutes for the live tests.
-- Rendezvous shutdown was verified after signaling, not injected mid-session.
-  Relay-only evidence is local UDP; no WAN, NAT, mobile, or other browser claim.
-- No external dependency prevented the tested path. The incomplete acceptance
-  gate still prevents selecting a default browser transport.
+- Native callers still supply signaling orchestration; the fixture signs and
+  posts native SDP with the actual native key but outside the native SDK.
+  Browser signaling needs same-origin route deployment and caller-driven
+  retry/polling. No product UI or default adapter selects this route.
+- Concurrent live WebRTC exchanges have no browser/native qualification.
+  Existing HTTP tests reject conflicting offers, and core Chain tests check
+  the per-store gate. Live substitution changes the DTLS fingerprint; it does
+  not exercise a hostile intermediary bridging two live DTLS sessions or live
+  replay of an old admission proof. Core tests cover replay separately.
+- Active revocation and rendezvous loss are tested at the admitted attachment
+  boundary, not while applying history. An issued atomic commit can finish.
+- No WAN, NAT, mobile, or non-Chromium qualification. No external dependency
+  blocked the tested path; the remaining acceptance work blocks default selection.
