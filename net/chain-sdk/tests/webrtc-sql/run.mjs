@@ -96,6 +96,124 @@ try {
   await page.goto(origin);
   await qualifyTrust(page, origin);
   if (nativeBinary) await qualifySql();
+  if (process.env.CHAIN_TEST_VALIDATED === '1') {
+    if (!rendezvousBin) throw new Error('validated test requires a rendezvous binary');
+    await qualifyValidated(false);
+    await qualifyValidated(true);
+  }
+
+  async function qualifyValidated(independent) {
+    const chain = randomUUID();
+    const pages = await Promise.all([browser.newPage(), browser.newPage()]);
+    try {
+      const open = async (tab, create) => {
+        await tab.goto(origin);
+        return tab.evaluate(async ({ chain, store, create }) => {
+          const wasm = await import('/ofdb_wasm.js');
+          await wasm.default();
+          const db = await wasm.SqlDatabase.open('validated-gate');
+          const peer = await wasm.WebRtcSqlPeer[create ? 'create_local' : 'open_local']('validated', chain, 'test/validated-sql');
+          const run = async sql => {
+            const client = db.client();
+            try { return await client.execute(sql); }
+            finally { client.free(); }
+          };
+          peer.register_validated_sql(store, db, JSON.stringify([['items', 'id', [], ['name'], []]]), async stage => {
+            const client = stage.client();
+            try {
+              await client.execute('SELECT name FROM items');
+              if (window.rejectStage) throw new Error('rejected by test policy');
+            } finally {
+              client.free();
+              stage.free();
+            }
+          });
+          window.gate = { wasm, peer, store, run };
+          return [...peer.public_key()];
+        }, { chain, store, create });
+      };
+      const keys = await Promise.all(pages.map(tab => open(tab, true)));
+      const offerer = Buffer.compare(Buffer.from(keys[0]), Buffer.from(keys[1])) < 0 ? 0 : 1;
+      const answerer = 1 - offerer;
+      const evaluate = (index, fn, arg) => pages[index].evaluate(fn, arg);
+      const remote = index => keys[1 - index];
+      await Promise.all(pages.map((_, i) => evaluate(i, key => window.gate.peer.approve(Uint8Array.from(key)), remote(i))));
+      const init = (index, rows) => evaluate(index, async rows => {
+        await window.gate.run('CREATE TABLE items (id UUID PRIMARY KEY, name TEXT)');
+        await window.gate.run(rows);
+      }, rows);
+      await init(offerer, "INSERT INTO items (name) VALUES ('restore me'), ('delete offline')");
+      if (independent) await init(answerer, "INSERT INTO items (name) VALUES ('independently created')");
+      const exchange = async (revoke = false) => {
+        // The router retains each attempt for its full TTL. Restart only rendezvous
+        // between test attempts, without resetting either browser's retained state.
+        if (signalProcess && signalProcess.exitCode === null && signalProcess.signalCode === null) {
+          const exited = once(signalProcess, 'exit');
+          signalProcess.kill();
+          await exited;
+        }
+        await startRendezvous();
+        const id = randomUUID();
+        await evaluate(offerer, async ({ ice, key, id }) => {
+          const gate = window.gate;
+          gate.attempt = await gate.wasm.WebRtcSqlAttempt.gather(ice);
+          await gate.peer.publish_signal(Uint8Array.from(key), id, gate.attempt);
+        }, { ice, key: remote(offerer), id });
+        await evaluate(answerer, async ({ ice, key, id }) => {
+          const gate = window.gate;
+          const remote = Uint8Array.from(key);
+          const hint = await gate.peer.lookup_signal(remote);
+          if (hint.attempt !== id) throw new Error('unexpected offer attempt');
+          gate.attempt = await gate.wasm.WebRtcSqlAttempt.gather(ice, hint.offer);
+          await gate.peer.publish_signal(remote, id, gate.attempt);
+        }, { ice, key: remote(answerer), id });
+        const answer = await evaluate(offerer, async ({ key, id }) => {
+          const hint = await window.gate.peer.lookup_signal(Uint8Array.from(key));
+          if (hint.attempt !== id) throw new Error('unexpected answer attempt');
+          return hint.answer;
+        }, { key: remote(offerer), id });
+        if (revoke) {
+          await evaluate(answerer, key => window.gate.peer.revoke(Uint8Array.from(key)), remote(answerer));
+        }
+        return Promise.allSettled(pages.map((_, i) => evaluate(i, ({ key, answer }) => {
+          const { peer, store, attempt } = window.gate;
+          return peer.synchronize(Uint8Array.from(key), store, attempt, answer);
+        }, { key: remote(i), answer: i === offerer ? answer : undefined })));
+      };
+      const successfulExchange = async () => {
+        const results = await exchange();
+        for (const result of results) if (result.status === 'rejected') throw result.reason;
+      };
+      const query = index => evaluate(index, () => window.gate.run('SELECT name FROM items ORDER BY name'));
+      if (!independent) {
+        const denied = await exchange(true);
+        assert(denied.every(result => result.status === 'rejected'));
+        await assert.rejects(query(answerer));
+        await evaluate(answerer, key => window.gate.peer.approve(Uint8Array.from(key)), remote(answerer));
+        await evaluate(answerer, () => { window.rejectStage = true; });
+        const rejected = await exchange();
+        assert(rejected.every(result => result.status === 'rejected'));
+        await assert.rejects(query(answerer));
+        // The offerer journal now has a pending operation. Reopen both durable
+        // databases and ACLs; retry must resolve it before staging fresh history.
+        assert.deepEqual(await Promise.all(pages.map(tab => open(tab, false))), keys);
+      }
+      await successfulExchange();
+      assert.match(await query(answerer), /restore me/);
+      if (independent) assert.match(await query(offerer), /independently created/);
+      await evaluate(offerer, () => window.gate.run("DELETE FROM items WHERE name = 'delete offline'"));
+      await Promise.all(pages.map((_, i) => evaluate(i, index => window.gate.run(`INSERT INTO items (name) VALUES ('offline ${index}')`), i)));
+      await successfulExchange();
+      const left = await query(0);
+      assert.equal(left, await query(1));
+      assert.match(left, /offline 0/);
+      assert.match(left, /offline 1/);
+      assert.doesNotMatch(left, /delete offline/);
+      console.log(`Chromium validated SQL: ${independent ? 'independent merge' : 'one-sided denial, rejected candidate, reload and pristine restore'}, offline inserts and deletion`);
+    } finally {
+      await Promise.all(pages.map(tab => tab.context().close()));
+    }
+  }
 
   async function qualifySql() {
     const open = async create => {

@@ -1023,9 +1023,23 @@ where
     K: Kernel,
     R: SyncRowCodec<K::Transaction>,
 {
+    replica_tag_for(engine, &[]).await
+}
+
+/// Reads a namespaced local-only replica tag.
+/// # Errors
+/// Returns an error if the storage read fails.
+pub async fn replica_tag_for<K, R>(
+    engine: &Engine<K, R>,
+    key: &'static [u8],
+) -> Result<Option<Vec<u8>>, EngineError>
+where
+    K: Kernel,
+    R: SyncRowCodec<K::Transaction>,
+{
     engine
         .read_transaction(|_, transaction| {
-            Box::pin(transaction.get_bytes(ENGINE_INITIAL_RESTORE_STORAGE, &[]))
+            Box::pin(transaction.get_bytes(ENGINE_INITIAL_RESTORE_STORAGE, key))
         })
         .await
 }
@@ -1065,17 +1079,36 @@ where
     R: SyncRowCodec<K::Transaction>,
     Q: Fn() -> Result<(), String> + MaybeSend,
 {
+    replace_replica_tag_checked_for(engine, Vec::new(), expected, tag, check).await
+}
+
+/// Replaces a matching namespaced local-only tag under the transaction commit guard.
+/// # Errors
+/// Returns an error on rejected commit, storage failure, or exhausted conflict retries.
+pub async fn replace_replica_tag_checked_for<K, R, Q>(
+    engine: &Engine<K, R>,
+    key: Vec<u8>,
+    expected: Option<Vec<u8>>,
+    tag: Vec<u8>,
+    check: Q,
+) -> Result<bool, EngineError>
+where
+    K: Kernel,
+    R: SyncRowCodec<K::Transaction>,
+    Q: Fn() -> Result<(), String> + MaybeSend,
+{
     let mut retries = 7;
     loop {
         let expected = expected.clone();
         let tag = tag.clone();
+        let key = key.clone();
         let result = engine
             .mutate_tables_with_commit(
                 &[],
                 move |_, transaction| {
                     Box::pin(async move {
                         let current = transaction
-                            .get_bytes(ENGINE_INITIAL_RESTORE_STORAGE, &[])
+                            .get_bytes(ENGINE_INITIAL_RESTORE_STORAGE, &key)
                             .await?;
                         if current != expected {
                             return Ok((false, MutationSummary::default()));
@@ -1084,7 +1117,7 @@ where
                             .ensure_table(ENGINE_INITIAL_RESTORE_STORAGE)
                             .await?;
                         transaction
-                            .put_bytes(ENGINE_INITIAL_RESTORE_STORAGE, Vec::new(), tag)
+                            .put_bytes(ENGINE_INITIAL_RESTORE_STORAGE, key, tag)
                             .await?;
                         Ok((true, MutationSummary::default()))
                     })
@@ -1275,6 +1308,24 @@ where
     U: Future<Output = Result<(), String>> + MaybeSend,
     E: MaybeSend,
 {
+    resolve_history_publication_with(engine, publication, |transaction| {
+        transaction.commit_checked(|| async { check().await.map_err(SyncError::PreApply) })
+    })
+    .await
+}
+
+async fn resolve_history_publication_with<K, R, Q, U, E>(
+    engine: &Engine<K, R>,
+    publication: HistoryPublication,
+    commit: Q,
+) -> Result<bool, SyncError<E>>
+where
+    K: Kernel,
+    R: SyncRowCodec<K::Transaction>,
+    Q: FnOnce(K::Transaction) -> U + MaybeSend,
+    U: Future<Output = Result<(), SyncError<E>>> + MaybeSend,
+    E: MaybeSend,
+{
     engine
         .mutate_tables_with_commit(
             &[],
@@ -1304,9 +1355,7 @@ where
                 })
             },
             |_| Ok(()),
-            |transaction| {
-                transaction.commit_checked(|| async { check().await.map_err(SyncError::PreApply) })
-            },
+            commit,
         )
         .await
         .map_err(|error| match error {
@@ -1350,6 +1399,69 @@ where
         )
     })
     .await
+}
+
+/// Resolves a receipt on an optimistic backend under a synchronous pre-commit guard.
+/// # Errors
+/// Returns an error on conflicting use, guard rejection, or storage failure.
+#[cfg(target_arch = "wasm32")]
+pub async fn resolve_optimistic_publication_for<K, R, Q, E>(
+    engine: &Engine<K, R>,
+    publication: HistoryPublication,
+    check: Q,
+) -> Result<bool, SyncError<E>>
+where
+    K: Kernel,
+    R: SyncRowCodec<K::Transaction>,
+    Q: FnOnce() -> Result<(), String>,
+{
+    resolve_history_publication_with(engine, publication, |transaction| {
+        commit_optimistic(transaction, check)
+    })
+    .await
+}
+
+/// Compare-publishes a staged history and its receipt on an optimistic backend.
+/// # Errors
+/// Returns an error on mismatch, duplicate operation, guard rejection, or storage failure.
+#[cfg(target_arch = "wasm32")]
+pub async fn compare_publish_optimistic_for<K, R, S, C, Q, E>(
+    engine: &Engine<K, R>,
+    staged: &Engine<S, C>,
+    max_bytes: usize,
+    publication: HistoryPublication,
+    check: Q,
+) -> Result<(), SyncError<E>>
+where
+    K: Kernel,
+    R: SyncRowCodec<K::Transaction>,
+    S: Kernel,
+    C: SyncRowCodec<S::Transaction>,
+    Q: FnOnce() -> Result<(), String>,
+{
+    sync_stage(|| {
+        publish_initial_history_with(
+            engine,
+            staged,
+            max_bytes,
+            Publication::Compare(publication),
+            |transaction| commit_optimistic(transaction, check),
+        )
+    })
+    .await
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn commit_optimistic<T: KernelTransaction, E>(
+    transaction: T,
+    check: impl FnOnce() -> Result<(), String>,
+) -> Result<(), SyncError<E>> {
+    if let Err(error) = check() {
+        transaction.rollback().await?;
+        return Err(SyncError::PreApply(error));
+    }
+    transaction.commit().await?;
+    Ok(())
 }
 
 #[allow(

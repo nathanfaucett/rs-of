@@ -980,6 +980,9 @@ mod history_session;
 #[path = "browser_history_session.rs"]
 mod browser_history_session;
 
+#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+#[path = "browser_replica.rs"]
+mod browser_replica;
 #[cfg(all(
     feature = "native-stage",
     feature = "redb",

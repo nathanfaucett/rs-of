@@ -23,7 +23,10 @@ use crate::admission::{
 ))]
 pub mod native;
 
-#[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+#[cfg(any(
+    all(feature = "native-replica", not(target_arch = "wasm32")),
+    all(feature = "webrtc-browser", target_arch = "wasm32")
+))]
 #[path = "replica.rs"]
 mod replica;
 
@@ -67,7 +70,10 @@ pub struct ChainPeer {
     key: EndpointKey,
     acl: Mutex<BTreeMap<EndpointPublicKey, watch::Sender<()>>>,
     stores: BTreeMap<Uuid, Database>,
-    #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+    #[cfg(any(
+        all(feature = "native-replica", not(target_arch = "wasm32")),
+        all(feature = "webrtc-browser", target_arch = "wasm32")
+    ))]
     replicas: BTreeMap<Uuid, replica::ValidatedSql>,
     sessions: Sessions,
 }
@@ -97,7 +103,10 @@ impl ChainPeer {
             key,
             acl: Mutex::default(),
             stores: BTreeMap::new(),
-            #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+            #[cfg(any(
+                all(feature = "native-replica", not(target_arch = "wasm32")),
+                all(feature = "webrtc-browser", target_arch = "wasm32")
+            ))]
             replicas: BTreeMap::new(),
             sessions: Mutex::default(),
         })
@@ -194,7 +203,10 @@ impl ChainPeer {
     /// # Errors
     /// Rejects an already registered store ID.
     pub fn register_sql(&mut self, id: Uuid, database: Database) -> Result<(), ChainError> {
-        #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+        #[cfg(any(
+            all(feature = "native-replica", not(target_arch = "wasm32")),
+            all(feature = "webrtc-browser", target_arch = "wasm32")
+        ))]
         if self.replicas.contains_key(&id) {
             return Err(ChainError::InvalidRegistration);
         }
@@ -227,7 +239,10 @@ impl ChainPeer {
     {
         let mut approval = self.approval(peer)?;
         let registered = self.stores.contains_key(&id);
-        #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+        #[cfg(any(
+            all(feature = "native-replica", not(target_arch = "wasm32")),
+            all(feature = "webrtc-browser", target_arch = "wasm32")
+        ))]
         let registered = registered || self.replicas.contains_key(&id);
         if !registered {
             return Err(ChainError::Denied);
@@ -275,7 +290,10 @@ impl ChainPeer {
             .map(|id| Session::acquire(&self.sessions, (peer, id)))
             .transpose()?;
         authenticate(wire, role, self.chain, &self.protocol, &self.key, &remote).await?;
-        #[cfg(all(feature = "native-replica", not(target_arch = "wasm32")))]
+        #[cfg(any(
+            all(feature = "native-replica", not(target_arch = "wasm32")),
+            all(feature = "webrtc-browser", target_arch = "wasm32")
+        ))]
         if let Some((id, replica)) =
             requested.and_then(|id| self.replicas.get(&id).map(|replica| (id, replica)))
         {

@@ -12,7 +12,7 @@ default = ["native-replica"]
 native-replica = ["ofdb-sql/redb", "dep:postcard", "dep:sha2"]
 webrtc = ["dep:sha2"]
 webrtc-native = ["webrtc", "dep:webrtc-rs", "dep:bytes", "tokio/rt"]
-webrtc-browser = ["webrtc", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "ofdb-sql/indexeddb", "uuid/js"]
+webrtc-browser = ["webrtc", "dep:postcard", "ofdb-sql/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "ofdb-sql/indexeddb", "uuid/js"]
 native = [
     "ofdb-sql/redb", "dep:ofdb-kv", "dep:iroh", "dep:iroh-chain", "dep:key", "dep:tempfile",
     "dep:file-system", "dep:axum", "dep:reqwest", "dep:ring",

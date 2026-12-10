@@ -16,7 +16,8 @@ export class BrowserChannel {
       this.wakeRead?.();
     };
     this.dc.onclose = () => this.close(true);
-    this.dc.onerror = () => this.close();
+    // Chromium can report SCTP shutdown as an error before the close event.
+    this.dc.onerror = () => this.close(true);
     this.pc.onconnectionstatechange = () => {
       if (['failed', 'closed'].includes(this.pc.connectionState)) this.close(true);
     };
