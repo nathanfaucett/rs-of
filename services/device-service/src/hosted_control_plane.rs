@@ -892,14 +892,11 @@ mod tests {
                         }
                     },
                 );
-        assert!(control.validate_actor_token("actor").await.is_ok());
-        assert!(control.verify_access_token("actor").await.is_ok());
-        assert!(
-            control
+        control.validate_actor_token("actor").await.unwrap();
+        control.verify_access_token("actor").await.unwrap();
+        control
                 .active_user(ID.parse().expect("User ID"))
-                .await
-                .is_ok()
-        );
+                .await.unwrap();
         active.store(false, Ordering::SeqCst);
         assert!(
             control
@@ -967,37 +964,28 @@ mod tests {
                 "{token}"
             );
         }
-        assert!(
-            control
+        control
                 .validate_actor_token("client-principal")
-                .await
-                .is_ok()
-        );
-        assert!(
-            control
+                .await.unwrap();
+        control
                 .verify_access_token("client-principal")
-                .await
-                .is_err()
-        );
-        assert!(
-            control
+                .await.unwrap_err();
+        control
                 .get_storage_endpoint_identity(&endpoint)
-                .await
-                .is_err()
-        );
+                .await.unwrap_err();
         for device in [
             Id::nil(),
             ID.parse().expect("Device ID"),
             APP_ID.parse().expect("Application ID"),
         ] {
-            assert!(control.get_storage_device_identity(device).await.is_err());
+            control.get_storage_device_identity(device).await.unwrap_err();
         }
     }
 
     #[test]
     fn storage_read_requires_owner_audience_resource_and_read_detail() {
         let valid = claims();
-        assert!(check(&valid).is_ok());
+        check(&valid).unwrap();
         assert!(validate_storage_read_claims(&valid, "other", "storage").is_err());
         assert!(validate_storage_read_claims(&valid, "owner", "other").is_err());
         assert!(validate_storage_read_claims(&valid, "", "storage").is_err());
@@ -1008,7 +996,7 @@ mod tests {
         invalid = valid.clone();
         invalid.resource = None;
         assert!(check(&invalid).is_err());
-        invalid = valid.clone();
+        invalid = valid;
         invalid.authorization_details = None;
         assert!(check(&invalid).is_err());
         invalid.authorization_details = Some(vec![AuthorizationDetail::Storage(
@@ -1269,73 +1257,58 @@ mod tests {
         }
         let (result, _) =
             lookup_with_response(ResourceKind::FileSystem, "404 Not Found", "{}").await;
-        assert!(result.is_err());
+        result.unwrap_err();
     }
 
     #[tokio::test]
     async fn lookup_rejects_invalid_id_and_unavailable_api() {
         let control_plane =
             HostedControlPlane::new("http://127.0.0.1:1").expect("create test control plane");
-        assert!(
-            control_plane
+        control_plane
                 .lookup_storage_resource(
                     "secret",
                     APP_ID.parse().expect("valid application ID"),
                     ResourceKind::Sql,
                     "../filesystems/id"
                 )
-                .await
-                .is_err()
-        );
-        assert!(
-            control_plane
+                .await.unwrap_err();
+        control_plane
                 .lookup_storage_resource(
                     "secret",
                     APP_ID.parse().expect("valid application ID"),
                     ResourceKind::Sql,
                     ID
                 )
-                .await
-                .is_err()
-        );
+                .await.unwrap_err();
     }
 
     #[tokio::test]
     async fn device_lookup_without_management_owner_cannot_fall_back_to_idp() {
         let control = HostedControlPlane::new("http://127.0.0.1:1").expect("unused IdP");
-        assert!(
-            control
+        control
                 .get_storage_device_identity(ID.parse().expect("Device ID"))
-                .await
-                .is_err()
-        );
+                .await.unwrap_err();
         let endpoint = iroh::SecretKey::generate().public().to_string();
-        assert!(
-            control
+        control
                 .get_storage_endpoint_identity(&endpoint)
-                .await
-                .is_err()
-        );
+                .await.unwrap_err();
     }
 
     #[tokio::test]
     async fn selection_device_lookup_rejects_idp_outage() {
         let control_plane =
             HostedControlPlane::new("http://127.0.0.1:1").expect("create test control plane");
-        assert!(
-            control_plane
+        control_plane
                 .get_storage_device_identity(ID.parse().expect("valid device ID"))
-                .await
-                .is_err()
-        );
+                .await.unwrap_err();
     }
 
     #[test]
     fn service_urls_require_tls_except_for_loopback() {
         for url in ["http://localhost/idp", "http://127.0.0.1:3000/idp"] {
-            assert!(normalize_service_url(url).is_ok());
+            normalize_service_url(url).unwrap();
         }
-        assert!(normalize_service_url("https://idp.example/idp").is_ok());
+        normalize_service_url("https://idp.example/idp").unwrap();
         for url in [
             "http://idp.example",
             "http://user:secret@localhost/idp",
@@ -1380,15 +1353,15 @@ mod tests {
         let control_plane = HostedControlPlane::new_with_issuer("https://api.example", &issuer)
             .expect("create control plane with distinct issuer");
         let mut signed_claims = claims();
-        signed_claims.iss = issuer.to_owned();
-        assert!(control_plane.check_issuer(&signed_claims).is_ok());
+        signed_claims.iss = issuer.clone();
+        control_plane.check_issuer(&signed_claims).unwrap();
         signed_claims.iss = "https://api.example".into();
         assert!(control_plane.check_issuer(&signed_claims).is_err());
         let other_api = HostedControlPlane::new_with_issuer("https://other-api.example", &issuer)
             .expect("create control plane with different API base");
         assert!(other_api.check_issuer(&signed_claims).is_err());
-        signed_claims.iss = issuer.to_owned();
-        assert!(other_api.check_issuer(&signed_claims).is_ok());
+        signed_claims.iss = issuer;
+        other_api.check_issuer(&signed_claims).unwrap();
     }
 
     #[test]
@@ -1407,10 +1380,7 @@ mod tests {
                 "accepted issuer {issuer}"
             );
         }
-        assert!(
-            HostedControlPlane::new_with_issuer("ftp://api.example", "https://idp.example")
-                .is_err()
-        );
+        HostedControlPlane::new_with_issuer("ftp://api.example", "https://idp.example").unwrap_err();
     }
 
     #[test]
@@ -1419,9 +1389,9 @@ mod tests {
             .expect("create control plane using API URL as issuer");
         let mut signed_claims = claims();
         signed_claims.iss = "https://lidp.example".into();
-        assert!(control_plane.check_issuer(&signed_claims).is_ok());
-        assert!(HostedControlPlane::new("https://lidp.example").is_ok());
-        assert!(HostedControlPlane::new("ftp://lidp.example").is_err());
-        assert!(HostedControlPlane::new("https://lidp.example/?x=1").is_err());
+        control_plane.check_issuer(&signed_claims).unwrap();
+        HostedControlPlane::new("https://lidp.example").unwrap();
+        HostedControlPlane::new("ftp://lidp.example").unwrap_err();
+        HostedControlPlane::new("https://lidp.example/?x=1").unwrap_err();
     }
 }

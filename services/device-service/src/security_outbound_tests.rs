@@ -361,7 +361,7 @@ async fn learned_device_restriction_blocks_next_security_disclosure_on_existing_
                     !before.is_empty(),
                     "actual source-only payload awaits disclosure"
                 );
-                assert!(sql(peer_database, &query).await[0].rows.is_empty());
+                assert_eq!(sql(peer_database, &query).await[0].rows, [] as [ofdb_sql::Row; 0]);
                 let (result, learned, frames) =
                     peer_exchange(&fixture, context, role, Revoke::Restriction).await;
                 assert!(learned, "peer restriction changes after admitted Hello");
@@ -434,7 +434,7 @@ async fn learned_device_revocation_restriction_and_cancellation_deny_outbound() 
                         .rows,
                     before
                 );
-                assert!(
+                assert_eq!(
                     sql(
                         &fixture.peer_idp,
                         &format!(
@@ -443,8 +443,7 @@ async fn learned_device_revocation_restriction_and_cancellation_deny_outbound() 
                         )
                     )
                     .await[0]
-                        .rows
-                        .is_empty()
+                        .rows, [] as [ofdb_sql::Row; 0]
                 );
                 fixture.close().await;
             }
@@ -469,8 +468,8 @@ async fn currently_authorized_security_payloads_exchange_on_both_roles_and_conte
                     fixture.payload
                 );
                 let before = sql(source, &query).await[0].rows.clone();
-                assert!(!before.is_empty());
-                assert!(sql(peer, &query).await[0].rows.is_empty());
+                assert_ne!(before, [] as [ofdb_sql::Row; 0]);
+                assert_eq!(sql(peer, &query).await[0].rows, [] as [ofdb_sql::Row; 0]);
                 let (result, admitted, frames) =
                     peer_exchange(&fixture, context, role, Revoke::Keep).await;
                 result.expect("current local evidence permits actual security exchange");

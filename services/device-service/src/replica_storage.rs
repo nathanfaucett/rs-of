@@ -117,7 +117,7 @@ mod tests {
 
         let detached = fixture.0.join("detached");
         fs::rename(&parent, &detached).expect("make Replica root unavailable");
-        assert!(storage.prepare(false).is_err());
+        storage.prepare(false).unwrap_err();
         assert!(!parent.exists());
         assert!(detached.join("replicas").is_dir());
     }
@@ -128,7 +128,7 @@ mod tests {
         let root = fixture.0.join("replicas");
         let storage = ReplicaStorage::Explicit(root.clone());
         for fresh in [true, false] {
-            assert!(storage.prepare(fresh).is_err());
+            storage.prepare(fresh).unwrap_err();
             assert!(!root.exists());
         }
 

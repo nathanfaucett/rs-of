@@ -268,9 +268,9 @@ async fn exchange_history() {
         ),
     ] {
         assert_eq!(sql(database, &format!("SELECT secret_hash FROM local_client_secret_verifiers WHERE client_id = CAST('{own_client}' AS UUID)")).await[0].rows[0].values, vec![Value::Text(format!("private-client-{label}"))]);
-        assert!(sql(database, &format!("SELECT secret_hash FROM local_client_secret_verifiers WHERE client_id = CAST('{other_client}' AS UUID)")).await[0].rows.is_empty());
+        assert_eq!(sql(database, &format!("SELECT secret_hash FROM local_client_secret_verifiers WHERE client_id = CAST('{other_client}' AS UUID)")).await[0].rows, [] as [ofdb_sql::Row; 0]);
         assert_eq!(sql(management, &format!("SELECT pairing_accepting_public_key FROM local_device_enrollments WHERE device_id = '{own_device}'")).await[0].rows[0].values, vec![Value::Text(format!("private-enrollment-{label}"))]);
-        assert!(sql(management, &format!("SELECT device_id FROM local_device_enrollments WHERE device_id = '{other_device}'")).await[0].rows.is_empty());
+        assert_eq!(sql(management, &format!("SELECT device_id FROM local_device_enrollments WHERE device_id = '{other_device}'")).await[0].rows, [] as [ofdb_sql::Row; 0]);
     }
     protocol_a
         .synchronize(&connection, SecurityContext::Idp)
@@ -378,14 +378,13 @@ async fn exchange_history() {
         .synchronize(&connection, SecurityContext::Device)
         .await
         .expect("repeated history exchange cannot resurrect tombstone");
-    assert!(
+    assert_eq!(
         sql(
             &idp_b,
             &format!("SELECT name FROM roles WHERE id = CAST('{policy}' AS UUID)")
         )
         .await[0]
-            .rows
-            .is_empty()
+            .rows, [] as [ofdb_sql::Row; 0]
     );
     eprintln!(
         "security fixture {:?}: conflicts/resolution/tombstones complete",
@@ -474,14 +473,13 @@ async fn exchange_history() {
     let reopened_management =
         Arc::new(Database::open(root.join("b-management.redb")).expect("native Management reopen"));
 
-    assert!(
+    assert_eq!(
         sql(
             &reopened_idp,
             &format!("SELECT name FROM roles WHERE id = CAST('{policy}' AS UUID)")
         )
         .await[0]
-            .rows
-            .is_empty()
+            .rows, [] as [ofdb_sql::Row; 0]
     );
     drop((reopened_users, reopened_idp, reopened_management));
     std::fs::remove_dir_all(root).expect("remove native fixture");

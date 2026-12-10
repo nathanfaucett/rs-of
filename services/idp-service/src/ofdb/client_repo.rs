@@ -1212,8 +1212,8 @@ mod tests {
                 .create_client(registration(ClientType::Confidential, Some("local-secret")))
                 .await
                 .expect("create confidential client")
-                .id;
-        }
+                .id
+        };
         {
             let database = Arc::new(Database::open(&path).expect("reopen identity offline"));
             let keys = Arc::new(KeyService::new(
@@ -1268,8 +1268,8 @@ mod tests {
             assert!(
                 !verify_password("local-secret", &client.client_secret_hash)
                     .expect("missing local verifier denies")
-            );
-        }
+            )
+        };
         std::fs::remove_file(path).expect("remove client fixture");
     }
 
@@ -1293,17 +1293,14 @@ mod tests {
             "local-client",
         ));
         let repo = DbClientRepo::new(database.client(), keys);
-        assert!(
-            repo.create_client(registration(ClientType::Confidential, Some("local-secret")))
-                .await
-                .is_err()
-        );
+        repo.create_client(registration(ClientType::Confidential, Some("local-secret")))
+                .await.unwrap_err();
         let rows = database
             .client()
             .translate_and_execute("SELECT id FROM clients", &ofdb_sql::SqlTranslator)
             .await
             .expect("registration rollback");
-        assert!(rows[0].rows.is_empty());
+        assert_eq!(rows[0].rows, [] as [ofdb_sql::Row; 0]);
     }
 
     #[tokio::test]

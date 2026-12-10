@@ -393,8 +393,7 @@ async fn poison_history(database: &Database, root: &std::path::Path, row: Id, va
     sql(
         database,
         &format!(
-            "UPDATE keys SET public_jwk = '{}' WHERE id = CAST('{}' AS UUID)",
-            private, row
+            "UPDATE keys SET public_jwk = '{private}' WHERE id = CAST('{row}' AS UUID)"
         ),
     )
     .await;
@@ -414,7 +413,7 @@ async fn poison_history(database: &Database, root: &std::path::Path, row: Id, va
         Poison::Deleted => {
             sql(
                 database,
-                &format!("DELETE FROM keys WHERE id = CAST('{}' AS UUID)", row),
+                &format!("DELETE FROM keys WHERE id = CAST('{row}' AS UUID)"),
             )
             .await;
         }
@@ -422,14 +421,13 @@ async fn poison_history(database: &Database, root: &std::path::Path, row: Id, va
             let fork =
                 Database::open(root.join("fork-idp.redb")).expect("independent offline fork");
             for revision in 0..10 {
-                sql(&fork, &format!("UPDATE keys SET name = 'approved revision {revision}' WHERE id = CAST('{}' AS UUID)", row)).await;
+                sql(&fork, &format!("UPDATE keys SET name = 'approved revision {revision}' WHERE id = CAST('{row}' AS UUID)")).await;
             }
             let approved = public_jwk("approved-fork");
             sql(
                 &fork,
                 &format!(
-                    "UPDATE keys SET public_jwk = '{approved}' WHERE id = CAST('{}' AS UUID)",
-                    row
+                    "UPDATE keys SET public_jwk = '{approved}' WHERE id = CAST('{row}' AS UUID)"
                 ),
             )
             .await;
@@ -450,8 +448,7 @@ async fn poison_history(database: &Database, root: &std::path::Path, row: Id, va
                 sql(
                     database,
                     &format!(
-                        "SELECT public_jwk FROM keys WHERE id = CAST('{}' AS UUID)",
-                        row
+                        "SELECT public_jwk FROM keys WHERE id = CAST('{row}' AS UUID)"
                     )
                 )
                 .await[0]

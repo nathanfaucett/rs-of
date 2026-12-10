@@ -177,7 +177,7 @@ async fn client_lookups_use_the_public_sql_facade() {
         .await
         .expect("metadata observation")
         .expect("live registration");
-    assert!(metadata.client_secret_hash.is_empty());
+    assert_eq!(metadata.client_secret_hash, "");
     fixture.finish().await;
 }
 
@@ -203,7 +203,7 @@ async fn each_lookup_observes_current_matching_missing_and_rotated_credentials()
         .await
         .expect("learned public revision")
         .expect("metadata remains");
-    assert!(mismatched.client_secret_hash.is_empty());
+    assert_eq!(mismatched.client_secret_hash, "");
     fixture
         .sql(&format!(
             "UPDATE local_client_secret_verifiers SET secret_revision = CAST('{revision}' AS UUID), secret_hash = 'new-local-verifier'"
@@ -225,7 +225,7 @@ async fn each_lookup_observes_current_matching_missing_and_rotated_credentials()
         .await
         .expect("missing credential preserves metadata")
         .expect("client");
-    assert!(missing.client_secret_hash.is_empty());
+    assert_eq!(missing.client_secret_hash, "");
     fixture.finish().await;
 }
 
@@ -241,14 +241,11 @@ async fn metadata_lookup_needs_no_local_credential_storage() {
         .await
         .expect("metadata-only observation")
         .expect("registration remains");
-    assert!(metadata.client_secret_hash.is_empty());
-    assert!(
-        fixture
+    assert_eq!(metadata.client_secret_hash, "");
+    fixture
             .repo
             .find_client_by_id(fixture.client.id)
-            .await
-            .is_err()
-    );
+            .await.unwrap_err();
     fixture
         .sql("UPDATE clients SET client_name = 'still writable'")
         .await;
@@ -312,14 +309,11 @@ async fn cancelled_admission_does_not_prevent_a_fresh_lookup() {
         .transaction()
         .await
         .expect("hold a public SQL transaction");
-    assert!(
-        tokio::time::timeout(
+    tokio::time::timeout(
             Duration::from_millis(20),
             fixture.repo.find_client_by_id(fixture.client.id),
         )
-        .await
-        .is_err()
-    );
+        .await.unwrap_err();
     held.rollback()
         .await
         .expect("release public SQL transaction");

@@ -778,9 +778,7 @@ fn reopened_service(engine: &Arc<TestEngine>, authority: &TestService) -> TestSe
         DbUserRepo::new(engine.client(), PasswordConfig::default()),
         DbOAuth2UserConsentRepo::new(engine.client()),
         Arc::clone(&authority.key_service),
-        OAuth2Config {
-            ..authority.oauth_config.clone()
-        },
+        authority.oauth_config.clone(),
     )
 }
 
@@ -1156,8 +1154,8 @@ async fn persisted_node_binding_reopens_for_real_offline_issuance_and_rotation()
         engine
             .import_history(state)
             .await
-            .expect("restore local fixture state");
-    }
+            .expect("restore local fixture state")
+    };
     drop(service);
     drop(source);
     let mut replacement = None;
