@@ -234,3 +234,18 @@ format starts at v1. Invitation JSON, native Iroh ALPNs, controlled Chain
 admission, and SQL history wire and data formats are unchanged. Native KV
 retains its separate v1 ALPN and existing KV database and history formats.
 No existing Installation state is imported.
+
+## Experimental WebRTC signaling
+
+The optional rendezvous router can exchange complete SDP offers and answers
+with ICE candidates gathered before publication. The lower Endpoint key offers;
+the higher key answers the same attempt. One attempt per Chain and Endpoint
+pair can live for at most 30 seconds. Attempts are in memory only. The route
+limits each SDP to 16 KiB, each request to 64 KiB, and the server to 256 live
+attempts. It does not carry store IDs, ACLs, or history.
+
+Publication uses the existing one-use rendezvous challenge and a separate
+Ed25519 signature domain. Description lookup is a public hint for callers who
+know the Chain and Endpoint pair. The service sees SDP, including ICE addresses
+and short-lived ICE credentials. Do not treat a lookup or an open DataChannel
+as Chain admission. No browser Chain SQL transport is enabled by this route.

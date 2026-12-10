@@ -1,4 +1,4 @@
-//! Transient Iroh connection hints. Registration proves key possession, not Chain membership.
+//! Transient connection hints. Signed writes prove key possession, not Chain membership.
 
 mod client;
 mod service;
