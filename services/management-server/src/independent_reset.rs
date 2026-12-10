@@ -1,7 +1,10 @@
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
 use std::{io, path::Path};
 
 use crate::config::app_config::AppConfig;
 
+/// # Errors
+/// Returns an error if the identity connection validation fails or the domain cannot be removed.
 pub async fn reset_independent(config: &AppConfig, _remove_os_trust: bool) -> io::Result<()> {
     config.validate_identity_connection()?;
     let domain = Path::new(&config.data_dir);

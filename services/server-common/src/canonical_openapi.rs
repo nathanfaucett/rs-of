@@ -2,9 +2,15 @@ use axum::{Json, Router, extract::State, routing::get};
 use reqwest::Url;
 use serde_json::Value;
 
-/// Loads a checked-in contract for a validated owner. A public origin gains its owner mount;
-/// a complete public base retains its path, independently of the local mount.
-/// Export remains derived from Rust route registrations, not these served artifacts.
+/// Loads a checked-in contract for a validated owner.
+///
+/// A public origin gains its owner mount; a complete public base retains its path,
+/// independently of the local mount. Export remains derived from Rust route
+/// registrations, not these served artifacts.
+///
+/// # Panics
+/// Panics if `owner` is not one of "idp", "device", "management", or "storage".
+#[must_use]
 pub fn canonical_openapi(owner: &str, api_base_uri: &str, prefix: &str) -> Value {
     let source = match owner {
         "idp" => include_str!("../../../openapi/idp.json"),
@@ -40,6 +46,7 @@ pub fn canonical_openapi_router<S: Clone + Send + Sync + 'static>(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
     #[test]
     fn canonical_openapi_normalizes_only_origin_server_urls() {
         for (base, prefix, expected) in [

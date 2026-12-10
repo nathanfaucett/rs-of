@@ -152,9 +152,8 @@ pub(crate) async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
     let device = devices
         .create(
             owner.to_string(),
-            "First Device".into(),
+            "first-device-key".into(),
             peer_binding.endpoint_id,
-            String::new(),
             Vec::new(),
             0,
         )

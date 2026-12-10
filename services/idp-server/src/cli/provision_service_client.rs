@@ -4,6 +4,10 @@ use std::path::Path;
 use crate::config::app_config::AppConfig;
 
 /// Service client provisioning - TODO: implement with updated idp-service API
+///
+/// # Errors
+///
+/// Returns an error if provisioning fails.
 pub async fn run(
     _app_config: &AppConfig,
     _application_uri: &str,
@@ -17,6 +21,7 @@ pub async fn run(
     Ok(())
 }
 
+#[allow(dead_code, reason = "validation helper for future use")]
 fn validate_values(
     application_uri: &str,
     client_name: &str,

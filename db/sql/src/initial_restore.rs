@@ -65,10 +65,14 @@ impl Database {
     }
 
     /// Replaces a matching local-only replica tag if `check` allows the commit.
-    /// An IndexedDB commit already issued can finish.
+    /// An `IndexedDB` commit already issued can finish.
     ///
     /// # Errors
     /// Returns an error if the check denies the commit, storage fails, or conflicts exhaust retries.
+    #[allow(
+        clippy::future_not_send,
+        reason = "check closure is MaybeSend and only used in history function which is Send on native targets"
+    )]
     pub async fn replace_initial_restore_tag_checked<Q>(
         &self,
         expected: Option<Vec<u8>>,
@@ -76,7 +80,7 @@ impl Database {
         check: Q,
     ) -> Result<bool, crate::Error>
     where
-        Q: Fn() -> Result<(), alloc::string::String> + MaybeSend,
+        Q: Fn() -> Result<(), String> + MaybeSend,
     {
         match &self.backend {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]

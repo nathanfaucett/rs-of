@@ -1,9 +1,11 @@
+#![allow(clippy::absolute_paths, reason = "fully qualified external types in trait impl")]
 use axum::http::header::AUTHORIZATION;
 use utoipa::{
     Modify,
     openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
 };
 
+#[allow(missing_debug_implementations, reason = "marker type with no fields")]
 pub struct SecurityAddon;
 
 impl Modify for SecurityAddon {

@@ -3,6 +3,7 @@ use axum::{
     extract::{Path, Query, State},
 };
 use management_service::service::{ROLES_READ_PERMISSION, ROLES_WRITE_PERMISSION};
+use of_model::id::Id;
 use of_model::idp::contract::{error_code::ErrorCode, error_response::ErrorResponse};
 use of_model::server::management::roles::{CreateRoleRequest, ListRolesQuery, RoleResponse};
 
@@ -27,9 +28,9 @@ mod permission_boundary_tests;
         ("authorization" = [])
     )
 )]
-pub(crate) async fn list_roles(
+pub async fn list_roles(
     State(state): State<RouterState>,
-    Path(application_id): Path<of_model::id::Id>,
+    Path(application_id): Path<Id>,
     Query(query): Query<ListRolesQuery>,
     authorization: ManagementAuthorization,
 ) -> Result<Json<Vec<RoleResponse>>, ErrorResponse> {
@@ -62,9 +63,9 @@ pub(crate) async fn list_roles(
         ("authorization" = [])
     )
 )]
-pub(crate) async fn create_role(
+pub async fn create_role(
     State(state): State<RouterState>,
-    Path(application_id): Path<of_model::id::Id>,
+    Path(application_id): Path<Id>,
     authorization: ManagementAuthorization,
     Json(body): Json<CreateRoleRequest>,
 ) -> Result<Json<RoleResponse>, ErrorResponse> {
@@ -98,9 +99,9 @@ pub(crate) async fn create_role(
         ("authorization" = [])
     )
 )]
-pub(crate) async fn update_role(
+pub async fn update_role(
     State(state): State<RouterState>,
-    Path((application_id, role_id)): Path<(of_model::id::Id, of_model::id::Id)>,
+    Path((application_id, role_id)): Path<(Id, Id)>,
     authorization: ManagementAuthorization,
     Json(body): Json<CreateRoleRequest>,
 ) -> Result<Json<RoleResponse>, ErrorResponse> {
@@ -144,9 +145,9 @@ pub(crate) async fn update_role(
         ("authorization" = [])
     )
 )]
-pub(crate) async fn delete_role(
+pub async fn delete_role(
     State(state): State<RouterState>,
-    Path((application_id, role_id)): Path<(of_model::id::Id, of_model::id::Id)>,
+    Path((application_id, role_id)): Path<(Id, Id)>,
     authorization: ManagementAuthorization,
 ) -> Result<(), ErrorResponse> {
     require_application_permission(
@@ -186,9 +187,9 @@ pub(crate) async fn delete_role(
         ("authorization" = [])
     )
 )]
-pub(crate) async fn list_user_roles(
+pub async fn list_user_roles(
     State(state): State<RouterState>,
-    Path((application_id, user_id)): Path<(of_model::id::Id, of_model::id::Id)>,
+    Path((application_id, user_id)): Path<(Id, Id)>,
     authorization: ManagementAuthorization,
 ) -> Result<Json<Vec<RoleResponse>>, ErrorResponse> {
     require_application_permission(
@@ -221,13 +222,9 @@ pub(crate) async fn list_user_roles(
         ("authorization" = [])
     )
 )]
-pub(crate) async fn assign_role_to_user(
+pub async fn assign_role_to_user(
     State(state): State<RouterState>,
-    Path((application_id, user_id, role_id)): Path<(
-        of_model::id::Id,
-        of_model::id::Id,
-        of_model::id::Id,
-    )>,
+    Path((application_id, user_id, role_id)): Path<(Id, Id, Id)>,
     authorization: ManagementAuthorization,
 ) -> Result<(), ErrorResponse> {
     require_application_permission(
@@ -268,13 +265,9 @@ pub(crate) async fn assign_role_to_user(
         ("authorization" = [])
     )
 )]
-pub(crate) async fn revoke_role_from_user(
+pub async fn revoke_role_from_user(
     State(state): State<RouterState>,
-    Path((application_id, user_id, role_id)): Path<(
-        of_model::id::Id,
-        of_model::id::Id,
-        of_model::id::Id,
-    )>,
+    Path((application_id, user_id, role_id)): Path<(Id, Id, Id)>,
     authorization: ManagementAuthorization,
 ) -> Result<(), ErrorResponse> {
     require_application_permission(
@@ -292,10 +285,10 @@ pub(crate) async fn revoke_role_from_user(
         .map_err(ErrorResponse::from)
 }
 
-pub(crate) async fn require_application_permission(
+pub async fn require_application_permission(
     management_service: &ManagementRouterService,
     authorization: &ManagementAuthorization,
-    application_id: of_model::id::Id,
+    application_id: Id,
     permission: &str,
 ) -> Result<(), ErrorResponse> {
     if !application_id.is_nil() {

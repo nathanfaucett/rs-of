@@ -1,11 +1,14 @@
-use std::{
-    io::{self, Write},
-    path::{Path, PathBuf},
-    pin::Pin,
-    sync::{Arc, RwLock, Weak},
-};
-
 use crate::canonical_openapi_router;
+use crate::independent_exchange::{OutstandingChallenge, random_capability};
+use crate::setup_files::{present, private_options, read_private, sync_ancestry};
+use crate::setup_server::serve_setup;
+use crate::independent_exchange;
+use crate::independent_openapi::OwnerSetupStatus;
+use crate::{
+    IndependentCreateIntent, IndependentCreateRequest, IndependentOwnerPublic,
+    IndependentSetupHost, SetupAdmission,
+    setup_origin, setup_origin_guard,
+};
 use axum::{
     Json, Router,
     extract::{Request, State},
@@ -17,18 +20,26 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use of_idp_client::apis::configuration::Configuration;
+use of_idp_client::apis::owner_setup_api::owner_setup_owner_public;
 use serde::{Serialize, de::DeserializeOwned};
+use std::{
+    env,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    pin::Pin,
+    process,
+    sync::{Arc, RwLock, Weak},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use std::future;
 use tokio::sync::{Mutex, mpsc};
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
-
-use crate::{
-    IndependentCreateIntent, IndependentCreateRequest, IndependentOwnerPublic,
-    IndependentSetupHost, SetupAdmission, independent_exchange,
-    setup_files::{present, private_options, read_private, sync_ancestry},
-    setup_origin, setup_origin_guard,
-};
 
 pub type IndependentRegistrar = Arc<
     dyn Fn(serde_json::Value) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>> + Send + Sync,
@@ -40,6 +51,7 @@ type IndependentReadiness = Arc<
         + Sync,
 >;
 
+#[allow(missing_debug_implementations, reason = "contains non-Debug fields")]
 pub struct IndependentCreateCommand {
     pub intent: IndependentCreateIntent,
     pub password: Option<String>,
@@ -54,7 +66,7 @@ pub(crate) struct CreateLifecycle {
     pub(crate) public: Option<IndependentOwnerPublic>,
     pub(crate) registrar: Option<IndependentRegistrar>,
     pub(crate) loader: Option<IndependentSecretLoader>,
-    pub(crate) challenges: Vec<crate::independent_exchange::OutstandingChallenge>,
+    pub(crate) challenges: Vec<OutstandingChallenge>,
 }
 
 impl CreateLifecycle {
@@ -85,14 +97,21 @@ pub(crate) struct CreateShared {
 }
 
 #[derive(Clone)]
+#[allow(missing_debug_implementations, reason = "contains non-Debug fields")]
 pub struct IndependentCreateControl(pub(crate) Arc<CreateShared>);
 
+#[allow(missing_debug_implementations, reason = "contains non-Debug fields")]
 pub struct IndependentCreateHost {
     host: IndependentSetupHost,
     control: IndependentCreateControl,
 }
 
 impl IndependentSetupHost {
+    /// Convert this setup host into an independent create host with a command channel.
+    ///
+    /// # Errors
+    /// Returns an error if the admission state is inconsistent, the base path
+    /// disagrees, or required worker evidence is missing.
     pub fn into_create(
         self,
         shutdown: CancellationToken,
@@ -146,7 +165,7 @@ impl IndependentSetupHost {
             base,
             proxy_origin,
             directory,
-            admission: self.admission.clone(),
+            admission: Arc::clone(&self.admission),
             lifecycle: Mutex::new(CreateLifecycle {
                 intent,
                 active: None,
@@ -178,12 +197,19 @@ impl IndependentCreateHost {
     pub fn control(&self) -> IndependentCreateControl {
         self.control.clone()
     }
+    /// Build the router with the default setup origin.
+    ///
+    /// # Panics
+    /// Panics if the host origin is invalid (should be validated at setup).
     pub fn router(&self) -> Router {
         let origin = setup_origin(&self.host.settings.origin).expect("validated host origin");
         self.router_with_api_origins([origin])
     }
 
     /// Select browser origins for normal APIs without changing owner setup admission.
+    ///
+    /// # Panics
+    /// Panics if the host origin is invalid (should be validated at setup).
     pub fn router_with_api_origins(
         &self,
         origins: impl IntoIterator<Item = HeaderValue>,
@@ -210,7 +236,7 @@ impl IndependentCreateHost {
             ))
             .layer(setup_cors)
             .layer(middleware::from_fn_with_state(
-                origin.clone(),
+                origin,
                 setup_origin_guard,
             ));
         let setup = if self.host.settings.prefix.is_empty() {
@@ -247,13 +273,17 @@ impl IndependentCreateHost {
             .fallback(normal)
             .with_state(self.control.clone())
     }
+    /// Serve the independent create host.
+    ///
+    /// # Errors
+    /// Returns an error if the native listener fails or the setup server fails.
     pub async fn serve(self) -> io::Result<()> {
         let router = self.router();
         let (tls, address) = self.host.native_listener()?;
         let path = format!("{}/setup/owner/status", self.host.settings.prefix);
         let admission = self.host.admission_path();
         let shutdown = self.control.0.shutdown.clone();
-        crate::setup_server::serve_setup(self, tls, address, router, path, admission, shutdown)
+        serve_setup(self, tls, address, router, path, admission, shutdown)
             .await
     }
 }
@@ -334,6 +364,10 @@ impl IndependentCreateControl {
         }))
     }
 
+    /// Read the worker record.
+    ///
+    /// # Errors
+    /// Returns an error if the worker record is missing or malformed.
     pub fn read_record<T: DeserializeOwned>(&self) -> io::Result<Option<T>> {
         let path = self.directory().join("worker.json");
         if !present(&path)? {
@@ -344,6 +378,10 @@ impl IndependentCreateControl {
         }
         Ok(Some(serde_json::from_slice(&read_private(&path)?)?))
     }
+    /// Write the worker record and mark as initialized.
+    ///
+    /// # Errors
+    /// Returns an error if the record cannot be written or initialized state is inconsistent.
     pub fn write_record<T: Serialize>(&self, value: &T) -> io::Result<()> {
         let initialized = self.directory().join("initialized.json");
         if present(&initialized)? {
@@ -355,17 +393,26 @@ impl IndependentCreateControl {
         }
         self.write_document("worker.json", value)
     }
+    /// Write a document atomically.
+    ///
+    /// # Errors
+    /// Returns an error if the document cannot be written or renamed.
     pub(crate) fn write_document<T: Serialize>(&self, name: &str, value: &T) -> io::Result<()> {
         let path = self.directory().join(format!(
             ".worker-{}",
-            crate::independent_exchange::random_capability()?
+            random_capability()?
         ));
         let mut file = private_options(true).open(&path)?;
         file.write_all(&serde_json::to_vec(value)?)?;
         file.sync_all()?;
-        std::fs::rename(path, self.directory().join(name))?;
+        fs::rename(path, self.directory().join(name))?;
         sync_ancestry(self.directory())
     }
+    /// Set the public owner evidence and secret loader.
+    ///
+    /// # Errors
+    /// Returns an error if the public evidence disagrees with the current operation,
+    /// the owner differs, or a client registration cannot be confirmed.
     pub async fn set_public(
         &self,
         mut public: IndependentOwnerPublic,
@@ -393,6 +440,7 @@ impl IndependentCreateControl {
         }
         state.public = Some(public);
         state.loader = Some(loader);
+        drop(state);
         Ok(())
     }
     pub async fn set_registrar(&self, registrar: IndependentRegistrar) {
@@ -408,6 +456,9 @@ impl IndependentCreateControl {
             .is_some_and(|p| p.registered.iter().any(|id| id == client_id))
     }
     /// The supplied control avoids retaining the host in its own observation callback.
+    ///
+    /// # Errors
+    /// Returns an error if the readiness lock is poisoned.
     pub fn set_readiness<F, Check>(&self, check: F) -> io::Result<()>
     where
         F: Fn(Self) -> Check + Send + Sync + 'static,
@@ -417,7 +468,7 @@ impl IndependentCreateControl {
             .0
             .readiness
             .write()
-            .map_err(|_| io::Error::other("owner readiness lock unavailable"))? =
+            .map_err(|_foo| io::Error::other("owner readiness lock unavailable"))? =
             Some(Arc::new(move |control| Box::pin(check(control))));
         Ok(())
     }
@@ -440,7 +491,7 @@ impl IndependentCreateControl {
             .0
             .readiness
             .read()
-            .map_err(|_| io::Error::other("owner readiness lock unavailable"))?
+            .map_err(|_foo| io::Error::other("owner readiness lock unavailable"))?
             .clone()
             .ok_or_else(|| io::Error::other("current owner readiness missing"))?;
         if self.0.shutdown.is_cancelled() {
@@ -448,17 +499,25 @@ impl IndependentCreateControl {
         }
         check(self.clone()).await
     }
-    pub async fn publish_serving(&self, router: Router) -> io::Result<()> {
+    /// Publish the serving router.
+    ///
+    /// # Errors
+    /// Returns an error if the router lock is poisoned.
+    pub fn publish_serving(&self, router: Router) -> io::Result<()> {
         *self
             .0
             .normal
             .write()
-            .map_err(|_| io::Error::other("owner router lock unavailable"))? = Some(router);
+            .map_err(|_foo| io::Error::other("owner router lock unavailable"))? = Some(router);
         Ok(())
     }
+    /// Restore the serving router and update view.
+    ///
+    /// # Errors
+    /// Returns an error if publishing the router fails or admission check fails.
     pub async fn restore(&self, router: Router) -> io::Result<()> {
         let mut state = self.0.lifecycle.lock().await;
-        self.publish_serving(router).await?;
+        self.publish_serving(router)?;
         state.view = if self.0.admission.is_retired().map_err(io::Error::other)? {
             "ready"
         } else {
@@ -466,6 +525,12 @@ impl IndependentCreateControl {
         };
         Ok(())
     }
+    /// Finish the setup process.
+    ///
+    /// # Errors
+    /// Returns an error if cancelled, write fails, or admission retire fails.
+    #[allow(clippy::future_not_send, reason = "record reference is only used before first await")]
+    #[allow(clippy::significant_drop_tightening, reason = "lock held for entire operation")]
     pub async fn finish<T: Serialize>(
         &self,
         command: &IndependentCreateCommand,
@@ -487,7 +552,7 @@ impl IndependentCreateControl {
             .admission
             .retire(&command.headers, &command.intent.canonical()?)
             .map_err(io::Error::other)?;
-        self.publish_serving(router).await?;
+        self.publish_serving(router)?;
         state.view = "ready";
         state.active = None;
         state.challenges.clear();
@@ -505,6 +570,10 @@ impl IndependentCreateControl {
         state.loader = None;
         state.registrar = None;
     }
+    /// Wait for a peer to become available.
+    ///
+    /// # Errors
+    /// Returns an error if cancelled or peer discovery fails.
     pub async fn wait_peer(
         &self,
         intent: &IndependentCreateIntent,
@@ -522,11 +591,15 @@ impl IndependentCreateControl {
                 Ok(peer) => return Ok(peer),
                 Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Err(error),
                 Err(_) => {
-                    tokio::select! { () = cancellation.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted, "owner setup cancelled")), () = tokio::time::sleep(std::time::Duration::from_millis(100)) => () }
+                    tokio::select! { () = cancellation.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted, "owner setup cancelled")), () = sleep(Duration::from_millis(100)) => () }
                 }
             }
         }
     }
+    /// Wait for a client to be registered.
+    ///
+    /// # Errors
+    /// Returns an error if cancelled.
     pub async fn wait_registered(
         &self,
         client_id: &str,
@@ -542,7 +615,7 @@ impl IndependentCreateControl {
             if self.registered(client_id).await {
                 return Ok(());
             }
-            tokio::select! { () = cancellation.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted, "owner setup cancelled")), () = tokio::time::sleep(std::time::Duration::from_millis(50)) => () }
+            tokio::select! { () = cancellation.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted, "owner setup cancelled")), () = sleep(Duration::from_millis(50)) => () }
         }
     }
     /// Connect the `IdP`, Device, and Storage controls in any order before starting their workers.
@@ -569,7 +642,7 @@ impl IndependentCreateControl {
                 .0
                 .local_peers
                 .write()
-                .map_err(|_| io::Error::other("local owner exchange lock unavailable"))
+                .map_err(|_foo| io::Error::other("local owner exchange lock unavailable"))
         });
         let mut connections = [idp?, device?, storage?];
         if connections.iter().any(|connection| connection.is_some()) {
@@ -598,7 +671,7 @@ impl IndependentCreateControl {
             .0
             .local_peers
             .read()
-            .map_err(|_| io::Error::other("local owner exchange lock unavailable"))?;
+            .map_err(|_foo| io::Error::other("local owner exchange lock unavailable"))?;
         let Some([idp, device, storage]) = peers.as_ref() else {
             return Ok(None);
         };
@@ -625,6 +698,10 @@ impl IndependentCreateControl {
         Ok(Some(Self(peer)))
     }
 
+    /// Discover a peer's public evidence.
+    ///
+    /// # Errors
+    /// Returns an error if peer discovery fails or evidence disagrees.
     pub async fn peer(
         &self,
         intent: &IndependentCreateIntent,
@@ -638,16 +715,15 @@ impl IndependentCreateControl {
                 })?
                 .0
         } else {
-            let configuration = of_idp_client::apis::configuration::Configuration {
+            let configuration = Configuration {
                 base_path: intent.base(owner)?.to_owned(),
                 client: self.http_client(),
                 response_limit: 65536,
                 ..Default::default()
             };
-            let response =
-                of_idp_client::apis::owner_setup_api::owner_setup_owner_public(&configuration)
+            let response = owner_setup_owner_public(&configuration)
                     .await
-                    .map_err(|_| {
+                    .map_err(|_foo| {
                         io::Error::other(
                             "owner HTTPS discovery unavailable or operation not admitted",
                         )
@@ -697,6 +773,7 @@ fn matches_proxy_intent(origin: Option<&str>, intent: &IndependentCreateIntent) 
     })
 }
 
+#[allow(clippy::significant_drop_tightening, reason = "locks held for critical sections")]
 async fn accept(
     control: IndependentCreateControl,
     headers: HeaderMap,
@@ -706,10 +783,7 @@ async fn accept(
         return error.into_response();
     }
     let intent = request.intent;
-    let canonical = match intent.canonical() {
-        Ok(value) => value,
-        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
-    };
+    let Ok(canonical) = intent.canonical() else { return StatusCode::BAD_REQUEST.into_response() };
     if intent.base(control.owner()).ok() != Some(control.0.base.as_str())
         || !matches_proxy_intent(control.0.proxy_origin.as_deref(), &intent)
         || (control.owner() == "idp"
@@ -721,43 +795,49 @@ async fn accept(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let mut state = control.0.lifecycle.lock().await;
-    if control.0.shutdown.is_cancelled() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    if state
-        .intent
-        .as_ref()
-        .is_some_and(|retained| retained != &intent)
-    {
-        return StatusCode::CONFLICT.into_response();
-    }
-    if let Some(active) = state.active.as_ref() {
-        return if active.is_cancelled() {
-            StatusCode::CONFLICT
-        } else {
-            StatusCode::ACCEPTED
+    #[allow(clippy::significant_drop_tightening, reason = "lock held for entire critical section")]
+    let (intent_clone, cancellation) = {
+        let mut state = control.0.lifecycle.lock().await;
+        if control.0.shutdown.is_cancelled() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
-        .into_response();
-    }
-    if let Err(error) = control.0.admission.bind(&headers, &canonical) {
-        return error.into_response();
-    }
-    state.intent = Some(intent.clone());
-    let cancellation = control.0.shutdown.child_token();
-    state.active = Some(cancellation.clone());
-    state.view = "creating";
+        if state
+            .intent
+            .as_ref()
+            .is_some_and(|retained| retained != &intent)
+        {
+            return StatusCode::CONFLICT.into_response();
+        }
+        if let Some(active) = state.active.as_ref() {
+            return if active.is_cancelled() {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::ACCEPTED
+            }
+            .into_response();
+        }
+        if let Err(error) = control.0.admission.bind(&headers, &canonical) {
+            return error.into_response();
+        }
+        state.intent = Some(intent.clone());
+        let cancellation = control.0.shutdown.child_token();
+        state.active = Some(cancellation.clone());
+        state.view = "creating";
+        (intent.clone(), cancellation)
+    };
     if control
         .0
         .commands
         .try_send(IndependentCreateCommand {
-            intent,
+            intent: intent_clone,
             password: request.password,
             cancellation,
             headers,
         })
         .is_err()
     {
+        #[allow(clippy::significant_drop_tightening, reason = "lock held for error recovery")]
+        let mut state = control.0.lifecycle.lock().await;
         state.active = None;
         state.view = "unfinished";
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -770,10 +850,11 @@ pub(crate) async fn recover(
     headers: HeaderMap,
 ) -> Response {
     match control.0.admission.bound_intent(&headers) {
-        Ok(Some(intent)) => match serde_json::from_str::<IndependentCreateIntent>(&intent) {
-            Ok(intent) => Json(intent).into_response(),
-            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        },
+        Ok(Some(intent)) => serde_json::from_str::<IndependentCreateIntent>(&intent)
+            .map_or_else(
+                |_| StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                |intent| Json(intent).into_response(),
+            ),
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => error.into_response(),
     }
@@ -791,24 +872,31 @@ pub(crate) async fn cancel(
     if state.intent.as_ref() != Some(&intent) {
         return StatusCode::CONFLICT.into_response();
     }
-    if state.cancel_active() {
+    let result = if state.cancel_active() {
         StatusCode::NO_CONTENT.into_response()
     } else {
         StatusCode::CONFLICT.into_response()
-    }
+    };
+    drop(state);
+    result
 }
+#[allow(missing_debug_implementations, reason = "contains non-Debug fields")]
 pub struct RequestObservation<'a> {
     phase: &'static str,
     owner: &'a str,
-    started: Option<std::time::Instant>,
+    started: Option<Instant>,
 }
 
 impl<'a> RequestObservation<'a> {
     #[must_use]
+    /// Start a request observation.
+    ///
+    /// # Panics
+    /// Panics if the system clock is before Unix epoch.
     pub fn start(owner: &'a str, phase: &'static str) -> Self {
-        let started = std::env::var_os("OF_SETUP_TIMEOUT_TIMING").map(|_| {
-            eprintln!("seam=owner_request phase={phase}_start owner={owner} pid={} thread={:?} wall_ms={}", std::process::id(), std::thread::current().id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("system clock").as_millis());
-            std::time::Instant::now()
+        let started = env::var_os("OF_SETUP_TIMEOUT_TIMING").map(|_| {
+            eprintln!("seam=owner_request phase={phase}_start owner={owner} pid={} thread={:?} wall_ms={}", process::id(), thread::current().id(), SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock").as_millis());
+            Instant::now()
         });
         Self {
             phase,
@@ -825,10 +913,10 @@ impl Drop for RequestObservation<'_> {
                 "seam=owner_request phase={}_end owner={} pid={} thread={:?} wall_ms={} elapsed_ms={}",
                 self.phase,
                 self.owner,
-                std::process::id(),
-                std::thread::current().id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
+                process::id(),
+                thread::current().id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
                     .expect("system clock")
                     .as_millis(),
                 started.elapsed().as_millis()
@@ -837,27 +925,28 @@ impl Drop for RequestObservation<'_> {
     }
 }
 
-#[utoipa::path(get, tag = "default", path = "/setup/owner/status", responses((status = 200, body = crate::independent_openapi::OwnerSetupStatus, description = "Owner-local state; no login Client or secret"), (status = 503, description = "Admission unavailable (empty body), or current owner readiness failed (nonsecret status with ready:false)")))]
+#[utoipa::path(get, tag = "default", path = "/setup/owner/status", responses((status = 200, body = OwnerSetupStatus, description = "Owner-local state; no login Client or secret"), (status = 503, description = "Admission unavailable (empty body), or current owner readiness failed (nonsecret status with ready:false)")))]
+#[allow(clippy::absolute_paths, reason = "utoipa macro requires full path")]
 pub(crate) async fn status(State(control): State<IndependentCreateControl>) -> Response {
     let _observation = RequestObservation::start(control.owner(), "readiness");
     if control.0.admission.health().is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let view = control.0.lifecycle.lock().await.view;
-    if std::env::var_os("OF_SETUP_TIMEOUT_TIMING").is_some() {
+    if env::var_os("OF_SETUP_TIMEOUT_TIMING").is_some() {
         eprintln!(
             "seam=owner_readiness owner={} pid={} phase=lifecycle state={view}",
             control.owner(),
-            std::process::id()
+            process::id()
         );
     }
     if view == "ready" {
         let result = observe_request(control.check_readiness(), control.owner(), "readiness").await;
-        if std::env::var_os("OF_SETUP_TIMEOUT_TIMING").is_some() {
+        if env::var_os("OF_SETUP_TIMEOUT_TIMING").is_some() {
             eprintln!(
                 "seam=owner_readiness owner={} pid={} phase=current_check error_kind={:?}",
                 control.owner(),
-                std::process::id(),
+                process::id(),
                 result.as_ref().err().map(io::Error::kind)
             );
         }
@@ -895,21 +984,26 @@ async fn normal(State(control): State<IndependentCreateControl>, request: Reques
     }
 }
 
+/// Observe a request future with timing.
+///
+/// # Panics
+/// Panics if the system clock is before Unix epoch.
 pub async fn observe_request<F: Future>(future: F, owner: &str, phase: &str) -> F::Output {
-    if std::env::var_os("OF_SETUP_TIMEOUT_TIMING").is_none() {
+    if env::var_os("OF_SETUP_TIMEOUT_TIMING").is_none() {
         return future.await;
     }
     tokio::pin!(future);
-    std::future::poll_fn(|cx| {
-        let started = std::time::Instant::now();
+    future::poll_fn(|cx| {
+        let started = Instant::now();
         let result = future.as_mut().poll(cx);
         if started.elapsed().as_millis() >= 50 {
-            eprintln!("seam=owner_poll owner={owner} phase={phase} pid={} thread={:?} wall_ms={} elapsed_ms={} pending={}", std::process::id(), std::thread::current().id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("system clock").as_millis(), started.elapsed().as_millis(), result.is_pending());
+            eprintln!("seam=owner_poll owner={owner} phase={phase} pid={} thread={:?} wall_ms={} elapsed_ms={} pending={}", process::id(), thread::current().id(), SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock").as_millis(), started.elapsed().as_millis(), result.is_pending());
         }
         result
     }).await
 }
 
+#[allow(clippy::absolute_paths, reason = "utoipa types require full paths")]
 pub fn setup_routes() -> utoipa_axum::router::OpenApiRouter<IndependentCreateControl> {
     utoipa_axum::router::OpenApiRouter::new()
         .routes(utoipa_axum::routes!(status))

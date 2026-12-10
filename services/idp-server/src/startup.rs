@@ -4,16 +4,17 @@ use setup::independent_setup::IndependentSetupHost;
 
 use crate::config::app_config::AppConfig;
 
+#[allow(clippy::redundant_pub_crate, reason = "used by CLI")]
 pub(crate) fn load_config(path: &Path) -> io::Result<AppConfig> {
     let raw = config::Config::builder()
         .add_source(config::File::from(path).required(false))
         .add_source(config::Environment::with_prefix("LIDP"))
         .build()
-        .map_err(|_| io::Error::other("invalid IdP configuration"))?;
+        .map_err(|_err| io::Error::other("invalid IdP configuration"))?;
     let explicit_data = raw.get_string("data_dir").is_ok();
     let mut config: AppConfig = raw
         .try_deserialize()
-        .map_err(|_| io::Error::other("invalid IdP configuration"))?;
+        .map_err(|_err| io::Error::other("invalid IdP configuration"))?;
     if !explicit_data
         && !Path::new("data").is_symlink()
         && !Path::new("data").try_exists()?
@@ -25,6 +26,11 @@ pub(crate) fn load_config(path: &Path) -> io::Result<AppConfig> {
     Ok(config)
 }
 
+/// Prepares the independent setup host if needed.
+///
+/// # Errors
+///
+/// Returns an error if configuration validation fails or setup preparation fails.
 pub fn prepare_setup(
     config: &AppConfig,
     address: SocketAddr,

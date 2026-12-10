@@ -1,3 +1,4 @@
+#![allow(clippy::absolute_paths, reason = "fully qualified paths in runtime setup")]
 use crate::router::{openapi_router::openapi_router, state::RouterState};
 use axum::Router;
 use db::local_client;
@@ -8,6 +9,9 @@ use ofdb_sql::Client;
 use ofdb_sql::Database as SqlDatabase;
 use std::sync::Arc;
 /// Builds the local Management owner without setup or admission.
+///
+/// # Errors
+/// Returns an error if the local client cannot be created or the hosted control plane fails to initialize.
 pub async fn build_local_router(
     data_dir: &std::path::Path,
     _port: u16,
@@ -40,6 +44,8 @@ pub async fn build_local_router(
     .map_err(std::io::Error::other)
 }
 
+/// # Errors
+/// Returns an error if the schema migration fails or the router cannot be built.
 pub async fn build_router(
     identity: Client,
     api_base_uri: &str,

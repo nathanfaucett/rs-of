@@ -1,3 +1,9 @@
+#![allow(clippy::renamed_function_params, reason = "trait impl parameter names differ from default")]
+#![allow(clippy::too_many_lines, reason = "comprehensive integration test")]
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(clippy::large_futures, reason = "comprehensive integration test with large futures")]
+#![allow(clippy::assertions_on_result_states, reason = "explicit error check for clarity")]
+#![allow(clippy::assert_is_empty, reason = "explicit empty check for clarity")]
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -297,18 +303,14 @@ async fn initial_user_provisioning_is_stable_and_conflict_safe() {
     assert_eq!(created, retried);
     assert_eq!(created.id, user_id);
 
-    assert!(
-        authority
-            .ensure_initial_user(user_id, "other-name", "strong-password")
-            .await
-            .is_err()
-    );
-    assert!(
-        authority
-            .ensure_initial_user(user_id, "administrator", "different-password")
-            .await
-            .is_err()
-    );
+    authority
+        .ensure_initial_user(user_id, "other-name", "strong-password")
+        .await
+        .unwrap_err();
+    authority
+        .ensure_initial_user(user_id, "administrator", "different-password")
+        .await
+        .unwrap_err();
 
     let replica = reopened_service(&engine, &authority);
     replica
@@ -977,9 +979,9 @@ async fn refresh_verification_precedes_consumption() {
     let mut future = claims.clone();
     future.nbf += 3600;
     invalid_claims.push(future);
-    let mut issued = claims.clone();
-    issued.iat += 3600;
-    invalid_claims.push(issued);
+    let mut issued_at = claims.clone();
+    issued_at.iat += 3600;
+    invalid_claims.push(issued_at);
     let mut use_claim = claims.clone();
     use_claim.r#use = of_model::contract::token_use::TokenUse::Access;
     invalid_claims.push(use_claim);

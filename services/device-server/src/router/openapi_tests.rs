@@ -1,3 +1,4 @@
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
 use std::sync::Arc;
 
 use axum::{body::Body, http::Request};

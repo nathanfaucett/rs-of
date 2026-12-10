@@ -1,3 +1,4 @@
+#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
 use axum::{
     Json,
     extract::{Path, State},
@@ -106,11 +107,11 @@ mod tests {
     #[test]
     fn malformed_restriction_is_not_a_policy_update() {
         for body in [
-            r#"{}"#,
-            r#"{"adminAllowed":"true"}"#,
-            r#"{"adminAllowed":true,"ownerSubject":"forged"}"#,
+            "{}",
+            "{\"adminAllowed\":\"true\"}",
+            "{\"adminAllowed\":true,\"ownerSubject\":\"forged\"}",
         ] {
-            assert!(serde_json::from_str::<DeviceRestriction>(body).is_err());
+            serde_json::from_str::<DeviceRestriction>(body).unwrap_err();
         }
     }
 }

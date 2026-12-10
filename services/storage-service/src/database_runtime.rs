@@ -56,21 +56,23 @@ impl DatabaseRuntime {
     /// # Errors
     ///
     /// Returns an error if the catalog or Replica root is invalid or unavailable.
-    pub fn new(control_root: PathBuf, replica_root: PathBuf) -> io::Result<Self> {
-        let replica_root = ReplicaRoot::open(&replica_root)?;
-        let catalog = DatabaseCatalog::new(control_root.clone())?;
+    pub fn new(control_root: &Path, replica_root: &Path) -> io::Result<Self> {
+        let replica_root = ReplicaRoot::open(replica_root)?;
+        let catalog = DatabaseCatalog::new(control_root.to_path_buf())?;
         let selections = SelectionCatalog::new(control_root.join("selection-catalog.redb"))?;
         let local_copies = LocalCopyPolicy::new(control_root.join("database-local-copies.json"));
         let kv_copies = KvDatabase::open(control_root.join("database-kv-copies.redb"))
             .map_err(error)?
             .client();
+        let kv_copies_clone = kv_copies.clone();
+        let kv_catalog = catalog.kv();
         Ok(Self {
             root: replica_root,
-            kv_catalog: catalog.kv(),
-            catalog,
-            selections,
-            kv_local_copies: LocalCopyPolicy::with_store(kv_copies.clone()),
             kv_copies,
+            catalog,
+            kv_catalog,
+            selections,
+            kv_local_copies: LocalCopyPolicy::with_store(kv_copies_clone),
             local_copies,
             open: Mutex::new(BTreeMap::new()),
             kv_open: Mutex::new(BTreeMap::new()),
@@ -101,11 +103,12 @@ impl DatabaseRuntime {
             KvDatabase::open_shared(&storage, "storage-kv-copy-policy").map_err(error)?;
         let catalog = DatabaseCatalog::with_client(client.clone())?;
         let selections = SelectionCatalog::with_client(client)?;
+        let kv_catalog = catalog.kv();
         Ok(Self {
             root: replica_root,
             kv_copies: kv_policy.client(),
-            kv_catalog: catalog.kv(),
             catalog,
+            kv_catalog,
             selections,
             kv_local_copies: LocalCopyPolicy::with_store(kv_policy.client()),
             local_copies: LocalCopyPolicy::with_store(policy.client()),
@@ -133,7 +136,7 @@ impl DatabaseRuntime {
         self.changes.subscribe()
     }
 
-    pub fn selections(&self) -> &SelectionCatalog {
+    pub const fn selections(&self) -> &SelectionCatalog {
         &self.selections
     }
 
@@ -154,7 +157,7 @@ impl DatabaseRuntime {
         let mut open = self
             .open
             .lock()
-            .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
+            .map_err(|_e| io::Error::other("database runtime lock poisoned"))?;
         self.root.require_available()?;
         let resource = self.catalog.create(scope, name)?;
         let database = self.copy_path(scope, resource.id).and_then(|path| {
@@ -191,7 +194,7 @@ impl DatabaseRuntime {
         let mut open = self
             .open
             .lock()
-            .map_err(|_error| io::Error::other("runtime lock poisoned"))?;
+            .map_err(|_e| io::Error::other("runtime lock poisoned"))?;
         self.root.require_available()?;
         let (resource, initializing) = self.catalog.reserve(scope, key, name)?;
         self.require_local_copy(scope, resource.id)?;
@@ -274,7 +277,7 @@ impl DatabaseRuntime {
         let mut open = self
             .open
             .lock()
-            .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
+            .map_err(|_e| io::Error::other("database runtime lock poisoned"))?;
         self.require_local_copy(scope, id)?;
         if self.catalog.get(scope, id)?.is_none()
             || self.local_copies.sql_initializing(scope, id)?
@@ -287,10 +290,13 @@ impl DatabaseRuntime {
             return Ok(None);
         }
         if let Some(database) = open.get(&key) {
-            return Ok(Some(Arc::clone(database)));
+            let result = Ok(Some(Arc::clone(database)));
+            drop(open);
+            return result;
         }
         let database = Arc::new(self.open_sql_replica(&path, false)?);
         open.insert(key, Arc::clone(&database));
+        drop(open);
         Ok(Some(database))
     }
 
@@ -336,13 +342,16 @@ impl DatabaseRuntime {
         let open = self
             .open
             .lock()
-            .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
+            .map_err(|_e| io::Error::other("database runtime lock poisoned"))?;
         let deleted = self.catalog.delete(scope, id)?;
         if deleted {
             if let Some(database) = open.get(&database_key(scope, id)) {
                 database.fence_history_sync();
             }
+            drop(open);
             self.changes.send_replace(());
+        } else {
+            drop(open);
         }
         Ok(deleted)
     }
@@ -360,7 +369,7 @@ impl DatabaseRuntime {
         let open = self
             .open
             .lock()
-            .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
+            .map_err(|_e| io::Error::other("database runtime lock poisoned"))?;
         let deleted = self.catalog.is_tombstoned(scope, id)?;
         self.catalog.apply_tombstone(scope, id)?;
         if let Some(database) = open.get(&database_key(scope, id)) {
@@ -369,8 +378,8 @@ impl DatabaseRuntime {
         if !deleted {
             self.changes.send_replace(());
         }
-        Ok(())
-    }
+        drop(open);
+        Ok(())    }
 
     /// Returns whether a database Resource has a deletion Tombstone.
     ///
@@ -451,7 +460,7 @@ impl DatabaseRuntime {
             let open = self
                 .open
                 .lock()
-                .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
+                .map_err(|_e| io::Error::other("database runtime lock poisoned"))?;
             self.local_copies.retire(scope, id)?;
             open.get(&key).cloned()
         };
@@ -480,7 +489,7 @@ impl DatabaseRuntime {
         }
         self.open
             .lock()
-            .map_err(|_error| io::Error::other("database runtime lock poisoned"))?
+            .map_err(|_e| io::Error::other("database runtime lock poisoned"))?
             .remove(&key);
         remove_initializing_file(&retirement_marker(&path))?;
         self.local_copies.set_sql_initializing(scope, id, true)?;
@@ -523,7 +532,7 @@ impl DatabaseRuntime {
         let mut open = self
             .open
             .lock()
-            .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
+            .map_err(|_e| io::Error::other("database runtime lock poisoned"))?;
         self.require_local_copy(scope, id)?;
         if !self.register_selected(scope, id)? {
             return Ok(None);
@@ -626,7 +635,7 @@ impl DatabaseRuntime {
     fn lock_kv(&self) -> io::Result<MutexGuard<'_, KvStores>> {
         self.kv_open
             .lock()
-            .map_err(|_error| io::Error::other("database KV runtime lock poisoned"))
+            .map_err(|_e| io::Error::other("database KV runtime lock poisoned"))
     }
 
     /// # Errors
@@ -846,7 +855,7 @@ impl DatabaseRuntime {
         let mut open = self
             .open
             .lock()
-            .map_err(|_error| io::Error::other("database runtime lock poisoned"))?;
+            .map_err(|_e| io::Error::other("database runtime lock poisoned"))?;
         self.require_local_copy(scope, id)?;
         if self.catalog.get(scope, id)?.is_none() {
             return Ok(None);
@@ -877,7 +886,7 @@ fn initialize_database(root: &Path, path: &Path) -> io::Result<()> {
     initialize_copy(root, path, |stage| {
         Database::open(stage)
             .map(drop)
-            .map_err(|_error| io::Error::other("database initialization failed"))
+            .map_err(|_e| io::Error::other("database initialization failed"))
     })
 }
 
@@ -962,7 +971,7 @@ fn resource_path(
 }
 
 fn validate_replica_path(root: &Path, path: &Path) -> io::Result<()> {
-    let relative = path.strip_prefix(root).map_err(|_| {
+    let relative = path.strip_prefix(root).map_err(|_e| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "database path escapes the Device Replica root",
@@ -1007,7 +1016,7 @@ fn validate_replica_path(root: &Path, path: &Path) -> io::Result<()> {
 fn create_replica_parent(root: &Path, path: &Path) -> io::Result<()> {
     validate_replica_path(root, path)?;
     let parent = path.parent().expect("database path has parent");
-    let relative = parent.strip_prefix(root).map_err(|_| {
+    let relative = parent.strip_prefix(root).map_err(|_e| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "database path escapes the Device Replica root",
@@ -1052,7 +1061,7 @@ fn create_replica_parent(root: &Path, path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::{env, fs, io, path::Path, process, slice, time::Duration};
+    use std::{env, fs, io, path::Path, process, slice, sync::Arc, time::Duration};
 
     use db::adapters::EmbeddedDatabase;
     use of_model::{
@@ -1083,7 +1092,7 @@ mod tests {
     fn standalone_runtime(root: &Path) -> DatabaseRuntime {
         let replica_root = root.join("replicas");
         fs::create_dir_all(&replica_root).expect("test Replica root");
-        DatabaseRuntime::new(root.join("control"), replica_root).expect("standalone runtime")
+        DatabaseRuntime::new(&root.join("control"), &replica_root).expect("standalone runtime")
     }
 
     #[cfg(target_os = "linux")]
@@ -1392,7 +1401,7 @@ mod tests {
             .open_existing(&scope, resource.id)
             .expect("ordinary open")
             .expect("live copy");
-        assert!(std::sync::Arc::ptr_eq(&ordinary, &pull));
+        assert!(Arc::ptr_eq(&ordinary, &pull));
         drop(pull);
         drop(ordinary);
         drop(runtime);
@@ -1808,6 +1817,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines, reason = "complex test with multiple setup and verification steps")]
     async fn local_copy_retirement_fences_stale_handles_when_reselection_reuses_paths() {
         let root = env::temp_dir().join(format!("database-retirement-{}", Id::now_v7()));
         let scope = Scope {
@@ -2213,7 +2223,7 @@ mod tests {
                 .list_kv(&scope)
                 .expect("target KV catalog")
                 .as_slice(),
-            std::slice::from_ref(&resource)
+            slice::from_ref(&resource)
         );
         assert_eq!(
             target.list(&scope).expect("target SQL catalog"),

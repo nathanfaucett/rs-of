@@ -1,9 +1,17 @@
+#![allow(clippy::absolute_paths, reason = "fully qualified paths in provisioning logic")]
+#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
 use std::{io, sync::Arc};
 
 use of_model::id::Id;
 use of_model::idp::contract::permission_evaluation::IdentityAction;
 use ofdb_sql::Database;
 
+/// # Errors
+/// Returns an error if the identity connection validation fails, the remote database cannot
+/// be connected, or identity validation fails.
+///
+/// # Panics
+/// Panics if the identity connection validation fails or the remote database cannot be connected.
 pub async fn identity_client(
     config: &crate::config::app_config::AppConfig,
 ) -> io::Result<ofdb_sql::Client> {
@@ -12,7 +20,7 @@ pub async fn identity_client(
         let client = remote.connect().await?;
         idp_service::ofdb::validators::validate_identity(&client)
             .await
-            .map_err(io::Error::other)?;
+            .map_err(|_err| io::Error::other("identity validation failed"))?;
         return Ok(client);
     }
     #[cfg(unix)]
@@ -50,6 +58,8 @@ pub async fn identity_client(
     }
 }
 
+/// # Errors
+/// Returns an error if the initial administrator provisioning fails.
 pub async fn provision_initial_administrator(
     engine: Arc<Database>,
     user_id: Id,
@@ -76,7 +86,7 @@ mod tests {
             .await
             .expect("Identity schema");
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let serving = engine.clone();
+        let serving = Arc::clone(&engine);
         let path = socket.clone();
         let task = tokio::spawn(async move {
             serving
@@ -133,10 +143,10 @@ mod tests {
             identity_socket_deadline_ms: 50,
             ..Default::default()
         };
-        assert!(crate::provisioning::identity_client(&config).await.is_err());
+        crate::provisioning::identity_client(&config).await.unwrap_err();
         std::fs::write(root.join("not-a-socket"), b"retained evidence").expect("ordinary file");
         config.identity_socket = Some(root.join("not-a-socket"));
-        assert!(crate::provisioning::identity_client(&config).await.is_err());
+        crate::provisioning::identity_client(&config).await.unwrap_err();
         assert_eq!(
             std::fs::read(root.join("not-a-socket")).expect("file untouched"),
             b"retained evidence"
@@ -146,7 +156,7 @@ mod tests {
             tokio::net::UnixListener::bind(config.identity_socket.as_ref().expect("socket"))
                 .expect("stalled listener");
         let started = Instant::now();
-        assert!(crate::provisioning::identity_client(&config).await.is_err());
+        crate::provisioning::identity_client(&config).await.unwrap_err();
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "stalled socket must be bounded"
@@ -190,7 +200,7 @@ mod tests {
             ofdb_sql::Database::open(root.join("wrong-schema.redb")).expect("uninitialized owner"),
         );
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let serving = engine.clone();
+        let serving = Arc::clone(&engine);
         let socket = root.join("wrong-schema.sock");
         let path = socket.clone();
         let task = tokio::spawn(async move {
@@ -227,7 +237,7 @@ mod tests {
             data_dir: root.to_string_lossy().into_owned(),
             ..Default::default()
         };
-        assert!(crate::provisioning::identity_client(&config).await.is_err());
+        crate::provisioning::identity_client(&config).await.unwrap_err();
         config.identity_database = Some(db::remote::RemoteDatabaseConfig {
             endpoint: "http://sql.example:50051".into(),
             ca_certificate: None,
@@ -235,7 +245,7 @@ mod tests {
             client_key: None,
             deadline_ms: 100,
         });
-        assert!(crate::provisioning::identity_client(&config).await.is_err());
+        crate::provisioning::identity_client(&config).await.unwrap_err();
         assert!(!root.exists());
     }
 }
@@ -268,20 +278,17 @@ mod initial_administrator_tests {
                 resource: IdentityResource::DevicePairing,
             },
         };
-        {
-            let engine = Arc::new(Database::open(&path).expect("owner database"));
-            management_service::ofdb::up(&engine.client())
-                .await
-                .expect("Management schema");
-            provision_initial_administrator(engine, user, &actions)
-                .await
-                .expect("setup grants");
-        }
-        {
-            let engine = Arc::new(Database::open(&path).expect("offline reopen"));
-            provision_initial_administrator(Arc::clone(&engine), user, &actions)
-                .await
-                .expect("exact retry");
+        let engine = Arc::new(Database::open(&path).expect("owner database"));
+        management_service::ofdb::up(&engine.client())
+            .await
+            .expect("Management schema");
+        provision_initial_administrator(engine, user, &actions)
+            .await
+            .expect("setup grants");
+        let engine = Arc::new(Database::open(&path).expect("offline reopen"));
+        provision_initial_administrator(Arc::clone(&engine), user, &actions)
+            .await
+            .expect("exact retry");
             assert!(
                 provision_initial_administrator(Arc::clone(&engine), Id::now_v7(), &actions)
                     .await
@@ -305,7 +312,6 @@ mod initial_administrator_tests {
                     .await
                     .expect("offline permission")
             );
-        }
         std::fs::remove_file(path).expect("remove database");
     }
 }

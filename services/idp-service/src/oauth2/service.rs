@@ -388,7 +388,7 @@ where
     ) -> ErrorResponseResult<ClientRegistration> {
         let client_id = match request.client_id {
             Some(value) => {
-                let id: Id = value.parse().map_err(|_| {
+                let id: Id = value.parse().map_err(|_e| {
                     ErrorResponse::new(ErrorCode::InvalidRequest)
                         .with_description("client_id must be a canonical UUIDv7")
                 })?;
@@ -1098,6 +1098,7 @@ where
         .await
     }
 
+    #[allow(clippy::too_many_lines, reason = "complex client credentials grant logic")]
     async fn client_credentials(
         &self,
         request: ClientCredentialsGrantRequest,
@@ -1815,6 +1816,7 @@ where
         .await
     }
 
+    #[allow(clippy::too_many_lines, reason = "complex token issuance logic with many parameters")]
     async fn issue_tokens_with_refresh(
         &self,
         client: &Client,

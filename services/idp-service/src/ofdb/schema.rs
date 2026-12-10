@@ -1,11 +1,13 @@
 const SCHEMA_SQL: &str = include_str!("schema.sql");
 
+use db::ofdb::initialize;
+
 /// Initializes or validates only the Identity schema.
 ///
 /// # Errors
 /// Returns an error if the current schema is invalid or retained Identity state is incompatible.
 pub async fn up(client: &ofdb_sql::Client) -> Result<(), ofdb_sql::QueryError> {
-    db::ofdb::initialize(client, SCHEMA_SQL).await
+    initialize(client, SCHEMA_SQL).await
 }
 
 /// Identity-owned SQL checks for public repository reads and server connections.

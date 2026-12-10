@@ -275,7 +275,7 @@ impl PermissionEvaluationRequest {
                 Some(application_id)
             }
             PermissionTarget::Installation { .. } => Some(INSTALLATION_POLICY_ID),
-            _ => None,
+            PermissionTarget::Application { .. } => None,
         }
     }
 }
@@ -299,7 +299,7 @@ pub struct PermissionEvaluationResponse {
     pub allowed: bool,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use crate::id::Id;
     use crate::idp::contract::permission_evaluation::INSTALLATION_POLICY_ID;

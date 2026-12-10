@@ -1,6 +1,9 @@
 #![cfg(all(feature = "native", feature = "remote", feature = "server"))]
 
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::TcpListener,
+    time::Duration,
+};
 
 use db::{adapters::RemoteDatabase, remote::RemoteDatabaseConfig};
 use ofdb_sql::Database as SqlDatabase;
@@ -8,8 +11,8 @@ use tokio::{sync::watch, time::sleep};
 
 #[tokio::test]
 async fn remote_reconnect_validates_current_schema() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve local port");
-    let address = SocketAddr::from(listener.local_addr().expect("local address"));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("reserve local port");
+    let address = listener.local_addr().expect("local address");
     drop(listener);
     let database = SqlDatabase::in_memory();
     let (stop, mut stopped) = watch::channel(false);
@@ -33,9 +36,10 @@ async fn remote_reconnect_validates_current_schema() {
         match RemoteDatabase::connect(&config).await {
             Ok(database) => break database,
             Err(error) => {
-                if error.to_string().contains("Unsupported") {
-                    panic!("remote schema validation is unsupported: {error}");
-                }
+                assert!(
+                    !error.to_string().contains("Unsupported"),
+                    "remote schema validation is unsupported: {error}"
+                );
                 sleep(Duration::from_millis(20)).await;
             }
         }

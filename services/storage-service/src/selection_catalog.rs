@@ -1,10 +1,11 @@
-use std::{fs, io, path::PathBuf};
+use std::{fmt, fs, io, path::PathBuf};
 
 use of_model::{
     id::Id,
     server::storage::selection::Selection,
     storage::{namespace::StorageNamespace, resource_catalog::ResourceKind},
 };
+use db::ofdb::initialize;
 use ofdb_sql::{Client, Database, QueryParams, Value, decode};
 use tokio::sync::watch;
 
@@ -22,8 +23,8 @@ pub struct SelectionCatalog {
     changes: watch::Sender<()>,
 }
 
-impl std::fmt::Debug for SelectionCatalog {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for SelectionCatalog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SelectionCatalog").finish_non_exhaustive()
     }
 }
@@ -39,7 +40,7 @@ impl SelectionCatalog {
 
     pub(crate) fn with_client(client: Client) -> io::Result<Self> {
         run(async {
-            db::ofdb::initialize(&client, SCHEMA_SQL)
+            initialize(&client, SCHEMA_SQL)
                 .await
                 .map_err(error)
         })?;
@@ -49,10 +50,15 @@ impl SelectionCatalog {
         })
     }
 
+    #[must_use]
     pub fn changes(&self) -> watch::Receiver<()> {
         self.changes.subscribe()
     }
 
+    /// Returns all selections for a device and scope.
+    ///
+    /// # Errors
+    /// Returns an error if validation fails or the underlying storage fails.
     pub fn list<S: StorageNamespace>(
         &self,
         device_id: Id,
@@ -66,6 +72,10 @@ impl SelectionCatalog {
         Ok(selections)
     }
 
+    /// Returns all selections for a device.
+    ///
+    /// # Errors
+    /// Returns an error if the device ID is nil or the underlying storage fails.
     pub fn list_device(&self, device_id: Id) -> io::Result<Vec<Selection>> {
         if device_id.is_nil() {
             return Err(io::Error::new(
@@ -80,6 +90,10 @@ impl SelectionCatalog {
         Ok(selections)
     }
 
+    /// Sets or unsets a selection for a device.
+    ///
+    /// # Errors
+    /// Returns an error if validation fails, the resource ID is nil, or the underlying storage fails.
     pub fn set<S: StorageNamespace>(
         &self,
         device_id: Id,
@@ -95,7 +109,7 @@ impl SelectionCatalog {
                 "invalid Selection Resource ID",
             ));
         }
-        let table = selection_table(resource_kind)?;
+        let table = selection_table(resource_kind);
         let owner = scope.user_sub().to_owned();
         let application = scope.application_id();
         let client = self.client.clone();
@@ -174,7 +188,7 @@ impl SelectionCatalog {
         scope: &S,
         resource_kind: ResourceKind,
     ) -> io::Result<Vec<Selection>> {
-        let table = selection_table(resource_kind)?;
+        let table = selection_table(resource_kind);
         let client = self.client.clone();
         let owner = scope.user_sub().to_owned();
         let application = scope.application_id();
@@ -203,7 +217,7 @@ impl SelectionCatalog {
         device_id: Id,
         resource_kind: ResourceKind,
     ) -> io::Result<Vec<Selection>> {
-        let table = selection_table(resource_kind)?;
+        let table = selection_table(resource_kind);
         let client = self.client.clone();
         run(async move {
             let rows = client
@@ -239,11 +253,11 @@ fn decode_selection(values: &[Value], resource_kind: ResourceKind) -> io::Result
     })
 }
 
-fn selection_table(resource_kind: ResourceKind) -> io::Result<&'static str> {
+const fn selection_table(resource_kind: ResourceKind) -> &'static str {
     match resource_kind {
-        ResourceKind::Sql => Ok("storage_sql_selections"),
-        ResourceKind::Kv => Ok("storage_kv_selections"),
-        ResourceKind::FileSystem => Ok("storage_filesystem_selections"),
+        ResourceKind::Sql => "storage_sql_selections",
+        ResourceKind::Kv => "storage_kv_selections",
+        ResourceKind::FileSystem => "storage_filesystem_selections",
     }
 }
 

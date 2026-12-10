@@ -7,9 +7,10 @@ use management_service::service::ManagementService;
 type DbPermission = DbPermissionRepo;
 type DbRole = DbRoleRepo;
 
-pub(crate) type ManagementRouterService = ManagementService<DbPermission, DbRole>;
+pub type ManagementRouterService = ManagementService<DbPermission, DbRole>;
 
 #[derive(Clone)]
+#[allow(missing_debug_implementations, reason = "contains non-Debug fields")]
 pub struct RouterState {
     pub(crate) api_base_uri: String,
     pub(crate) management_service: Arc<ManagementRouterService>,

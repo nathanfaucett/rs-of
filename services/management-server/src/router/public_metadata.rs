@@ -1,3 +1,4 @@
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
 use axum::{Router, routing::get};
 
 use super::{openapi::openapi_json, routes::version::version};

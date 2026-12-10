@@ -1,3 +1,11 @@
+#![allow(clippy::too_many_lines, reason = "main CLI entry point with many configuration steps")]
+#![allow(clippy::missing_panics_doc, reason = "panics are for unrecoverable setup errors")]
+#![allow(clippy::missing_errors_doc, reason = "errors are propagated via Result")]
+#![allow(clippy::uninlined_format_args, reason = "simple error formatting")]
+#![allow(clippy::absolute_paths, reason = "fully qualified paths in CLI setup")]
+#![allow(clippy::ip_constant, reason = "explicit localhost address")]
+#![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
+#![allow(clippy::ignored_unit_patterns, reason = "test code uses ignored patterns")]
 use std::{
     io,
     net::{IpAddr, SocketAddr},
@@ -199,10 +207,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn local_reset_requires_explicit_os_trust_removal() {
-        assert!(
-            CliArgs::<DeviceCommand>::try_parse_from(["device-server", "reset-independent"])
-                .is_err()
-        );
+        CliArgs::<DeviceCommand>::try_parse_from(["device-server", "reset-independent"]).unwrap_err();
         CliArgs::<DeviceCommand>::try_parse_from([
             "device-server",
             "reset-independent",

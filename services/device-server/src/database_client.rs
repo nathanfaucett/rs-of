@@ -1,3 +1,6 @@
+#![allow(clippy::missing_errors_doc, reason = "errors are propagated via Result")]
+#![allow(clippy::redundant_pub_crate, reason = "public API for database client")]
+#![allow(clippy::absolute_paths, reason = "fully qualified paths in database client")]
 use std::io;
 
 use ofdb_sql::Client;

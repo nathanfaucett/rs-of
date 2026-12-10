@@ -1,4 +1,13 @@
-#[cfg(feature = "independent")]
+#![allow(clippy::struct_excessive_bools, reason = "Record tracks multiple independent boolean states")]
+#![allow(clippy::missing_errors_doc, reason = "errors are propagated via Result")]
+#![allow(clippy::missing_panics_doc, reason = "panics are for unrecoverable setup errors")]
+#![allow(clippy::type_complexity, reason = "complex watch channel type")]
+#![allow(clippy::absolute_paths, reason = "fully qualified paths in independent create")]
+#![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
+#![allow(clippy::map_err_ignore, reason = "test code ignores errors")]
+#![allow(clippy::too_many_lines, reason = "comprehensive provisioning function")]
+#![allow(clippy::single_match_else, reason = "match for destructuring with error handling")]
+#![allow(clippy::if_not_else, reason = "explicit if-else for clarity")]
 use std::{io, path::Path, sync::Arc, time::Instant};
 
 use device_service::DeviceIdentity;

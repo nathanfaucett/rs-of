@@ -1,3 +1,5 @@
+#![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
+#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
 use axum::{Json, extract::State};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use device_service::DeviceEnrollmentService;

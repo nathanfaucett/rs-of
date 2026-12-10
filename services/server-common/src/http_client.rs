@@ -1,5 +1,8 @@
+#![allow(clippy::absolute_paths, reason = "fully qualified external types")]
 use std::{io, time::Duration};
 
+/// # Errors
+/// Returns an error if the HTTP client cannot be built.
 pub fn verification_client() -> io::Result<reqwest::Client> {
     reqwest::Client::builder()
         .use_rustls_tls()

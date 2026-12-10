@@ -1,3 +1,4 @@
+#![allow(clippy::absolute_paths, reason = "fully qualified paths in CLI command handling")]
 use std::{io, net::IpAddr, path::Path, sync::Arc};
 
 use clap::Parser;
@@ -23,6 +24,9 @@ enum ManagementCommand {
     },
 }
 
+/// # Errors
+/// Returns an error if the CLI configuration cannot be parsed, required environment
+/// variables are missing, or the hosted control plane cannot be started.
 pub async fn run() -> io::Result<()> {
     let _ = dotenvy::dotenv();
     let args = CliArgs::<ManagementCommand>::parse();
@@ -33,7 +37,7 @@ pub async fn run() -> io::Result<()> {
     }
     let required = |name: &str| {
         std::env::var(name)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("{name} is required")))
+            .map_err(|_err| io::Error::new(io::ErrorKind::InvalidInput, format!("{name} is required")))
     };
     let control = HostedControlPlane::new_with_services(
         &config.idp_api_base,
@@ -62,7 +66,7 @@ pub async fn run() -> io::Result<()> {
         .and_then(|p| p.parse::<u16>().ok());
     if let Some(base_url) = public_base_url() {
         config.api_public_uri = base_url.trim_end_matches('/').to_string();
-        config.server.host = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1));
+        config.server.host = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
         if let Some(port) = portless_port {
             config.server.port = port;
         }
@@ -117,10 +121,7 @@ mod tests {
         ])
         .expect("standalone policy serving");
         for command in ["create", "join"] {
-            assert!(
-                CliArgs::<ManagementCommand>::try_parse_from(["management-server", command])
-                    .is_err()
-            );
+            CliArgs::<ManagementCommand>::try_parse_from(["management-server", command]).unwrap_err();
         }
     }
 }

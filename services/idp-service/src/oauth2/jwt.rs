@@ -226,10 +226,7 @@ pub(crate) fn verifing_key_from_jwt(jwk: &JwkPublic) -> ErrorResponseResult<Veri
 
 #[cfg(test)]
 mod tests {
-    use alloc::{
-        format,
-        string::{String, ToString},
-    };
+    use alloc::format;
 
     use base64::{
         Engine,
@@ -277,7 +274,7 @@ mod tests {
         let (_, verified) =
             verify_jwt::<Claims>(&public_jwk, &token).expect("valid token signature should verify");
         assert_eq!(verified, claims);
-        assert!(verify_jwt::<Claims>(&public_jwk, &format!("{token}.extra")).is_err());
+        verify_jwt::<Claims>(&public_jwk, &format!("{token}.extra")).unwrap_err();
 
         let mut parts = token.split('.');
         let header = parts.next().expect("token has a header");
@@ -290,6 +287,6 @@ mod tests {
             .expect("serialize forged claims"),
         );
         let forged_token = format!("{header}.{forged_claims}.{signature}");
-        assert!(verify_jwt::<Claims>(&public_jwk, &forged_token).is_err());
+        verify_jwt::<Claims>(&public_jwk, &forged_token).unwrap_err();
     }
 }

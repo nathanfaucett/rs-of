@@ -20,7 +20,7 @@ use crate::{
     setup_origin, setup_router,
 };
 
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct HostSettings {
     version: u8,
@@ -63,6 +63,7 @@ enum Serving {
 }
 
 /// An owner-local awaiting-choice host, not a provisioned context or completed Node.
+#[allow(missing_debug_implementations, reason = "contains non-Debug fields")]
 pub struct IndependentSetupHost {
     pub(crate) settings: HostSettings,
     pub(crate) admission: Arc<SetupAdmission>,
@@ -73,6 +74,9 @@ pub struct IndependentSetupHost {
 impl IndependentSetupHost {
     /// Existing domain state keeps its ordinary authenticated startup. A retained
     /// setup root must reopen exactly; absence of its admission is never fresh permission.
+    ///
+    /// # Errors
+    /// Returns an error if the setup cannot be prepared.
     pub fn prepare(
         owner: &str,
         domain: &Path,
@@ -92,6 +96,9 @@ impl IndependentSetupHost {
     }
 
     /// Compose an owner behind the caller's one retained local TLS authority.
+    ///
+    /// # Errors
+    /// Returns an error if the setup cannot be prepared.
     pub fn prepare_with_tls(
         owner: &str,
         domain: &Path,
@@ -196,6 +203,7 @@ impl IndependentSetupHost {
             require_absent(&settings.domain)?;
             require_absent(&directory)?;
             #[cfg(any(target_os = "linux", target_vendor = "apple", target_os = "redox"))]
+            #[allow(clippy::absolute_paths, reason = "external crate reference")]
             rustix::fs::renameat_with(
                 rustix::fs::CWD,
                 staging.path(),
@@ -229,6 +237,10 @@ impl IndependentSetupHost {
         }))
     }
 
+    /// Require an owner.
+    ///
+    /// # Errors
+    /// Returns an error if the owner is not valid.
     pub fn require_owner(&self, owner: &str, domain: &Path) -> io::Result<()> {
         if self.settings.owner != owner || self.settings.domain != absolute(domain)? {
             return Err(io::Error::other(
@@ -289,9 +301,13 @@ impl IndependentSetupHost {
         }
     }
 
+    /// Get the router.
+    ///
+    /// # Panics
+    /// Panics if the origin is invalid.
     pub fn router(&self) -> Router {
         let router = setup_router(
-            self.admission.clone(),
+            Arc::clone(&self.admission),
             setup_origin(&self.settings.origin).expect("validated retained setup origin"),
             vec![self.settings.domain.clone()],
             SetupScope::from_owners(&[self.settings.owner.as_str()])
@@ -308,6 +324,10 @@ impl IndependentSetupHost {
         }
     }
 
+    /// Serve the independent setup host.
+    ///
+    /// # Errors
+    /// Returns an error if the server fails.
     pub async fn serve(self, cancellation: CancellationToken) -> io::Result<()> {
         let router = self.router();
         let (tls, address) = self.native_listener()?;

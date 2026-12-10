@@ -1,3 +1,4 @@
+#![allow(clippy::absolute_paths, reason = "fully qualified paths in config types")]
 use std::{
     io,
     path::{Path, PathBuf},

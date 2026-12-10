@@ -200,7 +200,7 @@ async fn database_list_rechecks_token_before_returning_success() {
         )
         .with_idp_client(client),
         Some(Arc::new(
-            DatabaseRuntime::new(root.join("control"), root.join("replicas"))
+            DatabaseRuntime::new(&root.join("control"), &root.join("replicas"))
                 .expect("isolated database catalog"),
         )),
         None,
@@ -257,7 +257,7 @@ async fn initializing_creation_key_is_unavailable_only_in_the_owner_namespace() 
     let replica_root = root.join("replicas");
     fs::create_dir_all(&replica_root).expect("test Replica root");
     let runtime = Arc::new(
-        DatabaseRuntime::new(root.join("control"), replica_root.clone())
+        DatabaseRuntime::new(&root.join("control"), &replica_root)
             .expect("isolated database catalog"),
     );
     let mut owner = identity("owner");

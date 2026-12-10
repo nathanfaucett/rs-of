@@ -14,6 +14,7 @@ use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod
 
 use of_model::id::Id;
 use of_model::idp::contract::permission_evaluation::MANAGEMENT_APPLICATION_URI;
+use of_model::storage::resource_catalog::ResourceKind;
 use serde::{Deserialize, Serialize};
 
 use crate::repo::RawKeyringRepo;
@@ -118,7 +119,7 @@ impl SetupRelationship {
                     idp.into(),
                     MANAGEMENT_APPLICATION_URI.into(),
                     "storage:databases".into(),
-                    of_model::storage::resource_catalog::ResourceKind::Kv
+                    ResourceKind::Kv
                         .storage_audience()
                         .into(),
                     "storage:filesystems".into(),
@@ -137,82 +138,7 @@ impl SetupRelationship {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::SetupRelationship;
-    use of_model::id::Id;
 
-    #[test]
-    fn storage_introspection_client_is_allowed_to_inspect_kv_tokens() {
-        let registration = SetupRelationship::StorageIdp.registration(
-            Id::nil(),
-            "https://node.test/idp",
-            "https://node.test/device",
-            "https://node.test/storage",
-        );
-        assert!(
-            registration
-                .allowed_audiences
-                .iter()
-                .any(|audience| audience == "storage:kv")
-        );
-    }
-
-    #[test]
-    fn storage_device_client_uses_only_current_endpoint_scopes() {
-        let registration = SetupRelationship::StorageManagement.registration(
-            Id::nil(),
-            "https://node.test/idp",
-            "https://node.test/device",
-            "https://node.test/storage",
-        );
-        assert_eq!(
-            registration.allowed_scopes,
-            ["management.device.list", "management.device.lookup"]
-        );
-    }
-
-    #[test]
-    fn applications_use_service_names_and_base_uris() {
-        for (relationship, name, uri, client_name) in [
-            (
-                SetupRelationship::IdpManagement,
-                "idp",
-                "https://node.test/idp",
-                "IdP to Management - Permission evaluation",
-            ),
-            (
-                SetupRelationship::ManagementIdp,
-                "device",
-                "https://node.test/device",
-                "Device and Management to IdP - Token validation and User lookup",
-            ),
-            (
-                SetupRelationship::StorageIdp,
-                "storage",
-                "https://node.test/storage",
-                "Storage to IdP - Token validation",
-            ),
-            (
-                SetupRelationship::StorageManagement,
-                "storage",
-                "https://node.test/storage",
-                "Storage to Device - Approved endpoint access",
-            ),
-        ] {
-            let registration = relationship.registration(
-                Id::nil(),
-                "https://node.test/idp",
-                "https://node.test/device",
-                "https://node.test/storage",
-            );
-            assert_eq!(registration.application.name.as_deref(), Some(name));
-            assert_eq!(registration.application.uri, uri);
-            assert_eq!(registration.client_uri.as_deref(), Some(uri));
-            assert_eq!(registration.client_name, client_name);
-        }
-    }
-}
 
 /// Call only after persisting an owner-local attempted-material fence for this exact slot.
 ///
@@ -320,4 +246,81 @@ pub fn load_setup_secret(service: &str, slot: &str) -> io::Result<String> {
         return Err(io::Error::other("protected setup material is malformed"));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SetupRelationship;
+    use of_model::id::Id;
+
+    #[test]
+    fn storage_introspection_client_is_allowed_to_inspect_kv_tokens() {
+        let registration = SetupRelationship::StorageIdp.registration(
+            Id::nil(),
+            "https://node.test/idp",
+            "https://node.test/device",
+            "https://node.test/storage",
+        );
+        assert!(
+            registration
+                .allowed_audiences
+                .iter()
+                .any(|audience| audience == "storage:kv")
+        );
+    }
+
+    #[test]
+    fn storage_device_client_uses_only_current_endpoint_scopes() {
+        let registration = SetupRelationship::StorageManagement.registration(
+            Id::nil(),
+            "https://node.test/idp",
+            "https://node.test/device",
+            "https://node.test/storage",
+        );
+        assert_eq!(
+            registration.allowed_scopes,
+            ["management.device.list", "management.device.lookup"]
+        );
+    }
+
+    #[test]
+    fn applications_use_service_names_and_base_uris() {
+        for (relationship, name, uri, client_name) in [
+            (
+                SetupRelationship::IdpManagement,
+                "idp",
+                "https://node.test/idp",
+                "IdP to Management - Permission evaluation",
+            ),
+            (
+                SetupRelationship::ManagementIdp,
+                "device",
+                "https://node.test/device",
+                "Device and Management to IdP - Token validation and User lookup",
+            ),
+            (
+                SetupRelationship::StorageIdp,
+                "storage",
+                "https://node.test/storage",
+                "Storage to IdP - Token validation",
+            ),
+            (
+                SetupRelationship::StorageManagement,
+                "storage",
+                "https://node.test/storage",
+                "Storage to Device - Approved endpoint access",
+            ),
+        ] {
+            let registration = relationship.registration(
+                Id::nil(),
+                "https://node.test/idp",
+                "https://node.test/device",
+                "https://node.test/storage",
+            );
+            assert_eq!(registration.application.name.as_deref(), Some(name));
+            assert_eq!(registration.application.uri, uri);
+            assert_eq!(registration.client_uri.as_deref(), Some(uri));
+            assert_eq!(registration.client_name, client_name);
+        }
+    }
 }

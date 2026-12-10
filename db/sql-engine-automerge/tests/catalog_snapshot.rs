@@ -216,7 +216,7 @@ fn table_state_observation_rejects_malformed_losing_values_even_on_tombstones() 
                         .expect("visible value")
                         .expect("label")
                         .0
-                        .to_bytes(),
+                        .as_bytes(),
                     Some(safe.as_slice()),
                     "the malformed value must be a losing conflict"
                 );

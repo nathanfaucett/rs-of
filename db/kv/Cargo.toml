@@ -109,7 +109,7 @@ value = { version = "0.1", path = "../value", package = "ofdb-value", default-fe
 ] }
 
 # External dependencies
-automerge = { version = "0.10", default-features = false, optional = true }
+automerge = { version = "0.12", default-features = false, optional = true }
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 hyper-util = { version = "0.1", default-features = false, features = [
     "tokio",

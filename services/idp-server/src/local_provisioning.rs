@@ -1,6 +1,5 @@
 use std::{
     fs::{self, File, OpenOptions},
-    future::Future,
     io::{self, Read},
     path::{Component, Path, PathBuf},
     pin::Pin,

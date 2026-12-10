@@ -1,8 +1,8 @@
-pub(crate) mod health;
+pub mod health;
 
-pub(crate) mod permission_evaluation;
-pub(crate) mod permissions;
-pub(crate) mod roles;
+pub mod permission_evaluation;
+pub mod permissions;
+pub mod roles;
 
-pub(crate) mod users;
-pub(crate) mod version;
+pub mod users;
+pub mod version;

@@ -203,7 +203,7 @@ where
                 },
             )
             .await
-            .map_err(|_| StorageServiceError::FileSystem(file_system::Error::ContentUnavailable))?;
+            .map_err(|_e| StorageServiceError::FileSystem(file_system::Error::ContentUnavailable))?;
             self.require_local_copy()?;
             self.file_system
                 .residency(path)

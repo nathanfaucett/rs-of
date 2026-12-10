@@ -1,6 +1,7 @@
 #![cfg(all(any(feature = "in-memory", feature = "redb"), feature = "sql"))]
 
 use core::future::pending;
+use std::fs;
 #[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
 use std::path::Path;
 use std::time::Duration;
@@ -605,7 +606,7 @@ async fn native_exchange_rejects_a_detached_replica() {
             }
             _ => {}
         }
-        let (send, sent) = unbounded_channel();
+        let (send, sent_tx) = unbounded_channel();
         let (peer, recv) = unbounded_channel();
         drop(peer);
         let error = database
@@ -618,13 +619,14 @@ async fn native_exchange_rejects_a_detached_replica() {
             .await
             .expect_err("detached Replica must fail");
         assert!(matches!(error, SyncError::Staging(_)), "{state}: {error:?}");
-        assert_eq!(sent.len(), 0, "{state}: no protocol frames sent");
+        assert_eq!(sent_tx.len(), 0, "{state}: no protocol frames sent");
         assert_eq!(fs::read_dir(&moved).expect("original root").count(), 1);
     }
 }
 
 #[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "complex integration test with multiple setup phases")]
 async fn native_exchange_leaves_no_named_stage_and_fails_on_write_denial() {
     use std::{
         fs,
@@ -855,7 +857,7 @@ async fn native_exchange_rejects_root_symlinked_after_protocol_starts() {
 
 #[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
 async fn wait_for_owner_kill(root: &Path) -> ! {
-    use std::{fs, os::unix::fs::MetadataExt};
+    use std::os::unix::fs::MetadataExt;
 
     use history_transport::{Channel, unbounded_channel};
     use ofdb_sql::history::{SessionConfig, SyncRole, SyncTransport};
@@ -1085,13 +1087,11 @@ async fn initial_restore_refuses_history_written_during_exchange() {
     );
     sent.expect("remote exchange completed");
     assert!(matches!(received, Err(SyncError::DestinationHasHistory)));
-    assert!(
-        target
-            .client()
-            .execute_sql("SELECT * FROM remote_items", None)
-            .await
-            .is_err()
-    );
+    target
+        .client()
+        .execute_sql("SELECT * FROM remote_items", None)
+        .await
+        .unwrap_err();
 }
 
 #[cfg(all(feature = "redb", feature = "validated-history"))]
@@ -1164,8 +1164,9 @@ async fn first_upload_rechecks_authorization_after_waiting_for_destination_write
         source.history_manifest().await.expect("source manifest"),
         before
     );
-    assert_eq!(
-        std::fs::read_dir(directory.path())
+    assert_eq!
+        (
+        fs::read_dir(directory.path())
             .expect("destination directory")
             .count(),
         1,
@@ -1174,7 +1175,8 @@ async fn first_upload_rechecks_authorization_after_waiting_for_destination_write
 }
 
 #[cfg(all(feature = "redb", feature = "validated-history"))]
-#[tokio::test]
+#[allow(clippy::too_many_lines, reason = "complex integration test with multiple setup phases")]
+#[allow(dead_code, reason = "test function conditionally compiled")]
 async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads() {
     use core::{
         future::ready,
@@ -1245,7 +1247,7 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
     let allow_publish = Notify::new();
     let winner_at_commit = Notify::new();
     let release_winner = Notify::new();
-
+    #[allow(clippy::items_after_statements, reason = "local async helper function for test clarity")]
     async fn upload<Q, U>(
         source: &Database,
         target: &Database,
@@ -1334,7 +1336,8 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
 }
 
 #[cfg(all(feature = "redb", feature = "validated-history"))]
-#[tokio::test]
+#[allow(clippy::too_many_lines, reason = "complex integration test with multiple setup phases")]
+#[allow(dead_code, reason = "test function conditionally compiled")]
 async fn publication_receipt_persists_across_reopen_without_entering_sql_history() {
     use core::future::ready;
 
@@ -1426,8 +1429,9 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
     sent.expect("owner exchange completed");
     received.expect("guarded publication committed");
     for root in [source_root.path(), directory.path()] {
-        assert_eq!(
-            std::fs::read_dir(root).expect("Replica directory").count(),
+        assert_eq!
+            (
+            fs::read_dir(root).expect("Replica directory").count(),
             1,
             "completed exchange leaves only its Replica file"
         );

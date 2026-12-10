@@ -1,5 +1,6 @@
 use std::{
     convert::Infallible,
+    fmt,
     future::ready,
     io,
     net::SocketAddr,
@@ -9,8 +10,9 @@ use std::{
     time::Duration,
 };
 
-use axum::{Router, extract::Request, http::StatusCode};
+use axum::{Router, extract::Request, http::StatusCode, response::Response, serve::{Listener as AxumListener, IncomingStream}};
 use tokio::sync::watch;
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -19,6 +21,10 @@ use crate::{
 };
 
 /// Owns the caller's lifecycle guard until the listener and its connection services are destroyed.
+///
+/// # Errors
+/// Returns an error if the OS certificate installation fails, the TLS listener cannot bind,
+/// the native HTTPS verification fails, or the server shuts down unexpectedly.
 #[cfg_attr(
     not(feature = "testing"),
     doc = "```compile_fail\nuse api::serve_setup_verified;\n```"
@@ -33,7 +39,7 @@ pub async fn serve_setup<G: Send + 'static>(
     cancellation: CancellationToken,
 ) -> io::Result<()> {
     let installation = Arc::new(Installation::default());
-    let _cancel_on_drop = CancelInstallation::new(installation.clone(), cancellation.clone());
+    let _cancel_on_drop = CancelInstallation::new(Arc::clone(&installation), cancellation.clone());
     if cancellation.is_cancelled() {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -41,7 +47,8 @@ pub async fn serve_setup<G: Send + 'static>(
         ));
     }
     let install = tls.clone();
-    let executor = installation.clone();
+    let executor = Arc::clone(&installation);
+    #[allow(clippy::absolute_paths, reason = "external crate reference")]
     let mut worker = tokio::task::spawn_blocking(move || {
         let result = install.install_os_ca_with(|command| executor.run(command));
         (guard, result)
@@ -55,7 +62,7 @@ pub async fn serve_setup<G: Send + 'static>(
         result = &mut worker => result,
     };
     let (guard, installed) =
-        result.map_err(|_| io::Error::other("setup installation worker failed"))?;
+        result.map_err(|_foo| io::Error::other("setup installation worker failed"))?;
     if cancellation.is_cancelled() {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -79,8 +86,11 @@ pub async fn serve_setup<G: Send + 'static>(
 }
 
 #[cfg(feature = "testing")]
-#[allow(clippy::too_many_arguments)]
-pub async fn serve_setup_verified<G: Send + 'static>(
+#[allow(clippy::too_many_arguments, reason = "required by test infrastructure setup")]
+/// # Errors
+/// Returns an error if the TLS listener cannot bind, the native HTTPS verification fails,
+/// or the server shuts down unexpectedly.
+pub async fn serve_setup_verified<G: Send + 'static> (
     guard: G,
     tls: LocalTls,
     address: SocketAddr,
@@ -105,7 +115,7 @@ pub async fn serve_setup_verified<G: Send + 'static>(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "internal setup function with many configuration parameters")]
 async fn serve_setup_inner<G: Send + 'static>(
     guard: G,
     tls: LocalTls,
@@ -118,10 +128,12 @@ async fn serve_setup_inner<G: Send + 'static>(
     announce: bool,
 ) -> io::Result<()> {
     let _cancel_on_drop = cancellation.clone().drop_guard();
+    #[allow(clippy::absolute_paths, reason = "external crate reference")]
     let listener = tokio::net::TcpListener::bind(address).await?;
     let base = LocalTls::api_base(listener.local_addr()?)?;
     let shutdown = cancellation.clone();
     let listener = tls.listener(listener);
+    #[allow(clippy::absolute_paths, reason = "external crate reference")]
     let mut server = tokio::task::JoinSet::new();
     server.spawn(async move { serve_listener(guard, listener, router, shutdown).await });
     let verification = async {
@@ -130,7 +142,7 @@ async fn serve_setup_inner<G: Send + 'static>(
             .request(reqwest::Method::OPTIONS, format!("{base}{status_path}"))
             .send()
             .await
-            .map_err(|_| io::Error::other("setup native HTTPS verification failed"))?;
+            .map_err(|_foo| io::Error::other("setup native HTTPS verification failed"))?;
         if !matches!(
             response.status(),
             StatusCode::OK | StatusCode::METHOD_NOT_ALLOWED
@@ -161,7 +173,7 @@ async fn serve_setup_inner<G: Send + 'static>(
     }
     cancellation.cancel();
     let stopped = if let Ok(result) =
-        tokio::time::timeout(Duration::from_secs(10), server.join_next()).await
+        timeout(Duration::from_secs(10), server.join_next()).await
     {
         result
             .expect("one setup listener task")
@@ -183,7 +195,7 @@ struct SetupConnection {
 }
 
 impl tower::Service<Request> for SetupConnection {
-    type Response = axum::response::Response;
+    type Response = Response;
     type Error = Infallible;
     type Future = <Router as tower::Service<Request>>::Future;
 
@@ -191,8 +203,8 @@ impl tower::Service<Request> for SetupConnection {
         <Router as tower::Service<Request>>::poll_ready(&mut self.router, cx)
     }
 
-    fn call(&mut self, request: Request) -> Self::Future {
-        self.router.call(request)
+    fn call(&mut self, req: Request) -> Self::Future {
+        self.router.call(req)
     }
 }
 
@@ -204,8 +216,8 @@ async fn serve_listener<G, L>(
 ) -> io::Result<()>
 where
     G: Send + 'static,
-    L: axum::serve::Listener,
-    L::Addr: std::fmt::Debug,
+    L: AxumListener,
+    L::Addr: fmt::Debug,
 {
     let _guard = guard;
     let (teardown, mut destroyed) = watch::channel(());
@@ -213,7 +225,7 @@ where
         router,
         _teardown: teardown,
     };
-    let make_service = tower::service_fn(move |_: axum::serve::IncomingStream<'_, L>| {
+    let make_service = tower::service_fn(move |_: IncomingStream<'_, L>| {
         ready(Ok::<_, Infallible>(connection.clone()))
     });
     let result = axum::serve(listener, make_service)
@@ -228,6 +240,8 @@ where
 mod teardown_tests;
 
 #[cfg(test)]
+#[allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#[allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
 mod tests {
 
     #[test]
@@ -369,6 +383,8 @@ mod tests {
     }
 }
 
+
 #[cfg(all(test, unix))]
+#[allow(clippy::duplicate_mod, reason = "conditionally compiled for different test environments")]
 #[path = "setup_server_teardown_tests.rs"]
 mod lifecycle_tests;

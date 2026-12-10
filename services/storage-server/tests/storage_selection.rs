@@ -265,10 +265,10 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     let replica_root = root.join("replicas");
     fs::create_dir_all(&replica_root).expect("Replica root");
     let databases = Arc::new(
-        DatabaseRuntime::new(root.join("storage"), replica_root.clone()).expect("Storage runtime"),
+        DatabaseRuntime::new(&root.join("storage"), &replica_root).expect("Storage runtime"),
     );
     let file_systems = Arc::new(
-        ScopedFileSystemRuntime::new(root.join("filesystems"), replica_root, endpoint)
+        ScopedFileSystemRuntime::new(root.join("filesystems"), &replica_root, endpoint)
             .expect("filesystem runtime"),
     );
     let namespace = Namespace {

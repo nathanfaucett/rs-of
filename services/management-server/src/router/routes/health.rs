@@ -8,7 +8,7 @@ use crate::router::state::RouterState;
     path = "/health",
     responses((status = OK, description = "Server is healthy", body = HealthResponse))
 )]
-pub(crate) async fn health(
+pub async fn health(
     State(_state): State<RouterState>,
 ) -> Result<Json<HealthResponse>, (StatusCode, Json<HealthResponse>)> {
     let health_response = HealthResponse {

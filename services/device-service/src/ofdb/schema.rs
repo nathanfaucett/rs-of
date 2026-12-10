@@ -1,5 +1,7 @@
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
 use core::slice;
 
+use db::ofdb::initialize;
 use ofdb_sql::Database;
 use ofdb_sql::SqlTranslator;
 
@@ -9,7 +11,7 @@ const SCHEMA_SQL: &str = include_str!("schema.sql");
 ///
 /// Returns an error when Device schema creation or compatibility validation fails.
 pub async fn up(engine: &Database) -> Result<(), ofdb_sql::QueryError> {
-    db::ofdb::initialize(&engine.client(), SCHEMA_SQL).await?;
+    initialize(&engine.client(), SCHEMA_SQL).await?;
     let devices = engine
         .client()
         .translate_and_execute("SELECT * FROM devices LIMIT 0", &SqlTranslator)
@@ -180,16 +182,14 @@ mod tests {
             "clients",
             "keys",
         ] {
-            assert!(
-                engine
-                    .client()
-                    .translate_and_execute(
-                        &format!("SELECT * FROM {table}"),
-                        &ofdb_sql::SqlTranslator
-                    )
-                    .await
-                    .is_err()
-            );
+            engine
+                .client()
+                .translate_and_execute(
+                    &format!("SELECT * FROM {table}"),
+                    &ofdb_sql::SqlTranslator
+                )
+                .await
+                .unwrap_err();
         }
     }
 }

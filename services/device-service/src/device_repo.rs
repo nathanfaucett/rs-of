@@ -2,9 +2,9 @@
 use alloc::{string::String, vec::Vec};
 
 use of_model::device::device::Device;
-use of_model::id::Id;
-
+use of_model::device::contract::device_pairing::DevicePairingRequest;
 use of_model::device::contract::trusted_device::TrustedDevice;
+use of_model::id::Id;
 
 use of_model::device_error::DeviceResult;
 
@@ -29,7 +29,7 @@ pub trait DeviceRepo {
     fn request_pairing_once(
         &self,
         requester: String,
-        request: of_model::device::contract::device_pairing::DevicePairingRequest,
+        request: DevicePairingRequest,
     ) -> impl Future<Output = DeviceResult<Option<Device>>>;
 
     fn pending_pairing(

@@ -9,6 +9,7 @@ use of_model::idp::contract::permission_evaluation::{
 };
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 
+#[must_use]
 pub fn operator_login_registration(
     id: Id,
     idp: &str,

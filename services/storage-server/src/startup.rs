@@ -52,6 +52,8 @@ mod https_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::{env, fs, path::Path};
+
     #[test]
     fn optional_cli_config_uses_an_independent_root_and_port() {
         let path = std::env::temp_dir().join(format!(
@@ -118,7 +120,7 @@ mod tests {
     #[test]
     fn fresh_owner_routing_settings_are_not_relationship_credentials() {
         let root =
-            std::env::temp_dir().join(format!("storage-routing-{}", of_model::id::Id::now_v7()));
+            env::temp_dir().join(format!("storage-routing-{}", of_model::id::Id::now_v7()));
         let config = crate::config::app_config::AppConfig {
             data_dir: root.join("storage").to_string_lossy().into_owned(),
             idp_api_base_uri: "https://127.0.0.1:3000".into(),
@@ -133,7 +135,7 @@ mod tests {
                 .expect("nonsecret routing is allowed")
                 .expect("setup");
         drop(host);
-        std::fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[test]
@@ -150,9 +152,9 @@ mod tests {
             crate::startup::prepare_setup(&config, "127.0.0.1:3002".parse().expect("address"))
                 .expect("fresh startup")
                 .expect("setup host");
-        assert!(!std::path::Path::new(&config.data_dir).exists());
+        assert!(!Path::new(&config.data_dir).exists());
         assert!(host.admission_path().is_file());
         drop(host);
-        std::fs::remove_dir_all(root).expect("isolated cleanup");
+        fs::remove_dir_all(root).expect("isolated cleanup");
     }
 }

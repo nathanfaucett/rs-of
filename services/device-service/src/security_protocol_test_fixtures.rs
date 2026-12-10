@@ -121,7 +121,7 @@ where
                 result = streams.join_next(), if !streams.is_empty() => {
                     match result.expect("active stream task") {
                         // Protocol rejection is an expected outcome of adversarial streams.
-                        Ok(Ok(())) | Ok(Err(_)) => {},
+                        Ok(Ok(()) | Err(_)) => {},
                         Err(error) => std::panic::resume_unwind(error.into_panic()),
                     }
                 }

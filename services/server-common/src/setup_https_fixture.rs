@@ -1,3 +1,4 @@
+#![allow(clippy::absolute_paths, reason = "test fixture uses fully qualified paths")]
 use std::{
     fs,
     net::SocketAddr,
@@ -14,6 +15,8 @@ use axum::http::{
 use setup::{IndependentSetupHost, LocalTls};
 use tokio_util::sync::CancellationToken;
 
+/// # Panics
+/// Panics if the system clock is before Unix epoch or temporary directory creation fails.
 pub fn parent(
     owner: &str,
     prepare: impl Fn(&Path, &str, SocketAddr) -> std::io::Result<Option<IndependentSetupHost>>,
@@ -102,6 +105,10 @@ pub fn parent(
     fs::remove_dir_all(root).expect("isolated cleanup");
 }
 
+/// # Panics
+/// Panics if environment variables are missing, the host cannot be prepared,
+/// or the system clock is before Unix epoch.
+#[allow(clippy::too_many_lines, reason = "comprehensive integration test helper")]
 pub async fn child(
     owner: &str,
     prepare: impl Fn(&Path, &str, SocketAddr) -> std::io::Result<Option<IndependentSetupHost>>,

@@ -1100,11 +1100,11 @@ mod observation_tests;
 mod tests {
     use std::{
         collections::HashMap,
-        sync::{Arc, Mutex},
+        sync::Mutex,
     };
 
     use of_model::idp::contract::{
-        application_registration::ApplicationRegistration, client_profile::ClientProfile,
+        application_registration::ApplicationRegistration,
         grant_type::GrantType, response_type::ResponseType,
     };
 
@@ -1264,7 +1264,7 @@ mod tests {
                 .await
                 .expect("metadata remains readable")
                 .expect("client metadata exists");
-            assert!(client.client_secret_hash.is_empty());
+            assert_eq!(client.client_secret_hash, "");
             assert!(
                 !verify_password("local-secret", &client.client_secret_hash)
                     .expect("missing local verifier denies")
@@ -1498,15 +1498,15 @@ mod tests {
             if let Some(secret) = secret {
                 assert_ne!(client.client_secret_hash, secret);
                 assert!(
-                    crate::util::verify_password(secret, &client.client_secret_hash)
+                    verify_password(secret, &client.client_secret_hash)
                         .expect("stored verifier is valid")
                 );
                 assert!(
-                    !crate::util::verify_password("wrong-secret", &client.client_secret_hash)
+                    !verify_password("wrong-secret", &client.client_secret_hash)
                         .expect("stored verifier is valid")
                 );
             } else {
-                assert!(client.client_secret_hash.is_empty());
+                assert_eq!(client.client_secret_hash, "");
             }
             let response: ClientRegistration = client.clone().into();
             assert_eq!(response.client_secret, None);

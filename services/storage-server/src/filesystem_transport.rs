@@ -1,6 +1,8 @@
+#![allow(clippy::manual_let_else, reason = "match for destructuring with error handling")]
+#![allow(clippy::option_if_let_else, reason = "explicit if-else for clarity")]
+#![allow(clippy::cast_possible_truncation, reason = "frame length fits in u32 for protocol")]
 use std::{
     collections::BTreeMap,
-    future::Future,
     io::{Error, ErrorKind},
     pin::Pin,
     sync::{

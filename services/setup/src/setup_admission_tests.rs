@@ -1,12 +1,17 @@
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
+#![allow(clippy::significant_drop_tightening, reason = "test code with intentional lock scope")]
+#![allow(clippy::significant_drop_in_scrutinee, reason = "test code with intentional lock scope")]
 use std::{
     fs,
+    io::ErrorKind,
     os::unix::fs::PermissionsExt,
     sync::{Arc, Mutex},
 };
 
 use axum::{
     Router,
-    body::Body,
+    body::{Body, to_bytes},
     http::{Request, StatusCode},
     middleware,
     routing::post,
@@ -17,6 +22,7 @@ use crate::setup_admission::SetupAdmission;
 use crate::setup_admission::SetupAdmissionError;
 use crate::setup_admission::SetupAdmissionHistory;
 use crate::setup_admission::setup_admission_middleware;
+use rustix::process::geteuid;
 
 fn fixture() -> (
     tempfile::TempDir,
@@ -530,11 +536,11 @@ fn missing_corrupt_and_unsafe_retained_state_is_not_repaired() {
         });
         let error = SetupAdmission::open(&root).expect_err(damage);
         if matches!(damage, "missing-state" | "missing-lock") {
-            assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{damage}");
+            assert_eq!(error.kind(), ErrorKind::NotFound, "{damage}");
         } else if damage == "directory" {
-            assert_eq!(error.kind(), std::io::ErrorKind::IsADirectory);
+            assert_eq!(error.kind(), ErrorKind::IsADirectory);
         } else if damage != "symlink" {
-            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{damage}");
+            assert_eq!(error.kind(), ErrorKind::InvalidData, "{damage}");
         }
         assert_eq!(
             before,
@@ -590,7 +596,7 @@ fn incomplete_existing_root_and_unsafe_parents_never_generate() {
 #[test]
 fn failed_durable_write_poisoning_does_not_authorize_mutation() {
     // Root bypasses Unix DAC; this fault is meaningful only for an unprivileged host.
-    if rustix::process::geteuid().is_root() {
+    if geteuid().is_root() {
         return;
     }
     let (_parent, root, admission, headers, _code) = fixture();
@@ -687,7 +693,7 @@ async fn setup_http_requires_explicit_exact_code() {
         let response = app.clone().oneshot(request).await.expect("response");
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert!(
-            axum::body::to_bytes(response.into_body(), 1024)
+            to_bytes(response.into_body(), 1024)
                 .await
                 .expect("body")
                 .is_empty()

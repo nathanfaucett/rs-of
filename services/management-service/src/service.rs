@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 
 use of_model::idp::contract::permission_evaluation::{INSTALLATION_POLICY_ID, IdentityAction};
 
@@ -378,11 +377,13 @@ mod tests {
     use crate::ofdb::DbRoleRepo;
 
     use crate::ofdb::up;
-
     #[tokio::test]
     async fn initial_administrator_has_every_installation_permission() {
+        use super::{APPLICATION_POLICY_ADMINISTRATION, INITIAL_ADMINISTRATOR_ACTIONS};
+        use crate::ofdb::provision_initial_administrator;
+        use of_model::idp::contract::permission_evaluation::{INSTALLATION_POLICY_ID, IdentityAction};
         use of_model::idp::contract::permission_evaluation::{
-            IdentityAction, IdentityResource, PermissionEvaluationRequest, PermissionSubject,
+            IdentityResource, PermissionEvaluationRequest, PermissionSubject,
             PermissionTarget,
         };
         let engine = ofdb_sql::Database::in_memory();
@@ -394,12 +395,12 @@ mod tests {
             DbRoleRepo::new(engine.client()),
         );
         let administrator = Id::now_v7();
-        let actions = &crate::INITIAL_ADMINISTRATOR_ACTIONS;
+        let actions = &INITIAL_ADMINISTRATOR_ACTIONS;
 
-        crate::provision_initial_administrator(&engine.client(), administrator, actions)
+        provision_initial_administrator(&engine.client(), administrator, actions)
             .await
             .expect("provision explicit administrator grants");
-        let scope = of_model::idp::contract::permission_evaluation::INSTALLATION_POLICY_ID;
+        let scope = INSTALLATION_POLICY_ID;
         let roles = service
             .list_user_roles(scope, administrator)
             .await
@@ -413,7 +414,7 @@ mod tests {
             .expect("list administrator grants");
         assert_eq!(
             grants.len(),
-            actions.len() + crate::service::APPLICATION_POLICY_ADMINISTRATION.len()
+            actions.len() + APPLICATION_POLICY_ADMINISTRATION.len()
         );
         for action in actions {
             assert!(
@@ -465,7 +466,7 @@ mod tests {
             .delete_permission_by_id(scope, permission.id)
             .await
             .expect("delete bootstrap permission");
-        crate::provision_initial_administrator(&engine.client(), administrator, actions)
+        provision_initial_administrator(&engine.client(), administrator, actions)
             .await
             .expect("exact setup retry");
         request.target = PermissionTarget::Installation {
@@ -481,6 +482,8 @@ mod tests {
 
     #[tokio::test]
     async fn user_creation_requires_an_explicit_installation_grant() {
+        use super::INITIAL_ADMINISTRATOR_ACTIONS;
+        use crate::ofdb::provision_initial_administrator;
         use of_model::idp::contract::permission_evaluation::{
             IdentityAction, IdentityResource, PermissionEvaluationRequest, PermissionSubject,
             PermissionTarget,
@@ -494,10 +497,10 @@ mod tests {
             DbRoleRepo::new(engine.client()),
         );
         let administrator = Id::now_v7();
-        crate::provision_initial_administrator(
+        provision_initial_administrator(
             &engine.client(),
             administrator,
-            &crate::INITIAL_ADMINISTRATOR_ACTIONS,
+            &INITIAL_ADMINISTRATOR_ACTIONS,
         )
         .await
         .expect("provision administrator");
@@ -525,7 +528,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines, reason = "complex integration test with multiple setup phases")]
     async fn initial_operator_policy_is_bound_to_management() {
+        use super::INITIAL_ADMINISTRATOR_ACTIONS;
+        use crate::ofdb::provision_initial_operator;
         use of_model::idp::contract::permission_evaluation::{
             IdentityAction, IdentityResource, PermissionEvaluationRequest, PermissionSubject,
             PermissionTarget,
@@ -537,12 +543,12 @@ mod tests {
         let management = Id::now_v7();
         let idp = Id::now_v7();
         for _ in 0..2 {
-            crate::ofdb::provision_initial_operator(&client, administrator, management)
+            provision_initial_operator(&client, administrator, management)
                 .await
                 .expect("provision or retry Management grants");
         }
         assert!(
-            crate::ofdb::provision_initial_operator(&client, administrator, idp)
+            provision_initial_operator(&client, administrator, idp)
                 .await
                 .is_err()
         );
@@ -561,7 +567,7 @@ mod tests {
             .list_role_permissions(management, roles[0].id)
             .await
             .expect("list Management grants");
-        for action in crate::INITIAL_ADMINISTRATOR_ACTIONS.iter().copied().chain([
+        for action in INITIAL_ADMINISTRATOR_ACTIONS.iter().copied().chain([
             IdentityAction::StorageCatalogRead,
             IdentityAction::StorageSelectionManage,
             IdentityAction::ClientsRead,
@@ -648,7 +654,7 @@ mod tests {
             .await
             .expect("revoke Storage Selection permission");
         for _ in 0..2 {
-            crate::ofdb::provision_initial_operator(&client, administrator, management)
+            provision_initial_operator(&client, administrator, management)
                 .await
                 .expect("setup retry does not restore revoked policy");
         }
@@ -675,6 +681,8 @@ mod tests {
 
     #[tokio::test]
     async fn previous_administrator_inventory_is_rejected_without_policy_changes() {
+        use super::INITIAL_ADMINISTRATOR_ACTIONS;
+        use crate::ofdb::provision_initial_administrator;
         use of_model::idp::contract::permission_evaluation::{
             INSTALLATION_POLICY_ID, IdentityAction,
         };
@@ -686,12 +694,12 @@ mod tests {
             DbRoleRepo::new(engine.client()),
         );
         let administrator = Id::now_v7();
-        let previous: Vec<_> = crate::INITIAL_ADMINISTRATOR_ACTIONS
+        let previous: Vec<_> = INITIAL_ADMINISTRATOR_ACTIONS
             .iter()
             .copied()
             .filter(|action| *action != IdentityAction::UsersCreate)
             .collect();
-        crate::provision_initial_administrator(&client, administrator, &previous)
+        provision_initial_administrator(&client, administrator, &previous)
             .await
             .expect("provision previous policy");
         let roles = service
@@ -715,10 +723,10 @@ mod tests {
                 .expect("list previous Role grants"),
         );
 
-        crate::provision_initial_administrator(
+        provision_initial_administrator(
             &client,
             administrator,
-            &crate::INITIAL_ADMINISTRATOR_ACTIONS,
+            &INITIAL_ADMINISTRATOR_ACTIONS,
         )
         .await
         .expect_err("previous administrator receipt must be rejected");
@@ -745,6 +753,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines, reason = "complex integration test with multiple scenarios")]
     async fn stale_peer_cannot_restore_deleted_policy_or_grants() {
         for delete_role in [true, false] {
             let left = ofdb_sql::Database::in_memory();
@@ -843,12 +852,12 @@ mod tests {
             };
             reconcile(&left, &right).await;
             for owner in [&a, &b] {
-                assert!(
+                assert_eq!(
                     owner
                         .list_role_permissions(app, new_role)
                         .await
-                        .expect("list replacement grants")
-                        .is_empty()
+                        .expect("list replacement grants"),
+                    Vec::new()
                 );
                 assert!(
                     !owner
@@ -998,19 +1007,19 @@ mod tests {
                 .expect("insert cross-application reference");
         }
 
-        assert!(
+        assert_eq!(
             service
                 .list_user_roles(permission_application, user)
                 .await
-                .expect("list scoped roles")
-                .is_empty()
+                .expect("list scoped roles"),
+            Vec::new()
         );
-        assert!(
+        assert_eq!(
             service
                 .list_user_roles_across_applications(user)
                 .await
-                .expect("list roles across applications")
-                .is_empty()
+                .expect("list roles across applications"),
+            Vec::new()
         );
         assert!(
             !service

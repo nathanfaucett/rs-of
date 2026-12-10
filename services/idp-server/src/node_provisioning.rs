@@ -1,6 +1,10 @@
 use std::{
+    path::Path,
+    env,
     fs,
     io::{self, Write},
+    process,
+    thread,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
@@ -59,7 +63,7 @@ struct SetupOperation {
 
 impl SetupOperation {
     fn new(file: fs::File, operation: &'static str) -> Self {
-        let diagnostic_identity = std::env::var_os("OF_SETUP_SECRET_LOCK_DIAGNOSTIC")
+        let diagnostic_identity = env::var_os("OF_SETUP_SECRET_LOCK_DIAGNOSTIC")
             .map(|_| setup_operation_identity(&file));
         if let Some(identity) = &diagnostic_identity {
             trace_setup_operation("acquired", operation, identity);
@@ -88,10 +92,10 @@ impl Drop for SetupOperation {
 fn trace_setup_operation(phase: &str, operation: &str, detail: &str) {
     let line = format!(
         "seam=setup_secret_operation phase={phase} operation={operation} pid={} thread={:?} {detail}\n",
-        std::process::id(),
-        std::thread::current().id(),
+        process::id(),
+        thread::current().id(),
     );
-    let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    let _ = io::stderr().lock().write_all(line.as_bytes());
 }
 
 fn setup_operation_identity(file: &fs::File) -> String {
@@ -142,7 +146,7 @@ fn trace_setup_operation_holder(file: &fs::File, operation: &str) {
                 }
                 let fd = entry.file_name();
                 if let Ok(info) =
-                    fs::read_to_string(std::path::Path::new("/proc/self/fdinfo").join(&fd))
+                    fs::read_to_string(Path::new("/proc/self/fdinfo").join(&fd))
                 {
                     trace_setup_operation(
                         "matching_fd",
@@ -182,11 +186,11 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
-        }
+        };
         let file = options.open(path)?;
         if let Err(error) = file.try_lock() {
             if matches!(&error, fs::TryLockError::WouldBlock)
-                && std::env::var_os("OF_SETUP_SECRET_LOCK_DIAGNOSTIC").is_some()
+                && env::var_os("OF_SETUP_SECRET_LOCK_DIAGNOSTIC").is_some()
             {
                 trace_setup_operation("contended", operation, &setup_operation_identity(&file));
                 trace_setup_operation_holder(&file, operation);
@@ -202,6 +206,11 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         Ok(SetupOperation::new(file, operation))
     }
 
+    /// Ensures the initial user root is established.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the user is invalid, conflicts with inventory, or root verification fails.
     pub async fn ensure_initial_user_root(&self, user: Id) -> io::Result<()> {
         let _operation = self.setup_operation("ensure_initial_user_root")?;
         if user.is_nil() {
@@ -258,6 +267,11 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             .await
     }
 
+    /// Ensures the client root is established.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the client root cannot be established.
     pub async fn ensure_client_root(&self, client_id: &str) -> io::Result<()> {
         let _operation = self.setup_operation("ensure_client_root")?;
         self.ensure_client_root_locked(client_id).await

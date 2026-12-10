@@ -1,3 +1,6 @@
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(clippy::needless_pass_by_value, reason = "test helper function signature")]
+#![allow(clippy::too_many_lines, reason = "comprehensive integration test")]
 use std::sync::Arc;
 
 use axum::{
@@ -223,7 +226,7 @@ async fn restriction_api_denies_without_installation_grant_and_preserves_device_
     )
     .await;
     assert_eq!(
-        result.err().expect("requires Installation grant").error,
+        result.expect_err("requires Installation grant").error,
         ErrorCode::AccessDenied
     );
     assert!(

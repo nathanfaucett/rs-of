@@ -54,53 +54,6 @@ impl Default for OAuth2Config {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[cfg(not(feature = "std"))]
-    use alloc::format;
-
-    use crate::oauth2::config::OAuth2Config;
-    #[test]
-    fn metadata_uses_public_endpoints_without_changing_canonical_issuer() {
-        let issuer = "https://canonical-idp.example/idp/";
-        let config = OAuth2Config {
-            issuer: issuer.into(),
-            ..Default::default()
-        };
-        for base in [
-            "https://unified.localhost:1355/lidp",
-            "https://unified.localhost:1355/lidp/",
-        ] {
-            let metadata = config.to_metadata(base);
-            assert_eq!(metadata.issuer, issuer);
-            for (endpoint, path) in [
-                (metadata.authorization_endpoint, "/oauth2/auth"),
-                (metadata.token_endpoint, "/oauth2/token"),
-                (metadata.jwks_uri, "/.well-known/jwks.json"),
-                (metadata.registration_endpoint, "/oauth2/register"),
-                (metadata.userinfo_endpoint, "/userinfo"),
-                (metadata.revocation_endpoint, "/oauth2/revoke"),
-            ] {
-                assert_eq!(
-                    endpoint.as_deref(),
-                    Some(format!("https://unified.localhost:1355/lidp{path}").as_str())
-                );
-            }
-        }
-        assert_eq!(config.issuer, issuer);
-    }
-
-    #[test]
-    fn rejects_retired_role_configuration() {
-        for role in ["replica", "authority", "primary"] {
-            assert!(
-                serde_json::from_value::<OAuth2Config>(serde_json::json!({"role": role})).is_err()
-            );
-        }
-        assert!(serde_json::from_str::<OAuth2Config>("{}").is_ok());
-    }
-}
-
 impl OAuth2Config {
     #[must_use]
     pub fn to_metadata(&self, endpoint_base: &str) -> AuthorizationServerMetadata {
@@ -156,5 +109,50 @@ impl OAuth2Config {
             dpop_signing_alg_values_supported: Vec::new(),
             require_pkce: self.require_pkce,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(not(feature = "std"))]
+    use alloc::format;
+
+    use crate::oauth2::config::OAuth2Config;
+    #[test]
+    fn metadata_uses_public_endpoints_without_changing_canonical_issuer() {
+        let issuer = "https://canonical-idp.example/idp/";
+        let config = OAuth2Config {
+            issuer: issuer.into(),
+            ..Default::default()
+        };
+        for base in [
+            "https://unified.localhost:1355/lidp",
+            "https://unified.localhost:1355/lidp/",
+        ] {
+            let metadata = config.to_metadata(base);
+            assert_eq!(metadata.issuer, issuer);
+            for (endpoint, path) in [
+                (metadata.authorization_endpoint, "/oauth2/auth"),
+                (metadata.token_endpoint, "/oauth2/token"),
+                (metadata.jwks_uri, "/.well-known/jwks.json"),
+                (metadata.registration_endpoint, "/oauth2/register"),
+                (metadata.userinfo_endpoint, "/userinfo"),
+                (metadata.revocation_endpoint, "/oauth2/revoke"),
+            ] {
+                assert_eq!(
+                    endpoint.as_deref(),
+                    Some(format!("https://unified.localhost:1355/lidp{path}").as_str())
+                );
+            }
+        }
+        assert_eq!(config.issuer, issuer);
+    }
+
+    #[test]
+    fn rejects_retired_role_configuration() {
+        for role in ["replica", "authority", "primary"] {
+            serde_json::from_value::<OAuth2Config>(serde_json::json!({"role": role})).unwrap_err();
+        }
+        serde_json::from_str::<OAuth2Config>("{}").unwrap();
     }
 }

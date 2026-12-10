@@ -377,6 +377,10 @@ mod remote {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(
+        clippy::large_futures,
+        reason = "test helper function creates a large future but is acceptable in test context"
+    )]
     async fn remote_concurrent_calls_apply_each_version_once() {
         let (client, _, shutdown, server) = start().await;
         concurrent_calls(&client).await;

@@ -3,6 +3,7 @@ use axum::{
     extract::{Path, State},
 };
 use management_service::service::ROLES_READ_PERMISSION;
+use of_model::id::Id;
 use of_model::idp::contract::error_response::ErrorResponse;
 use of_model::server::management::users::UserApplicationRoleResponse;
 
@@ -25,9 +26,9 @@ const USERS_READ_PERMISSION: &str = "users.read";
         ("authorization" = [])
     )
 )]
-pub(crate) async fn list_user_roles_across_applications(
+pub async fn list_user_roles_across_applications(
     State(state): State<RouterState>,
-    Path(user_id): Path<of_model::id::Id>,
+    Path(user_id): Path<Id>,
     authorization: ManagementAuthorization,
 ) -> Result<Json<Vec<UserApplicationRoleResponse>>, ErrorResponse> {
     if authorization.installation_policy_scope

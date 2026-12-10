@@ -228,7 +228,7 @@ impl Database {
     /// Returns an error if the database is missing, retired, or invalid.
     #[cfg(feature = "redb")]
     pub fn open_existing(path: impl AsRef<Path>) -> Result<Self, Error> {
-        Self::open_native(path.as_ref(), "ofdb-kv".into(), false)
+        Self::open_native(path.as_ref(), "ofdb-kv", false)
     }
 
     /// Opens a durable KV database with a specific table name.
@@ -239,10 +239,10 @@ impl Database {
     #[cfg(feature = "redb")]
     pub fn open_with_table(
         path: impl AsRef<Path>,
-        table: impl Into<String>,
+        table: impl AsRef<str>,
     ) -> Result<Self, Error> {
         let path = path.as_ref();
-        Self::open_native(path, table.into(), !path.exists())
+        Self::open_native(path, table.as_ref(), !path.exists())
     }
 
     #[cfg(feature = "redb")]
@@ -250,10 +250,10 @@ impl Database {
         clippy::map_err_ignore,
         reason = "an incompatible existing table has one stable schema error"
     )]
-    fn open_native(path: &Path, table: String, create: bool) -> Result<Self, Error> {
+    fn open_native(path: &Path, table: &str, create: bool) -> Result<Self, Error> {
         let db = open_unretired(path, create)
             .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
-        let definition = table_definition::<Bytes, Vec<u8>>(&table);
+        let definition = table_definition::<Bytes, Vec<u8>>(table);
         if create {
             let transaction = db
                 .begin_write()
@@ -277,7 +277,7 @@ impl Database {
                     message: "unsupported metadata store schema".into(),
                 })?;
         }
-        let tree = RedbByteBTree::new(Arc::new(db), table.clone());
+        let tree = RedbByteBTree::new(Arc::new(db), table.to_string());
         let store = KvStore::new(tree, uuid_timestamp);
         #[cfg(feature = "sync")]
         let changes = Some(store.change_signal().clone());
@@ -289,10 +289,11 @@ impl Database {
             #[cfg(feature = "sync")]
             changes,
             #[cfg(feature = "sync")]
-            storage_table: Some(table),
+            storage_table: Some(table.to_string()),
         })
     }
 
+    #[allow(clippy::implicit_clone, reason = "explicit conversion from &str to String")]
     pub(crate) async fn query_get(&self, key: &str) -> Result<Option<Value>, Error> {
         let now = current_time_millis();
         match &self.storage {

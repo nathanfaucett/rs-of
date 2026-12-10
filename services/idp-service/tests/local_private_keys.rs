@@ -1,4 +1,5 @@
 #![cfg(feature = "local-private-keys")]
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
 
 use bip32::DerivationPath;
 use idp_service::repo::{

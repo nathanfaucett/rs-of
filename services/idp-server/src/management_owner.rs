@@ -7,6 +7,11 @@ use crate::router::{
     middleware::authorization::authorize_bearer_any_principal, state::RouterState,
 };
 
+/// Authorizes a management bearer token and returns introspection data.
+///
+/// # Errors
+///
+/// Returns an error if the bearer token is invalid, rejected, or `IdP` validation is unavailable.
 pub async fn authorize_management_bearer(
     state: &RouterState,
     bearer: &str,

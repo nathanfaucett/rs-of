@@ -1,8 +1,11 @@
+#![allow(clippy::redundant_pub_crate, reason = "public API for middleware composition")]
+#![allow(clippy::absolute_paths, reason = "fully qualified paths in application permission")]
 use crate::router::{
     middleware::device_authorization::DeviceAuthorization, state::ManagementRouterService,
 };
 use of_model::idp::contract::{error_code::ErrorCode, error_response::ErrorResponse};
 
+#[allow(dead_code, reason = "reserved for future authorization checks")]
 pub(crate) async fn require_application_permission(
     management_service: &ManagementRouterService,
     authorization: &DeviceAuthorization,

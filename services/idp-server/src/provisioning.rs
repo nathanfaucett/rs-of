@@ -12,7 +12,7 @@ use idp_service::{
         DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo,
     },
     repo::{
-        ApplicationRepo, ClientRepo, KeyRepo, KeyService, PrivateKeyKeyringRepo, PrivateKeyRepo,
+        ApplicationRepo, ClientRepo, KeyService, PrivateKeyKeyringRepo, PrivateKeyRepo,
     },
 };
 use of_model::id::Id;

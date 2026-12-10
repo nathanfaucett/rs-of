@@ -323,7 +323,13 @@ pub async fn approve_enrollment(
     }
 }
 
-/// The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.
+/// Approves a Device pairing.
+///
+/// The Device-audience access token identifies the active User, who must have the
+/// Installation permission management.devices.enroll. Device checks that the
+/// accepting endpoint is still approved, then verifies the new endpoint signature.
+/// Approval does not grant Resource access.
+///
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn approve_pairing(
@@ -1039,7 +1045,12 @@ pub async fn request_pairing(
     }
 }
 
-/// Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.
+/// Create or replay one pending pairing in this Installation.
+///
+/// The new endpoint public key is the retry key. Only the original authenticated User,
+/// still authorized to enroll Devices, can replay it with the exact same accepting
+/// key, name and address. The accepting endpoint must still be approved.
+///
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn request_pairing_once(
@@ -1093,7 +1104,12 @@ pub async fn request_pairing_once(
     }
 }
 
-/// Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
+/// Revoke by Device record ID.
+///
+/// The Device-audience access token identifies the active User, who must have the
+/// Installation Management permission management.devices.revoke. This operation does
+/// not use an endpoint signature or erase existing copies.
+///
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn revoke_device(

@@ -991,15 +991,15 @@ use ofdb_sql::Database;
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{env, fs, sync::Arc};
 
-    use crate::ofdb::up;
+    use crate::{ofdb::up, util::verify_password};
 
     use super::*;
 
     #[tokio::test]
     async fn local_password_verifier_is_separate_durable_and_missing_verifier_denies() {
-        let path = std::env::temp_dir().join(format!("local-password-{}.redb", Id::now_v7()));
+        let path = env::temp_dir().join(format!("local-password-{}.redb", Id::now_v7()));
         let id;
         {
             let database = Arc::new(Database::open(&path).expect("open local identity"));
@@ -1013,7 +1013,7 @@ mod tests {
             repo.replace_user_password(id, "second-password")
                 .await
                 .expect("replace password atomically");
-        }
+        };
         {
             let database = Arc::new(Database::open(&path).expect("reopen identity offline"));
             let repo = DbUserRepo::new(database.client(), PasswordConfig::default());
@@ -1023,11 +1023,11 @@ mod tests {
                 .expect("read local password")
                 .expect("local verifier persisted");
             assert!(
-                crate::util::verify_password("second-password", &credential)
+                verify_password("second-password", &credential)
                     .expect("valid verifier")
             );
             assert!(
-                !crate::util::verify_password("first-password", &credential)
+                !verify_password("first-password", &credential)
                     .expect("valid verifier")
             );
             database
@@ -1044,8 +1044,8 @@ mod tests {
                     .expect("missing local verifier denies")
                     .is_none()
             );
-        }
-        std::fs::remove_file(path).expect("remove credential fixture");
+        };
+        fs::remove_file(path).expect("remove credential fixture");
     }
 
     #[tokio::test]

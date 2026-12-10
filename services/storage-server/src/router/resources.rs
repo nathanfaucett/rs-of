@@ -42,8 +42,9 @@ pub(super) mod kv;
 #[path = "sql.rs"]
 pub mod sql;
 
+#[allow(private_interfaces, reason = "ResourceState is internal to router module")]
 #[derive(Clone)]
-pub(super) struct ResourceState {
+pub struct ResourceState {
     pub router: RouterState,
     pub databases: Option<Arc<storage_service::database_runtime::DatabaseRuntime>>,
     pub file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,

@@ -3,6 +3,8 @@ use std::{
     io::{self, Read},
     path::{Component, Path, PathBuf},
 };
+use rustix::fs::OFlags;
+use rustix::process;
 
 pub(crate) fn require_unix_bootstrap() -> io::Result<()> {
     if cfg!(unix) {
@@ -15,6 +17,10 @@ pub(crate) fn require_unix_bootstrap() -> io::Result<()> {
     }
 }
 
+/// Get the absolute path.
+///
+/// # Errors
+/// Returns an error if the path cannot be made absolute.
 pub fn absolute(path: &Path) -> io::Result<PathBuf> {
     if path.as_os_str().is_empty()
         || path
@@ -28,6 +34,7 @@ pub fn absolute(path: &Path) -> io::Result<PathBuf> {
     let path = if path.is_absolute() {
         path.to_owned()
     } else {
+        #[allow(clippy::absolute_paths, reason = "std library reference")]
         std::env::current_dir()?.join(path)
     };
     let path: PathBuf = path
@@ -47,6 +54,10 @@ pub fn absolute(path: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Check if a path exists.
+///
+/// # Errors
+/// Returns an error if the path cannot be checked.
 pub fn present(path: &Path) -> io::Result<bool> {
     let path = absolute(path)?;
     match fs::symlink_metadata(path) {
@@ -56,6 +67,10 @@ pub fn present(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Require a path to be absent.
+///
+/// # Errors
+/// Returns an error if the path exists.
 pub fn require_absent(path: &Path) -> io::Result<()> {
     if present(path)? {
         Err(io::Error::other(
@@ -66,6 +81,10 @@ pub fn require_absent(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Create a private directory.
+///
+/// # Errors
+/// Returns an error if the directory cannot be created.
 pub fn create_private_directory(path: &Path, recursive: bool) -> io::Result<()> {
     require_unix_bootstrap()?;
     let path = absolute(path)?;
@@ -79,6 +98,10 @@ pub fn create_private_directory(path: &Path, recursive: bool) -> io::Result<()> 
     sync_ancestry(&path)
 }
 
+/// Sync the ancestry of a path.
+///
+/// # Errors
+/// Returns an error if the ancestry cannot be synced.
 pub fn sync_ancestry(path: &Path) -> io::Result<()> {
     for ancestor in absolute(path)?.ancestors() {
         File::open(ancestor)?.sync_all()?;
@@ -94,12 +117,17 @@ pub fn private_options(create_new: bool) -> OpenOptions {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(
-            rustix::fs::OFlags::NOFOLLOW.bits() as i32 | rustix::fs::OFlags::NONBLOCK.bits() as i32,
+            OFlags::NOFOLLOW.bits().cast_signed() | OFlags::NONBLOCK.bits().cast_signed(),
         )
     };
     options
 }
 
+/// Require a path to be private.
+///
+/// # Errors
+/// Returns an error if the path is not private.
+#[allow(clippy::absolute_paths, reason = "external crate reference")]
 pub fn require_private(path: &Path, directory: bool) -> io::Result<()> {
     require_unix_bootstrap()?;
     let path = absolute(path)?;
@@ -110,7 +138,7 @@ pub fn require_private(path: &Path, directory: bool) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if metadata.mode() & 0o077 != 0 || metadata.uid() != rustix::process::geteuid().as_raw() {
+        if metadata.mode() & 0o077 != 0 || metadata.uid() != process::geteuid().as_raw() {
             return Err(io::Error::other(
                 "retained setup material must be owner-only and euid-owned",
             ));
@@ -119,6 +147,10 @@ pub fn require_private(path: &Path, directory: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Read private data from a path.
+///
+/// # Errors
+/// Returns an error if the data cannot be read.
 pub fn read_private(path: &Path) -> io::Result<Vec<u8>> {
     require_private(path, false)?;
     let mut options = OpenOptions::new();
@@ -127,7 +159,7 @@ pub fn read_private(path: &Path) -> io::Result<Vec<u8>> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(
-            rustix::fs::OFlags::NOFOLLOW.bits() as i32 | rustix::fs::OFlags::NONBLOCK.bits() as i32,
+            OFlags::NOFOLLOW.bits().cast_signed() | OFlags::NONBLOCK.bits().cast_signed(),
         )
     };
     let mut file = options.open(path)?;
@@ -137,7 +169,7 @@ pub fn read_private(path: &Path) -> io::Result<Vec<u8>> {
         let metadata = file.metadata()?;
         if !metadata.is_file()
             || metadata.mode() & 0o077 != 0
-            || metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.uid() != process::geteuid().as_raw()
         {
             return Err(io::Error::other("invalid protected retained file"));
         }

@@ -31,6 +31,10 @@ pub struct SelectionListResponse {
 #[cfg_attr(feature = "utoipa", derive(utoipa::IntoParams))]
 #[cfg_attr(feature = "utoipa", into_params(parameter_in = Query))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "API field names follow domain terminology with _id suffix"
+)]
 pub struct SelectionQuery {
     #[cfg_attr(feature = "utoipa", param(value_type = String))]
     pub device_id: Id,

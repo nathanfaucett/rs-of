@@ -147,14 +147,13 @@ mod tests {
     };
     use of_model::id::Id;
     use of_model::idp::contract::client_profile::ClientProfile;
-    use of_model::idp::contract::grant_type::GrantType;
     use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 
     use super::*;
 
     #[test]
     fn dynamic_registration_rejects_client_credentials_grant() {
-        assert!(validate_dynamic_client_grants(&[GrantType::AuthorizationCode]).is_ok());
+        validate_dynamic_client_grants(&[GrantType::AuthorizationCode]).unwrap();
         assert!(validate_dynamic_client_grants(&[]).is_err());
         assert_eq!(
             validate_dynamic_client_grants(&[GrantType::ClientCredentials])
@@ -207,7 +206,7 @@ mod tests {
             actions: vec![StorageAuthorizationAction::Read],
         })];
 
-        assert!(validate_authorization_details(&details).is_ok());
+        validate_authorization_details(&details).unwrap();
     }
 
     #[test]

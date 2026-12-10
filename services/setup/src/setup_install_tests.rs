@@ -1,12 +1,20 @@
+#![allow(clippy::too_many_lines, reason = "comprehensive integration test")]
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
 use std::{
+    env,
     fs,
-    net::SocketAddr,
+    net::{SocketAddr, TcpListener},
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
     time::{Duration, Instant},
 };
-
+use tokio::{
+    net::TcpListener as TokioTcpListener,
+    task,
+    time::{timeout, sleep},
+};
 use rustix::process::{Pid, Signal, WaitOptions, kill_process, set_child_subreaper, waitpid};
 use tokio_util::sync::CancellationToken;
 
@@ -60,7 +68,7 @@ wait
     .expect("hanging installer with owned descendant");
     fs::set_permissions(commands.join("trust"), fs::Permissions::from_mode(0o700))
         .expect("test executable");
-    let mut child = Command::new(std::env::current_exe().expect("test executable"))
+    let mut child = Command::new(env::current_exe().expect("test executable"))
         .args([
             "--exact",
             "setup_install_tests::installation_child",
@@ -82,13 +90,13 @@ wait
         if Instant::now() >= deadline {
             cleanup_scripts(root.path());
             let _ = kill_process(
-                Pid::from_raw(child.id() as i32).expect("child PID"),
+                Pid::from_raw(child.id().cast_signed()).expect("child PID"),
                 Signal::KILL,
             );
             child.wait().expect("reap bounded fixture");
             panic!("installation child exceeded existing 30-second fixture bound");
         }
-        std::thread::sleep(Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(20));
     };
     cleanup_scripts(root.path());
     assert!(status.success(), "installation cancellation fixture");
@@ -111,14 +119,14 @@ fn prepare(root: &Path, address: SocketAddr) -> IndependentSetupHost {
 #[ignore = "parent supplies hanging PATH fixture; never runs real trust installation"]
 async fn installation_child() {
     set_child_subreaper(Pid::from_raw(1)).expect("isolated child reaps its fixture descendants");
-    let root = PathBuf::from(std::env::var_os("INSTALL_TEST_ROOT").expect("isolated root"));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve port");
+    let root = PathBuf::from(env::var_os("INSTALL_TEST_ROOT").expect("isolated root"));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("reserve port");
     let address = listener.local_addr().expect("address");
     drop(listener);
     let host = prepare(&root, address);
     let state = fs::read(host.admission_path()).expect("retained admission");
     let ca = fs::read(host.tls().ca_path()).expect("retained CA");
-    let mode = std::env::var("INSTALL_TEST_MODE").expect("fixture mode");
+    let mode = env::var("INSTALL_TEST_MODE").expect("fixture mode");
     let cancellation = CancellationToken::new();
     let mut serving = Some(Box::pin(host.serve(cancellation.clone())));
     let server = if mode == "drop" {
@@ -126,9 +134,9 @@ async fn installation_child() {
     } else {
         Some(tokio::spawn(serving.take().expect("serving future")))
     };
-    let started = tokio::time::timeout(Duration::from_secs(5), async {
+    let started = timeout(Duration::from_secs(5), async {
         while pid(&root, "leader").is_none() || pid(&root, "descendant").is_none() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            sleep(Duration::from_millis(20)).await;
         }
     });
     if mode == "drop" {
@@ -160,7 +168,7 @@ async fn installation_child() {
         } else {
             cancellation.cancel();
         }
-        let stopped = tokio::time::timeout(Duration::from_secs(5), server).await;
+        let stopped = timeout(Duration::from_secs(5), server).await;
         if stopped.is_err() {
             cleanup_scripts(&root);
         }
@@ -180,7 +188,7 @@ async fn installation_child() {
     );
     let leader = pid(&root, "leader").expect("recorded leader");
     let descendant = pid(&root, "descendant").expect("recorded descendant");
-    let reopened = tokio::time::timeout(Duration::from_secs(5), async {
+    let reopened = timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(Some(host)) = IndependentSetupHost::prepare(
                 "idp",
@@ -203,7 +211,7 @@ async fn installation_child() {
                 );
                 break host;
             }
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
     })
     .await;
@@ -212,11 +220,11 @@ async fn installation_child() {
     }
     let reopened = reopened.expect("cleanup releases retained host/admission guards");
     let descendant = pid(&root, "descendant").expect("recorded descendant");
-    tokio::time::timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(5), async {
         loop {
             match waitpid(Some(descendant), WaitOptions::NOHANG) {
                 Ok(Some(_)) | Err(rustix::io::Errno::CHILD) => break,
-                Ok(None) | Err(rustix::io::Errno::INTR) => tokio::task::yield_now().await,
+                Ok(None) | Err(rustix::io::Errno::INTR) => task::yield_now().await,
                 Err(error) => panic!("fixture descendant reap failed: {error}"),
             }
         }
@@ -228,7 +236,7 @@ async fn installation_child() {
         !Path::new(&format!("/proc/{}", leader.as_raw_pid())).exists(),
         "worker reaps its direct child"
     );
-    let listener = tokio::net::TcpListener::bind(address)
+    let listener = TokioTcpListener::bind(address)
         .await
         .expect("listener released");
     drop(listener);

@@ -1910,7 +1910,7 @@ mod tests {
         assert_eq!(changes[0].deps(), heads.as_slice());
 
         delta[4] ^= 1;
-        assert!(AutomergeRowCodec::native_changes(&delta).is_err());
+        AutomergeRowCodec::native_changes(&delta).unwrap_err();
     }
 
     #[test]

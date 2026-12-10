@@ -73,7 +73,7 @@ apple-native-keyring-store = { version = "1.0", default-features = false, featur
 
 # Android-only dependency
 [target.'cfg(target_os = "android")'.dependencies]
-android-native-keyring-store = { version = "1.0", default-features = false, features = [
+android-native-keyring-store = { version = "2.0", default-features = false, features = [
 ], optional = true }
 
 [lints]

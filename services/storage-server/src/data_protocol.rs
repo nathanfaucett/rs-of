@@ -1,3 +1,7 @@
+#![allow(clippy::redundant_pub_crate, reason = "public constants for protocol identification")]
+#![allow(clippy::absolute_paths, reason = "fully qualified internal paths")]
+#![allow(clippy::return_self_not_must_use, reason = "builder pattern returns Self")]
+#![allow(clippy::renamed_function_params, reason = "trait impl parameter names differ from default")]
 use std::{io, pin::Pin, sync::Arc};
 
 use iroh::{
@@ -112,7 +116,7 @@ impl ProtocolHandler for DataProtocolHandler {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::time::Duration;
 
     use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets};
     use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
@@ -120,12 +124,8 @@ mod tests {
         database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
     };
 
+    use crate::local_replication_authorizer::LocalReplicationAuthorizer;
     use super::*;
-    use crate::{
-        database_protocol::DatabaseProtocolHandler,
-        local_replication_authorizer::LocalReplicationAuthorizer,
-        storage_protocol::StorageProtocolHandler,
-    };
 
     #[tokio::test]
     async fn stalled_handshake_does_not_block_other_streams_and_shutdown_cleans_tasks() {
@@ -175,12 +175,12 @@ mod tests {
         let replica_root = root.join("replicas");
         std::fs::create_dir_all(&replica_root).expect("test Replica root");
         let databases = Arc::new(
-            DatabaseRuntime::new(root.join("databases"), replica_root.clone()).expect("open DB"),
+            DatabaseRuntime::new(&root.join("databases"), &replica_root).expect("open DB"),
         );
         let file_systems = Arc::new(
             ScopedFileSystemRuntime::<iroh::EndpointId>::new(
                 root.join("filesystems"),
-                replica_root,
+                &replica_root,
                 server.endpoint().id(),
             )
             .expect("open filesystems"),

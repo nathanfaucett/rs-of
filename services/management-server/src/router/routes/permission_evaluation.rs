@@ -3,6 +3,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, header::AUTHORIZATION},
 };
+use management_service::service::MANAGEMENT_APPLICATION_URI;
 use of_model::contract::{principal_type::PrincipalType, standard_claims::StandardClaims};
 use of_model::id::Id;
 use of_model::idp::contract::error_code::ErrorCode;
@@ -27,7 +28,7 @@ use crate::router::state::RouterState;
     ),
     security(("authorization" = []))
 )]
-pub(crate) async fn evaluate_permission(
+pub async fn evaluate_permission(
     State(state): State<RouterState>,
     headers: HeaderMap,
     Json(request): Json<PermissionEvaluationRequest>,
@@ -61,7 +62,7 @@ pub(crate) async fn evaluate_permission(
         .management_service
         .evaluate_permission(&request)
         .await
-        .map_err(|_| ErrorResponse::new(ErrorCode::TemporarilyUnavailable))?;
+        .map_err(|_err| ErrorResponse::new(ErrorCode::TemporarilyUnavailable))?;
     log::info!(
         "permission decision: request={} caller={} client={} actor={} action={} target={:?} allowed={}",
         request.request_id,
@@ -85,12 +86,12 @@ fn bind_actor(
     evaluator_client_id: Option<&str>,
     request: &PermissionEvaluationRequest,
 ) -> Result<PermissionAuditIdentity, ErrorResponse> {
-    let caller = claims.sub.parse::<Id>().map_err(|_| denied())?;
+    let caller = claims.sub.parse::<Id>().map_err(|_err| denied())?;
     let PermissionSubject::User { id } = request.subject;
     if caller.is_nil()
         || id.is_nil()
         || request.request_id.is_nil()
-        || claims.aud != management_service::service::MANAGEMENT_APPLICATION_URI
+        || claims.aud != MANAGEMENT_APPLICATION_URI
         || request.policy_namespace().is_none()
     {
         return Err(denied());
@@ -120,7 +121,7 @@ fn bind_actor(
     })
 }
 
-fn denied() -> ErrorResponse {
+const fn denied() -> ErrorResponse {
     ErrorResponse::new(ErrorCode::AccessDenied)
 }
 
@@ -138,6 +139,7 @@ mod tests {
     use of_model::idp::contract::permission_evaluation::PermissionEvaluationRequest;
     use of_model::idp::contract::permission_evaluation::PermissionSubject;
     use of_model::idp::contract::permission_evaluation::PermissionTarget;
+    use management_service::service::MANAGEMENT_APPLICATION_URI;
 
     #[test]
     fn actor_binding_requires_the_distinct_idp_relationship_or_the_same_user() {
@@ -161,7 +163,7 @@ mod tests {
             iat: 0,
             nbf: 0,
             iss: "issuer".into(),
-            aud: management_service::service::MANAGEMENT_APPLICATION_URI.into(),
+            aud: MANAGEMENT_APPLICATION_URI.into(),
             client_id: "idp-evaluator".into(),
             sub: Id::now_v7().to_string(),
             principal_type: PrincipalType::Client,
@@ -169,19 +171,19 @@ mod tests {
             authorization_details: None,
             scope: vec![MANAGEMENT_PERMISSION_EVALUATE_SCOPE.into()],
         };
-        assert!(bind_actor(&claims, app, None, &request).is_err());
-        assert!(bind_actor(&claims, app, Some("storage-client"), &request).is_err());
-        assert!(bind_actor(&claims, app, Some("idp-evaluator"), &request).is_ok());
+        bind_actor(&claims, app, None, &request).unwrap_err();
+        bind_actor(&claims, app, Some("storage-client"), &request).unwrap_err();
+        bind_actor(&claims, app, Some("idp-evaluator"), &request).unwrap();
         claims.principal_type = PrincipalType::User;
-        assert!(bind_actor(&claims, app, Some("idp-evaluator"), &request).is_err());
+        bind_actor(&claims, app, Some("idp-evaluator"), &request).unwrap_err();
         claims.sub = actor.to_string();
-        assert!(bind_actor(&claims, app, None, &request).is_ok());
-        assert!(bind_actor(&claims, Id::now_v7(), None, &request).is_err());
+        bind_actor(&claims, app, None, &request).unwrap();
+        bind_actor(&claims, Id::now_v7(), None, &request).unwrap_err();
         request.target = PermissionTarget::Installation {
             resource: IdentityResource::Client {
                 client_id: Some("client".into()),
             },
         };
-        assert!(bind_actor(&claims, app, None, &request).is_err());
+        bind_actor(&claims, app, None, &request).unwrap_err();
     }
 }

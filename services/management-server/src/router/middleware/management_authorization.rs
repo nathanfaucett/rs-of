@@ -1,3 +1,4 @@
+#![allow(clippy::absolute_paths, reason = "fully qualified paths in test fixtures")]
 use axum::extract::{FromRef, FromRequestParts};
 use http::{HeaderValue, header::AUTHORIZATION, request::Parts};
 use of_model::contract::standard_claims::StandardClaims;
@@ -17,7 +18,7 @@ pub struct ManagementAuthorization {
 }
 
 impl ManagementAuthorization {
-    pub fn new(subject: Id, application_id: Id) -> Self {
+    pub const fn new(subject: Id, application_id: Id) -> Self {
         Self {
             subject,
             application_id,
@@ -54,7 +55,7 @@ where
             let subject = claims
                 .sub
                 .parse::<Id>()
-                .map_err(|_| ErrorResponse::new(ErrorCode::NotAuthorized))?;
+                .map_err(|_err| ErrorResponse::new(ErrorCode::NotAuthorized))?;
             let mut authorization = Self::new(subject, application_id);
             authorization.installation_policy_scope = claims
                 .scope
@@ -68,9 +69,12 @@ where
     }
 }
 
+use of_model::contract::principal_type::PrincipalType;
+use management_service::service::MANAGEMENT_APPLICATION_URI;
+
 fn management_audience(claims: &StandardClaims) -> bool {
-    claims.principal_type == of_model::contract::principal_type::PrincipalType::User
-        && claims.aud == management_service::service::MANAGEMENT_APPLICATION_URI
+    claims.principal_type == PrincipalType::User
+        && claims.aud == MANAGEMENT_APPLICATION_URI
 }
 
 fn authorization_from_header(
@@ -100,8 +104,7 @@ fn authorization_from_header(
         }
         Err(e) => {
             log::warn!(
-                "invalid authorization header cannot be parsed as string: {}",
-                e
+                "invalid authorization header cannot be parsed as string: {e}"
             );
             Err(ErrorResponse::new(ErrorCode::NotAuthorized)
                 .with_description("invalid authorization header cannot be parsed as string"))

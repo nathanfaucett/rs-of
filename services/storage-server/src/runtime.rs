@@ -356,7 +356,7 @@ fn build_runtime_inner(
             Some(storage),
         ),
         None => (
-            DatabaseRuntime::new(data_dir.join("databases"), replica_root.to_owned())?,
+            DatabaseRuntime::new(&data_dir.join("databases"), &replica_root)?,
             None,
         ),
     };
@@ -366,12 +366,12 @@ fn build_runtime_inner(
             match shared_storage {
                 Some(storage) => ScopedFileSystemRuntime::with_shared(
                     storage.clone(),
-                    replica_root.to_owned(),
+                    &replica_root,
                     endpoint,
                 ),
                 None => ScopedFileSystemRuntime::new(
                     data_dir.join("filesystems"),
-                    replica_root.to_owned(),
+                    &replica_root,
                     endpoint,
                 ),
             }

@@ -1,5 +1,6 @@
 use std::{io, path::Path};
 
+use db::remote::RemoteDatabaseConfig;
 use of_model::config::environment::Environment;
 
 use idp_service::{oauth2::config::OAuth2Config, password_config::PasswordConfig};
@@ -15,7 +16,7 @@ pub struct AppConfig {
     #[serde(skip)]
     pub setup_http_client: Option<reqwest::Client>,
     pub data_dir: String,
-    pub identity_database: Option<db::remote::RemoteDatabaseConfig>,
+    pub identity_database: Option<RemoteDatabaseConfig>,
     pub oauth2: OAuth2Config,
     pub password: PasswordConfig,
     pub key_namespace: String,
@@ -23,7 +24,7 @@ pub struct AppConfig {
     pub log_level: String,
     pub ui_public_uri: String,
     pub api_public_uri: String,
-    /// Expected audience/resource for IdP service access tokens.
+    /// Expected audience/resource for `IdP` service access tokens.
     /// Defaults to `api_public_uri` when omitted; configurable as `LIDP_SERVICE_AUDIENCE`.
     pub service_audience: Option<String>,
     pub management_data_dir: Option<String>,
@@ -33,6 +34,11 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// Validates that required installation settings are present.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the issuer or key namespace is empty.
     pub fn validate_installation_settings(&self) -> io::Result<()> {
         if self.oauth2.issuer.trim().is_empty() || self.key_namespace.trim().is_empty() {
             return Err(io::Error::new(
@@ -43,6 +49,11 @@ impl AppConfig {
         Ok(())
     }
 
+    /// Validates that the service audience is configured.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the service audience (or fallback API public URI) is empty.
     pub fn validate_service_audience(&self) -> io::Result<()> {
         if self
             .service_audience
@@ -71,12 +82,12 @@ impl Default for AppConfig {
             password: PasswordConfig::default(),
             key_namespace: "lidp".to_string(),
             control_plane_uri: None,
+            log_level: "info".to_string(),
             ui_public_uri: "https://lidp.localhost:1355".to_string(),
             api_public_uri: "https://idp-api.localhost:1355".to_string(),
             service_audience: None,
             management_data_dir: None,
             management_permissions: None,
-            log_level: "info".to_string(),
             env: Environment::default(),
         }
     }

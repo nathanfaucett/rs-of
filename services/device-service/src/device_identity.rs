@@ -150,7 +150,7 @@ mod tests {
                 .await
                 .expect("bind test Iroh server");
 
-        assert!(identity_from_server(&server, SecretKey::generate()).is_err());
+        identity_from_server(&server, SecretKey::generate()).unwrap_err();
         server.endpoint().close().await;
     }
 

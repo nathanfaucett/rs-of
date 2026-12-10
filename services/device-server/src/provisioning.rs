@@ -1,3 +1,9 @@
+#![allow(clippy::missing_errors_doc, reason = "errors are propagated via Result")]
+#![allow(clippy::absolute_paths, reason = "fully qualified paths in provisioning")]
+#![allow(clippy::significant_drop_tightening, reason = "temporary with significant Drop in async block")]
+#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
+#![allow(clippy::redundant_pub_crate, reason = "public API for internal use")]
+#![allow(clippy::items_after_test_module, reason = "test module followed by implementation")]
 use std::{
     fs, io,
     path::{Component, Path},
@@ -193,7 +199,7 @@ mod tests {
             provision(Some(id)).await.expect("retry after retention"),
             id
         );
-        assert!(provision(Some(Id::now_v7())).await.is_err());
+        provision(Some(Id::now_v7())).await.unwrap_err();
     }
 
     #[test]
@@ -253,7 +259,7 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert_eq!(error.to_string(), "symlink ancestry is not allowed");
             fs::remove_file(linked).expect("remove symlink fixture");
-        }
+        };
         let parent_config = AppConfig {
             data_dir: root
                 .join("..")
@@ -292,7 +298,7 @@ mod tests {
                     .await
                     .expect("initialized Device schema")
             );
-        }
+        };
         config
             .require_provisioned_device()
             .expect("retained Device store");
@@ -306,7 +312,7 @@ mod tests {
                     .await
                     .expect("existing Device schema")
             );
-        }
+        };
         fs::remove_file(root.join("devices.redb")).expect("lose retained database");
         assert_eq!(
             config

@@ -15,6 +15,7 @@ use ofdb_sql::{Client, Database};
 const SCHEMA_SQL: &str = include_str!("database_catalog_schema.sql");
 
 use crate::persistence::{error, run};
+use db::ofdb::initialize;
 
 pub use of_model::storage::database_resource::{DatabaseId, DatabaseResource};
 
@@ -86,7 +87,7 @@ impl DatabaseCatalog {
     /// Returns an error if the retained catalog schema is incompatible.
     pub fn with_client(client: Client) -> io::Result<Self> {
         run(async {
-            db::ofdb::initialize(&client, SCHEMA_SQL)
+            initialize(&client, SCHEMA_SQL)
                 .await
                 .map_err(error)
         })?;
@@ -438,6 +439,22 @@ fn validate_subject(subject: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn creation_id(scope: &impl StorageNamespace, key: &str) -> io::Result<DatabaseId> {
+    if key.is_empty() || key.len() > 128 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid creation key",
+        ));
+    }
+    let identity = serde_json::to_vec(&[
+        "of:database:creation:v1",
+        scope.user_sub(),
+        &scope.application_id().to_string(),
+        key,
+    ])?;
+    Ok(DatabaseId::new_v5(&DatabaseId::NAMESPACE_URL, &identity))
+}
+
 #[cfg(test)]
 mod tests {
     use std::{env, fs, process};
@@ -643,20 +660,4 @@ mod tests {
         catalog.list(&scope).unwrap_err();
         fs::remove_dir_all(root).expect("test catalog is removed");
     }
-}
-
-fn creation_id(scope: &impl StorageNamespace, key: &str) -> io::Result<DatabaseId> {
-    if key.is_empty() || key.len() > 128 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid creation key",
-        ));
-    }
-    let identity = serde_json::to_vec(&[
-        "of:database:creation:v1",
-        scope.user_sub(),
-        &scope.application_id().to_string(),
-        key,
-    ])?;
-    Ok(DatabaseId::new_v5(&DatabaseId::NAMESPACE_URL, &identity))
 }

@@ -1,3 +1,4 @@
+#![allow(clippy::redundant_pub_crate, reason = "public API for router state")]
 use std::sync::Arc;
 
 use device_service::HostedControlPlane;
@@ -11,6 +12,7 @@ type DbRole = DbRoleRepo;
 
 pub(crate) type ManagementRouterService = ManagementService<DbPermission, DbRole>;
 
+#[allow(missing_debug_implementations, reason = "contains non-Debug fields")]
 #[derive(Clone)]
 pub struct RouterState {
     pub(crate) api_base_uri: String,

@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::absolute_paths, reason = "binary entry point uses fully qualified paths")]
 
 use std::{io, net::SocketAddr, path::PathBuf};
 

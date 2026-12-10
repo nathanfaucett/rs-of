@@ -7,6 +7,7 @@ use std::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::process::CommandExt;
 
+use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use rustix::process::{WaitId, WaitIdOptions, waitid};
@@ -25,6 +26,7 @@ struct State {
 
 impl Installation {
     fn state(&self) -> MutexGuard<'_, State> {
+        #[allow(clippy::absolute_paths, reason = "std library reference")]
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -49,11 +51,8 @@ impl Installation {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0);
-        let child = match command.spawn() {
-            Ok(child) => child,
-            Err(_) => return false,
-        };
-        let pid = Pid::from_raw(child.id() as i32)
+        let Ok(child) = command.spawn() else { return false };
+        let pid = Pid::from_raw(child.id().cast_signed())
             .expect("spawned installer has a positive platform PID");
         state.child = Some(pid);
         drop(state);
@@ -63,13 +62,15 @@ impl Installation {
             installation: self,
             finished: false,
         };
+
         let observed = loop {
             match waitid(
                 WaitId::Pid(pid),
                 WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
             ) {
                 Ok(Some(_)) => break true,
-                Ok(None) | Err(rustix::io::Errno::INTR) => continue,
+                Ok(None) => {},
+                Err(err) if err == Errno::INTR => {},
                 Err(_) => break false,
             }
         };

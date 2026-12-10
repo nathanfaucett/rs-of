@@ -12,12 +12,13 @@ use serde_json::Value;
 use crate::independent_setup::HostSettings;
 use crate::{
     IndependentCreateIntent, SetupAdmission, SetupScope,
+    independent_exchange::random_capability,
     setup_files::{
         absolute, present, private_options, read_private, require_private, sync_ancestry,
     },
 };
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
 struct Journal {
     version: u8,
@@ -31,7 +32,7 @@ struct Journal {
     phase: Phase,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "kebab-case")]
 enum Phase {
     Secrets,
@@ -42,6 +43,7 @@ enum Phase {
 
 /// Stopped, owner-local host device only. No HTTP reset capability is exposed.
 /// Keep this guard alive through provider cleanup and local data removal.
+#[derive(Debug)]
 pub struct IndependentReset {
     journal: Journal,
     directory: PathBuf,
@@ -51,6 +53,10 @@ pub struct IndependentReset {
 }
 
 impl IndependentReset {
+    /// Open an independent reset.
+    ///
+    /// # Errors
+    /// Returns an error if the reset cannot be opened.
     pub fn open(owner: &str, domain: &Path, remove_os_trust: bool) -> io::Result<Self> {
         if !remove_os_trust {
             return Err(io::Error::other(
@@ -119,7 +125,7 @@ impl IndependentReset {
                         "reset inventory changed while acquiring stopped-worker lock",
                     ));
                 }
-                if !cleanup && Self::capture(owner, &domain, &directory, &journal.phase)? != journal
+                if !cleanup && Self::capture(owner, &domain, &directory, journal.phase)? != journal
                 {
                     return Err(io::Error::other(
                         "retained setup changed since reset was requested",
@@ -127,7 +133,7 @@ impl IndependentReset {
                 }
                 journal
             }
-            None => Self::capture(owner, &domain, &directory, &Phase::Secrets)?,
+            None => Self::capture(owner, &domain, &directory, Phase::Secrets)?,
         };
         let reset = Self {
             journal,
@@ -142,7 +148,7 @@ impl IndependentReset {
         Ok(reset)
     }
 
-    fn capture(owner: &str, domain: &Path, directory: &Path, phase: &Phase) -> io::Result<Journal> {
+    fn capture(owner: &str, domain: &Path, directory: &Path, phase: Phase) -> io::Result<Journal> {
         let host: Value = serde_json::from_slice(&read_private(&directory.join("host.json"))?)?;
         let settings: HostSettings = serde_json::from_value(host.clone())?;
         if host["version"] != 1
@@ -196,14 +202,14 @@ impl IndependentReset {
             } else {
                 ca_fingerprint(&directory.join("tls"))?
             },
-            phase: *phase,
+            phase,
         })
     }
 
     fn save(&self) -> io::Result<()> {
         let temporary = self.journal_path.with_extension(format!(
             "json.{}",
-            crate::independent_exchange::random_capability()?
+            random_capability()?
         ));
         let mut file = private_options(true).open(&temporary)?;
         file.write_all(&serde_json::to_vec(&self.journal)?)?;
@@ -216,6 +222,11 @@ impl IndependentReset {
         )
     }
 
+    /// Read a domain document.
+    ///
+    /// # Errors
+    /// Returns an error if the document cannot be read.
+    #[allow(clippy::absolute_paths, reason = "std library reference in pattern")]
     pub fn read_domain_document(&self, name: &str) -> io::Result<Value> {
         let mut components = Path::new(name).components();
         if !matches!(components.next(), Some(std::path::Component::Normal(_)))
@@ -247,6 +258,10 @@ impl IndependentReset {
     }
 
     /// The owner must delete and verify its exact protected inventory before advancing.
+    /// Remove secrets.
+    ///
+    /// # Errors
+    /// Returns an error if the secrets cannot be removed.
     pub fn secrets_removed(&mut self) -> io::Result<()> {
         if self.secrets_pending() {
             self.journal.phase = Phase::Trust;
@@ -256,6 +271,10 @@ impl IndependentReset {
     }
 
     /// Retain exact completion evidence until the caller durably acknowledges cleanup.
+    /// Finish the reset.
+    ///
+    /// # Errors
+    /// Returns an error if the finish operation fails.
     pub fn finish(self, acknowledge: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         self.finish_with(uninstall_local_ca, acknowledge)
     }
@@ -295,7 +314,7 @@ impl IndependentReset {
                     &self.journal.owner,
                     &self.journal.domain,
                     &self.directory,
-                    &Phase::Cleanup,
+                    Phase::Cleanup,
                 )? != self.journal
             {
                 return Err(io::Error::other(
@@ -332,16 +351,21 @@ fn ca_fingerprint(directory: &Path) -> io::Result<String> {
             "retained CA encodings disagree; preserve trust evidence",
         ));
     }
+    #[allow(clippy::absolute_paths, reason = "external crate reference")]
     let hash = rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256
         .tls13()
         .expect("TLS 1.3 suite")
         .common
         .hash_provider
         .hash(&der);
-    Ok(hash.as_ref().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hash.as_ref().iter().fold(String::new(), |mut s, b| { use std::fmt::Write; write!(s, "{b:02x}").unwrap(); s }))
 }
 
 /// Explicit local operation. Native authorization/elevation is delegated to platform tools.
+/// Uninstall the local CA.
+///
+/// # Errors
+/// Returns an error if the CA cannot be uninstalled.
 pub fn uninstall_local_ca(directory: &Path) -> io::Result<()> {
     uninstall_local_ca_with(directory, |command| {
         command
@@ -390,7 +414,7 @@ fn uninstall_local_ca_with(
             return Ok(());
         }
     }
-    #[allow(unreachable_code)]
+    #[allow(unreachable_code, reason = "platform-specific branches cover all supported OSes")]
     Err(io::Error::other(
         "OS CA removal unavailable or denied; local TLS evidence retained",
     ))
@@ -657,16 +681,16 @@ mod tests {
         .expect("host");
         drop(host);
         let directory = domain.with_extension("setup-host");
-        assert!(IndependentReset::open("idp", &domain, true).is_err());
+        IndependentReset::open("idp", &domain, true).unwrap_err();
         let fence = directory.join("initialized.json");
         fs::write(&fence, b"true").expect("lost-worker fence fixture");
         fs::set_permissions(&fence, fs::Permissions::from_mode(0o600)).expect("private fence");
-        assert!(IndependentReset::open("storage", &domain, true).is_err());
+        IndependentReset::open("storage", &domain, true).unwrap_err();
         assert!(fence.exists());
         assert!(!directory.join("worker.json").exists());
         fs::remove_file(fence).expect("remove only injected fixture fence");
         fs::remove_dir_all(directory.join("setup-admission")).expect("inject admission loss");
-        assert!(IndependentReset::open("storage", &domain, true).is_err());
+        IndependentReset::open("storage", &domain, true).unwrap_err();
         assert!(
             !directory.join("setup-admission").exists(),
             "no implicit admission regeneration"
@@ -688,8 +712,8 @@ mod tests {
         )
         .expect("prepare")
         .expect("host");
-        assert!(IndependentReset::open("storage", &domain, false).is_err());
-        assert!(IndependentReset::open("storage", &domain, true).is_err());
+        IndependentReset::open("storage", &domain, false).unwrap_err();
+        IndependentReset::open("storage", &domain, true).unwrap_err();
         drop(host);
         let mut reset = IndependentReset::open("storage", &domain, true).expect("stopped reset");
         reset.secrets_removed().expect("no worker secrets");
@@ -711,7 +735,7 @@ mod tests {
         assert!(!domain.with_extension("setup-host").exists());
         assert!(!domain.with_extension("setup-reset.json").exists());
         fs::create_dir(&domain).expect("unrelated domain");
-        assert!(IndependentReset::open("storage", &domain, true).is_err());
+        IndependentReset::open("storage", &domain, true).unwrap_err();
         assert!(domain.exists());
     }
 }

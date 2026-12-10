@@ -1,3 +1,6 @@
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
+#![allow(clippy::assertions_on_result_states, reason = "test code uses assert for error checking")]
 use of_model::device::device::Device;
 use serde_json::json;
 
@@ -52,7 +55,7 @@ fn device_persistence_and_public_info_keep_their_wire_formats() {
     );
     let mut invalid = stored;
     invalid["state"] = json!(3);
-    assert!(serde_json::from_value::<Device>(invalid).is_err());
+    serde_json::from_value::<Device>(invalid).unwrap_err();
 }
 
 #[test]
@@ -138,12 +141,10 @@ async fn standard_pairing_requires_endpoint_proof_and_allows_revocation() {
     let proof = |key: &SecretKey| DevicePairingApprovalRequest {
         signature: URL_SAFE_NO_PAD.encode(key.sign(payload.as_bytes()).to_bytes()),
     };
-    assert!(
-        enrollment
-            .approve_pairing(pending.id, proof(&accepting))
-            .await
-            .is_err()
-    );
+    enrollment
+        .approve_pairing(pending.id, proof(&accepting))
+        .await
+        .unwrap_err();
     assert!(
         repo.find_approved_by_public_key(&endpoint)
             .await

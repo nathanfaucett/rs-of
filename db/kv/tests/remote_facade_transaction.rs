@@ -183,6 +183,10 @@ async fn remote_client_transaction_commits_and_rolls_back() {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "transaction is consumed by rollback() but clippy doesn't recognize the move"
+)]
 async fn remote_range_scan_respects_start_and_exclusive_end() {
     let database = Arc::new(Database::in_memory());
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -238,18 +242,20 @@ async fn remote_range_scan_respects_start_and_exclusive_end() {
         expected
     );
 
-    let mut transaction = client.transaction().await.expect("start transaction");
-    assert_eq!(
+    {
+        let mut transaction = client.transaction().await.expect("start transaction");
+        assert_eq!(
+            transaction
+                .scan("cat", "t")
+                .await
+                .expect("scan range in transaction"),
+            expected
+        );
         transaction
-            .scan("cat", "t")
+            .rollback()
             .await
-            .expect("scan range in transaction"),
-        expected
-    );
-    transaction
-        .rollback()
-        .await
-        .expect("roll back read-only transaction");
+            .expect("roll back read-only transaction");
+    };
 
     let _ = shutdown.send(());
     server.await.expect("join server task");

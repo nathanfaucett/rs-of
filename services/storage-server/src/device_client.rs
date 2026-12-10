@@ -1,3 +1,8 @@
+#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
+#![allow(clippy::absolute_paths, reason = "fully qualified external paths")]
+#![allow(clippy::must_use_candidate, reason = "builder pattern returns Self")]
+#![allow(clippy::return_self_not_must_use, reason = "builder pattern returns Self")]
+#![allow(clippy::missing_errors_doc, reason = "errors are propagated via Result")]
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex},
@@ -251,6 +256,7 @@ impl DeviceClient {
     }
 }
 
+#[allow(clippy::redundant_pub_crate, reason = "public enum for error classification")]
 #[derive(Clone, Copy)]
 pub(crate) enum DeviceIdentityFailure {
     NotFound,

@@ -10,6 +10,10 @@ pub enum SetupScope {
 }
 
 impl SetupScope {
+    /// Create a setup scope from owners.
+    ///
+    /// # Errors
+    /// Returns an error if the scope cannot be created.
     pub fn from_owners(owners: &[&str]) -> io::Result<Self> {
         for (index, owner) in owners.iter().enumerate() {
             if !["idp", "device", "storage"].contains(owner) || owners[..index].contains(owner) {

@@ -1,3 +1,7 @@
+#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
+#![allow(clippy::absolute_paths, reason = "fully qualified paths in device authorization")]
+#![allow(clippy::uninlined_format_args, reason = "simple error formatting")]
+#![allow(clippy::missing_const_for_fn, reason = "constructor for convenience")]
 use axum::extract::{FromRef, FromRequestParts};
 use http::{HeaderValue, header::AUTHORIZATION, request::Parts};
 use of_model::contract::standard_claims::StandardClaims;
@@ -11,6 +15,7 @@ pub const AUTHORIZATION_BEARER_PREFIX: &str = "Bearer ";
 
 pub struct DeviceAuthorization {
     pub subject: Id,
+    #[allow(dead_code, reason = "reserved for future authorization scope")]
     pub(crate) application_id: Id,
 }
 

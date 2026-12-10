@@ -1,3 +1,5 @@
+#![allow(clippy::redundant_pub_crate, reason = "public structs for database sessions")]
+#![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, Weak},
@@ -114,7 +116,7 @@ impl Drop for SessionPermit {
 #[cfg(test)]
 mod tests {
     use core::{
-        future::{Future, poll_fn},
+        future::poll_fn,
         task::Poll,
     };
 

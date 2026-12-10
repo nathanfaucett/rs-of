@@ -4,13 +4,15 @@ use axum::Router;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
+/// # Errors
+/// Returns an error if the listener address cannot be determined or the server fails to start.
 pub async fn serve_listener(
     router: Router,
     listener: TcpListener,
     cancellation_token: CancellationToken,
 ) -> io::Result<()> {
     let local_addr = listener.local_addr()?;
-    log::info!("listening on {}", local_addr);
+    log::info!("listening on {local_addr}");
 
     let serve_shutdown_signal = async move {
         cancellation_token.cancelled().await;
@@ -27,6 +29,8 @@ pub async fn serve_listener(
     Ok(())
 }
 
+/// # Errors
+/// Returns an error if the listener cannot bind to the address or the server fails to start.
 pub async fn serve(
     router: Router,
     addr: SocketAddr,

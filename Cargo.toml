@@ -139,6 +139,9 @@ perf = { level = "warn", priority = -1 }
 style = { level = "warn", priority = -1 }
 suspicious = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
+# Allow multiple crate versions due to transitive dependency conflicts (jni-sys, thiserror)
+# that are isolated in the dependency graph and don't cause runtime issues.
+multiple_crate_versions = "allow"
 
 # These lints are from the `restriction` lint group and prevent specific
 # constructs being used in code in order to drive up consistency,

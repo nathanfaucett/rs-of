@@ -46,9 +46,9 @@ postcard = { version = "1.1", default-features = false, features = [
 ], optional = true }
 
 # automerge
-automerge = { version = "0.10", default-features = false, features = [
+automerge = { version = "0.12", default-features = false, features = [
 ], optional = true }
-autosurgeon = { version = "0.12", default-features = false, features = [
+autosurgeon = { version = "0.14", default-features = false, features = [
     "uuid",
 ], optional = true }
 

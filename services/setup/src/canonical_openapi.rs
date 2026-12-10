@@ -2,9 +2,15 @@ use axum::{Json, Router, extract::State, routing::get};
 use reqwest::Url;
 use serde_json::Value;
 
-/// Loads a checked-in contract for a validated owner. A public origin gains its owner mount;
-/// a complete public base retains its path, independently of the local mount.
-/// Export remains derived from Rust route registrations, not these served artifacts.
+/// Loads a checked-in contract for a validated owner.
+///
+/// A public origin gains its owner mount; a complete public base retains its path,
+/// independently of the local mount. Export remains derived from Rust route
+/// registrations, not these served artifacts.
+///
+/// # Panics
+///
+/// Panics if `owner` is not one of "idp", "device", "management", or "storage".
 #[must_use]
 pub fn canonical_openapi(owner: &str, api_base_uri: &str, prefix: &str) -> Value {
     let source = match owner {
@@ -57,7 +63,7 @@ mod tests {
             ),
             ("https://node.example", "/", "https://node.example"),
         ] {
-            let document = crate::canonical_openapi::canonical_openapi("idp", base, prefix);
+            let document = super::canonical_openapi("idp", base, prefix);
             assert_eq!(document["servers"][0]["url"], expected);
         }
     }

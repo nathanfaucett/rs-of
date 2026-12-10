@@ -1,4 +1,6 @@
-use core::{fmt::Display, future::ready, mem::take, pin::Pin, slice::from_ref};
+use core::{
+    convert::Infallible, fmt::Display, future::ready, mem::take, pin::Pin, slice::from_ref,
+};
 
 use alloc::{
     boxed::Box,
@@ -1048,6 +1050,10 @@ where
 ///
 /// # Errors
 /// Returns an error if the check denies the commit, storage fails, or conflicts exhaust retries.
+#[allow(
+    clippy::future_not_send,
+    reason = "check closure is MaybeSend and only used in commit callback which is Send on native targets"
+)]
 pub async fn replace_initial_restore_tag_checked_for<K, R, Q>(
     engine: &Engine<K, R>,
     expected: Option<Vec<u8>>,
@@ -1152,7 +1158,7 @@ pub async fn publish_local_history_for<K, R, S, C, Q>(
     candidate: HistoryRevision,
     tag: Option<Vec<u8>>,
     check: Q,
-) -> Result<(), SyncError<core::convert::Infallible>>
+) -> Result<(), SyncError<Infallible>>
 where
     K: Kernel,
     R: SyncRowCodec<K::Transaction>,
@@ -1190,7 +1196,7 @@ enum Publication {
 }
 
 impl Publication {
-    fn revisions(&self) -> Option<(HistoryRevision, HistoryRevision)> {
+    const fn revisions(&self) -> Option<(HistoryRevision, HistoryRevision)> {
         match self {
             Self::Initial(_) => None,
             Self::Compare(spec) => Some((spec.expected, spec.candidate)),
@@ -1346,6 +1352,10 @@ where
     .await
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "complex transactional logic that is difficult to split cleanly"
+)]
 async fn publish_initial_history_with<K, R, S, C, Q, U, E>(
     engine: &Engine<K, R>,
     staged: &Engine<S, C>,

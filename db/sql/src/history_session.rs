@@ -2,6 +2,7 @@
 use core::convert::Infallible;
 use core::{fmt::Display, pin::Pin};
 
+
 #[cfg(not(feature = "std"))]
 use alloc::{
     boxed::Box,
@@ -13,10 +14,15 @@ use super::{Database, DatabaseBackend};
 #[cfg(feature = "redb")]
 use crate::database::native_error;
 use crate::error::from_engine;
+#[allow(unused_imports, reason = "used in test module")]
 use history::{
-    HistoryPublication, HistoryRevision, SessionConfig, SyncError, SyncResult, SyncRole,
+    HistoryPublication,
+    HistoryRevision,
+    SessionConfig, SyncError, SyncResult, SyncRole,
     SyncTransport,
 };
+#[allow(unused_imports, reason = "used in test module")]
+use std::io;
 use value::Value;
 #[inline(never)]
 fn sync_stage<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
@@ -26,7 +32,7 @@ fn sync_stage<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
 #[cfg(feature = "redb")]
 fn replica_stage_factory<R: Clone + Send + Sync + 'static>(
     resource: &engine_redb::NativeResource<R>,
-) -> std::io::Result<Option<history::FileSyncStageFactory>> {
+) -> io::Result<Option<history::FileSyncStageFactory>> {
     let Some(directory) = resource.dedicated_stage_directory()? else {
         return Ok(None);
     };
@@ -40,13 +46,13 @@ fn replica_stage_factory<R: Clone + Send + Sync + 'static>(
 #[cfg(feature = "redb")]
 fn native_stage_factory<R: Clone + Send + Sync + 'static>(
     resource: &engine_redb::NativeResource<R>,
-) -> std::io::Result<history::NativeSyncStageFactory> {
+) -> io::Result<history::NativeSyncStageFactory> {
     if let Some(namespace) = resource.shared_namespace() {
         return Ok(history::NativeSyncStageFactory::shared(namespace));
     }
     replica_stage_factory(resource)?
         .map(Into::into)
-        .ok_or_else(|| std::io::Error::other("missing dedicated Replica location"))
+        .ok_or_else(|| io::Error::other("missing dedicated Replica location"))
 }
 
 impl Database {

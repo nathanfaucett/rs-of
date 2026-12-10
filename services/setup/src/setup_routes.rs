@@ -25,6 +25,7 @@ struct SetupState {
     scope: SetupScope,
 }
 
+#[allow(clippy::absolute_paths, reason = "external crate reference in async block")]
 async fn healthy(state: Arc<SetupState>) -> bool {
     matches!(
         tokio::task::spawn_blocking(move || {
@@ -47,12 +48,16 @@ pub struct SetupStatus {
     pub(crate) owners: Vec<String>,
 }
 
+/// Get the setup origin.
+///
+/// # Errors
+/// Returns an error if the origin is invalid.
 pub fn setup_origin(value: &str) -> io::Result<HeaderValue> {
     if matches!(value, "tauri://localhost" | "http://tauri.localhost") {
         return HeaderValue::from_str(value).map_err(io::Error::other);
     }
     let url =
-        reqwest::Url::parse(value).map_err(|_| io::Error::other("setup UI origin is invalid"))?;
+        reqwest::Url::parse(value).map_err(|_foo| io::Error::other("setup UI origin is invalid"))?;
     if url.scheme() != "https"
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -66,7 +71,7 @@ pub fn setup_origin(value: &str) -> io::Result<HeaderValue> {
             "setup UI origin must be an exact HTTPS or packaged-native origin without credentials or path",
         ));
     }
-    HeaderValue::from_str(value).map_err(|_| io::Error::other("setup UI origin is invalid"))
+    HeaderValue::from_str(value).map_err(|_foo| io::Error::other("setup UI origin is invalid"))
 }
 
 /// Owner-relative routes; the composing host applies its prefix exactly once.
@@ -78,7 +83,7 @@ pub fn setup_router(
     scope: SetupScope,
 ) -> Router {
     let state = Arc::new(SetupState {
-        admission: admission.clone(),
+        admission: Arc::clone(&admission),
         absent_roots,
         scope,
     });

@@ -44,11 +44,11 @@ mod tests {
     use of_model::idp::contract::permission_evaluation::PermissionSubject;
     use of_model::idp::contract::permission_evaluation::PermissionTarget;
     use ofdb_sql::Database;
-    use std::sync::Arc;
+    use std::{env, fs, sync::Arc};
 
     #[tokio::test]
     async fn local_policy_survives_reopen_and_denies_wrong_actor_action_and_target() {
-        let path = std::env::temp_dir().join(format!("local-policy-{}.redb", Id::now_v7()));
+        let path = env::temp_dir().join(format!("local-policy-{}.redb", Id::now_v7()));
         let user = Id::now_v7();
         let mut request = PermissionEvaluationRequest {
             request_id: Id::now_v7(),
@@ -78,7 +78,7 @@ mod tests {
                     .evaluate(&request)
                     .await
                     .expect("local permission allows")
-            )
+            );
         };
         {
             let engine = Arc::new(Database::open(&path).expect("reopen offline policy"));
@@ -98,8 +98,8 @@ mod tests {
                     .evaluate(&request)
                     .await
                     .expect("wrong action/target denies")
-            )
+            );
         };
-        std::fs::remove_file(path).expect("remove policy fixture");
+        fs::remove_file(path).expect("remove policy fixture");
     }
 }

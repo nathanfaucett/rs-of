@@ -1,3 +1,6 @@
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(clippy::too_many_lines, reason = "comprehensive integration test")]
+#![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
 use std::{fs, path::Path};
 
 use crate::independent_setup::IndependentSetupHost;
@@ -100,7 +103,6 @@ async fn independent_normal_fallback_keeps_browser_cors_and_authentication() {
         .publish_serving(
             Router::new().route("/oauth2/token", post(|| async { StatusCode::UNAUTHORIZED })),
         )
-        .await
         .expect("normal router");
     for method in ["POST", "OPTIONS"] {
         let response = host
@@ -705,7 +707,6 @@ async fn owner_setup_surface_uses_the_owner_prefix_in_both_layouts() {
             }
             host.control()
                 .publish_serving(axum::Router::new())
-                .await
                 .expect("ordinary owner router");
             for (method, path) in [
                 ("GET", "/independent/setup/status"),

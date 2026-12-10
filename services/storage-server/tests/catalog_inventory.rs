@@ -90,7 +90,7 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
     .expect("Storage database catalog");
     let endpoint = iroh::SecretKey::generate().public();
     let file_systems =
-        ScopedFileSystemRuntime::with_shared(embedded.storage.clone(), replica_root, endpoint)
+        ScopedFileSystemRuntime::with_shared(embedded.storage.clone(), &replica_root, endpoint)
             .expect("Storage filesystem catalog");
     let selected = Namespace {
         user: administrator.to_string(),
@@ -403,7 +403,7 @@ async fn kv_catalog_routes_require_kv_audience_and_keep_sql_separate() {
     let replicas = root.join("replicas");
     fs::create_dir_all(&replicas).expect("Replica root");
     let databases =
-        Arc::new(DatabaseRuntime::new(root.join("control"), replicas).expect("Storage runtime"));
+        Arc::new(DatabaseRuntime::new(&root.join("control"), &replicas).expect("Storage runtime"));
     let user = Id::now_v7();
     let application = Id::now_v7();
     let scope = Namespace {

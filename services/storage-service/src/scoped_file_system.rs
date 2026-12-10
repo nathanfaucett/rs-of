@@ -95,7 +95,7 @@ where
     /// # Errors
     ///
     /// Returns an error if the catalog directory or Device Replica root is unavailable.
-    pub fn new(root: PathBuf, replica_root: PathBuf, local_peer: PeerId) -> io::Result<Self> {
+    pub fn new(root: PathBuf, replica_root: &Path, local_peer: PeerId) -> io::Result<Self> {
         Self::build(root, replica_root, local_peer, None)
     }
 
@@ -106,7 +106,7 @@ where
     /// Returns an error if the copy policy or Device Replica root is unavailable.
     pub fn with_shared(
         storage: KvSharedHost,
-        replica_root: PathBuf,
+        replica_root: &Path,
         local_peer: PeerId,
     ) -> io::Result<Self> {
         Self::build(PathBuf::new(), replica_root, local_peer, Some(storage))
@@ -114,21 +114,18 @@ where
 
     fn build(
         root: PathBuf,
-        replica_root: PathBuf,
+        replica_root: &Path,
         local_peer: PeerId,
         shared: Option<KvSharedHost>,
     ) -> io::Result<Self> {
-        let replica_root = ReplicaRoot::open(&replica_root)?;
-        let local_copies = match &shared {
-            Some(storage) => LocalCopyPolicy::with_store(
-                KvDatabase::open_shared(storage, "storage-filesystem-copy-policy")
-                    .map_err(error)?
-                    .client(),
-            ),
-            None => {
-                fs::create_dir_all(&root)?;
-                LocalCopyPolicy::new(root.join("filesystem-local-copies.json"))
-            }
+        let replica_root = ReplicaRoot::open(replica_root)?;
+        let local_copies = if let Some(storage) = &shared { LocalCopyPolicy::with_store(
+            KvDatabase::open_shared(storage, "storage-filesystem-copy-policy")
+                .map_err(error)?
+                .client(),
+        ) } else {
+            fs::create_dir_all(&root)?;
+            LocalCopyPolicy::new(root.join("filesystem-local-copies.json"))
         };
         Ok(Self {
             changes: watch::channel(()).0,
@@ -239,6 +236,10 @@ where
         clippy::future_not_send,
         reason = "Send is conditional on the caller's namespace type; preserve the public API"
     )]
+    /// Lists all registered filesystem resources for a scope.
+    ///
+    /// # Panics
+    /// Panics if the filesystem catalog lock is poisoned.
     pub async fn list_registered_resources<S: StorageNamespace + Sync>(
         &self,
         scope: &S,
@@ -253,27 +254,24 @@ where
         if let Some(catalog) = cached {
             return catalog.list().await.map_err(|error| error.to_string());
         }
-        let catalog = match &self.shared {
-            Some(storage) => {
-                let name = Self::namespace_name(&id);
-                let registry = KvDatabase::open_shared(storage, "storage-filesystem-namespaces")
-                    .map_err(|error| error.to_string())?
-                    .client();
-                let key = format!("namespace:{name}");
-                let registered = run(async { registry.get(&key).await.map_err(error) })
-                    .map_err(|error| error.to_string())?;
-                if registered.is_none() {
-                    return Ok(Vec::new());
-                }
-                FileSystemCatalog::open_shared(storage, &name)
+        let catalog = if let Some(storage) = &self.shared {
+            let name = Self::namespace_name(&id);
+            let registry = KvDatabase::open_shared(storage, "storage-filesystem-namespaces")
+                .map_err(|error| error.to_string())?
+                .client();
+            let key = format!("namespace:{name}");
+            let registered = run(async { registry.get(&key).await.map_err(error) })
+                .map_err(|error| error.to_string())?;
+            if registered.is_none() {
+                return Ok(Vec::new());
             }
-            None => {
-                let root = namespace_root(&self.root, &id);
-                if !root.join("catalog.redb").is_file() {
-                    return Ok(Vec::new());
-                }
-                FileSystemCatalog::open_metadata(root)
+            FileSystemCatalog::open_shared(storage, &name)
+        } else {
+            let root = namespace_root(&self.root, &id);
+            if !root.join("catalog.redb").is_file() {
+                return Ok(Vec::new());
             }
+            FileSystemCatalog::open_metadata(root)
         }
         .map_err(|error| error.to_string())?;
         catalog.list().await.map_err(|error| error.to_string())
@@ -1011,7 +1009,7 @@ mod tests {
     fn standalone(root: &Path) -> io::Result<ScopedFileSystemRuntime<u8>> {
         let replicas = root.join("replicas");
         fs::create_dir_all(&replicas)?;
-        ScopedFileSystemRuntime::new(root.join("control"), replicas, 1_u8)
+        ScopedFileSystemRuntime::new(root.join("control"), &replicas, 1_u8)
     }
 
     fn replica_directory(
@@ -1254,7 +1252,7 @@ mod tests {
             .await
             .expect("explicit control schema");
         let runtime =
-            ScopedFileSystemRuntime::with_shared(database.storage(), replica_root.clone(), 1_u8)
+            ScopedFileSystemRuntime::with_shared(database.storage(), &replica_root, 1_u8)
                 .expect("runtime");
         let resource = runtime
             .create_resource(&namespace, Some("Documents".into()))
@@ -1290,7 +1288,7 @@ mod tests {
         drop(database);
         let database = EmbeddedDatabase::open(&root).await.expect("restart host");
         let runtime =
-            ScopedFileSystemRuntime::with_shared(database.storage(), replica_root.clone(), 1_u8)
+            ScopedFileSystemRuntime::with_shared(database.storage(), &replica_root, 1_u8)
                 .expect("restart runtime");
         assert_eq!(
             runtime.list_resources(&namespace).await.expect("catalog"),

@@ -12,8 +12,8 @@ async fn shared_endpoint_identity_signs_without_an_idp_signer_or_database() {
         Server::bind_with_secret_key(presets::Minimal, secret.clone(), EndpointIdStore::default())
             .await
             .expect("bind shared endpoint");
-    assert!(device_identity_from_server(&server, SecretKey::generate()).is_err());
-    assert!(DeviceIdentity::new(server.endpoint().clone(), SecretKey::generate()).is_err());
+    device_identity_from_server(&server, SecretKey::generate()).unwrap_err();
+    DeviceIdentity::new(server.endpoint().clone(), SecretKey::generate()).unwrap_err();
     let identity = device_identity_from_server(&server, secret).expect("exact endpoint key");
     assert_eq!(identity.endpoint_id(), server.endpoint().id());
     assert_eq!(identity.endpoint().id(), server.endpoint().id());

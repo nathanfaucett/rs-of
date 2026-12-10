@@ -1,3 +1,5 @@
+#![allow(clippy::missing_errors_doc, reason = "errors are propagated via Result")]
+#![allow(clippy::absolute_paths, reason = "fully qualified paths in runtime setup")]
 use std::sync::Arc;
 
 use axum::Router;
@@ -12,7 +14,9 @@ use ofdb_sql::Database as SqlDatabase;
 
 use crate::router::{openapi_router::openapi_router, state::RouterState};
 
+#[allow(dead_code, reason = "reserved for future database configuration")]
 type DbPermission = DbPermissionRepo;
+#[allow(dead_code, reason = "reserved for future database configuration")]
 type DbRole = DbRoleRepo;
 
 /// Builds the local Device API without setup or admission.

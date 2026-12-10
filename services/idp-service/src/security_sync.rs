@@ -343,6 +343,15 @@ mod tests {
     use super::PublicSecurityTable;
     #[cfg(feature = "ofdb")]
     use super::public_security_tables;
+    #[cfg(feature = "ofdb")]
+    use crate::ofdb::up;
+    #[cfg(feature = "ofdb")]
+    use ofdb_sql::Database;
+    #[cfg(feature = "ofdb")]
+    use std::sync::Arc;
+    #[cfg(feature = "ofdb")]
+    use of_model::id::Id;
+    
 
     #[test]
     fn public_identity_history_excludes_management_devices_and_local_enrollments() {
@@ -401,7 +410,7 @@ mod tests {
             ));
             assert!(!table.permits_historical_value(
                 "public_jwk",
-                &ofdb_sql::Value::Text(alloc::format!("{} trailing-secret", public))
+                &ofdb_sql::Value::Text(alloc::format!("{public} trailing-secret"))
             ));
             assert!(!table.permits_historical_value(
                 "public_jwk",
@@ -439,7 +448,7 @@ mod tests {
             .iter()
             .map(|column| ((*column).into(), serde_json::Value::Null))
             .collect();
-        record.insert("id".into(), domain_id.clone());
+        record.insert("id".into(), domain_id);
         record.insert("created_at".into(), serde_json::json!(1));
         assert!(table.permits_record(&record), "{table:?} domain ID");
         record.insert(
@@ -452,7 +461,7 @@ mod tests {
     #[test]
     fn projections_require_complete_typed_records() {
         let table = PublicSecurityTable::Users;
-        let mut record: serde_json::Map<alloc::string::String, serde_json::Value> = table
+        let mut record: serde_json::Map<String, serde_json::Value> = table
             .columns()
             .iter()
             .map(|column| ((*column).into(), serde_json::Value::Null))
@@ -489,12 +498,13 @@ mod tests {
 
     #[cfg(feature = "ofdb")]
     #[tokio::test]
+    #[allow(clippy::too_many_lines, reason = "complex test validating all security table projections")]
     async fn projections_match_query_columns_and_validate_record_types() {
-        let engine = alloc::sync::Arc::new(ofdb_sql::Database::in_memory());
-        crate::ofdb::up(&engine.client())
+        let engine = Arc::new(Database::in_memory());
+        up(&engine.client())
             .await
             .expect("initialize actual schema");
-        let public = serde_json::json!({"kid": of_model::id::Id::now_v7(), "use": "sig", "alg": "ES256K", "kty": "Ec", "crv": "secp256k1",
+        let public = serde_json::json!({"kid": Id::now_v7(), "use": "sig", "alg": "ES256K", "kty": "Ec", "crv": "secp256k1",
             "x": "eb5mfvncu6xVoGKVzocLBwKb/NstzijZWfKBWxb4F5g", "y": "SDradyajxGVdpPv8DhEIqP0XtEimhVQZnEfQj/sQ1Lg"});
         for table in public_security_tables() {
             let schema = engine
@@ -529,7 +539,7 @@ mod tests {
                         .contains(&column.name.as_str())
                     && !(column.name == "client_id" && table == PublicSecurityTable::Clients)
                 {
-                    serde_json::json!(of_model::id::Id::now_v7())
+                    serde_json::json!(Id::now_v7())
                 } else if column.name.ends_with("_at")
                     || [
                         "blocked",

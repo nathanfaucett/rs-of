@@ -603,7 +603,7 @@ async fn register_file_system_replica(
 ) {
     let runtime = ScopedFileSystemRuntime::with_shared(
         database.storage.clone(),
-        replica_root.to_owned(),
+        &replica_root,
         local_peer,
     )
     .expect("open target filesystem catalog");
@@ -1616,7 +1616,7 @@ async fn storage_runtime_keeps_filesystem_selection_namespace_and_local_residenc
     };
     let file_systems = ScopedFileSystemRuntime::with_shared(
         database.storage.clone(),
-        replica_root.clone(),
+        &replica_root,
         endpoint.id(),
     )
     .expect("open real local filesystem runtime");
@@ -1721,7 +1721,7 @@ async fn storage_runtime_keeps_filesystem_selection_namespace_and_local_residenc
     assert_eq!(residency["mode"], "passthrough");
     drop(file_systems);
     let file_systems =
-        ScopedFileSystemRuntime::with_shared(database.storage.clone(), replica_root, endpoint.id())
+        ScopedFileSystemRuntime::with_shared(database.storage.clone(), &replica_root, endpoint.id())
             .expect("observe current Storage filesystem policy");
     let passthrough = file_systems
         .open_resource(&namespace_one, file_system_one.id)

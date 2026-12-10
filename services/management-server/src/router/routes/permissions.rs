@@ -3,6 +3,7 @@ use axum::{
     extract::{Path, Query, State},
 };
 use management_service::service::{PERMISSIONS_READ_PERMISSION, PERMISSIONS_WRITE_PERMISSION};
+use of_model::id::Id;
 use of_model::idp::contract::{error_code::ErrorCode, error_response::ErrorResponse};
 use of_model::server::management::permissions::{
     CreatePermissionRequest, ListPermissionsQuery, PermissionResponse,
@@ -26,9 +27,9 @@ use super::roles::require_application_permission;
         ("authorization" = [])
     )
 )]
-pub(crate) async fn list_permissions(
+pub async fn list_permissions(
     State(state): State<RouterState>,
-    Path(application_id): Path<of_model::id::Id>,
+    Path(application_id): Path<Id>,
     Query(query): Query<ListPermissionsQuery>,
     authorization: ManagementAuthorization,
 ) -> Result<Json<Vec<PermissionResponse>>, ErrorResponse> {
@@ -61,9 +62,9 @@ pub(crate) async fn list_permissions(
         ("authorization" = [])
     )
 )]
-pub(crate) async fn create_permission(
+pub async fn create_permission(
     State(state): State<RouterState>,
-    Path(application_id): Path<of_model::id::Id>,
+    Path(application_id): Path<Id>,
     authorization: ManagementAuthorization,
     Json(body): Json<CreatePermissionRequest>,
 ) -> Result<Json<PermissionResponse>, ErrorResponse> {
@@ -96,9 +97,9 @@ pub(crate) async fn create_permission(
         ("authorization" = [])
     )
 )]
-pub(crate) async fn delete_permission(
+pub async fn delete_permission(
     State(state): State<RouterState>,
-    Path((application_id, permission_id)): Path<(of_model::id::Id, of_model::id::Id)>,
+    Path((application_id, permission_id)): Path<(Id, Id)>,
     authorization: ManagementAuthorization,
 ) -> Result<(), ErrorResponse> {
     require_application_permission(
@@ -140,9 +141,9 @@ pub(crate) async fn delete_permission(
         ("authorization" = [])
     )
 )]
-pub(crate) async fn list_role_permissions(
+pub async fn list_role_permissions(
     State(state): State<RouterState>,
-    Path((application_id, role_id)): Path<(of_model::id::Id, of_model::id::Id)>,
+    Path((application_id, role_id)): Path<(Id, Id)>,
     authorization: ManagementAuthorization,
 ) -> Result<Json<Vec<PermissionResponse>>, ErrorResponse> {
     require_application_permission(
@@ -175,13 +176,9 @@ pub(crate) async fn list_role_permissions(
         ("authorization" = [])
     )
 )]
-pub(crate) async fn assign_permission_to_role(
+pub async fn assign_permission_to_role(
     State(state): State<RouterState>,
-    Path((application_id, role_id, permission_id)): Path<(
-        of_model::id::Id,
-        of_model::id::Id,
-        of_model::id::Id,
-    )>,
+    Path((application_id, role_id, permission_id)): Path<(Id, Id, Id)>,
     authorization: ManagementAuthorization,
 ) -> Result<(), ErrorResponse> {
     require_application_permission(
@@ -234,13 +231,9 @@ pub(crate) async fn assign_permission_to_role(
         ("authorization" = [])
     )
 )]
-pub(crate) async fn revoke_permission_from_role(
+pub async fn revoke_permission_from_role(
     State(state): State<RouterState>,
-    Path((application_id, role_id, permission_id)): Path<(
-        of_model::id::Id,
-        of_model::id::Id,
-        of_model::id::Id,
-    )>,
+    Path((application_id, role_id, permission_id)): Path<(Id, Id, Id)>,
     authorization: ManagementAuthorization,
 ) -> Result<(), ErrorResponse> {
     require_application_permission(

@@ -1,3 +1,4 @@
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
 use std::{
     io,
     sync::{
@@ -158,7 +159,7 @@ impl Fixture {
             .expect("shared runtime")
         } else {
             storage_service::database_runtime::DatabaseRuntime::new(
-                directory.0.join("server"),
+                directory.0,
                 replica_root,
             )
             .expect("server databases")

@@ -1,4 +1,4 @@
-use core::fmt;
+use core::{convert::Infallible, fmt};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -95,23 +95,17 @@ impl Database {
         candidate: HistoryRevision,
         tag: impl Into<Option<Vec<u8>>>,
         check: Q,
-    ) -> Result<(), SyncError<core::convert::Infallible>>
+    ) -> Result<(), SyncError<Infallible>>
     where
         Q: FnOnce() -> Result<(), String> + MaybeSend,
     {
         let tag = tag.into();
-        let stage = match &staged.backend {
-            DatabaseBackend::InMemory(stage) => stage,
-            #[cfg(any(
-                feature = "redb",
-                all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
-            ))]
-            _ => {
-                return Err(EngineError::Unsupported(
-                    "local publication requires an in-memory candidate",
-                )
-                .into());
-            }
+        #[allow(clippy::manual_let_else, unreachable_patterns, irrefutable_let_patterns, reason = "pattern depends on enabled features")]
+        let DatabaseBackend::InMemory(stage) = &staged.backend else {
+            return Err(EngineError::Unsupported(
+                "local publication requires an in-memory candidate",
+            )
+            .into());
         };
         match &self.backend {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]

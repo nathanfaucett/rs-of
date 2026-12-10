@@ -423,6 +423,7 @@ fn select(predicate: Option<QueryExpr>) -> Query {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{env, fs};
     use crate::ofdb::up;
     use chrono::Duration;
     use std::sync::Arc;
@@ -468,7 +469,7 @@ mod tests {
     }
     #[tokio::test]
     async fn code_consumption_survives_database_reopen_and_denies_replay() {
-        let path = std::env::temp_dir().join(format!("local-code-{}.redb", Id::now_v7()));
+        let path = env::temp_dir().join(format!("local-code-{}.redb", Id::now_v7()));
         let code = {
             let engine = Arc::new(ofdb_sql::Database::open(&path).expect("open code store"));
             up(&engine.client())
@@ -511,7 +512,7 @@ mod tests {
                     .await
                     .is_err()
             );
-        }
-        std::fs::remove_file(path).expect("remove code fixture");
+        };
+        fs::remove_file(path).expect("remove code fixture");
     }
 }

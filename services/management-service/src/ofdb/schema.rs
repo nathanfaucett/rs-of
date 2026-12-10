@@ -1,3 +1,5 @@
+use db::ofdb::initialize;
+
 const SCHEMA_SQL: &str = include_str!("schema.sql");
 
 /// Initializes or validates only the Management schema.
@@ -5,7 +7,7 @@ const SCHEMA_SQL: &str = include_str!("schema.sql");
 /// # Errors
 /// Returns an error if the current schema is invalid or retained Management state is incompatible.
 pub async fn up(client: &ofdb_sql::Client) -> Result<(), ofdb_sql::QueryError> {
-    db::ofdb::initialize(client, SCHEMA_SQL).await
+    initialize(client, SCHEMA_SQL).await
 }
 
 /// Management-owned conflict checks for policy repositories.

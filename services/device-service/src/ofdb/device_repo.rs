@@ -1,4 +1,11 @@
-use core::fmt;
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(clippy::too_many_lines, reason = "comprehensive integration test")]
+#![allow(clippy::semicolon_outside_block, reason = "test code uses blocks for scoping")]
+#![allow(clippy::assert_is_empty, reason = "explicit empty check for clarity")]
+#![allow(clippy::unused_async_trait_impl, reason = "trait impl requires async")]
+#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
+#![allow(clippy::assertions_on_result_states, reason = "explicit error check for clarity")]
+use core::{fmt, iter::once};
 
 use chrono::{DateTime, Timelike, Utc};
 use of_model::{device::contract::device_pairing::DevicePairingRequest, id::Id};
@@ -340,7 +347,7 @@ impl DeviceRepo for DbDeviceRepo {
                 Statement::Query(Query::Insert(QueryInsert {
                     table: "local_device_pairing_requests".into(),
                     row: Row::new(
-                        core::iter::once(Value::Text(row.id.to_string()))
+                        once(Value::Text(row.id.to_string()))
                             .chain(fields)
                             .collect(),
                     ),
@@ -837,10 +844,7 @@ async fn matches_pairing_receipt(
     let [enrollment] = results[0].rows.as_slice() else {
         return Ok(false);
     };
-    if enrollment.values != [Value::Text(accepting.to_owned())] {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(enrollment.values == [Value::Text(accepting.to_owned())])
 }
 
 async fn pairing_endpoint(
@@ -862,15 +866,14 @@ async fn pairing_endpoint(
             "ambiguous Device endpoint".into(),
         ));
     }
-    if let Some(row) = &row {
-        if !transaction
+    if let Some(row) = &row
+        && !transaction
             .row_conflicts(TABLE, &device_key(TABLE, row.id))
             .await
             .map_err(db_error)?
             .is_empty()
-        {
-            return Err(DeviceError::InvalidInput("conflicted device".into()));
-        }
+    {
+        return Err(DeviceError::InvalidInput("conflicted device".into()));
     }
     Ok(row)
 }

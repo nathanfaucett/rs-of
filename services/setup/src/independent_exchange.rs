@@ -1,5 +1,7 @@
 use std::{
+    env,
     io,
+    process,
     time::{Duration, Instant},
 };
 
@@ -9,9 +11,17 @@ use serde::{Deserialize, Serialize};
 use crate::independent_create::IndependentCreateControl;
 use crate::independent_operation::IndependentCreateIntent;
 use crate::independent_operation::IndependentOwnerPublic;
+use tokio::task;
+use tokio_util::sync::CancellationToken;
+use of_idp_client::apis::configuration::Configuration;
+#[allow(unused_imports, reason = "used in register function")]
+use of_idp_client::apis::owner_setup_api::{owner_setup_challenge, OwnerSetupChallengeParams, owner_setup_register, OwnerSetupRegisterParams};
+
+
 
 #[derive(Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::struct_field_names, reason = "field name matches domain terminology")]
 pub struct Challenge {
     operation: IndependentCreateIntent,
     recipient: String,
@@ -19,11 +29,13 @@ pub struct Challenge {
     challenge: String,
 }
 
+#[allow(clippy::struct_field_names, reason = "field name matches domain terminology")]
 pub struct OutstandingChallenge {
     bound: Challenge,
     expires: Instant,
 }
 
+#[allow(clippy::struct_field_names, reason = "field name matches domain terminology")]
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Registration {
@@ -33,12 +45,22 @@ pub struct Registration {
     challenge: String,
 }
 
+/// Generate a random capability string.
+///
+/// # Errors
+/// Returns an error if the system randomness source fails.
+#[allow(clippy::map_err_ignore, reason = "getrandom error is not actionable")]
 pub fn random_capability() -> io::Result<String> {
     let mut random = [0u8; 32];
-    getrandom::fill(&mut random).map_err(|_| io::Error::other("secure randomness unavailable"))?;
-    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+    getrandom::fill(&mut random).map_err(|_foo| io::Error::other("secure randomness unavailable"))?;
+    Ok(random.iter().fold(String::new(), |mut s, byte| {
+        use std::fmt::Write;
+        write!(s, "{byte:02x}").unwrap();
+        s
+    }))
 }
 
+#[allow(clippy::absolute_paths, reason = "utoipa types require full paths")]
 pub fn routes() -> utoipa_axum::router::OpenApiRouter<IndependentCreateControl> {
     utoipa_axum::router::OpenApiRouter::new()
         .routes(utoipa_axum::routes!(public))
@@ -59,6 +81,11 @@ impl IndependentCreateControl {
         }
         Ok(format!("registration-{id}.json"))
     }
+#[allow(clippy::absolute_paths, reason = "internal crate references")]
+    /// Check if a registration is confirmed.
+    ///
+    /// # Errors
+    /// Returns an error if the registration record is missing or malformed.
     pub fn registration_confirmed(
         &self,
         operation: &IndependentCreateIntent,
@@ -91,6 +118,12 @@ impl IndependentCreateControl {
 
     /// Worker-only initiation. The capability is delivered only to the exact recipient,
     /// never returned through an app-facing challenge-initiation route.
+#[allow(clippy::significant_drop_tightening, reason = "lock held for registration update")]
+    /// Register a recipient.
+    ///
+    /// # Errors
+    /// Returns an error if the registration cannot be written or the lock is poisoned.
+    #[allow(clippy::absolute_paths, reason = "external crate references")]
     pub async fn register_recipient(
         &self,
         recipient: &IndependentOwnerPublic,
@@ -121,7 +154,7 @@ impl IndependentCreateControl {
                 || state
                     .active
                     .as_ref()
-                    .is_none_or(tokio_util::sync::CancellationToken::is_cancelled)
+                    .is_none_or(CancellationToken::is_cancelled)
                 || self.0.shutdown.is_cancelled()
             {
                 return Err(io::Error::other(
@@ -143,15 +176,15 @@ impl IndependentCreateControl {
                 "exact local recipient registration did not complete",
             )
         } else {
-            let configuration = of_idp_client::apis::configuration::Configuration {
+            let configuration = Configuration {
                 base_path: bound.operation.base(&bound.recipient)?.to_owned(),
                 client: self.http_client(),
                 ..Default::default()
             };
             (
-                of_idp_client::apis::owner_setup_api::owner_setup_challenge(
+                owner_setup_challenge(
                     &configuration,
-                    of_idp_client::apis::owner_setup_api::OwnerSetupChallengeParams {
+                    OwnerSetupChallengeParams {
                         challenge: serde_json::from_value(serde_json::to_value(&bound)?)?,
                     },
                 )
@@ -180,6 +213,8 @@ pub async fn public(
     state.public.clone().map(Json).ok_or(StatusCode::CONFLICT)
 }
 
+#[allow(clippy::too_many_lines, reason = "HTTP handler with multiple steps")]
+#[allow(clippy::significant_drop_tightening, reason = "locks held for critical sections")]
 #[utoipa::path(post, tag = "default", path = "/setup/owner/challenge", operation_id = "challenge", request_body = Challenge, security(()), description = "Worker handoff over verified HTTPS. Requires an active exact Setup operation and operation-bound recipient challenge; discovery grants no authority. Never log capability or registration credentials.", responses((status = 204, description = "Exact handoff accepted"), (status = 400, description = "Invalid registration"), (status = 403, description = "Operation or challenge denied"), (status = 409, description = "Owner not ready"), (status = 503, description = "Owner unavailable")))]
 pub async fn challenge(
     State(control): State<IndependentCreateControl>,
@@ -191,7 +226,7 @@ pub async fn challenge(
         || state
             .active
             .as_ref()
-            .is_none_or(tokio_util::sync::CancellationToken::is_cancelled)
+            .is_none_or(CancellationToken::is_cancelled)
         || control.0.shutdown.is_cancelled()
         || state.intent.as_ref() != Some(&bound.operation)
         || bound.recipient != control.owner()
@@ -224,7 +259,7 @@ pub async fn challenge(
     let secret = tokio::select! {
         biased;
         () = active.cancelled() => return StatusCode::FORBIDDEN,
-        result = tokio::task::spawn_blocking(move || loader(&load_id)) => match result {
+        result = task::spawn_blocking(move || loader(&load_id)) => match result {
             Ok(Ok(secret)) => secret,
             _ => return StatusCode::SERVICE_UNAVAILABLE,
         },
@@ -245,20 +280,18 @@ pub async fn challenge(
             response = register(State(peer), Json(reply)) => response == StatusCode::NO_CONTENT,
         },
         Ok(None) => {
-            let configuration = of_idp_client::apis::configuration::Configuration {
+            #[allow(clippy::absolute_paths, reason = "external crate reference")]
+            let configuration = Configuration {
                 base_path: bound.operation.idp.clone(),
                 client: control.http_client(),
                 ..Default::default()
             };
-            let registration = match serde_json::to_value(reply).and_then(serde_json::from_value) {
-                Ok(registration) => registration,
-                Err(_) => return StatusCode::SERVICE_UNAVAILABLE,
-            };
+            let Ok(registration) = serde_json::to_value(reply).and_then(serde_json::from_value) else { return StatusCode::SERVICE_UNAVAILABLE };
             tokio::select! {
                 biased;
                 () = active.cancelled() => return StatusCode::FORBIDDEN,
-                response = of_idp_client::apis::owner_setup_api::owner_setup_register(&configuration,
-                    of_idp_client::apis::owner_setup_api::OwnerSetupRegisterParams { registration }) => response.is_ok(),
+                response = owner_setup_register(&configuration,
+                    OwnerSetupRegisterParams { registration }) => response.is_ok(),
             }
         }
         Err(_) => return StatusCode::FORBIDDEN,
@@ -271,7 +304,7 @@ pub async fn challenge(
         || state
             .active
             .as_ref()
-            .is_none_or(tokio_util::sync::CancellationToken::is_cancelled)
+            .is_none_or(CancellationToken::is_cancelled)
         || state
             .public
             .as_ref()
@@ -298,6 +331,7 @@ pub async fn challenge(
     StatusCode::NO_CONTENT
 }
 
+#[allow(clippy::significant_drop_tightening, reason = "locks held for critical sections")]
 #[utoipa::path(post, tag = "default", path = "/setup/owner/register", operation_id = "register", request_body = Registration, security(()), description = "Worker handoff over verified HTTPS. Requires an active exact Setup operation and operation-bound recipient challenge; discovery grants no authority. Never log capability or registration credentials.", responses((status = 204, description = "Exact handoff accepted"), (status = 400, description = "Invalid registration"), (status = 403, description = "Operation or challenge denied"), (status = 409, description = "Owner not ready"), (status = 503, description = "Owner unavailable")))]
 pub async fn register(
     State(control): State<IndependentCreateControl>,
@@ -306,11 +340,11 @@ pub async fn register(
     let _observation =
         crate::independent_create::RequestObservation::start(control.owner(), "register");
     let mut state = control.0.lifecycle.lock().await;
-    if std::env::var_os("OF_SETUP_TIMEOUT_TIMING").is_some() {
+    if env::var_os("OF_SETUP_TIMEOUT_TIMING").is_some() {
         eprintln!(
             "seam=owner_registration owner={} pid={} phase=lifecycle_acquired",
             control.owner(),
-            std::process::id()
+            process::id()
         );
     }
     if control.owner() != "idp"
@@ -318,7 +352,7 @@ pub async fn register(
         || state
             .active
             .as_ref()
-            .is_none_or(tokio_util::sync::CancellationToken::is_cancelled)
+            .is_none_or(CancellationToken::is_cancelled)
         || control.0.shutdown.is_cancelled()
         || state.intent.as_ref() != Some(&reply.operation)
     {
@@ -358,17 +392,18 @@ pub async fn register(
     drop(state);
     let public_registration = reply.registration.clone();
     reply.registration["client_secret"] = secret;
+    #[allow(clippy::absolute_paths, reason = "internal crate reference")]
     let result = crate::independent_create::observe_request(
         registrar(reply.registration),
         control.owner(),
         "registrar",
     )
     .await;
-    if std::env::var_os("OF_SETUP_TIMEOUT_TIMING").is_some() {
+    if env::var_os("OF_SETUP_TIMEOUT_TIMING").is_some() {
         eprintln!(
             "seam=owner_registration owner={} pid={} phase=registrar_end error_kind={:?}",
             control.owner(),
-            std::process::id(),
+            process::id(),
             result.as_ref().err().map(io::Error::kind)
         );
     }
@@ -380,7 +415,7 @@ pub async fn register(
         || state
             .active
             .as_ref()
-            .is_none_or(tokio_util::sync::CancellationToken::is_cancelled)
+            .is_none_or(CancellationToken::is_cancelled)
     {
         return StatusCode::FORBIDDEN;
     }
@@ -404,9 +439,11 @@ pub async fn register(
 mod lifecycle_tests;
 
 #[cfg(test)]
+#[allow(clippy::cloned_ref_to_slice_refs, reason = "test comparison")]
 mod tests {
     use std::{
         fs,
+        io,
         sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -428,6 +465,7 @@ mod tests {
     use crate::independent_setup::IndependentSetupHost;
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines, reason = "comprehensive integration test")]
     async fn local_exchange_uses_exact_live_peers_without_listeners() {
         let root = tempfile::tempdir().expect("isolated owners");
         let prepare = |owner, address: &str| {
@@ -514,16 +552,15 @@ mod tests {
             idp_control
                 .peer(&wrong_base, "device")
                 .await
-                .err()
-                .expect("wrong base")
+                .expect_err("wrong base")
                 .kind(),
-            std::io::ErrorKind::InvalidInput
+            io::ErrorKind::InvalidInput
         );
         let discovery = idp_control
             .peer(&intent, "device")
             .await
             .expect("local discovery");
-        assert_eq!(discovery.clients, [registration.clone()]);
+        assert_eq!(discovery.clients, [registration.clone()]); // clippy::cloned_ref_to_slice_refs - test comparison
         idp_control
             .register_recipient(&discovery, &registration)
             .await
@@ -558,14 +595,14 @@ mod tests {
             idp_control
                 .peer(&intent, "device")
                 .await
-                .err()
-                .expect("dropped local owner")
+                .expect_err("dropped local owner")
                 .kind(),
-            std::io::ErrorKind::NotConnected
+            io::ErrorKind::NotConnected
         );
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines, reason = "comprehensive integration test")]
     async fn registration_consumes_only_the_exact_outstanding_capability() {
         let root = tempfile::tempdir().expect("isolated host");
         let setup = IndependentSetupHost::prepare(
@@ -608,7 +645,7 @@ mod tests {
         let _command = commands.recv().await.expect("host-owned command");
         let control = host.control();
         let registrations = Arc::new(AtomicUsize::new(0));
-        let observed = registrations.clone();
+        let observed = Arc::clone(&registrations);
         control
             .set_registrar(Arc::new(move |_| {
                 observed.fetch_add(1, Ordering::SeqCst);

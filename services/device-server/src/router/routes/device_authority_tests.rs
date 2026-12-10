@@ -1,3 +1,4 @@
+#![allow(clippy::items_after_statements, reason = "test helper function defined after statements")]
 use std::slice::from_ref;
 use std::sync::{
     Arc, Mutex,

@@ -30,6 +30,7 @@ pub trait LocalTlsConfig {
 
 /// Protected retained localhost TLS material. Missing/partial material is not regenerated.
 #[derive(Clone)]
+#[allow(missing_debug_implementations, reason = "contains non-Debug fields")]
 pub struct LocalTls {
     directory: PathBuf,
     server: Arc<rustls::ServerConfig>,
@@ -41,7 +42,12 @@ impl LocalTls {
     }
 
     /// Explicit first production into an absent directory; interrupted production requires recovery.
+    /// Create a local TLS context.
+    ///
+    /// # Errors
+    /// Returns an error if the TLS context cannot be created.
     pub fn create(config: &impl LocalTlsConfig) -> io::Result<Self> {
+        #[allow(clippy::absolute_paths, reason = "internal crate reference")]
         crate::setup_files::require_unix_bootstrap()?;
         Self::api_base(config.tls_address())?;
         let directory = absolute(&Self::directory(config))?;
@@ -78,8 +84,13 @@ impl LocalTls {
         Self::open(config)
     }
 
+    /// Open a local TLS context.
+    ///
+    /// # Errors
+    /// Returns an error if the TLS context cannot be opened.
     pub fn open(config: &impl LocalTlsConfig) -> io::Result<Self> {
         let directory = absolute(&Self::directory(config))?;
+        #[allow(clippy::absolute_paths, reason = "internal crate reference")]
         crate::setup_files::require_private(&directory, true)?;
         let ca_key = read_private(&directory.join("ca.key"))?;
         let ca_key = String::from_utf8(ca_key).map_err(io::Error::other)?;
@@ -98,6 +109,8 @@ impl LocalTls {
         }
         let certificate = read_private(&directory.join("server.der"))?;
         let key = read_private(&directory.join("server.key"))?;
+        #[allow(deprecated, reason = "rustls ring provider is deprecated but still functional; post-quantum not required for local TLS")]
+        #[allow(clippy::absolute_paths, reason = "external crate reference")]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let server = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -120,11 +133,18 @@ impl LocalTls {
     }
 
     /// Mandatory for Create, including continuation; no browser-only fallback.
+    /// Install the OS CA.
+    ///
+    /// # Errors
+    /// Returns an error if the CA cannot be installed.
     pub fn install_os_ca(&self) -> io::Result<()> {
         self.install_os_ca_with(command_succeeds)
     }
 
     /// Test command injection only; production startup always uses `install_os_ca`.
+    ///
+    /// # Errors
+    /// Returns an error if the OS certificate installation fails.
     #[cfg(any(test, feature = "testing"))]
     pub fn test_install_os_ca(&self, run: impl FnMut(&mut Command) -> bool) -> io::Result<()> {
         self.install_os_ca_with(run)
@@ -134,6 +154,7 @@ impl LocalTls {
         &self,
         mut run: impl FnMut(&mut Command) -> bool,
     ) -> io::Result<()> {
+        #[allow(clippy::absolute_paths, reason = "internal crate reference")]
         crate::setup_files::require_unix_bootstrap()?;
         let path = self.ca_path();
         #[cfg(target_os = "linux")]
@@ -141,6 +162,7 @@ impl LocalTls {
             if run(Command::new("trust").arg("anchor").arg(&path)) {
                 return Ok(());
             }
+            #[allow(clippy::absolute_paths, reason = "external crate reference")]
             let digest = rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256
                 .tls13()
                 .expect("TLS 1.3 cipher suite")
@@ -150,8 +172,7 @@ impl LocalTls {
             let fingerprint: String = digest
                 .as_ref()
                 .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
+                .fold(String::new(), |mut s, b| { use std::fmt::Write; write!(s, "{b:02x}").unwrap(); s });
             if let Some((directory, refresh)) = linux_trust_store(Path::is_dir)
                 && install_linux_ca(&path, &fingerprint, directory, refresh, &mut run)
             {
@@ -178,7 +199,12 @@ impl LocalTls {
         ))
     }
 
+    /// Create a verification client.
+    ///
+    /// # Errors
+    /// Returns an error if the client cannot be created.
     pub fn verification_client() -> io::Result<reqwest::Client> {
+        #[allow(clippy::absolute_paths, reason = "external crate reference")]
         reqwest::Client::builder()
             .use_rustls_tls()
             .tls_built_in_root_certs(false)
@@ -191,7 +217,12 @@ impl LocalTls {
             .map_err(io::Error::other)
     }
 
+    /// Get a client.
+    ///
+    /// # Errors
+    /// Returns an error if the client cannot be created.
     pub fn client(&self) -> io::Result<reqwest::Client> {
+        #[allow(clippy::absolute_paths, reason = "external crate reference")]
         reqwest::Client::builder()
             .use_rustls_tls()
             .tls_built_in_root_certs(false)
@@ -211,10 +242,14 @@ impl LocalTls {
     pub fn listener(&self, listener: TcpListener) -> TlsListener {
         TlsListener {
             inner: listener,
-            acceptor: TlsAcceptor::from(self.server.clone()),
+            acceptor: TlsAcceptor::from(Arc::clone(&self.server)),
         }
     }
 
+    /// Get the API base URL.
+    ///
+    /// # Errors
+    /// Returns an error if the base cannot be constructed.
     pub fn api_base(address: SocketAddr) -> io::Result<String> {
         Self::validate_ip(address.ip())?;
         if address.port() == 0 {
@@ -226,6 +261,10 @@ impl LocalTls {
         Ok(format!("https://{address}"))
     }
 
+    /// Validate an IP address.
+    ///
+    /// # Errors
+    /// Returns an error if the IP is invalid.
     pub fn validate_ip(ip: IpAddr) -> io::Result<()> {
         if ip != IpAddr::V4(Ipv4Addr::LOCALHOST) && ip != IpAddr::V6(Ipv6Addr::LOCALHOST) {
             return Err(io::Error::new(
@@ -285,10 +324,12 @@ fn command_succeeds(command: &mut Command) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+#[allow(missing_debug_implementations, reason = "contains non-Debug fields")]
 pub struct TlsListener {
     inner: TcpListener,
     acceptor: TlsAcceptor,
 }
+#[allow(clippy::absolute_paths, reason = "trait impl with external types")]
 impl axum::serve::Listener for TlsListener {
     type Io = TlsStream<TcpStream>;
     type Addr = SocketAddr;
@@ -363,6 +404,7 @@ mod tests {
     #[test]
     fn linux_install_pairs_each_platform_destination_with_its_refresh_command() {
         use std::path::Path;
+        use std::process::Command;
         assert_eq!(
             super::linux_trust_store(|path| path == Path::new("/usr/local/share/ca-certificates")),
             Some((
@@ -379,7 +421,7 @@ mod tests {
         );
         assert!(super::linux_trust_store(|_| false).is_none());
         let mut commands = Vec::new();
-        let mut run = |command: &mut std::process::Command| {
+        let mut run = |command: &mut Command| {
             commands.push(
                 command
                     .get_args()

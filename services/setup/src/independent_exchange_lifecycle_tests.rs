@@ -19,6 +19,9 @@ use crate::independent_operation::IndependentCreateIntent;
 use crate::independent_setup::IndependentSetupHost;
 
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "comprehensive integration test")]
+#[allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
+#[allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
 async fn gated_registrar_allows_status_and_cancel_and_rejects_late_completion() {
     let root = tempfile::tempdir().expect("isolated host");
     let setup = IndependentSetupHost::prepare(

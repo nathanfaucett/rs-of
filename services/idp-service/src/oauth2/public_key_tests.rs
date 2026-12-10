@@ -1,3 +1,10 @@
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(clippy::too_many_lines, reason = "comprehensive integration test")]
+#![allow(clippy::items_after_statements, reason = "test code uses imports after statements")]
+#![allow(clippy::large_futures, reason = "comprehensive integration test with large futures")]
+#![allow(clippy::assertions_on_result_states, reason = "explicit error check for clarity")]
+#![allow(clippy::semicolon_if_nothing_returned, reason = "test code uses set() for side effects")]
+#![allow(clippy::semicolon_outside_block, reason = "test code uses blocks for scoping")]
 use super::{
     DbApplicationRepo, DbClientRepo, DbKeyRepo, DbOAuth2AuthorizationCodeRepo,
     DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo, KeyService, OAuth2Config,
@@ -449,15 +456,15 @@ async fn id_tokens_bind_the_principal_root_for_owner_local_verification() {
         serde_json::to_value(&typed).expect("roundtrip profile"),
         claims
     );
-    let (verifier_engine, verifier) = public_verifier(&engine, &service).await;
-    let (verified, _) = verifier
+    let (verifier_engine, public_verifier) = public_verifier(&engine, &service).await;
+    let (verified, _) = public_verifier
         .verify_token_principal(&token)
         .await
         .expect("owner verifies ID Principal");
     assert_eq!(verified.r#use, of_model::contract::token_use::TokenUse::Id);
     assert_eq!(verified.sub, principal.user.id.to_string());
     assert!(
-        verifier
+        public_verifier
             .validate_access_token(&token, &client.client_id)
             .await
             .is_err(),
@@ -479,7 +486,7 @@ async fn id_tokens_bind_the_principal_root_for_owner_local_verification() {
         )
         .expect("sign altered binding");
         assert!(
-            verifier.verify_token_principal(&invalid).await.is_err(),
+            public_verifier.verify_token_principal(&invalid).await.is_err(),
             "missing/wrong signed root must deny"
         );
     }
@@ -498,7 +505,7 @@ async fn id_tokens_bind_the_principal_root_for_owner_local_verification() {
         "owner learns root rotation"
     );
     assert!(
-        verifier.verify_token_principal(&token).await.is_ok(),
+        public_verifier.verify_token_principal(&token).await.is_ok(),
         "disconnected verifier has not learned root rotation"
     );
     set(
@@ -510,7 +517,7 @@ async fn id_tokens_bind_the_principal_root_for_owner_local_verification() {
     )
     .await;
     assert!(
-        verifier.verify_token_principal(&token).await.is_err(),
+        public_verifier.verify_token_principal(&token).await.is_err(),
         "locally learned root revocation denies ID Principal verification"
     );
 }

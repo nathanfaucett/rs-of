@@ -274,15 +274,15 @@ impl JoinHost {
         };
         if !journal.storage_verified {
             verify_installation(
-                &remote_client().map_err(|_| io::Error::other("cannot open Join client"))?,
+                &remote_client().map_err(|_err| io::Error::other("cannot open Join client"))?,
                 &journal.intent,
             )
             .await
-            .map_err(|_| io::Error::other("retained Join Installation evidence unavailable"))?;
+            .map_err(|_err| io::Error::other("retained Join Installation evidence unavailable"))?;
             journal.storage_verified = true;
             self.state
                 .save(&journal)
-                .map_err(|_| io::Error::other("cannot save Join Installation evidence"))?;
+                .map_err(|_err| io::Error::other("cannot save Join Installation evidence"))?;
         }
         self.state
             .store
@@ -774,7 +774,7 @@ fn remote_client() -> Result<Client> {
         .redirect(Policy::none())
         .timeout(Duration::from_secs(10))
         .build()
-        .map_err(|_| Failure::Remote)
+        .map_err(|_err| Failure::Remote)
 }
 
 async fn public_evidence(client: &Client, base: &str, path: &str) -> Result<reqwest::Response> {
@@ -782,7 +782,7 @@ async fn public_evidence(client: &Client, base: &str, path: &str) -> Result<reqw
         .get(format!("{base}{path}"))
         .send()
         .await
-        .map_err(|_| Failure::Remote)
+        .map_err(|_err| Failure::Remote)
 }
 
 async fn verify_installation(client: &Client, intent: &Intent) -> Result<()> {
@@ -801,7 +801,7 @@ async fn verify_installation(client: &Client, intent: &Intent) -> Result<()> {
                 || response
                     .json::<InstallationBases>()
                     .await
-                    .map_err(|_| Failure::Remote)?
+                    .map_err(|_err| Failure::Remote)?
                     != expected
             {
                 return Err(Failure::Conflict);
@@ -809,11 +809,12 @@ async fn verify_installation(client: &Client, intent: &Intent) -> Result<()> {
         }
         return Ok(());
     }
+    #[allow(clippy::items_after_statements, reason = "inner async function defined after statements")]
     async fn owner(response: reqwest::Response) -> Result<IndependentOwnerPublic> {
         if response.status() != StatusCode::OK {
             return Err(Failure::Remote);
         }
-        response.json().await.map_err(|_| Failure::Remote)
+        response.json().await.map_err(|_err| Failure::Remote)
     }
     let idp = owner(public).await?;
     let exact = &idp.operation;

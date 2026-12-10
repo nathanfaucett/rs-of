@@ -1,5 +1,6 @@
-use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::env;
+use std::io::{self, stdout};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,9 +28,16 @@ use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::{config::app_config::AppConfig, runtime::build_oauth_runtime};
+use crate::{
+    config::app_config::AppConfig,
+    runtime::build_oauth_runtime,
+    runtime::identity_client,
+    startup::{load_config, prepare_setup},
+};
 #[cfg(all(unix, feature = "independent"))]
 use crate::{independent_create::serve_independent_create, independent_reset::reset_independent};
+#[cfg(unix)]
+use crate::cli::provision_service_client::run as provision_run;
 
 #[derive(Parser, Debug)]
 enum IdpCommand {
@@ -70,12 +78,18 @@ enum IdpCommand {
     },
 }
 
+/// Runs the `IdP` server.
+///
+/// # Errors
+///
+/// Returns an error if configuration loading, runtime initialization, or server startup fails.
+#[allow(clippy::too_many_lines, reason = "CLI entry point with multiple command branches")]
 pub async fn run() -> io::Result<()> {
     let args = CliArgs::<IdpCommand>::parse();
     #[cfg(all(unix, feature = "independent"))]
     if let Some(IdpCommand::ResetIndependent { remove_os_trust }) = args.command.as_ref() {
         let _ = dotenvy::dotenv();
-        let config = crate::startup::load_config(Path::new(&args.config))?;
+        let config = load_config(Path::new(&args.config))?;
         return reset_independent(&config, *remove_os_trust, || Ok(())).await;
     }
     #[cfg(not(feature = "independent"))]
@@ -94,7 +108,7 @@ pub async fn run() -> io::Result<()> {
     }) = args.command.as_ref()
     {
         let _ = dotenvy::dotenv();
-        let app_config = crate::cli::provision_service_client::run(
+        let app_config = provision_run(
             &AppConfig::try_from(Path::new(&args.config))
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
             application_uri,
@@ -114,7 +128,7 @@ pub async fn run() -> io::Result<()> {
 
     let cancellation_token = CancellationToken::new();
     #[cfg(unix)]
-    let mut app_config = Arc::new(crate::startup::load_config(Path::new(&args.config))?);
+    let mut app_config = Arc::new(load_config(Path::new(&args.config))?);
     #[cfg(not(unix))]
     let mut app_config =
         Arc::new(AppConfig::try_from(Path::new(&args.config)).map_err(io::Error::other)?);
@@ -122,13 +136,13 @@ pub async fn run() -> io::Result<()> {
     // Check for public base URL (set by portless via PORTLESS_URL or manually via PUBLIC_BASE_URL)
     let has_public_base = public_base_url().is_some();
     // Override port from PORT env var (set by portless)
-    let portless_port = std::env::var("PORT")
+    let portless_port = env::var("PORT")
         .ok()
         .and_then(|p| p.parse::<u16>().ok());
     if let Some(base_url) = public_base_url() {
         let mut config = Arc::try_unwrap(app_config).unwrap_or_else(|arc| (*arc).clone());
         config.api_public_uri = base_url.trim_end_matches('/').to_string();
-        config.server.host = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1));
+        config.server.host = IpAddr::V4(Ipv4Addr::LOCALHOST);
         if let Some(port) = portless_port {
             config.server.port = port;
         }
@@ -154,17 +168,17 @@ pub async fn run() -> io::Result<()> {
         let configured_host = app_config.server.host;
         let setup_host = host.unwrap_or_else(|| {
             if configured_host.is_unspecified() {
-                std::net::Ipv4Addr::LOCALHOST.into()
+                Ipv4Addr::LOCALHOST.into()
             } else {
                 configured_host
             }
         });
         let address = SocketAddr::new(setup_host, port.unwrap_or(app_config.server.port));
         #[cfg(feature = "independent")]
-        if let Some(setup) = crate::startup::prepare_setup(&app_config, address)? {
+        if let Some(setup) = prepare_setup(&app_config, address)? {
             let shutdown = shutdown_signal(cancellation_token.clone());
             let serving =
-                serve_independent_create(app_config.clone(), setup, cancellation_token.clone());
+                serve_independent_create(Arc::clone(&app_config), setup, cancellation_token.clone());
             tokio::pin!(shutdown, serving);
             return select! {
                 result = &mut serving => result,
@@ -172,7 +186,7 @@ pub async fn run() -> io::Result<()> {
             };
         }
         #[cfg(not(feature = "independent"))]
-        if crate::startup::prepare_setup(&app_config, address)?.is_some() {
+        if prepare_setup(&app_config, address)?.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "independent create requires the 'independent' feature",
@@ -180,7 +194,7 @@ pub async fn run() -> io::Result<()> {
         }
     }
 
-    let engine = crate::runtime::identity_client(&app_config).await?;
+    let engine = identity_client(&app_config).await?;
     let runtime = build_oauth_runtime(&app_config, engine).await?;
 
     let router = runtime
@@ -212,7 +226,7 @@ pub async fn run() -> io::Result<()> {
                 shell,
                 &mut IdpCommand::command(),
                 env!("CARGO_PKG_NAME"),
-                &mut std::io::stdout(),
+                &mut stdout(),
             );
             Ok(())
         }),
@@ -234,7 +248,7 @@ pub async fn run() -> io::Result<()> {
             Ok(Err(error)) => log::error!("command error: {error}"),
             Err(error) => log::error!("join error: {error}"),
         },
-        _ = sleep(Duration::from_secs(10)) => {
+        () = sleep(Duration::from_secs(10)) => {
             log::warn!("server shutdown timed out, aborting serve task");
             command_handle.abort();
         }

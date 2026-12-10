@@ -582,8 +582,7 @@ async fn provision(
         );
     }
     control
-        .publish_serving(runtime.as_ref().expect("IdP runtime").router())
-        .await?;
+        .publish_serving(runtime.as_ref().expect("IdP runtime").router())?;
     log::debug!(
         "Independent setup owner=idp purpose=create phase=serving elapsed_ms={}",
         serving_at.elapsed().as_millis()

@@ -1,4 +1,5 @@
 #![cfg(feature = "ofdb")]
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
 
 use idp_service::{ofdb::DbUserRepo, password_config::PasswordConfig, repo::UserRepo};
 use of_model::id::Id;
@@ -21,9 +22,12 @@ async fn stable_user_subject_is_preserved_without_choosing_the_logical_row() {
     let mut history = source.export_history().await.expect("export IdP history");
     let row = history
         .iter()
-        .find_map(|unit| match &unit.key {
-            SyncKey::Row { table, row } if table == "users" => Some(*row),
-            _ => None,
+        .find_map(|unit| {
+            #[allow(clippy::match_wildcard_for_single_variants, reason = "matching single variant")]
+            match &unit.key {
+                SyncKey::Row { table, row } if table == "users" => Some(*row),
+                _ => None,
+            }
         })
         .expect("User record in IdP history");
     assert_eq!(row.get_version_num(), 7);

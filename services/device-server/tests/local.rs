@@ -1,3 +1,6 @@
+#![allow(clippy::absolute_paths, reason = "test code uses fully qualified paths")]
+#![allow(clippy::single_match_else, reason = "match for destructuring with error handling")]
+#![allow(clippy::option_if_let_else, reason = "explicit if-else for clarity")]
 use std::sync::Arc;
 
 use axum::{

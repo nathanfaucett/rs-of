@@ -5,7 +5,7 @@ use utoipa::openapi::{
 use utoipa::{Modify, ToSchema};
 
 #[derive(ToSchema)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "used in OpenAPI schema generation only")]
 pub struct OwnerSetupStatus {
     stage: String,
     state: String,
@@ -15,6 +15,7 @@ pub struct OwnerSetupStatus {
 
 pub struct SetupSecurity;
 impl Modify for SetupSecurity {
+#[allow(clippy::renamed_function_params, reason = "trait method signature requires this name")]
     fn modify(&self, document: &mut Document) {
         document
             .components
@@ -31,6 +32,7 @@ impl Modify for SetupSecurity {
 }
 #[must_use]
 pub fn owner_setup_openapi() -> Document {
+#[allow(clippy::absolute_paths, reason = "internal crate reference")]
     let mut document = crate::independent_create::setup_routes()
         .get_openapi()
         .clone();
@@ -43,7 +45,7 @@ pub fn owner_setup_openapi() -> Document {
 mod tests {
     #[test]
     fn complete_routes_include_operation_bound_handoffs() {
-        let document = crate::independent_openapi::owner_setup_openapi();
+        let document = super::owner_setup_openapi();
         let paths = document.paths.paths;
         assert_eq!(paths.len(), 8);
         for path in [

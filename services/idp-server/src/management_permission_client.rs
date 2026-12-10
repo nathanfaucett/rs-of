@@ -1,5 +1,6 @@
 use std::io;
 
+use management_service::service::MANAGEMENT_APPLICATION_URI;
 use of_management_client::apis::{
     configuration::Configuration,
     default_api::{EvaluatePermissionParams, evaluate_permission},
@@ -18,6 +19,7 @@ use of_model::idp::contract::permission_evaluation::PermissionSubject;
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 use of_model::idp::contract::token_request::TokenRequest;
 use reqwest::{Client, Url};
+use server_common::http_client::verification_client;
 
 use crate::{
     config::management_permission_config::ManagementPermissionConfig, router::state::RouterState,
@@ -32,8 +34,13 @@ pub struct ManagementPermissionClient {
 }
 
 impl ManagementPermissionClient {
+    /// Creates a new management permission client from configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration is invalid (non-HTTPS URI, missing credentials, etc.).
     pub fn new(config: &ManagementPermissionConfig) -> io::Result<Self> {
-        let mut base = Url::parse(&config.api_base_uri).map_err(|_| invalid_configuration())?;
+        let mut base = Url::parse(&config.api_base_uri).map_err(|_err| invalid_configuration())?;
         if base.scheme() != "https"
             || base.host().is_none()
             || !base.username().is_empty()
@@ -50,10 +57,16 @@ impl ManagementPermissionClient {
             base,
             client_id: config.client_id.clone(),
             client_secret: config.client_secret.clone(),
-            client: server_common::http_client::verification_client()?,
+            client: verification_client()?,
         })
     }
 
+    /// Evaluates a permission request against the management service.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request is invalid, token acquisition fails, or evaluation fails.
+    #[allow(clippy::large_futures, reason = "complex async evaluation logic")]
     pub async fn evaluate(
         &self,
         state: &RouterState,
@@ -70,7 +83,7 @@ impl ManagementPermissionClient {
                     client_id: self.client_id.clone(),
                     client_secret: self.client_secret.clone(),
                     scope: Some(MANAGEMENT_PERMISSION_EVALUATE_SCOPE.into()),
-                    audience: Some(management_service::service::MANAGEMENT_APPLICATION_URI.into()),
+                    audience: Some(MANAGEMENT_APPLICATION_URI.into()),
                     resource: None,
                 }),
                 Some(OAuth2ClientAuth {
@@ -80,16 +93,16 @@ impl ManagementPermissionClient {
                 }),
             )
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|_err| unavailable())?;
         let claims = state
             .oauth2_service
             .validate_access_token(
                 &token.access_token.0,
-                management_service::service::MANAGEMENT_APPLICATION_URI,
+                MANAGEMENT_APPLICATION_URI,
             )
             .await
-            .map_err(|_| unavailable())?;
-        let service_subject = claims.sub.parse::<Id>().map_err(|_| unavailable())?;
+            .map_err(|_err| unavailable())?;
+        let service_subject = claims.sub.parse::<Id>().map_err(|_err| unavailable())?;
         if claims.principal_type != PrincipalType::Client
             || claims.client_id != self.client_id
             || claims.scope != [MANAGEMENT_PERMISSION_EVALUATE_SCOPE]
@@ -107,9 +120,9 @@ impl ManagementPermissionClient {
             &configuration,
             EvaluatePermissionParams {
                 permission_evaluation_request: serde_json::from_value(
-                    serde_json::to_value(request).map_err(|_| unavailable())?,
+                    serde_json::to_value(request).map_err(|_err| unavailable())?,
                 )
-                .map_err(|_| unavailable())?,
+                .map_err(|_err| unavailable())?,
             },
         )
         .await
@@ -120,8 +133,8 @@ impl ManagementPermissionClient {
             _ => unavailable(),
         })?;
         let decision: PermissionEvaluationResponse =
-            serde_json::from_value(serde_json::to_value(response).map_err(|_| unavailable())?)
-                .map_err(|_| unavailable())?;
+            serde_json::from_value(serde_json::to_value(response).map_err(|_err| unavailable())?)
+                .map_err(|_err| unavailable())?;
         if decision.request != *request
             || decision.audit.actor != request.subject
             || decision.audit.service_client_id != self.client_id
@@ -148,7 +161,7 @@ impl ManagementPermissionClient {
     }
 }
 
-fn unavailable() -> ErrorResponse {
+const fn unavailable() -> ErrorResponse {
     ErrorResponse::new(ErrorCode::TemporarilyUnavailable)
 }
 

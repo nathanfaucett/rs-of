@@ -4,7 +4,7 @@ use alloc::{
     vec::Vec,
 };
 use std::{
-    io,
+    io, mem,
     sync::{
         OnceLock,
         atomic::{AtomicUsize, Ordering},
@@ -211,14 +211,12 @@ impl SyncStage for NativeSyncStage {
 
 impl Drop for SharedSyncStage {
     fn drop(&mut self) {
-        if self.count != 0
-            && let Ok(false) = self.namespace.try_remove_table(&self.table)
-        {
+        if self.count != 0 && matches!(self.namespace.try_remove_table(&self.table), Ok(false)) {
             // Each live stage or queued cleanup owns a slot, so cleanup cannot fill the queue.
             let sender = cleanup_sender().expect("stage creation initialized the cleanup worker");
             let job = Cleanup {
                 namespace: self.namespace.clone(),
-                table: core::mem::take(&mut self.table),
+                table: mem::take(&mut self.table),
                 _slot: self.slot.take().expect("stage owns one cleanup slot"),
             };
             let _ = sender.try_send(job);

@@ -1,3 +1,5 @@
+#![allow(clippy::map_err_ignore, reason = "error conversion without original error preservation")]
+#![allow(clippy::redundant_pub_crate, reason = "public API for route composition")]
 use axum::{Json, extract::State, http::StatusCode};
 use of_model::server::device::device::Device;
 

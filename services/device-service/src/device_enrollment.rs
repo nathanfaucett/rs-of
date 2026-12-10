@@ -119,7 +119,7 @@ where
             .repo
             .request_pairing_once(requester, request)
             .await
-            .map_err(|_| ErrorResponse::new(ErrorCode::TemporarilyUnavailable))?
+            .map_err(|_e| ErrorResponse::new(ErrorCode::TemporarilyUnavailable))?
             .ok_or_else(|| ErrorResponse::new(ErrorCode::InvalidRequest))?;
         Ok(DeviceEnrollment {
             id: device.id,
@@ -343,8 +343,8 @@ mod tests {
     #[test]
     fn public_keys_must_use_the_canonical_endpoint_id_encoding() {
         let canonical = SecretKey::generate().public().to_string();
-        assert!(validate_public_key(&canonical).is_ok());
-        assert!(validate_public_key("not-an-endpoint-id").is_err());
+        validate_public_key(&canonical).unwrap();
+        validate_public_key("not-an-endpoint-id").unwrap_err();
 
         let alternate_case = canonical.to_ascii_uppercase();
         if alternate_case != canonical && alternate_case.parse::<EndpointId>().is_ok() {
