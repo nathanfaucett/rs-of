@@ -17,6 +17,10 @@
     clippy::too_many_lines,
     reason = "generated operations preserve their OpenAPI parameter contracts"
 )]
+#![allow(
+    clippy::too_long_first_doc_paragraph,
+    reason = "OpenAPI operation descriptions are preserved verbatim"
+)]
 
 extern crate reqwest as _;
 extern crate serde as _;

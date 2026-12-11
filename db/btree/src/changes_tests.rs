@@ -29,7 +29,7 @@ async fn notifications_are_delivered_and_cancel_safe() {
     let mut changes = signal.subscribe();
     let event = |generation: u64| ChangeEvent {
         key: StorageKey::kv(b"key1".to_vec()),
-        blob: vec![generation as u8],
+        blob: generation.to_le_bytes().to_vec(),
         generation,
     };
     signal.committed_with_events([event(1)]);

@@ -14,10 +14,7 @@ async fn remote_reconnect_validates_current_schema() {
     let database = SqlDatabase::in_memory();
     database
         .client()
-        .execute_sql(
-            "CREATE TABLE users (id UUID PRIMARY KEY, name TEXT)",
-            None,
-        )
+        .execute_sql("CREATE TABLE users (id UUID PRIMARY KEY, name TEXT)", None)
         .await
         .expect("owner schema");
     let (stop, mut stopped) = watch::channel(false);

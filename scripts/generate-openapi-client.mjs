@@ -170,6 +170,10 @@ function generate(name, language, output) {
     clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "generated operations preserve their OpenAPI parameter contracts"
+)]
+#![allow(
+    clippy::too_long_first_doc_paragraph,
+    reason = "OpenAPI operation descriptions are preserved verbatim"
 )]`
         )
         .replace(/^extern crate (\w+);$/gm, "extern crate $1 as _;")

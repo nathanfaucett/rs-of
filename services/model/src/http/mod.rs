@@ -19,6 +19,11 @@
     clippy::too_many_arguments,
     reason = "Generated constructors retain every required OpenAPI field"
 )]
+#![allow(
+    clippy::manual_map,
+    clippy::option_if_let_else,
+    reason = "Generated constructors keep the generator's optional field form"
+)]
 
 pub mod device;
 pub mod idp;

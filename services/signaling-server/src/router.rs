@@ -1,5 +1,4 @@
-use std::sync::Arc;
-use std::time::Duration;
+use std::{io, sync::Arc, time::Duration};
 
 use axum::Router;
 use axum::extract::{
@@ -27,7 +26,7 @@ struct RouterState {
 ///
 /// # Errors
 /// Returns an error if a signaling limit is invalid.
-pub fn router() -> std::io::Result<Router> {
+pub fn router() -> io::Result<Router> {
     let config = Config::load()?;
     let state = RouterState {
         connections: Arc::new(Semaphore::new(config.connections)),
