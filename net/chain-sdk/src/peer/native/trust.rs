@@ -15,6 +15,9 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+#[cfg(feature = "webrtc-native")]
+use crate::{rendezvous::RendezvousClient, webrtc::IceConfig};
+
 use super::NativeChainError;
 use crate::admission::verifying_key;
 use crate::peer::pairing::check_invitation;
@@ -297,6 +300,24 @@ impl NativeChainTrust {
     /// Rejects duplicate store IDs.
     pub fn register_sql(&mut self, id: Uuid, database: Database) -> Result<(), ChainError> {
         self.peer.register_sql(id, database)
+    }
+
+    /// Uses the retained Endpoint and ACL for one WebRTC SQL exchange.
+    /// An Iroh listener is not required.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`ChainPeer::synchronize_webrtc_sql`].
+    #[cfg(feature = "webrtc-native")]
+    pub async fn synchronize_webrtc_sql(
+        &self,
+        client: &RendezvousClient,
+        remote: EndpointPublicKey,
+        store: Uuid,
+        ice: IceConfig,
+    ) -> Result<(), ChainError> {
+        self.peer
+            .synchronize_webrtc_sql(client, remote, store, ice)
+            .await
     }
 
     fn set_active(&self, peer: EndpointPublicKey, active: bool) -> Result<(), NativeChainError> {

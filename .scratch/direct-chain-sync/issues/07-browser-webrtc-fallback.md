@@ -138,18 +138,51 @@ revocation. Run the same command above with `CHAIN_TEST_NATIVE_OFFERS=1` to
 exercise the reverse role. The extended relay-only suite can take more than
 75 seconds; use a deadline of at least 140 seconds for each external run.
 
-### Remaining qualification
+## Increment: native rendezvous orchestration and SQL session exclusion
 
-- Native callers still supply signaling orchestration; the fixture signs and
-  posts native SDP with the actual native key but outside the native SDK.
-  Browser signaling needs same-origin route deployment and caller-driven
-  retry/polling. No product UI or default adapter selects this route.
-- Concurrent live WebRTC exchanges have no browser/native qualification.
-  Existing HTTP tests reject conflicting offers, and core Chain tests check
-  the per-store gate. Live substitution changes the DTLS fingerprint; it does
-  not exercise a hostile intermediary bridging two live DTLS sessions or live
-  replay of an old admission proof. Core tests cover replay separately.
-- Active revocation and rendezvous loss are tested at the admitted attachment
-  boundary, not while applying history. An issued atomic commit can finish.
-- No WAN, NAT, mobile, or non-Chromium qualification. No external dependency
-  blocked the tested path; the remaining acceptance work blocks default selection.
+`ChainPeer::synchronize_webrtc_sql` and the forwarding API on
+`NativeChainTrust` negotiate through `RendezvousClient` without requiring an
+Iroh listener. The lower key publishes an offer and waits for an answer to
+that exact attempt. The higher key waits for an unanswered offer. Local approval
+is required before polling and publication; revocation cancels pending work.
+Canonical admission and SQL exchange run on the negotiated channel without
+rendezvous. HTTP bodies and time are bounded. The application still chooses
+when to start, the ICE configuration and the exact registered store. It can
+retry after a conflicting hint expires; a completed or canceled attempt does
+not clear the rendezvous slot early.
+
+The public native/native test uses real HTTP and WebRTC. A second local call
+with an independent HTTP client returns `Busy` while the first waits for its
+answer. The service rejects a conflicting offer without replacing the first.
+Both native peers then complete canonical SQL sync. A separate public test
+revokes the retained approval while the responder polls; the old attempt
+cancels and a new approval can start fresh polling. A second round uses
+simultaneous calls and reconnects after the old hint expires. The public SQL
+transport test first timed out when two different approved peers started work
+against one store. The store gate now keys by the store UUID, not the remote
+Endpoint. The second exchange returns `Busy` before data exchange. No database,
+ACL, or wire format changed.
+
+### Selection review at integration `164061a3`
+
+- Issue 11 qualifies optional WebRTC KV with both offerer roles, direct and
+  local UDP TURN. It covers IndexedDB/redb, restart, canonical history, and
+  revocation at the authenticated attachment. Its fixture exchanges SDP out
+  of band.
+- Issue 12 qualifies local browser filesystem pulls from a registered native
+  provider, including metadata in IndexedDB and retrieved content in OPFS.
+  Its fixture uses direct SDP, not rendezvous or TURN. Metadata completion is
+  not Full Residency.
+- Issue 07's earlier live Chromium/native SQL runs exercised both offerer
+  roles, local UDP TURN, fingerprint mismatch, persisted trust and restart,
+  admitted revocation, and rendezvous loss at attachment. The new orchestration
+  passes native/native; the Chromium/native tests have not been rerun with
+  the new native orchestration or simultaneous store attempts. Browser
+  deployment still requires same-origin routes and caller-driven polling.
+- A live proof replay across sessions and cancellation during history apply
+  are not qualified; core tests cover replay, and an already issued atomic
+  commit can finish. No WAN, NAT, mobile, or non-Chromium qualification.
+
+WebRTC remains opt-in. These results do not select a default or qualify the
+issue 08 Password Manager workflow. Iroh WASM was rejected as a Chain browser
+candidate in issue 06; no second production Chain browser stack is enabled.

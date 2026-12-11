@@ -4,6 +4,7 @@ use iroh::{EndpointAddr, EndpointId};
 use reqwest::header::CONTENT_TYPE;
 use reqwest::redirect::Policy;
 use reqwest::{Client, StatusCode};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use uuid::Uuid;
@@ -16,7 +17,7 @@ use crate::admission::sign;
 #[derive(Clone, Debug)]
 pub struct RendezvousClient {
     http: Client,
-    url: Url,
+    base: Url,
 }
 
 impl RendezvousClient {
@@ -24,7 +25,7 @@ impl RendezvousClient {
     ///
     /// # Errors
     /// Rejects invalid URLs and HTTP client configuration errors.
-    pub fn new(mut base: Url) -> Result<Self, RendezvousError> {
+    pub fn new(base: Url) -> Result<Self, RendezvousError> {
         let loopback = match base.host() {
             Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
             Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
@@ -39,16 +40,12 @@ impl RendezvousClient {
         {
             return Err(RendezvousError::Invalid);
         }
-        base.path_segments_mut()
-            .map_err(|_error| RendezvousError::Invalid)?
-            .pop_if_empty()
-            .extend(ROUTE.split('/'));
         let http = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(2))
             .build()
             .map_err(|_error| RendezvousError::Unavailable)?;
-        Ok(Self { http, url: base })
+        Ok(Self { http, base })
     }
 
     /// Gets an expiring address hint for an already known Endpoint.
@@ -62,7 +59,7 @@ impl RendezvousClient {
         endpoint: EndpointId,
     ) -> Result<Option<EndpointAddr>, RendezvousError> {
         let key = RoomEndpoint { chain, endpoint };
-        let setup: Option<Setup> = self.json(Request::Lookup { key }).await?;
+        let setup: Option<Setup> = self.json(ROUTE, MAX_BODY, Request::Lookup { key }).await?;
         match setup {
             Some(setup) if setup.valid() => Ok(Some(setup.into_addr(endpoint))),
             Some(_) => Err(RendezvousError::Invalid),
@@ -70,14 +67,24 @@ impl RendezvousClient {
         }
     }
 
-    async fn request(&self, request: Request) -> Result<reqwest::Response, RendezvousError> {
+    async fn request(
+        &self,
+        route: &str,
+        limit: usize,
+        request: impl Serialize,
+    ) -> Result<reqwest::Response, RendezvousError> {
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .map_err(|_error| RendezvousError::Invalid)?
+            .pop_if_empty()
+            .extend(route.split('/'));
         let body = serde_json::to_vec(&request).map_err(|_error| RendezvousError::Invalid)?;
-        if body.len() > MAX_BODY {
+        if body.len() > limit {
             return Err(RendezvousError::Invalid);
         }
         let response = self
             .http
-            .post(self.url.clone())
+            .post(url)
             .header(CONTENT_TYPE, "application/json")
             .body(body)
             .send()
@@ -85,20 +92,26 @@ impl RendezvousClient {
             .map_err(|_error| RendezvousError::Unavailable)?;
         match response.status() {
             status if status.is_success() => Ok(response),
+            StatusCode::CONFLICT => Err(RendezvousError::Conflict),
             status if status.is_client_error() => Err(RendezvousError::Invalid),
             _ => Err(RendezvousError::Unavailable),
         }
     }
 
-    async fn json<T: DeserializeOwned>(&self, request: Request) -> Result<T, RendezvousError> {
-        let mut response = self.request(request).await?;
+    async fn json<T: DeserializeOwned>(
+        &self,
+        route: &str,
+        limit: usize,
+        request: impl Serialize,
+    ) -> Result<T, RendezvousError> {
+        let mut response = self.request(route, limit, request).await?;
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
             .map_err(|_error| RendezvousError::Unavailable)?
         {
-            if chunk.len() > MAX_BODY - bytes.len() {
+            if chunk.len() > limit - bytes.len() {
                 return Err(RendezvousError::Invalid);
             }
             bytes.extend_from_slice(&chunk);
@@ -138,15 +151,21 @@ impl RendezvousClient {
         if !setup.valid() {
             return Err(RendezvousError::Invalid);
         }
-        let nonce: Nonce = self.json(Request::Challenge { key }).await?;
+        let nonce: Nonce = self
+            .json(ROUTE, MAX_BODY, Request::Challenge { key })
+            .await?;
         let signature = sign(identity, &transcript(key, nonce, &setup)).to_vec();
         let response = self
-            .request(Request::Register {
-                key,
-                nonce,
-                setup,
-                signature,
-            })
+            .request(
+                ROUTE,
+                MAX_BODY,
+                Request::Register {
+                    key,
+                    nonce,
+                    setup,
+                    signature,
+                },
+            )
             .await?;
         if response.status() != StatusCode::NO_CONTENT {
             return Err(RendezvousError::Invalid);
@@ -154,3 +173,7 @@ impl RendezvousClient {
         Ok(())
     }
 }
+
+#[cfg(feature = "webrtc-native")]
+#[path = "webrtc_client.rs"]
+mod webrtc;

@@ -313,3 +313,32 @@ fn private_key_has_no_debug_output() {
     let key = EndpointKey::generate().expect("endpoint key");
     assert_eq!(format!("{key:?}"), "EndpointKey { .. }");
 }
+
+#[tokio::test]
+async fn two_different_approved_peers_cannot_exchange_the_same_sql_store_at_once() {
+    let chain = Uuid::new_v4();
+    let store = Uuid::new_v4();
+    let mut peers = Vec::from_iter((0..3).map(|_| registered_peer(chain, "example/vault", store)));
+    peers.sort_by_key(ChainPeer::public_key);
+    let [local, first, second]: [ChainPeer; 3] = peers.try_into().expect("three peers");
+    local.approve(first.public_key()).expect("approve first");
+    local.approve(second.public_key()).expect("approve second");
+
+    let (first_wire, mut first_remote) = link();
+    let exchange = local.synchronize(first.public_key(), store, first_wire);
+    tokio::pin!(exchange);
+    tokio::select! {
+        result = &mut exchange => panic!("first session ended early: {result:?}"),
+        hello = first_remote.receive() => assert!(hello.expect("first admission hello").starts_with(b"of-chain/admission")),
+    }
+    let (second_wire, _second_remote) = link();
+    assert_eq!(
+        timeout(
+            Duration::from_secs(1),
+            local.synchronize(second.public_key(), store, second_wire)
+        )
+        .await
+        .expect("competing peer is rejected without waiting"),
+        Err(ChainError::Busy)
+    );
+}

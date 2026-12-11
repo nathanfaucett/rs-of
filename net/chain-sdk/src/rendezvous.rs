@@ -2,6 +2,7 @@
 
 mod client;
 mod service;
+mod webrtc;
 
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
@@ -13,6 +14,8 @@ use uuid::Uuid;
 
 pub use client::RendezvousClient;
 pub use service::Rendezvous;
+#[cfg(feature = "webrtc-native")]
+pub use webrtc::Descriptions as WebRtcDescriptions;
 
 const ROUTE: &str = "chain-rendezvous/v1";
 const MAX_BODY: usize = 4096;
@@ -84,6 +87,7 @@ fn transcript(key: RoomEndpoint, nonce: Nonce, setup: &Setup) -> Vec<u8> {
 /// An unavailable service or a rejected or invalid control message.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RendezvousError {
+    Conflict,
     Invalid,
     Unavailable,
 }
@@ -91,6 +95,7 @@ pub enum RendezvousError {
 impl Display for RendezvousError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Conflict => f.write_str("a WebRTC rendezvous attempt already exists"),
             Self::Invalid => f.write_str("invalid rendezvous control message or configuration"),
             Self::Unavailable => f.write_str("Chain rendezvous is unavailable"),
         }
