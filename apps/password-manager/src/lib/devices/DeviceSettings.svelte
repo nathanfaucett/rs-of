@@ -8,6 +8,7 @@ import { onMount } from "svelte";
 import { replaceState } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
+import { application } from "$lib/auth/application.svelte";
 import { type DeviceSettings, getDeviceConfig } from "./device-config";
 import { isLocalHttp, readInvitation, signalingUrl } from "./device-invitation";
 
@@ -114,6 +115,15 @@ async function saveRoom() {
     phrase = "";
     status = "Room selected on this device";
   } catch (cause) { error = cause instanceof Error && cause.message === "Invalid Room phrase" ? cause.message : "Could not save Room"; }
+  finally { saving = false; }
+}
+
+async function allowDirect() {
+  if (saving) return;
+  saving = true;
+  error = "";
+  try { await application.allowDirect(settings.roomId); }
+  catch (cause) { error = cause instanceof Error ? cause.message : "Could not save vault sync consent"; }
   finally { saving = false; }
 }
 
@@ -257,6 +267,14 @@ async function remove(key: string) {
   catch { error = "Device removed, but its local label could not be cleared."; }
 }
 
+const syncMode = $derived(application.syncMode);
+const syncStatus = $derived({
+  idle: "Ready for a sync request",
+  connecting: "Connecting to device…",
+  syncing: "Synchronizing encrypted vault history…",
+  synced: "Direct vault sync complete",
+  error: "Direct vault sync did not complete. Try again. Local vaults are still available.",
+}[application.directStatus]);
 const candidate = $derived(pairingState?.status === "review" ? pairingState.publicKey : review);
 </script>
 
@@ -281,13 +299,26 @@ const candidate = $derived(pairingState?.status === "review" ? pairingState.publ
       <h3 class="text-sm font-semibold">Room</h3>
       <p class="text-sm text-muted-foreground">{settings.roomId ? "A Room is selected." : "No Room selected."} Copy the phrase before saving. Do not reuse a vault recovery phrase.</p>
       <label class="grid gap-1 text-sm">Room phrase
-        <textarea class={field} bind:value={phrase} rows="2" spellcheck="false" autocomplete="off" required></textarea>
+        <textarea class={field} disabled={syncMode?.kind === "direct"} bind:value={phrase} rows="2" spellcheck="false" autocomplete="off" required></textarea>
       </label>
       <div class="flex flex-wrap gap-2">
-        <Button variant="secondary" type="button" onclick={() => { phrase = createRoomPhrase(); }}>Generate Room phrase</Button>
-        <Button variant="secondary" type="submit" disabled={saving}>Select Room</Button>
+        <Button variant="secondary" type="button" disabled={syncMode?.kind === "direct"} onclick={() => { phrase = createRoomPhrase(); }}>Generate Room phrase</Button>
+        <Button variant="secondary" type="submit" disabled={saving || syncMode?.kind === "direct"}>Select Room</Button>
       </div>
     </form>
+
+    <div class="grid gap-2">
+      <h3 class="text-sm font-semibold">Vault sync</h3>
+      {#if syncMode?.kind === "direct"}
+        <p class="text-sm">Direct vault sync is bound to this Room.</p>
+        <p class="text-sm" role="status">{syncStatus}</p>
+      {:else if syncMode?.kind === "storage" || application.isAuthenticated}
+        <p class="text-sm">This vault database uses signed-in Storage, not direct sync.</p>
+      {:else}
+        <p class="text-sm">Allow approved devices in the selected Room to exchange this database’s encrypted vault history, even while locked. An empty profile can restore vaults from a peer. This choice binds the database to this Room and does not use Storage.</p>
+        <div><Button variant="secondary" type="button" disabled={saving || !settings.roomId || !settings.signalingUrl} onclick={() => void allowDirect()}>Allow direct vault sync</Button></div>
+      {/if}
+    </div>
 
     <h3 class="text-sm font-semibold">Add device</h3>
     <div class="flex flex-wrap gap-2">
@@ -334,7 +365,12 @@ const candidate = $derived(pairingState?.status === "review" ? pairingState.publ
             <strong>{labels[peer.publicKey] || "Unnamed device"}</strong>
             <code class="break-all text-sm">{fingerprint(peer.publicKey)}</code>
             <p class="text-sm text-muted-foreground">{peer.presence === "recent" ? "Seen in Room (unverified)" : peer.presence === "absent" ? "Not seen in Room" : "Presence unknown"}</p>
-            <div><Button variant="danger" type="button" disabled={saving} onclick={() => void remove(peer.publicKey)}>Remove device</Button></div>
+            <div class="flex flex-wrap gap-2">
+              {#if syncMode?.kind === "direct"}
+                <Button variant="secondary" type="button" disabled={application.requestingDirectSync} onclick={() => void application.syncDirect(peer.publicKey)}>Sync vault</Button>
+              {/if}
+              <Button variant="danger" type="button" disabled={saving} onclick={() => void remove(peer.publicKey)}>Remove device</Button>
+            </div>
           </li>
         {/each}
       </ul>

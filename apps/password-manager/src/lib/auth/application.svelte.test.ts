@@ -7,7 +7,8 @@ import { application } from "./application.svelte";
 
 const sdkBoundary = vi.hoisted(() => ({ create: vi.fn() }));
 
-vi.mock("@ofsdk/sdk", () => ({
+vi.mock("@ofsdk/sdk", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@ofsdk/sdk")>()),
   createBrowserApplicationSdk: sdkBoundary.create,
   NodeSetupRequiredError: class NodeSetupRequiredError extends Error {},
 }));

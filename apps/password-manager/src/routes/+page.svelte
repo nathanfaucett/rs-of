@@ -141,6 +141,8 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                 <div class="flex flex-col gap-4">
                     {#if application.logoutError}
                         <Button variant="secondary" size="md" type="button" disabled={signingOut} onclick={signOut}>Retry sign-out</Button>
+                    {:else if application.syncMode?.kind === "direct"}
+                        <p class="text-sm">This vault database uses direct sync. Open Device settings to sync.</p>
                     {:else if !application.isAuthenticated}
                         <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/login")}>Sign in to sync</a>
                     {:else}

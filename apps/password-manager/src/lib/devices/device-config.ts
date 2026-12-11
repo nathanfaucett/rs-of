@@ -2,6 +2,10 @@ import { PeerApprovals, type PeerIdentity } from "@ofsdk/sdk";
 
 export type DeviceSettings = Readonly<{ roomId: string; signalingUrl: string }>;
 
+export type VaultSyncMode =
+  | Readonly<{ kind: "storage" }>
+  | Readonly<{ kind: "direct"; roomId: string }>;
+
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open("password-manager-devices", 1);
@@ -62,21 +66,24 @@ class DeviceConfig {
   readonly #db: IDBDatabase;
   readonly #watchers = new Set<(settings: DeviceSettings) => void>();
   #settings: DeviceSettings;
+  #vaultSyncMode?: VaultSyncMode;
 
   static async open() {
     const db = await openDatabase();
     try {
       const identity = await loadIdentity(db);
       const store = db.transaction("local").objectStore("local");
-      const [keys, settings] = await Promise.all([
+      const [keys, settings, mode] = await Promise.all([
         read<string[]>(store, "approvals"),
         read<DeviceSettings>(store, "settings"),
+        read<VaultSyncMode>(store, "vaultSyncMode"),
       ]);
       return new DeviceConfig(
         db,
         identity,
         keys ?? [],
-        settings ?? { roomId: "", signalingUrl: "" }
+        settings ?? { roomId: "", signalingUrl: "" },
+        mode
       );
     } catch (error) {
       db.close();
@@ -88,11 +95,13 @@ class DeviceConfig {
     db: IDBDatabase,
     identity: PeerIdentity,
     keys: readonly string[],
-    settings: DeviceSettings
+    settings: DeviceSettings,
+    mode?: VaultSyncMode
   ) {
     this.#db = db;
     this.identity = identity;
     this.#settings = Object.freeze(settings);
+    this.#vaultSyncMode = mode && Object.freeze(mode);
     this.approvals = new PeerApprovals(identity.publicKey, keys, async (next) => {
       const added = next.filter((key) => !keys.includes(key));
       const removed = new Set(keys.filter((key) => !next.includes(key)));
@@ -122,9 +131,48 @@ class DeviceConfig {
     return () => this.#watchers.delete(listener);
   }
 
+  get vaultSyncMode(): VaultSyncMode | undefined {
+    return this.#vaultSyncMode;
+  }
+
+  async claimVaultSyncMode(mode: VaultSyncMode): Promise<VaultSyncMode> {
+    const tx = this.#db.transaction("local", "readwrite");
+    const done = committed(tx);
+    const store = tx.objectStore("local");
+    const saved = store.get("vaultSyncMode");
+    const settings = store.get("settings");
+    let selected: VaultSyncMode | undefined;
+    settings.onsuccess = () => {
+      selected = saved.result as VaultSyncMode | undefined;
+      const current = settings.result as DeviceSettings | undefined;
+      if (
+        !selected &&
+        (mode.kind === "storage" || (current?.roomId === mode.roomId && current.signalingUrl))
+      ) {
+        selected = mode;
+        store.add(mode, "vaultSyncMode");
+      }
+    };
+    await done;
+    if (!selected) throw new Error("Select a Room and save the signaling URL first.");
+    this.#vaultSyncMode = Object.freeze(selected);
+    return this.#vaultSyncMode;
+  }
+
   async saveSettings(settings: DeviceSettings): Promise<void> {
     const next = Object.freeze({ ...settings });
-    await this.#put("settings", next);
+    const tx = this.#db.transaction("local", "readwrite");
+    const done = committed(tx);
+    const store = tx.objectStore("local");
+    const mode = store.get("vaultSyncMode");
+    let blocked = false;
+    mode.onsuccess = () => {
+      const saved = mode.result as VaultSyncMode | undefined;
+      blocked = saved?.kind === "direct" && saved.roomId !== next.roomId;
+      if (!blocked) store.put(next, "settings");
+    };
+    await done;
+    if (blocked) throw new Error("Direct vault sync is already bound to another Room.");
     this.#settings = next;
     for (const listener of this.#watchers) listener(next);
   }
@@ -137,13 +185,6 @@ class DeviceConfig {
     const name = `pm:device-label:${key}`;
     if (label.trim()) localStorage.setItem(name, label.trim());
     else localStorage.removeItem(name);
-  }
-
-  async #put(key: string, value: unknown): Promise<void> {
-    const tx = this.#db.transaction("local", "readwrite");
-    const done = committed(tx);
-    tx.objectStore("local").put(value, key);
-    await done;
   }
 }
 

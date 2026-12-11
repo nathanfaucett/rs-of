@@ -3,12 +3,13 @@ import { application } from "$lib/auth/application.svelte";
 
 let { compact = false }: { compact?: boolean } = $props();
 const status = $derived(application.syncStatus);
-const label = $derived(!application.isAuthenticated || status === "idle" ? "Local only"
+const direct = $derived(application.syncMode?.kind === "direct");
+const label = $derived(direct ? "Direct sync — see Device settings" : !application.isAuthenticated || status === "idle" ? "Local only"
   : status === "connecting" ? "Connecting"
   : status === "syncing" ? "Syncing"
   : status === "error" ? "Sync stopped. Local vaults are still available."
   : "Synced");
-const short = $derived(!application.isAuthenticated ? "Local" : {
+const short = $derived(direct ? "Direct" : !application.isAuthenticated ? "Local" : {
   idle: "Local", connecting: "Wait", syncing: "Sync", synced: "Done", error: "Error",
 }[status]);
 </script>
