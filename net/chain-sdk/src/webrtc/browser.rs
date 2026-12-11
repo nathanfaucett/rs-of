@@ -115,6 +115,16 @@ impl BrowserWebRtc {
         id: Uuid,
         answer: Option<String>,
     ) -> Result<(), ChainError> {
+        let wire = self.connect(peer, remote, answer).await?;
+        peer.synchronize(remote, id, wire).await
+    }
+
+    async fn connect(
+        self,
+        peer: &ChainPeer,
+        remote: EndpointPublicKey,
+        answer: Option<String>,
+    ) -> Result<WebRtcTransport<Channel>, ChainError> {
         if self.offerer != (peer.public_key() < remote) || self.offerer != answer.is_some() {
             return Err(ChainError::Denied);
         }
@@ -143,8 +153,9 @@ impl BrowserWebRtc {
         } else {
             (&remote_sdp, &local)
         };
-        let wire = WebRtcTransport::new(self.channel, offer, answer)
-            .map_err(|_error| ChainError::Denied)?;
-        peer.synchronize(remote, id, wire).await
+        WebRtcTransport::new(self.channel, offer, answer).map_err(|_error| ChainError::Denied)
     }
 }
+
+#[path = "browser_filesystem.rs"]
+mod filesystem;

@@ -10,6 +10,8 @@ pub use crate::webrtc_signal::SignalKind;
 use crate::{ChainTransport, SyncTransport};
 
 mod binding;
+mod filesystem;
+pub use filesystem::FilesystemExchange;
 #[cfg(all(
     feature = "webrtc-native",
     any(target_os = "linux", target_os = "macos", target_os = "windows")

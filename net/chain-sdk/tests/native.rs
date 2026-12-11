@@ -343,3 +343,7 @@ async fn restored_endpoint_cannot_sync_until_the_other_peer_approves_it() {
 #[cfg(feature = "native")]
 #[path = "native/browser_candidate.rs"]
 mod browser_candidate;
+
+#[cfg(feature = "webrtc-native")]
+#[path = "native/filesystem_webrtc.rs"]
+mod filesystem_webrtc;

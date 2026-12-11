@@ -5,6 +5,12 @@
  * in the browser, using OPFS for content and IndexedDB for metadata.
  */
 
+import { type FileTransport, type WasmFileTransport, withFileTransport } from "./sync.js";
+
+export type { FileFrame, FileSession, FileTransport, Unsubscribe } from "./sync.js";
+export { FileSyncError } from "./sync.js";
+export { exchangeFilesystem, type RunFilesystemChannel } from "./webrtc.js";
+
 interface WasmModule {
   default(): Promise<void>;
   FileSystemHandle: {
@@ -52,10 +58,10 @@ interface WasmFileSystemHandle {
   rename(from: string, to: string): Promise<void>;
   revision(path: string): Promise<string>;
   export_snapshots(): Promise<unknown>;
-  announce(transport: unknown): Promise<void>;
-  fetch(transport: unknown, path: string): Promise<void>;
-  pump(transport: unknown): Promise<void>;
-  sync(transport: unknown): Promise<void>;
+  local_content_length(path: string): Promise<bigint | undefined>;
+  reconcile(transport: WasmFileTransport, peer: string, initiator: boolean): Promise<void>;
+  fetch(transport: WasmFileTransport, path: string): Promise<void>;
+  serve_files(transport: WasmFileTransport): Promise<void>;
   close(): void;
 }
 
@@ -71,14 +77,15 @@ async function loadWasm(): Promise<WasmModule> {
 
 /** High-level file system backed by browser OPFS + IndexedDB. */
 export class FileSystem {
+  private readonly lifetime = new AbortController();
   private readonly handle: WasmFileSystemHandle;
   private constructor(handle: WasmFileSystemHandle) {
     this.handle = handle;
   }
 
-  static async open(root = "default"): Promise<FileSystem> {
+  static async open(root = "default", peerId?: string): Promise<FileSystem> {
     const { FileSystemHandle } = await loadWasm();
-    const handle = await FileSystemHandle.open(root);
+    const handle = await FileSystemHandle.open(root, peerId);
     await handle.set_residency("", "full");
     return new FileSystem(handle);
   }
@@ -148,7 +155,34 @@ export class FileSystem {
     return this.handle.export_snapshots();
   }
 
+  /** Returns null for metadata-only files; the Residency rule is not a content check. */
+  async localContentLength(path: string): Promise<bigint | null> {
+    return (await this.handle.local_content_length(path)) ?? null;
+  }
+
+  /** Exchanges metadata only. The caller assigns one peer as initiator. */
+  async reconcile(transport: FileTransport, peer: string, initiator: boolean): Promise<void> {
+    return withFileTransport(transport, this.lifetime.signal, (bridge) =>
+      this.handle.reconcile(bridge, peer, initiator)
+    );
+  }
+
+  /** Materializes the current revision, without changing Residency. */
+  async fetch(transport: FileTransport, path: string): Promise<void> {
+    return withFileTransport(transport, this.lifetime.signal, (bridge) =>
+      this.handle.fetch(bridge, path)
+    );
+  }
+
+  /** Serves revision-checked reads until the transport or filesystem closes. */
+  async serveFiles(transport: FileTransport): Promise<void> {
+    return withFileTransport(transport, this.lifetime.signal, (bridge) =>
+      this.handle.serve_files(bridge)
+    );
+  }
+
   close(): void {
+    this.lifetime.abort();
     this.handle.close();
   }
 }

@@ -414,3 +414,7 @@ async fn attach(
     wire.send(received).await.map_err(transport)?;
     Ok(store)
 }
+
+#[cfg(feature = "webrtc-native")]
+#[path = "filesystem_webrtc.rs"]
+mod webrtc;
