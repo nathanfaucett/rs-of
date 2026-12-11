@@ -12,6 +12,7 @@ import { validateVaultDatabase, vaultHistoryRecords } from "./storage/vault-form
 type Database = Awaited<ReturnType<typeof openSharedDatabase>>;
 type Attach = (options: Parameters<Pairing["attach"]>[1]) => {
   detach(revoke?: boolean): Promise<void>;
+  request?(): void;
 };
 type Active = { attach: Attach; database: Database; attachment: ReturnType<Attach> };
 type Status = "idle" | ApplicationSyncStatus["status"];
@@ -140,6 +141,9 @@ export const syncCoordinator = {
         }
       }
     }
+  },
+  requestDirect() {
+    if (directPeer && active && active.attach === requested) active.attachment.request?.();
   },
   async revokeDirect() {
     const retry = pendingRevoke;

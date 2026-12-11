@@ -126,3 +126,7 @@ qualify a transport, platform, or product workflow. Final qualification remains 
   CRAP. End-to-end log and error audit and broad obsolete-code cleanup remain
   open. The rejected Iroh browser probe remains a fixture. These checks do not
   qualify WAN/NAT, other platforms, or Installation M3.
+
+### Ticket 05 follow-up
+
+The app scheduling gap above is closed. See [05](05-chain-rendezvous-presence.md) for the no-presence and cleanup acceptance. The opt-in production build, five Direct Chain Chromium acceptance cases, 55 focused Chromium Vitest cases, and the real-Node Storage Chromium case passed. `svelte-check` still reports the same five errors in unchanged files. No other qualification gap was closed by this change.

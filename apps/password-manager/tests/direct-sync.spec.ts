@@ -93,6 +93,24 @@ test("signed-out peers restore and merge encrypted vaults while locked", async (
     await expect(peer.getByRole("button", { name: /^Encrypted vault ID:/ })).toBeVisible({
       timeout: 45_000,
     });
+    await Promise.all(
+      [page, peer].map(async (tab) => {
+        await expect(tab.getByText("Direct sync complete", { exact: true })).toBeVisible();
+      })
+    );
+    // Publishing received history must not schedule another offer.
+    await Promise.all(
+      [page, peer].map((tab) =>
+        expect(
+          tab.waitForRequest(
+            (request) =>
+              new URL(request.url()).pathname.startsWith("/chain-rendezvous/") &&
+              (request.postData() ?? "").includes('"kind":"offer"'),
+            { timeout: 2000 }
+          )
+        ).rejects.toThrow("Timeout")
+      )
+    );
     await unlock(peer);
     await peer.getByRole("button", { name: "Original note", exact: true }).click();
     await peer.getByRole("button", { name: "Show Notes", exact: true }).click();
@@ -176,6 +194,71 @@ test("independently created vault histories merge through the locked selector", 
           await expect(selector.filter({ hasText: `ID: ${id}` })).toHaveCount(1);
       })
     );
+  } finally {
+    await context.close();
+  }
+});
+
+test("approved sync retries promptly without a peer presence hint", async ({ browser, page }) => {
+  const context = await browser.newContext();
+  try {
+    const other = await context.newPage();
+    await Promise.all([page.goto("/"), other.goto("/")]);
+    await page.getByRole("button", { name: "Create invitation" }).click();
+    const invitation = (tab: Page) => tab.getByLabel("Your invitation").inputValue();
+    const first = await invitation(page);
+    await importInvitation(other, first);
+    const second = await invitation(other);
+    await importInvitation(page, second);
+    const offerer = first < second ? page : other;
+
+    let attempts = 0;
+    const release = Promise.withResolvers<void>();
+    await offerer.route("**/chain-rendezvous/**", async (route) => {
+      attempts++;
+      if (attempts === 5) await release.promise;
+      await route.abort();
+    });
+    const waiting = offerer.getByText("Waiting for mutual approval", { exact: true });
+    expect(attempts).toBe(0);
+    await offerer.getByRole("button", { name: "Approve peer and start" }).click();
+    await expect(waiting).toBeVisible();
+    expect(attempts).toBe(1);
+
+    await offerer.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect.poll(() => attempts, { timeout: 5000 }).toBe(2);
+    await expect(waiting).toBeVisible();
+
+    await createVault(offerer, "Local commit schedules sync");
+    await expect.poll(() => attempts, { timeout: 5000 }).toBe(3);
+    await lock(offerer);
+    await expect(waiting).toBeVisible();
+
+    await offerer.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+    await expect.poll(() => attempts, { timeout: 5000 }).toBe(4);
+    await expect(waiting).toBeVisible();
+
+    await offerer.getByRole("button", { name: "Sync now" }).click({ timeout: 3000 });
+    try {
+      await expect.poll(() => attempts, { timeout: 5000 }).toBe(5);
+      await offerer.evaluate(() => {
+        window.dispatchEvent(new Event("focus"));
+        window.dispatchEvent(new Event("pageshow"));
+      });
+      expect(attempts).toBe(5);
+    } finally {
+      release.resolve();
+    }
+    await expect.poll(() => attempts, { timeout: 5000 }).toBe(6);
+    await expect(waiting).toBeVisible();
+
+    await offerer.getByRole("button", { name: "Revoke peer and stop" }).click();
+    await expect(offerer.getByText("Direct sync stopped", { exact: true })).toBeVisible();
+    await expect(offerer.getByRole("button", { name: "Sync now" })).toHaveCount(0);
+    await offerer.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await createVault(offerer, "Local commit after stop");
+    await expect(offerer.getByRole("button", { name: "Lock vault" })).toBeVisible();
+    expect(attempts).toBe(6);
   } finally {
     await context.close();
   }
