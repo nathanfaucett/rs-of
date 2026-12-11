@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use futures_util::lock::Mutex;
-use js_sys::{Promise, Uint8Array};
+use js_sys::{Function, Promise, Uint8Array};
 use of_chain_sdk::webrtc::{BrowserWebRtc, SignalKind};
 use of_chain_sdk::{ChainPeer, EndpointKey, EndpointPublicKey, Uuid};
 use serde_json::{Value, json};
@@ -235,6 +235,38 @@ impl WebRtcSqlPeer {
         Ok(self
             .peer
             .register_sql(uuid(store)?, database.database().clone())?)
+    }
+
+    /// Registers staged exchange only. No raw SQL history route is installed for this ID.
+    pub fn register_validated_sql(
+        &mut self,
+        store: &str,
+        database: &SqlDatabase,
+        policy: String,
+        validate: Function,
+    ) -> Result<(), JsError> {
+        Ok(self.peer.register_validated_sql(
+            uuid(store)?,
+            database.database().clone(),
+            move |a, b| {
+                let policy = policy.clone();
+                async move {
+                    SqlDatabase::from_database(a)
+                        .stage_history(&SqlDatabase::from_database(b), policy)
+                        .await
+                        .map(|stage| stage.database().clone())
+                        .map_err(|_| "SQL merge rejected".into())
+                }
+            },
+            move |stage| {
+                let validate = validate.clone();
+                async move {
+                    crate::sql_replica::validate_stage(&validate, &stage)
+                        .await
+                        .map_err(|_| "SQL validation rejected".into())
+                }
+            },
+        )?)
     }
 
     /// Publishes a local attempt to the same-origin rendezvous router.

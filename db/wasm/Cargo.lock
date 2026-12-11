@@ -829,6 +829,7 @@ dependencies = [
  "js-sys",
  "ofdb-platform",
  "ofdb-sql",
+ "postcard",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -365,7 +365,7 @@ impl SqlDatabase {
     }
 }
 
-async fn validate_stage(validate: &Function, database: &Database) -> Result<(), JsValue> {
+pub async fn validate_stage(validate: &Function, database: &Database) -> Result<(), JsValue> {
     let stage: JsValue = SqlDatabase::from_database(database.clone()).into();
     JsFuture::from(Promise::resolve(
         &validate.call1(&JsValue::UNDEFINED, &stage)?,

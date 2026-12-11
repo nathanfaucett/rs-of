@@ -75,6 +75,16 @@ impl StagedHistory {
 }
 
 impl Database {
+    /// Captures a detached snapshot and its exact revision from one bounded read.
+    /// # Errors
+    /// Returns an error if capture or materialization fails.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn pin_browser_replica(&self) -> Result<(Self, HistoryRevision), Error> {
+        let units = self.staging_snapshot().await.map_err(from_engine)?;
+        let revision = history_revision(&units);
+        Ok((StagedHistory(units).into_memory_database().await?, revision))
+    }
+
     /// Reads the exact bounded history revision from one transaction.
     /// # Errors
     /// Returns an error if the snapshot fails or exceeds the history budget.
