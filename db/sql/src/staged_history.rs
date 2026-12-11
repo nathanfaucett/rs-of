@@ -1,4 +1,4 @@
-use core::{convert::Infallible, fmt};
+use core::{convert::Infallible, fmt, future::ready};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -75,6 +75,95 @@ impl StagedHistory {
 }
 
 impl Database {
+    /// Publishes a validated private stage and, for a compare, its durable receipt.
+    /// # Errors
+    /// Rejects stale or cancelled publications and non-pristine first uploads.
+    pub async fn publish_replica_stage<Q>(
+        &self,
+        staged: &Self,
+        publication: Option<history::HistoryPublication>,
+        check: Q,
+    ) -> Result<(), SyncError<Infallible>>
+    where
+        Q: FnOnce() -> Result<(), String> + MaybeSend,
+    {
+        #[allow(
+            irrefutable_let_patterns,
+            reason = "backend variants depend on features"
+        )]
+        let DatabaseBackend::InMemory(stage) = &staged.backend else {
+            return Err(EngineError::Unsupported("expected private stage").into());
+        };
+        macro_rules! publish {
+            ($engine:expr) => {{
+                let check = || ready(check());
+                match publication {
+                    Some(receipt) => {
+                        history::compare_publish_history_for(
+                            $engine,
+                            stage,
+                            DEFAULT_MAX_SESSION_BYTES,
+                            receipt,
+                            check,
+                        )
+                        .await
+                    }
+                    None => {
+                        history::publish_initial_history_for(
+                            $engine,
+                            stage,
+                            DEFAULT_MAX_SESSION_BYTES,
+                            check,
+                        )
+                        .await
+                    }
+                }
+            }};
+        }
+        match &self.backend {
+            DatabaseBackend::InMemory(engine) => publish!(engine),
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => publish!(engine),
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(_) => {
+                Err(EngineError::Unsupported("expected optimistic backend").into())
+            }
+        }
+    }
+
+    /// Reads a matching receipt or atomically cancels an uncommitted operation.
+    /// # Errors
+    /// Rejects mismatched tuples, unsupported backends and failed authorization.
+    pub async fn resolve_replica_publication<Q>(
+        &self,
+        publication: history::HistoryPublication,
+        check: Q,
+    ) -> Result<bool, SyncError<Infallible>>
+    where
+        Q: FnOnce() -> Result<(), String> + MaybeSend,
+    {
+        let check = || ready(check());
+        match &self.backend {
+            DatabaseBackend::InMemory(engine) => {
+                conflict_stage(|| {
+                    history::resolve_history_publication_for(engine, publication, check)
+                })
+                .await
+            }
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => {
+                conflict_stage(|| {
+                    history::resolve_history_publication_for(engine, publication, check)
+                })
+                .await
+            }
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(_) => {
+                Err(EngineError::Unsupported("expected optimistic backend").into())
+            }
+        }
+    }
+
     /// Captures bounded history in one transaction, independent of later source writes.
     ///
     /// # Errors

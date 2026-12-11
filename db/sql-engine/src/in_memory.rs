@@ -189,6 +189,15 @@ impl KernelTransaction for InMemoryKernelTransaction {
     }
 
     async fn commit(self) -> EngineResult<()> {
+        self.commit_checked(|| ready(Ok(()))).await
+    }
+
+    async fn commit_checked<Q, U, E>(self, check: Q) -> Result<(), E>
+    where
+        Q: FnOnce() -> U + MaybeSend,
+        U: Future<Output = Result<(), E>> + MaybeSend,
+        E: From<EngineError> + MaybeSend,
+    {
         let Self {
             state,
             revision,
@@ -199,11 +208,11 @@ impl KernelTransaction for InMemoryKernelTransaction {
             changes,
         } = self;
         if touched_tables.is_empty() && touched_keys.is_empty() {
-            return Ok(());
+            return check().await;
         }
         let mut state = state.write().await;
         if state.revision != revision {
-            return Err(EngineError::custom("Transaction conflict"));
+            return Err(EngineError::custom("Transaction conflict").into());
         }
         #[cfg(feature = "std")]
         let invalidations = touched_tables
@@ -225,6 +234,7 @@ impl KernelTransaction for InMemoryKernelTransaction {
             .collect::<Vec<_>>();
         #[cfg(not(feature = "std"))]
         let _ = (touched_tables, touched_keys);
+        check().await?;
         state.tables = tables;
         state.revision += 1;
         #[cfg(feature = "std")]

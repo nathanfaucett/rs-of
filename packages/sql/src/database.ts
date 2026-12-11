@@ -5,6 +5,11 @@ import {
   type SqlReplicaPeer,
 } from "../pkg/ofdb_wasm.js";
 import { Client } from "./client.js";
+import {
+  type DirectReplicaConnection,
+  type DirectReplicaOptions,
+  directReplica,
+} from "./direct-replica.js";
 import { SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
 import { matchesSchema } from "./schema.js";
@@ -143,6 +148,23 @@ export class Database {
       subscribed = false;
       watch.free();
     };
+  }
+
+  /** Reconcile a validated replica over one admitted, ordered connection. */
+  syncDirectReplica(
+    connection: DirectReplicaConnection,
+    options: DirectReplicaOptions
+  ): Promise<void> {
+    return directReplica(this, connection, options, {
+      pin: () => this.handle.run(async (wasm) => new Database(await wasm.pin_replica_history())),
+      empty: Database.inMemory,
+      publish: (stage, tuple, active) =>
+        this.handle.run((wasm) =>
+          stage.handle.run((source) => wasm.publish_replica_stage(source, tuple, active))
+        ),
+      resolve: (tuple, active) =>
+        this.handle.run((wasm) => wasm.resolve_replica_publication(tuple, active)),
+    });
   }
 
   /** Reconcile one authorized replica. The caller supplies transport and wakeups. */

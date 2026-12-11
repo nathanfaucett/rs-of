@@ -6,6 +6,7 @@ export type {
 } from "../pkg/ofdb_wasm.js";
 export { Client } from "./client.js";
 export { Database, type HistoryRecord } from "./database.js";
+export type { DirectReplicaConnection, DirectReplicaOptions } from "./direct-replica.js";
 export type { DbErrorKind } from "./error.js";
 export { CommitError, DbError, SqlError } from "./error.js";
 export type {

@@ -847,3 +847,48 @@ async fn pinned_history_survives_a_later_local_write() {
         before
     );
 }
+
+#[tokio::test]
+async fn resolves_exact_optimistic_publication_after_lost_acknowledgment() {
+    use ofdb_sql::{Uuid, history::HistoryPublication};
+    let db = encrypted_rows().await;
+    let stage = db
+        .pin_history()
+        .await
+        .expect("pin")
+        .into_memory_database()
+        .await
+        .expect("stage");
+    execute(
+        &stage,
+        "INSERT INTO items (id, envelope) VALUES ('added','cipher')",
+    )
+    .await;
+    let receipt = HistoryPublication {
+        operation: Uuid::now_v7(),
+        expected: db.history_revision().await.expect("expected"),
+        candidate: stage.history_revision().await.expect("candidate"),
+    };
+    db.publish_replica_stage(&stage, Some(receipt), || Ok(()))
+        .await
+        .expect("publish");
+    assert!(
+        db.resolve_replica_publication(receipt, || Ok(()))
+            .await
+            .expect("resolve")
+    );
+    let obsolete = HistoryPublication {
+        operation: Uuid::now_v7(),
+        ..receipt
+    };
+    assert!(
+        db.publish_replica_stage(&stage, Some(obsolete), || Ok(()))
+            .await
+            .is_err()
+    );
+    assert!(
+        !db.resolve_replica_publication(obsolete, || Ok(()))
+            .await
+            .expect("cancel")
+    );
+}

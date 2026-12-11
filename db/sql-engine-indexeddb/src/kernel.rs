@@ -114,6 +114,17 @@ impl KernelTransaction for IndexedDbTransaction {
         self.snapshot.commit().await.map_err(commit_error)
     }
 
+    async fn commit_checked<Q, U, E>(self, check: Q) -> Result<(), E>
+    where
+        Q: FnOnce() -> U,
+        U: Future<Output = Result<(), E>>,
+        E: From<EngineError>,
+    {
+        // No yield between admission and issuing the revision-checked IndexedDB transaction.
+        check().await?;
+        self.commit().await.map_err(E::from)
+    }
+
     async fn commit_with_events(
         self,
         events: Vec<ChangeEvent>,

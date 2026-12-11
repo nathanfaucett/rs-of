@@ -51,7 +51,7 @@ extern "C" {
 
     type Session;
     #[wasm_bindgen(method, structural, catch)]
-    fn send(this: &Session, frame: Uint8Array) -> Result<(), JsValue>;
+    fn send(this: &Session, frame: Uint8Array) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, structural, catch)]
     fn receive(this: &Session) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, structural)]
@@ -101,7 +101,13 @@ impl SyncTransport for Channel {
         } else {
             self.session.send(data)
         };
-        result.map_err(|cause| self.transport_error(cause))
+        let sent = result.map_err(|cause| self.transport_error(cause))?;
+        if sent.is_instance_of::<Promise>() {
+            JsFuture::from(Promise::from(sent))
+                .await
+                .map_err(|cause| self.transport_error(cause))?;
+        }
+        Ok(())
     }
 
     async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
@@ -224,6 +230,47 @@ async fn exchange(
 
 #[wasm_bindgen]
 impl SqlDatabase {
+    pub async fn pin_replica_history(&self) -> Result<SqlDatabase, JsError> {
+        Ok(SqlDatabase::from_database(
+            self.database()
+                .pin_history()
+                .await
+                .map_err(js_error)?
+                .into_memory_database()
+                .await
+                .map_err(js_error)?,
+        ))
+    }
+    pub async fn publish_replica_stage(
+        &self,
+        staged: &SqlDatabase,
+        tuple: Option<String>,
+        active: &Function,
+    ) -> Result<(), JsError> {
+        self.database()
+            .publish_replica_stage(
+                staged.database(),
+                tuple
+                    .map(|json| serde_json::from_str(&json))
+                    .transpose()
+                    .map_err(js_error)?,
+                || check_direct(active),
+            )
+            .await
+            .map_err(js_error)
+    }
+    pub async fn resolve_replica_publication(
+        &self,
+        tuple: String,
+        active: &Function,
+    ) -> Result<bool, JsError> {
+        self.database()
+            .resolve_replica_publication(serde_json::from_str(&tuple).map_err(js_error)?, || {
+                check_direct(active)
+            })
+            .await
+            .map_err(js_error)
+    }
     /// Reconcile one authorized replica; the caller schedules wakeups and supplies transport.
     pub async fn sync_replica(
         &self,
@@ -302,7 +349,14 @@ impl SqlDatabase {
             if pristine {
                 return Ok(None);
             }
-            exchange(database, peer, &id, "upload", JsValue::UNDEFINED, None).await?;
+            let upload = database
+                .pin_history()
+                .await
+                .map_err(js_error)?
+                .into_memory_database()
+                .await
+                .map_err(js_error)?;
+            exchange(&upload, peer, &id, "upload", JsValue::UNDEFINED, None).await?;
             return Ok(Some(id));
         }
         validate_stage(validate, &snapshot).await?;
@@ -372,4 +426,10 @@ async fn validate_stage(validate: &Function, database: &Database) -> Result<(), 
     ))
     .await?;
     Ok(())
+}
+
+fn check_direct(active: &Function) -> Result<(), String> {
+    crate::sync::check_active(Some(active))
+        .then_some(())
+        .ok_or_else(|| "SQL replica session ended".into())
 }
