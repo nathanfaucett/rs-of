@@ -11,6 +11,7 @@ use axum::extract::{
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use futures_util::SinkExt;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::net::TcpListener;
@@ -56,9 +57,9 @@ impl Peer {
 }
 
 #[derive(Deserialize)]
-struct Header<'a> {
+struct Header {
     #[serde(rename = "type")]
-    kind: &'a str,
+    kind: String,
 }
 
 #[derive(Deserialize)]
@@ -69,7 +70,7 @@ struct Join {
 
 #[derive(Deserialize)]
 struct Send<'a> {
-    to: &'a str,
+    to: String,
     #[serde(borrow)]
     payload: &'a RawValue,
 }
@@ -134,6 +135,8 @@ async fn upgrade(State(server): State<Arc<Server>>, ws: WebSocketUpgrade) -> Res
         .max_message_size(server.config.frame)
         .read_buffer_size(server.config.frame.min(4096))
         .write_buffer_size(0)
+        // Allow the largest queued event, its frame header, and one control reply.
+        .max_write_buffer_size(server.config.queue + 10 + 127)
         .on_upgrade(move |socket| async move {
             let _slot = slot;
             session(socket, &server).await;
@@ -170,8 +173,13 @@ async fn initial_join(socket: &mut WebSocket, config: &Config) -> Option<Join> {
                     .await;
                 return None;
             }
-            Message::Ping(_) | Message::Pong(_) => {}
-            _ => return None,
+            Message::Ping(_) => socket.flush().await.ok()?,
+            Message::Pong(_) => {}
+            Message::Close(_) => {
+                let _ = socket.flush().await;
+                return None;
+            }
+            Message::Binary(_) => return None,
         }
     }
 }
@@ -241,7 +249,7 @@ impl Server {
         let mut rooms = self.rooms.lock().expect("room lock is not poisoned");
         let room = rooms.get_mut(room_id).expect("joined room exists");
         let delivered = send.to != id
-            && room.get_mut(send.to).is_some_and(|peer| {
+            && room.get_mut(&send.to).is_some_and(|peer| {
                 peer.enqueue(
                     Event::Message {
                         from: id,
@@ -333,7 +341,16 @@ async fn joined(
                     }
                     continue;
                 }
-                Some(Ok(Message::Ping(_))) => continue,
+                Some(Ok(Message::Ping(_))) => {
+                    if !matches!(timeout(config.heartbeat, socket.flush()).await, Ok(Ok(()))) {
+                        return;
+                    }
+                    continue;
+                }
+                Some(Ok(Message::Close(_))) => {
+                    let _ = timeout(config.heartbeat, socket.flush()).await;
+                    return;
+                }
                 _ => return,
             }
         };

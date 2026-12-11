@@ -6,11 +6,14 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::time::timeout;
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async,
-    tungstenite::{Error, Message},
+    MaybeTlsStream, WebSocketStream, client_async, connect_async,
+    tungstenite::{
+        Error, Message,
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    },
 };
 
 const ROOM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -236,9 +239,14 @@ async fn validates_messages_and_evicts_recipient_over_byte_budget() {
         receive(&mut a).await,
         json!({"type":"error","code":"invalid_message"})
     );
+    let escaped_id = b_id
+        .as_str()
+        .expect("connection ID")
+        .replace('-', r"\u002d");
     let raw = r#"{ "z": 1.00, "a": "\u0041" }"#;
     a.send(Message::Text(
-        format!(r#"{{"type":"send","to":{b_id},"from":"forged","payload":{raw}}}"#).into(),
+        format!(r#"{{"type":"s\u0065nd","to":"{escaped_id}","from":"forged","payload":{raw}}}"#)
+            .into(),
     ))
     .await
     .expect("send raw payload");
@@ -355,4 +363,96 @@ async fn a_non_reading_peer_is_evicted_under_backpressure() {
     .await
     .expect("slow peer evicted before heartbeat timeout");
     drop(b);
+}
+
+#[tokio::test]
+async fn normal_close_echoes_close_before_and_after_join() {
+    let server = Server::start(&[]);
+    for joined in [false, true] {
+        let mut socket = server.connect().await;
+        if joined {
+            socket
+                .send(Message::Text(
+                    format!(r#"{{"type":"j\u006fin","room":"{ROOM}","metadata":{{}}}}"#).into(),
+                ))
+                .await
+                .expect("send escaped join");
+            assert_eq!(receive(&mut socket).await["type"], "joined");
+        }
+        let close = Message::Close(Some(CloseFrame {
+            code: CloseCode::Normal,
+            reason: "done".into(),
+        }));
+        socket.send(close.clone()).await.expect("send close");
+        assert_eq!(
+            timeout(WAIT, socket.next())
+                .await
+                .expect("close deadline")
+                .expect("close response")
+                .expect("valid close frame"),
+            close
+        );
+    }
+}
+
+#[tokio::test]
+async fn ping_backpressure_does_not_block_other_peers() {
+    let server = Server::start(&[
+        ("SIGNAL_HEARTBEAT_MS", "500"),
+        ("SIGNAL_CONNECTIONS", "2"),
+        ("SIGNAL_QUEUE_BYTES", "256"),
+    ]);
+    let mut observer = server.connect().await;
+    let observer_id = join(&mut observer, ROOM, json!({})).await["id"].clone();
+    let address = server
+        .1
+        .strip_prefix("ws://")
+        .and_then(|url| url.strip_suffix("/v1/ws"))
+        .expect("listener URL")
+        .parse()
+        .expect("socket address");
+    let tcp = TcpSocket::new_v4().expect("create socket");
+    // Set the receive window before connecting so the flood does not rely on autotuning.
+    tcp.set_recv_buffer_size(1024)
+        .expect("set small receive buffer");
+    let (mut slow, _) = timeout(WAIT, async {
+        client_async(&server.1, tcp.connect(address).await.expect("TCP connect")).await
+    })
+    .await
+    .expect("upgrade deadline")
+    .expect("upgrade");
+    slow.send(Message::Text(
+        json!({"type":"join","room":ROOM,"metadata":{}})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("join slow peer");
+    let slow_id = receive(&mut observer).await["peer"]["id"].clone();
+    let ping = Message::Ping(vec![0; 125].into());
+    let flood = async {
+        for _ in 0..65_536 {
+            if slow.send(ping.clone()).await.is_err() {
+                return;
+            }
+        }
+        let _ = slow
+            .send(Message::Text(
+                json!({"type":"send","to":observer_id,"payload":"past blocked pongs"})
+                    .to_string()
+                    .into(),
+            ))
+            .await;
+    };
+    let _ = tokio::join!(timeout(WAIT, flood), async {
+        assert_eq!(
+            receive(&mut observer).await,
+            json!({"type":"peer_left","id":slow_id})
+        );
+    });
+    let mut replacement = server.connect().await;
+    assert_eq!(
+        join(&mut replacement, ROOM, json!({})).await["type"],
+        "joined"
+    );
 }

@@ -55,7 +55,7 @@ Errors use `{"type":"error","code":"<code>"}` and never echo input:
 | `unavailable` | Target is self, outside the Room, absent, or cannot accept the message |
 | `rate_limit` | Too many text messages; disconnects |
 
-An upgrade over the connection limit gets HTTP 503. Invalid WebSocket frames, binary messages, and oversized frames or assembled messages end the session without a JSON response. Reply to WebSocket Ping with a matching Pong; browsers do this automatically. A missing Pong, expired join deadline, or slow write ends the session. Queue overflow disconnects the recipient rather than dropping events and leaving a stale roster. A disconnect can occur without a Close frame.
+An upgrade over the connection limit gets HTTP 503. Invalid WebSocket frames, binary messages, and oversized frames or assembled messages end the session without a JSON response. Reply to WebSocket Ping with a matching Pong; browsers do this automatically. A missing Pong, expired join deadline, or slow write ends the session. Queue overflow disconnects the recipient rather than dropping events and leaving a stale roster. On normal client close, the server flushes its Close reply within the applicable deadline. Abnormal disconnects can occur without a Close frame. Pong and Close replies use the same bounded transport buffer; it allows one maximum-size queued event, its frame header, and one control reply.
 
 ## Limits
 
