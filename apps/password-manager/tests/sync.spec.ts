@@ -11,6 +11,7 @@ import {
   test,
 } from "@playwright/test";
 import {
+  chainRendezvousOrigin,
   dataRoot,
   managementOrigin,
   nodeOrigin,
@@ -610,5 +611,108 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     }
   } finally {
     await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});
+
+test("ChainTrust backup uses explicit consent and restores under a new Endpoint", async ({
+  browser,
+  page,
+}) => {
+  const username = "chain-trust-owner";
+  const password = `node-admin-${randomUUID()}`;
+  const phrase = `separate-recovery-${randomUUID()}`;
+  await setUpInstallation(page, username, password);
+  await page.goto(passwordManagerOrigin);
+  await expect(page.getByText("Service Node ChainTrust backup")).toHaveCount(0);
+  async function rendezvous(tab: Page) {
+    await tab.route("**/chain-rendezvous/**", async (route) => {
+      const target = new URL(new URL(route.request().url()).pathname, chainRendezvousOrigin);
+      await route.fulfill({ response: await route.fetch({ url: target.href }) });
+    });
+  }
+  async function inspect(tab: Page, invitation: string) {
+    await tab.getByLabel("Peer invitation").fill(invitation);
+    await tab.getByRole("button", { name: "Inspect invitation" }).click();
+    await expect(tab.getByRole("button", { name: "Approve peer and start" })).toBeVisible();
+  }
+  async function approve(tab: Page) {
+    await tab.getByRole("button", { name: "Approve peer and start" }).click();
+  }
+  const peerContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const peer = await peerContext.newPage();
+  await Promise.all([rendezvous(page), rendezvous(peer), peer.goto(passwordManagerOrigin)]);
+  await page.getByRole("button", { name: "Create invitation" }).click();
+  const old = await page.getByLabel("Your invitation", { exact: true }).inputValue();
+  await inspect(peer, old);
+  const peerInvitation = await peer.getByLabel("Your invitation", { exact: true }).inputValue();
+  await inspect(page, peerInvitation);
+  await Promise.all([approve(page), approve(peer)]);
+  await expect(page.getByText("Direct sync complete", { exact: true })).toBeVisible({
+    timeout: 55_000,
+  });
+  await signInFromPasswordManager(page, username, password);
+  await page.getByText("Service Node ChainTrust backup").click();
+  const upload = page.getByRole("button", { name: "Upload trust backup" });
+  await page.getByLabel("Your direct sync invitation").fill(old);
+  await page.getByLabel("Recovery phrase", { exact: true }).fill(phrase);
+  await page.getByLabel("Confirm recovery phrase").fill(phrase);
+  await expect(upload).toBeDisabled();
+  await page.getByRole("checkbox", { name: /I consent/ }).check();
+  await upload.click();
+  const receiptText = page.getByLabel("Latest recovery receipt");
+  await expect(receiptText).toBeVisible();
+  const receipt = await receiptText.inputValue();
+  expect(receipt).not.toContain(phrase);
+
+  const second = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const restored = await second.newPage();
+    await rendezvous(restored);
+    await restored.goto(passwordManagerOrigin);
+    await signInFromPasswordManager(restored, username, password);
+    await restored.getByText("Service Node ChainTrust backup").click();
+    await restored.getByRole("button", { name: "Restore trust", exact: true }).click();
+    const restore = async (text: string) => {
+      await restored.getByLabel("Recovery receipt", { exact: true }).fill(text);
+      await restored.getByLabel("Recovery phrase", { exact: true }).fill(phrase);
+      const button = restored.getByRole("button", { name: "Restore trust backup" });
+      await expect(button).toBeDisabled();
+      await restored.getByRole("checkbox", { name: /I consent/ }).check();
+      await button.click();
+    };
+    await restore(JSON.stringify({ ...JSON.parse(receipt), databaseId: randomUUID() }));
+    await expect(
+      restored.getByText("Could not restore ChainTrust.", { exact: false })
+    ).toBeVisible();
+    await restore(
+      JSON.stringify({
+        ...JSON.parse(receipt),
+        invitation: old.replace(/:[0-9a-f]{64}$/, `:${"ab".repeat(32)}`),
+      })
+    );
+    await expect(
+      restored.getByText("Could not restore ChainTrust.", { exact: false })
+    ).toBeVisible();
+    await restore(receipt);
+    const invitation = restored.getByLabel("New direct sync invitation");
+    await expect(invitation).toBeVisible();
+    const fresh = await invitation.inputValue();
+    expect(fresh).not.toBe(old);
+    expect(fresh.split(":")[1]).toBe(old.split(":")[1]);
+    await restored.reload();
+    await restored.getByRole("button", { name: "Sign out", exact: true }).click();
+    await inspect(restored, peerInvitation);
+    await expect(restored.getByLabel("Your invitation", { exact: true })).toHaveValue(fresh);
+    await approve(restored);
+    await expect(restored.getByText("Waiting for mutual approval", { exact: true })).toBeVisible();
+    await expect(restored.getByText("Direct sync complete", { exact: true })).toHaveCount(0);
+    await peer.getByRole("button", { name: "Revoke peer and stop" }).click();
+    await inspect(peer, fresh);
+    await approve(peer);
+    await expect(restored.getByText("Direct sync complete", { exact: true })).toBeVisible({
+      timeout: 55_000,
+    });
+  } finally {
+    await Promise.all([second.close(), peerContext.close()]);
   }
 });

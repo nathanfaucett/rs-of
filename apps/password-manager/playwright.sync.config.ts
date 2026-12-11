@@ -1,5 +1,6 @@
 import { defineConfig } from "@playwright/test";
 import {
+  chainRendezvousOrigin,
   managementPort,
   nodePort,
   passwordManagerOrigin,
@@ -7,11 +8,13 @@ import {
   repositoryRoot,
 } from "./tests/sync-test-config.js";
 
+const chainTrust = process.env.VITE_DIRECT_VAULT_SYNC === "1";
 const portlessEnv = { PORTLESS_PORT: process.env.PORTLESS_PORT ?? "1355" };
 
 export default defineConfig({
   testDir: "tests",
   testMatch: "sync.spec.ts",
+  grep: chainTrust ? /ChainTrust backup/ : /encrypted vault history/,
   outputDir: "../../.tmp/password-manager-real-sync-results",
 
   fullyParallel: false,
@@ -25,6 +28,16 @@ export default defineConfig({
     ignoreHTTPSErrors: true,
   },
   webServer: [
+    ...(chainTrust
+      ? [
+          {
+            command: `target/debug/chain-rendezvous ${new URL(chainRendezvousOrigin).host}`,
+            cwd: repositoryRoot,
+            port: Number(new URL(chainRendezvousOrigin).port),
+            reuseExistingServer: false,
+          },
+        ]
+      : []),
     {
       command: `node --input-type=module -e 'import { rm } from "node:fs/promises"; await rm(".tmp/password-manager-real-sync", { recursive: true, force: true });' && exec ${repositoryRoot}/node_modules/.bin/portless run --name unified --app-port ${nodePort} target/debug/unified-server setup --data-dir .tmp/password-manager-real-sync`,
       cwd: repositoryRoot,

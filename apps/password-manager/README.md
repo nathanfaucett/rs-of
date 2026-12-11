@@ -42,14 +42,49 @@ The direct worker uses the vault record policy in both directions and validates 
 For local qualification after `pnpm frontend:prepare`, build the optional transport and the app:
 
 ```sh
-RUSTFLAGS='-C link-arg=-zstack-size=16777216' wasm-pack build db/wasm --target web --release --no-opt --out-dir ../../packages/sql/pkg --features chain-webrtc --locked
+RUSTFLAGS='-C link-arg=-zstack-size=16777216' wasm-pack build db/wasm --target web --release --no-opt --out-dir ../../packages/sql/pkg --features sync,chain-webrtc --locked
 pnpm --filter @ofsdk/sql run build:esm
 VITE_DIRECT_VAULT_SYNC=1 pnpm --filter @ofsdk/password-manager run build
 cargo build --locked -p of-chain-sdk --features native --bin chain-rendezvous
 pnpm --filter @ofsdk/password-manager exec playwright test --config playwright.direct-sync.config.ts
 ```
 
-The test starts only the static app preview and the rendezvous process. It uses two isolated Chromium contexts. For a separate deployment, forward the same-origin `/chain-rendezvous/v1` and `/chain-rendezvous/webrtc/v1` paths to the rendezvous process. This app supplies no STUN or TURN configuration. Direct browser-to-browser ICE on the test host is qualified; cross-network reach, relays, other browsers, extensions, background sync after page close, and trust backup are not qualified.
+The test starts only the static app preview and the rendezvous process. It uses two isolated Chromium contexts. For a separate deployment, forward the same-origin `/chain-rendezvous/v1` and `/chain-rendezvous/webrtc/v1` paths to the rendezvous process. This app supplies no STUN or TURN configuration. Direct browser-to-browser ICE on the test host is qualified; cross-network reach, relays, other browsers, extensions, and background sync after page close are not qualified.
+
+### Back up direct-sync trust to a Service Node
+
+In a direct-sync-enabled web build, save your own invitation before signing in.
+In the signed-in vault selector, open **Service Node ChainTrust backup**. Enter
+that invitation and a separate long, random recovery phrase. Give consent and
+select **Upload trust backup**. Keep the latest receipt outside the Service
+Node and keep the recovery phrase separately. Neither the receipt nor the backup Resource
+contains an Endpoint private key, vault data, or a decryption key.
+
+To recover, sign in to the same User and Application on a browser profile
+without local trust for that Chain. Select **Restore trust**, paste the receipt,
+enter the phrase, and give consent. Restore authenticates the exact revision,
+account, Chain, and previous Endpoint. It never overwrites or merges local
+trust. Copy the new invitation before signing out. Each desired Peer must
+approve the new key; revoke the old key separately. Restore does not start a
+direct worker or recover vault contents.
+
+The browser backup uses a new Storage Resource for each explicit upload. Keep
+only the latest trusted receipt for recovery. An older receipt explicitly
+selects older trust; the app cannot know a newer receipt existed. A Service
+Node can withhold or delete the selected revision, but cannot substitute an
+older revision for it. The browser receipt and payload are not interchangeable
+with native ChainTrust backups. Existing browser trust and vault formats do not
+change. Backup runs separately from both the direct worker and the regular
+signed-in vault sync worker.
+
+With the Portless proxy running and the SQL WASM build containing both `sync`
+and `chain-webrtc`, run the real-Node Chromium workflow:
+
+```sh
+cargo build --locked -p unified-server
+cargo build --locked -p of-chain-sdk --features native --bin chain-rendezvous
+VITE_DIRECT_VAULT_SYNC=1 pnpm --filter @ofsdk/password-manager exec playwright test --config playwright.sync.config.ts
+```
 
 ## Vault format and development data
 

@@ -1,17 +1,20 @@
 <script lang="ts">
 import { Eye, EyeOff } from "@lucide/svelte";
-import { Alert, Button, Card, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+import { Alert, Button, Card, Field, Input, Page, PageHeader } from "@ofsdk/ui";
 
 import { isRedirect } from "@sveltejs/kit";
 import { onMount } from "svelte";
 import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import ChainTrustBackup from "$lib/vault/components/ChainTrustBackup.svelte";
 import DirectSync from "$lib/vault/components/DirectSync.svelte";
 import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 import RestoreBackup from "$lib/vault/RestoreBackup.svelte";
 import type { VaultIdentity } from "$lib/vault/vault";
 
+// biome-ignore lint/complexity/useLiteralKeys: Vite exposes this flag via an index signature.
+const directSyncEnabled = import.meta.env["VITE_DIRECT_VAULT_SYNC"] === "1";
 const minimumPasswordLength = 8;
 let password = $state("");
 let confirmPassword = $state("");
@@ -144,9 +147,10 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                         <Button variant="secondary" size="md" type="button" disabled={signingOut} onclick={signOut}>Retry sign-out</Button>
                     {:else if !application.isAuthenticated}
                         <a class="btn btn-secondary btn-md" href={resolve("/login")}>Sign in to sync</a>
-                        {#if import.meta.env["VITE_DIRECT_VAULT_SYNC"] === "1"}<DirectSync />{/if}
+                        {#if directSyncEnabled}<DirectSync />{/if}
                     {:else}
                         <SyncStatus />
+                        {#if directSyncEnabled}<ChainTrustBackup />{/if}
                         <Button variant="secondary" size="md" type="button" disabled={signingOut} onclick={signOut}>Sign out</Button>
                     {/if}
                     <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => { notice = ""; vaultStateModule.state = { status: "restore-vault" }; }}>Restore encrypted backup</Button>

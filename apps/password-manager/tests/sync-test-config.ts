@@ -11,6 +11,7 @@ const basePort = Number(OF_SYNC_PORT_BASE ?? "18420");
 export const nodePort = basePort;
 export const managementPort = basePort + 1;
 export const passwordManagerPort = basePort + 2;
+export const chainRendezvousOrigin = `http://127.0.0.1:${basePort + 3}`;
 
 export function appOrigin(name: string): string {
   return `https://${hostPrefix}${name}.localhost:${proxyPort}`;
