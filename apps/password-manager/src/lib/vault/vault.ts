@@ -5,7 +5,11 @@ import {
   type VaultDatabase,
   type VaultHandle,
 } from "./encrypted-vault";
-import { openSharedDatabase } from "./storage/shared-database";
+import {
+  notifyLocalVaultCommit,
+  openSharedDatabase,
+  SHARED_DB_NAME,
+} from "./storage/shared-database";
 import { createVaultRegistry, type VaultIdentity } from "./storage/VaultRegistry";
 import { dbParams, parseVaultRow, sharedEncryptedRows, VAULT_SCHEMA } from "./storage/vault-format";
 
@@ -25,16 +29,17 @@ export function localDatabase(
         }
       });
       schemaInitialized = true;
-      return;
+    } else {
+      const tx = await client.transaction();
+      try {
+        for (const { sql, params } of statements) await tx.executeRaw(sql, dbParams(...params));
+        await tx.commit();
+      } catch (error) {
+        await tx.rollback();
+        throw error;
+      }
     }
-    const tx = await client.transaction();
-    try {
-      for (const { sql, params } of statements) await tx.executeRaw(sql, dbParams(...params));
-      await tx.commit();
-    } catch (error) {
-      await tx.rollback();
-      throw error;
-    }
+    if (commitDatabase?.storageName === SHARED_DB_NAME) notifyLocalVaultCommit();
   }
 
   return {

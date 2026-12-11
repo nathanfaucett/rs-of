@@ -82,8 +82,51 @@ qualify a transport, platform, or product workflow. Final qualification remains 
   owner-composition differences. The filtered `sql-publication.log` ran zero
   tests and is not evidence. Full current package and platform matrices were
   not run in this worktree.
-- Keep 01 open for combined app suite acceptance, 04 for existing-connection
-  fence coverage, 05 for scheduling without positive presence, and 09 for the
-  native KV attachment, revocation, and bounds gaps. Direct Chain does not
-  qualify Installation M3. The rejected Iroh browser probe remains a test
-  fixture, not a supported stack. No broad obsolete-code cleanup was verified.
+
+### Final checks (`0b0b4d7a`)
+
+- **01 — Password Manager:** `vitest run --maxWorkers=2` passed 135 tests in
+  17 Chromium files, with two opt-in skips. Both skipped cases passed in
+  `VITE_DIRECT_VAULT_SYNC=1 vitest run src/lib/vault/chain-trust-backup.test.ts`
+  (3 passed). The first suite launch failed to resolve `@ofsdk/sql` and
+  `@ofsdk/sdk`; the rerun used the missing prepared workspace outputs.
+- **01 — Real Storage:** `playwright test --config playwright.sync.config.ts`
+  passed the encrypted upload, edit, sign-out, clean-profile restore, and
+  offline merge case against a fresh unified Node. The opt-in run of the same
+  config passed explicit ChainTrust backup and restore under a new Endpoint.
+  These runs reused the review worktree's `unified-server`, generated workspace
+  outputs, and WASM. The review revision `da82fd0a` and this base differ only
+  in Markdown. The app and test source ran from the final-checks worktree.
+- **05 — Normal app path:** `DirectSync.svelte` calls `syncCoordinator.startDirect`,
+  which calls `Pairing.attach`. After local approval, the offerer starts without
+  a positive presence check and the answerer polls for an offer. The loop uses
+  timers and checks `navigator.onLine`; it has no local-commit, wake, or focus
+  listener. The layout's focus and `pageshow` handlers check vault inactivity;
+  the SDK's event-driven SQL scheduler is used for Storage, not this path.
+  Explicit **Approve peer and start** is wired. Commit, wake, and focus do not
+  trigger a Direct Chain attempt: 05 remains open. The opt-in `vite build` and
+  `playwright test --config playwright.direct-sync.config.ts --workers=1`
+  passed (4 cases), including offline edits and timer-driven reconnect. That
+  does not prove event-driven scheduling.
+- **Native Linux:** `cargo test --locked -p of-chain-sdk --test sql` passed 9.
+  `cargo test --locked -p of-chain-sdk --features native --test native` passed
+  16 by default. Separately ran the ignored SQL and KV restart process tests
+  and the real Full/FUSE offline-mutation process test in an isolated, unlocked
+  Linux Secret Service session: 3 passed. The ignored
+  `rendezvous::discovery_and_recovery_reconcile_sql_over_relay_only` passed with
+  a separate local Iroh relay 1.4.1 and direct IP transports disabled. Initial
+  native and SQL build attempts timed out; both completed on retry.
+- **Still open:** 04 does not yet cover the full send/receive/apply fence on
+  existing connections after revocation or deactivation. 09 still needs
+  complete pre-exchange attachment rejection (kind, ID, namespace, version),
+  active-session fences, and frame/inventory/session/queue bounds plus close
+  before retry. The final runs did not repeat the standalone offline or
+  extension suites, the browser SQL/KV/filesystem transport matrices, package
+  type check, workspace format, broader lint/Clippy, feature powersets, or
+  CRAP. End-to-end log and error audit and broad obsolete-code cleanup remain
+  open. The rejected Iroh browser probe remains a fixture. These checks do not
+  qualify WAN/NAT, other platforms, or Installation M3.
+
+### Ticket 05 follow-up
+
+The app scheduling gap above is closed. See [05](05-chain-rendezvous-presence.md) for the no-presence and cleanup acceptance. The opt-in production build, five Direct Chain Chromium acceptance cases, 55 focused Chromium Vitest cases, and the real-Node Storage Chromium case passed. `svelte-check` still reports the same five errors in unchanged files. No other qualification gap was closed by this change.

@@ -7,6 +7,13 @@ import {
 
 export const SHARED_DB_NAME = VAULT_DATABASE_NAME;
 
+// Only app writes signal here. Incoming history still notifies the SQL commit watchers.
+export const localVaultCommits = new EventTarget();
+
+export function notifyLocalVaultCommit() {
+  localVaultCommits.dispatchEvent(new Event("commit"));
+}
+
 export async function openSharedDatabase(): Promise<Database> {
   const database = await Database.open(SHARED_DB_NAME);
   try {

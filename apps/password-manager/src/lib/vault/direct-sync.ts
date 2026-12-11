@@ -1,4 +1,5 @@
 import { type Database, type DirectPeer, type HistoryRecord, loadDirectReplica } from "@ofsdk/sql";
+import { localVaultCommits } from "./storage/shared-database";
 
 export const vaultChainProtocol = "of/password-manager/encrypted-vault-sql/1";
 const invitationPattern =
@@ -93,8 +94,9 @@ export class Pairing {
     );
     const cancel = new AbortController();
     const approved = this.peer.approve(key);
-    const done = this.run(approved, key, this.key < remote.key, cancel.signal, report);
+    const { done, request } = this.run(approved, key, this.key < remote.key, cancel, report);
     return {
+      request,
       detach: async (revoke = false) => {
         cancel.abort();
         try {
@@ -118,10 +120,31 @@ export class Pairing {
     approved: Promise<void>,
     key: Uint8Array,
     offerer: boolean,
-    signal: AbortSignal,
+    cancel: AbortController,
     report: (status: DirectStatus) => void
   ) {
-    return (async () => {
+    const { signal } = cancel;
+    // Keep triggers received during an exchange for the next pass, not a second worker.
+    let queued = false;
+    let resume: (() => void) | undefined;
+    const request = () => {
+      if (signal.aborted) return;
+      queued = true;
+      resume?.();
+    };
+    localVaultCommits.addEventListener("commit", request, { signal });
+    for (const event of ["online", "focus", "pageshow"]) {
+      window.addEventListener(event, request, { signal });
+    }
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        if (document.visibilityState === "visible") request();
+      },
+      { signal }
+    );
+
+    const done = (async () => {
       await approved;
       let lastOffer: string | undefined;
       let nextOffer = 0;
@@ -133,7 +156,8 @@ export class Pairing {
         if (!navigator.onLine) {
           synced = false;
           status("waiting");
-        } else if (!offerer || Date.now() >= nextOffer) {
+        } else if (queued || !offerer || Date.now() >= nextOffer) {
+          queued = false;
           let exchanging = offerer;
           try {
             if (offerer) {
@@ -166,11 +190,19 @@ export class Pairing {
             if (exchanging || !synced) status("waiting");
           }
         }
-        await pause(signal);
+        if (!queued || !navigator.onLine) {
+          await pause(signal, (finish) => {
+            resume = finish;
+          });
+          resume = undefined;
+        }
       }
-    })().catch(() => {
-      if (!signal.aborted) report("stopped");
-    });
+    })()
+      .catch(() => {
+        if (!signal.aborted) report("stopped");
+      })
+      .finally(() => cancel.abort());
+    return { done, request };
   }
 
   private async lookup(key: Uint8Array) {
@@ -219,7 +251,7 @@ export class Pairing {
   }
 }
 
-function pause(signal: AbortSignal) {
+function pause(signal: AbortSignal, onWait?: (resume: () => void) => void) {
   if (signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
     const timer = setTimeout(finish, pollInterval);
@@ -229,5 +261,6 @@ function pause(signal: AbortSignal) {
       resolve();
     }
     signal.addEventListener("abort", finish, { once: true });
+    onWait?.(finish);
   });
 }

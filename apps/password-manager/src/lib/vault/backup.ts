@@ -17,7 +17,7 @@ import {
   validateAccountKeyPair,
   verifyAuthentication,
 } from "./storage/crypto";
-import { openSharedDatabase } from "./storage/shared-database";
+import { notifyLocalVaultCommit, openSharedDatabase } from "./storage/shared-database";
 import type { VaultIdentity } from "./storage/VaultRegistry";
 import {
   dbParam,
@@ -519,6 +519,7 @@ async function stageVault(vaultId: string, key: CryptoKey, payload: BackupPayloa
 
       await verifySharedDb(vaultId, key, payload, transaction);
     });
+    notifyLocalVaultCommit();
   } finally {
     database.close();
   }

@@ -84,6 +84,9 @@ function approve() {
     <p role="status">{syncCoordinator.revokePending ? "Direct sync stopped. Peer revocation is pending." : labels[syncCoordinator.directStatus]}</p>
     <p class="break-all text-sm">Chain: {direct.chain}</p>
     <p class="break-all text-sm">Peer: {direct.key}</p>
+    {#if !syncCoordinator.revokePending && syncCoordinator.directStatus !== "stopped"}
+      <button type="button" class="btn btn-secondary btn-md" disabled={busy} onclick={syncCoordinator.requestDirect}>Sync now</button>
+    {/if}
     <button type="button" class="btn btn-secondary btn-md" disabled={busy} onclick={() => perform(syncCoordinator.revokeDirect)}>{syncCoordinator.revokePending ? "Retry revocation" : "Revoke peer and stop"}</button>
     <p class="text-sm">Revocation does not erase copies already received.</p>
   {:else}
