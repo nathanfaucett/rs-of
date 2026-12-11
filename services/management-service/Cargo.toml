@@ -15,7 +15,7 @@ name = "management_service"
 [features]
 default = ["std"]
 utoipa = ["std", "of-model/utoipa", "dep:utoipa", "dep:utoipa-gen"]
-ofdb = ["std", "dep:db", "dep:ofdb-sql", "of-model/ofdb"]
+ofdb = ["std", "dep:db", "dep:ofdb-sql"]
 std = ["of-model/std"]
 
 [dependencies]

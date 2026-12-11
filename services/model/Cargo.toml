@@ -21,7 +21,6 @@ std = [
     "base64/std",
     "uuid/std",
 ]
-ofdb = ["std", "dep:ofdb-sql"]
 utoipa = ["dep:utoipa", "std"]
 axum = ["dep:axum"]
 wasm = ["dep:tsify", "dep:serde-wasm-bindgen", "dep:wasm-bindgen"]
@@ -29,13 +28,6 @@ wasm = ["dep:tsify", "dep:serde-wasm-bindgen", "dep:wasm-bindgen"]
 [dependencies]
 # Internal
 key = { path = "../key", default-features = false, features = [] }
-
-# Database
-#[cfg(feature = "ofdb")]
-ofdb-sql = { version = "0.1", path = "../../db/sql", default-features = false, features = [
-    "macros",
-    "sql",
-], optional = true }
 
 # Cryptography
 bip32 = { version = "0.5", default-features = false, features = [] }

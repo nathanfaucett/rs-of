@@ -76,7 +76,6 @@ setup = { path = "../setup", default-features = false, features = [
 ], optional = true }
 
 of-model = { path = "../model", default-features = false, features = [
-    "ofdb",
     "std",
 ] }
 iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }

@@ -19,6 +19,11 @@ default = []
 browser = ["file-system/browser"]
 
 [dependencies]
+# WASM
+console_error_panic_hook = { version = "0.1", default-features = false }
+wasm-bindgen = { version = "0.2", default-features = false, features = ["std"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 # Internal
 file-system = { path = "../file-system", default-features = false }
 

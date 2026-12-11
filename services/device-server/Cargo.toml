@@ -69,7 +69,6 @@ db = { package = "of-db", path = "../db", default-features = false, features = [
 ] }
 of-model = { path = "../model", default-features = false, features = [
     "axum",
-    "ofdb",
     "std",
     "utoipa",
 ] }

@@ -24,7 +24,7 @@ ofdb = [
     "std",
     "dep:db",
     "db/network",
-    "of-model/ofdb",
+    "of-model/std",
     "idp-service/ofdb",
 
     "dep:ofdb-sql",
@@ -60,7 +60,7 @@ of-storage-api-client = { path = "../storage-api-client", default-features = fal
 db = { package = "of-db", path = "../db", default-features = false, features = [
     "network",
 ], optional = true }
-of-model = { path = "../model", default-features = false, features = ["ofdb"] }
+of-model = { path = "../model", default-features = false, features = ["std"] }
 idp-service = { path = "../idp-service", default-features = false, features = [
 ] }
 iroh-chain = { path = "../../net/iroh-chain", default-features = false, features = [

@@ -4762,7 +4762,6 @@ dependencies = [
  "build-time",
  "chrono",
  "key",
- "ofdb-sql",
  "serde",
  "serde-wasm-bindgen",
  "serde_json",

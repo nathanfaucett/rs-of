@@ -19,7 +19,6 @@ headless = ["key/headless"]
 ofdb = [
     "std",
     "db/ofdb",
-    "of-model/ofdb",
     "dep:tokio",
     "dep:ofdb-kv",
     "dep:ofdb-sql",
