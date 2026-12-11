@@ -1,0 +1,113 @@
+/** One ordered frame per owner send. Chunk size stays below the WebRTC minimum message limit. */
+const CHUNK = 16_384 - 4;
+const MAX_FRAME = 1_048_576;
+const MAX_QUEUE = 2 * MAX_FRAME;
+export interface PeerConnection {
+  readonly role: "initiator" | "responder";
+  readonly closed: AbortSignal;
+  canApply(): boolean;
+  send(frame: Uint8Array): Promise<void>;
+  receive(): Promise<Uint8Array>;
+  close(): void;
+}
+export function frameConnection(
+  channel: RTCDataChannel,
+  role: PeerConnection["role"],
+  closed: AbortSignal,
+  close: () => void
+): PeerConnection {
+  const queue: Uint8Array[] = [];
+  let bytes = 0,
+    offset = 0,
+    partial: Uint8Array | undefined;
+  let waiting: ((frame: Uint8Array) => void) | undefined,
+    rejectRead: ((error: Error) => void) | undefined;
+  const fail = () => new Error("Peer transport closed");
+  closed.addEventListener(
+    "abort",
+    () => {
+      queue.length = 0;
+      partial = undefined;
+      rejectRead?.(fail());
+      waiting = undefined;
+      rejectRead = undefined;
+    },
+    { once: true }
+  );
+  channel.onmessage = ({ data }) => {
+    if (closed.aborted) return;
+    if (!(data instanceof ArrayBuffer) || data.byteLength < 4 || data.byteLength > CHUNK + 4)
+      return close();
+    const length = new DataView(data).getUint32(0);
+    if (length > MAX_FRAME || data.byteLength - 4 !== Math.min(CHUNK, length - offset))
+      return close();
+    if (!partial) {
+      if (queue.length >= 128 || bytes + length > MAX_QUEUE) return close();
+      partial = new Uint8Array(length);
+    }
+    if (partial.length !== length) return close();
+    partial.set(new Uint8Array(data, 4), offset);
+    offset += data.byteLength - 4;
+    if (offset === length) {
+      const frame = partial;
+      partial = undefined;
+      offset = 0;
+      if (waiting) {
+        const done = waiting;
+        waiting = undefined;
+        rejectRead = undefined;
+        done(frame);
+      } else {
+        queue.push(frame);
+        bytes += length;
+      }
+    }
+  };
+  return {
+    role,
+    closed,
+    canApply: () => !closed.aborted,
+    close,
+    async send(frame) {
+      const length = frame.byteLength;
+      if (
+        closed.aborted ||
+        !(frame instanceof Uint8Array) ||
+        length > MAX_FRAME ||
+        channel.bufferedAmount + length + 4 * Math.max(1, Math.ceil(length / CHUNK)) > MAX_QUEUE
+      ) {
+        close();
+        throw fail();
+      }
+      try {
+        let i = 0;
+        do {
+          const part = frame.subarray(i, i + CHUNK);
+          const chunk = new Uint8Array(part.length + 4);
+          new DataView(chunk.buffer).setUint32(0, length);
+          chunk.set(part, 4);
+          channel.send(chunk);
+          i += CHUNK;
+        } while (i < length);
+      } catch {
+        close();
+        throw fail();
+      }
+    },
+    async receive() {
+      if (closed.aborted || waiting) {
+        close();
+        throw fail();
+      }
+      const frame = queue.shift();
+      if (frame) {
+        bytes -= frame.length;
+        return frame;
+      }
+      return new Promise((resolve, reject) => {
+        waiting = resolve;
+        rejectRead = reject;
+      });
+    },
+  };
+}

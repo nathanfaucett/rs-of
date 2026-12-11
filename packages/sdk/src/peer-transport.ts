@@ -1,0 +1,287 @@
+import type { SignalingRoom } from "@ofsdk/signaling-client";
+import type { PeerApprovals } from "./peer-approvals.js";
+import { frameConnection, type PeerConnection } from "./peer-frames.js";
+import { hex, type PeerIdentity, verifyPeerSignature } from "./peer-identity.js";
+
+export type { PeerConnection } from "./peer-frames.js";
+export interface PeerTransportOptions {
+  room: SignalingRoom;
+  identity: PeerIdentity;
+  approvals: PeerApprovals;
+  peer: string;
+  scope: Readonly<{ protocol: string; kind: string; store: string; version: number }>;
+  signal?: AbortSignal;
+}
+const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+const nonce = () => crypto.randomUUID();
+const busy = new WeakSet<AbortSignal>();
+const TTL = 30_000;
+function fingerprint(desc: RTCSessionDescription | null) {
+  const prints = new Set(
+    desc?.sdp.match(/^a=fingerprint:sha-256 [0-9a-f:]+\r?$/gim)?.map((s) => s.trim().toLowerCase())
+  );
+  if (prints.size !== 1) throw Error();
+  return [...prints][0];
+}
+/** Start one attempt. The returned role resolves simultaneous opens. */
+export function openPeerTransport(options: PeerTransportOptions) {
+  return connect(options, true);
+}
+/** Admit one request for this exact peer and application-selected scope. */
+export function acceptPeerTransport(options: PeerTransportOptions) {
+  return connect(options, false);
+}
+async function connect(
+  { room, identity, approvals, peer, scope, signal }: PeerTransportOptions,
+  opening: boolean
+): Promise<PeerConnection> {
+  const acl = approvals.signal(peer);
+  acl.throwIfAborted();
+  const end = new AbortController();
+  const closed = AbortSignal.any([end.signal, acl, ...(signal ? [signal] : [])]);
+  if (closed.aborted) throw new Error("Peer transport closed");
+  const { protocol, kind, store, version } = scope;
+  if (
+    ![protocol, kind, store].every(
+      (s) => typeof s === "string" && s.length > 0 && s.length <= 1024
+    ) ||
+    !Number.isSafeInteger(version) ||
+    version < 1
+  )
+    throw new Error("Invalid Peer scope");
+  const binding = [protocol, kind, store, version];
+  if (room.closed.aborted || busy.has(acl)) throw new Error("Peer transport unavailable");
+  busy.add(acl);
+  return new Promise((resolve, reject) => {
+    let request: string = nonce(),
+      expires = Date.now() + TTL,
+      challenge = "",
+      remote = "",
+      state = opening ? "request" : "listen";
+    let pc: RTCPeerConnection | undefined, channel: RTCDataChannel | undefined;
+    const local = identity.publicKey;
+    const close = () => end.abort();
+    let timer = opening ? setTimeout(close, TTL) : undefined;
+    // Scope and keys are signed locally; neither scope nor history enters the Room payload.
+    const transcript = (from: string, to: string, fromId: string, toId: string, body: unknown) =>
+      bytes(["of/direct-peer/v1", room.roomId, binding, from, to, fromId, toId, body]);
+    const fresh = () => {
+      if (closed.aborted || Date.now() >= expires) throw Error();
+    };
+    async function send(to: string, type: string, data = "") {
+      fresh();
+      const body = [type, request, expires, challenge, data];
+      const signature = hex(await identity.sign(transcript(local, peer, room.id, to, body)));
+      fresh();
+      room.send(to, { body, signature });
+    }
+    function admit(dc: RTCDataChannel) {
+      if (
+        channel ||
+        dc.label !== "of/direct-peer/v1" ||
+        !dc.ordered ||
+        dc.maxRetransmits !== null ||
+        dc.maxPacketLifeTime !== null
+      ) {
+        close();
+        return;
+      }
+      channel = dc;
+      dc.binaryType = "arraybuffer";
+      dc.onclose = dc.onerror = close;
+      const proof = (key: string) =>
+        bytes([
+          "of/direct-peer/proof/v1",
+          room.roomId,
+          binding,
+          request,
+          expires,
+          challenge,
+          key,
+          ...(opening
+            ? [
+                local,
+                peer,
+                fingerprint(pc?.localDescription ?? null),
+                fingerprint(pc?.remoteDescription ?? null),
+              ]
+            : [
+                peer,
+                local,
+                fingerprint(pc?.remoteDescription ?? null),
+                fingerprint(pc?.localDescription ?? null),
+              ]),
+        ]);
+      let checking = false,
+        verified = false,
+        ready = false,
+        sent = false;
+      const finish = () => {
+        if (!verified || !ready || !sent) return;
+        fresh();
+        state = "live";
+        cleanup();
+        resolve(frameConnection(dc, opening ? "initiator" : "responder", closed, close));
+      };
+      dc.onopen = () => {
+        void (async () => {
+          const sig = hex(await identity.sign(proof(local)));
+          fresh();
+          dc.send(sig);
+          sent = true;
+          if (verified) dc.send("ready");
+          finish();
+        })().catch(close);
+      };
+      dc.onmessage = ({ data }) => {
+        void (async () => {
+          fresh();
+          if (data === "ready" && checking && !ready) {
+            ready = true;
+            finish();
+            return;
+          }
+          if (checking || typeof data !== "string") throw Error();
+          checking = true;
+          if (!(await verifyPeerSignature(peer, proof(peer), data))) throw Error();
+          fresh();
+          verified = true;
+          if (sent) dc.send("ready");
+          finish();
+        })().catch(close);
+      };
+    }
+    function rtc() {
+      fresh();
+      const conn = new RTCPeerConnection();
+      pc = conn;
+      conn.onconnectionstatechange = () => {
+        if (["failed", "closed"].includes(conn.connectionState)) close();
+      };
+      return conn;
+    }
+    async function describe(conn: RTCPeerConnection, type: "offer" | "answer") {
+      await conn.setLocalDescription(
+        type === "offer" ? await conn.createOffer() : await conn.createAnswer()
+      );
+      fresh();
+      if (conn.iceGatheringState !== "complete")
+        await new Promise<void>((done, fail) => {
+          conn.onicegatheringstatechange = () => {
+            if (conn.iceGatheringState === "complete") done();
+          };
+          closed.addEventListener("abort", () => fail(Error()), { once: true });
+        });
+      fresh();
+      await send(remote, type, conn.localDescription?.sdp);
+    }
+    const off = room.onMessage(({ from, payload }) => {
+      void (async () => {
+        if (
+          !payload ||
+          typeof payload !== "object" ||
+          !("body" in payload) ||
+          !("signature" in payload)
+        )
+          return;
+        const body = payload.body;
+        if (!Array.isArray(body) || body.length !== 5) return;
+        const [type, id, until, cookie, data] = body;
+        if (
+          typeof id !== "string" ||
+          id.length !== 36 ||
+          !Number.isSafeInteger(until) ||
+          until <= Date.now() ||
+          until > Date.now() + TTL ||
+          typeof cookie !== "string" ||
+          typeof data !== "string"
+        )
+          return;
+        if (
+          !(await verifyPeerSignature(
+            peer,
+            transcript(peer, local, from, room.id, body),
+            payload.signature
+          )) ||
+          closed.aborted ||
+          Date.now() >= until
+        )
+          return;
+        if (type === "connect" && state === "request" && local < peer && !collisions.has(from)) {
+          collisions.add(from);
+          await send(from, "connect");
+          return;
+        }
+        if (
+          type === "connect" &&
+          (state === "listen" || (state === "request" && local > peer)) &&
+          cookie === "" &&
+          data === ""
+        ) {
+          opening = false;
+          request = id;
+          expires = until;
+          clearTimeout(timer);
+          timer = setTimeout(close, until - Date.now());
+          // A replayed request alone cannot create RTC: the offer must echo this challenge.
+          challenge = nonce();
+          remote = from;
+          state = "accepted";
+          await send(remote, "accept");
+          return;
+        }
+        if (id !== request || until !== expires || (remote && remote !== from)) return;
+        if (type === "accept" && state === "request" && cookie.length === 36 && data === "") {
+          challenge = cookie;
+          remote = from;
+          state = "offered";
+          const conn = rtc();
+          admit(conn.createDataChannel("of/direct-peer/v1"));
+          await describe(conn, "offer");
+          return;
+        }
+        if (cookie !== challenge) return;
+        if (type === "offer" && state === "accepted") {
+          state = "answering";
+          const conn = rtc();
+          conn.ondatachannel = (e) => admit(e.channel);
+          await conn.setRemoteDescription({ type, sdp: data });
+          await describe(conn, "answer");
+        } else if (type === "answer" && state === "offered" && pc) {
+          state = "connecting";
+          await pc.setRemoteDescription({ type, sdp: data });
+        }
+      })().catch(close);
+    });
+    const collisions = new Set<string>();
+    const tried = new Set<string>();
+    const discover = () => {
+      if (state !== "request") return;
+      for (const p of room.peers) {
+        if (tried.has(p.id)) continue;
+        tried.add(p.id);
+        void send(p.id, "connect").catch(close);
+      }
+    };
+    const unwatch = room.watch(discover);
+    function cleanup() {
+      clearTimeout(timer);
+      off();
+      unwatch();
+      room.closed.removeEventListener("abort", close);
+    }
+    closed.addEventListener(
+      "abort",
+      () => {
+        cleanup();
+        busy.delete(acl);
+        channel?.close();
+        pc?.close();
+        reject(new Error("Peer transport closed"));
+      },
+      { once: true }
+    );
+    room.closed.addEventListener("abort", close, { once: true });
+    discover();
+  });
+}
