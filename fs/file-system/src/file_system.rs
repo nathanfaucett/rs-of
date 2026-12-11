@@ -499,22 +499,31 @@ where
             .await
     }
 
-    pub async fn stream(&self, path: &str, chunk_size: usize) -> Result<ReadStream, Error> {
-        self.stream_revision(path, None, chunk_size, false).await
-    }
-
-    pub(crate) async fn stream_revision(
+    pub(crate) async fn read_range(
         &self,
         path: &str,
-        expected_revision: Option<Uuid>,
-        chunk_size: usize,
-        admitted: bool,
-    ) -> Result<ReadStream, Error> {
-        let _execution = self.owner.execution.lock().await;
-        let entry = self.entry(path).await?;
-        if expected_revision.is_some_and(|revision| entry.meta.revision != revision) {
+        revision: Uuid,
+        offset: u64,
+        length: u32,
+    ) -> Result<Bytes, Error> {
+        let entry = {
+            let _execution = self.owner.execution.lock().await;
+            self.entry(path).await?
+        };
+        if entry.meta.revision != revision {
             return Err(Error::StaleRevision);
         }
+        if entry.meta.kind == FileKind::Directory {
+            return Err(Error::IsDirectory);
+        }
+        self.content_store()
+            .read_range(entry.meta.file_id, revision, offset, length)
+            .await
+    }
+
+    pub async fn stream(&self, path: &str, chunk_size: usize) -> Result<ReadStream, Error> {
+        let _execution = self.owner.execution.lock().await;
+        let entry = self.entry(path).await?;
         if entry.meta.kind == FileKind::Directory {
             return Err(Error::IsDirectory);
         }
@@ -524,7 +533,6 @@ where
             entry.meta.revision,
             chunk_size,
             Arc::clone(&self.owner),
-            admitted,
         )
     }
 

@@ -29,7 +29,6 @@ struct Chunks {
     revision: uuid::Uuid,
     offset: u64,
     chunk_size: usize,
-    admitted: bool,
     ended: bool,
 }
 
@@ -40,7 +39,6 @@ impl ReadStream {
         revision: uuid::Uuid,
         chunk_size: usize,
         owner: Arc<ManagedCopy>,
-        admitted: bool,
     ) -> Result<Self, Error> {
         if chunk_size == 0 {
             return Err(Error::InvalidChunkSize);
@@ -52,7 +50,6 @@ impl ReadStream {
             revision,
             offset: 0,
             chunk_size,
-            admitted,
             ended: false,
         };
         Ok(Self {
@@ -60,9 +57,7 @@ impl ReadStream {
                 if state.ended {
                     return None;
                 }
-                if !state.admitted
-                    && let Err(error) = state.owner.check()
-                {
+                if let Err(error) = state.owner.check() {
                     state.ended = true;
                     return Some((Err(error), state));
                 }

@@ -4,14 +4,13 @@ use std::{
     future::ready,
 };
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 
 use crate::{Entry, Error, FileKind, FileSystem, file_system::FileSystemAccess};
-use futures_util::StreamExt;
 
 pub const DEFAULT_SCAN_LIMIT: u32 = 256;
 pub const MAX_SCAN_LIMIT: u32 = 4096;
@@ -147,28 +146,9 @@ where
         if self.kind == FileKind::Directory {
             return Err(Error::IsDirectory);
         }
-        let mut stream = access
-            .stream_revision(&self.path, Some(self.revision), 64 * 1024, true)
-            .await?;
-        let mut remaining = offset;
-        let mut output = BytesMut::with_capacity(length as usize);
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            if remaining >= chunk.len() as u64 {
-                remaining -= chunk.len() as u64;
-                continue;
-            }
-            let start =
-                usize::try_from(remaining).expect("remaining offset is within the current chunk");
-            remaining = 0;
-            let available = &chunk[start..];
-            let take = available.len().min(length as usize - output.len());
-            output.extend_from_slice(&available[..take]);
-            if output.len() == length as usize {
-                break;
-            }
-        }
-        Ok(output.freeze())
+        access
+            .read_range(&self.path, self.revision, offset, length)
+            .await
     }
 
     /// Returns the Content Revision this handle expects for its next operation.
