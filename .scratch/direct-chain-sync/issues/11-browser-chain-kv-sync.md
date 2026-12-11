@@ -8,7 +8,7 @@
 
 **Work status:** resolved
 
-**Work status:** Resolved for optional WebRTC. The default transport gate stays open.
+The tested path uses WebRTC. [Ticket 07](07-browser-webrtc-fallback.md) closed the transport selection gate; the browser feature remains opt-in.
 
 - [x] Browser clients can open persistent KV databases and register them through the public Chain SDK.
 - [x] Browser and native Peers complete mutual authenticated admission before KV inventory or history exchange.

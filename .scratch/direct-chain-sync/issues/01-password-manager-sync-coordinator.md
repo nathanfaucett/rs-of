@@ -6,12 +6,14 @@
 
 **Status:** ready-for-agent
 
+**Work status:** resolved
+
 - [x] Existing local-only, signed-in, sign-out, and offline behavior works through the coordinator without duplicate database attachments or background workers.
 - [x] The coordinator attaches the same persistent SQL Database with the existing vault history policy and validation.
 - [x] Existing local, connecting, syncing, synced, and error states retain their user-visible meaning.
 - [x] Detach, sign-out, vault close, and login replacement complete in a defined order without late attachment or use-after-close races.
 - [x] Signed-in synchronization remains active while a vault is locked, and local vault use remains available while offline.
-- [ ] Current Password Manager unit and real-backend Chromium acceptance checks pass without a second synchronization workflow.
+- [x] Current Password Manager unit and real-backend Chromium acceptance checks pass without a second synchronization workflow.
 - [x] The coordinator exposes a documented composition point for direct sync without enabling that path or adding fallback behavior in this ticket.
 
 ## Evidence and limits
@@ -26,4 +28,5 @@
 
 - The existing IdP persistence test reproduced the setup panic before the fix and passed after it. The repository now sends load, store, and delete to the selected backend. Keyring-only provider tests and focused Clippy passed. No persisted format, API, or wire change.
 - The unchanged real-backend Chromium scenario passed against a fresh unified Node: encrypted upload and edit, sign-out, clean-profile restore, and offline history merge. Built the backend separately and ran the existing Playwright config directly after the wrapper timed out rebuilding. Frontend preparation regenerated the SQL WASM lockfile locally; that unrelated generated change is not committed.
-- The current Password Manager unit suite is not qualified: two workers failed the empty-store test; one worker failed the restored folder order assertion. Each run passed 132 of 133 tests. Both affected files passed in isolation (11 tests). The combined acceptance item remains open.
+- Before final integration, two workers failed the empty-store test and one worker failed the restored folder order assertion. Each run passed 132 of 133 tests. Both affected files passed in isolation (11 tests).
+- The [final checks](14-chain-security-and-qualification.md#final-checks-0b0b4d7a) supersede those failures: 135 Chromium tests passed in the prepared suite, and both opt-in skips passed in a separate run. The real Storage Chromium scenario passed against a fresh unified Node. The scheduling follow-up also passed the real Storage case. The existing type-check errors are not resolved by this ticket.

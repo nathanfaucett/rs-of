@@ -8,7 +8,7 @@
 
 **Work status:** resolved
 
-**Work status:** Resolved for the Direct Chain browser transport selection. WebRTC is selected; the browser feature remains opt-in.
+WebRTC is the selected Direct Chain browser transport. The browser feature remains opt-in.
 
 - [x] Rendezvous carries bounded SDP offers, answers, and ICE candidates using glare-safe negotiation without carrying application history or ACL state.
 - [x] Signed session authentication binds both Endpoint public keys, the Chain UUID, fresh nonces, and the DTLS/SDP transcript before application data exchange.
@@ -183,10 +183,10 @@ Rust WebRTC `0.14.0`, and local coturn `4.6.1` over UDP. The browser uses
 process uses `ChainPeer::synchronize_webrtc_sql` and `RendezvousClient`; the
 fixture does not sign or pass SDP on its behalf.
 
-| Offerer | Direct ICE | Relay-only ICE |
-| --- | --- | --- |
+| Offerer  | Direct ICE                                | Relay-only ICE                                |
+| -------- | ----------------------------------------- | --------------------------------------------- |
 | Chromium | Pass (host and peer-reflexive candidates) | Pass (`relay/relay` at all three attachments) |
-| Native | Pass (host and peer-reflexive candidates) | Pass (`relay/relay` at all three attachments) |
+| Native   | Pass (host and peer-reflexive candidates) | Pass (`relay/relay` at all three attachments) |
 
 Each run covers three separate admitted attempts:
 

@@ -2,6 +2,18 @@
 
 Status: ready-for-agent
 
+Work status: in progress
+
+## Integration status
+
+All implementation topic branches are merged into `direct-chain-sync`. WebRTC is the only selected browser transport and remains opt-in. This work does not qualify Installation M3.
+
+Qualification remains open:
+
+- [04](issues/04-native-iroh-chaintrust.md): native revocation on an admitted connection at send, receive, and pre-apply.
+- [09](issues/09-native-chain-kv-sync.md): native KV attachment rejection, active-session revocation, resource bounds, and close before retry.
+- [14](issues/14-chain-security-and-qualification.md): end-to-end log and public-error checks, remaining final validation, and obsolete-code review.
+
 ## Problem Statement
 
 A Password Manager User can create and use an encrypted vault without an account, but browser synchronization currently requires an IdP, an OAuth Client, and a Storage WebSocket. Native peer replication exists, but its Storage adapter requires Installation Device approval, Management policy, Storage Selection, and local service composition. Neither path gives two ordinary application clients a small, account-free way to synchronize directly.

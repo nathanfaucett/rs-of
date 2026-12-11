@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+**Work status:** resolved
+
 - [x] Registration requires a signed, expiring challenge bound to the Chain UUID and Endpoint public key.
 - [x] Impersonated registrations, invalid signatures, replayed challenges, and malformed or oversized control messages are rejected.
 - [x] Registrations expire without heartbeats, and presence is exposed only as a hint rather than proof of reachability or Chain membership.
