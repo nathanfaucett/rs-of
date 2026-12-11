@@ -30,6 +30,8 @@ mod root;
 mod browser;
 #[cfg(all(target_arch = "wasm32", feature = "browser"))]
 pub mod browser_api;
+#[cfg(all(target_arch = "wasm32", feature = "browser"))]
+mod browser_sync;
 
 pub use error::Error;
 pub use file_meta::{FileEntryMeta, FileKind, FileMeta};
@@ -49,6 +51,9 @@ pub use protocol::{
 pub use residency::Residency;
 pub use resource::{CatalogEntry, FileSystemCatalog, FileSystemId, FileSystemResource};
 pub use stream::ReadStream;
+pub use sync::ordered::{
+    OrderedFrames, exchange_ordered_metadata, fetch_ordered_file, serve_ordered_file,
+};
 pub use sync::{MetadataSync, SyncMessage};
 pub use transport::{
     FileSessionService, IncomingMessage, SessionRequest, SessionResponse, Transport,

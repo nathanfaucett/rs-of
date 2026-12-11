@@ -229,6 +229,16 @@ where
         self.access().await?.entry(path).await
     }
 
+    /// Checks whether the current file revision's content is stored locally without reading it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid or missing path, a directory, or a storage failure.
+    pub async fn has_content(&self, path: &str) -> Result<bool, Error> {
+        let (_, stored) = self.access().await?.content_entry(path).await?;
+        Ok(stored)
+    }
+
     /// Returns the locally retained content length without fetching remote content.
     ///
     /// # Errors
@@ -380,10 +390,6 @@ where
     pub async fn revision(&self, path: &str) -> Result<Uuid, Error> {
         self.access().await?.revision(path).await
     }
-
-    pub(crate) async fn content(&self, file_id: Uuid, revision: Uuid) -> Result<Vec<u8>, Error> {
-        self.access().await?.content(file_id, revision).await
-    }
 }
 
 pub(crate) struct FileSystemAccess<'a, PeerId>
@@ -475,6 +481,19 @@ where
                 meta,
             })
             .ok_or(Error::NotFound)
+    }
+
+    pub(crate) async fn content_entry(&self, path: &str) -> Result<(Entry<PeerId>, bool), Error> {
+        let _execution = self.owner.execution.lock().await;
+        let entry = self.entry(path).await?;
+        if entry.meta.kind == FileKind::Directory {
+            return Err(Error::IsDirectory);
+        }
+        let stored = self
+            .content_store()
+            .has(entry.meta.file_id, entry.meta.revision)
+            .await?;
+        Ok((entry, stored))
     }
 
     pub async fn local_content_len(&self, path: &str) -> Result<u64, Error> {
@@ -897,13 +916,6 @@ where
             .await?
             .map(|meta| meta.revision)
             .ok_or(Error::NotFound)
-    }
-
-    pub(crate) async fn content(&self, file_id: Uuid, revision: Uuid) -> Result<Vec<u8>, Error> {
-        if !self.has_revision(file_id, revision).await? {
-            return Err(Error::ContentUnavailable);
-        }
-        self.content_store().read(file_id, revision).await
     }
 
     pub(crate) async fn store_content<S>(

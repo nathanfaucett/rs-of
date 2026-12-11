@@ -6,16 +6,18 @@
 
 use std::cell::RefCell;
 
-use crate::sync::browser_sync::{self, FrameTransport};
-use crate::{
-    Entry, Error, FileEntryMeta, FileHandle, FileHandleId, FileOperation, FileResponse,
-    FileSessionService, FileSystem, IncomingMessage, OpenRequest, Residency, ScanPage,
-    SessionRequest, SyncMessage, Transport,
-};
 use serde::Serialize;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 use wasm_bindgen::prelude::*;
+
+use crate::browser_sync::FrameTransport;
+use crate::{
+    Entry, Error, FileEntryMeta, FileHandle, FileHandleId, FileOperation, FileResponse,
+    FileSessionService, FileSystem, IncomingMessage, OpenRequest, Residency, ScanPage,
+    SessionRequest, SyncMessage, Transport, exchange_ordered_metadata, fetch_ordered_file,
+    serve_ordered_file, sync::ordered::fetch_ordered_file_from_provider,
+};
 impl From<Error> for JsValue {
     fn from(error: Error) -> JsValue {
         JsError::new(&error.to_string()).into()
@@ -565,6 +567,18 @@ impl FileSystemHandle {
         file_system.rename(&from, &to).await.map_err(error_value)
     }
 
+    /// Checks whether the current file revision is stored locally without reading its bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the handle is closed, the path is not a file, or storage fails.
+    pub async fn has_content(&self, path: String) -> Result<bool, JsValue> {
+        self.borrowed()?
+            .has_content(&path)
+            .await
+            .map_err(error_value)
+    }
+
     pub async fn revision(&self, path: String) -> Result<String, JsValue> {
         let file_system = self.borrowed()?;
         file_system
@@ -640,12 +654,13 @@ impl FileSystemHandle {
         peer: String,
         frames: FrameTransport,
     ) -> Result<(), JsValue> {
-        browser_sync::exchange_metadata(&self.borrowed()?, peer, frames)
+        let control = frames.control();
+        exchange_ordered_metadata(&self.borrowed()?, peer, frames, control)
             .await
             .map_err(error_value)
     }
 
-    /// Pulls one file revision over a separate ordered file session.
+    /// Pulls one file revision from a listed provider over a separate ordered file session.
     ///
     /// # Errors
     ///
@@ -660,7 +675,29 @@ impl FileSystemHandle {
         peer: String,
         frames: FrameTransport,
     ) -> Result<(), JsValue> {
-        browser_sync::fetch_file(&self.borrowed()?, &path, peer, frames)
+        let control = frames.control();
+        fetch_ordered_file_from_provider(&self.borrowed()?, &path, peer, frames, control)
+            .await
+            .map_err(error_value)
+    }
+
+    /// Fetches the current revision from this exact connection, even if the peer is not a listed provider.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the handle is closed, the fetch is denied, or the revision cannot be fetched.
+    #[allow(
+        clippy::future_not_send,
+        reason = "browser JS promises stay on the calling thread"
+    )]
+    pub async fn fetch_file_from(
+        &self,
+        path: String,
+        peer: String,
+        frames: FrameTransport,
+    ) -> Result<(), JsValue> {
+        let control = frames.control();
+        fetch_ordered_file(&self.borrowed()?, &path, peer, frames, control)
             .await
             .map_err(error_value)
     }
@@ -680,7 +717,8 @@ impl FileSystemHandle {
         peer: String,
         frames: FrameTransport,
     ) -> Result<(), JsValue> {
-        browser_sync::serve_file(&self.borrowed()?, &path, peer, frames)
+        let control = frames.control();
+        serve_ordered_file(&self.borrowed()?, &path, peer, frames, control)
             .await
             .map_err(error_value)
     }
