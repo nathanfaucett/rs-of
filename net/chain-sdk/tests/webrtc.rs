@@ -121,7 +121,7 @@ async fn changed_dtls_fingerprint_denies_mutually_approved_sql_peers() {
     );
 }
 
-#[cfg(feature = "webrtc-native")]
+#[cfg(all(feature = "native", feature = "webrtc-native"))]
 #[derive(serde::Deserialize)]
 struct ChromiumFixture {
     path: String,
@@ -129,15 +129,15 @@ struct ChromiumFixture {
     remote: [u8; 32],
     chain: of_chain_sdk::Uuid,
     store: of_chain_sdk::Uuid,
-    offer: Option<String>,
+    rendezvous: String,
     payload: String,
-    approved: bool,
     expect_success: bool,
+    expect_overlap: bool,
     edit: bool,
     turn: Option<Turn>,
 }
 
-#[cfg(feature = "webrtc-native")]
+#[cfg(all(feature = "native", feature = "webrtc-native"))]
 #[derive(serde::Deserialize)]
 struct Turn {
     urls: String,
@@ -145,17 +145,22 @@ struct Turn {
     credential: String,
 }
 
-#[cfg(feature = "webrtc-native")]
+#[cfg(all(feature = "native", feature = "webrtc-native"))]
 #[tokio::test]
 #[ignore = "external Chromium SQL gate fixture"]
 async fn native_chromium_sql_fixture() {
-    use of_chain_sdk::webrtc::{IceConfig, IceServer, NativeWebRtc};
-    use of_chain_sdk::{ChainPeer, EndpointKey};
+    use of_chain_sdk::rendezvous::RendezvousClient;
+    use of_chain_sdk::webrtc::{IceConfig, IceServer};
+    use of_chain_sdk::{ChainError, ChainPeer, EndpointKey};
     use ofdb_sql::{Database, Row, SqlTranslator};
     use serde_json::json;
+    use tokio::task::spawn_blocking;
 
-    let mut input = io::stdin().lines();
-    let config = input.next().expect("fixture line").expect("read fixture");
+    let config = io::stdin()
+        .lines()
+        .next()
+        .expect("fixture line")
+        .expect("read fixture");
     let cfg: ChromiumFixture = serde_json::from_str(&config).expect("read WebRTC fixture");
     let db = Database::open(cfg.path).expect("open native SQL");
     let client = db.client();
@@ -174,43 +179,42 @@ async fn native_chromium_sql_fixture() {
         EndpointKey::from_seed(&cfg.seed),
     )
     .expect("native peer");
-    if cfg.approved {
-        peer.approve(cfg.remote).expect("approve browser");
-    }
+    peer.approve(cfg.remote).expect("approve browser");
     peer.register_sql(cfg.store, db)
         .expect("register native SQL");
-    let ice = IceConfig {
+    let ice = || IceConfig {
         relay_only: cfg.turn.is_some(),
         servers: cfg
             .turn
-            .into_iter()
+            .iter()
             .map(|turn| IceServer {
-                urls: vec![turn.urls],
-                username: turn.username,
-                credential: turn.credential,
+                urls: vec![turn.urls.clone()],
+                username: turn.username.clone(),
+                credential: turn.credential.clone(),
             })
             .collect(),
     };
-    let initiates = cfg.offer.is_none();
-    let (session, sdp) = if let Some(offer) = cfg.offer {
-        NativeWebRtc::answer(ice, offer)
-            .await
-            .expect("native answer")
-    } else {
-        NativeWebRtc::offer(ice).await.expect("native offer")
-    };
-    println!("WIRE {}", json!({"sdp": sdp}));
-    let answer = initiates.then(|| {
-        let line = input
-            .next()
-            .expect("SDP answer line")
-            .expect("read SDP answer");
-        serde_json::from_str::<String>(&line).expect("decode SDP answer")
-    });
-    drop(input);
-    let result = session
-        .synchronize(&peer, cfg.remote, cfg.store, answer)
-        .await;
+    let rendezvous = RendezvousClient::new(cfg.rendezvous.parse().expect("parse rendezvous URL"))
+        .expect("create native rendezvous client");
+    let exchange = || peer.synchronize_webrtc_sql(&rendezvous, cfg.remote, cfg.store, ice());
+    let first = exchange();
+    tokio::pin!(first);
+    if cfg.expect_overlap {
+        let trigger = spawn_blocking(|| {
+            io::stdin()
+                .lines()
+                .next()
+                .expect("overlap signal")
+                .expect("read overlap signal")
+        });
+        tokio::select! {
+            result = &mut first => panic!("session ended before overlap check: {result:?}"),
+            command = trigger => assert_eq!(command.expect("join overlap reader"), "overlap"),
+        }
+        assert_eq!(exchange().await, Err(ChainError::Busy));
+        println!("WIRE {}", json!({"busy": true}));
+    }
+    let result = first.await;
     assert_eq!(
         result.is_ok(),
         cfg.expect_success,
@@ -233,7 +237,7 @@ async fn native_chromium_sql_fixture() {
                 .translate_and_execute("SELECT name FROM items", &SqlTranslator)
                 .await
                 .is_err(),
-            "unapproved native SQL acquired a table"
+            "canceled native exchange acquired a table"
         );
         println!("WIRE {}", json!({"denied": true}));
     }

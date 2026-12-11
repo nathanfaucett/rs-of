@@ -1,7 +1,7 @@
 import { qualifyTrust } from './trust.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createPrivateKey, createPublicKey, randomBytes, randomUUID, sign } from 'node:crypto';
+import { createPrivateKey, createPublicKey, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -43,9 +43,8 @@ function generateKey() {
   const seed = randomBytes(32);
   const privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
   const publicKey = Buffer.from(createPublicKey(privateKey).export({ format: 'jwk' }).x, 'base64url');
-  return { seed, privateKey, publicKey };
+  return { seed, publicKey };
 }
-const uuidBytes = uuid => Buffer.from(uuid.replaceAll('-', ''), 'hex');
 let rendezvous;
 let signalProcess;
 async function startRendezvous() {
@@ -60,44 +59,27 @@ async function startRendezvous() {
   }
   throw new Error('rendezvous did not start');
 }
-const control = (path, body) => fetch(new URL(path, rendezvous), {
-  method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(5_000),
-});
-async function publish(sender, recipient, kind, attempt, sdp) {
-  const key = { chain, endpoint: sender.publicKey.toString('hex') };
-  const challenge = await control('/chain-rendezvous/v1', { op: 'challenge', key });
-  assert.equal(challenge.status, 200);
-  const nonce = await challenge.json();
-  const transcript = Buffer.concat([Buffer.from('of-chain/webrtc-signal\x01'), uuidBytes(chain),
-    sender.publicKey, recipient.publicKey, Buffer.from(nonce), uuidBytes(attempt),
-    Buffer.from([Number(kind === 'answer')]), Buffer.from(sdp)]);
-  const response = await control('/chain-rendezvous/webrtc/v1', { op: 'publish', key, nonce, attempt, kind, sdp,
-    recipient: recipient.publicKey.toString('hex'), signature: [...sign(null, transcript, sender.privateKey)] });
-  assert.equal(response.status, 204);
-}
-async function lookup(offerer, answerer, attempt) {
-  const response = await control('/chain-rendezvous/webrtc/v1', { op: 'lookup', chain,
-    offerer: offerer.publicKey.toString('hex'), answerer: answerer.publicKey.toString('hex') });
-  assert.equal(response.status, 200);
-  const value = await response.json();
-  assert.equal(value.attempt, attempt);
-  return value;
-}
-
 const dir = await mkdtemp('.tmp/webrtc-sql-');
 let browser;
+let profile;
 let native;
 try {
   await new Promise(ok => server.listen(0, '127.0.0.1', ok));
-  browser = await driver.launch({ executablePath: chromium, headless: true });
-  const page = await browser.newPage();
-  page.on('console', item => { if (item.type() === 'error') console.error(item.text()); });
   const origin = `http://127.0.0.1:${server.address().port}/`;
-  await page.goto(origin);
+  let page;
+  async function launchProfile() {
+    profile = await driver.launchPersistentContext(`${dir}/browser`, { executablePath: chromium, headless: true });
+    page = profile.pages()[0] ?? await profile.newPage();
+    page.on('console', item => { if (item.type() === 'error') console.error(item.text()); });
+    await page.goto(origin);
+  }
+  await launchProfile();
+  const version = profile.browser()?.version() ?? await page.evaluate(() => navigator.userAgent.match(/HeadlessChrome\/([\d.]+)/)?.[1]);
   await qualifyTrust(page, origin);
   if (nativeBinary) await qualifySql();
   if (process.env.CHAIN_TEST_VALIDATED === '1') {
     if (!rendezvousBin) throw new Error('validated test requires a rendezvous binary');
+    browser = await driver.launch({ executablePath: chromium, headless: true });
     await qualifyValidated(false);
     await qualifyValidated(true);
   }
@@ -239,7 +221,6 @@ try {
     }
     assert(nativeKey, 'select the requested fixture key order');
     const remote = [...nativeKey.publicKey];
-    const [offerer, answerer] = nativeOffers ? [nativeKey, browserKey] : [browserKey, nativeKey];
     const approveBrowser = () => page.evaluate(remote => window.gate.peer.approve(Uint8Array.from(remote)), remote);
     await approveBrowser();
     await query('CREATE TABLE items (id UUID PRIMARY KEY, name TEXT)');
@@ -253,41 +234,57 @@ try {
       signalProcess.kill();
       await signalExit;
     }
-    await page.exposeFunction('stopRendezvous', stopRendezvous);
+    let verifyOverlap;
+    async function installHooks() {
+      await page.exposeFunction('stopRendezvous', stopRendezvous);
+      await page.exposeFunction('checkNativeOverlap', () => verifyOverlap());
+    }
+    await installHooks();
     async function gather(attempt, offer, mode) {
       const sdp = await page.evaluate(async ({ remote, attempt, ice, offer, mode }) => {
         const gate = window.gate;
-        if (mode === 'revoke' || mode === 'drop') {
-          const original = RTCPeerConnection.prototype.createDataChannel;
-          RTCPeerConnection.prototype.createDataChannel = function (...args) {
-            RTCPeerConnection.prototype.createDataChannel = original;
-            const channel = original.apply(this, args);
-            const pending = [];
-            let handling = false;
-            const decoder = new TextDecoder();
-            // Pause at the first authenticated store attachment, before history apply.
-            const handle = event => {
-              if (!handling && !(event.data instanceof ArrayBuffer && event.data.byteLength === 31
-                && decoder.decode(event.data.slice(0, 12)) === 'of-chain/sql')) return;
-              event.stopImmediatePropagation();
-              pending.push(event.data);
-              if (handling) return;
-              handling = true;
-              gate.crossedAdmission = true;
+        const original = RTCPeerConnection.prototype.createDataChannel;
+        RTCPeerConnection.prototype.createDataChannel = function (...args) {
+          RTCPeerConnection.prototype.createDataChannel = original;
+          const pc = this;
+          const channel = original.apply(pc, args);
+          const pending = [];
+          let handling = false;
+          const decoder = new TextDecoder();
+          // Pause at the first authenticated store attachment, before history apply.
+          const handle = event => {
+            if (!handling && !(event.data instanceof ArrayBuffer && event.data.byteLength === 31
+              && decoder.decode(event.data.slice(0, 12)) === 'of-chain/sql')) return;
+            event.stopImmediatePropagation();
+            pending.push(event.data);
+            if (handling) return;
+            handling = true;
+            gate.action = (async () => {
+              const stats = await pc.getStats();
+              const transport = [...stats.values()].find(report => report.type === 'transport' && report.selectedCandidatePairId);
+              const pair = stats.get(transport?.selectedCandidatePairId);
+              const local = stats.get(pair?.localCandidateId)?.candidateType;
+              const peer = stats.get(pair?.remoteCandidateId)?.candidateType;
+              if (!local || !peer) throw new Error('no selected ICE pair at admission');
+              if (ice && (local !== 'relay' || peer !== 'relay')) throw new Error(`unexpected ICE pair: ${local}/${peer}`);
+              gate.selectedIce = `${local}/${peer}`;
               if (mode === 'revoke') {
-                gate.action = gate.peer.revoke(Uint8Array.from(remote));
+                await gate.peer.revoke(Uint8Array.from(remote));
               } else {
-                gate.action = window.stopRendezvous().then(() => {
-                  channel.removeEventListener('message', handle);
-                  for (const data of pending) channel.dispatchEvent(new MessageEvent('message', { data }));
-                });
+                if (mode === 'drop') {
+                  await window.checkNativeOverlap();
+                  await window.stopRendezvous();
+                }
+                channel.removeEventListener('message', handle);
+                for (const data of pending) channel.dispatchEvent(new MessageEvent('message', { data }));
               }
-            };
-            channel.addEventListener('message', handle);
-            return channel;
+            })();
+            gate.action.catch(() => channel.close());
           };
-        }
-        gate.crossedAdmission = false;
+          channel.addEventListener('message', handle);
+          return channel;
+        };
+        gate.selectedIce = undefined;
         gate.action = undefined;
         gate.attempt = await gate.wasm.WebRtcChainAttempt.gather(ice, offer);
         await gate.peer.publish_signal(Uint8Array.from(remote), attempt, gate.attempt);
@@ -297,77 +294,83 @@ try {
       return sdp;
     }
 
+    async function waitHint(attempt) {
+      const deadline = Date.now() + 25_000;
+      while (Date.now() < deadline) {
+        const hint = await page.evaluate(remote => window.gate.peer.lookup_signal(Uint8Array.from(remote)), remote);
+        if (hint && (attempt === undefined ? hint.answer === null : hint.attempt === attempt && hint.answer)) {
+          if (turn) {
+            assert.match(hint.offer, / typ relay/);
+            if (hint.answer) assert.match(hint.answer, / typ relay/);
+          }
+          return hint;
+        }
+        await delay(100);
+      }
+      throw new Error('native rendezvous did not publish the expected description');
+    }
+
     async function synchronize({ mode, edit = false }) {
       await startRendezvous();
-      const attempt = randomUUID();
-      let offer;
-      if (!nativeOffers) {
-        await gather(attempt, undefined, mode);
-        offer = (await lookup(offerer, answerer, attempt)).offer;
-      }
+      const expectSuccess = mode !== 'revoke';
       native = spawn(nativeBinary, ['--ignored', '--exact', 'native_chromium_sql_fixture', '--nocapture'],
         { stdio: ['pipe', 'pipe', 'inherit'] });
       const done = once(native, 'exit');
       const lines = createInterface({ input: native.stdout })[Symbol.asyncIterator]();
       const next = async () => {
-        while (true) {
+        for (;;) {
           const line = await lines.next();
-          assert(!line.done, 'native fixture finished before its result');
+          assert(!line.done, 'native fixture ended before its result');
           if (line.value.startsWith('WIRE ')) return JSON.parse(line.value.slice(5));
         }
       };
-      const expectSuccess = mode === 'sync' || mode === 'drop';
       const config = JSON.stringify({ path: `${dir}/native.redb`, seed: [...nativeKey.seed],
-        remote: [...browserKey.publicKey], chain, store, approved: mode !== 'one-sided',
-        expect_success: expectSuccess, edit, turn, payload, offer }) + '\n';
-      if (nativeOffers) native.stdin.write(config);
-      else native.stdin.end(config);
-      const { sdp } = await next();
-      if (turn) assert.match(sdp, / typ relay/);
+        remote: [...browserKey.publicKey], chain, store, rendezvous, expect_success: expectSuccess,
+        expect_overlap: mode === 'drop', edit, turn, payload }) + '\n';
+      if (mode === 'drop') {
+        native.stdin.write(config);
+        verifyOverlap = async () => {
+          native.stdin.end('overlap\n');
+          assert.deepEqual(await next(), { busy: true });
+        };
+      } else native.stdin.end(config);
       let answer;
       if (nativeOffers) {
-        await publish(offerer, answerer, 'offer', attempt, sdp);
-        const hint = await page.evaluate(remote => window.gate.peer.lookup_signal(Uint8Array.from(remote)), remote);
-        assert.equal(hint.attempt, attempt);
-        const offerForBrowser = mode === 'substitute' ? substitute(hint.offer) : hint.offer;
-        await gather(attempt, offerForBrowser, mode);
-        const hintForNative = await lookup(offerer, answerer, attempt);
-        native.stdin.end(JSON.stringify(hintForNative.answer) + '\n');
+        const hint = await waitHint();
+        await gather(hint.attempt, hint.offer, mode);
       } else {
-        await publish(answerer, offerer, 'answer', attempt, sdp);
-        const hint = await page.evaluate(remote => window.gate.peer.lookup_signal(Uint8Array.from(remote)), remote);
-        assert.equal(hint.attempt, attempt);
-        answer = mode === 'substitute' ? substitute(hint.answer) : hint.answer;
+        const attempt = randomUUID();
+        await gather(attempt, undefined, mode);
+        ({ answer } = await waitHint(attempt));
       }
       const sync = page.evaluate(async ({ answer, remote }) => {
-        const { peer, store, attempt } = window.gate;
-        await peer.synchronize(Uint8Array.from(remote), store, attempt, answer);
+        const gate = window.gate;
+        try {
+          await gate.peer.synchronize(Uint8Array.from(remote), gate.store, gate.attempt, answer);
+        } finally {
+          await gate.action;
+        }
+        if (!gate.selectedIce) throw new Error('store attachment not observed');
       }, { answer, remote });
-      if (expectSuccess) await sync.catch(async error => { console.error('native exit', await done); throw error; });
+      if (expectSuccess) await sync;
       else await assert.rejects(sync, /Chain admission denied/);
-      if (mode === 'revoke' || mode === 'drop') {
-        assert(await page.evaluate(async () => { await window.gate.action; return window.gate.crossedAdmission; }));
-      }
+      const selected = await page.evaluate(() => window.gate.selectedIce);
+      assert(selected, 'session reached authenticated store attachment');
       if (mode === 'drop') assert(signalProcess.signalCode, 'rendezvous exited during the admitted session');
       else await stopRendezvous();
       const result = await next();
       assert.deepEqual(await done, [0, null]);
+      console.log(`Chromium/native SQL ${mode}: ${selected}`);
       return result;
     }
-    function substitute(sdp) {
-      const altered = sdp.replace(/(a=fingerprint:sha-256 )([a-f0-9]{2})/i,
-        (_, prefix, octet) => prefix + (octet === '00' ? '01' : '00'));
-      assert.notEqual(altered, sdp);
-      return altered;
-    }
-    for (const mode of ['one-sided', 'substitute', 'revoke']) {
-      assert.deepEqual(await synchronize({ mode }), { denied: true });
-      console.log(`Chromium/native SQL denied ${mode}`);
-    }
+    assert.deepEqual(await synchronize({ mode: 'revoke' }), { denied: true });
     await approveBrowser();
     const restored = await synchronize({ mode: 'drop' });
     assert.match(restored.rows, /retained/);
     assert.match(restored.rows, /deleted offline/);
+    await profile.close();
+    await launchProfile();
+    await installHooks();
     assert.deepEqual(await open(false), browserKey.publicKey);
     assert(await page.evaluate(remote => window.gate.peer.is_approved(Uint8Array.from(remote)), remote));
     await query("DELETE FROM items WHERE name = 'deleted offline'");
@@ -378,11 +381,12 @@ try {
       for (const name of ['retained', 'browser offline', 'native offline']) assert(rows.includes(name), rows);
       assert(!rows.includes('deleted offline'), rows);
     }
-    console.log(`Chromium ${browser.version()} / native Chain SDK SQL: admitted rendezvous loss, restore, restart and merge/delete (${nativeOffers ? 'native offers' : 'browser offers'}, ${turn ? 'relay-only' : 'direct'})`);
+    console.log(`Chromium ${version} / native Chain SDK SQL: overlap excluded, admitted rendezvous loss, restore, restart and merge/delete (${nativeOffers ? 'native offers' : 'browser offers'}, ${turn ? 'relay-only' : 'direct'})`);
   }
 } finally {
   signalProcess?.kill();
   native?.kill();
+  await profile?.close();
   await browser?.close();
   server.close();
   await rm(dir, { recursive: true, force: true });

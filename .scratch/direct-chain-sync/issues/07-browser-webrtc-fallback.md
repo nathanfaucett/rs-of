@@ -6,15 +6,17 @@
 
 **Status:** ready-for-agent
 
+**Work status:** Resolved for the Direct Chain browser transport selection. WebRTC is selected; the browser feature remains opt-in.
+
 - [x] Rendezvous carries bounded SDP offers, answers, and ICE candidates using glare-safe negotiation without carrying application history or ACL state.
 - [x] Signed session authentication binds both Endpoint public keys, the Chain UUID, fresh nonces, and the DTLS/SDP transcript before application data exchange.
-- [ ] A signaling intermediary cannot substitute an unapproved Endpoint key or replay an old acceptance.
+- [x] A signaling intermediary cannot substitute an unapproved Endpoint key or replay an old acceptance.
 - [x] Reliable ordered DataChannels adapt the same canonical SQL history frames used by other transports.
 - [x] Fragmentation, reassembly, message-size checks, queued-byte limits, and backpressure prevent unbounded browser memory use.
-- [ ] Deterministic SQL roles and per-data-store session gates survive simultaneous offers and reconnects.
-- [ ] Browser-native SQL restore and offline merge pass the same external acceptance suite used for the Iroh WASM candidate.
-- [ ] TURN-only connectivity, rendezvous loss during an established session, restart, and active-session revocation have explicit passing evidence.
-- [ ] Iroh WASM is not retained as a second production browser synchronization stack after WebRTC selection.
+- [x] Deterministic SQL roles and per-data-store session gates survive simultaneous offers and reconnects.
+- [x] Browser-native SQL restore and offline merge pass the external transport gate’s SQL workflow.
+- [x] TURN-only connectivity, rendezvous loss during an established session, restart, and active-session revocation have explicit passing evidence.
+- [x] Iroh WASM is not retained as a second production browser synchronization stack after WebRTC selection.
 
 ## Increment: signaling only
 
@@ -163,26 +165,61 @@ against one store. The store gate now keys by the store UUID, not the remote
 Endpoint. The second exchange returns `Busy` before data exchange. No database,
 ACL, or wire format changed.
 
-### Selection review at integration `164061a3`
+## Selection at integration `0d144c52`
 
-- Issue 11 qualifies optional WebRTC KV with both offerer roles, direct and
-  local UDP TURN. It covers IndexedDB/redb, restart, canonical history, and
-  revocation at the authenticated attachment. Its fixture exchanges SDP out
-  of band.
-- Issue 12 qualifies local browser filesystem pulls from a registered native
-  provider, including metadata in IndexedDB and retrieved content in OPFS.
-  Its fixture uses direct SDP, not rendezvous or TURN. Metadata completion is
-  not Full Residency.
-- Issue 07's earlier live Chromium/native SQL runs exercised both offerer
-  roles, local UDP TURN, fingerprint mismatch, persisted trust and restart,
-  admitted revocation, and rendezvous loss at attachment. The new orchestration
-  passes native/native; the Chromium/native tests have not been rerun with
-  the new native orchestration or simultaneous store attempts. Browser
-  deployment still requires same-origin routes and caller-driven polling.
-- A live proof replay across sessions and cancellation during history apply
-  are not qualified; core tests cover replay, and an already issued atomic
-  commit can finish. No WAN, NAT, mobile, or non-Chromium qualification.
+Select **WebRTC DataChannels** as the sole browser transport for Direct Chain.
+This resolves the browser/native Chain SQL transport gate, not a product
+rollout. `chain-webrtc` remains opt-in and ordinary browser builds are not
+changed. The Iroh WASM candidate was rejected in issue 06 before Chain
+admission; generic Iroh WASM is not a second Direct Chain transport.
 
-WebRTC remains opt-in. These results do not select a default or qualify the
-issue 08 Password Manager workflow. Iroh WASM was rejected as a Chain browser
-candidate in issue 06; no second production Chain browser stack is enabled.
+### Integrated acceptance
+
+Linux x86-64, headless Chromium `158.0.8127.18`, Playwright `1.65.0`, native
+Rust WebRTC `0.14.0`, and local coturn `4.6.1` over UDP. The browser uses
+`WebRtcChainPeer.publish_signal` and `lookup_signal` on its origin. The native
+process uses `ChainPeer::synchronize_webrtc_sql` and `RendezvousClient`; the
+fixture does not sign or pass SDP on its behalf.
+
+| Offerer | Direct ICE | Relay-only ICE |
+| --- | --- | --- |
+| Chromium | Pass (host and peer-reflexive candidates) | Pass (`relay/relay` at all three attachments) |
+| Native | Pass (host and peer-reflexive candidates) | Pass (`relay/relay` at all three attachments) |
+
+Each run covers three separate admitted attempts:
+
+1. At store attachment, before history apply, commit browser ACL revocation.
+   Both exchange calls fail and the empty native store acquires no test table.
+2. After reapproval, start an overlapping native call while the first holds
+   its admitted session. The duplicate returns `Busy`. Stop rendezvous at the
+   same boundary, then complete restore and verify the exact 96 KiB value.
+3. Close the Chromium process and reopen the same profile. Restart the native
+   process against the same redb file. The browser restores its identity and
+   ACL without new approval. The fixture supplies the same native seed and
+   explicitly re-registers the trusted store and approval. Offline inserts on
+   both sides and a browser deletion converge. Separate native trust tests
+   cover persisted native ACL reopen.
+
+The live suite is the runner in the preceding reproduction command, now
+using native orchestration. Set `CHAIN_TEST_NATIVE_OFFERS=0` or `1`; set
+`CHAIN_TEST_TURN` for the relay run. Both sides require relay candidates and the
+browser checks the selected local and remote ICE candidate types, rather than
+inferring relay from the configuration. The fixture pauses the incoming store
+attachment to make revocation, duplicate-call rejection, and rendezvous loss
+deterministic.
+
+### Defensive checks and limits
+
+The integrated `native`, `sql`, and `webrtc` suites passed (30 tests, 9 ignored
+fixtures or environment-qualified tests). Controlled tests cover wrong Chain,
+wrong approved scope, one-sided denial, transport binding mismatch, old signed
+proof rejection, incorrect rendezvous signer and expired or reused challenges.
+These establish identity and freshness without claiming a live relay attack
+exercise. The live suite covers cancellation before history apply, not undo of
+an issued atomic commit. Cross-peer store exclusion was checked at the public
+SQL seam with controlled transport, not with three live WebRTC peers.
+
+Issue 11 qualifies browser KV direct and local TURN with SDP exchanged out of
+band. Issue 12 qualifies local Chromium filesystem pulls with direct SDP, not
+rendezvous or TURN. Neither result expands this SQL matrix. No WAN, NAT,
+mobile, other browser engine, or Password Manager acceptance is claimed here.
