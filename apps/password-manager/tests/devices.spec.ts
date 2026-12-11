@@ -294,3 +294,125 @@ devices(
     await expect(first.getByText("Pairing complete")).toBeVisible();
   }
 );
+
+async function openVault(page: Page, password: string) {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Encrypted vault", exact: true }).click();
+  await page.getByLabel("Master password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await expect(page.getByRole("button", { name: "New item" })).toBeVisible();
+}
+
+async function addNote(page: Page, name: string) {
+  await page.getByRole("button", { name: "New item" }).click();
+  await page.getByRole("menuitem", { name: "New secure note" }).click();
+  await page.getByLabel("Name", { exact: true }).fill(name);
+  await page.getByLabel("Notes", { exact: true }).fill(`Private note: ${name}`);
+  await page.getByRole("button", { name: "Create item", exact: true }).click();
+  await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+}
+
+devices(
+  "explicit Room consent restores a locked vault and merges offline edits",
+  async ({ first, second }) => {
+    test.setTimeout(120_000);
+    const password = "synthetic vault password";
+    await first.goto("/");
+    await first.getByRole("button", { name: "Create new vault" }).click();
+    await first.getByLabel("Vault name").fill("Direct vault");
+    await first.getByLabel("Master password", { exact: true }).fill(password);
+    await first.getByLabel("Confirm password").fill(password);
+    await first.getByRole("button", { name: "Create vault", exact: true }).click();
+    await addNote(first, "Original note");
+    await first
+      .getByRole("navigation", { name: "Main navigation" })
+      .getByRole("button", { name: "Lock vault" })
+      .click();
+    await expect(first.getByRole("button", { name: "Encrypted vault", exact: true })).toBeVisible();
+    await settings(first);
+    await settings(second);
+    await request(first, second, await invite(first));
+    await confirm(first).click();
+    await confirm(second).click();
+    await expect(first.getByText("Pairing complete")).toBeVisible();
+    await first.getByRole("button", { name: "Generate Room phrase" }).click();
+    const phrase = await first.getByLabel("Room phrase").inputValue();
+    await second.getByLabel("Room phrase").fill(phrase);
+    for (const page of [first, second]) {
+      await page.getByRole("button", { name: "Select Room" }).click();
+      await expect(page.getByText("Room selected on this device")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Sync vault" })).toBeHidden();
+      await page.getByRole("button", { name: "Allow direct vault sync" }).click();
+      await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
+    }
+    await expect(second.getByRole("button", { name: "Lock vault" })).toBeHidden();
+    await second.getByRole("button", { name: "Sync vault" }).click();
+    await expect(second.getByText("Direct vault sync complete")).toBeVisible({ timeout: 40_000 });
+    await expect(first.getByText("Direct vault sync complete")).toBeVisible();
+    await openVault(second, password);
+    await second.getByRole("button", { name: "Original note", exact: true }).click();
+    await second.getByRole("button", { name: "Show Notes" }).click();
+    await expect(second.getByText("Private note: Original note", { exact: true })).toBeVisible();
+
+    await openVault(first, password);
+    // Keep the real signaling path, but hide the roster's unverified presence hint.
+    await first.routeWebSocket(server, (client) => {
+      const endpoint = client.connectToServer();
+      endpoint.onMessage((message) => {
+        const frame = JSON.parse(String(message));
+        if (frame.type === "joined") {
+          for (const peer of frame.peers) peer.metadata = {};
+        } else if (frame.type === "peer_joined") {
+          frame.peer.metadata = {};
+        }
+        client.send(JSON.stringify(frame));
+      });
+    });
+    for (const [page, name] of [
+      [first, "First offline note"],
+      [second, "Second offline note"],
+    ] as const) {
+      await page.context().setOffline(true);
+      await addNote(page, name);
+    }
+    for (const page of [first, second]) {
+      await page.context().setOffline(false);
+      await page.goto("/settings");
+      await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Select Room" })).toBeDisabled();
+    }
+    await expect(first.getByText("Not seen in Room")).toBeVisible();
+    await first.getByRole("button", { name: "Sync vault" }).click();
+    await expect(first.getByText("Direct vault sync complete")).toBeVisible({ timeout: 40_000 });
+    await expect(second.getByText("Direct vault sync complete")).toBeVisible();
+    for (const page of [first, second]) {
+      await openVault(page, password);
+      await expect(
+        page.getByRole("button", { name: "First offline note", exact: true })
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Second offline note", exact: true })
+      ).toBeVisible();
+      await page.goto("/");
+      await expect(page.getByRole("link", { name: "Sign in to sync" })).toBeHidden();
+    }
+  }
+);
+
+devices(
+  "Room consent survives restart and precludes Storage sign-in or Room changes",
+  async ({ first }) => {
+    await settings(first);
+    await first.getByRole("button", { name: "Generate Room phrase" }).click();
+    await first.getByRole("button", { name: "Select Room" }).click();
+    await expect(first.getByText("Room selected on this device")).toBeVisible();
+    await first.getByRole("button", { name: "Allow direct vault sync" }).click();
+    await expect(first.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
+    await first.reload();
+    await expect(first.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
+    await expect(first.getByRole("button", { name: "Select Room" })).toBeDisabled();
+    await first.goto("/login");
+    await expect(first.getByRole("link", { name: "Open Device settings" })).toBeVisible();
+    await expect(first.getByRole("button", { name: "Sign in with IdP" })).toBeHidden();
+  }
+);

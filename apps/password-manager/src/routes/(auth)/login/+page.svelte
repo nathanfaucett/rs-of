@@ -39,7 +39,10 @@ onMount(() => {
         {#if application.setupUrl}
           <a class={buttonVariants({ variant: "secondary", size: "md" })} href={application.setupUrl}>Open Node setup</a>
         {/if}
-        {#if application.logoutError}
+        {#if application.syncMode?.kind === "direct"}
+          <p>This vault database uses direct sync, not signed-in Storage.</p>
+          <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/settings")}>Open Device settings</a>
+        {:else if application.logoutError}
           <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/")}>Return to the vault selector to retry sign-out</a>
         {:else}
           <FormField id="login" label="Sign in with your identity provider">

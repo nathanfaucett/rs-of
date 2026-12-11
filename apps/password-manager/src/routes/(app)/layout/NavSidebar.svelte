@@ -128,7 +128,7 @@ function wrapDrawerTab(event: KeyboardEvent) {
 
 	{#if isUnlocked}
 		<div class="grid gap-2 border-t border-border p-3">
-			{#if !application.isAuthenticated}
+			{#if application.syncMode?.kind !== "direct" && !application.isAuthenticated}
 				<a class={buttonVariants({ variant: "secondary", size: "md", class: ["w-full min-w-0", compact && "px-0"] })}
 					href={resolve("/login")} aria-label="Sign in to sync" title={compact ? "Sign in to sync" : undefined}>
 					<LogIn class="w-5 h-5 shrink-0" />

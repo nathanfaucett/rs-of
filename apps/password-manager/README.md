@@ -7,7 +7,7 @@ This Svelte application demonstrates the platform's north-star workflow. It is i
 - Vaults use the browser `@ofsdk/sql` package and IndexedDB.
 - Core local vault operations do not require an IdP account or Storage service.
 - Search and filters work together. Select an item name to view its details, move it to an existing folder, or choose **Edit**. Details appear beside the list on desktop and below it on narrow screens. Login details show password history. **Launch** opens a valid HTTP or HTTPS website in a new tab.
-- The vault selector and the navigation sidebar for an unlocked local vault link to the OIDC sign-in route when you are signed out. On narrow screens, use **Open navigation** in the page header. **Close navigation** and Escape return focus to that button. If the window switches to the desktop layout while navigation is open, focus moves to the current desktop destination.
+- The vault selector and the navigation sidebar for an unlocked local vault link to the OIDC sign-in route when you are signed out and the database is not bound to direct sync. On narrow screens, use **Open navigation** in the page header. **Close navigation** and Escape return focus to that button. If the window switches to the desktop layout while navigation is open, focus moves to the current desktop destination.
 - Secrets, folders, and lock settings use AES-256-GCM with a fresh random 12-byte nonce per record and the in-memory Account Encryption Key. PBKDF2-SHA-512 with 600,000 iterations derives the key that unwraps the account key from the master password.
 - The account key envelope stores a base64 SPKI RSA-OAEP public key (2048-bit minimum, SHA-256) and an AES-256-GCM-encrypted PKCS#8 private key. The imported private key stays in the unlocked handle and is cleared on close.
 - Press Enter to create or unlock a vault. The create form shows the master-password rule before submission.
@@ -21,9 +21,9 @@ This Svelte application demonstrates the platform's north-star workflow. It is i
 
 Use test secrets only. Do not infer production cryptographic, browser, or remote synchronization qualification from local CRUD tests.
 
-## Automatic synchronization
+## Signed-in Storage synchronization
 
-After sign-in, Password Manager attaches the same open persistent SQL `Database` to `@ofsdk/sdk`; it does not pass the database name a second time. The SDK uses the verified User/Application Storage session to upload local encrypted history, restore remote history, or merge independent histories. It then keeps the SQL exchange active in the background. Local-only vault use and encrypted-file backup restoration remain available. The application does not configure Devices, Management, Selection, or Resource placement.
+After sign-in, if the vault database is not bound to a direct Room, Password Manager selects Storage for that database and attaches the same open persistent SQL `Database` to `@ofsdk/sdk`; it does not pass the database name a second time. The SDK uses the verified User/Application Storage session to upload local encrypted history, restore remote history, or merge independent histories. It then keeps the SQL exchange active in the background. Local-only vault use and encrypted-file backup restoration remain available. The application does not configure Devices, Management, Selection, or Resource placement.
 
 The navigation sidebar shows live sync status. The app configures one SDK-wide sync status callback and owns status display and notice policy. The vault selector has no manual connect, restore, merge, attach, or sync controls. Signing out stops exchange without deleting local vaults. If credential cleanup fails, retry sign-out without clearing browser data. Guarded first-upload, restore, merge, revision, and publication checks remain active; the application automates the workflow, not the safety checks.
 
@@ -114,6 +114,12 @@ Open **Settings → Devices**, or **Device settings** from the vault selector. N
 
 The app keeps a nonextractable Ed25519 signing key in IndexedDB. This does not protect it from compromised same-origin code. Clearing browser site data removes the device identity and approvals. Pairing does not create a vault, add an Installation Device, or attach a store.
 
+### Direct vault sync
+
+On both devices, select the same Room and approve the other device. Select **Allow direct vault sync** to bind the local vault database to that Room. Room selection and device approval alone do not share vault data. This choice applies to all encrypted vault history in this profile. It persists after restart and does not permit a Room change or attach signed-in Storage. A database already set to Storage cannot switch to direct sync. There is no fallback or automatic transfer between modes. The vault and backup formats do not change.
+
+Select **Sync vault** next to an approved device. You can try when its presence hint is missing. Keep Password Manager open on the other device; its vault can stay locked. To restore on a clean profile, approve both devices, allow direct sync in the same Room, and request sync before creating a vault. Open the restored vault from the selector with its existing master password. To merge offline edits, request sync again after reconnecting.
+
 To test against the real service, prepare the frontend dependencies, install Playwright Chromium, and run:
 
 ```sh
@@ -121,7 +127,7 @@ cargo build --locked -p signaling-server
 pnpm --filter @ofsdk/password-manager test:devices
 ```
 
-Set `SIGNALING_SERVER` to an absolute executable path to reuse a built binary. The test serves the production build and signaling on loopback. It uses two isolated Chromium profiles and a simulated camera stream for QR decoding.
+Set `SIGNALING_SERVER` to an absolute executable path to reuse a built binary. The test serves the production build and signaling on loopback. It uses two isolated Chromium profiles to check pairing, locked-vault restore, offline merge, and mode isolation. A simulated camera stream checks QR decoding.
 
 ## Local development
 
