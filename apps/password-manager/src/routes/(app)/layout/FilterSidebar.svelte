@@ -1,5 +1,5 @@
 <script lang="ts">
-import { FolderKanban, Funnel, Grid, HardDrive, Key, Star, X } from "@lucide/svelte";
+import { FolderKanban, Grid, HardDrive, Key, Star, X } from "@lucide/svelte";
 import { Button, Card, Checkbox, FormField, Select } from "@ofsdk/ui";
 
 import type { ItemSort, ItemTypeFilter } from "$lib/vault/secrets/search";
@@ -49,25 +49,12 @@ const sortOptions = $derived([
 const hasActiveFilters = $derived(searchText || folderFilter !== "all" || itemType !== "all" || favoritesOnly || sort !== "favorites");
 
 const folderChoices = $derived([
-	{ id: "all", label: "All items", icon: FolderKanban },
-	{ id: "unfiled", label: "Unfiled", icon: FolderKanban },
+	{ id: "all", label: "All items" },
+	{ id: "unfiled", label: "Unfiled" },
 	...folders
 ]);
 
 </script>
-
-{#snippet filterRow(pressed: boolean, onclick: () => void, label: string, icon?: Snippet, checked?: boolean)}
-	<button
-		class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-accent hover:text-accent-foreground aria-pressed:bg-accent aria-pressed:text-accent-foreground"
-		type="button"
-		{onclick}
-		aria-pressed={pressed}
-	>
-		{#if icon}{@render icon()}{/if}
-		<span class="min-w-0 flex-1 truncate">{label}</span>
-		{#if checked}<span class="text-primary" aria-hidden="true">✓</span>{/if}
-	</button>
-{/snippet}
 
 <nav aria-label="Filters" class="hidden w-full min-w-0 lg:block">
 	<Card title="Filters">
@@ -85,13 +72,20 @@ const folderChoices = $derived([
 				<h3 class="px-2 text-xs font-medium text-muted-foreground">Folders</h3>
 				<div class="flex max-h-48 flex-col gap-0.5 overflow-y-auto">
 					{#each folderChoices as folder (folder.id)}
-						{@render filterRow(
-							folderFilter === folder.id,
-							() => onFolderFilterChange(folder.id),
-							folder.label,
-							folderIcon,
-							folderFilter === folder.id
-						)}
+						<button
+							class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-accent hover:text-accent-foreground aria-pressed:bg-accent aria-pressed:text-accent-foreground"
+							type="button"
+							onclick={() => onFolderFilterChange(folder.id)}
+							aria-pressed={folderFilter === folder.id}
+						>
+							<span class="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+								<FolderKanban class="size-4" />
+							</span>
+							<span class="min-w-0 flex-1 truncate">{folder.label}</span>
+							{#if folderFilter === folder.id}
+								<span class="text-primary" aria-hidden="true">✓</span>
+							{/if}
+						</button>
 					{/each}
 					{#if folders.length === 0}
 						<p class="px-2 py-1 text-xs text-muted-foreground">No folders yet</p>
@@ -113,7 +107,7 @@ const folderChoices = $derived([
 								onchange={() => onItemTypeChange(filter.value)}
 								class="size-4 shrink-0 cursor-pointer accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 							/>
-							<span class="flex size-5 items-center justify-center">
+							<span class="flex size-5 items-center justify-center text-muted-foreground">
 								<filter.icon class="size-4" />
 							</span>
 							<span class="truncate">{filter.label}</span>
@@ -150,9 +144,3 @@ const folderChoices = $derived([
 		</div>
 	</Card>
 </nav>
-
-{#snippet folderIcon()}
-	<span class="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
-		<FolderKanban class="size-4" />
-	</span>
-{/snippet}
