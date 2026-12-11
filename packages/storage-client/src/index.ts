@@ -5,6 +5,11 @@ import {
   ResponseError as IdpResponseError,
   SubjectTokenType,
 } from "@ofsdk/idp-client";
+import {
+  type FileSystemSyncTarget,
+  fileSystemFrames,
+  type StorageFileSystemFrames,
+} from "./file-system-frames.js";
 import { DefaultApi as StorageApi } from "./generated/apis/DefaultApi.js";
 import { ResourcesApi } from "./generated/apis/ResourcesApi.js";
 import { ResourcesSqlApi } from "./generated/apis/ResourcesSqlApi.js";
@@ -17,6 +22,10 @@ import type {
 } from "./generated/models/index.js";
 import { Configuration, FetchError, querystring, ResponseError } from "./generated/runtime.js";
 
+export type {
+  FileSystemSyncTarget,
+  StorageFileSystemFrames,
+} from "./file-system-frames.js";
 export { ResourcesResidencyApi } from "./generated/apis/ResourcesResidencyApi.js";
 export type {
   DatabaseDetailResponse,
@@ -336,6 +345,67 @@ export class StorageClient {
         throw error;
       });
     return { id: resource.id, name: resource.name ?? null };
+  }
+
+  async ensureFileSystem(name: string, signal: AbortSignal): Promise<{ id: string; name: string }> {
+    const token = await this.exchangeToken(["write"], signal);
+    signal.throwIfAborted();
+    const response = await (this.options.fetch ?? fetch)(
+      parseUrl(this.options.storageBaseUrl, "/filesystems/by-name"),
+      {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name }),
+        credentials: "omit",
+        redirect: "error",
+        signal,
+      }
+    );
+    if (!response.ok) throw new Error(`File System lookup failed: ${response.status}`);
+    const resource: unknown = await response.json().catch(() => undefined);
+    signal.throwIfAborted();
+    if (
+      !resource ||
+      typeof resource !== "object" ||
+      !("id" in resource) ||
+      typeof resource.id !== "string" ||
+      !resource.id ||
+      !("name" in resource) ||
+      resource.name !== name
+    )
+      throw new Error("Invalid named File System response");
+    return { id: resource.id, name };
+  }
+
+  async openFileSystemSync(
+    id: string,
+    target: FileSystemSyncTarget,
+    signal: AbortSignal
+  ): Promise<StorageFileSystemFrames> {
+    const url = parseUrl(
+      this.options.storageBaseUrl,
+      `/filesystems/${encodeURIComponent(id)}/sync`
+    );
+    const token = await this.exchangeToken(["read", "write"], signal);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("access_token", token);
+    url.searchParams.set("mode", target.mode);
+    if (target.mode !== "metadata") url.searchParams.set("path", target.path);
+    signal.throwIfAborted();
+    const socket = new WebSocket(url.href);
+    const frames = fileSystemFrames(socket, signal);
+    try {
+      await opened(socket, signal);
+      signal.throwIfAborted();
+      if (!frames.canApply()) throw new Error("Storage File System sync socket opening failed");
+      return frames;
+    } catch (error) {
+      frames.close();
+      throw error;
+    }
   }
 
   async openSocket(filesystemId: string, signal?: AbortSignal): Promise<StorageSocket> {

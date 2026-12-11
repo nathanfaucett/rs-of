@@ -1,3 +1,4 @@
+import type { FileSystem, FileSystemFrameTransport } from "@ofsdk/file-system";
 import type { Database } from "@ofsdk/sql";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApplicationSdk } from "./index.js";
@@ -32,6 +33,8 @@ const service = vi.fn(async (input: URL | RequestInfo, _init?: RequestInit) => {
         ? { id: "created", name: "Vault" }
         : [{ id: "fs-one", name: "Vault" }]
     );
+  if (url === "https://files.test/storage/filesystems/by-name")
+    return Response.json({ id: "fs-one", name: "Diary images" });
   throw new Error("Unexpected service request");
 });
 const options = (clientId: string | null = "web") => ({
@@ -679,8 +682,15 @@ class BrowserSocket extends EventTarget {
     this.url = url;
     BrowserSocket.instances.push(this);
   }
-  send(data: string) {
-    this.sent.push(JSON.parse(data));
+  send(data: string | Uint8Array) {
+    this.sent.push(typeof data === "string" ? JSON.parse(data) : data);
+  }
+  frame(...bytes: number[]) {
+    this.dispatchEvent(new MessageEvent("message", { data: new Uint8Array(bytes).buffer }));
+  }
+  finish() {
+    this.readyState = 3;
+    this.dispatchEvent(Object.assign(new Event("close"), { wasClean: true, code: 1000 }));
   }
   close() {
     ++this.closes;
@@ -705,6 +715,215 @@ function sockets() {
   BrowserSocket.connecting = false;
   vi.stubGlobal("WebSocket", BrowserSocket);
 }
+it("attaches the exact File System root, then waits for the Storage metadata receipt", async () => {
+  sockets();
+  const sdk = new ApplicationSdk(options());
+  await sdk.handleSigninCallback(await callback(sdk));
+  const exchangeMetadata = vi.fn(async (_peer: string, frames: FileSystemFrameTransport) => {
+    await frames.send(Uint8Array.of(1, 9));
+    expect(await frames.receive()).toEqual(Uint8Array.of(1, 8));
+    // The server can close after its receipt, while the local owner's commit is pending.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(frames.canApply()).toBe(true);
+  });
+  const scan = vi.fn(async () => ({ entries: [] }));
+  const fileSystem = {
+    storageName: "Diary images",
+    exchangeMetadata,
+    scan,
+  } as unknown as FileSystem;
+  const onSync = vi.fn();
+  const attachment = sdk.attachFileSystem({ fileSystem, onSync });
+  try {
+    await vi.waitFor(() => expect(socket(0).sent).toEqual([Uint8Array.of(1, 9)]));
+    expect(service).toHaveBeenCalledWith(
+      expect.objectContaining({
+        href: "https://files.test/storage/filesystems/by-name",
+      }),
+      expect.objectContaining({
+        method: "PUT",
+        body: '{"name":"Diary images"}',
+      })
+    );
+    expect(socket(0).url).toBe(
+      "wss://files.test/storage/filesystems/fs-one/sync?access_token=access&mode=metadata"
+    );
+    const grants = service.mock.calls
+      .map(([, init]) => new URLSearchParams(init?.body as string))
+      .filter((body) => body.has("authorization_details"));
+    expect(grants.map((body) => [body.get("resource"), body.get("authorization_details")])).toEqual(
+      [
+        ["storage:filesystems", '[{"type":"storage","actions":["write"]}]'],
+        ["storage:filesystems", '[{"type":"storage","actions":["read","write"]}]'],
+      ]
+    );
+    socket(0).frame(1, 8);
+    await vi.waitFor(() => expect(exchangeMetadata).toHaveBeenCalledOnce());
+    expect(onSync).not.toHaveBeenCalled();
+    expect(scan).not.toHaveBeenCalled();
+    socket(0).frame(0);
+    socket(0).finish();
+    await vi.waitFor(() => expect(onSync).toHaveBeenCalledOnce());
+    expect(scan).toHaveBeenCalledOnce();
+  } finally {
+    await attachment.detach();
+    sdk.dispose();
+  }
+});
+
+it("uploads or restores every file using the existing binary sessions and durable receipts", async () => {
+  sockets();
+  const sdk = new ApplicationSdk(options());
+  await sdk.handleSigninCallback(await callback(sdk));
+  const file = (path: string, kind = "File") => ({ path, meta: { kind } });
+  const serveFile = vi.fn(
+    async (_path: string, _peer: string, frames: FileSystemFrameTransport) => {
+      expect(await frames.receive()).toEqual(Uint8Array.of(0, 42));
+      await frames.send(Uint8Array.of(7));
+    }
+  );
+  let commitDownload: (() => void) | undefined;
+  const fetchFileFrom = vi.fn(
+    async (_path: string, _peer: string, frames: FileSystemFrameTransport) => {
+      await frames.send(Uint8Array.of(0, 8));
+      expect(await frames.receive()).toEqual(Uint8Array.of(8));
+      await new Promise<void>((resolve) => {
+        commitDownload = resolve;
+      });
+    }
+  );
+  const fileSystem = {
+    storageName: "Diary images",
+    exchangeMetadata: async () => {},
+    scan: async (path: string, cursor?: string) =>
+      path === ""
+        ? { entries: [file("/already.png"), file("/nested", "Directory")] }
+        : cursor
+          ? { entries: [file("/nested/café & #.png")] }
+          : { entries: [file("/nested/upload.png")], next: "next" },
+    hasContent: async (path: string) => !path.includes("café"),
+    serveFile,
+    fetchFileFrom,
+  } as unknown as FileSystem;
+  const onStatus = vi.fn();
+  const onSync = vi.fn();
+  const attachment = sdk.attachFileSystem({ fileSystem, onStatus, onSync });
+  async function endpoint(index: number, mode: string, path?: string) {
+    await vi.waitFor(() => expect(BrowserSocket.instances.length).toBeGreaterThan(index));
+    const socketUrl = new URL(socket(index).url);
+    expect(socketUrl.searchParams.get("mode")).toBe(mode);
+    expect(socketUrl.searchParams.get("path")).toBe(path ?? null);
+    return socket(index);
+  }
+  try {
+    (await endpoint(0, "metadata")).frame(0);
+    (await endpoint(1, "upload", "/already.png")).frame(0);
+    const upload = await endpoint(2, "upload", "/nested/upload.png");
+    upload.frame(0, 42);
+    await vi.waitFor(() => expect(upload.sent).toEqual([Uint8Array.of(7)]));
+    expect(serveFile).toHaveBeenCalledExactlyOnceWith(
+      "/nested/upload.png",
+      expect.any(String),
+      expect.any(Object)
+    );
+    expect(BrowserSocket.instances).toHaveLength(3);
+    upload.frame(0);
+    const download = await endpoint(3, "download", "/nested/café & #.png");
+    download.frame(8);
+    await vi.waitFor(() => expect(commitDownload).toBeDefined());
+    expect(download.sent).toEqual([Uint8Array.of(0, 8)]);
+    expect(onSync).not.toHaveBeenCalled();
+    commitDownload?.();
+    await vi.waitFor(() => expect(onSync).toHaveBeenCalledOnce());
+    expect(download.sent).toEqual([Uint8Array.of(0, 8), Uint8Array.of(0)]);
+    expect(onStatus).toHaveBeenLastCalledWith({ status: "synced" });
+  } finally {
+    commitDownload?.();
+    await attachment.detach();
+    sdk.dispose();
+  }
+});
+
+it.each(["detach", "replacement", "sign-out"])(
+  "retires File System work on %s without closing local data",
+  async (end) => {
+    sockets();
+    const sdk = new ApplicationSdk(options());
+    const exchangeMetadata = vi.fn(async (_peer: string, frames: FileSystemFrameTransport) => {
+      await frames.receive();
+    });
+    const close = vi.fn();
+    const scan = vi.fn();
+    const fileSystem = {
+      storageName: "Diary images",
+      exchangeMetadata,
+      close,
+      scan,
+    } as unknown as FileSystem;
+    const onStatus = vi.fn();
+    const onSync = vi.fn();
+    expect(() => sdk.attachFileSystem({ fileSystem })).toThrow("Sign in");
+    await sdk.handleSigninCallback(await callback(sdk));
+    const attachment = sdk.attachFileSystem({ fileSystem, onStatus, onSync });
+    try {
+      await vi.waitFor(() => expect(exchangeMetadata).toHaveBeenCalledOnce());
+      attachment.sync();
+      if (end === "replacement") await sdk.handleSigninCallback(await callback(sdk));
+      if (end === "sign-out") await sdk.signout();
+      if (end !== "detach") expect(socket(0).closes).toBe(1);
+      await attachment.detach();
+      await attachment.detach();
+      window.dispatchEvent(new Event("focus"));
+      attachment.sync();
+      await Promise.resolve();
+      expect(socket(0).closes).toBe(1);
+      expect(BrowserSocket.instances).toHaveLength(1);
+      expect(onStatus.mock.calls).toEqual([[{ status: "connecting" }], [{ status: "syncing" }]]);
+      expect(onSync).not.toHaveBeenCalled();
+      expect(scan).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+    } finally {
+      await attachment.detach();
+      sdk.dispose();
+    }
+  }
+);
+
+it("reports a failed round and retries on explicit or browser wakeups", async () => {
+  sockets();
+  const sdk = new ApplicationSdk(options());
+  await sdk.handleSigninCallback(await callback(sdk));
+  const fileSystem = {
+    storageName: "Diary images",
+    exchangeMetadata: async () => {},
+    scan: async () => ({ entries: [] }),
+  } as unknown as FileSystem;
+  const onStatus = vi.fn();
+  const onSync = vi.fn();
+  const attachment = sdk.attachFileSystem({ fileSystem, onStatus, onSync });
+  try {
+    await vi.waitFor(() => expect(BrowserSocket.instances).toHaveLength(1));
+    socket(0).frame(1);
+    await vi.waitFor(() => expect(onSync).toHaveBeenCalledOnce());
+    expect(onStatus).toHaveBeenLastCalledWith({
+      status: "error",
+      error: expect.any(Error),
+    });
+    expect(socket(0).closes).toBe(1);
+    for (const [index, event] of ["online", "focus", "pageshow", undefined].entries()) {
+      if (event) window.dispatchEvent(new Event(event));
+      else attachment.sync();
+      await vi.waitFor(() => expect(BrowserSocket.instances).toHaveLength(index + 2));
+      socket(index + 1).frame(0);
+      await vi.waitFor(() => expect(onSync).toHaveBeenCalledTimes(index + 2));
+      expect(onStatus).toHaveBeenLastCalledWith({ status: "synced" });
+    }
+  } finally {
+    await attachment.detach();
+    sdk.dispose();
+  }
+});
+
 it("isolates lifecycle event target, currentTarget and listener receiver from the raw credential-bearing transport", async () => {
   sockets();
   const sdk = new ApplicationSdk(options());
@@ -1195,7 +1414,10 @@ it("does not persist a callback that was in flight when another tab signed out",
 function dispatchStoredTokenChange() {
   const key = [...values.keys()].find((key) => key.endsWith(":response")) ?? null;
   window.dispatchEvent(
-    Object.assign(new Event("storage"), { key, storageArea: window.localStorage })
+    Object.assign(new Event("storage"), {
+      key,
+      storageArea: window.localStorage,
+    })
   );
 }
 

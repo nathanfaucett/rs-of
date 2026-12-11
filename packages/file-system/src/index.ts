@@ -40,13 +40,14 @@ interface WasmFileSystemHandle {
   set_residency(path: string, residency: Residency): Promise<void>;
   entry(path: string): Promise<Entry>;
   read(path: string): Promise<Uint8Array>;
+  has_content(path: string): Promise<boolean>;
   create_file(path: string): Promise<Entry>;
   write(path: string, data: Uint8Array): Promise<Entry>;
   write_at(
     path: string,
     expectedRevision: string,
     offset: bigint,
-    data: Uint8Array,
+    data: Uint8Array
   ): Promise<number>;
   append(path: string, data: Uint8Array): Promise<void>;
   create_dir(path: string): Promise<Entry>;
@@ -56,20 +57,10 @@ interface WasmFileSystemHandle {
   rename(from: string, to: string): Promise<void>;
   revision(path: string): Promise<string>;
   export_snapshots(): Promise<unknown>;
-  exchange_metadata(
-    peer: string,
-    frames: FileSystemFrameTransport,
-  ): Promise<void>;
-  fetch_file(
-    path: string,
-    peer: string,
-    frames: FileSystemFrameTransport,
-  ): Promise<void>;
-  serve_file(
-    path: string,
-    peer: string,
-    frames: FileSystemFrameTransport,
-  ): Promise<void>;
+  exchange_metadata(peer: string, frames: FileSystemFrameTransport): Promise<void>;
+  fetch_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
+  fetch_file_from(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
+  serve_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
   close(): void;
 }
 
@@ -93,8 +84,15 @@ const openPromises = new Map<string, Promise<FileSystem>>();
 /** High-level file system backed by browser OPFS + IndexedDB. */
 export class FileSystem {
   private readonly handle: WasmFileSystemHandle;
-  private constructor(handle: WasmFileSystemHandle) {
+  readonly #storageName: string;
+  private constructor(handle: WasmFileSystemHandle, root: string) {
     this.handle = handle;
+    this.#storageName = root;
+  }
+
+  /** Exact persistent root passed to `open`. */
+  get storageName(): string {
+    return this.#storageName;
   }
 
   /**
@@ -103,10 +101,7 @@ export class FileSystem {
    * outgoing page; retry that case for a few seconds before failing. Any other
    * error, or a genuinely held lock, fails immediately.
    */
-  static open(
-    root = "default",
-    options?: { peerId: string },
-  ): Promise<FileSystem> {
+  static open(root = "default", options?: { peerId: string }): Promise<FileSystem> {
     const pending = openPromises.get(root);
     if (pending) return pending;
     const promise = FileSystem.openRoot(root, options?.peerId);
@@ -116,21 +111,17 @@ export class FileSystem {
     });
   }
 
-  private static async openRoot(
-    root: string,
-    peerId?: string,
-  ): Promise<FileSystem> {
+  private static async openRoot(root: string, peerId?: string): Promise<FileSystem> {
     const { FileSystemHandle } = await loadWasm();
     const maxAttempts = 20;
     for (let attempt = 1; ; attempt++) {
       try {
         const handle = await FileSystemHandle.open(root, peerId);
         await handle.set_residency("", "full");
-        return new FileSystem(handle);
+        return new FileSystem(handle, root);
       } catch (error) {
         const lockHeld =
-          error instanceof Error &&
-          error.message.includes("owned by another context");
+          error instanceof Error && error.message.includes("owned by another context");
         if (!lockHeld || attempt >= maxAttempts) throw error;
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
@@ -153,6 +144,11 @@ export class FileSystem {
     return this.handle.read(path);
   }
 
+  /** Checks for the current revision without reading its bytes. */
+  hasContent(path: string): Promise<boolean> {
+    return this.handle.has_content(path);
+  }
+
   async createFile(path: string): Promise<Entry> {
     return this.handle.create_file(path);
   }
@@ -165,7 +161,7 @@ export class FileSystem {
     path: string,
     expectedRevision: string,
     offset: bigint,
-    data: Uint8Array,
+    data: Uint8Array
   ): Promise<number> {
     return this.handle.write_at(path, expectedRevision, offset, data);
   }
@@ -203,28 +199,22 @@ export class FileSystem {
   }
 
   /** Exchanges metadata only. Both peers call this on the same ordered connection. */
-  exchangeMetadata(
-    peer: string,
-    frames: FileSystemFrameTransport,
-  ): Promise<void> {
+  exchangeMetadata(peer: string, frames: FileSystemFrameTransport): Promise<void> {
     return this.handle.exchange_metadata(peer, frames);
   }
 
   /** Pulls the current revision from a peer on a separate file-session connection. */
-  fetchFile(
-    path: string,
-    peer: string,
-    frames: FileSystemFrameTransport,
-  ): Promise<void> {
+  fetchFile(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
     return this.handle.fetch_file(path, peer, frames);
   }
 
+  /** Pulls the current revision from this exact connection, even if the peer is not listed as a provider. */
+  fetchFileFrom(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
+    return this.handle.fetch_file_from(path, peer, frames);
+  }
+
   /** Serves one read-only file session for the selected path. */
-  serveFile(
-    path: string,
-    peer: string,
-    frames: FileSystemFrameTransport,
-  ): Promise<void> {
+  serveFile(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
     return this.handle.serve_file(path, peer, frames);
   }
 

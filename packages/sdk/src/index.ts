@@ -20,6 +20,10 @@ import {
   watchSqlSync,
 } from "./sql-sync.js";
 import { ContextSocket } from "./storage.js";
+import {
+  type AttachFileSystemOptions,
+  watchStorageFileSystem,
+} from "./storage-fs-sync.js";
 
 export {
   type FileSystemPeer,
@@ -30,8 +34,8 @@ export {
   watchFileSystemSync,
 } from "./fs-sync.js";
 export { PeerApprovals } from "./peer-approvals.js";
-export { hex } from "./peer-identity.js";
 export type { PeerIdentity } from "./peer-identity.js";
+export { hex } from "./peer-identity.js";
 export {
   type PairingInvitation,
   type PairingState,
@@ -51,6 +55,7 @@ export {
   getBrowserPeerStore,
   type PeerStoreSettings,
 } from "./peer-store.js";
+export type { AttachFileSystemOptions } from "./storage-fs-sync.js";
 export type { SqlNamedSyncStatus };
 export type ApplicationSyncStatus = SqlNamedSyncStatus &
   Readonly<{ databaseName: string }>;
@@ -440,6 +445,57 @@ export class ApplicationSdk {
       },
     };
   }
+  /**
+   * Syncs the exact persistent root through Storage for the current verified login.
+   * Call `sync()` after local writes. Await `detach()` before closing the File System.
+   */
+  attachFileSystem(options: AttachFileSystemOptions): {
+    detach(): Promise<void>;
+    sync(): void;
+  } {
+    this.#active();
+    const { identity } = this.#session;
+    if (!identity) throw new Error("Sign in before attaching a File System");
+    const epoch = this.#epoch;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([
+      this.#controller.signal,
+      controller.signal,
+    ]);
+    const requireActive = () => {
+      signal.throwIfAborted();
+      this.#active(epoch);
+    };
+    const token = this.#tokenProvider();
+    const client = new StorageClient({
+      idpBaseUrl: this.#options.idpBaseUrl,
+      storageBaseUrl: this.#options.storageBaseUrl,
+      clientId: identity.clientId,
+      bearerToken: token,
+      fetch: (input, init) => {
+        requireActive();
+        return (this.#fetch ?? fetch)(input, {
+          ...init,
+          credentials: "omit",
+          redirect: "error",
+        });
+      },
+    });
+    const watch = watchStorageFileSystem(
+      options,
+      client,
+      signal,
+      requireActive,
+    );
+    return {
+      sync: watch.sync,
+      detach() {
+        controller.abort();
+        return watch.finished();
+      },
+    };
+  }
+
   storage(): StorageAccess {
     this.#active();
     if (this.#session.status !== "authenticated" || !this.#session.identity)
