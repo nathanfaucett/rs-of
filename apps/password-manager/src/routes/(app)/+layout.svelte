@@ -37,10 +37,10 @@ $effect(() => {
     }
 });</script>
 
-<div class="flex min-h-screen flex-col bg-canvas lg:flex-row">
+<div class="flex min-h-screen flex-col bg-background lg:flex-row">
     <NavSidebar onNavigate={(view: NavigationView) => void goto(resolve(`/${view}`))} />
 
-    <main class="flex-1 min-h-0 min-w-0 flex flex-col lg:ml-64">
+    <main class="flex-1 min-h-0 min-w-0 flex flex-col">
         <div class="flex-1 flex flex-col min-h-0">
             <div class="flex-1 min-h-0 overflow-auto flex">
                 <div class="flex-1 min-h-0 overflow-auto">

@@ -1,4 +1,4 @@
-import { Field, type FieldControl } from "@ofsdk/ui";
+import { FormField, type FormFieldContext } from "@ofsdk/ui";
 import { createRawSnippet, flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import PasswordInput from "./PasswordInput.svelte";
@@ -17,7 +17,7 @@ afterEach(async () => {
 
 function field(id: string, label: string) {
   components.push(
-    mount(Field, {
+    mount(FormField, {
       target,
       props: {
         id,
@@ -25,7 +25,7 @@ function field(id: string, label: string) {
         required: true,
         description: `Help for ${label}`,
         issues: [{ message: `Issue for ${label}` }],
-        children: createRawSnippet<[FieldControl]>((control) => ({
+        children: createRawSnippet<[FormFieldContext]>((control) => ({
           render: () => "<div></div>",
           setup: (element) => {
             const input = mount(PasswordInput, {

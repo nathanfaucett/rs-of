@@ -8,7 +8,7 @@
         SelectionsApi,
         type StorageInventoryResponse,
     } from "@ofsdk/storage-client/generated";
-    import { Button, Card, Field, Select } from "@ofsdk/ui";;
+    import { Button, Card, FormField, Select } from "@ofsdk/ui";
 
     import { onMount } from "svelte";
     import { listDevices } from "$lib/common/state/devices.svelte";
@@ -293,7 +293,7 @@
     description="Resource metadata for one User and Application. Selection requests placement; it does not grant Resource access or confirm Replica readiness. Residency is local to this Node, and Storage does not report content readiness."
 >
     <div class="flex flex-wrap gap-4">
-        <Field label="User">
+        <FormField label="User">
             {#snippet children(control)}
                 <Select
                     aria-label="Storage User"
@@ -313,8 +313,8 @@
                     {/each}
                 </Select>
             {/snippet}
-        </Field>
-        <Field label="Application">
+        </FormField>
+        <FormField label="Application">
             {#snippet children(control)}
                 <Select
                     aria-label="Storage Application"
@@ -331,8 +331,8 @@
                     {/each}
                 </Select>
             {/snippet}
-        </Field>
-        <Field label="Approved Device">
+        </FormField>
+        <FormField label="Approved Device">
             {#snippet children(control)}
                 <Select
                     aria-label="Storage Device"
@@ -349,7 +349,7 @@
                     {/each}
                 </Select>
             {/snippet}
-        </Field>
+        </FormField>
     </div>
     {#if approvedDevices.length === 0 && !loading}
         <p role="status">No approved Devices are available for Selection.</p>

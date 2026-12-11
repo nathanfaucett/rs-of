@@ -1,29 +1,12 @@
-@import "tailwindcss";
-@import "./tokens.css";
-
-@custom-variant dark (&:where(.dark, .dark *));
-
-/*
- * Base styles only cover what has no primitive: the box reset, the root
- * viewport, scrollbars, typography, and focus visibility. Form controls are
- * styled by the component classes below (.input, .select, ...), which the
- * SDK-based primitives in this package apply, so raw tags stay unstyled.
- */
 @layer base {
-  *,
-  *::before,
-  *::after {
-    min-width: 0;
-    min-height: 0;
+  * {
+    @apply border-border outline-ring/50;
   }
 
   html,
   body {
-    @apply relative flex h-full w-full grow flex-col overflow-hidden bg-canvas text-ink;
+    @apply relative flex h-full w-full grow flex-col overflow-hidden bg-background text-foreground antialiased;
     min-width: 320px;
-    font-size: 0.9375rem;
-    line-height: 1.55;
-    -webkit-font-smoothing: antialiased;
   }
 
   /* Extension pages keep a usable viewport; the action popup is fixed size. */
@@ -36,221 +19,24 @@
     width: 380px;
     height: 600px;
   }
-
-  /* Scrollbar: pseudo-elements can only be styled through tag selectors. */
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--border-strong) transparent;
-  }
-  *::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-  }
-  *::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  *::-webkit-scrollbar-thumb {
-    border-radius: 4px;
-    background-color: var(--border-strong);
-  }
-
-  /* Typography: the UI SDK ships no typography primitive. */
-  h1,
-  h2,
-  h3,
-  h4,
-  h5,
-  h6 {
-    @apply font-semibold tracking-tight text-ink;
-  }
-  h1 {
-    @apply text-2xl;
-  }
-  h2 {
-    @apply text-lg;
-  }
-  h3 {
-    @apply text-base;
-  }
-  h4,
-  h5,
-  h6 {
-    @apply text-sm;
-  }
-
-  p {
-    @apply leading-relaxed text-ink-muted;
-  }
-
-  hr {
-    @apply my-4 border-line;
-  }
-
-  ol {
-    @apply list-decimal ps-5;
-  }
-  ul {
-    @apply list-disc ps-5;
-  }
-
-  a {
-    @apply text-accent-text no-underline transition-colors hover:underline;
-  }
-
-  code,
-  pre {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  }
-  code {
-    @apply rounded bg-surface-muted px-1 py-0.5 text-[0.85em] text-ink;
-  }
-  pre {
-    @apply overflow-auto rounded-control bg-surface-muted p-3 text-[0.85em] text-ink;
-  }
-
-  /* Focus visibility for keyboard users */
-  :focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-  }
 }
 
 @layer components {
-  /* Buttons */
-  .btn {
-    @apply inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-control border border-transparent font-medium leading-5 no-underline transition-colors;
-  }
-  .btn:disabled,
-  .btn[aria-disabled="true"] {
-    @apply cursor-not-allowed opacity-55;
-  }
-
-  .btn-sm {
-    @apply h-7 px-2.5 text-xs;
-  }
-  .btn-md {
-    @apply h-9 px-3 text-sm;
-  }
-  .btn-lg {
-    @apply h-11 px-4 text-[0.9375rem];
-  }
-
-  .btn-primary {
-    @apply bg-accent text-accent-contrast hover:bg-accent-hover;
-  }
-  .btn-secondary {
-    @apply border-line-strong bg-surface text-ink hover:bg-surface-hover;
-  }
-  .btn-ghost {
-    @apply bg-transparent text-ink-muted hover:bg-surface-hover hover:text-ink;
-  }
-  .btn-danger,
-  .btn-destructive {
-    @apply bg-danger text-danger-contrast hover:bg-danger-hover;
-  }
-  .btn-warning {
-    @apply bg-warning text-ink-inverse hover:bg-warning-hover;
-  }
-
-  .btn-icon {
-    @apply size-9 p-0;
-  }
-
-  .btn-spinner {
-    @apply size-4 animate-spin;
-  }
-
-  /* Form controls: applied by the Input, Textarea, Select, and Checkbox
-     primitives, never to raw tags. */
-  .input,
-  .textarea,
-  .select {
-    @apply w-full rounded-control border border-line-strong bg-surface px-3 py-2 text-sm text-ink outline-none transition-[border-color,box-shadow] placeholder:text-ink-subtle focus:border-accent focus:ring-2 focus:ring-accent/25 disabled:cursor-not-allowed disabled:bg-surface-muted disabled:opacity-70;
-  }
-
-  .textarea {
-    @apply resize-y;
-  }
-
-  .select {
-    appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'%3E%3Cpath d='M7 10l5 5 5-5'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right 0.6rem center;
-    background-size: 1.1rem;
-    @apply pe-9;
-  }
-  .select option {
-    color: var(--text);
-    background-color: var(--surface);
-  }
-
-  .checkbox {
-    @apply size-4 shrink-0 cursor-pointer appearance-none rounded-[4px] border border-line-strong bg-surface p-0 transition-colors;
-  }
-  .checkbox[data-checked],
-  .checkbox[data-indeterminate] {
-    @apply border-accent bg-accent;
-  }
-  .checkbox[data-disabled] {
-    @apply cursor-not-allowed opacity-55;
-  }
-  .checkbox-indicator {
-    @apply flex items-center justify-center text-accent-contrast;
-  }
-  .checkbox-indicator svg {
-    @apply size-3;
-    display: none;
-  }
-  .checkbox[data-checked] .checkbox-check,
-  .checkbox[data-indeterminate] .checkbox-minus {
-    display: block;
-  }
-
-  .checkbox-group {
-    @apply flex flex-col gap-2;
-  }
-
-  /* Form fields */
-  .field {
-    @apply flex flex-col gap-1.5;
-  }
-
-  .field-label {
-    @apply text-[0.8125rem] font-medium text-ink;
-  }
-
-  .field-label-text {
-    @apply inline-flex items-baseline gap-1;
-  }
-
-  .field-required {
-    @apply text-danger;
-  }
-
-  .field-description {
-    @apply text-xs text-ink-subtle;
-  }
-
-  .field-issues {
-    @apply flex list-disc flex-col gap-0.5 ps-4 text-xs text-danger-text;
-  }
-
   /* Data tables: stack on narrow containers. */
   .table {
-    @apply w-full border-collapse text-left text-sm;
+    @apply w-full caption-bottom border-collapse text-left text-sm;
   }
   .table th {
-    @apply border-b border-line px-4 py-2.5 text-xs font-semibold tracking-wide text-ink-muted uppercase;
+    @apply h-12 border-b border-border px-4 text-left align-middle font-medium text-muted-foreground;
   }
   .table td {
-    @apply border-b border-line px-4 py-3 align-top text-ink;
+    @apply border-b border-border p-4 align-middle text-foreground;
   }
   .table tbody tr:last-child td {
     @apply border-b-0;
   }
   .table tbody tr:hover {
-    @apply bg-surface-hover/50;
+    @apply bg-muted/50;
   }
 
   @container (width < 42rem) {
@@ -266,7 +52,7 @@
     }
 
     .table tbody tr {
-      @apply border-b border-line px-3 py-2;
+      @apply border-b border-border px-3 py-2;
     }
 
     .table tbody tr:last-child {
@@ -279,12 +65,11 @@
 
     .table td::before {
       content: attr(data-label) / "";
-      @apply block text-xs font-semibold text-ink-muted;
+      @apply block text-xs font-semibold text-muted-foreground;
     }
   }
 
-  /* Inline code value display */
   .value {
-    @apply font-mono text-xs break-all text-ink-muted;
+    @apply font-mono text-xs break-all text-muted-foreground;
   }
 }

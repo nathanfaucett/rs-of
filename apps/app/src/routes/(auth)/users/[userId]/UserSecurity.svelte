@@ -82,7 +82,7 @@
         <div class="flex items-center justify-between">
             <div>
                 <p class="mb-0 font-medium">TOTP Multi-factor Auth</p>
-                <p class="mb-0 text-sm text-ink-muted">
+                <p class="mb-0 text-sm text-muted-foreground">
                     {mfaEnabled ? "Enabled" : "Disabled"}
                 </p>
             </div>
@@ -103,7 +103,7 @@
         <div class="flex items-center justify-between">
             <div>
                 <p class="mb-0 font-medium">Account Status</p>
-                <p class="mb-0 text-sm text-ink-muted">
+                <p class="mb-0 text-sm text-muted-foreground">
                     {blocked ? "Blocked" : "Active"}
                 </p>
             </div>

@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Card, Page, PageHeader } from "@ofsdk/ui";
+    import { buttonVariants, Card, Page, PageHeader } from "@ofsdk/ui";
     import { resolve } from "$app/paths";
 </script>
 
@@ -10,8 +10,11 @@
     />
 
     <Card title="Roles are managed per application">
-        <a class="btn btn-primary btn-md" href={resolve("/applications")}
-            >Go to applications</a
+        <a
+            class={buttonVariants({ variant: "default", size: "md" })}
+            href={resolve("/applications")}
         >
+            Go to applications
+        </a>
     </Card>
 </Page>

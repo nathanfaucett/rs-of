@@ -61,7 +61,7 @@
 
 <script lang="ts">
     import { createForm } from "@aicacia/svelte-forms";
-    import { Alert, Button, Field, Input } from "@ofsdk/ui";;
+    import { Alert, Button, FormField, Input } from "@ofsdk/ui";
 
     import {
         getIdpApiUrl,
@@ -153,10 +153,9 @@
 </script>
 
 <form onsubmit={onSubmit} class="flex flex-col gap-4">
-    <Field
+    <FormField
         label="Service base URL"
-        description="Detect a unified deployment or one separate service through public /version endpoints."
-    >
+        description="Detect a unified deployment or one separate service through public /version endpoints.">
         {#snippet children({
             id,
             "aria-describedby": describedby,
@@ -173,7 +172,7 @@
                 oninput={clearDiscovery}
             />
         {/snippet}
-    </Field>
+    </FormField>
     <Button variant="secondary" size="md" type="button" onclick={detect} disabled={discovering || !serviceBase.trim()}>
         {discovering ? "Checking services…" : "Detect services"}
     </Button>
@@ -185,7 +184,7 @@
         </Alert>
     {/if}
     {#if discoveryError}<Alert tone="danger">{discoveryError}</Alert>{/if}
-    <Field label={m.env_config_idp_url()} issues={form.fields.idpApiUrl.issues}>
+    <FormField label={m.env_config_idp_url()} issues={form.fields.idpApiUrl.issues}>
         {#snippet children({
             id,
             "aria-describedby": describedby,
@@ -204,11 +203,10 @@
                 oninput={clearDiscovery}
             />
         {/snippet}
-    </Field>
-    <Field
+    </FormField>
+    <FormField
         label={m.env_config_management_url()}
-        issues={form.fields.managementApiUrl.issues}
-    >
+        issues={form.fields.managementApiUrl.issues}>
         {#snippet children({
             id,
             "aria-describedby": describedby,
@@ -227,8 +225,8 @@
                 oninput={clearDiscovery}
             />
         {/snippet}
-    </Field>
-    <Field label="Device API URL" issues={form.fields.deviceApiUrl.issues}>
+    </FormField>
+    <FormField label="Device API URL" issues={form.fields.deviceApiUrl.issues}>
         {#snippet children({
             id,
             "aria-describedby": describedby,
@@ -247,8 +245,8 @@
                 oninput={clearDiscovery}
             />
         {/snippet}
-    </Field>
-    <Field label="Storage API URL" issues={form.fields.storageApiUrl.issues}>
+    </FormField>
+    <FormField label="Storage API URL" issues={form.fields.storageApiUrl.issues}>
         {#snippet children({
             id,
             "aria-describedby": describedby,
@@ -267,7 +265,7 @@
                 oninput={clearDiscovery}
             />
         {/snippet}
-    </Field>
+    </FormField>
     <Button variant="primary" size="md" type="submit">
         {m.env_config_save()}
     </Button>

@@ -26,11 +26,11 @@ async function openMenu(index: number) {
 
 function closeMenu(restoreFocus = true) {
     open = false;
-    if (restoreFocus) trigger.focus();
+    if (restoreFocus) trigger?.focus();
 }
 
 function handleOutsideClick(event: MouseEvent) {
-    if (open && event.target instanceof Node && !trigger.contains(event.target) && !menu?.contains(event.target)) {
+    if (open && event.target instanceof Node && !trigger?.contains(event.target) && !menu?.contains(event.target)) {
         const focused = document.activeElement;
         closeMenu(focused === document.body || menu?.contains(focused));
     }
@@ -55,9 +55,9 @@ function handleItemKeydown(event: KeyboardEvent, index: number) {
 <div class="relative">
     <Button variant="primary" size="md" id={`${id}-trigger`} bind:element={trigger} type="button" {disabled} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onclick={() => { if (open) closeMenu(); else void openMenu(0); }} onkeydown={(event) => { if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return; event.preventDefault(); void openMenu(event.key === "ArrowUp" ? kinds.length - 1 : 0); }}>New item</Button>
     {#if open}
-        <div {id} bind:this={menu} class="absolute top-full right-0 z-10 mt-1 w-max min-w-40 rounded-lg border border-line bg-surface py-1 shadow-lg" role="menu" aria-labelledby={`${id}-trigger`}>
+        <div {id} bind:this={menu} class="absolute top-full right-0 z-10 mt-1 w-max min-w-40 rounded-lg border border-border bg-card py-1 shadow-lg" role="menu" aria-labelledby={`${id}-trigger`}>
             {#each kinds as [kind, label], index (kind)}
-                <button class="block w-full px-3 py-2 text-left text-sm text-ink hover:bg-surface-hover focus:bg-surface-hover"
+                <button class="block w-full px-3 py-2 text-left text-sm text-foreground hover:bg-accent focus:bg-accent"
                     role="menuitem" type="button" tabindex="-1" onkeydown={(event) => handleItemKeydown(event, index)}
                     onclick={() => { closeMenu(); onselect(kind); }}>{label}</button>
             {/each}

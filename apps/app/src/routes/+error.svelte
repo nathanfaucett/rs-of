@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Alert, Button, Page, PageHeader } from "@ofsdk/ui";;
+    import { Alert, Button, buttonVariants, Page, PageHeader } from "@ofsdk/ui";
 
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
@@ -38,14 +38,27 @@
 
 <Page>
     <PageHeader title={String(page.status)} />
-    <Alert tone="danger"
-        >{page.error?.message ?? "An unexpected error occurred."}</Alert
-    >
+    <Alert tone="danger">
+        {page.error?.message ?? "An unexpected error occurred."}
+    </Alert>
     {#if page.status === 502 || page.status === 503}
-        <Button variant="primary" size="md" type="button" onclick={retry} disabled={retrying}>{retrying ? "Retrying…" : "Retry"}</Button>
+        <Button
+            variant="primary"
+            size="md"
+            type="button"
+            onclick={retry}
+            disabled={retrying}
+        >
+            {retrying ? "Retrying…" : "Retry"}
+        </Button>
         {#if retryError}
             <Alert tone="danger">{retryError}</Alert>
         {/if}
     {/if}
-    <a class="btn btn-secondary btn-md" href={resolve("/")}>Dashboard</a>
+    <a
+        class={buttonVariants({ variant: "secondary", size: "md" })}
+        href={resolve("/")}
+    >
+        Dashboard
+    </a>
 </Page>

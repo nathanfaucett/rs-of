@@ -1,6 +1,6 @@
 <script lang="ts">
     import Settings from "@lucide/svelte/icons/settings";
-    import { Button, Dialog } from "@ofsdk/ui";
+    import { Button, buttonVariants, Dialog } from "@ofsdk/ui";
     import { isTauri } from "@tauri-apps/api/core";
     import { resolve } from "$app/paths";
     import ConfigForm from "$lib/common/components/ConfigForm.svelte";
@@ -27,7 +27,7 @@
     class={floating
         ? "fixed right-4 bottom-4 z-40 size-11 rounded-full p-0 shadow-lg"
         : [
-              "flex w-full cursor-pointer items-center gap-3 rounded-control px-3 py-2 text-sm font-medium text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink",
+              "flex w-full cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
               collapsed && "lg:justify-center lg:px-0",
           ]}
     aria-label={m.env_config()}
@@ -46,7 +46,7 @@
     <ConfigForm bind:this={configForm} onSaved={() => configModal?.close()} />
     {#if isTauri()}
         <a
-            class="btn btn-secondary"
+            class={buttonVariants({ variant: "secondary", size: "md" })}
             href={resolve("/maintenance")}
             onclick={() => configModal?.close()}
         >

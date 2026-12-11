@@ -63,55 +63,55 @@
     {:else}
         <div class="grid grid-cols-2 gap-4 md:grid-cols-2 mb-6">
             <div
-                class="rounded-card border border-line bg-surface p-5 text-center"
+                class="rounded-xl border border-border bg-card p-5 text-center"
             >
                 <p class="mb-0 text-3xl font-bold">{userCount}</p>
-                <p class="mb-0 text-sm text-ink-muted">Users</p>
+                <p class="mb-0 text-sm text-muted-foreground">Users</p>
             </div>
             <div
-                class="rounded-card border border-line bg-surface p-5 text-center"
+                class="rounded-xl border border-border bg-card p-5 text-center"
             >
                 <p class="mb-0 text-3xl font-bold">{deviceCount}</p>
-                <p class="mb-0 text-sm text-ink-muted">Devices</p>
+                <p class="mb-0 text-sm text-muted-foreground">Devices</p>
             </div>
         </div>
     {/if}
 
     <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
         <a
-            class="rounded-card border border-line bg-surface p-5 no-underline shadow-sm transition-colors hover:bg-surface-hover"
+            class="rounded-xl border border-border bg-card p-5 no-underline shadow-sm transition-colors hover:bg-accent"
             href={resolve("/applications")}
         >
             <h2 class="mb-1 text-lg">Applications</h2>
-            <p class="mb-0 text-sm text-ink-muted">
+            <p class="mb-0 text-sm text-muted-foreground">
                 Manage application settings, roles, permissions, and clients.
             </p>
         </a>
         <a
-            class="rounded-card border border-line bg-surface p-5 no-underline shadow-sm transition-colors hover:bg-surface-hover"
+            class="rounded-xl border border-border bg-card p-5 no-underline shadow-sm transition-colors hover:bg-accent"
             href={resolve("/devices")}
         >
             <h2 class="mb-1 text-lg">Devices</h2>
-            <p class="mb-0 text-sm text-ink-muted">
+            <p class="mb-0 text-sm text-muted-foreground">
                 Approve and revoke the devices that can synchronize your files.
             </p>
         </a>
         <a
-            class="rounded-card border border-line bg-surface p-5 no-underline shadow-sm transition-colors hover:bg-surface-hover"
+            class="rounded-xl border border-border bg-card p-5 no-underline shadow-sm transition-colors hover:bg-accent"
             href={resolve("/storage")}
         >
             <h2 class="mb-1 text-lg">Storage</h2>
-            <p class="mb-0 text-sm text-ink-muted">
+            <p class="mb-0 text-sm text-muted-foreground">
                 Browse registered databases and filesystems by User and
                 Application.
             </p>
         </a>
         <a
-            class="rounded-card border border-line bg-surface p-5 no-underline shadow-sm transition-colors hover:bg-surface-hover"
+            class="rounded-xl border border-border bg-card p-5 no-underline shadow-sm transition-colors hover:bg-accent"
             href={resolve("/users")}
         >
             <h2 class="mb-1 text-lg">Users</h2>
-            <p class="mb-0 text-sm text-ink-muted">
+            <p class="mb-0 text-sm text-muted-foreground">
                 Browse and manage user records.
             </p>
         </a>

@@ -1,5 +1,5 @@
 <script lang="ts">
-import "@ofsdk/ui/base.css";
+import "@ofsdk/ui/theme.css";
 
 import { getTheme } from "@ofsdk/svelte-headless";
 import { onMount } from "svelte";
@@ -43,4 +43,5 @@ $effect(() => {
 
 <OfflineStatus />
 {@render children()}
+
 <Notifications />

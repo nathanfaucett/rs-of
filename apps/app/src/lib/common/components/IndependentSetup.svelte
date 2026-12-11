@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Alert, Button, Field, Input } from "@ofsdk/ui";;
+    import { Alert, Button, buttonVariants, FormField, Input } from "@ofsdk/ui";
 
     import { onDestroy, untrack } from "svelte";
     import { resolve } from "$app/paths";
@@ -144,7 +144,7 @@
                     : ""}
             </p>
             {#if !bundled && !current?.status.ready}
-                <Field label={`${owner} host setup code`}>
+                <FormField label={`${owner} host setup code`}>
                     {#snippet children({
                         id,
                         "aria-describedby": describedby,
@@ -166,10 +166,10 @@
                             disabled={session.busy || retrieving}
                         />
                     {/snippet}
-                </Field>
+                </FormField>
             {/if}
         {/each}
-        <Field label="Administrator username" required>
+        <FormField label="Administrator username" required>
             {#snippet children({
                 id,
                 "aria-describedby": describedby,
@@ -186,9 +186,9 @@
                     disabled={session.busy || retrieving || !!session.intent}
                 />
             {/snippet}
-        </Field>
+        </FormField>
         {#if !session.hosts.find((host) => host.status.owners[0] === "idp")?.status.ready}
-            <Field label="IdP administrator password" required>
+            <FormField label="IdP administrator password" required>
                 {#snippet children({
                     id,
                     "aria-describedby": describedby,
@@ -206,7 +206,7 @@
                         disabled={session.busy || retrieving}
                     />
                 {/snippet}
-            </Field>
+            </FormField>
             <p>
                 Only IdP receives this password. Re-enter the original password
                 for an incomplete IdP Create retry.
@@ -218,14 +218,36 @@
         <Button variant="primary" size="md" type="submit" disabled={!canSubmit}>
             {`${session.intent ? "Retry exact" : "Start"} Create across owners`}
         </Button>
-        <Button variant="secondary" size="md" type="button" onclick={recover} disabled={session.busy || retrieving || session.ready}>
+        <Button
+            variant="secondary"
+            size="md"
+            type="button"
+            onclick={recover}
+            disabled={session.busy || retrieving || session.ready}
+        >
             Recover exact operation across owners
         </Button>
-        <Button variant="secondary" size="md" type="button" onclick={cancel} disabled={session.busy || retrieving || session.ready || !session.intent || session.observationRequired}>
+        <Button
+            variant="secondary"
+            size="md"
+            type="button"
+            onclick={cancel}
+            disabled={session.busy ||
+                retrieving ||
+                session.ready ||
+                !session.intent ||
+                session.observationRequired}
+        >
             Cancel exact operation across owners
         </Button>
     </form>
-    <Button variant="secondary" size="md" type="button" onclick={observe} disabled={session.busy || retrieving}>
+    <Button
+        variant="secondary"
+        size="md"
+        type="button"
+        onclick={observe}
+        disabled={session.busy || retrieving}
+    >
         Observe all owners and verify readiness
     </Button>
     {#if session.message}
@@ -236,7 +258,7 @@
         {/if}
     {/if}
     {#if session.ready}<a
-            class="btn btn-secondary btn-md"
+            class={buttonVariants({ variant: "secondary", size: "md" })}
             href={resolve("/signin")}
         >
             Continue to sign in

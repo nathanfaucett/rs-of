@@ -1,6 +1,6 @@
 <script lang="ts">
     import type { DeviceInfo } from "@ofsdk/device-client";
-    import { Alert, Button, Card, Field, Select } from "@ofsdk/ui";;
+    import { Alert, Button, Card, FormField, Select } from "@ofsdk/ui";
 
     import * as v from "valibot";
     import { deviceApi } from "$lib/common/state/deviceClient.svelte";
@@ -78,7 +78,7 @@
             Selection controls desired placement. Replica readiness is separate
             and is not implied by this policy.
         </p>
-        <Field label="Device">
+        <FormField label="Device">
             {#snippet children({
                 id,
                 "aria-describedby": describedby,
@@ -106,7 +106,7 @@
                     {/each}
                 </Select>
             {/snippet}
-        </Field>
+        </FormField>
         <Button variant="secondary" size="md" type="button" onclick={readRestriction} disabled={busy || !deviceId}>
             Read current restriction
         </Button>

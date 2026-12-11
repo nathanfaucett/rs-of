@@ -4,7 +4,7 @@
         ResourcesResidencyApi,
         StorageOwnerConfiguration,
     } from "@ofsdk/storage-client";
-    import { Alert, Button, Field, Input, Select } from "@ofsdk/ui";;
+    import { Alert, Button, FormField, Input, Select } from "@ofsdk/ui";
 
     import { isTauri } from "@tauri-apps/api/core";
     import * as v from "valibot";
@@ -89,7 +89,7 @@
     aria-describedby={residencyScopeId}
 >
     <legend>Local whole-filesystem Residency</legend>
-    <Field label="Storage-filesystem User access token">
+    <FormField label="Storage-filesystem User access token">
         {#snippet children({
             id,
             "aria-describedby": describedby,
@@ -106,13 +106,13 @@
                 autocomplete="off"
             />
         {/snippet}
-    </Field>
+    </FormField>
     <p>
         GET requires read; PUT requires write. The token determines the
         User/Application namespace, independently of the Management fields
         above. It is transient and cleared after every attempt.
     </p>
-    <Field label="Requested mode">
+    <FormField label="Requested mode">
         {#snippet children({
             id,
             "aria-describedby": describedby,
@@ -130,7 +130,7 @@
                 <option value={ResidencyMode.Passthrough}>Passthrough</option>
             </Select>
         {/snippet}
-    </Field>
+    </FormField>
     <div class="flex gap-2">
         <Button variant="secondary" size="md" type="button" onclick={() => residency(false)} disabled={!accessToken.trim()}>
             Read current local mode

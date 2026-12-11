@@ -1,6 +1,6 @@
 <script lang="ts">
 import { ChevronLeft, ChevronRight, Lock, LogIn, Menu, Settings, Trash2, Vault, X } from "@lucide/svelte";
-import { Button } from "@ofsdk/ui";
+import { Button, buttonVariants } from "@ofsdk/ui";
 import { onMount, tick } from "svelte";
 import { afterNavigate } from "$app/navigation";
 import { resolve } from "$app/paths";
@@ -101,13 +101,13 @@ function wrapDrawerTab(event: KeyboardEvent) {
 {#snippet trashIcon()}<Trash2 class="w-5 h-5" />{/snippet}
 
 {#snippet navigation(compact: boolean, mobile: boolean)}
-	<div class="flex h-16 items-center justify-between gap-2 px-4 border-b border-line shrink-0">
+	<div class="flex h-16 items-center justify-between gap-2 px-4 border-b border-border shrink-0">
 		{#if compact}
-			<span class="text-lg font-semibold text-ink" aria-hidden="true" title={vaultName}>PM</span>
+			<span class="text-lg font-semibold text-foreground" aria-hidden="true" title={vaultName}>PM</span>
 		{:else if mobile}
-			<h2 class="text-lg font-semibold text-ink truncate">{vaultName}</h2>
+			<h2 class="text-lg font-semibold text-foreground truncate">{vaultName}</h2>
 		{:else}
-			<h1 class="text-lg font-semibold text-ink truncate">{vaultName}</h1>
+			<h1 class="text-lg font-semibold text-foreground truncate">{vaultName}</h1>
 		{/if}
 		{#if mobile}
 			<Button variant="ghost" size="md" class="shrink-0" type="button" aria-label="Close navigation" onclick={closeDrawer}>
@@ -127,9 +127,9 @@ function wrapDrawerTab(event: KeyboardEvent) {
 	<SyncStatus compact={compact} />
 
 	{#if isUnlocked}
-		<div class="grid gap-2 border-t border-line p-3">
+		<div class="grid gap-2 border-t border-border p-3">
 			{#if !application.isAuthenticated}
-				<a class={['btn btn-secondary btn-md w-full min-w-0', compact && 'px-0']}
+				<a class={buttonVariants({ variant: "secondary", size: "md", class: ["w-full min-w-0", compact && "px-0"] })}
 					href={resolve("/login")} aria-label="Sign in to sync" title={compact ? "Sign in to sync" : undefined}>
 					<LogIn class="w-5 h-5 shrink-0" />
 					{#if !compact}<span class="truncate">Sign in to sync</span>{/if}
@@ -145,10 +145,10 @@ function wrapDrawerTab(event: KeyboardEvent) {
 {/snippet}
 
 <nav aria-label="Main navigation" bind:this={desktopNav}
-	class={['hidden lg:flex fixed left-0 top-0 z-50 h-full flex-col bg-surface border-r border-line transition-all duration-200 ease-out', collapsed ? 'w-16' : 'w-64']}>
+	class={['hidden lg:flex lg:sticky lg:top-0 lg:h-dvh lg:shrink-0 flex-col bg-card border-r border-border transition-all duration-200 ease-out', collapsed ? 'w-16' : 'w-64']}>
 	{@render navigation(collapsed, false)}
 	<button
-		class="mx-3 mb-3 flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-muted-foreground hover:text-ink hover:bg-surface-hover rounded-lg transition-colors"
+		class="mx-3 mb-3 flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-accent rounded-lg transition-colors"
 		type="button" onclick={toggleCollapse} aria-label={collapsed ? "Expand navigation" : "Collapse navigation"} aria-expanded={!collapsed}>
 		{#if collapsed}
 			<ChevronRight class="w-5 h-5 shrink-0" />
@@ -159,14 +159,14 @@ function wrapDrawerTab(event: KeyboardEvent) {
 	</button>
 </nav>
 
-<header class="lg:hidden flex items-center border-b border-line bg-surface px-4 py-2">
+<header class="lg:hidden flex items-center border-b border-border bg-card px-4 py-2">
 	<Button variant="secondary" size="md" type="button" onclick={openDrawer} aria-label="Open navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded={drawerOpen}>
 		<Menu class="w-6 h-6" />
 	</Button>
 </header>
 
 <dialog id="mobile-navigation" bind:this={drawer} aria-label="Main navigation"
-	class="fixed inset-y-0 left-0 m-0 h-dvh max-h-none w-64 max-w-full border-r border-line bg-surface text-ink backdrop:bg-black/50"
+	class="fixed inset-y-0 left-0 m-0 h-dvh max-h-none w-64 max-w-full border-r border-border bg-card text-foreground backdrop:bg-black/50"
 	onclose={() => { if (!drawer.open) drawerOpen = false; }}
 	onclick={(event) => { if (event.target === drawer) closeDrawer(); }}
 	onkeydown={wrapDrawerTab}>

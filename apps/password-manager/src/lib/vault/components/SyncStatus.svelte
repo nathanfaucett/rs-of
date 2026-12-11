@@ -13,7 +13,7 @@ const short = $derived(!application.isAuthenticated ? "Local" : {
 }[status]);
 </script>
 
-<div class="border-t border-line px-3 py-3">
+<div class="border-t border-border px-3 py-3">
   <p class="text-xs text-muted-foreground" role="status" title={compact ? label : undefined}>
     {#if compact}
       <span class="sr-only">Sync status: {label}</span>

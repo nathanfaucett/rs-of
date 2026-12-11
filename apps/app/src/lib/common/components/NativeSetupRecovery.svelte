@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Alert, Button, Field, Input, Select } from "@ofsdk/ui";;
+    import { Alert, Button, FormField, Input, Select } from "@ofsdk/ui";
 
     import { invoke, isTauri } from "@tauri-apps/api/core";
     import { onDestroy, onMount } from "svelte";
@@ -124,7 +124,7 @@
         retained Installation; the peer issuer is checked before it is sent.
     </p>
     {#if targets.length}
-        <Field label="Retained reset member">
+        <FormField label="Retained reset member">
             {#snippet children({
                 id,
                 "aria-describedby": describedby,
@@ -145,8 +145,8 @@
                         >{/each}
                 </Select>
             {/snippet}
-        </Field>
-        <Field label="Surviving peer IdP HTTPS base">
+        </FormField>
+        <FormField label="Surviving peer IdP HTTPS base">
             {#snippet children({
                 id,
                 "aria-describedby": describedby,
@@ -163,8 +163,8 @@
                     disabled={busy}
                 />
             {/snippet}
-        </Field>
-        <Field label="Authorized User bearer">
+        </FormField>
+        <FormField label="Authorized User bearer">
             {#snippet children({
                 id,
                 "aria-describedby": describedby,
@@ -182,13 +182,13 @@
                     disabled={busy}
                 />
             {/snippet}
-        </Field>
+        </FormField>
         <Button variant="danger" size="md" type="button" onclick={revoke} disabled={busy || !member || !peer}>Revoke on surviving peer</Button>
     {:else}<p>
             No retained remote revocation targets loaded. This is not proof of
             remote erasure.
         </p>{/if}
-    <Field label="Type RESET to confirm">
+    <FormField label="Type RESET to confirm">
         {#snippet children({
             id,
             "aria-describedby": describedby,
@@ -205,7 +205,7 @@
                 disabled={busy}
             />
         {/snippet}
-    </Field>
+    </FormField>
     <Button variant="danger" size="md" type="button" onclick={reset} disabled={busy || confirmation !== "RESET"}>Reset bundled Node explicitly</Button>
     {#if message}<Alert tone="info">{message}</Alert>{/if}
 </section>

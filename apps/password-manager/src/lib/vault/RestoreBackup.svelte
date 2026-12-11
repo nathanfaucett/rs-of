@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Alert, Button, Card, Field, type FieldControl, Input } from "@ofsdk/ui";;
+import { Alert, Button, Card, FormField, Input, inputVariants } from "@ofsdk/ui";
 
 import { onDestroy } from "svelte";
 import { BACKUP_MAX_BYTES, type BackupRestore, prepareBackupRestore } from "./backup";
@@ -62,16 +62,16 @@ async function restore() {
             {/if}
             <Button variant="primary" size="md" type="button" disabled={busy || collision} onclick={restore}>{busy ? "Restoring…" : "Restore vault"}</Button>
         {:else}
-            <Field id="backup-file" label="Encrypted backup file" required>
-                {#snippet children(control: FieldControl)}
-                    <input {...control} type="file" accept=".json,application/json" bind:files disabled={busy} class="input" />
+            <FormField id="backup-file" label="Encrypted backup file" required>
+                {#snippet children(control)}
+                    <input {...control} type="file" accept=".json,application/json" bind:files disabled={busy} class={inputVariants()} />
                 {/snippet}
-            </Field>
-            <Field id="backup-password" label="Backup master password" required>
-                {#snippet children(control: FieldControl)}
+            </FormField>
+            <FormField id="backup-password" label="Backup master password" required>
+                {#snippet children(control)}
                     <Input {...control} type="password" autocomplete="off" bind:value={password} disabled={busy} />
                 {/snippet}
-            </Field>
+            </FormField>
             <Button variant="primary" size="md" type="button" disabled={busy} onclick={validate}>{busy ? "Validating…" : "Validate backup"}</Button>
         {/if}
         <Button variant="secondary" size="md" type="button" disabled={busy} onclick={oncancel}>Cancel restore</Button>

@@ -1,5 +1,5 @@
 <script lang="ts" module>
-    import "@ofsdk/ui/base.css";
+    import "@ofsdk/ui/theme.css";
 </script>
 
 <script lang="ts">

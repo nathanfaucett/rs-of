@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Alert, Button, Card, Field, Page, PageHeader } from "@ofsdk/ui";;
+import { Alert, Button, buttonVariants, Card, FormField, Page, PageHeader } from "@ofsdk/ui";
 
 import { onMount } from "svelte";
 import { goto } from "$app/navigation";
@@ -37,12 +37,12 @@ onMount(() => {
           <Alert tone="danger">{application.error}</Alert>
         {/if}
         {#if application.setupUrl}
-          <a class="btn btn-secondary btn-md" href={application.setupUrl}>Open Node setup</a>
+          <a class={buttonVariants({ variant: "secondary", size: "md" })} href={application.setupUrl}>Open Node setup</a>
         {/if}
         {#if application.logoutError}
-          <a class="btn btn-secondary btn-md" href={resolve("/")}>Return to the vault selector to retry sign-out</a>
+          <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/")}>Return to the vault selector to retry sign-out</a>
         {:else}
-          <Field id="login" label="Sign in with your identity provider">
+          <FormField id="login" label="Sign in with your identity provider">
             <div class="flex flex-col gap-3">
               <Button variant="primary" size="md" class="w-full" type="button" disabled={busy} onclick={handleLogin}>
                 {busy ? "Redirecting…" : "Sign in with IdP"}
@@ -51,7 +51,7 @@ onMount(() => {
                 You will be redirected to your identity provider to authenticate.
               </p>
             </div>
-          </Field>
+          </FormField>
         {/if}
       </div>
     </Card>

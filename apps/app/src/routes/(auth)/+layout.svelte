@@ -110,7 +110,7 @@
 
 <div class="flex min-h-0 w-full flex-1 flex-col lg:flex-row">
     <div
-        class="flex shrink-0 items-center justify-between border-b border-line bg-surface px-3 py-2 lg:hidden"
+        class="flex shrink-0 items-center justify-between border-b border-border bg-card px-3 py-2 lg:hidden"
     >
         <span class="text-sm font-semibold tracking-tight">Management</span>
         <Button variant="ghost" size="md" bind:element={menuButton} type="button" aria-controls="management-sidebar" aria-expanded={mobileMenu.item} onclick={() => (mobileMenu.item = !mobileMenu.item)}>
@@ -123,14 +123,14 @@
         bind:this={sidebarPanel}
         id="management-sidebar"
         class={[
-            "max-h-[40vh] shrink-0 flex-col overflow-y-auto border-b border-line bg-surface lg:flex lg:max-h-none lg:border-r lg:border-b-0",
+            "max-h-[40vh] shrink-0 flex-col overflow-y-auto border-b border-border bg-card lg:flex lg:max-h-none lg:border-r lg:border-b-0",
             mobileMenu.item ? "flex" : "hidden",
             sidebar.item ? "lg:w-17" : "lg:w-60",
         ]}
     >
         <div
             class={[
-                "hidden h-14 shrink-0 items-center border-b border-line px-3 lg:flex",
+                "hidden h-14 shrink-0 items-center border-b border-border px-3 lg:flex",
                 sidebar.item ? "justify-center" : "justify-between gap-2",
             ]}
         >
@@ -158,10 +158,10 @@
                 <a
                     href={link.href}
                     class={[
-                        "flex items-center gap-3 rounded-control px-3 py-2 text-sm font-medium no-underline transition-colors",
+                        "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium no-underline transition-colors",
                         active
-                            ? "bg-accent-soft text-accent-text"
-                            : "text-ink-muted hover:bg-surface-hover hover:text-ink",
+                            ? "bg-accent text-primary"
+                            : "text-muted-foreground hover:bg-accent hover:text-foreground",
                         sidebar.item && "lg:justify-center lg:px-0",
                     ]}
                     aria-label={link.label}
@@ -176,12 +176,12 @@
             {/each}
         </nav>
 
-        <div class="border-t border-line p-2">
+        <div class="border-t border-border p-2">
             <ConfigButton collapsed={sidebar.item} />
             <Button
                 type="button"
                 class={[
-                    "flex w-full cursor-pointer items-center gap-3 rounded-control px-3 py-2 text-sm font-medium text-ink-muted transition-colors hover:bg-danger-soft hover:text-danger-text",
+                    "flex w-full cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive",
                     sidebar.item && "lg:justify-center lg:px-0",
                 ]}
                 onclick={onSignOut}

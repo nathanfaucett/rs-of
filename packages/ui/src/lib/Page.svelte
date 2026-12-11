@@ -8,31 +8,16 @@
 </script>
 
 <script lang="ts">
+	import { cn } from "./util/cn";
+
 	let { width = "wide", children }: PageProps = $props();
 </script>
 
-<div class="page {width}">
+<div
+	class={cn(
+		"mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 sm:px-6",
+		width === "narrow" && "max-w-xl",
+	)}
+>
 	{@render children()}
 </div>
-
-<style>
-	.page {
-		display: flex;
-		flex-direction: column;
-		gap: 1.25rem;
-		width: 100%;
-		max-width: 72rem;
-		margin-inline: auto;
-		padding-inline: 1rem;
-	}
-
-	.page.narrow {
-		max-width: 34rem;
-	}
-
-	@media (min-width: 40rem) {
-		.page {
-			padding-inline: 1.5rem;
-		}
-	}
-</style>

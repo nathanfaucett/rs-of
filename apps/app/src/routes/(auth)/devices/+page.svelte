@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Alert, Button, Card, Dialog, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+    import { Alert, Button, Card, Dialog, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 
     import { onMount } from "svelte";
     import DevicePolicy from "$lib/common/components/DevicePolicy.svelte";
@@ -248,7 +248,7 @@
             <p class="mb-0" role="status">No matching devices.</p>
         </Card>
     {:else if hasDevices}
-        <div class="overflow-x-auto rounded-card border border-line bg-surface">
+        <div class="overflow-x-auto rounded-xl border border-border bg-card">
             <table class="table">
                 <thead>
                     <tr>
@@ -329,7 +329,7 @@
 
     <Dialog bind:this={renameModalRef} title="Rename Device">
         <form class="flex flex-col gap-4" onsubmit={onRename}>
-            <Field label="Device name" required>
+            <FormField label="Device name" required>
                 {#snippet children(control)}
                     <Input
                         bind:value={editingName}
@@ -338,7 +338,7 @@
                         {...control}
                     />
                 {/snippet}
-            </Field>
+            </FormField>
             {#if renameError}<Alert tone="danger">{renameError}</Alert>{/if}
             <div class="flex justify-end gap-2">
                 <Button variant="secondary" size="md" type="button" onclick={() => renameModalRef.close()} disabled={renaming}>
@@ -363,7 +363,7 @@
                 This form enrolls the first Device only. Use pairing to add
                 another Device.
             </p>
-            <Field label="Device name" required>
+            <FormField label="Device name" required>
                 {#snippet children(control)}
                     <Input
                         bind:value={newDeviceName}
@@ -372,8 +372,8 @@
                         {...control}
                     />
                 {/snippet}
-            </Field>
-            <Field
+            </FormField>
+            <FormField
                 label="Device address"
                 description="Enter the endpoint address, for example 127.0.0.1:23456. The Device service stores it as text, up to 512 bytes."
                 required
@@ -386,8 +386,8 @@
                         {...control}
                     />
                 {/snippet}
-            </Field>
-            <Field
+            </FormField>
+            <FormField
                 label="Endpoint public key"
                 description="Copy the 64-character lowercase hexadecimal Iroh public key from the Device. Keep its private key on that Device."
                 required
@@ -401,7 +401,7 @@
                         {...control}
                     />
                 {/snippet}
-            </Field>
+            </FormField>
             {#if enrollmentError}
                 <Alert tone="danger">{enrollmentError}</Alert>
             {/if}

@@ -51,7 +51,7 @@
         <Card title="Callback failed">
             <Alert tone="danger">{callbackError}</Alert>
             {#if callbackErrorDescription}
-                <p class="mt-2 text-sm break-words text-ink-muted">
+                <p class="mt-2 text-sm break-words text-muted-foreground">
                     {callbackErrorDescription}
                 </p>
             {/if}

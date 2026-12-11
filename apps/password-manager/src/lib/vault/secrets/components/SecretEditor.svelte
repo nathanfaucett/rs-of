@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Alert, Button, Card, Checkbox, Field, type FieldControl, Input, Select, Textarea } from "@ofsdk/ui";
+import { Alert, Button, Card, Checkbox, FormField, Input, Select, Textarea } from "@ofsdk/ui";
 
 import { onDestroy, untrack } from "svelte";
 import { beforeNavigate } from "$app/navigation";
@@ -75,41 +75,41 @@ async function handleSave() {
         {@const draft = editor.draft}
         <Card>
             <form class="flex flex-col gap-4" onsubmit={(event) => { event.preventDefault(); void handleSave(); }}>
-                <Field id="name" label="Name" required>
-                    {#snippet children(control: FieldControl)}
+                <FormField id="name" label="Name" required>
+                    {#snippet children(control)}
                         <Input {...control} {@attach (element) => element?.focus()} bind:value={draft.name} autocomplete="off" disabled={!workflow.canEdit} />
                     {/snippet}
-                </Field>
+                </FormField>
                 {#if draft.kind === "login"}
                     {@const loginDraft = draft as import("../secret-draft").LoginDraft}
-                    <Field id="username" label="Username">
-                        {#snippet children(control: FieldControl)}
+                    <FormField id="username" label="Username">
+                        {#snippet children(control)}
                             <Input {...control} bind:value={loginDraft.username} autocomplete="off" disabled={!workflow.canEdit} />
                         {/snippet}
-                    </Field>
-                    <Field id="secret" label="Password">
-                        {#snippet children(control: FieldControl)}
+                    </FormField>
+                    <FormField id="secret" label="Password">
+                        {#snippet children(control)}
                             <PasswordInput {...control} label="Password" bind:value={loginDraft.secret} autocomplete="new-password" disabled={!workflow.canEdit} />
                         {/snippet}
-                    </Field>
+                    </FormField>
                     {#if loginDraft.secret}
-                        <Field id="confirm-secret" label="Confirm password" required>
-                            {#snippet children(control: FieldControl)}
+                        <FormField id="confirm-secret" label="Confirm password" required>
+                            {#snippet children(control)}
                                 <PasswordInput {...control} label="Confirm password" bind:value={editor.confirmPassword} autocomplete="new-password" disabled={!workflow.canEdit} />
                             {/snippet}
-                        </Field>
+                        </FormField>
                     {/if}
                     <fieldset class="flex min-w-0 flex-col gap-3" disabled={!workflow.canEdit}>
                         <legend class="text-sm font-medium">Websites</legend>
                         {#each draft.uris as uri, i (uri)}
                             <div class="flex flex-wrap items-end gap-2">
-                                <Field id={`uri-${i}`} label={`Website ${i + 1}`}>
-                                    {#snippet children(control: FieldControl)}
+                                <FormField id={`uri-${i}`} label={`Website ${i + 1}`}>
+                                    {#snippet children(control)}
                                         <Input {...control} bind:value={uri.uri} placeholder="https://example.com" />
                                     {/snippet}
-                                </Field>
-                                <Field id={`match-${i}`} label={`Match rule ${i + 1}`}>
-                                    {#snippet children(control: FieldControl)}
+                                </FormField>
+                                <FormField id={`match-${i}`} label={`Match rule ${i + 1}`}>
+                                    {#snippet children(control)}
                                         <Select {...control} bind:value={uri.match}>
                                             <option value={null}>No rule</option>
                                             <option value="domain">Domain</option>
@@ -120,8 +120,8 @@ async function handleSave() {
                                             <option value="never">Never</option>
                                         </Select>
                                     {/snippet}
-                                </Field>
-                                <Button variant="ghost" size="md" class="text-danger-text" type="button" aria-label={`Remove website ${i + 1}`} onclick={() => draft.uris.splice(i, 1)}>
+                                </FormField>
+                                <Button variant="ghost" size="md" class="text-destructive" type="button" aria-label={`Remove website ${i + 1}`} onclick={() => draft.uris.splice(i, 1)}>
                                     <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
                                 </Button>
                             </div>
@@ -136,13 +136,13 @@ async function handleSave() {
                 {#each draft.fields as field, i (field)}
 
                     <div class="flex flex-wrap items-end gap-2">
-                        <Field id={`field-name-${i}`} label={`Field name ${i + 1}`} required>
-                            {#snippet children(control: FieldControl)}
+                        <FormField id={`field-name-${i}`} label={`Field name ${i + 1}`} required>
+                            {#snippet children(control)}
                                 <Input {...control} bind:value={field.name} />
                             {/snippet}
-                        </Field>
-                        <Field id={`field-type-${i}`} label={`Field type ${i + 1}`}>
-                            {#snippet children(control: FieldControl)}
+                        </FormField>
+                        <FormField id={`field-type-${i}`} label={`Field type ${i + 1}`}>
+                            {#snippet children(control)}
                                 <Select {...control} bind:value={() => field.type, (type) => {
                                     if (field.type === "hidden" && type !== "hidden") field.value = "";
                                     field.type = type;
@@ -152,9 +152,9 @@ async function handleSave() {
                                     <option value="boolean">Boolean</option>
                                 </Select>
                             {/snippet}
-                        </Field>
-                        <Field id={`field-value-${i}`} label={`Field value ${i + 1}`}>
-                            {#snippet children(control: FieldControl)}
+                        </FormField>
+                        <FormField id={`field-value-${i}`} label={`Field value ${i + 1}`}>
+                            {#snippet children(control)}
                                 {#if field.type === "boolean"}
                                     <Select {...control} bind:value={field.value}>
                                         {#if field.value !== "true" && field.value !== "false"}
@@ -169,8 +169,8 @@ async function handleSave() {
                                     <Input {...control} bind:value={field.value} type="text" autocomplete="off" />
                                 {/if}
                             {/snippet}
-                        </Field>
-                        <Button variant="ghost" size="md" class="text-danger-text" type="button" aria-label={`Remove custom field ${i + 1}`} onclick={() => draft.fields.splice(i, 1)}>
+                        </FormField>
+                        <Button variant="ghost" size="md" class="text-destructive" type="button" aria-label={`Remove custom field ${i + 1}`} onclick={() => draft.fields.splice(i, 1)}>
                             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
                         </Button>
                     </div>
@@ -179,13 +179,13 @@ async function handleSave() {
                     <svg class="w-4 h-4 mr-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>Add custom field
                 </Button>
             </fieldset>
-            <Field id="notes" label="Notes">
-                {#snippet children(control: FieldControl)}
+            <FormField id="notes" label="Notes">
+                {#snippet children(control)}
                     <Textarea {...control} bind:value={draft.notes} rows={3} disabled={!workflow.canEdit}
                         autocomplete="off" spellcheck="false" autocapitalize="off"></Textarea>
                 {/snippet}
-            </Field>
-            <label class="flex items-center gap-2 text-sm text-ink" for="favorite">
+            </FormField>
+            <label class="flex items-center gap-2 text-sm text-foreground" for="favorite">
                 <Checkbox id="favorite" bind:checked={draft.favorite} disabled={!workflow.canEdit} />
                 <span>Favorite</span>
             </label>

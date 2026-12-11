@@ -31,7 +31,7 @@ interface Props {
     <Alert {tone}>
         <div class="flex items-center justify-between gap-2">
             <span>{notification.message}</span>
-            <Button variant="ghost" size="icon" class="btn-sm shrink-0" type="button" onclick={onDelete} aria-label="Dismiss notification">
+            <Button variant="ghost" size="icon" class="shrink-0" type="button" onclick={onDelete} aria-label="Dismiss notification">
                 <span aria-hidden="true">×</span>
             </Button>
         </div>

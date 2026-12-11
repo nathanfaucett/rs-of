@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Alert, Card, Page, PageHeader } from "@ofsdk/ui";
+import { Alert, buttonVariants, Card, Page, PageHeader } from "@ofsdk/ui";
 import { onMount } from "svelte";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
@@ -43,7 +43,7 @@ onMount(() => { void completeSignin(); });
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
           </svg>
           <Alert tone="danger">{message}</Alert>
-          <a href={resolve("/login")} class="btn btn-secondary btn-md">Try again</a>
+          <a href={resolve("/login")} class={buttonVariants({ variant: "secondary", size: "md" })}>Try again</a>
         {/if}
       </div>
     </Card>

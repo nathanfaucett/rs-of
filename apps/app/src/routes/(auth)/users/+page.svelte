@@ -1,6 +1,6 @@
 <script lang="ts">
     import { ResponseError, type UserInfo } from "@ofsdk/idp-client";
-    import { Alert, Button, Card, Dialog, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+    import { Alert, Button, Card, Dialog, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 
     import { onMount } from "svelte";
     import { resolve } from "$app/paths";
@@ -144,7 +144,7 @@
             <p class="mb-0" role="status">No matches on this page.</p>
         </Card>
     {:else}
-        <div class="overflow-x-auto rounded-card border border-line bg-surface">
+        <div class="overflow-x-auto rounded-xl border border-border bg-card">
             <table class="table">
                 <thead>
                     <tr>
@@ -187,38 +187,38 @@
 
     <Dialog bind:this={createModalRef} title="Create User">
         <form class="flex flex-col gap-4" onsubmit={onCreateUser}>
-            <Field label="Name" required>
+            <FormField label="Name" required>
                 {#snippet children(control)}
                     <Input
                         type="text"
-                        class="input"
+                       
                         bind:value={newName}
                         {...control}
                     />
                 {/snippet}
-            </Field>
-            <Field label="Email" required>
+            </FormField>
+            <FormField label="Email" required>
                 {#snippet children(control)}
                     <Input
                         type="email"
-                        class="input"
+                       
                         bind:value={newEmail}
                         {...control}
                     />
                 {/snippet}
-            </Field>
-            <Field label="Password" description="Use at least 8 characters." required>
+            </FormField>
+            <FormField label="Password" description="Use at least 8 characters." required>
                 {#snippet children(control)}
                     <Input
                         type="password"
-                        class="input"
+                       
                         bind:value={newPassword}
                         minlength={8}
                         autocomplete="new-password"
                         {...control}
                     />
                 {/snippet}
-            </Field>
+            </FormField>
             {#if createError}
                 <Alert tone="danger">{createError}</Alert>
             {/if}

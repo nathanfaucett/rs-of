@@ -1,6 +1,6 @@
 <script lang="ts">
 
-import { Button, Select } from "@ofsdk/ui";;
+import { Alert, Button, FormField, Select } from "@ofsdk/ui";
 
 import { onDestroy } from "svelte";
 import { parse } from "valibot";
@@ -41,15 +41,28 @@ async function save() {
 }
 </script>
 
-<fieldset class="mb-4 flex flex-col gap-2">
-    <legend>Automatic lock</legend>
-    <label for="lock-timeout">Lock after inactivity</label>
-    <Select id="lock-timeout" value={timeout} onchange={(event) => selected = Number(event.currentTarget.value)} disabled={busy}>
-        {#each LOCK_TIMEOUT_OPTIONS as opt (opt.value)}
-            <option value={opt.value}>{opt.label}</option>
-        {/each}
-    </Select>
-    <p>Saving applies the timeout now and stores it in this encrypted vault. Reload requires your master password.</p>
-    <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => void save()}>{busy ? "Saving lock settings…" : "Save lock settings"}</Button>
-    {#if feedback}<p role={failed ? "alert" : "status"}>{feedback}</p>{/if}
-</fieldset>
+<div class="flex flex-col gap-4">
+    <FormField
+        label="Lock after inactivity"
+        description="Saving applies the timeout now and stores it in this encrypted vault. Reload requires your master password.">
+        {#snippet children({ id, "aria-describedby": describedby, "aria-invalid": invalid })}
+            <Select
+                {id}
+                aria-describedby={describedby}
+                aria-invalid={invalid}
+                value={timeout}
+                onchange={(event) => selected = Number(event.currentTarget.value)}
+                disabled={busy}>
+                {#each LOCK_TIMEOUT_OPTIONS as opt (opt.value)}
+                    <option value={opt.value}>{opt.label}</option>
+                {/each}
+            </Select>
+        {/snippet}
+    </FormField>
+    <div>
+        <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => void save()}>{busy ? "Saving lock settings…" : "Save lock settings"}</Button>
+    </div>
+    {#if feedback}
+        <Alert tone={failed ? "danger" : "success"}>{feedback}</Alert>
+    {/if}
+</div>

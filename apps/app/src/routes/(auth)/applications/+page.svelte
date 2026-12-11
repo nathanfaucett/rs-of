@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Alert, Button, Card, Dialog, Field, Input, Page, PageHeader, Textarea } from "@ofsdk/ui";;
+    import { Alert, Button, Card, Dialog, FormField, Input, Page, PageHeader, Textarea } from "@ofsdk/ui";
 
     import { onMount } from "svelte";
     import { resolve } from "$app/paths";
@@ -171,7 +171,7 @@
             <p class="mb-0" role="status">No matches on this page.</p>
         </Card>
     {:else if visibleRows.length > 0}
-        <div class="overflow-x-auto rounded-card border border-line bg-surface">
+        <div class="overflow-x-auto rounded-xl border border-border bg-card">
             <table class="table">
                 <thead>
                     <tr>
@@ -228,12 +228,12 @@
 
     <Dialog bind:this={createModalRef} title="Create Application">
         <form class="flex flex-col gap-4" onsubmit={onCreateApplication}>
-            <Field label="Name" required>
+            <FormField label="Name" required>
                 {#snippet children(control)}
                     <Input bind:value={name} type="text" {...control} />
                 {/snippet}
-            </Field>
-            <Field
+            </FormField>
+            <FormField
                 label="URI"
                 description="Use an HTTP or HTTPS URL, or a URN. You cannot change it after creation."
                 required
@@ -242,13 +242,13 @@
                 {#snippet children(control)}
                     <Input bind:value={uri} type="text" {...control} />
                 {/snippet}
-            </Field>
-            <Field label="Description">
+            </FormField>
+            <FormField label="Description">
                 {#snippet children(control)}
                     <Textarea bind:value={description} rows={3} {...control}
                     ></Textarea>
                 {/snippet}
-            </Field>
+            </FormField>
             <div class="flex justify-end gap-2">
                 <Button variant="secondary" size="md" type="button" onclick={() => createModalRef.close()} disabled={creating}>
                     Cancel

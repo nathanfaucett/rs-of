@@ -1,87 +1,90 @@
 <script lang="ts" module>
-    export interface FieldIssue {
-        message: string;
-    }
+    import type { Snippet } from "svelte";
 
-    /**
-     * What the `children` snippet receives. The SDK field assigns the
-     * control's `id` and wires `aria-labelledby`, `aria-describedby`, and
-     * `aria-invalid` itself, so the snippet only forwards the native states.
-     */
-    export interface FieldControl {
-        id?: string | undefined;
-        "aria-describedby"?: string | undefined;
-        "aria-invalid"?: boolean | undefined;
-        required?: boolean | undefined;
-    }
-
-    export interface FieldProps {
+    export interface FormFieldProps {
         id?: string;
         name?: string;
-        label: string;
-        description?: string;
-        issues?: readonly FieldIssue[];
-        required?: boolean;
         disabled?: boolean;
         invalid?: boolean;
-        children: import("svelte").Snippet<[FieldControl]>;
+        label?: string;
+        description?: string;
+        required?: boolean;
+        issues?: readonly { message: string }[];
+        children: Snippet<[FormFieldContext]>;
+    }
+
+    export interface FormFieldContext {
+        id?: string;
+        "aria-describedby"?: string;
+        "aria-invalid"?: boolean;
+        required?: boolean;
+        disabled?: boolean;
     }
 </script>
 
 <script lang="ts">
-    import {
-        FieldDescription,
-        FieldError,
-        FieldLabel,
-        Field as SDKField,
-    } from "@ui-sdk/svelte/field";
+    import { setContext } from "svelte";
+    import FormDescription from "./FormDescription.svelte";
+    import FormLabel from "./FormLabel.svelte";
+    import FormMessage from "./FormMessage.svelte";
+    import { FORM_FIELD_KEY } from "./field-context";
+    import { fieldVariants } from "./field-variants";
 
     let {
         id,
         name,
-        label,
-        description,
-        issues = [],
-        required = false,
         disabled = false,
         invalid = false,
+        label,
+        description,
+        required = false,
+        issues = [],
         children,
-    }: FieldProps = $props();
+    }: FormFieldProps = $props();
 
+    const fieldId = $props.id();
+    const descriptionId = `${fieldId}-description`;
+    const messageId = `${fieldId}-message`;
     const showInvalid = $derived(invalid || issues.length > 0);
+    const context = $derived<FormFieldContext>({
+        id,
+        "aria-describedby":
+            [
+                description ? descriptionId : undefined,
+                issues.length > 0 ? messageId : undefined,
+            ]
+                .filter(Boolean)
+                .join(" ") || undefined,
+        "aria-invalid": showInvalid || undefined,
+        required: required || undefined,
+        disabled: disabled || undefined,
+    });
 
-    const control: FieldControl = $derived({
-        required: required ? true : undefined,
+    setContext(FORM_FIELD_KEY, {
+        get context() {
+            return context;
+        },
     });
 </script>
 
-<SDKField {id} {name} {disabled} invalid={showInvalid} debug={false}>
-    <div class="field-label field-label-text">
-        <FieldLabel>{label}</FieldLabel>
-        {#if required}<span class="field-required" aria-hidden="true">
-                *
-            </span>{/if}
-    </div>
-
+<div
+    class={fieldVariants()}
+    data-name={name}
+    data-disabled={disabled || undefined}
+    data-invalid={showInvalid || undefined}
+>
+    {#if label}
+        <FormLabel {required}>{label}</FormLabel>
+    {/if}
     {#if description}
-        <FieldDescription class="field-description">
-            {description}
-        </FieldDescription>
+        <FormDescription id={descriptionId}>{description}</FormDescription>
     {/if}
-
+    {@render children?.(context)}
     {#if issues.length > 0}
-        <FieldError match={true}>
-            {#snippet children()}
-                <ul class="field-issues">
-                    {#each issues as issue, index (index)}
-                        <li>{issue.message}</li>
-                    {/each}
-                </ul>
-            {/snippet}
-        </FieldError>
+        <FormMessage id={messageId}>
+            {#each issues as issue, index (index)}
+                <span class="block">{issue.message}</span>
+            {/each}
+        </FormMessage>
     {/if}
-
-    <div>
-        {@render children(control)}
-    </div>
-</SDKField>
+</div>

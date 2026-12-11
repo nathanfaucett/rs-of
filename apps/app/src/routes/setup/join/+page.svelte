@@ -1,6 +1,6 @@
 <script lang="ts">
     import type { OidcClient } from "@ofsdk/oidc-client";
-    import { Alert, Button, Card, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+    import { Alert, Button, Card, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 
     import { onMount } from "svelte";
     import { replaceState } from "$app/navigation";
@@ -159,27 +159,27 @@
             <p>Approval does not grant Resource access or select Resources.</p>
         {:else if ready}
             <form onsubmit={(event) => { event.preventDefault(); if (view.stage === "setup") void prepare(); }}>
-                {#if !node}<Field label="Local join helper">
+                {#if !node}<FormField label="Local join helper">
                     {#snippet children({ id })}
-                        <Input {id} type="url" bind:value={helper} disabled={busy || view.stage !== "setup"} class="input" />
+                        <Input {id} type="url" bind:value={helper} disabled={busy || view.stage !== "setup"} />
                     {/snippet}
-                </Field>{/if}
+                </FormField>{/if}
                 {#if !usingHandoff}
-                    <Field label={node ? "Node setup code" : "Local setup code"}>
+                    <FormField label={node ? "Node setup code" : "Local setup code"}>
                         {#snippet children({ id })}
-                            <Input {id} type="password" bind:value={code} disabled={busy} autocomplete="off" class="input" />
+                            <Input {id} type="password" bind:value={code} disabled={busy} autocomplete="off" />
                         {/snippet}
-                    </Field>
+                    </FormField>
                 {:else if error}
                     <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => { clearNodeSetupCode("join", code); code = ""; usingHandoff = false; }}>Enter Node setup code</Button>
                 {/if}
                 {#if view.stage === "setup"}
                     {#each fields as [key, label] (key)}
-                        <Field {label}>
+                        <FormField {label}>
                             {#snippet children({ id })}
-                                <Input {id} bind:value={input[key]} disabled={busy} class="input" />
+                                <Input {id} bind:value={input[key]} disabled={busy} />
                             {/snippet}
-                        </Field>
+                        </FormField>
                     {/each}
                     <Button variant="primary" size="md" type="submit" disabled={busy}>Prepare join</Button>
                 {:else}

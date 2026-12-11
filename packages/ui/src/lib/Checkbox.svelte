@@ -28,6 +28,7 @@
         CheckboxIndicator,
         Checkbox as SDKCheckbox,
     } from "@ui-sdk/svelte/checkbox";
+    import { checkboxVariants } from "./checkbox-variants";
     import { cn } from "./util/cn";
 
     let {
@@ -37,14 +38,14 @@
     }: CheckboxProps = $props();
 </script>
 
-<SDKCheckbox class={cn("checkbox", className)} bind:checked {...rest}>
+<SDKCheckbox class={cn(checkboxVariants(), className)} bind:checked {...rest}>
     <CheckboxIndicator
-        class="checkbox-indicator"
+        class="flex items-center justify-center text-primary-foreground"
         keepMounted
         aria-hidden="true"
     >
         <svg
-            class="checkbox-check"
+            class="hidden size-3 group-data-[checked]:block"
             aria-hidden="true"
             viewBox="0 0 24 24"
             fill="none"
@@ -56,7 +57,7 @@
             <path d="M20 6 9 17l-5-5" />
         </svg>
         <svg
-            class="checkbox-minus"
+            class="hidden size-3 group-data-[indeterminate]:block"
             aria-hidden="true"
             viewBox="0 0 24 24"
             fill="none"

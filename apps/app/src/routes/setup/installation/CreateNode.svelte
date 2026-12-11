@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Alert, Button, Card, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+    import { Alert, Button, Card, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
@@ -202,7 +202,7 @@
                         Use the same Node setup code from the file shown in the
                         server terminal.
                     </p>
-                    <Field label="Node setup code">
+                    <FormField label="Node setup code">
                         {#snippet children({ id })}
                             <Input
                                 {id}
@@ -210,10 +210,10 @@
                                 bind:value={code}
                                 autocomplete="off"
                                 required
-                                class="input"
+                               
                             />
                         {/snippet}
-                    </Field>
+                    </FormField>
                     <Button variant="primary" size="md" type="submit">
                         Continue
                     </Button>
@@ -224,14 +224,14 @@
                             original details or cancel this request.
                         </Alert>
                     {/if}
-                    <Field label="Administrator username">
+                    <FormField label="Administrator username">
                         {#snippet children({ id })}
                             {#if intent}
                                 <Input
                                     {id}
                                     value={intent.administrator}
                                     readonly
-                                    class="input"
+                                   
                                 />
                             {:else}
                                 <Input
@@ -239,13 +239,13 @@
                                     bind:value={administrator}
                                     autocomplete="username"
                                     required
-                                    class="input"
+                                   
                                 />
                             {/if}
                         {/snippet}
-                    </Field>
+                    </FormField>
                     {#if !intent || intent.password_required}
-                        <Field label="Administrator password">
+                        <FormField label="Administrator password">
                             {#snippet children({ id })}
                                 <Input
                                     {id}
@@ -253,10 +253,10 @@
                                     bind:value={password}
                                     autocomplete="new-password"
                                     required
-                                    class="input"
+                                   
                                 />
                             {/snippet}
-                        </Field>
+                        </FormField>
                         {#if intent}<p>
                                 Enter the original administrator password.
                             </p>{/if}

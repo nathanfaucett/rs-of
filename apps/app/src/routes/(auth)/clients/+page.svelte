@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Button, Card, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+    import { Button, Card, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
@@ -23,7 +23,7 @@
 
     <Card>
         <form class="flex flex-col gap-4" onsubmit={openClient}>
-            <Field label="Client ID">
+            <FormField label="Client ID">
                 {#snippet children({
                     id,
                     "aria-describedby": describedby,
@@ -38,7 +38,7 @@
                         bind:value={clientId}
                     />
                 {/snippet}
-            </Field>
+            </FormField>
             <div class="flex justify-end">
                 <Button variant="primary" size="md" type="submit">Open client</Button>
             </div>

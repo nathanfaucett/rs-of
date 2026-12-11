@@ -7,7 +7,7 @@
         ResponseType,
         TokenEndpointAuthMethod,
     } from "@ofsdk/idp-client";
-    import { Alert, Button, Card, Dialog, Field, Input, Page, PageHeader, Select, Textarea } from "@ofsdk/ui";;
+    import { Alert, Button, Card, Dialog, FormField, Input, Page, PageHeader, Select, Textarea } from "@ofsdk/ui";
 
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
@@ -364,7 +364,7 @@
                 <Card tone="subtle">No clients found.</Card>
             {:else if applicationClients.length > 0}
                 <div
-                    class="overflow-x-auto rounded-card border border-line bg-surface"
+                    class="overflow-x-auto rounded-xl border border-border bg-card"
                 >
                     <table class="table">
                         <thead>
@@ -414,12 +414,12 @@
 
     <Dialog bind:this={editApplicationModalRef} title="Edit Application">
         <form class="flex flex-col gap-4" onsubmit={onSaveApplication}>
-            <Field label="Name">
+            <FormField label="Name">
                 {#snippet children(control)}
                     <Input bind:value={appName} type="text" {...control} />
                 {/snippet}
-            </Field>
-            <Field
+            </FormField>
+            <FormField
                 label="URI"
                 description="The URI cannot change after creation."
             >
@@ -431,13 +431,13 @@
                         {...control}
                     />
                 {/snippet}
-            </Field>
-            <Field label="Description">
+            </FormField>
+            <FormField label="Description">
                 {#snippet children(control)}
                     <Textarea bind:value={appDescription} rows={3} {...control}
                     ></Textarea>
                 {/snippet}
-            </Field>
+            </FormField>
             <div class="flex justify-end gap-2">
                 <Button variant="secondary" size="md" type="button" onclick={() => editApplicationModalRef.close()} disabled={saving}>
                     Cancel
@@ -451,17 +451,17 @@
 
     <Dialog bind:this={createClientModalRef} title="Create Client">
         <form class="flex flex-col gap-4" onsubmit={onCreateClient}>
-            <Field label="Client name" required>
+            <FormField label="Client name" required>
                 {#snippet children(control)}
                     <Input bind:value={clientName} type="text" {...control} />
                 {/snippet}
-            </Field>
-            <Field label="Client URI">
+            </FormField>
+            <FormField label="Client URI">
                 {#snippet children(control)}
                     <Input bind:value={clientUri} type="url" {...control} />
                 {/snippet}
-            </Field>
-            <Field label="Redirect URIs">
+            </FormField>
+            <FormField label="Redirect URIs">
                 {#snippet children(control)}
                     <Textarea
                         bind:value={redirectUrisText}
@@ -469,8 +469,8 @@
                         {...control}
                     ></Textarea>
                 {/snippet}
-            </Field>
-            <Field label="Allowed scopes">
+            </FormField>
+            <FormField label="Allowed scopes">
                 {#snippet children(control)}
                     <Textarea
                         bind:value={allowedScopesText}
@@ -478,8 +478,8 @@
                         {...control}
                     ></Textarea>
                 {/snippet}
-            </Field>
-            <Field label="Profile">
+            </FormField>
+            <FormField label="Profile">
                 {#snippet children(control)}
                     <Select bind:value={profile} {...control}>
                         {#each profileOptions as option (option)}
@@ -487,7 +487,7 @@
                         {/each}
                     </Select>
                 {/snippet}
-            </Field>
+            </FormField>
             <div class="flex justify-end gap-2">
                 <Button variant="secondary" size="md" type="button" onclick={() => createClientModalRef.close()} disabled={creatingClient}>
                     Cancel

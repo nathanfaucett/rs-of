@@ -28,6 +28,6 @@
     {alt}
     crossorigin="anonymous"
     class="h-24 w-24 rounded-full p-4 {isDark
-        ? 'bg-surface'
-        : 'bg-surface-inverse'}"
+        ? 'bg-card'
+        : 'bg-foreground'}"
 />

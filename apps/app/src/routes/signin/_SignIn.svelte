@@ -17,7 +17,7 @@
 
 <script lang="ts">
     import { createForm } from "@aicacia/svelte-forms";
-    import { Button, Field, Input } from "@ofsdk/ui";;
+    import { Button, FormField, Input } from "@ofsdk/ui";
 
     import { isTauri } from "@tauri-apps/api/core";
     import { afterSigninRedirect } from "$lib/common/state/afterSigninRedirect.svelte";
@@ -90,7 +90,7 @@
 </script>
 
 <form onsubmit={onSubmit} class="flex flex-col gap-4">
-    <Field
+    <FormField
         label={m.signin_username_label()}
         issues={form.fields.username.issues}
     >
@@ -112,8 +112,8 @@
                 bind:value={form.fields.username.value}
             />
         {/snippet}
-    </Field>
-    <Field
+    </FormField>
+    <FormField
         label={m.signin_password_label()}
         issues={form.fields.password.issues}
     >
@@ -135,6 +135,6 @@
                 bind:value={form.fields.password.value}
             />
         {/snippet}
-    </Field>
+    </FormField>
     <Button variant="primary" size="md" class="mt-1" type="submit">{m.sign_in()}</Button>
 </form>

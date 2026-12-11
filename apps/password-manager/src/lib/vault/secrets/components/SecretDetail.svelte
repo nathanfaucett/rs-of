@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Button, Card } from "@ofsdk/ui";;
+import { Button, buttonVariants, Card } from "@ofsdk/ui";
 
 import type { Snippet } from "svelte";
 import { formatTimestamp } from "$lib/shared/util/timestamp";
@@ -48,7 +48,7 @@ function websiteHref(value: string): string | undefined {
                 <ProtectedValue label={`Website ${i + 1}`} value={uri.uri} protected={false}>
                     {#snippet actions()}
                         {#if href}
-                            <a class="btn btn-secondary btn-md" {href} target="_blank" rel="noopener noreferrer"
+                            <a class={buttonVariants({ variant: "secondary", size: "md" })} {href} target="_blank" rel="noopener noreferrer"
                                 aria-label={`Launch ${uri.uri}`}>Launch</a>
                         {/if}
                     {/snippet}

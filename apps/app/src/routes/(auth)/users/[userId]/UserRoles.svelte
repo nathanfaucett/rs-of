@@ -3,7 +3,7 @@
         RoleResponse,
         UserApplicationRoleResponse,
     } from "@ofsdk/management-client";
-    import { Alert, Button, Card, Dialog, Field, Select } from "@ofsdk/ui";;
+    import { Alert, Button, Card, Dialog, FormField, Select } from "@ofsdk/ui";
 
     import { onMount } from "svelte";
     import {
@@ -226,7 +226,7 @@
     {:else if userRoles.length === 0}
         <Card tone="subtle">No roles assigned.</Card>
     {:else}
-        <div class="overflow-x-auto rounded-card border border-line bg-surface">
+        <div class="overflow-x-auto rounded-xl border border-border bg-card">
             <table class="table">
                 <thead>
                     <tr>
@@ -269,7 +269,7 @@
 
 <Dialog bind:this={assignRoleModalRef} title="Assign Role">
     <form class="flex flex-col gap-4" onsubmit={onAssignRole}>
-        <Field label="Application" required>
+        <FormField label="Application" required>
             {#snippet children(control)}
                 <Select
                     {...control}
@@ -288,8 +288,8 @@
                     {/each}
                 </Select>
             {/snippet}
-        </Field>
-        <Field label="Role" required>
+        </FormField>
+        <FormField label="Role" required>
             {#snippet children(control)}
                 <Select
                     {...control}
@@ -302,7 +302,7 @@
                     {/each}
                 </Select>
             {/snippet}
-        </Field>
+        </FormField>
         {#if rolesError}
             <Alert tone="danger">{rolesError.text}</Alert>
             {#if rolesError.retry}

@@ -1,6 +1,6 @@
 <script lang="ts">
 import { FolderKanban, Funnel, Grid, HardDrive, Key, Star, X } from "@lucide/svelte";
-import { Button, Checkbox, Input, Select } from "@ofsdk/ui";;
+import { Button, Card, Checkbox, FormField, Select } from "@ofsdk/ui";
 
 import type { ItemSort, ItemTypeFilter } from "$lib/vault/secrets/search";
 
@@ -48,134 +48,111 @@ const sortOptions = $derived([
 
 const hasActiveFilters = $derived(searchText || folderFilter !== "all" || itemType !== "all" || favoritesOnly || sort !== "favorites");
 
+const folderChoices = $derived([
+	{ id: "all", label: "All items", icon: FolderKanban },
+	{ id: "unfiled", label: "Unfiled", icon: FolderKanban },
+	...folders
+]);
+
 </script>
 
-<nav aria-label="Filters" class="hidden flex-col lg:flex bg-surface border-r border-line">
-	<div class="flex h-14 items-center px-3 border-b border-line shrink-0">
-		<div class="flex items-center gap-2">
-			<Funnel class="w-5 h-5 text-muted-foreground" />
-			<h2 class="text-base font-semibold text-ink truncate">Filters</h2>
-		</div>
-		{#if hasActiveFilters}
-			<Button variant="ghost" size="sm" type="button" aria-label="Clear filters" onclick={onClearFilters}>
-				<X class="w-3 h-3 mr-1" />Clear
-			</Button>
-		{/if}
-	</div>
-	<div class="flex-1 overflow-y-auto p-2 space-y-3">
-		<!-- Folders -->
-		<div class="border border-line rounded-lg bg-surface-muted/30">
-			<div class="px-3 py-2 text-sm font-medium text-ink">Folders</div>
-			<div class="p-2 space-y-1 max-h-48 overflow-y-auto">
-				<button
-					class="flex w-full items-center gap-2 px-2 py-1.5 text-sm text-ink rounded transition-colors hover:bg-surface-hover"
-					type="button"
-					onclick={() => onFolderFilterChange("all")}
-					aria-pressed={folderFilter === "all"}
-				>
-					<span class="flex w-5 h-5 items-center justify-center">
-						<FolderKanban class="w-4 h-4" />
-					</span>
-					<span class="truncate">All items</span>
-					{#if folderFilter === "all"}
-						<span class="ml-auto w-4 h-4 text-primary" aria-hidden="true">✓</span>
-					{/if}
-				</button>
-				<button
-					class="flex w-full items-center gap-2 px-2 py-1.5 text-sm text-ink rounded transition-colors hover:bg-surface-hover"
-					type="button"
-					onclick={() => onFolderFilterChange("unfiled")}
-					aria-pressed={folderFilter === "unfiled"}
-				>
-					<span class="flex w-5 h-5 items-center justify-center text-muted-foreground">
-						<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-							<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-							<circle cx="12" cy="7" r="4" />
-						</svg>
-					</span>
-					<span class="truncate">Unfiled</span>
-					{#if folderFilter === "unfiled"}
-						<span class="ml-auto w-4 h-4 text-primary" aria-hidden="true">✓</span>
-					{/if}
-				</button>
-				{#each folders as folder (folder.id)}
-					<button
-						class="flex w-full items-center gap-2 px-2 py-1.5 text-sm text-ink rounded transition-colors hover:bg-surface-hover"
-						type="button"
-						onclick={() => onFolderFilterChange(folder.id)}
-						aria-pressed={folderFilter === folder.id}
-					>
-						<span class="flex w-5 h-5 items-center justify-center">
-							<FolderKanban class="w-4 h-4" />
-						</span>
-						<span class="min-w-0 wrap-anywhere text-left">{folder.label}</span>
-						{#if folderFilter === folder.id}
-							<span class="ml-auto w-4 h-4 text-primary" aria-hidden="true">✓</span>
-						{/if}
-					</button>
-				{/each}
-				{#if folders.length === 0}
-					<p class="px-2 py-2 text-xs text-muted-foreground text-center">No folders yet</p>
-				{/if}
-			</div>
-		</div>
+{#snippet filterRow(pressed: boolean, onclick: () => void, label: string, icon?: Snippet, checked?: boolean)}
+	<button
+		class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-accent hover:text-accent-foreground aria-pressed:bg-accent aria-pressed:text-accent-foreground"
+		type="button"
+		{onclick}
+		aria-pressed={pressed}
+	>
+		{#if icon}{@render icon()}{/if}
+		<span class="min-w-0 flex-1 truncate">{label}</span>
+		{#if checked}<span class="text-primary" aria-hidden="true">✓</span>{/if}
+	</button>
+{/snippet}
 
-		<!-- Item Types -->
-		<div class="border border-line rounded-lg bg-surface-muted/30">
-			<div class="px-3 py-2 text-sm font-medium text-ink">Item types</div>
-			<div class="p-2 space-y-1">
-				{#each typeFilters as filter (filter.value)}
-					<label class="flex w-full items-center gap-2 px-2 py-1.5 text-sm text-ink rounded transition-colors hover:bg-surface-hover cursor-pointer" for={`item-type-${filter.value}`}>
-						<Input
-							id={`item-type-${filter.value}`}
-							type="radio"
-							name="item-type"
-							value={filter.value}
-							checked={itemType === filter.value}
-							onchange={() => onItemTypeChange(filter.value)}
-							class="shrink-0"
-						/>
-						<span class="flex w-5 h-5 items-center justify-center">
-							<filter.icon class="w-4 h-4" />
-						</span>
-						<span class="truncate">{filter.label}</span>
-					</label>
-				{/each}
-			</div>
-		</div>
+<nav aria-label="Filters" class="hidden w-full min-w-0 lg:block">
+	<Card title="Filters">
+		{#snippet actions()}
+			{#if hasActiveFilters}
+				<Button variant="ghost" size="sm" type="button" aria-label="Clear filters" onclick={onClearFilters}>
+					<X class="size-3.5" />
+					Clear
+				</Button>
+			{/if}
+		{/snippet}
 
-		<!-- Favorites Only -->
-		<div class="border border-line rounded-lg bg-surface-muted/30">
-			<div class="p-3">
-				<label class="flex w-full items-center gap-2 px-2 py-1.5 text-sm text-ink rounded transition-colors hover:bg-surface-hover cursor-pointer" for="favorites-only">
+		<div class="flex flex-col gap-5">
+			<section aria-label="Folders" class="flex flex-col gap-1">
+				<h3 class="px-2 text-xs font-medium text-muted-foreground">Folders</h3>
+				<div class="flex max-h-48 flex-col gap-0.5 overflow-y-auto">
+					{#each folderChoices as folder (folder.id)}
+						{@render filterRow(
+							folderFilter === folder.id,
+							() => onFolderFilterChange(folder.id),
+							folder.label,
+							folderIcon,
+							folderFilter === folder.id
+						)}
+					{/each}
+					{#if folders.length === 0}
+						<p class="px-2 py-1 text-xs text-muted-foreground">No folders yet</p>
+					{/if}
+				</div>
+			</section>
+
+			<section aria-label="Item types" class="flex flex-col gap-1">
+				<h3 class="px-2 text-xs font-medium text-muted-foreground">Item types</h3>
+				<div class="flex flex-col gap-0.5">
+					{#each typeFilters as filter (filter.value)}
+						<label class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-accent hover:text-accent-foreground" for={`item-type-${filter.value}`}>
+							<input
+								id={`item-type-${filter.value}`}
+								type="radio"
+								name="item-type"
+								value={filter.value}
+								checked={itemType === filter.value}
+								onchange={() => onItemTypeChange(filter.value)}
+								class="size-4 shrink-0 cursor-pointer accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+							/>
+							<span class="flex size-5 items-center justify-center">
+								<filter.icon class="size-4" />
+							</span>
+							<span class="truncate">{filter.label}</span>
+						</label>
+					{/each}
+				</div>
+			</section>
+
+			<section aria-label="Favorites" class="flex flex-col gap-1">
+				<label class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-accent hover:text-accent-foreground" for="favorites-only">
 					<Checkbox
 						id="favorites-only"
 						checked={favoritesOnly}
 						onCheckedChange={(checked) => onFavoritesOnlyChange(checked === true)}
 					/>
-					<span class={["w-4 h-4 flex-shrink-0", { "fill-primary": favoritesOnly, "text-primary": favoritesOnly }]}><Star class="w-4 h-4" /></span>
+					<Star class={["size-4 shrink-0", { "fill-primary text-primary": favoritesOnly }]} />
 					<span class="truncate">Favorites only</span>
 				</label>
-			</div>
-		</div>
+			</section>
 
-		<!-- Sort -->
-		<div class="border border-line rounded-lg bg-surface-muted/30">
-			<div class="p-3">
-				<label class="flex w-full flex-col gap-1.5" for="sort-order">
-					<span class="text-xs font-medium text-ink-muted">Order by</span>
+			<FormField label="Order by">
+				{#snippet children(control)}
 					<Select
-						id="sort-order"
+						{...control}
 						value={sort}
 						onchange={(e) => onSortChange(e.currentTarget.value as ItemSort)}
-						class="w-full"
 					>
 						{#each sortOptions as option (option.value)}
 							<option value={option.value}>{option.label}</option>
 						{/each}
 					</Select>
-				</label>
-			</div>
+				{/snippet}
+			</FormField>
 		</div>
-	</div>
+	</Card>
 </nav>
+
+{#snippet folderIcon()}
+	<span class="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+		<FolderKanban class="size-4" />
+	</span>
+{/snippet}

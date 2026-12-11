@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Alert, Button, Card, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+    import { Alert, Button, Card, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
@@ -109,7 +109,7 @@
                     Use the protected Node setup code from the file shown in the
                     server terminal.
                 </p>
-                <Field label="Node setup code">
+                <FormField label="Node setup code">
                     {#snippet children({ id })}
                         <Input
                             {id}
@@ -117,10 +117,10 @@
                             bind:value={code}
                             autocomplete="off"
                             disabled={busy}
-                            class="input"
+                           
                         />
                     {/snippet}
-                </Field>
+                </FormField>
                 <div class="flex flex-wrap gap-4">
                     <Button variant="primary" size="md" type="button" disabled={busy} onclick={() => choose("create")}>
                         Start a new Installation

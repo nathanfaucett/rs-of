@@ -47,6 +47,9 @@ export default defineConfig(({ command, mode, isPreview }) => {
       VitePWA({
         registerType: "autoUpdate",
         includeAssets: ["favicon.svg"],
+        devOptions: {
+          enabled: true,
+        },
         manifest: {
           name: "Password Manager",
           short_name: "Password Manager",

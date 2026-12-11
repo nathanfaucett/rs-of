@@ -42,7 +42,7 @@
 		<header class="mb-4 flex flex-wrap items-start justify-between gap-3">
 			<div>
 				<h1 bind:this={heading} tabindex="-1" class="text-xl font-semibold">Trash</h1>
-				<p class="text-sm text-ink-subtle">Items stay in Trash until you restore or permanently delete them.</p>
+				<p class="text-sm text-muted-foreground">Items stay in Trash until you restore or permanently delete them.</p>
 			</div>
 			<Button variant="secondary" size="md" type="button" disabled={!workflow.canRefresh} onclick={() => void workflow.refresh()}>Refresh</Button>
 		</header>
@@ -81,12 +81,12 @@
 			{:else}
 				<ul aria-label="Trash items" class="flex list-none flex-col gap-2 p-0">
 					{#each workflow.trashRecords as item (item.id)}
-						<li class="flex flex-wrap items-center justify-between gap-3 rounded-control border border-line bg-surface-muted/40 px-3 py-2">
+						<li class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/40 px-3 py-2">
 							<div class="min-w-0 wrap-anywhere">
 								<p class="font-medium">{item.name}</p>
 								{#if item.deletedAt}
 									{@const formatted = formatTimestamp(item.deletedAt)}
-									<p class="text-sm text-ink-subtle">Deleted: {#if formatted}<time datetime={item.deletedAt}>{formatted}</time>{:else}Unknown{/if}</p>
+									<p class="text-sm text-muted-foreground">Deleted: {#if formatted}<time datetime={item.deletedAt}>{formatted}</time>{:else}Unknown{/if}</p>
 								{/if}
 							</div>
 							<div class="flex flex-wrap gap-2">

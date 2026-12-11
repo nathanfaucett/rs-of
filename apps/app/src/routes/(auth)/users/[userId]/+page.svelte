@@ -4,7 +4,7 @@
         type UpdateUserInfoRequest,
         type UserInfo,
     } from "@ofsdk/idp-client";
-    import { Alert, Button, Card, Dialog, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+    import { Alert, Button, Card, Dialog, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 
     import { onMount } from "svelte";
     import * as v from "valibot";
@@ -350,7 +350,7 @@
                 <Card tone="subtle">No consents found.</Card>
             {:else}
                 <div
-                    class="overflow-x-auto rounded-card border border-line bg-surface"
+                    class="overflow-x-auto rounded-xl border border-border bg-card"
                 >
                     <table class="table">
                         <thead>
@@ -398,12 +398,12 @@
                 void saveEdit();
             }}
         >
-            <Field label="Name">
+            <FormField label="Name">
                 {#snippet children(control)}
                     <Input bind:value={editName} type="text" {...control} />
                 {/snippet}
-            </Field>
-            <Field label="Given name">
+            </FormField>
+            <FormField label="Given name">
                 {#snippet children(control)}
                     <Input
                         bind:value={editGivenName}
@@ -411,8 +411,8 @@
                         {...control}
                     />
                 {/snippet}
-            </Field>
-            <Field label="Family name">
+            </FormField>
+            <FormField label="Family name">
                 {#snippet children(control)}
                     <Input
                         bind:value={editFamilyName}
@@ -420,13 +420,13 @@
                         {...control}
                     />
                 {/snippet}
-            </Field>
-            <Field label="Email">
+            </FormField>
+            <FormField label="Email">
                 {#snippet children(control)}
                     <Input bind:value={editEmail} type="email" {...control} />
                 {/snippet}
-            </Field>
-            <Field label="Phone number">
+            </FormField>
+            <FormField label="Phone number">
                 {#snippet children(control)}
                     <Input
                         bind:value={editPhoneNumber}
@@ -434,12 +434,12 @@
                         {...control}
                     />
                 {/snippet}
-            </Field>
-            <Field label="Locale">
+            </FormField>
+            <FormField label="Locale">
                 {#snippet children(control)}
                     <Input bind:value={editLocale} type="text" {...control} />
                 {/snippet}
-            </Field>
+            </FormField>
             {#if saveError}<Alert tone="danger">{saveError}</Alert>{/if}
             <div class="flex justify-end gap-2">
                 <Button variant="secondary" size="md" type="button" onclick={cancelEdit} disabled={saving}>
@@ -482,14 +482,14 @@
                     email is sent. Share the new password securely yourself.
                 </p>
                 {#if !passwordReset}
-                    <Field
+                    <FormField
                         label="New password"
                         description="Use at least 8 characters."
                         required
                     >
                         {#snippet children(control)}
                             <Input
-                                class="input"
+                               
                                 type="password"
                                 autocomplete="new-password"
                                 bind:value={resetPasswordDraft}
@@ -498,7 +498,7 @@
                                 {...control}
                             />
                         {/snippet}
-                    </Field>
+                    </FormField>
                 {/if}
             {:else}
                 <p class="mb-0">

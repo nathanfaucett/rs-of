@@ -1,7 +1,7 @@
 <script lang="ts">
     import type { ClientRegistration } from "@ofsdk/idp-client";
     import { ClientType, ResponseError } from "@ofsdk/idp-client";
-    import { Alert, Button, Card, Dialog, Field, Input, Page, PageHeader } from "@ofsdk/ui";;
+    import { Alert, Button, Card, Dialog, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
@@ -339,7 +339,7 @@
                 <Card tone="subtle">No keys found.</Card>
             {:else}
                 <div
-                    class="overflow-x-auto rounded-card border border-line bg-surface"
+                    class="overflow-x-auto rounded-xl border border-border bg-card"
                 >
                     <table class="table">
                         <thead>
@@ -394,11 +394,11 @@
                 <Card tone="subtle">Loading JWK...</Card>
             {:else if jwk && jwkKeyId !== null}
                 <div class="flex flex-col gap-2">
-                    <p class="mb-0 text-sm text-ink-muted">
+                    <p class="mb-0 text-sm text-muted-foreground">
                         JWK for key {jwkKeyId}
                     </p>
                     <pre
-                        class="overflow-x-auto rounded-control border border-line bg-surface-muted p-4 text-sm">{JSON.stringify(
+                        class="overflow-x-auto rounded-md border border-border bg-muted p-4 text-sm">{JSON.stringify(
                             jwk,
                             null,
                             2,
@@ -440,31 +440,31 @@
     {/if}
     <Dialog bind:this={editModalRef} title="Edit Client">
         <form class="flex flex-col gap-4" onsubmit={onSave}>
-            <Field label="Name">
+            <FormField label="Name">
                 {#snippet children(control)}
                     <Input bind:value={clientName} type="text" {...control} />
                 {/snippet}
-            </Field>
-            <Field label="Client URI">
+            </FormField>
+            <FormField label="Client URI">
                 {#snippet children(control)}
                     <Input bind:value={clientUri} type="url" {...control} />
                 {/snippet}
-            </Field>
-            <Field label="Logo URI">
+            </FormField>
+            <FormField label="Logo URI">
                 {#snippet children(control)}
                     <Input bind:value={logoUri} type="url" {...control} />
                 {/snippet}
-            </Field>
-            <Field label="Policy URI">
+            </FormField>
+            <FormField label="Policy URI">
                 {#snippet children(control)}
                     <Input bind:value={policyUri} type="url" {...control} />
                 {/snippet}
-            </Field>
-            <Field label="Terms of service URI">
+            </FormField>
+            <FormField label="Terms of service URI">
                 {#snippet children(control)}
                     <Input bind:value={tosUri} type="url" {...control} />
                 {/snippet}
-            </Field>
+            </FormField>
             <div class="flex justify-end gap-2">
                 <Button variant="secondary" size="md" type="button" onclick={() => editModalRef.close()} disabled={saving}>
                     Cancel
@@ -480,7 +480,7 @@
         {@const currentSecret = secretModal}
         <Dialog title="Client Credentials">
             <div class="flex flex-col gap-4">
-                <p class="mb-0 text-sm text-ink-muted">
+                <p class="mb-0 text-sm text-muted-foreground">
                     Copy these credentials now. The secret will not be shown
                     again.
                 </p>
@@ -497,7 +497,7 @@
                                 readonly
                                 id="secret-modal-client-id"
                                 value={currentSecret.clientId}
-                                class="flex-1 rounded-control border border-line bg-surface p-2 text-sm font-mono"
+                                class="flex-1 rounded-md border border-border bg-card p-2 text-sm font-mono"
                             />
                             <Button variant="secondary" size="md" type="button" onclick={() => { void navigator.clipboard.writeText( currentSecret.clientId, ); notifications.add( "Client ID copied", "success", ); }}>
                                 Copy
@@ -516,7 +516,7 @@
                                 readonly
                                 id="secret-modal-client-secret"
                                 value={currentSecret.clientSecret}
-                                class="flex-1 rounded-control border border-line bg-surface p-2 text-sm font-mono"
+                                class="flex-1 rounded-md border border-border bg-card p-2 text-sm font-mono"
                             />
                             <Button variant="secondary" size="md" type="button" onclick={() => { void navigator.clipboard.writeText( currentSecret.clientSecret, ); notifications.add( "Client secret copied", "success", ); }}>
                                 Copy

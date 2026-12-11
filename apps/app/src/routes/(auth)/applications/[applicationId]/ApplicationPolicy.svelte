@@ -10,7 +10,8 @@
         Checkbox,
         CheckboxGroup,
         Dialog,
-        Field,
+        FormField,
+        fieldLabelVariants,
         Input,
         Textarea,
     } from "@ofsdk/ui";
@@ -401,7 +402,7 @@
     {:else if roles.length === 0}
         <Card tone="subtle">No roles found.</Card>
     {:else}
-        <div class="overflow-x-auto rounded-card border border-line bg-surface">
+        <div class="overflow-x-auto rounded-xl border border-border bg-card">
             <table class="table">
                 <thead>
                     <tr>
@@ -491,7 +492,7 @@
     {:else if permissions.length === 0}
         <Card tone="subtle">No permissions found.</Card>
     {:else}
-        <div class="overflow-x-auto rounded-card border border-line bg-surface">
+        <div class="overflow-x-auto rounded-xl border border-border bg-card">
             <table class="table">
                 <thead>
                     <tr>
@@ -537,17 +538,17 @@
 
 <Dialog bind:this={createRoleModalRef} title="Create Role">
     <form class="flex flex-col gap-4" onsubmit={onCreateRole}>
-        <Field label="Name" required>
+        <FormField label="Name" required>
             {#snippet children(control)}
                 <Input {...control} bind:value={roleName} type="text" />
             {/snippet}
-        </Field>
-        <Field label="Description">
+        </FormField>
+        <FormField label="Description">
             {#snippet children(control)}
                 <Textarea {...control} bind:value={roleDescription} rows={2}
                 ></Textarea>
             {/snippet}
-        </Field>
+        </FormField>
         {#if roleCreateError}<Alert tone="danger">{roleCreateError}</Alert>{/if}
         <div class="flex justify-end gap-2">
             <Button
@@ -574,10 +575,10 @@
 <Dialog bind:this={editRoleModalRef} title="Edit Role">
     {#if editingRole}
         <form class="flex flex-col gap-4" onsubmit={onSaveRole}>
-            <p class="mb-0 break-all text-sm text-ink-muted">
+            <p class="mb-0 break-all text-sm text-muted-foreground">
                 ID: {editingRole.id}
             </p>
-            <Field label="Name" required>
+            <FormField label="Name" required>
                 {#snippet children(control)}
                     <Input
                         {...control}
@@ -586,8 +587,8 @@
                         disabled={savingRole}
                     />
                 {/snippet}
-            </Field>
-            <Field label="Description">
+            </FormField>
+            <FormField label="Description">
                 {#snippet children(control)}
                     <Textarea
                         {...control}
@@ -596,9 +597,9 @@
                         disabled={savingRole}
                     ></Textarea>
                 {/snippet}
-            </Field>
+            </FormField>
             <div class="flex flex-col gap-2">
-                <span class="field-label-text">Permissions</span>
+                <span class={fieldLabelVariants()}>Permissions</span>
                 {#if rolePermissionsError}
                     <Alert tone="danger">{rolePermissionsError.text}</Alert>
                     {#if rolePermissionsError.retry}
@@ -616,7 +617,7 @@
                 {:else if rolePermissionsLoading}
                     <Card tone="subtle">Loading role permissions...</Card>
                 {:else if permissions.length === 0}
-                    <p class="mb-0 text-sm text-ink-muted">
+                    <p class="mb-0 text-sm text-muted-foreground">
                         No permissions defined. Add a permission first.
                     </p>
                 {:else}
@@ -638,7 +639,7 @@
                                     {permission.name}
                                     {#if permission.description}
                                         <span
-                                            class="block text-sm text-ink-muted"
+                                            class="block text-sm text-muted-foreground"
                                         >
                                             {permission.description}
                                         </span>
@@ -680,12 +681,12 @@
 
 <Dialog bind:this={createPermissionModalRef} title="Create Permission">
     <form class="flex flex-col gap-4" onsubmit={onCreatePermission}>
-        <Field label="Name" required>
+        <FormField label="Name" required>
             {#snippet children(control)}
                 <Input {...control} bind:value={permissionName} type="text" />
             {/snippet}
-        </Field>
-        <Field label="Description">
+        </FormField>
+        <FormField label="Description">
             {#snippet children(control)}
                 <Textarea
                     {...control}
@@ -693,7 +694,7 @@
                     rows={2}
                 ></Textarea>
             {/snippet}
-        </Field>
+        </FormField>
         {#if permissionCreateError}
             <Alert tone="danger">{permissionCreateError}</Alert>
         {/if}

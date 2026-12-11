@@ -1,10 +1,9 @@
 <script lang="ts">
 import { Lock } from "@lucide/svelte";
-import { Alert, Button } from "@ofsdk/ui";;
+import { Alert, Button, Card } from "@ofsdk/ui";
 
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
-
 
 let error = $state("");
 let notice = $state("");
@@ -12,7 +11,6 @@ let busy = $state(false);
 let session = 0;
 
 let vaultData = $derived(vaultStateModule.vaultData);
-
 
 async function downloadBackup() {
 	if (!vaultData || busy) return;
@@ -44,21 +42,39 @@ async function downloadBackup() {
 
 <svelte:head><title>Settings | Password Manager</title></svelte:head>
 
-<div class="flex min-h-0 grow items-start justify-center overflow-auto p-6">
-	<div class="space-y-6 max-w-3xl">
-		{#if error}<Alert tone="danger">{error}</Alert>{/if}
-		{#if notice}<p role="status">{notice}</p>{/if}
-		{#if vaultData}
-		            <LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
-		            <div class="flex gap-2">
-		                <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => void downloadBackup()}>{busy ? "Preparing backup…" : "Download encrypted backup"}</Button>
-		            </div>
-		            <div class="pt-4 border-t border-line">
-		                <Button variant="danger" size="md" class="flex items-center gap-2" type="button" onclick={() => void vaultStateModule.lockVault()}>
-		                    <Lock class="w-4 h-4" />
-		                    Lock vault
-		                </Button>
-		            </div>
-		        {/if}
-	</div>
+<div class="flex min-h-0 grow items-start justify-center overflow-auto p-4 sm:p-6">
+	{#if vaultData}
+		<div class="w-full min-w-0 max-w-3xl">
+			<Card title="Settings" description="Vault lock and backup options for this device.">
+				<div class="flex flex-col gap-6">
+					{#if error}<Alert tone="danger">{error}</Alert>{/if}
+					{#if notice}<Alert tone="success">{notice}</Alert>{/if}
+
+					<section class="flex flex-col gap-4">
+						<h2 class="text-sm font-semibold">Automatic lock</h2>
+						<LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
+					</section>
+
+					<section class="flex flex-col gap-2 border-t border-border pt-6">
+						<h2 class="text-sm font-semibold">Encrypted backup</h2>
+						<p class="text-sm text-muted-foreground">Download an encrypted copy of this vault. Opening it requires your master password.</p>
+						<div>
+							<Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => void downloadBackup()}>{busy ? "Preparing backup…" : "Download encrypted backup"}</Button>
+						</div>
+					</section>
+
+					<section class="flex flex-col gap-2 border-t border-border pt-6">
+						<h2 class="text-sm font-semibold">Session</h2>
+						<p class="text-sm text-muted-foreground">Lock the vault now. You will need your master password to unlock it again.</p>
+						<div>
+							<Button variant="danger" size="md" class="flex items-center gap-2" type="button" onclick={() => void vaultStateModule.lockVault()}>
+								<Lock class="h-4 w-4" />
+								Lock vault
+							</Button>
+						</div>
+					</section>
+				</div>
+			</Card>
+		</div>
+	{/if}
 </div>
