@@ -1,12 +1,14 @@
-# Peer signaling
+# Signaling server
 
-This standalone process provides transient Room presence and addressed setup messages. It does not use an account service, Installation, database, or SDK. It does not verify metadata, approve peers, relay application data, or manage WebRTC state. Deployment starts with empty Rooms; restart drops all connections and creates no persisted data. The v1 endpoint is new and replaces no prior API or data format.
+This standalone process provides transient Room presence and addressed setup messages. It does not use an account service, Installation, database, or SDK. It does not verify metadata, approve peers, relay application data, or manage WebRTC state. Deployment starts with empty Rooms; restart drops all connections and creates no persisted data.
+
+`signaling-server` owns the WebSocket endpoint and connection lifecycle. `signaling-service` owns in-memory Room state, rosters, and message routing.
 
 ## Deploy
 
 ```sh
-cargo build --locked --release -p peer-signaling
-SIGNAL_BIND=127.0.0.1:8080 ./target/release/peer-signaling
+cargo build --locked --release -p signaling-server
+SIGNAL_BIND=127.0.0.1:8080 ./target/release/signaling-server
 ```
 
 Run one instance. The process serves plain HTTP on loopback by default. Terminate TLS at a trusted reverse proxy and expose only `wss://signal.example.com/v1/ws`. For example, with Caddy on the same host:

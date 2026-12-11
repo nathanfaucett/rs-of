@@ -30,7 +30,7 @@ struct Server(
 
 impl Server {
     fn start(settings: &[(&str, &str)]) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_peer-signaling"))
+        let child = Command::new(env!("CARGO_BIN_EXE_signaling-server"))
             .env_clear()
             .env("SIGNAL_BIND", "127.0.0.1:0")
             .envs(settings.iter().copied())

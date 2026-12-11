@@ -25,7 +25,7 @@ To add a Device to an existing Installation, use the [Device API](openapi/device
 
 ## Standalone peer signaling
 
-The [peer signaling server](services/peer-signaling/README.md) provides transient Room presence and addressed setup messages over WebSocket. It runs separately from the Installation services.
+The [signaling server](services/signaling-server/README.md) provides transient Room presence and addressed setup messages over WebSocket. It runs separately from the Installation services.
 
 ## Local backend
 
