@@ -57,6 +57,13 @@ pub struct EnsureDatabaseParams {
     pub ensure_database_request: models::EnsureDatabaseRequest,
 }
 
+/// struct for passing parameters to the method [`ensure_file_system_by_name`]
+#[derive(Clone, Debug)]
+pub struct EnsureFileSystemByNameParams {
+    /// A non-empty name is required. Matching is exact and case-sensitive.
+    pub create_resource_request: models::CreateResourceRequest,
+}
+
 /// struct for passing parameters to the method [`get_database`]
 #[derive(Clone, Debug)]
 pub struct GetDatabaseParams {
@@ -92,6 +99,26 @@ pub struct ListStorageInventoryParams {
     pub application_id: String,
     pub offset: Option<i32>,
     pub limit: Option<i32>,
+}
+
+/// struct for passing parameters to the method [`upgrade_file_system_sync`]
+#[derive(Clone, Debug)]
+pub struct UpgradeFileSystemSyncParams {
+    /// Filesystem ID in the verified User/Application namespace
+    pub filesystem_id: String,
+    /// websocket
+    pub upgrade: String,
+    /// Upgrade
+    pub connection: String,
+    pub sec_web_socket_key: String,
+    /// 13
+    pub sec_web_socket_version: String,
+    /// User access token
+    pub access_token: String,
+    /// metadata, upload, or download
+    pub mode: String,
+    /// Relative file path; required for upload and download, absent for metadata
+    pub path: Option<String>,
 }
 
 /// struct for typed errors of method [`create_database`]
@@ -169,6 +196,18 @@ pub enum EnsureDatabaseError {
     Status413(models::DatabaseFailure),
     Status422(models::DatabaseFailure),
     Status503(models::DatabaseFailure),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`ensure_file_system_by_name`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EnsureFileSystemByNameError {
+    Status400(),
+    Status401(),
+    Status403(),
+    Status409(),
+    Status503(),
     UnknownValue(serde_json::Value),
 }
 
@@ -254,6 +293,18 @@ pub enum ListStorageInventoryError {
     Status400(),
     Status401(),
     Status403(),
+    Status503(),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`upgrade_file_system_sync`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UpgradeFileSystemSyncError {
+    Status400(),
+    Status401(),
+    Status403(),
+    Status404(),
     Status503(),
     UnknownValue(serde_json::Value),
 }
@@ -594,6 +645,59 @@ pub async fn ensure_database(
         }
     } else {
         let entity: Option<EnsureDatabaseError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent {
+            status,
+            content,
+            entity,
+        }))
+    }
+}
+
+/// # Errors
+/// Returns an error when the request or response cannot be processed.
+pub async fn ensure_file_system_by_name(
+    configuration: &configuration::Configuration,
+    params: EnsureFileSystemByNameParams,
+) -> Result<models::FileSystemResourceResponse, Error<EnsureFileSystemByNameError>> {
+    let uri_str = format!("{}/filesystems/by-name", configuration.base_path);
+    let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    }
+    req_builder = req_builder.json(&params.create_resource_request);
+
+    let req = req_builder.build()?;
+    configuration::check_request(&req, configuration.request_limit)?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
+
+    if status.as_u16() == 200 {
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => Err(Error::from(serde_json::Error::custom(
+                "Received `text/plain` content type response that cannot be converted to `models::FileSystemResourceResponse`",
+            ))),
+            ContentType::Unsupported(unknown_type) => {
+                Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::FileSystemResourceResponse`"
+                ))))
+            }
+        }
+    } else {
+        let entity: Option<EnsureFileSystemByNameError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,
@@ -1028,6 +1132,66 @@ pub async fn list_storage_inventory(
         }
     } else {
         let entity: Option<ListStorageInventoryError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent {
+            status,
+            content,
+            entity,
+        }))
+    }
+}
+
+/// One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. Generated HTTP clients do not implement the exchange.
+/// # Errors
+/// Returns an error when the request or response cannot be processed.
+/// Builds the WebSocket upgrade request without executing it.
+///
+/// # Errors
+/// Returns an error when the request cannot be constructed or exceeds its configured limit.
+pub fn upgrade_file_system_sync_request(
+    configuration: &configuration::Configuration,
+    params: UpgradeFileSystemSyncParams,
+) -> Result<reqwest::Request, Error<UpgradeFileSystemSyncError>> {
+    let uri_str = format!(
+        "{}/filesystems/{filesystem_id}/sync",
+        configuration.base_path,
+        filesystem_id = crate::apis::urlencode(params.filesystem_id)
+    );
+    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
+
+    req_builder = req_builder.query(&[("access_token", params.access_token.as_str())]);
+    req_builder = req_builder.query(&[("mode", params.mode.as_str())]);
+    if let Some(ref param_value) = params.path {
+        req_builder = req_builder.query(&[("path", param_value.as_str())]);
+    }
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    req_builder = req_builder.header("Upgrade", params.upgrade);
+    req_builder = req_builder.header("Connection", params.connection);
+    req_builder = req_builder.header("Sec-WebSocket-Key", params.sec_web_socket_key);
+    req_builder = req_builder.header("Sec-WebSocket-Version", params.sec_web_socket_version);
+
+    let req = req_builder.build()?;
+    configuration::check_request(&req, configuration.request_limit)?;
+    Ok(req)
+}
+
+/// # Errors
+/// Returns an error when the upgrade request or response cannot be processed.
+pub async fn upgrade_file_system_sync(
+    configuration: &configuration::Configuration,
+    params: UpgradeFileSystemSyncParams,
+) -> Result<reqwest::Response, Error<UpgradeFileSystemSyncError>> {
+    let req = upgrade_file_system_sync_request(configuration, params)?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+
+    if status == reqwest::StatusCode::SWITCHING_PROTOCOLS {
+        Ok(resp)
+    } else {
+        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
+        let entity: Option<UpgradeFileSystemSyncError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,

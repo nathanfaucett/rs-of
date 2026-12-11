@@ -46,6 +46,14 @@ Publication and cancellation receipts are Resource-local opaque SQL storage, not
 
 The generated Rust Storage API client contains the HTTP APIs and models. TypeScript packages contain a raw WebSocket session and SQL owner adapter code. Their presence does not qualify every browser application flow.
 
+### WebSocket filesystem synchronization
+
+A connection exchanges metadata or transfers one revision at one path with the exact filesystem Replica in the verified User/Application namespace. All three modes require a User access token with both `read` and `write` for audience and resource `storage:filesystems`. Storage rechecks authorization and Replica availability during the exchange. It uses cached service credentials for rechecks and does not use Device approval, Selection, or provider claims to grant access.
+
+The binary messages are the existing `offs` ordered frames. Each frame is limited to 1 MiB. Admission has a 15-second deadline and the exchange has a 120-second deadline; an owner mutation that already passed admission can finish. Storage sends a binary `0` byte after metadata import or upload publication. Upload can acknowledge immediately if the expected revision is already local. Downloads complete only after the client sends binary `0` after publishing the revision. Neither upgrade nor file-session close alone confirms publication. Failed or unacknowledged exchanges do not report success.
+
+No migration is needed: this adapter uses the existing filesystem catalog, persistence, and owner protocols. Use the [Storage OpenAPI document](../../../openapi/storage.json) for the upgrade and ensure contracts.
+
 ## Target boundaries
 
 In the accepted target, an Installation Device may hold authorized replicas for multiple Users and Applications. Resource Selection is desired Device replication state; Storage still enforces each Resource's `(User subject, Application)` namespace. Device revocation does not transfer Resource ownership or remotely erase copies.

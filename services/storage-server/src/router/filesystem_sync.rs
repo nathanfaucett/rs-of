@@ -1,0 +1,320 @@
+use std::{sync::Arc, time::Duration};
+
+use axum::{
+    extract::{
+        Path, Query, State,
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code},
+    },
+    http::StatusCode,
+    response::Response,
+};
+use file_system::{
+    Error, FileFuture, FileSystem, FileSystemId, MAX_FILESYSTEM_SYNC_FRAME_SIZE, OperationControl,
+    OrderedFrames, RemoteOperation, exchange_ordered_metadata, fetch_ordered_file,
+    serve_ordered_file,
+};
+use iroh::EndpointId;
+use serde::Deserialize;
+use tokio::{
+    sync::Mutex,
+    time::{Instant, sleep_until, timeout, timeout_at},
+};
+
+use storage_service::scoped_file_system::ScopedFileSystemRuntime;
+
+use crate::idp_client::IdpClient;
+
+use super::{
+    resources::{ResourceState, StorageNamespace, namespace},
+    storage_authorization::{StorageAuthorizationError, inspect_storage_token_read_only},
+};
+
+const RESOURCE: &str = "storage:filesystems";
+const ADMISSION_TIMEOUT: Duration = Duration::from_secs(15);
+const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
+const DONE: [u8; 1] = [0];
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Metadata,
+    Upload,
+    Download,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncQuery {
+    access_token: String,
+    mode: Mode,
+    path: Option<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/storage/filesystems/{filesystem_id}/sync",
+    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. Generated HTTP clients do not implement the exchange.",
+    params(
+        ("filesystem_id" = String, Path, description = "Filesystem ID in the verified User/Application namespace"),
+        ("Upgrade" = String, Header, description = "websocket"),
+        ("Connection" = String, Header, description = "Upgrade"),
+        ("Sec-WebSocket-Key" = String, Header),
+        ("Sec-WebSocket-Version" = String, Header, description = "13"),
+        ("access_token" = String, Query, description = "User access token"),
+        ("mode" = String, Query, description = "metadata, upload, or download"),
+        ("path" = Option<String>, Query, description = "Relative file path; required for upload and download, absent for metadata")
+    ),
+    responses(
+        (status = 101, description = "WebSocket connection upgraded"),
+        (status = 400, description = "Invalid filesystem ID, query, or upgrade request"),
+        (status = 401, description = "Invalid storage authorization"),
+        (status = 403, description = "Token does not permit both reads and writes"),
+        (status = 404, description = "No live filesystem in this namespace"),
+        (status = 503, description = "Filesystem Replica, catalog, or IdP unavailable")
+    ),
+    tag = "resources"
+)]
+pub async fn upgrade_file_system_sync(
+    State(state): State<ResourceState>,
+    Path(id): Path<String>,
+    Query(SyncQuery {
+        access_token,
+        mode,
+        path,
+    }): Query<SyncQuery>,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, StatusCode> {
+    match (mode, path.as_deref()) {
+        (Mode::Metadata, None) => {}
+        (Mode::Upload | Mode::Download, Some(path)) if !path.is_empty() => {}
+        _ => return Err(StatusCode::BAD_REQUEST),
+    }
+    let id = FileSystemId::parse(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let idp = state
+        .router
+        .idp_client
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let file_systems = state.file_systems.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let (access, fs) = timeout(ADMISSION_TIMEOUT, async {
+        let scope = authorize(&idp, &access_token, true).await?;
+        let access = Access {
+            idp,
+            token: access_token,
+            scope,
+            id,
+            file_systems,
+        };
+        access.check_resource().await?;
+        let fs = access
+            .file_systems
+            .open_resource(&access.scope, id)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        Ok::<_, StatusCode>((Arc::new(access), fs))
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+    Ok(upgrade
+        .max_message_size(MAX_FILESYSTEM_SYNC_FRAME_SIZE)
+        .max_frame_size(MAX_FILESYSTEM_SYNC_FRAME_SIZE)
+        .write_buffer_size(0)
+        .max_write_buffer_size(2 * MAX_FILESYSTEM_SYNC_FRAME_SIZE)
+        .on_upgrade(move |socket| serve(socket, access, fs, mode, path)))
+}
+
+async fn authorize(
+    idp: &IdpClient,
+    token: &str,
+    renew: bool,
+) -> Result<StorageNamespace, StatusCode> {
+    let auth = inspect_storage_token_read_only(idp, token, renew)
+        .await
+        .map_err(|error| match error {
+            StorageAuthorizationError::InvalidToken => StatusCode::UNAUTHORIZED,
+            StorageAuthorizationError::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+        })?;
+    let (scope, read, write) = namespace(auth, RESOURCE)?;
+    if !read || !write {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(scope)
+}
+
+struct Access {
+    idp: IdpClient,
+    token: String,
+    scope: StorageNamespace,
+    id: FileSystemId,
+    file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
+}
+
+impl Access {
+    async fn check_resource(&self) -> Result<(), StatusCode> {
+        if !self
+            .file_systems
+            .list_registered_resources(&self.scope)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .iter()
+            .any(|resource| resource.id == self.id)
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        self.file_systems
+            .require_local_copy(&self.scope, self.id)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    }
+
+    async fn recheck(&self) -> Result<(), Error> {
+        let scope = authorize(&self.idp, &self.token, false)
+            .await
+            .map_err(|_| Error::PermissionDenied)?;
+        if scope != self.scope {
+            return Err(Error::PermissionDenied);
+        }
+        self.check_resource()
+            .await
+            .map_err(|_| Error::PermissionDenied)
+    }
+}
+
+#[derive(Clone)]
+struct SocketFrames {
+    socket: Arc<Mutex<WebSocket>>,
+    access: Arc<Access>,
+    deadline: Instant,
+}
+
+impl OrderedFrames for SocketFrames {
+    async fn send(&self, frame: Vec<u8>) -> Result<(), Error> {
+        self.check()?;
+        timeout_at(self.deadline, async {
+            self.access.recheck().await?;
+            self.check()?;
+            self.socket
+                .lock()
+                .await
+                .send(Message::Binary(frame.into()))
+                .await
+                .map_err(|_| Error::Offline)
+        })
+        .await
+        .map_err(|_| Error::Cancelled)?
+    }
+
+    async fn receive(&self) -> Result<Vec<u8>, Error> {
+        self.check()?;
+        timeout_at(self.deadline, async {
+            loop {
+                match self.socket.lock().await.recv().await {
+                    Some(Ok(Message::Binary(frame))) => {
+                        self.access.recheck().await?;
+                        return Ok(frame.to_vec());
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    _ => return Err(Error::Offline),
+                }
+            }
+        })
+        .await
+        .map_err(|_| Error::Cancelled)?
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if Instant::now() >= self.deadline {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+async fn serve(
+    socket: WebSocket,
+    access: Arc<Access>,
+    fs: Arc<FileSystem<EndpointId>>,
+    mode: Mode,
+    path: Option<String>,
+) {
+    // This alias identifies the connection to offs, not a Device or an advertised provider.
+    let peer = EndpointId::from_bytes(&[0; 32]).expect("valid browser connection alias");
+    let deadline = Instant::now() + SYNC_TIMEOUT;
+    let frames = SocketFrames {
+        socket: Arc::new(Mutex::new(socket)),
+        access,
+        deadline,
+    };
+    let control = OperationControl::new({
+        let access = Arc::clone(&frames.access);
+        move |_, operation| {
+            let access = Arc::clone(&access);
+            Box::pin(async move {
+                matches!(
+                    (mode, operation),
+                    (
+                        Mode::Metadata,
+                        RemoteOperation::ImportSnapshots | RemoteOperation::ExportSnapshots
+                    ) | (Mode::Upload, RemoteOperation::PublishContent { .. })
+                        | (Mode::Download, RemoteOperation::Session { .. })
+                ) && access.recheck().await.is_ok()
+            })
+        }
+    });
+    let exchange = async {
+        timeout_at(deadline, frames.access.recheck())
+            .await
+            .map_err(|_| Error::Cancelled)??;
+        let operation: FileFuture<'_, Result<(), Error>> = match (mode, path.as_deref()) {
+            (Mode::Metadata, None) => Box::pin(exchange_ordered_metadata(
+                &fs,
+                peer,
+                frames.clone(),
+                control.clone(),
+            )),
+            (Mode::Upload, Some(path)) => Box::pin(fetch_ordered_file(
+                &fs,
+                path,
+                peer,
+                frames.clone(),
+                control.clone(),
+            )),
+            (Mode::Download, Some(path)) => Box::pin(serve_ordered_file(
+                &fs,
+                path,
+                peer,
+                frames.clone(),
+                control.clone(),
+            )),
+            _ => return Err(Error::InvalidPath),
+        };
+        operation.await?;
+        match mode {
+            Mode::Metadata | Mode::Upload => frames.send(DONE.to_vec()).await?,
+            Mode::Download => {
+                if frames.receive().await? != DONE {
+                    return Err(Error::InvalidSyncFrame(
+                        "expected download acknowledgement".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    };
+    tokio::pin!(exchange);
+    tokio::select! {
+        biased;
+        () = sleep_until(deadline) => {
+            control.cancel();
+            // An owner mutation that already passed admission must be allowed to finish.
+            let _ = exchange.await;
+        }
+        result = &mut exchange => {
+            if result.is_ok() {
+                let _ = timeout_at(deadline, async {
+                    frames.socket.lock().await.send(Message::Close(Some(CloseFrame {
+                        code: close_code::NORMAL, reason: "".into(),
+                    }))).await
+                }).await;
+            }
+        }
+    }
+}

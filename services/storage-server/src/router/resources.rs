@@ -12,7 +12,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use file_system::resource::FileSystemId;
 use file_system::resource::FileSystemResource;
@@ -180,6 +180,7 @@ pub fn resource_router(
             "/storage/filesystems",
             post(create_file_system).get(list_file_systems),
         )
+        .route("/storage/filesystems/by-name", put(ensure_file_system_by_name))
         .route(
             "/storage/filesystems/{filesystem_id}",
             get(get_file_system).delete(delete_file_system),
@@ -188,6 +189,10 @@ pub fn resource_router(
             "/storage/filesystems/{filesystem_id}/residency",
             get(super::residency::get_file_system_residency)
                 .put(super::residency::put_file_system_residency),
+        )
+        .route(
+            "/storage/filesystems/{filesystem_id}/sync",
+            get(super::filesystem_sync::upgrade_file_system_sync),
         )
         .with_state(state.clone());
     if let (Some(idp_client), Some(file_systems)) = (state.router.idp_client, state.file_systems) {
@@ -681,6 +686,48 @@ pub async fn create_file_system(
         })?;
     authorize_response(&state, &headers, &scope, "storage:filesystems", true).await?;
     Ok((StatusCode::CREATED, Json(file_system_response(resource))))
+}
+
+#[utoipa::path(
+    put,
+    path = "/storage/filesystems/by-name",
+    request_body(content = CreateResourceRequest, description = "A non-empty name is required. Matching is exact and case-sensitive."),
+    responses(
+        (status = 200, description = "Created or reopened filesystem resource", body = FileSystemResourceResponse),
+        (status = 400, description = "Missing or empty filesystem name"),
+        (status = 401, description = "Invalid storage authorization"),
+        (status = 403, description = "Token does not permit writes"),
+        (status = 409, description = "More than one live filesystem has this name"),
+        (status = 503, description = "Storage runtime, catalog, or IdP unavailable")
+    ),
+    security(("authorization" = [])),
+    tag = "resources"
+)]
+pub async fn ensure_file_system_by_name(
+    State(state): State<ResourceState>,
+    headers: HeaderMap,
+    Json(request): Json<CreateResourceRequest>,
+) -> Result<Json<FileSystemResourceResponse>, StatusCode> {
+    let resource = "storage:filesystems";
+    let (scope, _, can_write) =
+        namespace(authorization(&state, &headers, resource).await?, resource)?;
+    if !can_write {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let name = request.name.ok_or(StatusCode::BAD_REQUEST)?;
+    let filesystem = state
+        .file_systems
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+        .ensure_resource_by_name(&scope, name)
+        .await
+        .map_err(|error| match error.kind() {
+            ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
+            ErrorKind::AlreadyExists => StatusCode::CONFLICT,
+            _ => StatusCode::SERVICE_UNAVAILABLE,
+        })?;
+    authorize_response(&state, &headers, &scope, resource, true).await?;
+    Ok(Json(file_system_response(filesystem)))
 }
 
 #[utoipa::path(

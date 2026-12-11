@@ -103,6 +103,13 @@ export interface EnsureDatabaseOperationRequest {
     ensureDatabaseRequest: EnsureDatabaseRequest;
 }
 
+export interface EnsureFileSystemByNameRequest {
+    /**
+     * 
+     */
+    createResourceRequest: CreateResourceRequest;
+}
+
 export interface GetDatabaseRequest {
     /**
      * Database resource ID
@@ -148,6 +155,41 @@ export interface ListStorageInventoryRequest {
      * 
      */
     limit?: number;
+}
+
+export interface UpgradeFileSystemSyncRequest {
+    /**
+     * Filesystem ID in the verified User/Application namespace
+     */
+    filesystemId: string;
+    /**
+     * websocket
+     */
+    upgrade: string;
+    /**
+     * Upgrade
+     */
+    connection: string;
+    /**
+     * 
+     */
+    secWebSocketKey: string;
+    /**
+     * 13
+     */
+    secWebSocketVersion: string;
+    /**
+     * User access token
+     */
+    accessToken: string;
+    /**
+     * metadata, upload, or download
+     */
+    mode: string;
+    /**
+     * Relative file path; required for upload and download, absent for metadata
+     */
+    path?: string;
 }
 
 /**
@@ -306,6 +348,27 @@ export interface ResourcesApiInterface {
      * Ensures a database exists, creating it if necessary.
      */
     ensureDatabase(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseResource>;
+
+    /**
+     * Creates request options for ensureFileSystemByName without sending the request
+     * @param {CreateResourceRequest} createResourceRequest A non-empty name is required. Matching is exact and case-sensitive.
+     * @throws {RequiredError}
+     * @memberof ResourcesApiInterface
+     */
+    ensureFileSystemByNameRequestOpts(requestParameters: EnsureFileSystemByNameRequest): Promise<runtime.RequestOpts>;
+
+    /**
+     * 
+     * @param {CreateResourceRequest} createResourceRequest A non-empty name is required. Matching is exact and case-sensitive.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ResourcesApiInterface
+     */
+    ensureFileSystemByNameRaw(requestParameters: EnsureFileSystemByNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<FileSystemResourceResponse>>;
+
+    /**
+     */
+    ensureFileSystemByName(requestParameters: EnsureFileSystemByNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<FileSystemResourceResponse>;
 
     /**
      * Creates request options for getDatabase without sending the request
@@ -474,6 +537,42 @@ export interface ResourcesApiInterface {
     /**
      */
     listStorageInventory(requestParameters: ListStorageInventoryRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<StorageInventoryResponse>;
+
+    /**
+     * Creates request options for upgradeFileSystemSync without sending the request
+     * @param {string} filesystemId Filesystem ID in the verified User/Application namespace
+     * @param {string} upgrade websocket
+     * @param {string} connection Upgrade
+     * @param {string} secWebSocketKey 
+     * @param {string} secWebSocketVersion 13
+     * @param {string} accessToken User access token
+     * @param {string} mode metadata, upload, or download
+     * @param {string} [path] Relative file path; required for upload and download, absent for metadata
+     * @throws {RequiredError}
+     * @memberof ResourcesApiInterface
+     */
+    upgradeFileSystemSyncRequestOpts(requestParameters: UpgradeFileSystemSyncRequest): Promise<runtime.RequestOpts>;
+
+    /**
+     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. Generated HTTP clients do not implement the exchange.
+     * @param {string} filesystemId Filesystem ID in the verified User/Application namespace
+     * @param {string} upgrade websocket
+     * @param {string} connection Upgrade
+     * @param {string} secWebSocketKey 
+     * @param {string} secWebSocketVersion 13
+     * @param {string} accessToken User access token
+     * @param {string} mode metadata, upload, or download
+     * @param {string} [path] Relative file path; required for upload and download, absent for metadata
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ResourcesApiInterface
+     */
+    upgradeFileSystemSyncRaw(requestParameters: UpgradeFileSystemSyncRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+
+    /**
+     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. Generated HTTP clients do not implement the exchange.
+     */
+    upgradeFileSystemSync(requestParameters: UpgradeFileSystemSyncRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
 }
 
@@ -845,6 +944,59 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
      */
     async ensureDatabase(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseResource> {
         const response = await this.ensureDatabaseRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Creates request options for ensureFileSystemByName without sending the request
+     */
+    async ensureFileSystemByNameRequestOpts(requestParameters: EnsureFileSystemByNameRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['createResourceRequest'] == null) {
+            throw new runtime.RequiredError(
+                'createResourceRequest',
+                'Required parameter "createResourceRequest" was null or undefined when calling ensureFileSystemByName().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("authorization", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/filesystems/by-name`;
+
+        return {
+            path: urlPath,
+            method: 'PUT',
+            headers: headerParameters,
+            query: queryParameters,
+            body: CreateResourceRequestToJSON(requestParameters['createResourceRequest']),
+        };
+    }
+
+    /**
+     */
+    async ensureFileSystemByNameRaw(requestParameters: EnsureFileSystemByNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<FileSystemResourceResponse>> {
+        const requestOptions = await this.ensureFileSystemByNameRequestOpts(requestParameters);
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => FileSystemResourceResponseFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async ensureFileSystemByName(requestParameters: EnsureFileSystemByNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<FileSystemResourceResponse> {
+        const response = await this.ensureFileSystemByNameRaw(requestParameters, initOverrides);
         return await response.value();
     }
 
@@ -1255,6 +1407,120 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
     async listStorageInventory(requestParameters: ListStorageInventoryRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<StorageInventoryResponse> {
         const response = await this.listStorageInventoryRaw(requestParameters, initOverrides);
         return await response.value();
+    }
+
+    /**
+     * Creates request options for upgradeFileSystemSync without sending the request
+     */
+    async upgradeFileSystemSyncRequestOpts(requestParameters: UpgradeFileSystemSyncRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['filesystemId'] == null) {
+            throw new runtime.RequiredError(
+                'filesystemId',
+                'Required parameter "filesystemId" was null or undefined when calling upgradeFileSystemSync().'
+            );
+        }
+
+        if (requestParameters['upgrade'] == null) {
+            throw new runtime.RequiredError(
+                'upgrade',
+                'Required parameter "upgrade" was null or undefined when calling upgradeFileSystemSync().'
+            );
+        }
+
+        if (requestParameters['connection'] == null) {
+            throw new runtime.RequiredError(
+                'connection',
+                'Required parameter "connection" was null or undefined when calling upgradeFileSystemSync().'
+            );
+        }
+
+        if (requestParameters['secWebSocketKey'] == null) {
+            throw new runtime.RequiredError(
+                'secWebSocketKey',
+                'Required parameter "secWebSocketKey" was null or undefined when calling upgradeFileSystemSync().'
+            );
+        }
+
+        if (requestParameters['secWebSocketVersion'] == null) {
+            throw new runtime.RequiredError(
+                'secWebSocketVersion',
+                'Required parameter "secWebSocketVersion" was null or undefined when calling upgradeFileSystemSync().'
+            );
+        }
+
+        if (requestParameters['accessToken'] == null) {
+            throw new runtime.RequiredError(
+                'accessToken',
+                'Required parameter "accessToken" was null or undefined when calling upgradeFileSystemSync().'
+            );
+        }
+
+        if (requestParameters['mode'] == null) {
+            throw new runtime.RequiredError(
+                'mode',
+                'Required parameter "mode" was null or undefined when calling upgradeFileSystemSync().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        if (requestParameters['accessToken'] != null) {
+            queryParameters['access_token'] = requestParameters['accessToken'];
+        }
+
+        if (requestParameters['mode'] != null) {
+            queryParameters['mode'] = requestParameters['mode'];
+        }
+
+        if (requestParameters['path'] != null) {
+            queryParameters['path'] = requestParameters['path'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (requestParameters['upgrade'] != null) {
+            headerParameters['Upgrade'] = String(requestParameters['upgrade']);
+        }
+
+        if (requestParameters['connection'] != null) {
+            headerParameters['Connection'] = String(requestParameters['connection']);
+        }
+
+        if (requestParameters['secWebSocketKey'] != null) {
+            headerParameters['Sec-WebSocket-Key'] = String(requestParameters['secWebSocketKey']);
+        }
+
+        if (requestParameters['secWebSocketVersion'] != null) {
+            headerParameters['Sec-WebSocket-Version'] = String(requestParameters['secWebSocketVersion']);
+        }
+
+
+        let urlPath = `/filesystems/{filesystem_id}/sync`;
+        urlPath = urlPath.replace('{filesystem_id}', encodeURIComponent(String(requestParameters['filesystemId'])));
+
+        return {
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        };
+    }
+
+    /**
+     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. Generated HTTP clients do not implement the exchange.
+     */
+    async upgradeFileSystemSyncRaw(requestParameters: UpgradeFileSystemSyncRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        const requestOptions = await this.upgradeFileSystemSyncRequestOpts(requestParameters);
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.VoidApiResponse(response);
+    }
+
+    /**
+     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. Generated HTTP clients do not implement the exchange.
+     */
+    async upgradeFileSystemSync(requestParameters: UpgradeFileSystemSyncRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.upgradeFileSystemSyncRaw(requestParameters, initOverrides);
     }
 
 }

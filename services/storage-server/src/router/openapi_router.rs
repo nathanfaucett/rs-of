@@ -5,15 +5,16 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::RouterState;
 
+use super::filesystem_sync::__path_upgrade_file_system_sync;
 use super::openapi::{__path_openapi_json, openapi_json};
 use super::residency::{__path_get_file_system_residency, __path_put_file_system_residency};
 use super::resources::kv::{__path_create_kv, __path_delete_kv, __path_get_kv, __path_list_kv};
 use super::resources::sql::__path_execute_sql;
 use super::resources::{
     __path_create_database, __path_create_file_system, __path_delete_database,
-    __path_delete_file_system, __path_ensure_database, __path_get_database,
-    __path_get_database_by_creation_key, __path_get_file_system, __path_list_databases,
-    __path_list_file_systems, __path_list_storage_inventory,
+    __path_delete_file_system, __path_ensure_database, __path_ensure_file_system_by_name,
+    __path_get_database, __path_get_database_by_creation_key, __path_get_file_system,
+    __path_list_databases, __path_list_file_systems, __path_list_storage_inventory,
 };
 use super::routes::health::{__path_health, health};
 use super::routes::version::{__path_version, version};
@@ -44,11 +45,13 @@ use of_model::server::storage::resources::{
         get_kv,
         delete_kv,
         create_file_system,
+        ensure_file_system_by_name,
         list_file_systems,
         get_file_system,
         delete_file_system,
         get_file_system_residency,
         put_file_system_residency,
+        upgrade_file_system_sync,
         upgrade_socket
     ),
     components(schemas(
@@ -224,8 +227,10 @@ mod tests {
             "/storage/kv",
             "/storage/kv/{id}",
             "/storage/filesystems",
+            "/storage/filesystems/by-name",
             "/storage/filesystems/{filesystem_id}",
             "/storage/filesystems/{filesystem_id}/residency",
+            "/storage/filesystems/{filesystem_id}/sync",
             "/storage",
         ] {
             assert!(document.paths.paths.contains_key(path), "missing {path}");
