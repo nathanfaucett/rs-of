@@ -62,6 +62,7 @@ members = [
     "services/storage-server",
     "services/storage-service",
     "services/unified-server",
+    "services/peer-signaling",
     "services/tauri-plugin-fetch-api",
     # "apps/app/src-tauri",  # Tauri app with independent setup - build separately
     "db/btree",

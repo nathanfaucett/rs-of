@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately after triage).
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
-**Work status:** draft
+**Work status:** in progress
 
 - [ ] The public WebSocket interface joins a Room, assigns a connection ID, and provides the roster and join/leave updates. Disconnect or heartbeat timeout removes the connection; reconnect gets a fresh ID.
 - [ ] A client can send the same kind of addressed message for a public-key introduction or an SDP exchange. The server supplies the sender ID, forwards the payload unchanged, and does not deliver outside the Room.

@@ -1,0 +1,358 @@
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread::{JoinHandle, spawn};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Error, Message},
+};
+
+const ROOM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const WAIT: Duration = Duration::from_secs(5);
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct Server(
+    Child,
+    String,
+    Option<JoinHandle<String>>,
+    Option<JoinHandle<String>>,
+);
+
+impl Server {
+    fn start(settings: &[(&str, &str)]) -> Self {
+        let child = Command::new(env!("CARGO_BIN_EXE_peer-signaling"))
+            .env_clear()
+            .env("SIGNAL_BIND", "127.0.0.1:0")
+            .envs(settings.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start signaling process");
+        let mut server = Self(child, String::new(), None, None);
+        let stdout = server.0.stdout.take().expect("capture stdout");
+        let (tx, rx) = mpsc::channel();
+        server.2 = Some(spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read startup line");
+            let _ = tx.send(line.clone());
+            reader.read_to_string(&mut line).expect("read stdout");
+            line
+        }));
+        let mut stderr = server.0.stderr.take().expect("capture stderr");
+        server.3 = Some(spawn(move || {
+            let mut text = String::new();
+            stderr.read_to_string(&mut text).expect("read stderr");
+            text
+        }));
+        let line = rx.recv_timeout(WAIT).expect("process reports listener");
+        let address = line
+            .trim()
+            .strip_prefix("listening on ")
+            .expect("listener address");
+        server.1 = format!("ws://{address}/v1/ws");
+        server
+    }
+
+    fn logs(mut self) -> String {
+        let _ = self.0.kill();
+        self.0.wait().expect("reap server");
+        [self.2.take(), self.3.take()]
+            .into_iter()
+            .flatten()
+            .map(|reader| reader.join().expect("read logs"))
+            .collect()
+    }
+
+    async fn connect(&self) -> Socket {
+        timeout(WAIT, connect_async(&self.1))
+            .await
+            .expect("upgrade deadline")
+            .expect("upgrade")
+            .0
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+async fn send(socket: &mut Socket, value: Value) {
+    socket
+        .send(Message::Text(value.to_string().into()))
+        .await
+        .expect("send JSON");
+}
+
+async fn receive(socket: &mut Socket) -> Value {
+    timeout(WAIT, async {
+        loop {
+            match socket
+                .next()
+                .await
+                .expect("server frame")
+                .expect("valid frame")
+            {
+                Message::Text(text) => return serde_json::from_str(&text).expect("server JSON"),
+                Message::Ping(_) => socket.flush().await.expect("flush pong"),
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("receive deadline")
+}
+
+async fn join(socket: &mut Socket, room: &str, metadata: Value) -> Value {
+    send(
+        socket,
+        json!({"type":"join","room":room,"metadata":metadata}),
+    )
+    .await;
+    receive(socket).await
+}
+
+#[tokio::test]
+async fn room_roster_and_addressed_messages() {
+    let server = Server::start(&[]);
+    let mut a = server.connect().await;
+    let mut b = server.connect().await;
+    let mut c = server.connect().await;
+    let a_roster = join(&mut a, ROOM, json!({"label":"first"})).await;
+    let a_id = &a_roster["id"];
+    assert!(a_id.is_string());
+    assert_eq!(a_roster, json!({"type":"joined","id":a_id,"peers":[]}));
+    let b_roster = join(&mut b, ROOM, json!({"label":"second"})).await;
+    let b_id = &b_roster["id"];
+    assert_eq!(
+        b_roster,
+        json!({"type":"joined","id":b_id,"peers":[{"id":a_id,"metadata":{"label":"first"}}]})
+    );
+    assert_eq!(
+        receive(&mut a).await,
+        json!({"type":"peer_joined","peer":{"id":b_id,"metadata":{"label":"second"}}})
+    );
+    let c_roster = join(&mut c, OTHER, json!({})).await;
+    assert_eq!(c_roster["peers"], json!([]));
+    for payload in [json!({"key":"sample public key"}), json!({"sdp":"v=0\r\n"})] {
+        send(&mut a, json!({"type":"send","to":b_id,"payload":payload})).await;
+        assert_eq!(
+            receive(&mut b).await,
+            json!({"type":"message","from":a_id,"payload":payload})
+        );
+    }
+    send(
+        &mut a,
+        json!({"type":"send","to":c_roster["id"],"payload":"private"}),
+    )
+    .await;
+    assert_eq!(
+        receive(&mut a).await,
+        json!({"type":"error","code":"unavailable"})
+    );
+    timeout(Duration::from_millis(100), c.next())
+        .await
+        .expect_err("other room receives no messages");
+    b.close(None).await.expect("close peer");
+    assert_eq!(receive(&mut a).await, json!({"type":"peer_left","id":b_id}));
+    send(&mut a, json!({"type":"send","to":b_id,"payload":null})).await;
+    assert_eq!(
+        receive(&mut a).await,
+        json!({"type":"error","code":"unavailable"})
+    );
+    let mut b = server.connect().await;
+    assert_ne!(join(&mut b, ROOM, json!({})).await["id"], *b_id);
+    let logs = server.logs();
+    for secret in ["first", "second", "sample public key", "v=0", "private"] {
+        assert!(!logs.contains(secret), "private content in process logs");
+    }
+}
+
+async fn disconnected(socket: &mut Socket) {
+    let result = timeout(WAIT, socket.next())
+        .await
+        .expect("disconnect deadline");
+    assert!(matches!(
+        result,
+        None | Some(Err(_) | Ok(Message::Close(_)))
+    ));
+}
+
+#[tokio::test]
+async fn rejects_capacity_excess_and_reclaims_empty_rooms() {
+    let server = Server::start(&[("SIGNAL_CONNECTIONS", "2"), ("SIGNAL_ROOMS", "1")]);
+    let mut a = server.connect().await;
+    assert_eq!(join(&mut a, ROOM, json!({})).await["type"], "joined");
+    let mut b = server.connect().await;
+    let err = timeout(WAIT, connect_async(&server.1))
+        .await
+        .expect("upgrade deadline")
+        .expect_err("connection cap");
+    assert!(matches!(err, Error::Http(response) if response.status() == 503));
+    assert_eq!(
+        join(&mut b, OTHER, json!({})).await,
+        json!({"type":"error","code":"capacity"})
+    );
+    disconnected(&mut b).await;
+    a.close(None).await.expect("close room owner");
+    disconnected(&mut a).await;
+    let mut b = server.connect().await;
+    assert_eq!(join(&mut b, OTHER, json!({})).await["type"], "joined");
+}
+
+#[tokio::test]
+async fn validates_messages_and_evicts_recipient_over_byte_budget() {
+    let server = Server::start(&[
+        ("SIGNAL_FRAME_BYTES", "768"),
+        ("SIGNAL_QUEUE_BYTES", "192"),
+        ("SIGNAL_METADATA_BYTES", "32"),
+        ("SIGNAL_PAYLOAD_BYTES", "512"),
+    ]);
+    let mut invalid = server.connect().await;
+    assert_eq!(
+        join(&mut invalid, ROOM, json!({"too_large":"x".repeat(32)})).await,
+        json!({"type":"error","code":"invalid_join"})
+    );
+    disconnected(&mut invalid).await;
+    let mut a = server.connect().await;
+    let a_id = join(&mut a, ROOM, json!({})).await["id"].clone();
+    let mut b = server.connect().await;
+    let b_id = join(&mut b, ROOM, json!({})).await["id"].clone();
+    assert_eq!(receive(&mut a).await["type"], "peer_joined");
+    a.send(Message::Text("{broken".into()))
+        .await
+        .expect("send malformed JSON");
+    assert_eq!(
+        receive(&mut a).await,
+        json!({"type":"error","code":"invalid_message"})
+    );
+    let raw = r#"{ "z": 1.00, "a": "\u0041" }"#;
+    a.send(Message::Text(
+        format!(r#"{{"type":"send","to":{b_id},"from":"forged","payload":{raw}}}"#).into(),
+    ))
+    .await
+    .expect("send raw payload");
+    let frame = timeout(WAIT, b.next())
+        .await
+        .expect("receive deadline")
+        .expect("message")
+        .expect("frame");
+    assert_eq!(
+        frame,
+        Message::Text(format!(r#"{{"type":"message","from":{a_id},"payload":{raw}}}"#).into())
+    );
+    send(
+        &mut a,
+        json!({"type":"send","to":b_id,"payload":"x".repeat(512)}),
+    )
+    .await;
+    assert_eq!(
+        receive(&mut a).await,
+        json!({"type":"error","code":"payload_too_large"})
+    );
+    send(
+        &mut a,
+        json!({"type":"send","to":b_id,"payload":"x".repeat(192)}),
+    )
+    .await;
+    assert_eq!(
+        receive(&mut a).await,
+        json!({"type":"error","code":"unavailable"})
+    );
+    assert_eq!(receive(&mut a).await, json!({"type":"peer_left","id":b_id}));
+    disconnected(&mut b).await;
+    a.send(Message::Text("x".repeat(769).into()))
+        .await
+        .expect("send oversized frame");
+    disconnected(&mut a).await;
+}
+
+#[tokio::test]
+async fn heartbeat_evicts_a_silent_peer_and_rate_limit_disconnects() {
+    let server = Server::start(&[
+        ("SIGNAL_HEARTBEAT_MS", "500"),
+        ("SIGNAL_SENDS_PER_SECOND", "1"),
+    ]);
+    let mut a = server.connect().await;
+    assert_eq!(join(&mut a, ROOM, json!({})).await["type"], "joined");
+    let mut b = server.connect().await;
+    let b_id = join(&mut b, ROOM, json!({})).await["id"].clone();
+    assert_eq!(receive(&mut a).await["type"], "peer_joined");
+    assert_eq!(receive(&mut a).await, json!({"type":"peer_left","id":b_id}));
+    send(&mut a, json!({"type":"send","to":b_id,"payload":null})).await;
+    assert_eq!(
+        receive(&mut a).await,
+        json!({"type":"error","code":"unavailable"})
+    );
+    send(&mut a, json!({"type":"send","to":b_id,"payload":null})).await;
+    assert_eq!(
+        receive(&mut a).await,
+        json!({"type":"error","code":"rate_limit"})
+    );
+    disconnected(&mut a).await;
+}
+
+#[tokio::test]
+async fn a_non_reading_peer_is_evicted_under_backpressure() {
+    let server = Server::start(&[
+        ("SIGNAL_FRAME_BYTES", "65536"),
+        ("SIGNAL_PAYLOAD_BYTES", "64000"),
+        ("SIGNAL_QUEUE_BYTES", "131072"),
+        ("SIGNAL_SENDS_PER_SECOND", "1024"),
+    ]);
+    let mut a = server.connect().await;
+    join(&mut a, ROOM, json!({})).await;
+    let mut b = server.connect().await;
+    let b_id = join(&mut b, ROOM, json!({})).await["id"].clone();
+    assert_eq!(receive(&mut a).await["type"], "peer_joined");
+
+    // Keep the recipient open without reading while the sender floods its queue.
+    let (mut writer, mut reader) = a.split();
+    let frame = Message::Text(
+        json!({"type":"send","to":b_id,"payload":"x".repeat(60_000)})
+            .to_string()
+            .into(),
+    );
+    timeout(WAIT, async {
+        let flood = async {
+            for _ in 0..512 {
+                writer
+                    .send(frame.clone())
+                    .await
+                    .expect("send within configured limits");
+            }
+        };
+        let leave = async {
+            loop {
+                let message = reader
+                    .next()
+                    .await
+                    .expect("server frame")
+                    .expect("valid frame");
+                let Message::Text(text) = message else {
+                    panic!("expected JSON event");
+                };
+                let event: Value = serde_json::from_str(&text).expect("server JSON");
+                if event["type"] == "peer_left" {
+                    assert_eq!(event["id"], b_id);
+                    break;
+                }
+                assert_eq!(event, json!({"type":"error","code":"unavailable"}));
+            }
+        };
+        tokio::join!(flood, leave);
+    })
+    .await
+    .expect("slow peer evicted before heartbeat timeout");
+    drop(b);
+}

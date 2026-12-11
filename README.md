@@ -23,6 +23,10 @@ GitHub Actions records current and historical check results.
 
 To add a Device to an existing Installation, use the [Device API](openapi/device.json). A User with the required Management permission can request pairing through an approved Device. The new endpoint signs the approval payload with its Ed25519 key; an authorized User submits that proof to approve it. Device approval and Management authorization do not grant Resource access. Storage owns SQL, KV, and filesystem Selection for an exact User/Application/Resource-kind/Resource-ID/Device tuple. The Management app shows desired Selection separately from Resource access, local Residency, and unreported Replica readiness. Focused tests cover exact Selection authorization, connected-peer SQL replication for multiple Users, KV history replication across multiple Users and Applications, local filesystem deselection/Residency boundaries, and selected filesystem metadata exchange through Storage. Broader filesystem synchronization, offline convergence, and complete revocation are not qualified here.
 
+## Standalone peer signaling
+
+The [peer signaling server](services/peer-signaling/README.md) provides transient Room presence and addressed setup messages over WebSocket. It runs separately from the Installation services.
+
 ## Local backend
 
 Prerequisites are defined by `rust-toolchain.toml`, `Cargo.toml`, and `.nvmrc`. Install `just` and pnpm 12.4.1 for the full development workflow.
