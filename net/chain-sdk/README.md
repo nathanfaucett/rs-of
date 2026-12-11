@@ -12,6 +12,33 @@ fresh nonce. Verify the inviter key before explicit local approval. Creating or
 reading an invitation does not approve either Peer. Repeat approval independently
 on the other Peer. The invitation does not start discovery or carry credentials.
 
+## Peer approval and data isolation
+
+Each session requires active approval at both ends. If A and B approve each
+other, and B and C approve each other, A and C still cannot start a session
+with each other without their own approvals. But with the same Chain UUID,
+application protocol, and SQL store registration, B can reconcile history
+from A and later reconcile that history with C. This uses two separate
+sessions, not message forwarding. The ACL controls sessions, not who can
+receive history that an approved Peer already holds.
+
+When two groups must not share history, use separate Chain UUIDs **and**
+separate underlying stores. A session across different Chain UUIDs is denied
+even if both sides approve each other and register the same store UUID. Do not
+register one database in both Chains or copy history between their stores.
+A Chain cannot stop an approved Peer from sharing data outside the protocol.
+
+Revocation changes local trust only. An offline Peer can retain stale approval
+and try again, but the revoking Peer denies the next session even if the caller
+still approves it. Other pairs keep using their own ACLs. On existing sessions,
+local revocation cancels authorized work as described for native Iroh below;
+a commit that has crossed its final check can still finish. Revocation is not
+global and does not erase or recall history already delivered.
+
+Direct approval and store registration are separate from Installation Device
+approval, Storage Resource access, and Selection. They do not create or change
+any of those records.
+
 ## Native Iroh
 
 Enable `native` to create or reopen `NativeChainTrust` in a dedicated local
@@ -32,8 +59,8 @@ guarantee interruption of an atomic apply already in progress or erase committed
 
 Callers supplying a custom `ChainTransport` must provide confidentiality,
 integrity, bounded ordered frames, and a fresh channel binding from the transport's
-security context. The lower public key starts; overlapping SQL sessions for the
-same Peer and store do not run together.
+security context. The lower public key starts. Each SQL store admits one
+session at a time across all Peers.
 
 To run the restart and convergence test in an isolated, unlocked Linux Secret
 Service session:
@@ -162,9 +189,9 @@ The default `native-replica` feature adds a distinct version 1 attachment and a
 local-only binding and pending-operation tag. It does not change the existing
 trusted attachment, SQL history wire format, or exported data. Use a dedicated
 file per registration. Validated history is staged in bounded memory. This
-slice is qualified on Linux with controlled channels and reopened databases;
-validated SQL over Iroh, browser direct sync, and Password Manager integration
-are not qualified.
+native slice is qualified on Linux with controlled channels and reopened
+databases, not over Iroh. For the separate opt-in browser vault workflow, see
+[Password Manager](../../apps/password-manager/README.md).
 
 ## Native rendezvous
 
@@ -269,16 +296,20 @@ Mount or reverse-proxy both `/chain-rendezvous/v1` and
 `/chain-rendezvous/webrtc/v1` on the app's origin to use browser
 `publish_signal` and `lookup_signal`. The client omits credentials and refuses
 redirects. It signs with the local Endpoint key and does not send the seed.
-Check the returned attempt UUID before using an answer. Native callers still
-own their HTTP signaling orchestration.
+Check the returned attempt UUID before using an answer. For native SQL,
+`ChainPeer::synchronize_webrtc_sql` and its `NativeChainTrust` forwarding method
+can poll and publish through `RendezvousClient` without an Iroh listener. The
+caller chooses the store, ICE configuration, and retry schedule. This helper
+has native-to-native coverage; the browser-to-native probe has not been rerun
+with it.
 
 The adapters use one newly created reliable, ordered `DataChannel` and bind
 mutual Chain admission to the negotiated offer and answer's DTLS SHA-256
 fingerprints and ICE credentials. Store attachment follows admission. Both
 ends use canonical SQL history for SQL stores: IndexedDB memory staging in the
 browser and the existing native facade on native. Only use SQL sync for an
-already trusted database. It does not replace application-specific validation
-or guarded Replica publication.
+already trusted database when using the raw SQL attachment. That attachment does
+not replace application-specific validation or guarded Replica publication.
 
 For KV in the browser, open the public WASM `KvDatabase` with a stable local
 name, then pass it to `WebRtcChainPeer.register_kv(storeId, database)`. On
