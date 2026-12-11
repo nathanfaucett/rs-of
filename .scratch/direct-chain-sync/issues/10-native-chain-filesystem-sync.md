@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+**Work status:** resolved
+
 - [x] A caller can register a filesystem with an exact Chain UUID, application protocol, stable data-store ID, kind, and protocol version.
 - [x] An authorized Peer can introduce a supported filesystem absent locally without exposing arbitrary host paths.
 - [x] Native Peers reconcile paths, stable file identities, metadata, content revisions, and deletion tombstones through the public filesystem interfaces.
@@ -24,3 +26,8 @@
 - Shared SDK edits wire the filesystem ALPNs into native bind, add the registry and exports, hand authenticated streams out of the existing wire, and reuse the native process test harness. Filesystem-specific logic and tests are in their own modules.
 - `file-system` owns one-shot snapshot reconciliation and file-session execution. The Iroh adapter and its tests moved from Storage into `file-system`; Storage retains its existing handshake and wire format. No migration or dual protocol is required.
 - Focused native SDK and filesystem library tests, Linux mount acceptance, SDK/filesystem Clippy and feature-powerset checks, and Storage `independent` build passed. Storage `network` without `independent` still fails at the pre-existing `server_common::random_capability` feature boundary. Workspace CRAP coverage was not run.
+
+## Comments
+
+Resolved on the recorded local Linux Iroh/FUSE evidence above. No new mount run
+was made at `baf9f0cf`.

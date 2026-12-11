@@ -14,7 +14,7 @@ The repository is migrating to the [accepted target architecture](docs/architect
 | OIDC and remote Storage SQL/KV         | Local unified composition covers discovery, consent/PKCE sign-in, and Storage SQL/KV; broader browser qualification is incomplete                                                                                                                                                                                                                                              |
 | Local encrypted password vault         | Development reference application, not a production password manager                                                                                                                                                                                                                                                                                                           |
 | Shared multi-User Installation Devices | Installation-level Device lifecycle and Storage-owned SQL/KV/filesystem Selection are implemented; SQL/KV replication, local filesystem deselection/Residency boundaries, and Storage-authorized connected-peer filesystem metadata exchange have focused runtime coverage; broader filesystem synchronization, offline convergence, and complete revocation are not qualified |
-| Two-Device offline convergence         | Not qualified                                                                                                                                                                                                                                                                                                                                                                  |
+| Installation two-Device convergence    | Not qualified                                                                                                                                                                                                                                                                                                                                                                  |
 | Browser synchronization                | Real-backend Chromium acceptance covers encrypted upload/edit, clean-profile restore, offline history merge, and sign-out; broader browser support remains incomplete                                                                                                                                                                                                          |
 | Linux FUSE mounts                      | Full Residency only; filesystem Selection and local deselection/Residency boundaries have focused tests; shared-Replica synchronization is not qualified                                                                                                                                                                                                                       |
 | Independent and desktop deployments    | Can create a first Installation. An existing Installation admits Devices, not additional server authorities.                                                                                                                                                                                                                                                                   |
@@ -22,6 +22,19 @@ The repository is migrating to the [accepted target architecture](docs/architect
 GitHub Actions records current and historical check results.
 
 To add a Device to an existing Installation, use the [Device API](openapi/device.json). A User with the required Management permission can request pairing through an approved Device. The new endpoint signs the approval payload with its Ed25519 key; an authorized User submits that proof to approve it. Device approval and Management authorization do not grant Resource access. Storage owns SQL, KV, and filesystem Selection for an exact User/Application/Resource-kind/Resource-ID/Device tuple. The Management app shows desired Selection separately from Resource access, local Residency, and unreported Replica readiness. Focused tests cover exact Selection authorization, connected-peer SQL replication for multiple Users, KV history replication across multiple Users and Applications, local filesystem deselection/Residency boundaries, and selected filesystem metadata exchange through Storage. Broader filesystem synchronization, offline convergence, and complete revocation are not qualified here.
+
+### Direct Chain
+
+Direct Chain sync is separate from Installation replication. WebRTC is the only
+selected browser Chain transport and requires the opt-in `chain-webrtc` WASM
+feature. Native Iroh remains available. See the [Chain SDK](net/chain-sdk/README.md)
+for qualified paths, data isolation, and compatibility limits.
+
+The [Password Manager reference app](apps/password-manager/README.md#direct-vault-sync)
+has opt-in, host-local Chromium direct vault sync and explicit ChainTrust backup
+and restore against a local Service Node. Direct mode has no automatic Storage
+fallback or catalog bridge. Neither workflow qualifies Installation-based
+[two-Device convergence](docs/goal.md#m3--two-device-offline-use-and-administration).
 
 ## Local backend
 

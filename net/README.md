@@ -21,8 +21,9 @@ See [target architecture](../docs/architecture.md#networking-and-synchronization
 | `iroh-chain` | Native endpoint, pairing, mesh, routing, and stream contracts |
 | `iroh-chain-wasm` | Browser WebAssembly bindings |
 
-The experimental [Chain SDK](chain-sdk/) supports mutual ACL approval and routine
-direct SQL exchange for trusted stores over native Iroh or caller-supplied channels.
+The [Chain SDK](chain-sdk/) uses independent peer ACLs for application-registered
+stores. It supports native Iroh and opt-in browser WebRTC. Generic Iroh WASM
+bindings are not a second browser Chain transport.
 
 The TypeScript wrapper is `packages/net`. It is a private workspace package, not a published public SDK.
 

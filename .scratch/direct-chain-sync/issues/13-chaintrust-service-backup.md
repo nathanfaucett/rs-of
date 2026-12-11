@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+**Work status:** resolved
+
 - [x] Service Node backup is disabled by default and requires explicit User sign-in, consent, and an available Storage session.
 - [x] A backup contains one client's own Chain UUID, Endpoint public identity, independent ACL, and authenticated revision, never an aggregated Chain ACL.
 - [x] Endpoint private keys, vault master passwords, Account Encryption Keys, decrypted private keys, and plaintext vault records are excluded from backup payloads.
@@ -29,3 +31,12 @@
 - Chromium contract tests verify exact-revision replay rejection and cryptographic binding, plus retained browser ACL, cancellation before restore, no overwrite, and fresh Endpoint on actual WASM/IndexedDB. Native tests demonstrate the withholding limit without a retained floor. A browser Service Node can withhold the selected revision; retaining an older receipt still allows the user to select it.
 - Browser acceptance uses Chromium and host-local ICE. Other browsers, extensions, WAN, and relay behavior were not qualified here.
 - The separate encrypted-vault-history Chromium regression reached sign-in but failed while polling Storage SQL for the first vault upload (HTTP 400). A run on the integration basis timed out, so this is not classified as pre-existing here. No vault-history acceptance is claimed by this check.
+
+## Comments
+
+Review-fix `1f83f75b`: `real-node-final.log` records a passing Chromium
+consent/upload/restore and new-key reapproval test against a real Node.
+`da82fd0a` and `real-storage-final.log` supersede the separate encrypted-
+history regression failure above with a passing run. Backup-only sign-in does
+not attach the vault. The receipt selects one browser revision and is not a
+native checkpoint or a vault backup.

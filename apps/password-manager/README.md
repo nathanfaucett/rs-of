@@ -27,19 +27,21 @@ After sign-in, the Password Manager sync coordinator attaches the persistent `pa
 
 The coordinator owns the status shown in the sidebar: local only, connecting, syncing, synced, or stopped on error. It owns one sync attachment. It ignores status and open results from an attachment request that is no longer current. A replacement login waits for the old worker to detach, its SQL handle to close, and the decrypted vault to lock before attaching. Vault lock alone closes only the decrypted vault handle. Sign-out locks the vault, clears the session, and waits for sync to detach before releasing its SQL handle. It does not delete local vaults. If cleanup fails, retry sign-out without clearing browser data.
 
-The same coordinator owns the experimental direct mode described below. A Storage login replaces the direct attachment; the two modes do not run in parallel. Direct denial or transport failure never starts Storage sign-in.
+The same coordinator owns signed-out direct sync and signed-in Storage sync. A normal Storage login retires the direct worker before attempting a Storage attachment. The two modes do not run in parallel. Direct denial or transport failure never starts Storage sign-in, and no catalog bridge maps a Chain Store to a Storage Resource.
 
 Storage authorizes browser WebSocket sync in the current User/Application Resource namespace. The SDK uses the exact local Database name `password-manager` as the Storage creation key. It does not probe retired creation keys or migrate Resources. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
 
 Automated real-backend Chromium acceptance starts a fresh local unified owner composition with one User and the Password Manager Application. It verifies encrypted first upload, changed remote ciphertext after edits, clean-profile restore, offline edit/deletion merge, no Device Selection request, and sign-out with no further app token exchanges or remote change. It reads SQL rows through authorized Storage operations and checks isolated server persistence for raw test secrets and the master password. This qualifies only that local Chromium workflow. A successful attach alone is not proof of synchronization. It does not qualify production password-manager behavior, other browser engines, continuous remote delivery, durable replay, or native two-Device convergence.
 
-## Experimental direct vault sync
+## Direct vault sync
 
-Direct mode is off by default. In an enabled web build, use **Direct vault sync** on the signed-out vault selector. Create an invitation, share it through a trusted channel, and import the other peer's invitation. Compare the Chain ID and peer public keys before approving. Each peer must approve locally. Approval shares encrypted history for all local vaults, not only the last vault you opened. Keep an independent encrypted backup.
+Direct mode is off by default. In a web build with `chain-webrtc` and `VITE_DIRECT_VAULT_SYNC=1`, use **Direct vault sync** on the signed-out vault selector. Create an invitation, share it through a trusted channel, and import the other peer's invitation. Compare the Chain ID and peer public keys before approving. Each peer must approve locally. Approval shares encrypted history for all local vaults, not only the last vault you opened. Keep an independent encrypted backup.
 
-Each local vault database can attach to one sync scope: one Chain or one Storage service and account. Sign-out, revocation and reload do not clear this binding. A scope mismatch stops sync but leaves local vaults available. Use a separate browser profile for another scope. Databases with history from before scope binding are local-only because their sync origin cannot be verified.
+Each local vault database can attach to one sync scope: one Chain or one Storage service and account (issuer, subject, and Application). Sign-out, revocation and reload do not clear this binding. A scope mismatch stops sync but leaves local vaults available. Use a separate browser profile for another scope. Databases with history from before scope binding are local-only because their sync origin cannot be verified.
 
 The direct worker uses the vault record policy in both directions and validates private SQL stages before publication. It does not use generic SQL history exchange, Storage authorization, or vault unlock credentials. It can run with the vault locked while the page remains open. Endpoint identities and local approvals persist; a reload does not start a worker without explicit pairing consent. To reconnect after reload, re-import the peer invitation and approve. To revoke, use **Revoke peer and stop** in the selector. If the write fails, the worker stops but the approval may still exist. Select **Retry revocation** before closing the page. Earlier copies remain, and an IndexedDB commit already issued may finish. Neither peer is a permanent authority; Endpoint key order only selects the WebRTC offerer. Retries can wait for the rendezvous attempt window to expire.
+
+Each validated publication is guarded at one destination. The responder records its latest committed receipt for the peer and store in the same transaction as the history. If the result is uncertain, the next session checks the exact operation and builds a new candidate from fresh history. This is not a distributed transaction or a durable receipt archive.
 
 For local qualification after `pnpm frontend:prepare`, build the optional transport and the app:
 
@@ -51,7 +53,7 @@ cargo build --locked -p of-chain-sdk --features native --bin chain-rendezvous
 pnpm --filter @ofsdk/password-manager exec playwright test --config playwright.direct-sync.config.ts
 ```
 
-The test starts only the static app preview and the rendezvous process. It uses two isolated Chromium contexts. For a separate deployment, forward the same-origin `/chain-rendezvous/v1` and `/chain-rendezvous/webrtc/v1` paths to the rendezvous process. This app supplies no STUN or TURN configuration. Direct browser-to-browser ICE on the test host is qualified; cross-network reach, relays, other browsers, extensions, and background sync after page close are not qualified.
+The test starts only the static app preview and the rendezvous process. It uses two isolated Chromium contexts on Linux and covers locked restore, independent-history merge, offline edits and deletions, scope retention, and revocation retry. For a separate deployment, forward the same-origin `/chain-rendezvous/v1` and `/chain-rendezvous/webrtc/v1` paths to the rendezvous process. This app supplies no STUN or TURN configuration. Direct browser-to-browser ICE on the test host is qualified; cross-network reach, relays, other browsers, extensions, and background sync after page close are not qualified.
 
 ### Back up direct-sync trust to a Service Node
 
@@ -77,6 +79,8 @@ older revision for it. The browser receipt and payload are not interchangeable
 with native ChainTrust backups. Existing browser trust and vault formats do not
 change. Backup runs separately from both the direct worker and the regular
 signed-in vault sync worker.
+
+Local Chromium acceptance uses a real IdP, Storage service, and rendezvous server. It covers explicit consent, rejection of a missing revision or mismatched Endpoint, clean-profile restore and reload, and direct sync only after fresh peer approval. This is not recovery of vault data or of an Installation Device.
 
 With the Portless proxy running and the SQL WASM build containing both `sync`
 and `chain-webrtc`, run the real-Node Chromium workflow:
@@ -197,7 +201,7 @@ Extension pages are file-based, so there is no SPA fallback: reloading a client-
 
 The platform milestones need basic encrypted CRUD, lock/unlock, backup/recovery, OIDC sign-in, Resource synchronization, and offline restart. The reference app is not a qualified production password manager.
 
-Do not add a second synchronization or identity model for this application. Use the public `@ofsdk/sql` browser facade and `@ofsdk/sdk`.
+Use the public `@ofsdk/sql` browser facade and `@ofsdk/sdk`. The two sync modes share one coordinator and the same vault history policy and validation. Direct Endpoint identity does not replace OIDC for Storage.
 
 ## Checks
 
