@@ -374,6 +374,21 @@ export class ApplicationSdk {
       },
     };
   }
+  /** Stable Storage namespace for binding a local SQL database before attaching it. */
+  storageSyncScope(): string {
+    const { status, identity } = this.#session;
+    if (status !== "authenticated" || !identity) throw new Error("Sign in before using Storage");
+    const url = new URL(this.#options.storageBaseUrl);
+    url.pathname = url.pathname.replace(/\/+$/, "");
+    return JSON.stringify([
+      "storage",
+      url.href,
+      identity.issuer,
+      identity.subject,
+      identity.application,
+    ]);
+  }
+
   storage(): StorageAccess {
     this.#active();
     if (this.#session.status !== "authenticated" || !this.#session.identity)

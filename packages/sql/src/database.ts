@@ -182,6 +182,11 @@ export class Database {
     );
   }
 
+  /** Claim a persistent database for one application sync scope without changing its history. */
+  bindSyncScope(scope: string): Promise<boolean> {
+    return this.handle.run((wasm) => wasm.bind_sync_scope(scope));
+  }
+
   /** Register only staged, application-validated direct exchange for this store ID. */
   registerDirectReplica(
     peer: DirectPeer,

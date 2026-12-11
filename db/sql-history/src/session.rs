@@ -1218,9 +1218,61 @@ where
     .await
 }
 
+/// A local metadata compare-and-replace to commit with a history publication.
+#[derive(Debug)]
+pub struct ReplicaTagUpdate {
+    pub key: Vec<u8>,
+    pub expected: Option<Vec<u8>>,
+    pub next: Vec<u8>,
+}
+
+/// Publishes an exact candidate and replaces its local metadata atomically.
+/// # Errors
+/// Rejects stale history or metadata, invalid candidates, failed commits and denied guards.
+pub async fn publish_tagged_history_for<K, R, S, C, Q>(
+    engine: &Engine<K, R>,
+    staged: &Engine<S, C>,
+    max_bytes: usize,
+    revisions: (HistoryRevision, HistoryRevision),
+    tag: ReplicaTagUpdate,
+    check: Q,
+) -> Result<(), SyncError<Infallible>>
+where
+    K: Kernel,
+    R: SyncRowCodec<K::Transaction>,
+    S: Kernel,
+    C: SyncRowCodec<S::Transaction>,
+    Q: FnOnce() -> Result<(), String> + MaybeSend,
+{
+    sync_stage(|| {
+        publish_initial_history_with(
+            engine,
+            staged,
+            max_bytes,
+            Publication::Tagged(revisions, tag),
+            |transaction| async {
+                #[cfg(not(target_arch = "wasm32"))]
+                return transaction
+                    .commit_checked(|| ready(check().map_err(SyncError::PreApply)))
+                    .await;
+                #[cfg(target_arch = "wasm32")]
+                {
+                    if let Err(error) = check() {
+                        transaction.rollback().await?;
+                        return Err(SyncError::PreApply(error));
+                    }
+                    transaction.commit().await.map_err(SyncError::Engine)
+                }
+            },
+        )
+    })
+    .await
+}
+
 enum Publication {
     Initial(Option<Vec<u8>>),
     Compare(HistoryPublication),
+    Tagged((HistoryRevision, HistoryRevision), ReplicaTagUpdate),
     Local {
         expected: HistoryRevision,
         candidate: HistoryRevision,
@@ -1232,6 +1284,7 @@ impl Publication {
     const fn revisions(&self) -> Option<(HistoryRevision, HistoryRevision)> {
         match self {
             Self::Initial(_) => None,
+            Self::Tagged(revisions, _) => Some(*revisions),
             Self::Compare(spec) => Some((spec.expected, spec.candidate)),
             Self::Local {
                 expected,
@@ -1401,69 +1454,6 @@ where
     .await
 }
 
-/// Resolves a receipt on an optimistic backend under a synchronous pre-commit guard.
-/// # Errors
-/// Returns an error on conflicting use, guard rejection, or storage failure.
-#[cfg(target_arch = "wasm32")]
-pub async fn resolve_optimistic_publication_for<K, R, Q, E>(
-    engine: &Engine<K, R>,
-    publication: HistoryPublication,
-    check: Q,
-) -> Result<bool, SyncError<E>>
-where
-    K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
-    Q: FnOnce() -> Result<(), String>,
-{
-    resolve_history_publication_with(engine, publication, |transaction| {
-        commit_optimistic(transaction, check)
-    })
-    .await
-}
-
-/// Compare-publishes a staged history and its receipt on an optimistic backend.
-/// # Errors
-/// Returns an error on mismatch, duplicate operation, guard rejection, or storage failure.
-#[cfg(target_arch = "wasm32")]
-pub async fn compare_publish_optimistic_for<K, R, S, C, Q, E>(
-    engine: &Engine<K, R>,
-    staged: &Engine<S, C>,
-    max_bytes: usize,
-    publication: HistoryPublication,
-    check: Q,
-) -> Result<(), SyncError<E>>
-where
-    K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
-    S: Kernel,
-    C: SyncRowCodec<S::Transaction>,
-    Q: FnOnce() -> Result<(), String>,
-{
-    sync_stage(|| {
-        publish_initial_history_with(
-            engine,
-            staged,
-            max_bytes,
-            Publication::Compare(publication),
-            |transaction| commit_optimistic(transaction, check),
-        )
-    })
-    .await
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn commit_optimistic<T: KernelTransaction, E>(
-    transaction: T,
-    check: impl FnOnce() -> Result<(), String>,
-) -> Result<(), SyncError<E>> {
-    if let Err(error) = check() {
-        transaction.rollback().await?;
-        return Err(SyncError::PreApply(error));
-    }
-    transaction.commit().await?;
-    Ok(())
-}
-
 #[allow(
     clippy::too_many_lines,
     reason = "complex transactional logic that is difficult to split cleanly"
@@ -1531,6 +1521,15 @@ where
                                 ));
                             }
                         }
+                        Publication::Tagged(_, tag) => {
+                            if transaction
+                                .get_bytes(ENGINE_INITIAL_RESTORE_STORAGE, &tag.key)
+                                .await?
+                                != tag.expected
+                            {
+                                return Err(EngineError::InvalidQuery("replica tag changed"));
+                            }
+                        }
                         Publication::Local { tag, .. } => {
                             if tag.is_some()
                                 && transaction
@@ -1577,6 +1576,14 @@ where
                         }
                     }
                     match publication {
+                        Publication::Tagged(_, tag) => {
+                            transaction
+                                .ensure_table(ENGINE_INITIAL_RESTORE_STORAGE)
+                                .await?;
+                            transaction
+                                .put_bytes(ENGINE_INITIAL_RESTORE_STORAGE, tag.key, tag.next)
+                                .await?;
+                        }
                         Publication::Initial(Some(tag))
                         | Publication::Local { tag: Some(tag), .. } => {
                             transaction

@@ -24,6 +24,7 @@ vi.mock("$env/dynamic/public", () => ({ env: {} }));
 function createFakeSdk() {
   let current: Session = { status: "initializing", generation: 0 };
   const listeners = new Set<(session: Session) => void>();
+  let scope = "test-storage-scope";
   let detach: () => Promise<void> = async () => {};
   const attachments: { detach: ReturnType<typeof vi.fn> }[] = [];
 
@@ -46,8 +47,10 @@ function createFakeSdk() {
     }),
     async signin() {},
     async signout() {
+      scope = "test-storage-scope";
       publish("ended");
     },
+    storageSyncScope: () => scope,
     attachSqlDatabase: vi.fn((_options: AttachSqlDatabaseOptions) => {
       const attachment = { detach: vi.fn(() => detach()) };
       attachments.push(attachment);
@@ -56,7 +59,8 @@ function createFakeSdk() {
     setDetach(next: () => Promise<void>) {
       detach = next;
     },
-    authenticate() {
+    authenticate(nextScope = "test-storage-scope") {
+      scope = nextScope;
       publish("authenticated");
     },
     attachments,
@@ -368,4 +372,19 @@ it("does not attach a database whose open completes after sign-out starts", asyn
     openSpy.mockRestore();
   }
   expect(sdk.attachSqlDatabase).not.toHaveBeenCalled();
+});
+
+it("does not attach a database to a replacement Storage account", async () => {
+  await vaultStateModule.init();
+  await application.restore();
+  if (!application.isAuthenticated) sdk.authenticate();
+  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce());
+  await vaultStateModule.createVault("synthetic-local-password", "First account vault");
+  sdk.authenticate("second-storage-account");
+  await vi.waitFor(() => expect(application.syncError).toContain("different sync scope"));
+  expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce();
+  const state = vaultStateModule.state;
+  expect(state.status === "select-vault" && state.vaults).toHaveLength(1);
+  sdk.authenticate();
+  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledTimes(2));
 });

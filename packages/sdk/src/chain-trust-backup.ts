@@ -70,7 +70,10 @@ export function openChainTrustBackup(sdk: Pick<ApplicationSdk, "storage">, conse
         sealed?.type !== "blob" ||
         !Array.isArray(sealed.value) ||
         !validLength(sealed.value.length) ||
-        sealed.value.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)
+        sealed.value.some(
+          (byte: unknown) =>
+            typeof byte !== "number" || !Number.isInteger(byte) || byte < 0 || byte > 255
+        )
       )
         throw new Error("ChainTrust backup is missing or invalid");
       return Uint8Array.from(sealed.value);

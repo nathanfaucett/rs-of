@@ -81,10 +81,10 @@ function approve() {
   <p class="text-sm">Share and verify invitations through a trusted channel. Approval shares encrypted history for all local vaults.</p>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if direct}
-    <p role="status">{labels[syncCoordinator.directStatus]}</p>
+    <p role="status">{syncCoordinator.revokePending ? "Direct sync stopped. Peer revocation is pending." : labels[syncCoordinator.directStatus]}</p>
     <p class="break-all text-sm">Chain: {direct.chain}</p>
     <p class="break-all text-sm">Peer: {direct.key}</p>
-    <button type="button" class="btn btn-secondary btn-md" disabled={busy} onclick={() => perform(syncCoordinator.revokeDirect)}>Revoke peer and stop</button>
+    <button type="button" class="btn btn-secondary btn-md" disabled={busy} onclick={() => perform(syncCoordinator.revokeDirect)}>{syncCoordinator.revokePending ? "Retry revocation" : "Revoke peer and stop"}</button>
     <p class="text-sm">Revocation does not erase copies already received.</p>
   {:else}
     <p role="status">{labels[syncCoordinator.directStatus]}</p>

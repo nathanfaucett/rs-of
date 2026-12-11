@@ -142,10 +142,6 @@ export async function runChainTrustBackup(
     const acl = await openTrustRevision(identity, receipt, bytes, phrase);
     active.throwIfAborted();
     const name = pairingName(receipt.chain);
-    // Preserve the existing fail-closed marker semantics if a local record is already present.
-    const hadMarker = localStorage.getItem(name) === "created";
-    if (hadMarker)
-      throw new Error("Restore requires a browser profile without trust for this Chain.");
     const previousKey = Uint8Array.from(receipt.key.match(/../g) ?? [], (b) =>
       Number.parseInt(b, 16)
     );
@@ -158,7 +154,6 @@ export async function runChainTrustBackup(
       active
     );
     try {
-      localStorage.setItem(name, "created");
       return `of-vault-sync-1:${receipt.chain}:${toHex(peer.public_key())}`;
     } finally {
       peer.free();

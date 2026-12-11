@@ -27,15 +27,16 @@ const MIGRATED: &[HistoryRecord<'_>] = &[
     },
 ];
 
-// Version 1 control frame kinds at the public transport seam.
+// Version 2 control frame kinds at the public transport seam.
 const RESOLVED: u8 = 2;
 const PINNED: u8 = 4;
+const PUBLISH: u8 = 6;
 const COMMIT: u8 = 8;
 const PUBLISHED: u8 = 9;
 
 fn control(frame: &[u8], kind: u8) -> bool {
     frame
-        .strip_prefix(b"of-chain/sql-replica\x01")
+        .strip_prefix(b"of-chain/sql-replica\x02")
         .and_then(|body| body.first())
         == Some(&kind)
 }
@@ -378,11 +379,7 @@ async fn stale_destination_stops_publication_and_retry_uses_fresh_history() {
         pair.b.synchronize(pair.a.public_key(), pair.store, y)
     );
     assert_eq!((a, b), (Ok(()), Ok(())));
-    assert_eq!(
-        resolved,
-        Some(0),
-        "the abandoned operation was durably cancelled"
-    );
+    assert_eq!(resolved, Some(0), "the abandoned operation never committed");
     assert_ids(&pair.left, &["changed", "left", "right"]).await;
 }
 
@@ -580,4 +577,102 @@ async fn reopened_destination_retains_exact_receipts_and_cancelled_operations() 
         ));
     }
     assert_ids(&reopened, &["initial"]).await;
+}
+
+#[tokio::test]
+async fn identical_histories_do_not_start_a_publication() {
+    let mut pair = Pair::new();
+    seed(&pair.left).await;
+    let (stage, revision) = pair.left.pin_native_replica().await.expect("pin source");
+    let expected = pair.right.history_revision().await.expect("empty revision");
+    pair.right
+        .publish_native_replica(&stage, expected, revision, None, || Ok(()))
+        .await
+        .expect("copy identical history");
+    pair.a
+        .register_validated_sql(pair.store, pair.left.clone(), MIGRATED, |_| ready(Ok(())))
+        .expect("register left");
+    pair.b
+        .register_validated_sql(pair.store, pair.right.clone(), MIGRATED, |_| ready(Ok(())))
+        .expect("register right");
+    let (mut x, mut right) = link();
+    let reject_publish = |frame: &mut [u8]| {
+        if control(frame, PUBLISH) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    };
+    x.on_send = Some(Box::new(reject_publish));
+    right.on_send = Some(Box::new(reject_publish));
+    assert_eq!(
+        tokio::join!(
+            pair.a.synchronize(pair.b.public_key(), pair.store, x),
+            pair.b.synchronize(pair.a.public_key(), pair.store, right),
+        ),
+        (Ok(()), Ok(()))
+    );
+}
+
+#[tokio::test]
+async fn a_new_session_rejects_an_abandoned_operation_even_with_the_same_history() {
+    use crate::replica_wire::Control;
+
+    let mut pair = Pair::new();
+    pair.independent().await;
+    pair.a
+        .register_validated_sql(pair.store, pair.left.clone(), MIGRATED, |_| ready(Ok(())))
+        .expect("register left");
+    pair.b
+        .register_validated_sql(pair.store, pair.right.clone(), MIGRATED, |_| ready(Ok(())))
+        .expect("register right");
+    let prefix = b"of-chain/sql-replica\x02";
+    let mut abandoned = None;
+    let (mut x, y) = link();
+    x.on_send = Some(Box::new(|frame| {
+        if control(frame, PUBLISH) {
+            let Control::Publish(publication) =
+                postcard::from_bytes(&frame[prefix.len()..]).expect("decode publication")
+            else {
+                panic!("expected publication");
+            };
+            abandoned = Some(publication.operation);
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(())
+    }));
+    let (a, b) = tokio::join!(
+        pair.a.synchronize(pair.b.public_key(), pair.store, x),
+        pair.b.synchronize(pair.a.public_key(), pair.store, y),
+    );
+    assert!(a.is_err() && b.is_err());
+
+    let abandoned = abandoned.expect("captured operation");
+    let (mut x, y) = link();
+    x.on_receive = Some(Box::new(|frame| {
+        if control(frame, PINNED) {
+            let Control::Pinned(operation, revision) =
+                postcard::from_bytes(&frame[prefix.len()..]).expect("decode pin")
+            else {
+                panic!("expected pin");
+            };
+            assert_ne!(operation, abandoned);
+            postcard::to_slice(
+                &Control::Pinned(abandoned, revision),
+                &mut frame[prefix.len()..],
+            )
+            .expect("replace operation in pin");
+        }
+        Ok(())
+    }));
+    let (a, b) = tokio::join!(
+        pair.a.synchronize(pair.b.public_key(), pair.store, x),
+        pair.b.synchronize(pair.a.public_key(), pair.store, y),
+    );
+    assert!(a.is_err());
+    assert_eq!(b, Err(ChainError::Denied));
+    assert_ids(&pair.right, &["right"]).await;
+    assert_eq!(
+        exchange(&pair.a, &pair.b, pair.store).await,
+        (Ok(()), Ok(()))
+    );
 }

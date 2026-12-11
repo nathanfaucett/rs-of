@@ -28,6 +28,13 @@ even if both sides approve each other and register the same store UUID. Do not
 register one database in both Chains or copy history between their stores.
 A Chain cannot stop an approved Peer from sharing data outside the protocol.
 
+Validated SQL exchange uses a fresh responder-issued operation for each candidate.
+The responder keeps its latest committed outcome per peer and store, atomically
+with the history. An unknown or superseded operation does not write a receipt.
+After an uncertain result, both peers use fresh snapshots, not the old candidate.
+An unchanged destination needs no publication. Earlier development wire and
+replica journal formats are not accepted.
+
 Revocation changes local trust only. An offline Peer can retain stale approval
 and try again, but the revoking Peer denies the next session even if the caller
 still approves it. Other pairs keep using their own ACLs. On existing sessions,

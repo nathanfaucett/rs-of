@@ -37,7 +37,9 @@ Automated real-backend Chromium acceptance starts a fresh local unified owner co
 
 Direct mode is off by default. In an enabled web build, use **Direct vault sync** on the signed-out vault selector. Create an invitation, share it through a trusted channel, and import the other peer's invitation. Compare the Chain ID and peer public keys before approving. Each peer must approve locally. Approval shares encrypted history for all local vaults, not only the last vault you opened. Keep an independent encrypted backup.
 
-The direct worker uses the vault record policy in both directions and validates private SQL stages before publication. It does not use generic SQL history exchange, Storage authorization, or vault unlock credentials. It can run with the vault locked while the page remains open. Endpoint identities and local approvals persist; a reload does not start a worker without explicit pairing consent. To reconnect after reload, re-import the peer invitation and approve. To revoke, use **Revoke peer and stop** in the selector. Earlier copies remain, and an IndexedDB commit already issued may finish. Neither peer is a permanent authority; Endpoint key order only selects the WebRTC offerer. Retries can wait for the rendezvous attempt window to expire.
+Each local vault database can attach to one sync scope: one Chain or one Storage service and account. Sign-out, revocation and reload do not clear this binding. A scope mismatch stops sync but leaves local vaults available. Use a separate browser profile for another scope. Databases with history from before scope binding are local-only because their sync origin cannot be verified.
+
+The direct worker uses the vault record policy in both directions and validates private SQL stages before publication. It does not use generic SQL history exchange, Storage authorization, or vault unlock credentials. It can run with the vault locked while the page remains open. Endpoint identities and local approvals persist; a reload does not start a worker without explicit pairing consent. To reconnect after reload, re-import the peer invitation and approve. To revoke, use **Revoke peer and stop** in the selector. If the write fails, the worker stops but the approval may still exist. Select **Retry revocation** before closing the page. Earlier copies remain, and an IndexedDB commit already issued may finish. Neither peer is a permanent authority; Endpoint key order only selects the WebRTC offerer. Retries can wait for the rendezvous attempt window to expire.
 
 For local qualification after `pnpm frontend:prepare`, build the optional transport and the app:
 
@@ -60,8 +62,7 @@ select **Upload trust backup**. Keep the latest receipt outside the Service
 Node and keep the recovery phrase separately. Neither the receipt nor the backup Resource
 contains an Endpoint private key, vault data, or a decryption key.
 
-To recover, sign in to the same User and Application on a browser profile
-without local trust for that Chain. Select **Restore trust**, paste the receipt,
+To recover, use **Sign in for ChainTrust backup only** with the same User and Application on a browser profile without local trust for that Chain. This sign-in does not attach the local vault database to Storage. Select **Restore trust**, paste the receipt,
 enter the phrase, and give consent. Restore authenticates the exact revision,
 account, Chain, and previous Endpoint. It never overwrites or merges local
 trust. Copy the new invitation before signing out. Each desired Peer must

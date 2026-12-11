@@ -6,13 +6,15 @@ import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
 
+// biome-ignore lint/complexity/useLiteralKeys: Vite exposes this flag via an index signature.
+const directSyncEnabled = import.meta.env["VITE_DIRECT_VAULT_SYNC"] === "1";
 let busy = $state(false);
 
-async function handleLogin() {
+async function handleLogin(backupOnly: boolean) {
   if (busy) return;
   busy = true;
   try {
-    await application.signin();
+    await application.signin(backupOnly);
     if (application.isAuthenticated) await goto(resolve("/"));
   } finally {
     busy = false;
@@ -44,9 +46,12 @@ onMount(() => {
         {:else}
           <Field id="login" label="Sign in with your identity provider">
             <div class="flex flex-col gap-3">
-              <Button variant="primary" size="md" class="w-full" type="button" disabled={busy} onclick={handleLogin}>
+              <Button variant="primary" size="md" class="w-full" type="button" disabled={busy} onclick={() => handleLogin(false)}>
                 {busy ? "Redirecting…" : "Sign in with IdP"}
               </Button>
+              {#if directSyncEnabled}
+                <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => handleLogin(true)}>Sign in for ChainTrust backup only</Button>
+              {/if}
               <p class="text-sm text-muted-foreground text-center">
                 You will be redirected to your identity provider to authenticate.
               </p>

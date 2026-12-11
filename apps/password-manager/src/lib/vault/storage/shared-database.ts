@@ -10,6 +10,7 @@ export const SHARED_DB_NAME = VAULT_DATABASE_NAME;
 export async function openSharedDatabase(): Promise<Database> {
   const database = await Database.open(SHARED_DB_NAME);
   try {
+    await database.bindSyncScope("");
     if (await database.matchesSchema(VAULT_SCHEMA)) {
       await validateVaultAccountKeyEnvelopes(database);
     }

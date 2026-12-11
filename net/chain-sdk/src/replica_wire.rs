@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{ChainError, ChainTransport};
 
-const PREFIX: &[u8] = b"of-chain/sql-replica\x01";
+const PREFIX: &[u8] = b"of-chain/sql-replica\x02";
 const MAX_CONTROL_BYTES: usize = 128;
 
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -20,12 +20,13 @@ pub enum Control {
     },
     Resolved(HistoryPublication, bool),
     Routine(bool),
-    Pinned(HistoryRevision),
+    Pinned(Uuid, HistoryRevision),
     Empty,
     Publish(HistoryPublication),
     Prepared(HistoryPublication),
     Commit(HistoryPublication),
     Published(HistoryPublication),
+    Unchanged,
 }
 
 pub fn active(approval: &watch::Receiver<()>) -> Result<(), String> {

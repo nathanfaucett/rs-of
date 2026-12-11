@@ -18,7 +18,7 @@ use super::ChainPeer;
 use crate::replica_wire::{Control, ReplicaWire, active};
 use crate::{ChainError, ChainTransport, EndpointPublicKey};
 
-const JOURNAL_PREFIX: &[u8] = b"of-chain/sql-replica-journal\x01";
+const JOURNAL_PREFIX: &[u8] = b"of-chain/sql-replica-journal\x02";
 #[cfg(not(target_arch = "wasm32"))]
 type Validation = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
@@ -31,6 +31,7 @@ type Merge = Pin<Box<dyn Future<Output = Result<Database, String>>>>;
 struct Binding {
     bound: bool,
     pending: Option<HistoryPublication>,
+    published: Option<HistoryPublication>,
 }
 
 pub struct ReplicaScope {
@@ -57,15 +58,6 @@ impl ReplicaScope {
             id,
             key: hash.finalize().into(),
         }
-    }
-
-    fn scoped(&self, mut publication: HistoryPublication) -> HistoryPublication {
-        let mut hash = Sha256::new();
-        hash.update(self.key);
-        hash.update(publication.operation.as_bytes());
-        let digest = hash.finalize();
-        publication.operation = Uuid::from_slice(&digest[..16]).expect("16-byte operation key");
-        publication
     }
 }
 
@@ -100,9 +92,7 @@ impl Journal {
         session: &ReplicaSession<'_>,
         binding: Binding,
     ) -> Result<(), ChainError> {
-        self.bindings.insert(session.scope.key, binding);
-        let mut next = JOURNAL_PREFIX.to_vec();
-        next.extend(postcard::to_allocvec(&self.bindings).map_err(failed)?);
+        let next = self.encode(session, binding)?;
         let check = || active(session.approval);
         let database = &session.store.database;
         let expected = self.previous.take();
@@ -115,6 +105,30 @@ impl Journal {
         }
         self.previous = Some(next);
         Ok(())
+    }
+
+    async fn bind(&mut self, session: &ReplicaSession<'_>) -> Result<(), ChainError> {
+        let mut binding = self
+            .bindings
+            .get(&session.scope.key)
+            .copied()
+            .unwrap_or_default();
+        if !binding.bound {
+            binding.bound = true;
+            self.save(session, binding).await?;
+        }
+        Ok(())
+    }
+
+    fn encode(
+        &mut self,
+        session: &ReplicaSession<'_>,
+        binding: Binding,
+    ) -> Result<Vec<u8>, ChainError> {
+        self.bindings.insert(session.scope.key, binding);
+        let mut next = JOURNAL_PREFIX.to_vec();
+        next.extend(postcard::to_allocvec(&self.bindings).map_err(failed)?);
+        Ok(next)
     }
 }
 
@@ -258,18 +272,9 @@ impl ReplicaSession<'_> {
                 return Err(ChainError::Denied);
             };
             if let Some(publication) = pending {
-                let publication_scope = self.scope.scoped(publication);
-                #[cfg(not(target_arch = "wasm32"))]
-                let result = self
-                    .store
-                    .database
-                    .resolve_history_publication(publication_scope, || ready_result(self.active()));
-                #[cfg(target_arch = "wasm32")]
-                let result = self
-                    .store
-                    .database
-                    .resolve_browser_publication(publication_scope, || self.active());
-                let published = result.await.map_err(failed)?;
+                // Unknown operations never mutate storage. A new session uses a fresh
+                // responder-issued operation, so an abandoned operation cannot be replayed.
+                let published = binding.published == Some(publication);
                 wire.send_control(&Control::Resolved(publication, published))
                     .await?;
             }
@@ -315,7 +320,7 @@ impl ReplicaSession<'_> {
             .map_err(failed)?;
         let candidate = stage.history_revision().await.map_err(failed)?;
         if local != candidate {
-            self.publish(&stage, local, candidate, None).await?;
+            self.publish(&stage, local, candidate).await?;
         }
         Ok(())
     }
@@ -326,7 +331,7 @@ impl ReplicaSession<'_> {
         journal: &mut Journal,
     ) -> Result<(), ChainError> {
         let (local, local_revision) = self.pin().await?;
-        let Control::Pinned(expected) = wire.control().await? else {
+        let Control::Pinned(operation, expected) = wire.control().await? else {
             return Err(ChainError::Denied);
         };
         let remote = self.pull(wire).await?;
@@ -344,8 +349,14 @@ impl ReplicaSession<'_> {
         };
         let revision = candidate.history_revision().await.map_err(failed)?;
         self.validate(&candidate, revision).await?;
+        if revision == expected {
+            wire.send_control(&Control::Unchanged).await?;
+            wire.expect(Control::Unchanged).await?;
+            self.publish(&candidate, local_revision, revision).await?;
+            return journal.bind(self).await;
+        }
         let publication = HistoryPublication {
-            operation: Uuid::new_v4(),
+            operation,
             expected,
             candidate: revision,
         };
@@ -355,6 +366,7 @@ impl ReplicaSession<'_> {
                 Binding {
                     bound: false,
                     pending: Some(publication),
+                    published: None,
                 },
             )
             .await?;
@@ -376,14 +388,14 @@ impl ReplicaSession<'_> {
         }
         wire.send_control(&Control::Commit(publication)).await?;
         wire.expect(Control::Published(publication)).await?;
-        self.publish(&candidate, local_revision, revision, None)
-            .await?;
+        self.publish(&candidate, local_revision, revision).await?;
         journal
             .save(
                 self,
                 Binding {
                     bound: true,
                     pending: None,
+                    published: None,
                 },
             )
             .await
@@ -403,37 +415,66 @@ impl ReplicaSession<'_> {
         if !empty {
             self.validate(&snapshot, revision).await?;
         }
-        wire.send_control(&Control::Pinned(revision)).await?;
+        let operation = Uuid::new_v4();
+        wire.send_control(&Control::Pinned(operation, revision))
+            .await?;
         snapshot
             .transfer_replica_snapshot(wire, &self.config, SyncRole::Responder)
             .await
             .map_err(failed)?;
         let publication = match wire.control().await? {
             Control::Empty if empty => return Ok(()),
-            Control::Publish(spec) if spec.expected == revision => spec,
+            Control::Unchanged if !empty => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.validate(&snapshot, revision).await?;
+                if self
+                    .store
+                    .database
+                    .history_revision()
+                    .await
+                    .map_err(failed)?
+                    != revision
+                {
+                    return Err(ChainError::ExchangeFailed);
+                }
+                journal.bind(self).await?;
+                return wire.send_control(&Control::Unchanged).await;
+            }
+            Control::Publish(spec)
+                if spec.operation == operation
+                    && spec.expected == revision
+                    && spec.candidate != revision =>
+            {
+                spec
+            }
             _ => return Err(ChainError::Denied),
         };
         let candidate = self.pull(wire).await?;
         self.validate(&candidate, publication.candidate).await?;
         wire.send_control(&Control::Prepared(publication)).await?;
         wire.expect(Control::Commit(publication)).await?;
-        let scoped = self.scope.scoped(publication);
-        self.publish(
-            &candidate,
-            revision,
-            scoped.candidate,
-            Some(scoped.operation),
-        )
-        .await?;
-        journal
-            .save(
-                self,
-                Binding {
-                    bound: true,
-                    pending: None,
-                },
-            )
-            .await?;
+        let next = journal.encode(
+            self,
+            Binding {
+                bound: true,
+                pending: None,
+                published: Some(publication),
+            },
+        )?;
+        let database = &self.store.database;
+        let revisions = (revision, publication.candidate);
+        let previous = journal.previous.take();
+        #[cfg(not(target_arch = "wasm32"))]
+        let result =
+            database.publish_tagged_native_replica(&candidate, revisions, previous, next, || {
+                self.active()
+            });
+        #[cfg(target_arch = "wasm32")]
+        let result =
+            database.publish_tagged_browser_replica(&candidate, revisions, previous, next, || {
+                self.active()
+            });
+        result.await.map_err(failed)?;
         wire.send_control(&Control::Published(publication)).await
     }
 
@@ -498,36 +539,21 @@ impl ReplicaSession<'_> {
         candidate: &Database,
         expected: HistoryRevision,
         revision: HistoryRevision,
-        operation: Option<Uuid>,
     ) -> Result<(), ChainError> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let database = &self.store.database;
-            let check = || self.active();
-            return if let Some(operation) = operation {
-                database
-                    .compare_publish_browser_replica(
-                        candidate,
-                        HistoryPublication {
-                            operation,
-                            expected,
-                            candidate: revision,
-                        },
-                        check,
-                    )
-                    .await
-                    .map_err(failed)
-            } else {
-                database
-                    .publish_local_history(candidate, expected, revision, None, check)
-                    .await
-                    .map_err(failed)
-            };
+        if expected == revision {
+            return self.active().map_err(failed);
         }
+        #[cfg(target_arch = "wasm32")]
+        return self
+            .store
+            .database
+            .publish_local_history(candidate, expected, revision, None, || self.active())
+            .await
+            .map_err(failed);
         #[cfg(not(target_arch = "wasm32"))]
         self.store
             .database
-            .publish_native_replica(candidate, expected, revision, operation, || {
+            .publish_native_replica(candidate, expected, revision, None, || {
                 active(self.approval)
             })
             .await

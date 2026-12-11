@@ -263,11 +263,21 @@ async function createVaultAndRecords(
   return { loginName, noteName };
 }
 
-async function signInFromPasswordManager(page: Page, usernameValue: string, passwordValue: string) {
+async function signInFromPasswordManager(
+  page: Page,
+  usernameValue: string,
+  passwordValue: string,
+  backupOnly = false
+) {
   await page.getByRole("link", { name: "Sign in to sync" }).click();
   await page.waitForURL(`${passwordManagerOrigin}/login`, { timeout: 30_000 });
   const loginUrl = page.url();
-  await page.getByRole("button", { name: "Sign in with IdP", exact: true }).click();
+  await page
+    .getByRole("button", {
+      name: backupOnly ? "Sign in for ChainTrust backup only" : "Sign in with IdP",
+      exact: true,
+    })
+    .click();
   await page.waitForURL((url) => url.href !== loginUrl, { timeout: 60_000 });
 
   for (let step = 0; step < 5 && new URL(page.url()).origin !== passwordManagerOrigin; step++) {
@@ -374,6 +384,7 @@ async function createSignedInProfile(
   const identity = captureStorageIdentity(page, selectionRequests);
   await page.goto(passwordManagerOrigin);
   await signInFromPasswordManager(page, username, password);
+  await expect.poll(() => identity.subjectToken, { timeout: 30_000 }).toBeTruthy();
   return { context, page, client: storageClient(context, identity), identity };
 }
 
@@ -652,6 +663,7 @@ test("ChainTrust backup uses explicit consent and restores under a new Endpoint"
   });
   await signInFromPasswordManager(page, username, password);
   await page.getByText("Service Node ChainTrust backup").click();
+  await expect(page.getByText(/already bound to a different sync scope/)).toBeVisible();
   const upload = page.getByRole("button", { name: "Upload trust backup" });
   await page.getByLabel("Your direct sync invitation").fill(old);
   await page.getByLabel("Recovery phrase", { exact: true }).fill(phrase);
@@ -669,7 +681,7 @@ test("ChainTrust backup uses explicit consent and restores under a new Endpoint"
     const restored = await second.newPage();
     await rendezvous(restored);
     await restored.goto(passwordManagerOrigin);
-    await signInFromPasswordManager(restored, username, password);
+    await signInFromPasswordManager(restored, username, password, true);
     await restored.getByText("Service Node ChainTrust backup").click();
     await restored.getByRole("button", { name: "Restore trust", exact: true }).click();
     const restore = async (text: string) => {
