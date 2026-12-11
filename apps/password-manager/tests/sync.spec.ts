@@ -208,11 +208,11 @@ async function setUpInstallation(page: Page, username: string, password: string)
   if (!setupCode) throw new Error("The fresh Node did not write its protected setup code");
 
   await page.goto(`${managementOrigin}/setup`);
-  await page.getByLabel("Node setup code").fill(setupCode);
+  await page.locator('input[type="password"][autocomplete="off"]').fill(setupCode);
   await page.getByRole("button", { name: "Start a new Installation" }).click();
   await expect(page).toHaveURL(`${managementOrigin}/setup/installation`);
-  await page.getByLabel("Administrator username").fill(username);
-  await page.getByLabel("Administrator password").fill(password);
+  await page.locator('input[autocomplete="username"]').fill(username);
+  await page.locator('input[autocomplete="new-password"]').fill(password);
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page).toHaveURL(`${managementOrigin}/signin`, { timeout: 120_000 });
   await page.getByLabel("Username").fill(username);

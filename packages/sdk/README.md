@@ -1,6 +1,6 @@
 # @ofsdk/sdk
 
-Framework-independent authenticated browser Storage access, composing the existing OIDC and Storage clients. Workspace-only package; registry publication and SSR/native/confidential-client qualification are not included.
+Framework-independent browser composition for signed-in Storage and [account-free direct peer transport](direct-peer-transport.md). The two paths are independent. Workspace-only package; registry publication and SSR/native/confidential-client qualification are not included.
 
 ```ts
 import { createBrowserApplicationSdk } from "@ofsdk/sdk";
@@ -87,10 +87,10 @@ Renewal for the same verified identity retains the session and open collections.
 
 `createRoomPhrase` generates a 12-word BIP-39 discovery phrase. `deriveRoomId` hashes its 16 decoded entropy bytes with the domain label `of/direct-peer-room/v1` followed by a zero byte. Do not reuse a vault recovery phrase or send the phrase or entropy to the signaling server.
 
-| BIP-39 phrase | Room ID |
-| --- | --- |
+| BIP-39 phrase                                                                                   | Room ID                                                            |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | `abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about` | `b0978083b86f2337381227e1e3169a5455c2b865c49c27b802e780a013539037` |
-| `legal winner thank year wave sausage worth useful legal winner thank yellow` | `4bf0569dd7a2c8764df73525224b5f319e1845af7d0ffe8dfee5ff91213d3c0c` |
+| `legal winner thank year wave sausage worth useful legal winner thank yellow`                   | `4bf0569dd7a2c8764df73525224b5f319e1845af7d0ffe8dfee5ff91213d3c0c` |
 
 ## Pairing invitations
 

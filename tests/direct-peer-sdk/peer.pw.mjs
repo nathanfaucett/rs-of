@@ -284,8 +284,8 @@ for (const fault of ["expired", "replay", "revoked"])
     await expect.poll(() => b.evaluate(() => !!window.held)).toBe(true);
     if (fault === "expired")
       await a.evaluate(() => {
-        const now = Date.now();
-        Date.now = () => now + 60000;
+        const now = performance.now();
+        performance.now = () => now + 60_000;
       });
     if (fault === "revoked")
       await a.evaluate(async () => {

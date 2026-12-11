@@ -25,7 +25,9 @@ To add a Device to an existing Installation, use the [Device API](openapi/device
 
 ## Standalone peer signaling
 
-The [signaling server](services/signaling-server/README.md) provides transient Room presence and addressed setup messages over WebSocket. It runs separately from the Installation services.
+The [signaling server](services/signaling-server/README.md) provides transient Room presence and addressed setup messages over WebSocket. It runs separately from the Installation services. The [signaling client](packages/signaling-client/README.md) does not manage approvals or WebRTC.
+
+The [application SDK](packages/sdk/direct-peer-transport.md) opens a browser transport only after mutual approval. Local Chromium tests cover [Password Manager direct vault sync](apps/password-manager/README.md#device-settings) and established SQL, KV, and File System owner workflows. This does not qualify native, WAN, or signed-in Storage workflows.
 
 ## Local backend
 

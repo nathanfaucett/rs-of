@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: open
+Work status: blocked on the [signed-in Storage regression](issues/03-add-password-manager-direct-sync.md#comments)
 
 ## Problem Statement
 
