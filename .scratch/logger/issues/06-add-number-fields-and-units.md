@@ -30,3 +30,5 @@
 Units are labels and stable value identities, not a conversion system. Final Template acceptance, including all optional Walks images and synchronization interactions, is completed in ticket 12.
 
 ## Comments
+
+- Work status: resolved on `logger`. Number fields with fixed and selectable units are in `domain/fields.ts`; changing a unit leaves the amount unchanged and units survive create/edit/reload. Covered by `domain/fields.test.ts` (part of the 52/52 domain suite).

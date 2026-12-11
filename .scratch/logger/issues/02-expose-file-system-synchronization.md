@@ -29,3 +29,7 @@
 The current public TypeScript File System wrapper exposes local operations, while the underlying offline-first WASM interface also contains synchronization operations. The current server-authoritative Storage collection does not provide offline mutation or restore qualification. This ticket must establish the missing public synchronization seam before Logger images depend on it.
 
 ## Comments
+
+- Work status: in progress. Plan updated after rebasing onto origin/main: main now owns the generic FS sync seam, so no new Storage WS protocol is needed.
+- Already public on main: `FileSystem.open(root, { peerId })` + `exchangeMetadata`/`fetchFile`/`serveFile` over a `FileSystemFrameTransport` (`packages/file-system`); the SDK `PeerConnection` satisfies that transport (`packages/sdk/src/peer-transport.ts`). FS metadata syncs with the KV snapshot protocol on the same generic transport; file content moves through read-only file sessions on a separate scoped connection. Browser-covered by `tests/direct-peer-owners/owners.pw.mjs` (metadata-before-content, fetch/serve, permission denial).
+- Remaining: a public SDK attach adapter (`packages/sdk/src/fs-sync.ts`) that attaches an open FileSystem handle to an approved peer connection with status reporting, wake-on-online/focus, and detach-without-delete, plus README/doc lines. Server side stays as main left it (iroh P2P; Storage validation for direct peer is waived per `.scratch/direct-peer-sdk/spec.md`).

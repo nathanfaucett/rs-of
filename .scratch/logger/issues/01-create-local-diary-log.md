@@ -29,3 +29,6 @@
 Logger does not exist yet. This ticket qualifies only local Diary text behavior in the exercised browser. It does not qualify synchronization, image persistence, other Templates, or other browser engines.
 
 ## Comments
+
+- Work status: resolved on integration branch `logger` (rebased onto origin/main).
+- Evidence: domain vitest 52/52 (`pnpm --filter @ofsdk/logger test`); offline Playwright suite 3/3 (`playwright.offline.config.ts`): signed-out startup, offline Log+Entry CRUD with service-worker reload, blank Log edit/delete offline. No identity, Node, or network required.

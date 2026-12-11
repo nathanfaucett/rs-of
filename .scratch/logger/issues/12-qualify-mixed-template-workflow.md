@@ -32,3 +32,5 @@
 This final ticket turns individual slices into qualified end-to-end behavior. Any failed acceptance item blocks completion. Qualification remains limited to the exercised browser, composition, workflows, and recorded limits; it does not imply all browsers, native two-Device convergence, closed-browser notifications, or production health-data handling.
 
 ## Comments
+
+- Work status: open, blocked on 02/03/04/11 completion. Remaining: end-to-end mixed-template public-UI workflow across Diary, Meals, Walks, Kid Counts, and Bowel Movements; the >=100 MiB attachment gate run; `apps/logger/README.md` plus root README repository-map/status entries; final qualification limits (exercised browser/composition only, no closed-browser notifications, plaintext local+synced data, no OIDC encryption claim).

@@ -33,3 +33,6 @@
 This ticket is not complete if the 100 MiB gate fails or if images are moved into SQL to avoid that failure. Real-backend acceptance is limited to the exercised composition and browser. Ticket 04 exposes the complete signed-in workflow through Logger UI.
 
 ## Comments
+
+- Work status: in progress. Image fields, Meals/Bowel Movements required-image templates, captions, previews, and immutable write-before-SQL attachments are implemented (`apps/logger/src/lib/store/attachments.ts`, `ui/ImageInput.svelte`, `ui/AttachmentImage.svelte`); image bytes live in the `logger-attachments` FileSystem, never in SQL.
+- Remaining: offline browser acceptance for image create/preview/caption/edit/remove/reload, and the >=100 MiB synchronization gate (initial upload, clean-profile restore, incremental add, offline merge, OPFS reopen, metadata-before-content pending state) over the public FS/SDK seam from ticket 02.

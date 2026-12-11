@@ -29,3 +29,5 @@
 This ticket qualifies timestamp-based presentation only. It does not add Summary records, notifications, closed-browser behavior, or medical and dietary analysis.
 
 ## Comments
+
+- Work status: resolved on `logger`. Day/week/month/ungrouped grouping derives from Entry occurrence timestamps in `domain/grouping.ts` (`groupHistory`); covered by `domain/grouping.test.ts` (part of the 52/52 domain suite) and the history view in `routes/(app)/logs/[id]/+page.svelte`.

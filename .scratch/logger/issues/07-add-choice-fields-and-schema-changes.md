@@ -29,3 +29,5 @@
 This ticket preserves historical meaning; it does not provide a trash or retention workflow for Entries. Permanent erasure of archived values and automatic File System garbage collection remain outside the Logger specification.
 
 ## Comments
+
+- Work status: resolved on `logger`. Choice fields plus archive/replace semantics that preserve historical values are in `domain/fields.ts` and `store/schema.ts` (all history records intentionally carry no `resolveBy`; the engine requires >=2 co-written columns per change and Logger issues partial UPDATEs — empty resolveBy merges disjoint rows, same as PM `vaults`). Covered by `domain/fields.test.ts`.

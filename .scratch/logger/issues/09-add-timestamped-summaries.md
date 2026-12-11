@@ -28,3 +28,5 @@
 Summaries are standalone timestamped records, not properties of a transient view group. This ticket does not qualify reminder or notification behavior.
 
 ## Comments
+
+- Work status: resolved on `logger`. Timestamped Summaries are implemented in the store (`store/logger.ts`: `listSummaries`, `createSummary`) on validated domain types; summaries keep their occurrence instants across grouping and time-zone changes. Domain vitest 52/52 includes summary placement.

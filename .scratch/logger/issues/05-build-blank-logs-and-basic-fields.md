@@ -29,3 +29,5 @@
 This ticket establishes only the listed basic field types. Number units, choice options, safe archiving, and field type replacement are delivered separately. Synchronization of newly added field types is covered when the synchronization ticket is already available and again in final integration.
 
 ## Comments
+
+- Work status: resolved on `logger`. Blank and Diary Logs with text fields and Entry CRUD are implemented (`domain/log.ts`, `domain/entry.ts`, `store/logger.ts`, routes under `routes/(app)/logs`). Covered by domain vitest (52/52) and the offline Playwright suite (3/3), including blank-Log edit/delete offline.

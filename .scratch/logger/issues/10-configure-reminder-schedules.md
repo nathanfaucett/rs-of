@@ -30,3 +30,5 @@
 This ticket delivers schedule configuration and in-app next-reminder display only. Notification permission and delivery are separate ticket 11. Closed periods must not create a backlog.
 
 ## Comments
+
+- Work status: resolved on `logger`. Recurrence (daily intervals, weekdays, month days, leap years, month lengths, start/end, offsets, first-weekday, DST gap/overlap in named IANA zones) is pure domain code in `domain/schedule.ts` (`nextOccurrence`, `validateSchedule`); Entry creation never alters occurrences and closed periods create no backlog. Covered by `domain/schedule.test.ts` (14 tests, part of 52/52).

@@ -31,3 +31,6 @@
 Password Manager provides prior art for named SQL attachment and real-backend Chromium acceptance. Ticket 02 provides the File System synchronization seam. This ticket qualifies only the exercised Logger workflows and browser, not every browser, native two-Device convergence, or continuous remote delivery.
 
 ## Comments
+
+- Work status: in progress. SQL side resolved and validated: `sdk.attachSqlDatabase` attaches the `logger` Database through the Storage WS; real-backend `tests/sync.spec.ts` passes 1/1 against a real unified-server (first upload, online edit sync, sign-out keeps local data, signed-out edit does not sync, re-sign-in sync, two-profile offline merge, clean-profile restore). Unified-server gained generic `--app-origin` for Logger's origin.
+- Remaining: attach the `logger-attachments` FileSystem through the SDK FS seam from ticket 02 (register the named FS resource in the User/Application namespace once, sync content over the approved-peer transport), show status for both Resources in the UI, and detach both on sign-out without deleting local data.

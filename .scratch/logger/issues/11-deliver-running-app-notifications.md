@@ -30,3 +30,6 @@
 This qualifies best-effort notifications only while Logger is running in the exercised browser. Background throttling may delay timers. Operating-system notification presentation, closed-browser delivery, exact alarms, and other browser engines are not qualified.
 
 ## Comments
+
+- Work status: in progress. `reminders/reminder-service.svelte.ts` + `reminders/notifications.ts` implement the explicit permission request, per-browser origin-local enablement and last-delivered state, one notification per occurrence (no duplicates after late timer/reload/focus, no backlog for closed periods), and timer recalculation on startup, schedule edit, focus, and visibility change. Denied/unsupported keeps the next-reminder UI and does not affect Entry creation. Schedule config is synchronized as Log data but never enables notifications in another browser.
+- Remaining: controlled-clock browser tests for permission states, duplicate suppression, and next-occurrence display (spec: browser Notification adapter, not OS presentation).
