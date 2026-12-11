@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 
+use crate::sync::browser_sync::{self, FrameTransport};
 use crate::{
     Entry, Error, FileEntryMeta, FileHandle, FileHandleId, FileOperation, FileResponse,
     FileSessionService, FileSystem, IncomingMessage, OpenRequest, Residency, ScanPage,
@@ -621,6 +622,65 @@ impl FileSystemHandle {
         file_system
             .metadata_sync(JsTransport::new(bridge.into()))
             .run()
+            .await
+            .map_err(error_value)
+    }
+
+    /// Exchanges metadata with one peer on a dedicated ordered connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the connection is denied, the frame is invalid, or storage fails.
+    #[allow(
+        clippy::future_not_send,
+        reason = "browser JS promises stay on the calling thread"
+    )]
+    pub async fn exchange_metadata(
+        &self,
+        peer: String,
+        frames: FrameTransport,
+    ) -> Result<(), JsValue> {
+        browser_sync::exchange_metadata(&self.borrowed()?, peer, frames)
+            .await
+            .map_err(error_value)
+    }
+
+    /// Pulls one file revision over a separate ordered file session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the peer cannot supply the revision or content cannot be stored.
+    #[allow(
+        clippy::future_not_send,
+        reason = "browser JS promises stay on the calling thread"
+    )]
+    pub async fn fetch_file(
+        &self,
+        path: String,
+        peer: String,
+        frames: FrameTransport,
+    ) -> Result<(), JsValue> {
+        browser_sync::fetch_file(&self.borrowed()?, &path, peer, frames)
+            .await
+            .map_err(error_value)
+    }
+
+    /// Serves a read-only file session for the explicitly selected path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the peer is denied, the request fails, or the connection closes early.
+    #[allow(
+        clippy::future_not_send,
+        reason = "browser JS promises stay on the calling thread"
+    )]
+    pub async fn serve_file(
+        &self,
+        path: String,
+        peer: String,
+        frames: FrameTransport,
+    ) -> Result<(), JsValue> {
+        browser_sync::serve_file(&self.borrowed()?, &path, peer, frames)
             .await
             .map_err(error_value)
     }

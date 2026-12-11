@@ -5,6 +5,10 @@
  * in the browser, using OPFS for content and IndexedDB for metadata.
  */
 
+import type { FileSystemFrameTransport } from "../pkg/file_system_wasm.js";
+
+export type { FileSystemFrameTransport };
+
 interface WasmModule {
   default(): Promise<void>;
   FileSystemHandle: {
@@ -52,10 +56,9 @@ interface WasmFileSystemHandle {
   rename(from: string, to: string): Promise<void>;
   revision(path: string): Promise<string>;
   export_snapshots(): Promise<unknown>;
-  announce(transport: unknown): Promise<void>;
-  fetch(transport: unknown, path: string): Promise<void>;
-  pump(transport: unknown): Promise<void>;
-  sync(transport: unknown): Promise<void>;
+  exchange_metadata(peer: string, frames: FileSystemFrameTransport): Promise<void>;
+  fetch_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
+  serve_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
   close(): void;
 }
 
@@ -76,9 +79,9 @@ export class FileSystem {
     this.handle = handle;
   }
 
-  static async open(root = "default"): Promise<FileSystem> {
+  static async open(root = "default", options?: { peerId: string }): Promise<FileSystem> {
     const { FileSystemHandle } = await loadWasm();
-    const handle = await FileSystemHandle.open(root);
+    const handle = await FileSystemHandle.open(root, options?.peerId);
     await handle.set_residency("", "full");
     return new FileSystem(handle);
   }
@@ -146,6 +149,21 @@ export class FileSystem {
 
   async exportSnapshots(): Promise<unknown> {
     return this.handle.export_snapshots();
+  }
+
+  /** Exchanges metadata only. Both peers call this on the same ordered connection. */
+  exchangeMetadata(peer: string, frames: FileSystemFrameTransport): Promise<void> {
+    return this.handle.exchange_metadata(peer, frames);
+  }
+
+  /** Pulls the current revision from a peer on a separate file-session connection. */
+  fetchFile(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
+    return this.handle.fetch_file(path, peer, frames);
+  }
+
+  /** Serves one read-only file session for the selected path. */
+  serveFile(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
+    return this.handle.serve_file(path, peer, frames);
   }
 
   close(): void {

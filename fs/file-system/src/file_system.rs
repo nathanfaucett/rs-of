@@ -929,11 +929,12 @@ where
         if !self.has_revision(file_id, revision).await? {
             return Err(Error::StaleRevision);
         }
+        let already_local = self.content_store().has(file_id, revision).await?;
         self.owner
             .wait(control.admit(peer, RemoteOperation::PublishContent { file_id, revision }))
             .await??;
         self.owner.check()?;
-        if !self.content_store().has(file_id, revision).await? {
+        if !already_local {
             self.stage_publish(&mut *stage).await?;
             stage.commit();
         }

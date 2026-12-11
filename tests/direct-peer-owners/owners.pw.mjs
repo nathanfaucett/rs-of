@@ -1,0 +1,196 @@
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { test as base, expect } from "@playwright/test";
+
+const test = base.extend({
+  peers: async ({ browser }, use) => {
+    const server = spawn(process.env.SIGNALING_SERVER_BIN ?? "target/debug/signaling-server", [], {
+      env: { ...process.env, SIGNAL_BIND: "127.0.0.1:0" },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const output = createInterface({ input: server.stdout });
+    try {
+      const { value: line } = await output[Symbol.asyncIterator]().next();
+      if (!line) throw new Error("Signaling server did not start");
+      const url = `ws://${line.split(" ").at(-1)}/v1/ws`;
+      const contexts = await Promise.all([browser.newContext(), browser.newContext()]);
+      try {
+        const pages = await Promise.all(contexts.map((context) => context.newPage()));
+        await Promise.all(pages.map((page) => page.goto("/package.json")));
+        await use({ pages, url });
+      } finally {
+        await Promise.all(contexts.map((context) => context.close()));
+      }
+    } finally {
+      output.close();
+      server.kill();
+    }
+  },
+});
+
+async function join({ pages, url }) {
+  const keys = await Promise.all(
+    pages.map((page) =>
+      page.evaluate(async (url) => {
+        const { hex } = await import("/packages/sdk/esm/peer-identity.js");
+        const { SignalingRoom } = await import("/packages/signaling-client/esm/room.js");
+        const pair = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
+        const publicKey = hex(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+        window.identity = {
+          publicKey,
+          sign: async (bytes) =>
+            new Uint8Array(await crypto.subtle.sign("Ed25519", pair.privateKey, bytes)),
+        };
+        window.room = await SignalingRoom.join(url, "24".repeat(32));
+        window.api = await import("/packages/sdk/esm/peer-transport.js");
+        return publicKey;
+      }, url)
+    )
+  );
+  await Promise.all(
+    pages.map((page, index) =>
+      page.evaluate(
+        async (peer) => {
+          const { PeerApprovals } = await import("/packages/sdk/esm/peer-approvals.js");
+          window.options = {
+            peer,
+            room,
+            identity,
+            approvals: new PeerApprovals(identity.publicKey, [peer]),
+          };
+        },
+        keys[1 - index]
+      )
+    )
+  );
+}
+
+async function connect([left, right], scope) {
+  await right.evaluate((scope) => {
+    window.accepted = api.acceptPeerTransport({ ...options, scope }).then((connection) => {
+      window.connection = connection;
+    });
+    window.accepted.catch(() => {});
+  }, scope);
+  await Promise.all([
+    left.evaluate(async (scope) => {
+      window.connection = await api.openPeerTransport({ ...options, scope });
+    }, scope),
+    right.evaluate(() => accepted),
+  ]);
+}
+
+const scope = (kind, protocol) => ({ protocol, kind, store: "owner-test", version: 1 });
+
+test("KV retains offline updates and tombstones across restart and repeat exchange", async ({
+  peers,
+}) => {
+  const { pages } = peers;
+  const [left, right] = pages;
+  const open = () =>
+    Promise.all(
+      pages.map((page) =>
+        page.evaluate(async () => {
+          const { Database, KvSyncRole } = await import("/packages/kv/esm/index.js");
+          window.db = await Database.open("selected");
+          window.client = db.client();
+          window.roles = KvSyncRole;
+        })
+      )
+    );
+  const exchange = async () => {
+    await connect(pages, scope("kv", "kv-history"));
+    await Promise.all(
+      pages.map((page) =>
+        page.evaluate(async () => {
+          await db.synchronizeHistory(
+            connection,
+            connection.role === "initiator" ? roles.Initiator : roles.Responder,
+            connection.canApply
+          );
+        })
+      )
+    );
+    await Promise.all(pages.map((page) => page.evaluate(() => connection.close())));
+  };
+  const rows = (page) =>
+    page.evaluate(async () => (await client.scanAll()).map(({ key, value }) => [key, value]));
+  await join(peers);
+  await open();
+  await left.evaluate(async () => {
+    await client.set("deleted", "old");
+    await client.set("updated", "old");
+  });
+  await exchange();
+  expect(await rows(right)).toEqual([
+    ["deleted", "old"],
+    ["updated", "old"],
+  ]);
+  await left.evaluate(async () => {
+    await client.delete("deleted");
+    await client.set("updated", "new");
+  });
+  await right.evaluate(() => client.set("independent", "right"));
+  await Promise.all(pages.map((page) => page.reload()));
+  await join(peers);
+  await open();
+  expect(await rows(left)).toEqual([["updated", "new"]]);
+  expect(await rows(right)).toEqual([
+    ["deleted", "old"],
+    ["independent", "right"],
+    ["updated", "old"],
+  ]);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await exchange();
+    for (const page of pages)
+      expect(await rows(page)).toEqual([
+        ["independent", "right"],
+        ["updated", "new"],
+      ]);
+  }
+});
+
+test("filesystem exchanges metadata, then fetches and reads file content separately", async ({
+  peers,
+}) => {
+  const { pages } = peers;
+  const [source, target] = pages;
+  await join(peers);
+  await Promise.all(
+    pages.map((page) =>
+      page.evaluate(async () => {
+        const { FileSystem } = await import("/packages/file-system/esm/index.js");
+        window.fs = await FileSystem.open("selected", { peerId: identity.publicKey });
+      })
+    )
+  );
+  const content = Array.from({ length: 150_123 }, (_, index) => index % 251);
+  await source.evaluate((content) => fs.write("sample", Uint8Array.from(content)), content);
+  await connect(pages, scope("filesystem", "filesystem-metadata"));
+  await Promise.all(
+    pages.map((page) => page.evaluate(() => fs.exchangeMetadata(options.peer, connection)))
+  );
+  expect(await target.evaluate(() => fs.entry("sample"))).toMatchObject({ path: "sample" });
+  await expect(target.evaluate(() => fs.read("sample"))).rejects.toThrow();
+  await Promise.all(pages.map((page) => page.evaluate(() => connection.close())));
+  const fileSession = scope("filesystem", "filesystem-file-session");
+  await connect(pages, fileSession);
+  await Promise.all([
+    expect(
+      source.evaluate(() => fs.serveFile("other", options.peer, connection))
+    ).rejects.toThrow(),
+    expect(
+      target.evaluate(() => fs.fetchFile("sample", options.peer, connection))
+    ).rejects.toThrow(),
+  ]);
+  await Promise.all(pages.map((page) => page.evaluate(() => connection.close())));
+  await expect(target.evaluate(() => fs.read("sample"))).rejects.toThrow();
+
+  await connect(pages, fileSession);
+  await Promise.all([
+    source.evaluate(() => fs.serveFile("sample", options.peer, connection)),
+    target.evaluate(() => fs.fetchFile("sample", options.peer, connection)),
+  ]);
+  await Promise.all(pages.map((page) => page.evaluate(() => connection.close())));
+  expect(await target.evaluate(async () => Array.from(await fs.read("sample")))).toEqual(content);
+});
