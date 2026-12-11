@@ -42,7 +42,7 @@ let {
 } = $props();
 
 // The editor captures the initial field set once; edits are local draft state.
-let draft = $state<FieldDef[]>(untrack(() => structuredClone(fields)));
+let draft = $state<FieldDef[]>(untrack(() => $state.snapshot(fields)));
 let newKind = $state<FieldKind>("shortText");
 let issues = $state<string[]>([]);
 let saved = $state(false);

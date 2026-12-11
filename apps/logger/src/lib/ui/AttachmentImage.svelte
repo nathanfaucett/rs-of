@@ -1,4 +1,5 @@
 <script lang="ts">
+import { application } from "$lib/auth/application.svelte";
 import type { Attachment } from "$lib/domain";
 
 type ReadAttachment = (
@@ -19,19 +20,19 @@ let url = $state<string | undefined>(undefined);
 let unavailable = $state(false);
 
 $effect(() => {
+  void application.imageRevision;
   url = undefined;
-  unavailable = false;
-  let revoked: string | undefined;
+  let cancelled = false;
+  let objectUrl: string | undefined;
   void readAttachment(attachment.id).then((result) => {
-    if (result?.content) {
-      url = URL.createObjectURL(result.content);
-      revoked = url;
-    } else {
-      unavailable = true;
-    }
+    if (cancelled) return;
+    if (result?.content) objectUrl = URL.createObjectURL(result.content);
+    url = objectUrl;
+    unavailable = !objectUrl;
   });
   return () => {
-    if (revoked) URL.revokeObjectURL(revoked);
+    cancelled = true;
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
   };
 });
 </script>

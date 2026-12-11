@@ -1,0 +1,387 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { test as base, expect } from "@playwright/test";
+import { expectFiles, writeImages } from "./photo-corpus.ts";
+
+const ORIGIN_PAGE = "/packages/sql/browser-tests/history-sync.html";
+const STORE = "logger-attachments";
+const ROOM = "ab".repeat(32);
+const MIB = 1024 * 1024;
+const CORPUS_MIB = 100;
+
+base("a File System watcher without approved peers is idle", async ({ page }) => {
+  await page.goto(ORIGIN_PAGE);
+  const status = await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const { PeerApprovals } = await import("/packages/sdk/esm/peer-approvals.js");
+    const { fileSystemPeer, watchFileSystemSync } = await import("/packages/sdk/esm/fs-sync.js");
+    const fs = await FileSystem.open("idle");
+    const identity = { publicKey: "12".repeat(32) };
+    const peer = fileSystemPeer({
+      room: () => undefined,
+      identity,
+      approvals: new PeerApprovals(identity.publicKey, []),
+    });
+    const controller = new AbortController();
+    const done = Promise.withResolvers();
+    const watcher = watchFileSystemSync(fs, peer, {
+      store: "idle",
+      signal: controller.signal,
+      onStatus: ({ status }) => {
+        if (["idle", "synced", "error"].includes(status)) done.resolve(status);
+      },
+    });
+    const result = await done.promise;
+    controller.abort();
+    await watcher.close();
+    fs.close();
+    return result;
+  });
+  expect(status).toBe("idle");
+});
+
+const signalingServer = fileURLToPath(
+  new URL("../../../target/debug/signaling-server", import.meta.url)
+);
+const test = base.extend({
+  peers: async ({ browser, baseURL }, use) => {
+    const server = spawn(process.env.SIGNALING_SERVER_BIN ?? signalingServer, [], {
+      env: { ...process.env, SIGNAL_BIND: "127.0.0.1:0" },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const output = createInterface({ input: server.stdout });
+    try {
+      const [line] = await Promise.race([
+        once(output, "line", { signal: AbortSignal.timeout(10_000) }),
+        once(server, "exit").then(([code]) => {
+          throw new Error(`Signaling server exited (${code})`);
+        }),
+      ]);
+      const address = /^listening on (127\.0\.0\.1:\d+)$/.exec(line)?.[1];
+      if (!address) throw new Error(`Unexpected signaling server output: ${line}`);
+      const contexts = await Promise.all([
+        browser.newContext({ baseURL }),
+        browser.newContext({ baseURL }),
+      ]);
+      try {
+        const pages = await Promise.all(contexts.map((context) => context.newPage()));
+        await Promise.all(pages.map((page) => page.goto(ORIGIN_PAGE)));
+        await use({ pages, url: `ws://${address}/v1/ws` });
+      } finally {
+        await Promise.all(contexts.map((context) => context.close()));
+      }
+    } finally {
+      output.close();
+      server.kill();
+    }
+  },
+});
+
+async function prepare(page) {
+  return page.evaluate(async () => {
+    const { hex } = await import("/packages/sdk/esm/peer-identity.js");
+    const pair = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
+    const publicKey = hex(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+    window.identity = {
+      publicKey,
+      sign: async (bytes) =>
+        new Uint8Array(await crypto.subtle.sign("Ed25519", pair.privateKey, bytes)),
+    };
+    return publicKey;
+  });
+}
+
+test("an approved File System peer can connect after the first request", async ({ peers }) => {
+  const keys = await Promise.all(peers.pages.map(prepare));
+  await join(peers, keys);
+  const [first, later] = keys[0] < keys[1] ? peers.pages : [...peers.pages].reverse();
+  await later.evaluate(() => {
+    window.firstRequest = Promise.withResolvers();
+    const stop = room.onMessage(() => {
+      stop();
+      firstRequest.resolve();
+    });
+  });
+  const roles = await Promise.all(
+    [first, later].map((page) =>
+      page.evaluate(async (wait) => {
+        const { fileSystemPeer } = await import("/packages/sdk/esm/fs-sync.js");
+        const peer = fileSystemPeer({ room: () => room, identity, approvals });
+        if (wait) await firstRequest.promise;
+        window.connection = await peer.connect(
+          approvals.list()[0],
+          {
+            protocol: "of/filesystem/metadata",
+            kind: "filesystem",
+            store: "logger-attachments",
+            version: 1,
+          },
+          AbortSignal.timeout(5_000)
+        );
+        return connection.role;
+      }, page === later)
+    )
+  );
+  expect(roles).toEqual(["initiator", "responder"]);
+  await Promise.all(peers.pages.map((page) => page.evaluate(() => connection.close())));
+});
+
+async function openFileSystem(page, peerId) {
+  await page.evaluate(
+    async ([name, peerId]) => {
+      const { FileSystem } = await import("/packages/file-system/esm/index.js");
+      const { hex } = await import("/packages/sdk/esm/peer-identity.js");
+      window.fs = await FileSystem.open(name, { peerId });
+      window.fingerprint = async (path, bytes) => ({
+        path,
+        size: bytes.byteLength,
+        sha256: hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))),
+      });
+    },
+    [STORE, peerId]
+  );
+}
+
+async function join({ pages, url }, keys) {
+  await Promise.all(
+    pages.map(async (page, i) => {
+      const other = keys[1 - i];
+      await page.evaluate(
+        async ({ url, other, roomId }) => {
+          const { SignalingRoom } = await import("/packages/signaling-client/esm/room.js");
+          const { PeerApprovals } = await import("/packages/sdk/esm/peer-approvals.js");
+          window.room = await SignalingRoom.join(url, roomId, { publicKey: identity.publicKey });
+          window.approvals = new PeerApprovals(identity.publicKey, [other]);
+        },
+        { url, other, roomId: ROOM }
+      );
+      await page.waitForFunction(
+        (other) => room.peers.some(({ metadata }) => metadata.publicKey === other),
+        other,
+        {
+          timeout: 10_000,
+        }
+      );
+    })
+  );
+}
+
+async function syncImageReference([listener, opener], source, path) {
+  for (const page of [listener, opener]) {
+    await page.evaluate(
+      async ({ path }) => {
+        window.db = await sql.Database.open("attachment-reference");
+        window.client = db.client();
+        await db.replaceInitialRestoreTag(
+          undefined,
+          new TextEncoder().encode("attachment-reference")
+        );
+        await client.executeRaw("CREATE TABLE image_refs (path TEXT PRIMARY KEY)");
+        if (path)
+          await client.executeRaw("INSERT INTO image_refs VALUES ($1)", [
+            { type: "text", value: path },
+          ]);
+      },
+      { path: page === source ? path : undefined }
+    );
+  }
+  for (const page of [listener, opener]) {
+    await page.evaluate(async (listening) => {
+      const { acceptPeerTransport, openPeerTransport } = await import(
+        "/packages/sdk/esm/peer-transport.js"
+      );
+      const connect = listening ? acceptPeerTransport : openPeerTransport;
+      window.sqlSession = connect({
+        room,
+        identity,
+        approvals,
+        peer: approvals.list()[0],
+        scope: { protocol: "sql-history", kind: "sql", store: "attachment-reference", version: 7 },
+        signal: AbortSignal.timeout(30_000),
+      });
+      sqlSession.catch(() => {});
+    }, page === listener);
+  }
+  await Promise.all(
+    [listener, opener].map((page) =>
+      page.evaluate(async () => {
+        const connection = await sqlSession;
+        await db.synchronizeHistory(
+          new sql.JsSqlSyncTransport(connection),
+          connection.role === "initiator"
+            ? sql.SqlHistoryRole.Initiator
+            : sql.SqlHistoryRole.Responder,
+          connection.canApply
+        );
+      })
+    )
+  );
+  await Promise.all(
+    [listener, opener].map((page) =>
+      page.evaluate(async () => {
+        (await sqlSession).close();
+      })
+    )
+  );
+}
+
+async function syncFileSystems([listener, opener], start, timeout = 90_000) {
+  const rounds = [];
+  for (const page of [listener, opener]) {
+    rounds.push(
+      await page.evaluate(
+        async ({ start, store }) => {
+          if (start) {
+            const { fileSystemPeer, watchFileSystemSync } = await import(
+              "/packages/sdk/esm/fs-sync.js"
+            );
+            window.controller = new AbortController();
+            window.rounds = [];
+            const peer = fileSystemPeer({ room: () => room, approvals, identity });
+            let lastScope;
+
+            window.syncProgress = () => ({
+              lastScope,
+              confirmed: JSON.parse(localStorage.getItem(store) ?? "[]").length,
+              rounds,
+              roomClosed: room.closed.aborted,
+            });
+            window.watcher = watchFileSystemSync(
+              fs,
+              {
+                ...peer,
+                connect(remote, scope, signal) {
+                  lastScope = scope;
+                  return peer.connect(remote, scope, signal);
+                },
+              },
+              {
+                store,
+                signal: controller.signal,
+                // Keep revision confirmations across detach, as the Logger does.
+                loadConfirmed: () => new Map(JSON.parse(localStorage.getItem(store) ?? "[]")),
+                persistConfirmed: (confirmed) =>
+                  localStorage.setItem(store, JSON.stringify([...confirmed])),
+                onStatus: ({ status, error }) => {
+                  if (status === "synced") rounds.push({ status });
+                  if (status === "error") rounds.push({ status, error: error.message });
+                },
+              }
+            );
+            return 0;
+          }
+          const next = rounds.length;
+          watcher.sync();
+          return next;
+        },
+        { start, store: STORE }
+      )
+    );
+  }
+  const statuses = await Promise.all(
+    [listener, opener].map(async (page, i) => {
+      try {
+        const result = await page.waitForFunction((index) => rounds[index], rounds[i], {
+          polling: 100,
+          timeout,
+        });
+        const status = await result.jsonValue();
+        return status.status === "synced" ? status : page.evaluate(() => syncProgress());
+      } catch (cause) {
+        const progress = await page.evaluate(() => syncProgress());
+        return { timeout: String(cause), ...progress };
+      }
+    })
+  );
+  expect(statuses).toEqual([{ status: "synced" }, { status: "synced" }]);
+}
+
+async function disconnect(page) {
+  await page.evaluate(async () => {
+    controller.abort();
+    await watcher.close();
+    room.close();
+  });
+}
+
+// The second profile starts empty. This is peer-to-peer transfer, not OIDC/Storage restore.
+test("approved Chromium peers restore a JPEG corpus, add images, merge offline additions, and reopen", async ({
+  peers,
+}, testInfo) => {
+  const { pages } = peers;
+  const [source, target] = pages;
+  const keys = await Promise.all(pages.map(prepare));
+  const responderFirst = keys[0] > keys[1] ? pages : [target, source];
+  await Promise.all(pages.map((page, i) => openFileSystem(page, keys[i])));
+
+  const corpus = await test.step("encode and store more than 100 MiB of JPEGs", async () => {
+    const files = await writeImages(source, "initial", 1, CORPUS_MIB * MIB + 1);
+    const bytes = files.reduce((sum, file) => sum + file.size, 0);
+    testInfo.annotations.push({
+      type: "corpus",
+      description: `${files.length} JPEGs, ${bytes} bytes`,
+    });
+    expect(bytes).toBeGreaterThan(CORPUS_MIB * MIB);
+    expect(new Set(files.map(({ sha256 }) => sha256)).size).toBe(files.length);
+    await expectFiles(source, files);
+    expect(await target.evaluate(() => fs.scan("").then(({ entries }) => entries))).toEqual([]);
+    return files;
+  });
+
+  await test.step("observe a synced SQL reference before File System content", async () => {
+    await join(peers, keys);
+    const { path } = corpus[0];
+    await syncImageReference(responderFirst, source, path);
+    expect(
+      await target.evaluate(async () => {
+        const [{ rows }] = await client.executeRaw("SELECT path FROM image_refs");
+        return rows.map(([cell]) => cell.value);
+      })
+    ).toEqual([path]);
+    await expect(target.evaluate((path) => fs.read(path), path)).rejects.toThrow();
+  });
+
+  await test.step("transfer the initial corpus into the clean profile", async () => {
+    await syncFileSystems(responderFirst, true, 305_000);
+    await expectFiles(target, corpus);
+  });
+
+  const incremental = await test.step("transfer an incremental image", async () => {
+    const files = await writeImages(source, "incremental", 2);
+    await syncFileSystems(responderFirst, false);
+    await expectFiles(target, files);
+    return files;
+  });
+
+  const offline =
+    await test.step("merge disjoint images written with both peers disconnected", async () => {
+      await Promise.all(pages.map(disconnect));
+      await Promise.all(pages.map((page) => page.context().setOffline(true)));
+      const [left, right] = await Promise.all([
+        writeImages(source, "offline-source", 3),
+        writeImages(target, "offline-target", 4),
+      ]);
+      await expect(source.evaluate((path) => fs.read(path), right[0].path)).rejects.toThrow();
+      await expect(target.evaluate((path) => fs.read(path), left[0].path)).rejects.toThrow();
+      await Promise.all(pages.map((page) => page.context().setOffline(false)));
+      await join(peers, keys);
+      await syncFileSystems(responderFirst, true);
+      const files = [...left, ...right];
+      await Promise.all(pages.map((page) => expectFiles(page, files)));
+      return files;
+    });
+
+  await test.step("reload both profiles and reopen local content without sync", async () => {
+    await Promise.all(pages.map(disconnect));
+    await Promise.all(
+      pages.map(async (page, i) => {
+        await page.evaluate(() => fs.close());
+        await page.reload();
+        await openFileSystem(page, keys[i]);
+        await expectFiles(page, [...corpus, ...incremental, ...offline]);
+      })
+    );
+  });
+});

@@ -141,9 +141,6 @@ importers:
       '@ofsdk/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
-      '@ofsdk/signaling-client':
-        specifier: workspace:*
-        version: link:../../packages/signaling-client
       '@ofsdk/sql':
         specifier: workspace:*
         version: link:../../packages/sql

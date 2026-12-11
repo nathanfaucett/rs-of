@@ -8,6 +8,7 @@ import {
   type Field as FieldDef,
   formatInstant,
   type Grouping,
+  type Summary,
   unitLabel,
 } from "$lib/domain";
 import { reminderService } from "$lib/reminders/reminder-service.svelte";
@@ -77,18 +78,34 @@ let summaryText = $state("");
 let summaryError = $state("");
 let showSummaryForm = $state(false);
 
-async function addSummary() {
+let editingSummary = $state.raw<Summary | undefined>(undefined);
+
+function openSummaryForm(summary?: Summary) {
+  editingSummary = summary;
+  summaryOccurred = instantToLocalInput(mustLog().timeZone, summary?.occurredAt ?? new Date().toISOString());
+  summaryText = summary?.text ?? "";
+  summaryError = "";
+  showSummaryForm = true;
+}
+
+async function saveSummary() {
   if (!controller?.log) return;
   summaryError = "";
-  const occurredAt = localInputToInstant(controller.log.timeZone, summaryOccurred);
+  const { timeZone } = controller.log;
+  const occurredAt = editingSummary && summaryOccurred === instantToLocalInput(timeZone, editingSummary.occurredAt)
+    ? editingSummary.occurredAt
+    : localInputToInstant(timeZone, summaryOccurred);
   if (!occurredAt) {
     summaryError = "Enter a valid date and time.";
     return;
   }
   try {
-    await controller.createSummary({ occurredAt, text: summaryText });
-    summaryOccurred = "";
-    summaryText = "";
+    const draft = { occurredAt, text: summaryText };
+    if (editingSummary) {
+      await controller.updateSummary(editingSummary.id, draft);
+    } else {
+      await controller.createSummary(draft);
+    }
     showSummaryForm = false;
   } catch (cause) {
     summaryError = cause instanceof Error ? cause.message : "Could not save this Summary.";
@@ -163,15 +180,11 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
             </Select>
           {/snippet}
         </FormField>
-        <Button variant="secondary" size="md" type="button" onclick={() => { showSummaryForm = !showSummaryForm; summaryError = ""; if (showSummaryForm && !summaryOccurred) summaryOccurred = instantToLocalInput(log.timeZone, new Date().toISOString()); }}>
-          {showSummaryForm ? "Cancel summary" : "Add summary"}
-        </Button>
+        <Button variant="secondary" size="md" type="button" disabled={showSummaryForm} onclick={() => openSummaryForm()}>Add summary</Button>
       </div>
 
-      {#if showSummaryForm}
-        <div class="mt-2">
-        <Card>
-          <form class="flex flex-col gap-3" onsubmit={(event) => { event.preventDefault(); void addSummary(); }}>
+      {#snippet summaryForm()}
+          <form class="flex flex-col gap-3" onsubmit={(event) => { event.preventDefault(); void saveSummary(); }}>
             {#if summaryError}<Alert tone="danger">{summaryError}</Alert>{/if}
             <FormField id="summary-occurred" label="Summary time" required>
               {#snippet children(control)}
@@ -183,10 +196,15 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
                 <Textarea {...control} bind:value={summaryText} rows={3} required />
               {/snippet}
             </FormField>
-            <div><Button variant="primary" size="md" type="submit">Save summary</Button></div>
+            <div class="flex gap-2">
+              <Button variant="primary" size="md" type="submit">Save summary</Button>
+              <Button variant="secondary" size="md" type="button" onclick={() => { showSummaryForm = false; }}>Cancel summary</Button>
+            </div>
           </form>
-        </Card>
-        </div>
+      {/snippet}
+
+      {#if showSummaryForm && !editingSummary}
+        <div class="mt-2"><Card>{@render summaryForm()}</Card></div>
       {/if}
 
       <div class="mt-4 flex flex-col gap-4">
@@ -251,14 +269,19 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
                         <div class="flex items-center justify-between gap-2">
                           <p class="text-xs font-medium text-muted-foreground">Summary · {formatInstant(log.timeZone, summary.occurredAt)}</p>
                           <div class="flex gap-1">
+                            <Button variant="ghost" size="sm" type="button" disabled={showSummaryForm} onclick={() => openSummaryForm(summary)}>Edit summary</Button>
                             {#if confirmingSummaryDelete === summary.id}
-                              <Button variant="danger" size="sm" type="button" onclick={() => void deleteSummary(summary.id)}>Confirm delete</Button>
+                              <Button variant="danger" size="sm" type="button" disabled={showSummaryForm} onclick={() => void deleteSummary(summary.id)}>Confirm delete</Button>
                             {:else}
-                              <Button variant="ghost" size="sm" type="button" onclick={() => { confirmingSummaryDelete = summary.id; }}>Delete</Button>
+                              <Button variant="ghost" size="sm" type="button" disabled={showSummaryForm} onclick={() => { confirmingSummaryDelete = summary.id; }}>Delete</Button>
                             {/if}
                           </div>
                         </div>
-                        <p class="whitespace-pre-wrap text-sm">{summary.text}</p>
+                        {#if showSummaryForm && editingSummary?.id === summary.id}
+                          {@render summaryForm()}
+                        {:else}
+                          <p class="whitespace-pre-wrap text-sm">{summary.text}</p>
+                        {/if}
                       </div>
                     </Card>
                   {/if}

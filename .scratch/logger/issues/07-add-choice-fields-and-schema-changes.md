@@ -17,9 +17,9 @@
 
 - [ ] A user can configure and record single-select and multi-select values through the dynamic Entry form.
 - [ ] Entry values reference stable option identities, so option label changes do not change historical meaning.
-- [ ] Archiving a field hides it from new Entry forms while old Entries still display its definition and values.
+- [x] Archiving a field hides it from new Entry forms while old Entries still display its definition and values.
 - [ ] Archiving an option prevents new selection while preserving historical values that reference it.
-- [ ] A field's type cannot be changed in place after Entries reference it; the UI supports creating a replacement and archiving the old field.
+- [x] A field's type cannot be changed in place after Entries reference it; the UI supports creating a replacement and archiving the old field.
 - [ ] Required-validation changes apply only to new and edited Entries and never block historical reads.
 - [ ] Archived definitions and choice values survive offline reload, synchronization, restore, and independent offline edits when those capabilities are present.
 - [ ] Public-UI tests cover every supported field lifecycle and historical display path; focused tests, check, lint, and build pass.
@@ -31,3 +31,6 @@ This ticket preserves historical meaning; it does not provide a trash or retenti
 ## Comments
 
 - Work status: resolved on `logger`. Choice fields plus archive/replace semantics that preserve historical values are in `domain/fields.ts` and `store/schema.ts` (all history records intentionally carry no `resolveBy`; the engine requires >=2 co-written columns per change and Logger issues partial UPDATEs — empty resolveBy merges disjoint rows, same as PM `vaults`). Covered by `domain/fields.test.ts`.
+
+- Current work status: in progress.
+- Offline Chromium verifies field replacement and historical values. Domain tests cover archived options. Add public-UI coverage of choice creation, option rename/archive, and signed-in restore.

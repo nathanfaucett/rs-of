@@ -195,7 +195,7 @@ export function formatDayLabel(timeZone: string, date: string): string {
 
 export function formatMonthLabel(timeZone: string, year: number, month: number): string {
   return labelFormatter(timeZone, { year: "numeric", month: "long" }).format(
-    new Date(Date.UTC(year, month - 1, 1))
+    new Date(wallToInstant(timeZone, year, month, 1, 0, 0))
   );
 }
 

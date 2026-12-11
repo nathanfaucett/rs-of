@@ -1,16 +1,7 @@
+import type { StorageFileSystemFrames } from "./index.js";
+
 const MAX_FRAME_BYTES = 1024 * 1024;
 const MAX_INBOX_BYTES = 2 * MAX_FRAME_BYTES;
-
-export type FileSystemSyncTarget =
-  | { mode: "metadata" }
-  | { mode: "upload" | "download"; path: string };
-
-export interface StorageFileSystemFrames {
-  send(frame: Uint8Array): Promise<void>;
-  receive(): Promise<Uint8Array>;
-  canApply(): boolean;
-  close(): void;
-}
 
 export function fileSystemFrames(socket: WebSocket, signal: AbortSignal): StorageFileSystemFrames {
   const listeners = new AbortController();

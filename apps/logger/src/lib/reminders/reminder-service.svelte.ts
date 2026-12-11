@@ -6,7 +6,7 @@
  * and origin-local delivery state prevents duplicate delivery in one browser.
  */
 
-import { nextOccurrence, type ReminderSchedule, wallClockOf } from "$lib/domain";
+import { nextOccurrence, wallClockOf } from "$lib/domain";
 import { loggerState } from "$lib/state/logger.svelte";
 import {
   deliver,
@@ -19,6 +19,12 @@ const deliveredKey = "logger:reminder-delivered";
 const enabledKey = "logger:reminders-enabled";
 const maxTimerDelay = 2_147_483_647; // setTimeout cap (~24.8 days)
 const deliveredCap = 500;
+
+type PendingReminder = {
+  timer: ReturnType<typeof setTimeout>;
+  occurrence: string;
+  scheduleKey: string;
+};
 
 function readDelivered(): Record<string, string[]> {
   try {
@@ -47,7 +53,7 @@ class ReminderService {
   permission = $state<NotificationPermissionState>(permissionState());
   enabled = $state(false);
 
-  private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private timers = new Map<string, PendingReminder>();
   private started: boolean = false;
 
   async start(): Promise<void> {
@@ -94,60 +100,39 @@ class ReminderService {
     } catch {
       // Ignore.
     }
-    for (const timer of this.timers.values()) clearTimeout(timer);
-    this.timers.clear();
+    this.recompute();
   }
 
   /** Recalculate the next future occurrence per Log and re-arm timers. */
-  recompute(): void {
+  private recompute(): void {
     const now = new Date().toISOString();
+    const pending = this.timers;
+    for (const { timer } of pending.values()) clearTimeout(timer);
+    this.timers = new Map();
+
     const nextByLogId: Record<string, string | undefined> = {};
-    for (const log of loggerState.logs) {
-      const schedule = log.schedule;
-      const next = schedule ? nextOccurrence(schedule, log.timeZone, now) : undefined;
-      nextByLogId[log.id] = next;
-      this.armTimer(log.id, log.name, log.timeZone, schedule, next);
+    for (const { id, name, schedule, timeZone } of loggerState.logs) {
+      const next = schedule ? nextOccurrence(schedule, timeZone, now) : undefined;
+      nextByLogId[id] = next;
+      if (!schedule || !this.enabled || this.permission !== "granted") continue;
+
+      // A wakeup can arrive before a late timer callback. Only deliver occurrences
+      // already armed by this page for the same schedule and time zone.
+      const scheduleKey = JSON.stringify([schedule, timeZone]);
+      const previous = pending.get(id);
+      if (previous?.scheduleKey === scheduleKey && previous.occurrence <= now) {
+        this.deliverOnce(id, name, timeZone, previous.occurrence);
+      }
+      if (next) {
+        const delay = Math.min(Date.parse(next) - Date.now(), maxTimerDelay);
+        const timer = setTimeout(() => this.recompute(), delay);
+        this.timers.set(id, { timer, occurrence: next, scheduleKey });
+      }
     }
     this.nextByLogId = nextByLogId;
   }
 
-  private armTimer(
-    logId: string,
-    logName: string,
-    timeZone: string,
-    schedule: ReminderSchedule | null,
-    next: string | undefined
-  ): void {
-    const existing = this.timers.get(logId);
-    if (existing !== undefined) {
-      clearTimeout(existing);
-      this.timers.delete(logId);
-    }
-    if (!schedule || !next || !this.enabled || this.permission !== "granted") return;
-    const delay = Date.parse(next) - Date.now();
-    if (delay <= 0) {
-      void this.fire(logId, logName, timeZone, next);
-      return;
-    }
-    const timer = setTimeout(
-      () => void this.fire(logId, logName, timeZone, next),
-      Math.min(delay, maxTimerDelay)
-    );
-    this.timers.set(logId, timer);
-  }
-
-  private async fire(
-    logId: string,
-    logName: string,
-    timeZone: string,
-    occurrence: string
-  ): Promise<void> {
-    const now = Date.now();
-    // A capped long timer wakes early: only deliver once the occurrence is due.
-    if (Date.parse(occurrence) > now) {
-      this.recompute();
-      return;
-    }
+  private deliverOnce(logId: string, logName: string, timeZone: string, occurrence: string): void {
     const delivered = readDelivered();
     const seen = delivered[logId] ?? [];
     if (!seen.includes(occurrence)) {
@@ -158,7 +143,6 @@ class ReminderService {
         `Scheduled for ${wallClockOf(occurrence, timeZone)} (${timeZone}).`
       );
     }
-    this.recompute();
   }
 }
 

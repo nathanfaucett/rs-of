@@ -3,7 +3,7 @@ import type { SignalingRoom } from "@ofsdk/signaling-client";
 import type { PeerApprovals } from "./peer-approvals.js";
 import type { PeerConnection } from "./peer-frames.js";
 import type { PeerIdentity } from "./peer-identity.js";
-import { acceptPeerTransport, openPeerTransport } from "./peer-transport.js";
+import { openPeerTransport } from "./peer-transport.js";
 
 export type FileSystemSyncStatus =
   | { status: "connecting" | "syncing" | "synced" | "idle" }
@@ -25,6 +25,8 @@ export interface FileSystemPeer {
   peers(): readonly string[];
   /** Open one ordered frame connection to a peer for an exact scope. */
   connect(peer: string, scope: FileSystemSyncScope, signal: AbortSignal): Promise<PeerConnection>;
+  /** Optional: subscribe to approved-peer changes so the watcher can wake. */
+  watch?(listener: () => void): () => void;
 }
 
 export interface FileSystemPeerOptions {
@@ -35,8 +37,7 @@ export interface FileSystemPeerOptions {
 
 /**
  * Builds a {@link FileSystemPeer} over approved direct-peer connections. Both
- * endpoints must choose the same `store`; the lower public key opens each
- * connection and the higher one accepts, so both sides stay aligned.
+ * endpoints must choose the same `store`.
  */
 export function fileSystemPeer(options: FileSystemPeerOptions): FileSystemPeer {
   const { room, identity, approvals } = options;
@@ -46,11 +47,18 @@ export function fileSystemPeer(options: FileSystemPeerOptions): FileSystemPeer {
       const current = room();
       if (!current || current.closed.aborted)
         return Promise.reject(new Error("Peer room is closed"));
-      const base = { room: current, identity, approvals, peer, scope };
-      return identity.publicKey < peer
-        ? openPeerTransport({ ...base, signal })
-        : acceptPeerTransport({ ...base, signal });
+      // Either peer can reach the next scope first. Simultaneous opens let the
+      // later peer prompt a new request if the first arrived before it was ready.
+      return openPeerTransport({
+        room: current,
+        identity,
+        approvals,
+        peer,
+        scope,
+        signal,
+      });
     },
+    watch: (listener) => approvals.watch(listener),
   };
 }
 
@@ -66,6 +74,8 @@ export interface WatchFileSystemSyncOptions {
 
 const METADATA_PROTOCOL = "of/filesystem/metadata";
 const FILE_SESSION_PROTOCOL = "of/filesystem/file-session";
+/** Application-level close coordination; outside the File System protocols. */
+const DONE_MARKER = new Uint8Array([0]);
 const SCOPE_KIND = "filesystem";
 const SCOPE_VERSION = 1;
 /** Bound one file-session attempt; a peer that never serves leaves content pending. */
@@ -100,12 +110,19 @@ export function watchFileSystemSync(
 
   async function listFiles(): Promise<string[]> {
     const paths: string[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await fileSystem.scan("/", cursor, 1000);
-      for (const entry of page.entries) if (entry.meta.kind === "File") paths.push(entry.path);
-      cursor = page.next;
-    } while (cursor);
+    // scan lists one directory, not recursively: walk subdirectories too.
+    const walk = async (dir: string): Promise<void> => {
+      let cursor: string | undefined;
+      do {
+        const page = await fileSystem.scan(dir, cursor, 1000);
+        for (const entry of page.entries) {
+          if (entry.meta.kind === "File") paths.push(entry.path);
+          else await walk(entry.path);
+        }
+        cursor = page.next;
+      } while (cursor);
+    };
+    await walk("");
     return paths.sort();
   }
 
@@ -134,6 +151,11 @@ export function watchFileSystemSync(
     const metadata = await peer.connect(remote, metadataScope, round);
     try {
       await fileSystem.exchangeMetadata(remote, metadata as FileSystemFrameTransport);
+      // Closing immediately would abort the peer's snapshot import through
+      // the transport's canApply gate. Both sides exchange a done marker
+      // after their local exchange finished before either side closes.
+      await metadata.send(DONE_MARKER);
+      await metadata.receive();
     } finally {
       metadata.close();
     }
@@ -151,11 +173,19 @@ export function watchFileSystemSync(
       const connection = await peer.connect(remote, fileScope(path), attempt);
       try {
         if (await hasContent(path)) {
-          // The peer fetches when it lacks this revision; a peer that already
-          // has it closes or errors, which is fine.
-          await fileSystem.serveFile(path, remote, connection as FileSystemFrameTransport);
+          // The fetcher stores content after the last file frame, so wait for
+          // its done marker before closing. A fetcher that already has this
+          // revision sends done without opening; serve then fails locally,
+          // which is not a miss (the fetcher reports its own misses).
+          try {
+            await fileSystem.serveFile(path, remote, connection as FileSystemFrameTransport);
+            await connection.receive();
+          } catch {
+            // Peer did not need this content, or the session failed locally.
+          }
         } else {
           await fileSystem.fetchFile(path, remote, connection as FileSystemFrameTransport);
+          await connection.send(DONE_MARKER);
         }
         confirmed.set(path, revision);
         persist();
@@ -173,9 +203,14 @@ export function watchFileSystemSync(
       while (pending && active()) {
         pending = false;
         try {
+          const peers = peer.peers();
+          if (peers.length === 0) {
+            report({ status: "idle" });
+            continue;
+          }
           report({ status: "connecting" });
           let missing = 0;
-          for (const remote of peer.peers()) {
+          for (const remote of peers) {
             if (!active()) break;
             report({ status: "syncing" });
             const roundController = new AbortController();
@@ -220,6 +255,7 @@ export function watchFileSystemSync(
     if (document.visibilityState === "visible") wake();
   }
 
+  const unwatchPeers = peer.watch?.(() => wake());
   for (const event of events) globalThis.addEventListener?.(event, wake);
   document?.addEventListener("visibilitychange", visible);
   signal.addEventListener("abort", stop, { once: true });
@@ -229,6 +265,7 @@ export function watchFileSystemSync(
   function stop() {
     if (closed) return;
     closed = true;
+    unwatchPeers?.();
     for (const event of events) globalThis.removeEventListener?.(event, wake);
     document?.removeEventListener("visibilitychange", visible);
     signal.removeEventListener("abort", stop);

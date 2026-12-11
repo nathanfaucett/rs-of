@@ -104,9 +104,17 @@ Pass a `PeerIdentity`, `PeerApprovals`, and a signaling URL to `PeerPairing.invi
 
 Only local confirmation writes the ACL. Each message signs the exchange Room, message type, both keys, and both connection IDs. The inviting device accepts one request; it reports `complete` only after it verifies the final confirmation. The other device reports `confirmed` when it sends that confirmation; it cannot tell whether the invitation owner received it. Call `cancel` or abort the caller signal when leaving the UI. Rejection, disconnect, or five-minute expiry ends the local exchange without undoing any approval already saved. Use a new invitation to retry. This protocol does not start WebRTC, use a sync Room, or attach any store.
 
-## File System sync
+## Signed-in File System sync
 
-`watchFileSystemSync(fileSystem, peer, options)` attaches an open [`@ofsdk/file-system`](../file-system/README.md) handle to approved peers through the generic frame transport: each round exchanges metadata (the KV snapshot protocol) on a dedicated connection, then pulls missing file content through read-only per-path file sessions. `fileSystemPeer({ room, identity, approvals })` builds the peer from approved direct-peer connections; both endpoints must choose the same `store`, and the lower public key opens each connection. Status is reported through `onStatus`; detach, cancellation, or failure never deletes local content, and content that no peer has yet stays pending and is retried on the next round. Call the returned `sync()` after local writes, or rely on the `online`/`focus`/`pageshow`/`visibilitychange` wakeups.
+Call `sdk.attachFileSystem({ fileSystem, onStatus?, onSync? })` after sign-in and consent. Pass the same persistent `FileSystem.open(name, { peerId })` handle that the app uses offline. Use a stable peer ID encoded as a raw Ed25519 public key in lowercase hex. It labels File System metadata and does not grant access or Device approval. Storage resolves the exact name in the verified User/Application namespace. The adapter exchanges KV metadata, then transfers missing file revisions through the existing `offs` read-only file sessions. No local file is removed by detach or sign-out.
+
+Call `sync()` after local file writes. The SDK also wakes on browser reconnect, focus, and page show. `onSync` can trigger another local read if content was pending. Await `detach()` before closing the caller-owned handle. See [Storage sync architecture](../../services/storage-service/docs/sync-architecture.md) for the transport boundary and limits.
+
+## Direct-peer File System sync
+
+`watchFileSystemSync(fileSystem, peer, options)` attaches an open [`@ofsdk/file-system`](../file-system/README.md) handle to approved peers over the generic frame transport. KV exchanges file metadata. Read-only File System sessions transfer file bytes separately. `fileSystemPeer({ room, identity, approvals })` builds the peer from approved direct-peer connections. Both ends must use the same `store`. Call `sync()` after local writes. The watcher also wakes when the browser comes online or returns to the page. Detach does not delete local files.
+
+The direct-peer adapter is experimental. Two-profile Chromium loopback covers an encoded photo corpus larger than 100 MiB. More than two peers and recovery after loss of confirmation state are not qualified. This path is separate from signed-in Storage restore.
 
 ## Checks and limits
 

@@ -31,22 +31,33 @@ class LoggerState {
   error = $state<string | null>(null);
   logs = $state<Log[]>([]);
 
+  private startup: Promise<LoggerStore> | undefined;
   private unsubscribe: (() => void) | undefined;
   private listeners = new Set<() => void>();
 
   /** Open the local store. Never requires Node discovery, OIDC, or a network. */
-  async start(): Promise<void> {
-    if (this.store) return;
-    try {
-      this.store = await LoggerStore.open();
-      this.unsubscribe = this.store.onChange(() => void this.refresh());
-      await this.refresh();
-      this.ready = true;
-      this.error = null;
-    } catch (cause) {
+  start(): Promise<LoggerStore> {
+    this.startup ??= this.open().catch((cause) => {
+      this.startup = undefined;
       this.error = message(cause, "Could not open local Logger storage.");
       throw cause;
+    });
+    return this.startup;
+  }
+
+  private async open(): Promise<LoggerStore> {
+    const store = await LoggerStore.open();
+    try {
+      this.logs = await store.listLogs();
+    } catch (cause) {
+      store.close();
+      throw cause;
     }
+    this.store = store;
+    this.unsubscribe = store.onChange(() => void this.refresh());
+    this.ready = true;
+    this.error = null;
+    return store;
   }
 
   private requireStore(): LoggerStore {

@@ -18,6 +18,12 @@ Policy invalidation fences both directions. Execution checks protect later reads
 
 The Device API does not manage Resource Selection. Storage owns SQL, KV, and filesystem Selection and checks the exact User/Application/Resource-kind/Resource-ID tuple plus Management and Device policy. The current Device contract does not define native Resource placement. Management authorization does not grant Resource access, and Device approval does not select a Resource.
 
+### WebSocket File System synchronization
+
+The browser File System binding reuses the existing `offs` framed exchanges. The User token must permit read and write in `storage:filesystems`. Storage binds each socket to the exact live File System Resource in the verified User/Application namespace and checks access during the exchange. KV snapshots exchange metadata; separate revision-bound read-only sessions transfer file bytes. Storage acknowledges metadata and uploads after publication. The browser acknowledges downloads after local publication. See the [Storage OpenAPI contract](../../../openapi/storage.json).
+
+This is not the remote file operation socket and does not require Device Selection. Logger's real-Node Chromium checks cover clean restore, offline additions, and a photo corpus larger than 100 MiB. They do not qualify native File System replication, background delivery, or other browsers.
+
 ### WebSocket SQL synchronization
 
 The `sync` feature mounts a binary WebSocket route for Storage SQL synchronization. Its v1 framing carries a Hello/Attach handshake and opaque SQL v7 messages with Postcard encoding and CRC32 integrity checks.

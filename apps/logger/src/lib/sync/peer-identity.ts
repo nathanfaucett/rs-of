@@ -5,8 +5,7 @@ const IDENTITY_STORAGE_KEY = "logger:peer-identity:v1";
 type StoredIdentity = Readonly<{ privateJwk: JsonWebKey; publicKey: string }>;
 
 /**
- * The local device identity used as the File System peer id and for approving
- * direct-peer connections. Origin-local; never synchronized.
+ * Origin-local File System identity. It is not a peer approval.
  */
 export async function loadPeerIdentity(): Promise<PeerIdentity> {
   let stored = readStored();
@@ -40,13 +39,4 @@ function readStored(): StoredIdentity | undefined {
   } catch {
     return undefined;
   }
-}
-
-/** Stable per-User signaling Room, so two profiles of the same User meet without a pairing link. */
-export async function loggerRoomId(subject: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`of/logger/room/v1\0${subject}`)
-  );
-  return hex(new Uint8Array(digest));
 }

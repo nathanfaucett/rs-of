@@ -21,7 +21,7 @@ import {
 import { type Field, validateFieldDefinition } from "$lib/domain/fields";
 import { newId } from "$lib/domain/ids";
 import { type Log, validateLog } from "$lib/domain/log";
-import { notifyFileSystemChanged } from "$lib/sync/file-system";
+
 import {
   deleteAttachmentContent,
   type NewAttachment,
@@ -386,7 +386,6 @@ export class LoggerStore {
     for (const item of draft.newAttachments) {
       await writeAttachmentContent(item.attachment, item.bytes);
     }
-    notifyFileSystemChanged();
     try {
       const tx = await this.client.transaction();
       try {
@@ -436,7 +435,6 @@ export class LoggerStore {
     for (const attachment of removed) {
       await deleteAttachmentContent(attachment.path);
     }
-    notifyFileSystemChanged();
     return entry;
   }
 
@@ -459,7 +457,6 @@ export class LoggerStore {
     for (const attachment of attachments) {
       await deleteAttachmentContent(attachment.path);
     }
-    notifyFileSystemChanged();
   }
 
   // --- Summaries ---------------------------------------------------------------

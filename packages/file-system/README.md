@@ -37,7 +37,7 @@ local root, peer, and connection scopes. A `PeerConnection` satisfies
 `FileSystemFrameTransport`; its `canApply` check also guards local publication.
 
 1. Open a dedicated metadata connection. Call `exchangeMetadata(remotePeerId,
-   connection)` on both ends. After both finish, close the connection. An entry
+connection)` on both ends. After both finish, close the connection. An entry
    can now exist even when `read(path)` fails because the bytes are not local.
 2. Open a separate file-session connection with a distinct scope. On the
    provider, call `serveFile(path, remotePeerId, connection)` for the approved
@@ -62,11 +62,11 @@ pnpm install --frozen-lockfile
 pnpm --filter @ofsdk/file-system run build
 pnpm --filter @ofsdk/file-system run check
 pnpm --filter @ofsdk/file-system run lint
+pnpm exec playwright test --config packages/file-system/browser-tests/playwright.config.mjs
 ```
 
 `build` builds the WASM module and TypeScript output. The generated `pkg/`,
-`esm/`, and `types/` directories are not tracked. This package has no `test`
-script.
+`esm/`, and `types/` directories are not tracked. The Chromium test verifies local file mutations and offline reopen without sign-in.
 
 ## Related
 

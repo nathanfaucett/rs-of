@@ -5,11 +5,7 @@ import {
   ResponseError as IdpResponseError,
   SubjectTokenType,
 } from "@ofsdk/idp-client";
-import {
-  type FileSystemSyncTarget,
-  fileSystemFrames,
-  type StorageFileSystemFrames,
-} from "./file-system-frames.js";
+import { fileSystemFrames } from "./file-system-frames.js";
 import { DefaultApi as StorageApi } from "./generated/apis/DefaultApi.js";
 import { ResourcesApi } from "./generated/apis/ResourcesApi.js";
 import { ResourcesSqlApi } from "./generated/apis/ResourcesSqlApi.js";
@@ -22,10 +18,6 @@ import type {
 } from "./generated/models/index.js";
 import { Configuration, FetchError, querystring, ResponseError } from "./generated/runtime.js";
 
-export type {
-  FileSystemSyncTarget,
-  StorageFileSystemFrames,
-} from "./file-system-frames.js";
 export { ResourcesResidencyApi } from "./generated/apis/ResourcesResidencyApi.js";
 export type {
   DatabaseDetailResponse,
@@ -40,6 +32,17 @@ export { ResidencyMode } from "./generated/models/ResidencyMode.js";
 export type { ResourceResidency } from "./generated/models/ResourceResidency.js";
 export { Configuration as StorageOwnerConfiguration } from "./generated/runtime.js";
 export type StorageAction = "read" | "write";
+
+export type FileSystemSyncTarget =
+  | { mode: "metadata" }
+  | { mode: "upload" | "download"; path: string };
+
+export interface StorageFileSystemFrames {
+  send(frame: Uint8Array): Promise<void>;
+  receive(): Promise<Uint8Array>;
+  canApply(): boolean;
+  close(): void;
+}
 
 export class DatabaseOperationError extends Error {
   readonly status: number;

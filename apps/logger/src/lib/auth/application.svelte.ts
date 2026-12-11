@@ -5,13 +5,9 @@ import {
 } from "@ofsdk/sdk";
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
-import { LoggerStore, loggerHistoryRecords, validateLoggerDatabase } from "$lib/store/logger";
-import {
-  attachFileSystemSync,
-  detachFileSystemSync,
-  type FileSystemSyncStatus,
-  fileSystemSyncStatus,
-} from "$lib/sync/file-system";
+import { loggerState } from "$lib/state/logger.svelte";
+import { getAttachmentsFileSystem } from "$lib/store/attachments";
+import { type LoggerStore, loggerHistoryRecords, validateLoggerDatabase } from "$lib/store/logger";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
 type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
@@ -19,6 +15,8 @@ type Connection = {
   generation: number;
   store?: LoggerStore;
   attachment?: Attachment;
+  images?: ReturnType<ApplicationSdk["attachFileSystem"]>;
+  unwatchImages?: () => void;
   attaching?: Promise<void>;
 };
 
@@ -27,6 +25,8 @@ let startup: Promise<void> | undefined;
 let connection: Connection | undefined;
 let authenticated = $state(false);
 let status = $state<Status>("idle");
+let imageStatus = $state<Status>("idle");
+let imageRevision = $state(0);
 let error = $state<string | null>(null);
 let logoutError = $state<string | null>(null);
 let setupUrl = $state<string | null>(null);
@@ -52,7 +52,9 @@ function getSdk() {
     redirectUri,
     name: "Logger",
     onSyncStatus(next) {
-      if (connection?.store?.databaseName === next.databaseName) status = next.status;
+      if (connection?.store?.databaseName !== next.databaseName) return;
+      status = next.status;
+      if (next.status === "error") console.warn("Logger record sync failed", next.error.message);
     },
   })
     .then((sdk) => {
@@ -62,17 +64,17 @@ function getSdk() {
         const previous = connection;
         connection = undefined;
         status = "idle";
+        imageStatus = "idle";
         if (previous) {
+          previous.unwatchImages?.();
           // Detach synchronization only. Local Logs, Entries, Attachment
           // metadata, and File System content are never deleted on sign-out.
           void previous.attaching
-            ?.then(() => previous.attachment?.detach())
+            ?.then(() => Promise.all([previous.attachment?.detach(), previous.images?.detach()]))
+
             .catch((cause: unknown) => {
               console.error("Could not detach Logger synchronization", cause);
             });
-          void detachFileSystemSync().catch((cause: unknown) => {
-            console.error("Could not detach Logger File System synchronization", cause);
-          });
         }
         if (authenticated) {
           const next: Connection = { generation: session.generation };
@@ -91,25 +93,36 @@ function getSdk() {
 
 async function attach(sdk: ApplicationSdk, current: Connection) {
   status = "connecting";
-  let store: LoggerStore | undefined;
+  let store: LoggerStore;
   try {
-    store = await LoggerStore.open();
-    if (connection !== current) {
-      store.close();
-      return;
-    }
+    store = await loggerState.start();
+    if (connection !== current) return;
     current.store = store;
     current.attachment = sdk.attachSqlDatabase({
       database: store.database,
       records: loggerHistoryRecords,
       validate: validateLoggerDatabase,
     });
-    const subject = sdk.session.identity?.subject;
-    if (subject) void attachFileSystemSync(sdk, subject);
   } catch {
     if (connection === current) status = "error";
-    if (current.store === store) current.store = undefined;
-    store?.close();
+    current.store = undefined;
+    return;
+  }
+  try {
+    imageStatus = "connecting";
+    const images = sdk.attachFileSystem({
+      fileSystem: getAttachmentsFileSystem(),
+      onStatus(next) {
+        if (connection === current) imageStatus = next.status;
+      },
+      onSync() {
+        if (connection === current) imageRevision++;
+      },
+    });
+    current.images = images;
+    current.unwatchImages = store.onChange(images.sync);
+  } catch {
+    if (connection === current) imageStatus = "error";
   }
 }
 
@@ -150,9 +163,13 @@ export const application = {
   get syncStatus() {
     return status;
   },
-  get fileSystemSyncStatus(): FileSystemSyncStatus {
-    return fileSystemSyncStatus();
+  get imageSyncStatus() {
+    return imageStatus;
   },
+  get imageRevision() {
+    return imageRevision;
+  },
+
   get error() {
     return error;
   },

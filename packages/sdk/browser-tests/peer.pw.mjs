@@ -1,10 +1,16 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+// biome-ignore lint/correctness/noUndeclaredDependencies: Playwright is declared at the workspace root.
 import { test as base, expect } from "@playwright/test";
+
+const signalingServer = fileURLToPath(
+  new URL("../../../target/debug/signaling-server", import.meta.url)
+);
 
 const test = base.extend({
   peers: async ({ browser }, use) => {
-    const server = spawn(process.env.SIGNALING_SERVER_BIN ?? "target/debug/signaling-server", [], {
+    const server = spawn(process.env.SIGNALING_SERVER_BIN ?? signalingServer, [], {
       env: { ...process.env, SIGNAL_BIND: "127.0.0.1:0" },
       stdio: ["ignore", "pipe", "inherit"],
     });

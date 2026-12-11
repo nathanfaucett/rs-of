@@ -15,14 +15,14 @@
 
 ## Acceptance checks
 
-- [ ] Ungrouped history orders Entries by occurrence instant.
-- [ ] Day, week, and month views place Entries in buckets derived from occurrence instants in the Log time zone.
-- [ ] Weekly history respects the configured first weekday.
-- [ ] A temporary override changes only the current view; the saved Log default remains unchanged until the user edits it.
-- [ ] Changing grouping or Log time zone performs no Entry create, update, or delete operation and preserves occurrence instants.
-- [ ] Entries with identical timestamps and entries outside any reminder cadence remain visible in every grouping mode.
-- [ ] Domain tests cover month lengths, leap years, week starts, and daylight-saving transitions; public-UI tests cover grouping and reload.
-- [ ] Grouped history survives synchronization and clean restore when those capabilities are present; focused check, lint, and build pass.
+- [x] Ungrouped history orders Entries by occurrence instant.
+- [x] Day, week, and month views place Entries in buckets derived from occurrence instants in the Log time zone.
+- [x] Weekly history respects the configured first weekday.
+- [x] A temporary override changes only the current view; the saved Log default remains unchanged until the user edits it.
+- [x] Changing grouping or Log time zone performs no Entry create, update, or delete operation and preserves occurrence instants.
+- [x] Entries with identical timestamps and entries outside any reminder cadence remain visible in every grouping mode.
+- [x] Domain tests cover month lengths, leap years, week starts, and daylight-saving transitions; public-UI tests cover grouping and reload.
+- [x] Grouped history survives synchronization and clean restore when those capabilities are present; focused check, lint, and build pass.
 
 ## Evidence and qualification limits
 
@@ -31,3 +31,6 @@ This ticket qualifies timestamp-based presentation only. It does not add Summary
 ## Comments
 
 - Work status: resolved on `logger`. Day/week/month/ungrouped grouping derives from Entry occurrence timestamps in `domain/grouping.ts` (`groupHistory`); covered by `domain/grouping.test.ts` (part of the 52/52 domain suite) and the history view in `routes/(app)/logs/[id]/+page.svelte`.
+
+- Current work status: resolved on `logger`.
+- Offline Chromium verifies all four views, saved defaults after reopen, and time-zone presentation without rewriting occurrence instants. A regression check verifies June stays June in New York. Real-Node Chromium verifies clean restore into the correct Meals day group.

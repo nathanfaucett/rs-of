@@ -3,17 +3,18 @@ import { application } from "$lib/auth/application.svelte";
 
 let { compact = false }: { compact?: boolean } = $props();
 const status = $derived(application.syncStatus);
-const fsStatus = $derived(application.fileSystemSyncStatus.status);
+
 const label = $derived(!application.isAuthenticated || status === "idle" ? "Local only"
   : status === "connecting" ? "Connecting"
   : status === "syncing" ? "Syncing"
   : status === "error" ? "Sync stopped. Local Logs are still available."
   : "Synced");
-const fsLabel = $derived(!application.isAuthenticated || fsStatus === "idle" ? "Local only"
-  : fsStatus === "connecting" ? "Connecting"
-  : fsStatus === "syncing" ? "Syncing"
-  : fsStatus === "error" ? "Image sync stopped. Local images are still available."
-  : "Synced");
+
+const imageLabels = {
+  idle: "Local only", connecting: "Connecting", syncing: "Syncing", synced: "Synced",
+  error: "Sync stopped. Local images are still available.",
+};
+
 const short = $derived(!application.isAuthenticated ? "Local" : {
   idle: "Local", connecting: "Wait", syncing: "Sync", synced: "Done", error: "Error",
 }[status]);
@@ -26,9 +27,9 @@ const short = $derived(!application.isAuthenticated ? "Local" : {
       <span aria-hidden="true">{short}</span>
     {:else}
       Sync status: {label}
-      {#if application.isAuthenticated}
-        <br />Image sync: {fsLabel}
-      {/if}
     {/if}
   </p>
+  {#if !compact && application.isAuthenticated}
+    <p class="text-xs text-muted-foreground" role="status">Image sync: {imageLabels[application.imageSyncStatus]}</p>
+  {/if}
 </div>

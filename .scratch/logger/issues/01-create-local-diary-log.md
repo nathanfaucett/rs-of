@@ -15,14 +15,14 @@
 
 ## Acceptance checks
 
-- [ ] A signed-out user with no services running can create a Diary Log and multiline-text Entries.
-- [ ] An Entry has an editable occurrence timestamp, and history uses occurrence time rather than creation time.
-- [ ] The user can edit and confirm deletion of an Entry and see the history update correctly.
-- [ ] Entry field values reference stable field identities rather than labels.
-- [ ] Local records use the persistent `logger` SQL Database through the public offline-first SQL facade; UI code does not issue SQL.
-- [ ] A production-build browser test creates data, reloads offline, and continues local Entry CRUD with the real SQL WASM and IndexedDB.
-- [ ] Logger's focused tests, check, lint, and production build pass.
-- [ ] The Logger store interface hides SQL schema, migrations, transactions, and commit subscriptions from views.
+- [x] A signed-out user with no services running can create a Diary Log and multiline-text Entries.
+- [x] An Entry has an editable occurrence timestamp, and history uses occurrence time rather than creation time.
+- [x] The user can edit and confirm deletion of an Entry and see the history update correctly.
+- [x] Entry field values reference stable field identities rather than labels.
+- [x] Local records use the persistent `logger` SQL Database through the public offline-first SQL facade; UI code does not issue SQL.
+- [x] A production-build browser test creates data, reloads offline, and continues local Entry CRUD with the real SQL WASM and IndexedDB.
+- [x] Logger's focused tests, check, lint, and production build pass.
+- [x] The Logger store interface hides SQL schema, migrations, transactions, and commit subscriptions from views.
 
 ## Evidence and qualification limits
 
@@ -32,3 +32,6 @@ Logger does not exist yet. This ticket qualifies only local Diary text behavior 
 
 - Work status: resolved on integration branch `logger` (rebased onto origin/main).
 - Evidence: domain vitest 52/52 (`pnpm --filter @ofsdk/logger test`); offline Playwright suite 3/3 (`playwright.offline.config.ts`): signed-out startup, offline Log+Entry CRUD with service-worker reload, blank Log edit/delete offline. No identity, Node, or network required.
+
+- Current work status: resolved.
+- The offline and mixed-template Chromium suites verify signed-out Diary creation, occurrence-time history, offline reopen, and local Entry edits and deletion. Stable field IDs and SQL access remain behind the Logger store.

@@ -7,7 +7,7 @@ export interface Attachment {
   id: string;
   logId: string;
   entryId: string | null;
-  /** File System path of the immutable content, e.g. /attachments/<id>.webp */
+  /** File System path of the immutable content, e.g. attachments/<id>.webp */
   path: string;
   mediaType: string;
   sizeBytes: number;
@@ -18,7 +18,7 @@ export interface Attachment {
 }
 
 export const attachmentsRoot = "logger-attachments";
-export const attachmentsDir = "/attachments";
+export const attachmentsDir = "attachments";
 
 export function attachmentPath(id: string, mediaType: string): string {
   const ext = mediaType === "image/png" ? "png" : mediaType === "image/jpeg" ? "jpg" : "webp";
@@ -30,7 +30,7 @@ export function validateAttachment(attachment: Attachment): string[] {
   if (!attachment.id) issues.push("Attachment needs a stable id.");
   if (!attachment.logId) issues.push("Attachment needs a Log id.");
   if (!attachment.path.startsWith(`${attachmentsDir}/`))
-    issues.push("Attachment path must live under /attachments.");
+    issues.push("Attachment path must live under attachments/.");
   if (!attachment.mediaType.startsWith("image/"))
     issues.push("Attachment media type must be an image.");
   if (!Number.isInteger(attachment.sizeBytes) || attachment.sizeBytes <= 0)

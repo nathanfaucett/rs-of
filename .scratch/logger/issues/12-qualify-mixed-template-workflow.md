@@ -15,16 +15,16 @@
 
 ## Acceptance checks
 
-- [ ] Every Template creates an independent Log with the specified fields, units, image requirements, grouping, and disabled default reminders.
+- [x] Every Template creates an independent Log with the specified fields, units, image requirements, grouping, and disabled default reminders.
 - [ ] Diary, Meals, Walks, Kid Counts, and Bowel Movements each pass public-UI create, edit, Entry CRUD, image handling, and history workflows.
 - [ ] All field types, number units, choice options, archiving, and replacement behavior preserve historical values.
-- [ ] Unscheduled and repeated Entries are accepted; reminder configuration never restricts Entry creation.
-- [ ] Day, week, month, and ungrouped views derive from occurrence timestamps, and Summaries remain correct across those views.
-- [ ] SQL records and Attachment metadata remain in SQL, while image bytes remain in the offline-first File System; no image blobs are stored in SQL.
-- [ ] The 100 MiB photo corpus still passes first upload, clean-profile restore, incremental addition, offline edit merge, and reopen.
-- [ ] Offline restart works without identity or services; real-backend first upload, changed content, clean restore, merge, sync status, and sign-out pass through the public UI.
-- [ ] Sign-out does not delete local Logger data, and plaintext behavior is documented without claiming OIDC encryption.
-- [ ] Running-app notifications pass controlled-clock permission and duplicate tests; closed-browser reminders are explicitly documented as unsupported.
+- [x] Unscheduled and repeated Entries are accepted; reminder configuration never restricts Entry creation.
+- [x] Day, week, month, and ungrouped views derive from occurrence timestamps, and Summaries remain correct across those views.
+- [x] SQL records and Attachment metadata remain in SQL, while image bytes remain in the offline-first File System; no image blobs are stored in SQL.
+- [x] The 100 MiB photo corpus still passes first upload, clean-profile restore, incremental addition, offline edit merge, and reopen.
+- [x] Offline restart works without identity or services; real-backend first upload, changed content, clean restore, merge, sync status, and sign-out pass through the public UI.
+- [x] Sign-out does not delete local Logger data, and plaintext behavior is documented without claiming OIDC encryption.
+- [x] Running-app notifications pass controlled-clock permission and duplicate tests; closed-browser reminders are explicitly documented as unsupported.
 - [ ] Focused tests, browser tests, real composition tests, affected dependent checks, check, lint, and production build pass.
 
 ## Evidence and qualification limits
@@ -34,3 +34,6 @@ This final ticket turns individual slices into qualified end-to-end behavior. An
 ## Comments
 
 - Work status: open, blocked on 02/03/04/11 completion. Remaining: end-to-end mixed-template public-UI workflow across Diary, Meals, Walks, Kid Counts, and Bowel Movements; the >=100 MiB attachment gate run; `apps/logger/README.md` plus root README repository-map/status entries; final qualification limits (exercised browser/composition only, no closed-browser notifications, plaintext local+synced data, no OIDC encryption claim).
+
+- Current work status: blocked on remaining acceptance checks.
+- Offline Chromium covers all five Templates across the base and mixed-template suites. Real-Node Chromium covers signed-in SQL and photo workflows. The signed-in Storage scale gate passed, and Logger documents plaintext storage. Signed-in Chromium verifies Summary restore and offline merge. Field and choice lifecycle, final dependent checks, and review remain open.

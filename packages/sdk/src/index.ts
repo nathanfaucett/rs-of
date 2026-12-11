@@ -14,11 +14,7 @@ import {
   StorageClient,
   type StorageConnection,
 } from "@ofsdk/storage-client";
-import {
-  type SqlNamedSyncStatus,
-  storageSqlPeer,
-  watchSqlSync,
-} from "./sql-sync.js";
+import { type SqlNamedSyncStatus, storageSqlPeer, watchSqlSync } from "./sql-sync.js";
 import { ContextSocket } from "./storage.js";
 import {
   type AttachFileSystemOptions,
@@ -57,8 +53,7 @@ export {
 } from "./peer-store.js";
 export type { AttachFileSystemOptions } from "./storage-fs-sync.js";
 export type { SqlNamedSyncStatus };
-export type ApplicationSyncStatus = SqlNamedSyncStatus &
-  Readonly<{ databaseName: string }>;
+export type ApplicationSyncStatus = SqlNamedSyncStatus & Readonly<{ databaseName: string }>;
 
 export type AttachSqlDatabaseOptions = {
   database: Database;
@@ -78,10 +73,7 @@ export type StorageAccess = Readonly<
     | "deleteDatabase"
     | "executeSql"
   > & {
-    openSocket(
-      filesystemId: string,
-      signal?: AbortSignal,
-    ): Promise<StorageConnection>;
+    openSocket(filesystemId: string, signal?: AbortSignal): Promise<StorageConnection>;
   }
 >;
 
@@ -105,8 +97,7 @@ export type Identity = Readonly<{
   clientId: string;
 }>;
 export type Session = Readonly<{
-  status:
-    "initializing" | "unauthenticated" | "authenticated" | "ended" | "disposed";
+  status: "initializing" | "unauthenticated" | "authenticated" | "ended" | "disposed";
   identity?: Identity;
   generation: number;
   userEmail?: string;
@@ -149,8 +140,7 @@ export class ApplicationSdk {
       ...(options.fetch ? { fetch: options.fetch } : {}),
       disableNativeRequests: options.disableNativeRequests ?? false,
     });
-    if (typeof window !== "undefined")
-      window.addEventListener("storage", this.#storageChanged);
+    if (typeof window !== "undefined") window.addEventListener("storage", this.#storageChanged);
   }
   get session(): Session {
     return this.#session;
@@ -167,7 +157,7 @@ export class ApplicationSdk {
     status: Session["status"],
     identity?: Identity,
     userEmail?: string,
-    beforeNotify?: () => void,
+    beforeNotify?: () => void
   ) {
     this.#session = Object.freeze({
       status,
@@ -236,11 +226,7 @@ export class ApplicationSdk {
       if (!old) {
         this.#loginState = verified.loginState;
         const { email } = verified.userInfo;
-        this.#publish(
-          "authenticated",
-          identity,
-          typeof email === "string" ? email : undefined,
-        );
+        this.#publish("authenticated", identity, typeof email === "string" ? email : undefined);
       }
       this.#active(epoch);
       return verified.accessToken;
@@ -248,8 +234,7 @@ export class ApplicationSdk {
       if (epoch === this.#epoch && !signal.aborted) {
         this.#checkStoredLogin();
         if (epoch === this.#epoch) {
-          if (this.#oidc.getStoredTokenResponse()?.state !== loginState)
-            this.#retire("ended");
+          if (this.#oidc.getStoredTokenResponse()?.state !== loginState) this.#retire("ended");
           else if (this.#terminal(error)) this.#end("ended");
         }
       }
@@ -259,8 +244,7 @@ export class ApplicationSdk {
   async restore(): Promise<void> {
     this.#requireCleanup();
     this.#checkStoredLogin();
-    if (this.#session.status === "ended" || this.#callbackEpoch === this.#epoch)
-      return;
+    if (this.#session.status === "ended" || this.#callbackEpoch === this.#epoch) return;
     this.#active();
     if (!this.#restore) {
       const epoch = this.#epoch;
@@ -274,8 +258,7 @@ export class ApplicationSdk {
           await this.#identity(epoch);
         })
         .catch((cause: unknown) => {
-          if (epoch === this.#epoch || this.#session.status === "ended")
-            throw cause;
+          if (epoch === this.#epoch || this.#session.status === "ended") throw cause;
         })
         .finally(() => {
           if (epoch === this.#epoch) this.#restore = undefined;
@@ -307,7 +290,7 @@ export class ApplicationSdk {
           } catch {
             this.#retire("ended");
             throw new Error(
-              "Sign-in callback failed and credential cleanup is incomplete. Retry sign-out.",
+              "Sign-in callback failed and credential cleanup is incomplete. Retry sign-out."
             );
           }
         }
@@ -356,16 +339,12 @@ export class ApplicationSdk {
     this.#active();
     const { identity } = this.#session;
     const loginState = this.#loginState;
-    if (!identity || !loginState)
-      throw new Error("Sign in before attaching a SQL database");
+    if (!identity || !loginState) throw new Error("Sign in before attaching a SQL database");
     const databaseName = database.storageName;
     if (!databaseName) throw new Error("Attach a persistent SQL database");
     const epoch = this.#epoch;
     const controller = new AbortController();
-    const signal = AbortSignal.any([
-      this.#controller.signal,
-      controller.signal,
-    ]);
+    const signal = AbortSignal.any([this.#controller.signal, controller.signal]);
     const requireActive = () => {
       signal.throwIfAborted();
       this.#active(epoch);
@@ -379,8 +358,7 @@ export class ApplicationSdk {
       }
     };
     const report = (next: SqlNamedSyncStatus) => {
-      if (checkActive())
-        this.#options.onSyncStatus?.({ ...next, databaseName });
+      if (checkActive()) this.#options.onSyncStatus?.({ ...next, databaseName });
     };
     const storage = this.#options.storageBaseUrl;
     const token = this.#tokenProvider();
@@ -390,9 +368,7 @@ export class ApplicationSdk {
       clientId: identity.clientId,
       async bearerToken(attempt) {
         requireActive();
-        const value = await token(
-          attempt ? AbortSignal.any([signal, attempt]) : signal,
-        );
+        const value = await token(attempt ? AbortSignal.any([signal, attempt]) : signal);
         requireActive();
         return value;
       },
@@ -408,20 +384,9 @@ export class ApplicationSdk {
     const started = Promise.resolve()
       .then(() => {
         if (!checkActive()) return;
-        const peer = storageSqlPeer(
-          client,
-          storage,
-          databaseName,
-          signal,
-          checkActive,
-        );
+        const peer = storageSqlPeer(client, storage, databaseName, signal, checkActive);
         return watchSqlSync(database, peer, {
-          scope: JSON.stringify([
-            identity.issuer,
-            storage,
-            identity.application,
-            identity.subject,
-          ]),
+          scope: JSON.stringify([identity.issuer, storage, identity.application, identity.subject]),
           login: JSON.stringify([identity.clientId, loginState]),
           records,
           validate,
@@ -431,9 +396,7 @@ export class ApplicationSdk {
       })
       .catch((cause: unknown) => {
         const error =
-          cause instanceof Error
-            ? cause
-            : new Error("Could not start SQL sync", { cause });
+          cause instanceof Error ? cause : new Error("Could not start SQL sync", { cause });
         report({ status: "error", error });
       });
     let closing: Promise<void> | undefined;
@@ -531,8 +494,7 @@ export class ApplicationSdk {
         result(() => client.ensureDatabase(request, combined(signal))),
       createDatabase: (name?: string, signal?: AbortSignal) =>
         result(() => client.createDatabase(name, combined(signal))),
-      listDatabases: (signal?: AbortSignal) =>
-        result(() => client.listDatabases(combined(signal))),
+      listDatabases: (signal?: AbortSignal) => result(() => client.listDatabases(combined(signal))),
       getDatabase: (id: string, signal?: AbortSignal) =>
         result(() => client.getDatabase(id, combined(signal))),
       deleteDatabase: (id: string, signal?: AbortSignal) =>
@@ -541,21 +503,18 @@ export class ApplicationSdk {
         id: string,
         request: SqlRequest,
         actions: StorageAction[],
-        signal?: AbortSignal,
-      ) =>
-        result(() => client.executeSql(id, request, actions, combined(signal))),
+        signal?: AbortSignal
+      ) => result(() => client.executeSql(id, request, actions, combined(signal))),
       listFileSystems: (signal?: AbortSignal) =>
         result(() => client.listFileSystems(combined(signal))),
       createFileSystem: (name?: string, signal?: AbortSignal) =>
         result(() => client.createFileSystem(name, combined(signal))),
       openSocket: async (id: string, signal?: AbortSignal) => {
         active();
-        const opened = await client
-          .openSocket(id, combined(signal))
-          .catch((error) => {
-            active();
-            throw error;
-          });
+        const opened = await client.openSocket(id, combined(signal)).catch((error) => {
+          active();
+          throw error;
+        });
         try {
           active();
           signal?.throwIfAborted();
@@ -569,15 +528,14 @@ export class ApplicationSdk {
   }
   #tokenProvider(): (signal?: AbortSignal) => Promise<string> {
     this.#active();
-    if (this.#session.status !== "authenticated")
-      throw new Error("Sign in before using Storage");
+    if (this.#session.status !== "authenticated") throw new Error("Sign in before using Storage");
     const epoch = this.#epoch;
     const contextSignal = this.#controller.signal;
     return async (signal) => {
       this.#active(epoch);
       const token = await this.#identity(
         epoch,
-        signal ? AbortSignal.any([signal, contextSignal]) : contextSignal,
+        signal ? AbortSignal.any([signal, contextSignal]) : contextSignal
       );
       this.#active(epoch);
       return token;
@@ -585,14 +543,9 @@ export class ApplicationSdk {
   }
   #requireCleanup() {
     if (this.#oidc.credentialCleanupPending) {
-      if (
-        this.#session.status !== "disposed" &&
-        this.#session.status !== "ended"
-      )
+      if (this.#session.status !== "disposed" && this.#session.status !== "ended")
         this.#retire("ended");
-      throw new Error(
-        "Sign-out is incomplete. Retry sign-out before signing in.",
-      );
+      throw new Error("Sign-out is incomplete. Retry sign-out before signing in.");
     }
   }
   #beginSignin() {
@@ -616,17 +569,14 @@ export class ApplicationSdk {
       try {
         this.#oidc.clearStoredTokenResponse({ durable: true });
       } catch {
-        throw new Error(
-          "Sign-out is incomplete. Check browser storage and retry sign-out.",
-        );
+        throw new Error("Sign-out is incomplete. Check browser storage and retry sign-out.");
       }
     });
   }
   async signout(
-    options: { provider?: boolean; redirectUri?: string } = {},
+    options: { provider?: boolean; redirectUri?: string } = {}
   ): Promise<{ providerLogout: "not-requested" | "initiated" | "failed" }> {
-    if (this.#session.status === "disposed")
-      return { providerLogout: "not-requested" };
+    if (this.#session.status === "disposed") return { providerLogout: "not-requested" };
     this.#end("ended");
     if (!options.provider) return { providerLogout: "not-requested" };
     try {
@@ -638,8 +588,7 @@ export class ApplicationSdk {
   }
   dispose(): void {
     if (this.#session.status === "disposed") return;
-    if (typeof window !== "undefined")
-      window.removeEventListener("storage", this.#storageChanged);
+    if (typeof window !== "undefined") window.removeEventListener("storage", this.#storageChanged);
     try {
       this.#checkStoredLogin();
       if (this.#session.status === "ended") this.#retire("disposed");

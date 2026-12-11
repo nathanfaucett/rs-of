@@ -17,9 +17,9 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   timeout: 1_200_000,
-  actionTimeout: 30_000,
   expect: { timeout: 15_000 },
   use: {
+    actionTimeout: 30_000,
     baseURL: loggerOrigin,
     browserName: "chromium",
     ignoreHTTPSErrors: true,

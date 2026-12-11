@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { ApplicationSdk } from "@ofsdk/sdk";
 import { StorageClient } from "@ofsdk/storage-client";
 import {
   type APIRequestContext,
@@ -10,7 +11,21 @@ import {
   type Page,
   test,
 } from "@playwright/test";
-import { dataRoot, loggerOrigin, managementOrigin, nodeOrigin } from "./sync-test-config.js";
+import { expectFiles, writeImages } from "./photo-corpus.js";
+import {
+  dataRoot,
+  loggerOrigin,
+  managementOrigin,
+  nodeOrigin,
+  repositoryRoot,
+} from "./sync-test-config.js";
+
+declare global {
+  interface Window {
+    gateSdk: ApplicationSdk;
+    gateStatus: { status: string; message?: string };
+  }
+}
 
 type CapturedStorageIdentity = {
   clientId?: string;
@@ -205,8 +220,11 @@ async function createDiaryLogAndEntry(page: Page, marker: string) {
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
 
   await page.getByRole("button", { name: "Add entry" }).click();
+  await page.waitForURL("**/entries/new");
   await page.getByLabel("Occurred at").fill("2026-06-15T20:00");
-  await page.getByLabel("Entry", { exact: true }).fill(marker);
+  const entry = page.getByLabel("Entry", { exact: true });
+  await entry.fill(marker);
+  await expect(entry).toHaveValue(marker);
   await page.getByRole("button", { name: "Save entry" }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
   await expect(page.getByText(marker, { exact: true })).toBeVisible();
@@ -357,24 +375,37 @@ async function createSignedInProfile(
   username: string,
   password: string,
   selectionRequests: string[],
-  contexts: BrowserContext[]
+  contexts: BrowserContext[],
+  prepare?: (page: Page) => Promise<void>
 ) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   contexts.push(context);
   const page = await context.newPage();
   const identity = captureStorageIdentity(page, selectionRequests);
+  await prepare?.(page);
   await page.goto(loggerOrigin);
   await signInFromLogger(page, username, password);
   await expect.poll(() => identity.subjectToken, { timeout: 30_000 }).toBeTruthy();
   return { context, page, client: storageClient(context, identity), identity };
 }
 
+const adminName = "logger-boundary-admin";
+const adminPassword = `node-admin-${randomUUID()}`;
+
+test.describe.configure({ mode: "serial" });
+test.beforeAll(async ({ browser }) => {
+  const setup = await browser.newPage({ ignoreHTTPSErrors: true });
+  try {
+    await setUpInstallation(setup, adminName, adminPassword);
+  } finally {
+    await setup.close();
+  }
+});
+
 test("Logger synchronizes, restores, and merges log history with a real Node", async ({
   browser,
   page,
 }) => {
-  const adminName = "logger-boundary-admin";
-  const adminPassword = `node-admin-${randomUUID()}`;
   const markers = [
     `entry-marker-${randomUUID()}`,
     `online-edit-${randomUUID()}`,
@@ -389,13 +420,24 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
   const consoleLog: string[] = [];
   page.on("console", (msg) => {
     const text = msg.text();
-    if (msg.type() === "error") consoleErrors.push(text);
+    if (msg.type() === "error" || text.startsWith("Logger record sync failed")) {
+      consoleErrors.push(text);
+    }
     if (text.includes("[sql-sync]")) consoleLog.push(text);
   });
   page.on("pageerror", (error) => consoleErrors.push(String(error)));
   page.on("response", (response) => {
-    if (response.status() >= 400) consoleErrors.push(`${response.status()} ${response.url()}`);
     const path = new URL(response.url()).pathname;
+    if (response.status() >= 400) consoleErrors.push(`${response.status()} ${path}`);
+    if (response.status() >= 500 && path.endsWith("/idp/oauth2/token")) {
+      void response
+        .json()
+        .then((body) => {
+          if (typeof body.error_description === "string")
+            consoleErrors.push(body.error_description);
+        })
+        .catch(() => {});
+    }
     if (path.startsWith("/storage/") || path.startsWith("/idp/")) {
       consoleLog.push(`${response.status()} ${response.request().method()} ${path}`);
     }
@@ -414,7 +456,6 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
   }
 
   try {
-    await setUpInstallation(page, adminName, adminPassword);
     await createDiaryLogAndEntry(page, markers[0]);
     const persistenceBeforeSync = persistenceFingerprint(await persistenceFiles(dataRoot));
     await signInFromLogger(page, adminName, adminPassword);
@@ -584,6 +625,312 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     expect(selectionRequests).toEqual([]);
     const finalPersistence = await persistenceFiles(dataRoot);
     expect(finalPersistence.length).toBeGreaterThan(0);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});
+
+async function addSyncSummary(page: Page, value: string, time: string) {
+  await page.getByRole("button", { name: "Add summary", exact: true }).click();
+  await page.getByLabel("Summary time", { exact: true }).fill(time);
+  await page.getByLabel("Summary", { exact: true }).fill(value);
+  await page.getByRole("button", { name: "Save summary", exact: true }).click();
+  await expect(page.getByText(value, { exact: true })).toBeVisible();
+}
+
+async function addOfflineMealPhoto(page: Page, color: string, caption: string) {
+  await page.getByRole("button", { name: "Add entry" }).click();
+  const pixels = await page.evaluate(async (color) => {
+    const canvas = new OffscreenCanvas(32, 32);
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Could not create a fixture image");
+    context.fillStyle = color;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const png = await canvas.convertToBlob({ type: "image/png" });
+    return Array.from(new Uint8Array(await png.arrayBuffer()));
+  }, color);
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Add image" }).click();
+  await (await chooser).setFiles({
+    name: "meal.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(pixels),
+  });
+  await page.getByRole("textbox", { name: "Image caption" }).fill(caption);
+  await page.getByRole("button", { name: "Save entry" }).click();
+  const image = page.getByRole("img", { name: caption, exact: true });
+  await expect(image).toBeVisible();
+  return image;
+}
+
+test("Logger restores a photo after the source browser closes and merges offline additions", async ({
+  browser,
+  page,
+}) => {
+  const syncErrors: string[] = [];
+  page.on("console", (message) => {
+    if (message.text().startsWith("Logger record sync failed")) syncErrors.push(message.text());
+  });
+  const selectionRequests: string[] = [];
+  const identity = captureStorageIdentity(page, selectionRequests);
+  const contexts: BrowserContext[] = [];
+  try {
+    await page.goto(loggerOrigin);
+    await page.getByRole("button", { name: /^Meals/ }).click();
+    await page.getByRole("button", { name: "Add entry" }).click();
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Add image" }).click();
+    await (await chooser).setFiles({
+      name: "meal.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "base64"
+      ),
+    });
+    await expect(page.getByRole("img", { name: "New attachment preview" })).toBeVisible();
+    await page.getByRole("button", { name: "Save entry" }).click();
+    const sourceImage = page.getByRole("img", { name: "Attachment", exact: true });
+    await expect(sourceImage).toBeVisible();
+    const digest = (image: typeof sourceImage) =>
+      image.evaluate(async (img: HTMLImageElement) => {
+        const bytes = await (await fetch(img.src)).arrayBuffer();
+        return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+      });
+    const sourceDigest = await digest(sourceImage);
+    const summary = "Meal history before sign-in";
+    await addSyncSummary(page, summary, "2026-06-15T12:30");
+    await signInFromLogger(page, adminName, adminPassword);
+    await expect.poll(() => identity.subjectToken).toBeTruthy();
+    const client = storageClient(page.context(), identity);
+    await expect(page.getByText("Image sync: Synced", { exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
+    await waitForRemote(
+      client,
+      (snapshot) =>
+        snapshot.attachments.length === 1 &&
+        snapshot.summaries.some((row) => text(row, "text") === summary),
+      "Photo reference or Summary not uploaded"
+    ).catch((cause) => {
+      throw new Error(syncErrors.join("; ") || "No Logger sync errors reported", { cause });
+    });
+    await page.close();
+
+    const download = Promise.withResolvers<void>();
+    const photoProfile = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts,
+      (page) =>
+        page.routeWebSocket(
+          (url) => url.searchParams.get("mode") === "download",
+          (route) => {
+            const server = route.connectToServer();
+            server.onMessage(async (frame) => {
+              await download.promise;
+              route.send(frame);
+            });
+          }
+        )
+    );
+    await photoProfile.page.getByRole("link", { name: /^Meals/ }).click();
+    const restoredImage = photoProfile.page.getByRole("img", { name: "Attachment", exact: true });
+    try {
+      await expect(
+        photoProfile.page.getByText("Image content pending or unavailable")
+      ).toBeVisible();
+    } finally {
+      download.resolve();
+    }
+    await expect(restoredImage).toBeVisible({ timeout: 60_000 });
+    expect(await digest(restoredImage)).toEqual(sourceDigest);
+    const summaryGroup = photoProfile.page.locator("section").filter({
+      has: photoProfile.page.getByRole("heading", { name: /Jun 15, 2026/ }),
+    });
+    await expect(summaryGroup.getByText(summary, { exact: true })).toBeVisible();
+    const other = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await other.page.getByRole("link", { name: /^Meals/ }).click();
+    await expect(other.page.getByRole("img", { name: "Attachment", exact: true })).toBeVisible();
+    for (const profile of [photoProfile, other]) {
+      // Warm the lazy route before disconnecting the development browser.
+      await profile.page.getByRole("button", { name: "Add entry" }).click();
+      await profile.page.getByRole("button", { name: "Cancel", exact: true }).click();
+      await profile.context.setOffline(true);
+    }
+    const additions = [];
+    for (const [profile, color, caption] of [
+      [photoProfile, "red", "Offline meal A"],
+      [other, "blue", "Offline meal B"],
+    ] as const) {
+      additions.push({
+        caption,
+        digest: await digest(await addOfflineMealPhoto(profile.page, color, caption)),
+      });
+      await addSyncSummary(profile.page, `${caption} summary`, "2026-06-15T15:00");
+    }
+    expect(additions[0]?.digest).not.toEqual(additions[1]?.digest);
+    for (const [index, profile] of [photoProfile, other].entries()) {
+      await profile.context.setOffline(false);
+      await profile.page.goto(loggerOrigin);
+      await expect(profile.page.getByText("Image sync: Synced", { exact: true })).toBeVisible({
+        timeout: 60_000,
+      });
+      await waitForRemote(
+        profile.client,
+        (snapshot) =>
+          snapshot.attachments.length === index + 2 && snapshot.summaries.length === index + 2,
+        "Offline photo reference or Summary did not merge"
+      );
+      await profile.context.close();
+    }
+
+    const merged = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await merged.page.getByRole("link", { name: /^Meals/ }).click();
+    for (const photo of additions) {
+      const image = merged.page.getByRole("img", { name: photo.caption, exact: true });
+      await expect(image).toBeVisible();
+      expect(await digest(image)).toEqual(photo.digest);
+      await expect(
+        merged.page.getByText(`${photo.caption} summary`, { exact: true })
+      ).toBeVisible();
+    }
+    await merged.page.getByRole("button", { name: "All logs" }).click();
+    await merged.page.getByRole("button", { name: "Sign out (keeps local Logs)" }).click();
+    await merged.context.setOffline(true);
+    await merged.page.getByRole("link", { name: /^Meals/ }).click();
+    const localImage = merged.page.getByRole("img", { name: "Attachment", exact: true });
+    await expect(localImage).toBeVisible();
+    expect(await digest(localImage)).toEqual(sourceDigest);
+
+    expect(selectionRequests).toEqual([]);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});
+
+async function openScaleGate(page: Page) {
+  await page.goto(loggerOrigin);
+  await page.evaluate(
+    async ({ fileSystemUrl, sdkUrl, nodeOrigin }) => {
+      const { FileSystem } = (await import(fileSystemUrl)) as typeof import("@ofsdk/file-system");
+      const { createBrowserApplicationSdk, hex } = (await import(
+        sdkUrl
+      )) as typeof import("@ofsdk/sdk");
+      let peerId = localStorage.getItem("photo-gate-peer");
+      if (!peerId) {
+        const keys = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
+        peerId = hex(new Uint8Array(await crypto.subtle.exportKey("raw", keys.publicKey)));
+        localStorage.setItem("photo-gate-peer", peerId);
+      }
+      window.fs = await FileSystem.open("logger-attachment-gate", { peerId });
+      window.fingerprint = async (path, bytes) => ({
+        path,
+        size: bytes.byteLength,
+        sha256: hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)))),
+      });
+      window.gateSdk = await createBrowserApplicationSdk({
+        nodeOrigin,
+        idpBaseUrl: `${nodeOrigin}/idp`,
+        storageBaseUrl: `${nodeOrigin}/storage`,
+        redirectUri: new URL("/callback", location.origin).href,
+        name: "Logger",
+      });
+      await window.gateSdk.restore();
+      if (window.gateSdk.session.status !== "authenticated")
+        throw new Error("Fixture login was not restored");
+    },
+    {
+      fileSystemUrl: `/@fs${repositoryRoot}/packages/file-system/esm/index.js`,
+      sdkUrl: `/@fs${repositoryRoot}/packages/sdk/esm/index.js`,
+      nodeOrigin,
+    }
+  );
+}
+
+async function syncScaleGate(page: Page) {
+  const result = await page.evaluate(async () => {
+    const outcome = Promise.withResolvers<{ status: string; message?: string }>();
+    const attachment = window.gateSdk.attachFileSystem({
+      fileSystem: window.fs,
+      onStatus(status) {
+        if (status.status === "synced") outcome.resolve(status);
+        else if (status.status === "error")
+          outcome.resolve({ status: "error", message: status.error.message });
+      },
+    });
+    try {
+      return await outcome.promise;
+    } finally {
+      await attachment.detach();
+    }
+  });
+  expect(result).toEqual({ status: "synced" });
+}
+
+test("signed-in Storage restores and merges a 100 MiB JPEG corpus", async ({ browser, page }) => {
+  test.setTimeout(600_000);
+  const selectionRequests: string[] = [];
+  const contexts: BrowserContext[] = [];
+  try {
+    const sourceContext = page.context();
+    await signInFromLogger(page, adminName, adminPassword);
+    await openScaleGate(page);
+    const minimum = 100 * 1024 * 1024;
+    const history = await writeImages(page, "history", 123, minimum);
+    expect(history.reduce((size, photo) => size + photo.size, 0)).toBeGreaterThanOrEqual(minimum);
+    await syncScaleGate(page);
+    await page.close();
+
+    const restored = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await openScaleGate(restored.page);
+    await syncScaleGate(restored.page);
+    await expectFiles(restored.page, history);
+
+    const incremental = await writeImages(restored.page, "incremental", 456);
+    await syncScaleGate(restored.page);
+    const source = await sourceContext.newPage();
+    await openScaleGate(source);
+    await syncScaleGate(source);
+    await expectFiles(source, incremental);
+
+    await sourceContext.setOffline(true);
+    await restored.context.setOffline(true);
+    const offlineA = await writeImages(source, "offline-a", 321);
+    const offlineB = await writeImages(restored.page, "offline-b", 654);
+    await sourceContext.setOffline(false);
+    await syncScaleGate(source);
+    await restored.context.setOffline(false);
+    await syncScaleGate(restored.page);
+    await syncScaleGate(source);
+    const merged = [...history, ...incremental, ...offlineA, ...offlineB];
+    await expectFiles(source, merged);
+    await expectFiles(restored.page, merged);
+
+    await openScaleGate(restored.page);
+    await restored.context.setOffline(true);
+    await expectFiles(restored.page, merged);
+    expect(selectionRequests).toEqual([]);
   } finally {
     await Promise.all(contexts.map((context) => context.close().catch(() => {})));
   }
