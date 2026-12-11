@@ -1,4 +1,5 @@
 import { parsePairingFragment } from "@ofsdk/sdk";
+import { parseSignalingUrl } from "@ofsdk/signaling-client";
 
 export function isLocalHttp(url: URL): boolean {
   return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
@@ -23,19 +24,8 @@ export function readInvitation(value: string, settingsUrl: URL) {
 
 export function signalingUrl(value: string): string {
   try {
-    const url = new URL(value.trim());
-    if (
-      (url.protocol === "wss:" ||
-        (url.protocol === "ws:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash &&
-      url.pathname === "/v1/ws"
-    )
-      return url.href;
+    return parseSignalingUrl(value).href;
   } catch {
-    // Do not echo the URL.
+    throw new Error("Enter a secure signaling URL ending in /v1/ws or /signaling/v1/ws");
   }
-  throw new Error("Enter a secure signaling URL ending in /v1/ws");
 }

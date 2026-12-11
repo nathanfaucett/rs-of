@@ -2,7 +2,7 @@ use std::io::Result;
 
 use tokio::net::TcpListener;
 
-use crate::config::Config;
+use crate::config::bind_address;
 use crate::router::router;
 
 /// Start the standalone signaling server with limits from the environment.
@@ -10,8 +10,8 @@ use crate::router::router;
 /// # Errors
 /// Returns an error if configuration, binding, or serving fails.
 pub async fn run() -> Result<()> {
-    let config = Config::load()?;
-    let listener = TcpListener::bind(config.bind).await?;
+    let router = router()?;
+    let listener = TcpListener::bind(bind_address()?).await?;
     println!("listening on {}", listener.local_addr()?);
-    axum::serve(listener, router(config)).await
+    axum::serve(listener, router).await
 }

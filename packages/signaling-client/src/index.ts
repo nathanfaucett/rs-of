@@ -1,1 +1,6 @@
-export { type RoomMessage, type RoomPeer, SignalingRoom } from "./room.js";
+export {
+  parseSignalingUrl,
+  type RoomMessage,
+  type RoomPeer,
+  SignalingRoom,
+} from "./room.js";

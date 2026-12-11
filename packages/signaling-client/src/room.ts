@@ -19,9 +19,9 @@ function roomPeer(value: unknown): RoomPeer | undefined {
   return undefined;
 }
 
-function signalingUrl(value: string): URL {
+export function parseSignalingUrl(value: string): URL {
   try {
-    const url = new URL(value);
+    const url = new URL(value.trim());
     if (
       (url.protocol === "wss:" ||
         (url.protocol === "ws:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) &&
@@ -29,7 +29,7 @@ function signalingUrl(value: string): URL {
       !url.password &&
       !url.search &&
       !url.hash &&
-      url.pathname === "/v1/ws"
+      ["/v1/ws", "/signaling/v1/ws"].includes(url.pathname)
     )
       return url;
   } catch {
@@ -59,7 +59,7 @@ export class SignalingRoom {
     if (signal?.aborted) throw new Error("Room join canceled");
     const join = JSON.stringify({ type: "join", room: roomId, metadata });
     if (encoder.encode(join).length > MAX_SEND_BYTES) throw new Error("Room metadata is too large");
-    const room = new SignalingRoom(signalingUrl(url), roomId);
+    const room = new SignalingRoom(parseSignalingUrl(url), roomId);
     const listeners = { signal: room.closed };
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {

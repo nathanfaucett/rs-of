@@ -15,6 +15,10 @@ There is no in-place migration from the previous split-database layout, lock-fil
 
 The [Node setup contract](../../openapi/node.json) publishes IdP and Storage bases only after the Node verifies Create or verifies the selected Installation’s owner evidence and records verified Device approval. The local Node permits Password Manager to read the descriptor. After Join, the existing Installation must permit the exact Password Manager origin on its IdP and Storage APIs. Password Manager uses the published IdP and Storage bases independently. See [Password Manager automatic synchronization](../../apps/password-manager/README.md#automatic-synchronization) for the application workflow and limits.
 
+## Peer signaling
+
+Use `wss://unified.localhost:1355/signaling/v1/ws` as the signaling URL in Password Manager Settings. If Portless uses a worktree prefix or a different port, use the Unified origin that Portless prints. Signaling does not require Node setup or sign-in. The [signaling limits and wire protocol](../signaling-server/README.md) are the same as for the standalone process. `SIGNAL_BIND` does not apply to Unified.
+
 ## Device-local Replica storage
 
 The Device configuration file owns the local `replica_root`. For Unified, put `replica_root: /absolute/path` in `device.yaml` under the Node data root. For desktop, use `device.yaml` under the desktop data root. Standalone Device and Storage processes must read the same Device configuration file. A configured root must already exist. Without `replica_root`, first setup creates its managed default: `replicas/` under the Unified or desktop data root, or `data/replicas/` for standalone Storage. Keep the same setting on restart.

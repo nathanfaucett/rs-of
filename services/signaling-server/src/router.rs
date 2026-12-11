@@ -23,15 +23,20 @@ struct RouterState {
     config: Config,
 }
 
-pub fn router(config: Config) -> Router {
+/// Build the signaling router with its own in-memory Rooms and environment limits.
+///
+/// # Errors
+/// Returns an error if a signaling limit is invalid.
+pub fn router() -> std::io::Result<Router> {
+    let config = Config::load()?;
     let state = RouterState {
         connections: Arc::new(Semaphore::new(config.connections)),
         rooms: RoomService::new(config.room_limits),
         config,
     };
-    Router::new()
+    Ok(Router::new()
         .route("/v1/ws", get(upgrade))
-        .with_state(Arc::new(state))
+        .with_state(Arc::new(state)))
 }
 
 async fn upgrade(State(server): State<Arc<RouterState>>, ws: WebSocketUpgrade) -> Response {

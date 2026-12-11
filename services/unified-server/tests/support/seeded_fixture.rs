@@ -213,7 +213,9 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
     let storage = storage
         .router()
         .route("/storage/setup/seeded-installation", evidence);
-    Ok(compose_router(idp, management, device, storage).layer(cors))
+    Ok(compose_router(idp, management, device, storage)
+        .nest("/signaling", signaling_server::router()?)
+        .layer(cors))
 }
 
 /// Serves the seeded fixture until cancellation.

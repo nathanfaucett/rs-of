@@ -6,7 +6,6 @@ use std::time::Duration;
 use signaling_service::RoomLimits;
 
 pub struct Config {
-    pub bind: SocketAddr,
     pub connections: usize,
     pub frame: usize,
     pub room_limits: RoomLimits,
@@ -31,15 +30,17 @@ fn limit(name: &str, default: usize, max: usize) -> Result<usize> {
     }
 }
 
+pub fn bind_address() -> Result<SocketAddr> {
+    match env::var("SIGNAL_BIND") {
+        Ok(value) => value.parse().map_err(|_parse| invalid("SIGNAL_BIND")),
+        Err(env::VarError::NotPresent) => Ok(SocketAddr::from(([127, 0, 0, 1], 8080))),
+        Err(_) => Err(invalid("SIGNAL_BIND")),
+    }
+}
+
 impl Config {
     pub fn load() -> Result<Self> {
-        let bind = match env::var("SIGNAL_BIND") {
-            Ok(value) => value.parse().map_err(|_parse| invalid("SIGNAL_BIND"))?,
-            Err(env::VarError::NotPresent) => SocketAddr::from(([127, 0, 0, 1], 8080)),
-            Err(_) => return Err(invalid("SIGNAL_BIND")),
-        };
         Ok(Self {
-            bind,
             connections: limit("SIGNAL_CONNECTIONS", 128, 1024)?,
             frame: limit("SIGNAL_FRAME_BYTES", 32_768, 65_536)?,
             room_limits: RoomLimits {
