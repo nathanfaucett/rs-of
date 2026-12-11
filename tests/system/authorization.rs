@@ -1,3 +1,8 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::too_many_lines,
+    reason = "system scenarios use generated client paths and full flows"
+)]
 use std::time::Duration;
 
 use of_idp_client::{

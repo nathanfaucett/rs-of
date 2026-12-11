@@ -143,11 +143,11 @@ fn assert_contract(document: &Value) {
             .keys()
             .map(String::as_str)
             .collect::<Vec<_>>(),
-        ["deviceId", "endpointId"]
+        ["adminAllowed", "deviceId", "endpointId"]
     );
     assert_eq!(
         identity["required"],
-        serde_json::json!(["deviceId", "endpointId"])
+        serde_json::json!(["deviceId", "endpointId", "adminAllowed"])
     );
     for schema in ["DeviceInfo", "DeviceEnrollment", "TrustedDevice"] {
         let properties = document["components"]["schemas"][schema]["properties"]

@@ -1,3 +1,11 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::cast_possible_wrap,
+    clippy::clone_on_ref_ptr,
+    clippy::semicolon_if_nothing_returned,
+    clippy::too_many_lines,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
 use std::{
     fs,
     net::SocketAddr,
@@ -395,9 +403,10 @@ async fn delayed_authority_reopen(
                 .get(format!("{}/databases", intent.storage))
                 .send()
                 .await
-                && response.status() == StatusCode::UNAUTHORIZED {
-                    break;
-                }
+                && response.status() == StatusCode::UNAUTHORIZED
+            {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

@@ -1,3 +1,10 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::semicolon_if_nothing_returned,
+    clippy::too_many_lines,
+    clippy::unnecessary_operation,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
 use std::{
     fs,
     net::SocketAddr,

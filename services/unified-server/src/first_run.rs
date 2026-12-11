@@ -1,3 +1,8 @@
+#![allow(
+    clippy::too_many_lines,
+    clippy::inconsistent_struct_constructor,
+    reason = "first-run flow is a linear composition of setup steps"
+)]
 use std::{
     fs::read_dir,
     io,

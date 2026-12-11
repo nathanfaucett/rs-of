@@ -16,6 +16,7 @@ struct Fixture {
     remote: SqlClient,
     stop: Option<oneshot::Sender<()>>,
     server: JoinHandle<()>,
+    next_derivation_index: std::cell::Cell<u64>,
 }
 
 impl Fixture {
@@ -57,6 +58,7 @@ impl Fixture {
             remote,
             stop: Some(stop),
             server,
+            next_derivation_index: std::cell::Cell::new(1),
         }
     }
 
@@ -71,8 +73,10 @@ impl Fixture {
     }
 
     async fn key(&self, entity: Id, parent: Option<Id>, created: i64) -> Id {
-        let parent = parent.map_or("NULL".into(), |id| format!("CAST('{id}' AS UUID)"));
-        let results = self.database.client().execute_sql(&format!("INSERT INTO keys (parent_id, entity_type, entity_id, derivation_path, derivation_index, hardened, name, revoked_at, expires_at, created_at, updated_at, public_jwk) VALUES ({parent}, 0, CAST('{entity}' AS UUID), 'm/0', 0, 1, 'fixture', NULL, NULL, {created}, {created}, NULL) RETURNING id"), None).await.expect("create fixture key");
+        let parent = parent.map_or_else(|| "NULL".into(), |id| format!("CAST('{id}' AS UUID)"));
+        let derivation_index = self.next_derivation_index.get();
+        self.next_derivation_index.set(derivation_index + 1);
+        let results = self.database.client().execute_sql(&format!("INSERT INTO keys (parent_id, entity_type, entity_id, derivation_path, derivation_index, hardened, name, revoked_at, expires_at, created_at, updated_at, public_jwk) VALUES ({parent}, 0, CAST('{entity}' AS UUID), 'm/{derivation_index}', {derivation_index}, 1, 'fixture', NULL, NULL, {created}, {created}, NULL) RETURNING id"), None).await.expect("create fixture key");
         super::insert::generated_id(&results).expect("fixture key identity")
     }
 
@@ -336,3 +340,4 @@ async fn empty_and_deleted_keys_are_fresh_on_the_next_call() {
     );
     fixture.finish().await;
 }
+

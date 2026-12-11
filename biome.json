@@ -41,7 +41,7 @@
       },
       "complexity": {
         "noThisInStatic": "error",
-        "useLiteralKeys": "error",
+        "useLiteralKeys": "off",
         "noBannedTypes": "error",
         "noExtraBooleanCast": "error",
         "noUselessTypeConstraint": "error",

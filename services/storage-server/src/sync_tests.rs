@@ -161,8 +161,11 @@ impl Fixture {
             )
             .expect("shared runtime")
         } else {
-            storage_service::database_runtime::DatabaseRuntime::new(&directory.0, &replica_root)
-                .expect("server databases")
+            storage_service::database_runtime::DatabaseRuntime::new(
+                &directory.0.join("control"),
+                &replica_root,
+            )
+            .expect("server databases")
         };
         let databases = Arc::new(databases);
         let expires_at = Arc::new(AtomicI64::new(i64::MAX));
@@ -296,12 +299,12 @@ impl Drop for Fixture {
 struct ClientTransport(Socket);
 impl SyncTransport for ClientTransport {
     type Error = io::Error;
-    async fn send(&mut self, payload: Vec<u8>) -> io::Result<()> {
+    async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
         send(
             &mut self.0,
             SyncMessage::OwnerMessage {
                 protocol_id: ProtocolId::OfdbSqlV7,
-                payload,
+                payload: frame,
             },
         )
         .await;
@@ -469,8 +472,8 @@ struct PairedTransport {
 
 impl SyncTransport for PairedTransport {
     type Error = io::Error;
-    async fn send(&mut self, bytes: Vec<u8>) -> io::Result<()> {
-        self.send.send(bytes).await.map_err(io::Error::other)
+    async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
+        self.send.send(frame).await.map_err(io::Error::other)
     }
     async fn receive(&mut self) -> io::Result<Vec<u8>> {
         self.receive
@@ -905,6 +908,10 @@ async fn ws_first_upload_publishes_history_and_refuses_replay_on_same_resource()
 }
 
 #[tokio::test]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "writer is intentionally held while the competing exchange commits"
+)]
 async fn ws_first_upload_loses_to_sql_write_after_attach_without_merging_either_side() {
     for shared in [false, true] {
         let fixture = Fixture::with_storage(shared).await;
@@ -1215,6 +1222,10 @@ async fn ws_compare_publish_rejects_stale_revision_and_checks_lost_receipt() {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "writer is intentionally held while the SQL exchange is staged"
+)]
 async fn ws_compare_publish_denied_while_writer_is_held_leaves_no_receipt() {
     let fixture = Fixture::new().await;
     let target = fixture
@@ -1232,19 +1243,22 @@ async fn ws_compare_publish_denied_while_writer_is_held_leaves_no_receipt() {
         candidate: revision_of(&source).await,
     };
     let socket = fixture.compare(publication).await;
-    let client = target.client();
-    let writer = client
-        .transaction()
-        .await
-        .expect("hold writer until after SQL exchange");
-    let mut socket = stage_upload(&source, socket).await;
-    fixture
-        .expires_at
-        .store(super::unix_time_seconds() - 1, Ordering::Relaxed);
-    writer
-        .rollback()
-        .await
-        .expect("release writer without changes");
+    let mut socket = {
+        let writer = target
+            .client()
+            .transaction()
+            .await
+            .expect("hold writer until after SQL exchange");
+        let socket = stage_upload(&source, socket).await;
+        fixture
+            .expires_at
+            .store(super::unix_time_seconds() - 1, Ordering::Relaxed);
+        writer
+            .rollback()
+            .await
+            .expect("release writer without changes");
+        socket
+    };
     assert_eq!(
         receive(&mut socket).await,
         SyncMessage::Abort(AbortReason::Unauthorized)
@@ -1329,6 +1343,10 @@ async fn ws_retirement_fences_compare_waiting_to_publish_across_path_reuse() {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "both writers are intentionally held while both exchanges are staged"
+)]
 async fn ws_deletion_fences_pending_publish_while_other_namespace_publishes() {
     use std::fs;
 
@@ -1436,6 +1454,10 @@ async fn ws_deletion_fences_pending_publish_while_other_namespace_publishes() {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "writer is intentionally held while the compare publish waits"
+)]
 async fn ws_detached_root_fences_compare_waiting_for_writer() {
     use std::fs;
 
@@ -1669,6 +1691,10 @@ async fn ws_first_upload_publishes_user_history_using_storage_authorization() {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "writer is intentionally held while the exchange is staged"
+)]
 async fn ws_first_upload_rechecks_token_expiration_before_publish() {
     let fixture = Fixture::new().await;
     let source = ofdb_sql::Database::in_memory();

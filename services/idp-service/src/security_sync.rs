@@ -506,6 +506,12 @@ mod tests {
         up(&engine.client())
             .await
             .expect("initialize actual schema");
+        db::ofdb::initialize(
+            &engine.client(),
+            include_str!("../../management-service/src/ofdb/schema.sql"),
+        )
+        .await
+        .expect("initialize Management policy schema");
         let public = serde_json::json!({"kid": Id::now_v7(), "use": "sig", "alg": "ES256K", "kty": "Ec", "crv": "secp256k1",
             "x": "eb5mfvncu6xVoGKVzocLBwKb/NstzijZWfKBWxb4F5g", "y": "SDradyajxGVdpPv8DhEIqP0XtEimhVQZnEfQj/sQ1Lg"});
         for table in public_security_tables() {

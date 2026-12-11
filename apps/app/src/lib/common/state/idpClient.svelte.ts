@@ -20,7 +20,7 @@ import { getOidcClient, isCurrentOidcClient, oidcSessionAccessToken } from "./oi
 import { validateServiceApiUrl } from "./serviceApi";
 import { SessionExpiredError } from "./sessionAccess";
 
-const idpApiUrl = createStorage<string | null>("idp-api-url", env.PUBLIC_IDP_BASE_URL ?? null);
+const idpApiUrl = createStorage<string | null>("idp-api-url", env["PUBLIC_IDP_BASE_URL"] ?? null);
 
 function readBasePath(): string | undefined {
   const basePath = idpApiUrl.item;
@@ -189,7 +189,7 @@ export function usesRemoteApis(): boolean {
   if (!isTauri()) return true;
   const base = idpApiUrl.item?.replace(/\/$/, "");
   const local = getLocalhostBaseUrlCached();
-  return Boolean(env.PUBLIC_IDP_BASE_URL || (base && (!local || base !== `${local}/idp`)));
+  return Boolean(env["PUBLIC_IDP_BASE_URL"] || (base && (!local || base !== `${local}/idp`)));
 }
 
 export function getIdpApiUrl(): string | null {

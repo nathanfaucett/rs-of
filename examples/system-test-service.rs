@@ -1,3 +1,8 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::large_futures,
+    reason = "example dispatches service run futures with generated paths"
+)]
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     match std::env::var("OF_SYSTEM_SERVICE").as_deref() {

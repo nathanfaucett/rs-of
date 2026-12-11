@@ -1,3 +1,8 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::large_futures,
+    reason = "test assertions use fully qualified paths"
+)]
 use axum::{
     Router,
     body::{Body, to_bytes},

@@ -95,7 +95,7 @@ mod tests {
             .await
             .expect("real local bearer without Management service credentials");
         assert_eq!(claims.sub, fixture.owner.to_string());
-        assert_eq!(claims.client_id, "human-client");
+        assert_eq!(claims.client_id, "01a22309-c40d-7249-b58f-a3d2c2ee94af");
         assert!(!application_id.is_nil());
         control
             .validate_actor_token("invalid-token")
@@ -105,7 +105,7 @@ mod tests {
             .state
             .oauth2_service
             .client_repo
-            .delete_client_by_client_id("human-client")
+            .delete_client_by_client_id("01a22309-c40d-7249-b58f-a3d2c2ee94af")
             .await
             .expect("learn registration deletion");
         let (after, after_application) = control

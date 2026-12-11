@@ -1260,13 +1260,13 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         }
         let issuer = &self.oauth2.oauth_config.issuer;
         let keys = DbIssuerKeyRepo::new(self.engine.clone());
+        let public = self.prepare_node_signer_locked(binding)?;
         if keys
             .keys(issuer, 0)
             .await
             .map_err(io::Error::other)?
             .is_empty()
         {
-            let public = self.prepare_node_signer_locked(binding)?;
             keys.install_initial(issuer, &public)
                 .await
                 .map_err(io::Error::other)?;

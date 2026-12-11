@@ -1,5 +1,7 @@
 use std::env;
-use std::io::{self, stdout};
+use std::io;
+#[cfg(feature = "completions")]
+use std::io::stdout;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

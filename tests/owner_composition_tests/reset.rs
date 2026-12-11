@@ -1,3 +1,11 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::clone_on_ref_ptr,
+    clippy::large_futures,
+    clippy::renamed_function_params,
+    clippy::too_many_lines,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
 use std::{
     any::Any,
     collections::HashMap,

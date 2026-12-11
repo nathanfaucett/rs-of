@@ -106,10 +106,9 @@ fn bind_actor(
             }
         }
         PrincipalType::User => {
-            if caller != id
-                || matches!(request.target,
-                PermissionTarget::Application { application_id, .. } if application_id != caller_application)
-            {
+            let in_caller_application = matches!(&request.target,
+                PermissionTarget::Application { application_id, .. } if *application_id == caller_application);
+            if caller != id || !in_caller_application {
                 return Err(denied());
             }
         }

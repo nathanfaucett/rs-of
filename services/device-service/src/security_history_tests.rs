@@ -194,8 +194,8 @@ impl Pair {
             );
             if let Some(default) = default {
                 let schema = include_str!("../../idp-service/src/ofdb/schema.sql").replace(
-                    "public_jwk TEXT NOT NULL,",
-                    &format!("public_jwk TEXT NOT NULL DEFAULT '{default}',"),
+                    "public_jwk TEXT\n",
+                    &format!("public_jwk TEXT DEFAULT '{default}'\n"),
                 );
                 // Bypass open-time validation to isolate the history-value guard with a poisoned schema.
                 sql(&idp, &schema).await;
@@ -392,9 +392,7 @@ async fn poison_history(database: &Database, root: &std::path::Path, row: Id, va
     private["d"] = serde_json::json!("must-never-leave-this-node");
     sql(
         database,
-        &format!(
-            "UPDATE keys SET public_jwk = '{private}' WHERE id = CAST('{row}' AS UUID)"
-        ),
+        &format!("UPDATE keys SET public_jwk = '{private}' WHERE id = CAST('{row}' AS UUID)"),
     )
     .await;
     match variant {
@@ -447,9 +445,7 @@ async fn poison_history(database: &Database, root: &std::path::Path, row: Id, va
             assert_eq!(
                 sql(
                     database,
-                    &format!(
-                        "SELECT public_jwk FROM keys WHERE id = CAST('{row}' AS UUID)"
-                    )
+                    &format!("SELECT public_jwk FROM keys WHERE id = CAST('{row}' AS UUID)")
                 )
                 .await[0]
                     .rows[0]
@@ -472,8 +468,8 @@ async fn sync_fixture_context(a: &Database, b: &Database, context: SecurityConte
     }
     impl SyncTransport for Channel {
         type Error = &'static str;
-        async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
-            self.sender.send(frame).map_err(|_| "closed fixture")
+        fn send(&mut self, frame: Vec<u8>) -> impl Future<Output = Result<(), Self::Error>> {
+            std::future::ready(self.sender.send(frame).map_err(|_| "closed fixture"))
         }
         async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
             self.receiver.recv().await.ok_or("closed fixture")
@@ -589,6 +585,7 @@ fn assert_no_history_disclosure(pair: &Pair, variant: Poison, role: SyncRole) {
             .any(|bytes| bytes == b"must-never-leave-this-node")),
         "rejection must not echo confidential content"
     );
+    drop(frames);
 }
 
 #[tokio::test]

@@ -1,3 +1,11 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::large_futures,
+    clippy::too_many_lines,
+    clippy::used_underscore_binding,
+    dead_code,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
 use crate::support::native::{Fixture, Gate, assert_no_response, response, send};
 use of_model::contract::authorization_details::StorageAuthorizationAction;
 use of_model::storage::contract::{StorageRequest, StorageResponse};

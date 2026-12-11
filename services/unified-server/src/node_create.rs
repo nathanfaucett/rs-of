@@ -1,3 +1,13 @@
+#![allow(
+    clippy::clone_on_ref_ptr,
+    clippy::significant_drop_tightening,
+    clippy::significant_drop_in_scrutinee,
+    clippy::large_futures,
+    clippy::map_err_ignore,
+    clippy::option_if_let_else,
+    clippy::inconsistent_struct_constructor,
+    reason = "create flow holds the setup state lock across awaited build steps"
+)]
 use std::{io, sync::Arc};
 
 use axum::{

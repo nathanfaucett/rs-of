@@ -17,7 +17,6 @@ use axum::{
     },
     middleware,
     response::{IntoResponse, Response},
-    routing::get,
 };
 use of_idp_client::apis::configuration::Configuration;
 use of_idp_client::apis::owner_setup_api::owner_setup_owner_public;
@@ -201,18 +200,6 @@ impl IndependentCreateHost {
     /// Panics if the host origin is invalid (should be validated at setup).
     pub fn router(&self) -> Router {
         let origin = setup_origin(&self.host.settings.origin).expect("validated host origin");
-        self.router_with_api_origins([origin])
-    }
-
-    /// Select browser origins for normal APIs without changing owner setup admission.
-    ///
-    /// # Panics
-    /// Panics if the host origin is invalid (should be validated at setup).
-    pub fn router_with_api_origins(
-        &self,
-        origins: impl IntoIterator<Item = HeaderValue>,
-    ) -> Router {
-        let origin = setup_origin(&self.host.settings.origin).expect("validated host origin");
         let setup_cors = CorsLayer::new()
             .allow_origin(origin.clone())
             .allow_methods([
@@ -239,28 +226,10 @@ impl IndependentCreateHost {
         } else {
             Router::new().nest(&self.host.settings.prefix, setup)
         };
-        setup.fallback_service(self.normal_router().layer(api_cors(origins)))
-    }
-
-    /// Mount only the normal APIs when the composing host owns setup.
-    ///
-    /// # Panics
-    /// Panics if the checked-in owner contract has no path table.
-    pub fn api_router(&self, origins: impl IntoIterator<Item = HeaderValue>) -> Router {
-        let mut document = crate::canonical_openapi(self.control.owner(), &self.control.0.base, "");
-        document["paths"]
-            .as_object_mut()
-            .expect("canonical paths")
-            .retain(|path, _| !path.starts_with("/setup/owner/"));
-        if let Some(schemes) = document["components"]["securitySchemes"].as_object_mut() {
-            schemes.remove("setup_code");
-        }
-        self.normal_router()
-            .route(
-                &format!("{}/openapi.json", self.host.settings.prefix),
-                get(move || async move { Json(document) }),
-            )
-            .layer(api_cors(origins))
+        setup.fallback_service(
+            self.normal_router()
+                .layer(CorsLayer::very_permissive().allow_private_network(true)),
+        )
     }
 
     fn normal_router(&self) -> Router {
@@ -280,12 +249,6 @@ impl IndependentCreateHost {
         let shutdown = self.control.0.shutdown.clone();
         serve_setup(self, tls, address, router, path, admission, shutdown).await
     }
-}
-
-fn api_cors(origins: impl IntoIterator<Item = HeaderValue>) -> CorsLayer {
-    CorsLayer::very_permissive()
-        .allow_origin(origins.into_iter().collect::<Vec<_>>())
-        .allow_private_network(true)
 }
 
 impl IndependentCreateControl {

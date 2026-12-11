@@ -1,3 +1,8 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::missing_panics_doc,
+    reason = "OpenAPI export example intentionally asserts canonical documents"
+)]
 use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
 use serde_json::Value;

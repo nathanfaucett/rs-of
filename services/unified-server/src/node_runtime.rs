@@ -1,3 +1,10 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::too_many_lines,
+    clippy::large_futures,
+    clippy::clone_on_ref_ptr,
+    reason = "runtime wiring reads clearer with fully qualified service modules"
+)]
 use std::{io, path::Path, sync::Arc};
 
 use axum::{Router, http::HeaderValue};

@@ -1,3 +1,12 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::cast_possible_wrap,
+    clippy::clone_on_ref_ptr,
+    clippy::inconsistent_struct_constructor,
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
 use db::Database;
 use device_service::DeviceRepo;
 use device_service::ofdb::DbDeviceRepo;
@@ -809,7 +818,10 @@ pub async fn run_lifecycle_http_checks(
         http::StatusCode::OK,
     )
     .await;
-    assert_eq!(consents.as_array().expect("consent array").as_slice(), []);
+    assert_eq!(
+        consents.as_array().expect("consent array"),
+        &[] as &[serde_json::Value]
+    );
     expect_status(
         exchange_user_token(client, base, &deleted_user, "idp-services").await,
         http::StatusCode::OK,

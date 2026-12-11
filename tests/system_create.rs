@@ -1,3 +1,8 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::large_futures,
+    reason = "system test drives whole service run futures and client paths"
+)]
 #![cfg(target_os = "linux")]
 
 #[path = "system/create.rs"]

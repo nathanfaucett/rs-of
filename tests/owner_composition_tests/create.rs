@@ -1,3 +1,13 @@
+#![allow(
+    clippy::clone_on_ref_ptr,
+    clippy::too_many_lines,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
+#![allow(
+    clippy::absolute_paths,
+    clippy::large_futures,
+    reason = "composition test drives generated client paths"
+)]
 use std::{
     fs,
     net::SocketAddr,
@@ -469,7 +479,10 @@ pub(super) async fn normal_use(
         .expect("authenticated Storage");
     assert_eq!(response.status(), StatusCode::OK);
     let catalog: serde_json::Value = response.json().await.expect("empty catalog");
-    assert_eq!(catalog.as_array().expect("catalog list").as_slice(), []);
+    assert_eq!(
+        catalog.as_array().expect("catalog list"),
+        &[] as &[serde_json::Value]
+    );
     (
         public["facts"]["endpoint"]
             .as_str()
@@ -1203,9 +1216,10 @@ pub(super) async fn wait_public(http: &Client, base: &str) -> serde_json::Value 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         if let Ok(response) = http.get(format!("{base}/setup/owner/public")).send().await
-            && response.status() == StatusCode::OK {
-                return response.json().await.expect("public owner evidence");
-            }
+            && response.status() == StatusCode::OK
+        {
+            return response.json().await.expect("public owner evidence");
+        }
         assert!(
             tokio::time::Instant::now() < deadline,
             "bounded owner discovery"

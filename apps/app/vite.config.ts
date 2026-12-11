@@ -44,7 +44,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
     }
   }
 
-  const base = process.env.VITE_BASE_PATH ?? "/";
+  const base = process.env["VITE_BASE_PATH"] ?? "/";
 
   return {
     ...(envDir === undefined ? {} : { envDir }),
@@ -68,14 +68,8 @@ export default defineConfig(({ command, mode, isPreview }) => {
           name: "of",
           short_name: "of",
           description: "Identity and access management",
-          theme_color: [
-            { media: "(prefers-color-scheme: light)", color: "#f5f6f8" },
-            { media: "(prefers-color-scheme: dark)", color: "#0e1116" },
-          ],
-          background_color: [
-            { media: "(prefers-color-scheme: light)", color: "#f5f6f8" },
-            { media: "(prefers-color-scheme: dark)", color: "#0e1116" },
-          ],
+          theme_color: "#f5f6f8",
+          background_color: "#f5f6f8",
           display: "standalone",
           scope: base,
           start_url: base,

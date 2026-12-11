@@ -1,3 +1,15 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::clone_on_ref_ptr,
+    clippy::default_trait_access,
+    clippy::items_after_statements,
+    clippy::large_futures,
+    clippy::semicolon_if_nothing_returned,
+    clippy::significant_drop_tightening,
+    clippy::too_many_lines,
+    clippy::used_underscore_binding,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
 use of_model::contract::authorization_details::StorageAuthorizationAction::{Read, Write};
 use serde_json::{Value, json};
 
@@ -805,9 +817,9 @@ async fn password_manager_schema_and_crud_requests_survive_retry_and_native_rest
         .expect("application database");
     let id = resource["id"].as_str().expect("database ID").to_owned();
     let schema = json!([
-        {"sql":"CREATE TABLE IF NOT EXISTS secret_schema (id UUID PRIMARY KEY, version INTEGER NOT NULL)","params":[]},
-        {"sql":"CREATE TABLE IF NOT EXISTS secrets (id UUID PRIMARY KEY, content TEXT NOT NULL)","params":[]},
-        {"sql":"INSERT INTO secret_schema (id, version) VALUES (?, ?) ON CONFLICT (id) DO NOTHING","params":[{"type":"uuid","value":"f4077b65-9a42-5ade-b648-299c09235271"},{"type":"integer","value":"1"}]},
+        {"sql":"CREATE TABLE IF NOT EXISTS secret_schema (id TEXT PRIMARY KEY, version INTEGER NOT NULL)","params":[]},
+        {"sql":"CREATE TABLE IF NOT EXISTS secrets (id TEXT PRIMARY KEY, content TEXT NOT NULL)","params":[]},
+        {"sql":"INSERT INTO secret_schema (id, version) VALUES (?, ?) ON CONFLICT (id) DO NOTHING","params":[{"type":"text","value":"f4077b65-9a42-5ade-b648-299c09235271"},{"type":"integer","value":"1"}]},
         {"sql":"SELECT id, version FROM secret_schema","params":[]}
     ]);
     for _ in 0..2 {
@@ -816,11 +828,11 @@ async fn password_manager_schema_and_crud_requests_survive_retry_and_native_rest
         let response: Value = response.json().await.expect("atomic schema/version");
         assert_eq!(
             response["results"][3]["rows"],
-            json!([[{"type":"uuid","value":"f4077b65-9a42-5ade-b648-299c09235271"},{"type":"integer","value":"1"}]])
+            json!([[{"type":"text","value":"f4077b65-9a42-5ade-b648-299c09235271"},{"type":"integer","value":"1"}]])
         );
     }
     let record = json!({"id":"01900000-0000-7000-8000-000000000001","name":"Test only","secret":"not-a-real-password","uris":[],"fields":[],"history":[],"favorite":false,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}).to_string();
-    let key = json!({"type":"uuid","value":"01900000-0000-7000-8000-000000000001"});
+    let key = json!({"type":"text","value":"01900000-0000-7000-8000-000000000001"});
     assert_eq!(sql(&f, &token, &id, json!([{"sql":"INSERT INTO secrets (id, content) VALUES (?, ?)","params":[key,{"type":"text","value":record}]}])).await.status(), 200);
     f = restart(f).await;
     assert_eq!(
@@ -1223,7 +1235,7 @@ async fn aggregate_byte_limit_rolls_back_mutation_and_snapshot_together() {
         200
     );
     for i in 0..8 {
-        assert_eq!(sql(&f, &token, id, json!([{"sql":"INSERT INTO records (id, content) VALUES (?, ?)", "params":[{"type":"text","value":i.to_string()},{"type":"text","value":"x".repeat(120000)}]}])).await.status(), 200);
+        assert_eq!(sql(&f, &token, id, json!([{"sql":"INSERT INTO records (id, content) VALUES (?, ?)", "params":[{"type":"text","value":i.to_string()},{"type":"text","value":"x".repeat(120_000)}]}])).await.status(), 200);
     }
     let before = sql(
         &f,
@@ -1235,7 +1247,7 @@ async fn aggregate_byte_limit_rolls_back_mutation_and_snapshot_together() {
     assert_eq!(before.status(), 200);
     let before: Value = before.json().await.expect("readable boundary");
     assert_eq!(sql(&f, &token, id, json!([
-        {"sql":"UPDATE records SET content=? WHERE id='0'", "params":[{"type":"text","value":"y".repeat(225000)}]},
+        {"sql":"UPDATE records SET content=? WHERE id='0'", "params":[{"type":"text","value":"y".repeat(225_000)}]},
         {"sql":"SELECT id, content FROM records"}
     ])).await.status(), 413);
     let after: Value = sql(

@@ -1,3 +1,8 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::too_many_lines,
+    reason = "system scenarios use generated client paths and full flows"
+)]
 use std::{fs, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
@@ -80,7 +85,7 @@ async fn request(socket: &mut Socket, request: StorageRequest) -> StorageRespons
                 Some(Ok(Message::Text(body))) => {
                     return serde_json::from_str(&body).expect("typed Storage response");
                 }
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 _ => panic!("Storage protocol closed before response"),
             }
         }

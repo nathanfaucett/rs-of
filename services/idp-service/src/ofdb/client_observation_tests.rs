@@ -302,6 +302,10 @@ async fn client_list_applies_pagination_through_the_public_sql_facade() {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "transaction is intentionally held while the lookup times out"
+)]
 async fn cancelled_admission_does_not_prevent_a_fresh_lookup() {
     let fixture = Fixture::new().await;
     let held = fixture

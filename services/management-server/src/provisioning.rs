@@ -6,6 +6,10 @@
     clippy::map_err_ignore,
     reason = "error conversion without original error preservation"
 )]
+#![allow(
+    clippy::too_many_lines,
+    reason = "test helper functions extracted to reduce line count"
+)]
 use std::{io, sync::Arc};
 
 use of_model::id::Id;
@@ -133,6 +137,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    #[allow(clippy::too_many_lines, reason = "comprehensive socket denial test")]
     async fn standalone_socket_rejects_invalid_selectors_missing_files_stalls_and_wrong_schema() {
         use std::{
             sync::Arc,

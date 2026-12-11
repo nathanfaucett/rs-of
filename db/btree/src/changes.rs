@@ -285,8 +285,7 @@ impl ChangeSubscription {
         for source in &mut self.sources {
             source.history.borrow_and_update();
             // Update event cursor to current batch count so new events are delivered
-            let _history = source.history.borrow();
-            source.event_cursor = 0;
+            source.event_cursor = source.history.borrow().batches.len();
             source.event_index = 0;
         }
     }

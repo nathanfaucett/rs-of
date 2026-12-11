@@ -108,7 +108,7 @@ async fn evaluate(
         .await
         .expect("real authenticated evaluator token");
     assert_eq!(claims.principal_type, PrincipalType::Client);
-    assert_eq!(claims.client_id, "idp-evaluator");
+    assert_eq!(claims.client_id, "01a22309-c40d-76f8-9d1a-816e5b0fbeb6");
     assert_eq!(claims.scope, [MANAGEMENT_PERMISSION_EVALUATE_SCOPE]);
     assert_eq!(request.subject, PermissionSubject::User { id: state.actor });
     assert_eq!(request.action, IdentityAction::ApplicationsRead);
@@ -488,7 +488,10 @@ async fn permission_runtime_rejects_remote_database_configuration_before_opening
     });
     let error = crate::runtime::build_runtime(&configuration, fixture.state.engine.clone(), None, fixture.state.transport_identity().expect("fixture transport").clone(), fixture.server.clone(), Some(management_service::LocalPermissions::new(fixture.management.client())))
         .await.err().expect("local runtime validates the actual signer without validating unused remote configuration");
-    assert_eq!(error.to_string(), "invalid input: local node signer is not approved and active");
+    assert_eq!(
+        error.to_string(),
+        "invalid input: local issuer key is not active"
+    );
     assert!(!directory.exists());
     fixture.server.endpoint().close().await;
     let root = fixture.root.clone();

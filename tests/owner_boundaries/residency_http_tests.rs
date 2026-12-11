@@ -1,3 +1,11 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::clone_on_ref_ptr,
+    clippy::large_futures,
+    clippy::too_many_lines,
+    clippy::used_underscore_binding,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
 use std::sync::Arc;
 
 use idp_service::repo::ClientRepo;

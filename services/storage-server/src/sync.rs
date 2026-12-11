@@ -1,5 +1,8 @@
 #![cfg(feature = "sync")]
-
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "length already bounded by MAX_FRAME_PAYLOAD (u32)"
+)]
 use std::{
     io,
     sync::Arc,
@@ -242,7 +245,9 @@ pub enum SyncAuthError {
 fn unix_time_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs().min(i64::MAX as u64) as i64)
+        .map_or(0, |duration| {
+            duration.as_secs().min(i64::MAX as u64).cast_signed()
+        })
 }
 
 async fn authorize_session(
@@ -435,6 +440,10 @@ struct WebSocketTransport<'a> {
 }
 
 impl WebSocketTransport<'_> {
+    #[allow(
+        clippy::needless_pass_by_ref_mut,
+        reason = "mutable receiver keeps the transport Send across await points"
+    )]
     async fn check(&mut self) -> io::Result<()> {
         if self.compare {
             self.authorization.check_publish().await
@@ -468,12 +477,12 @@ impl SyncTransport for WebSocketTransport<'_> {
         }
     }
 
-    async fn send(&mut self, payload: Vec<u8>) -> io::Result<()> {
+    async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
         self.check().await?;
         self.wire
             .send(SyncMessage::OwnerMessage {
                 protocol_id: ProtocolId::OfdbSqlV7,
-                payload,
+                payload: frame,
             })
             .await
     }

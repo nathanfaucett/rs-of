@@ -1,3 +1,7 @@
+#![allow(
+    clippy::absolute_paths,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
 struct SetupTimingLog;
 
 impl log::Log for SetupTimingLog {

@@ -4,7 +4,7 @@ import { validateServiceApiUrl } from "./serviceApi";
 
 const storageApiUrl = createStorage<string | null>(
   "storage-api-url",
-  env.PUBLIC_STORAGE_BASE_URL ?? null
+  env["PUBLIC_STORAGE_BASE_URL"] ?? null
 );
 
 export function getStorageApiUrl(): string | null {

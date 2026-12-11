@@ -1,3 +1,10 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::clone_on_ref_ptr,
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
 #[cfg(unix)]
 #[path = "permission_http_tests/remote_identity_process_tests.rs"]
 mod remote_identity_process_tests;

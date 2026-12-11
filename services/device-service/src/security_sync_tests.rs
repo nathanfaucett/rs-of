@@ -36,6 +36,7 @@ async fn approved_installation_devices_exchange_scoped_history_without_local_ver
 }
 
 async fn exchange_history() {
+    use idp_service::repo::oauth2_refresh_token_repo::OAuth2RefreshTokenRepo;
     let started = Instant::now();
     let root = std::env::temp_dir().join(format!("of-security-history-{}", Id::now_v7()));
     std::fs::create_dir_all(&root).expect("create native stores");
@@ -128,7 +129,6 @@ async fn exchange_history() {
         expires_at: 200,
         created_at: 100,
     };
-    use idp_service::repo::oauth2_refresh_token_repo::OAuth2RefreshTokenRepo;
     let grants_a = idp_service::ofdb::DbOAuth2RefreshTokenRepo::new(idp_a.client());
     let grants_b = idp_service::ofdb::DbOAuth2RefreshTokenRepo::new(idp_b.client());
     grants_a
@@ -384,7 +384,8 @@ async fn exchange_history() {
             &format!("SELECT name FROM roles WHERE id = CAST('{policy}' AS UUID)")
         )
         .await[0]
-            .rows, [] as [ofdb_sql::Row; 0]
+            .rows,
+        [] as [ofdb_sql::Row; 0]
     );
     eprintln!(
         "security fixture {:?}: conflicts/resolution/tombstones complete",
@@ -479,7 +480,8 @@ async fn exchange_history() {
             &format!("SELECT name FROM roles WHERE id = CAST('{policy}' AS UUID)")
         )
         .await[0]
-            .rows, [] as [ofdb_sql::Row; 0]
+            .rows,
+        [] as [ofdb_sql::Row; 0]
     );
     drop((reopened_users, reopened_idp, reopened_management));
     std::fs::remove_dir_all(root).expect("remove native fixture");

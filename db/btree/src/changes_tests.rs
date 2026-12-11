@@ -1,6 +1,6 @@
 use futures::{FutureExt, StreamExt};
 
-use crate::changes::ChangeSignal;
+use crate::changes::{ChangeEvent, ChangeSignal, StorageKey};
 
 #[tokio::test]
 async fn commit_wakeups_coalesce_and_end_when_sources_close() {
@@ -24,19 +24,25 @@ async fn commit_wakeups_coalesce_and_end_when_sources_close() {
 }
 
 #[tokio::test]
-async fn notifications_are_coalesced_and_cancel_safe() {
+async fn notifications_are_delivered_and_cancel_safe() {
     let signal = ChangeSignal::default();
     let mut changes = signal.subscribe();
-    signal.committed();
-    signal.committed();
+    let event = |generation: u64| ChangeEvent {
+        key: StorageKey::kv(b"key1".to_vec()),
+        blob: vec![generation as u8],
+        generation,
+    };
+    signal.committed_with_events([event(1)]);
+    signal.committed_with_events([event(2)]);
     // Events are available immediately after commit
     let mut stream = changes.events();
     assert!(
         stream.next().now_or_never().is_some(),
         "notification received"
     );
-    signal.committed();
+    // Clones start observing at the current committed state, like a new subscription
     let mut clone = changes.clone();
+    signal.committed_with_events([event(3)]);
     assert!(
         clone.events().next().now_or_never().is_some(),
         "cloned notification received"
@@ -45,7 +51,7 @@ async fn notifications_are_coalesced_and_cancel_safe() {
         changes.events().next().now_or_never().is_some(),
         "original notification received"
     );
-    signal.committed();
+    signal.committed_with_events([event(4)]);
     changes.consume();
     // After consume, no more historical events
     assert!(
@@ -59,8 +65,11 @@ async fn merged_notifications_close_only_after_all_senders_close() {
     let a = ChangeSignal::default();
     let b = ChangeSignal::default();
     let mut changes = a.subscribe().merge(b.subscribe());
-    a.committed();
-    b.committed();
+    a.committed_with_events([ChangeEvent {
+        key: StorageKey::kv(b"key1".to_vec()),
+        blob: vec![1],
+        generation: 1,
+    }]);
     // Events available immediately
     assert!(
         changes.events().next().now_or_never().is_some(),

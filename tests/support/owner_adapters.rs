@@ -1,3 +1,9 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::needless_pass_by_value,
+    dead_code,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
 use std::{io, sync::Arc};
 
 use device_service::HostedControlPlane;

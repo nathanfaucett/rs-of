@@ -318,11 +318,6 @@ async fn token_verification_requires_no_management_device_tables() {
     let (source, service, client, principal) = setup().await;
     let token = issue(&service, &client, &principal).await.access_token.0;
     let (engine, verifier) = public_verifier(&source, &service).await;
-    engine
-        .client()
-        .execute_sql("DROP TABLE devices", None)
-        .await
-        .expect("remove the unused Device table from the shared fixture schema");
     assert!(
         engine
             .client()

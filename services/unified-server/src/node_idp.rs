@@ -1,3 +1,11 @@
+#![allow(
+    clippy::absolute_paths,
+    reason = "schema setup uses fully qualified service modules"
+)]
+#![allow(
+    clippy::large_futures,
+    reason = "registration futures carry the whole IdP state by value"
+)]
 use std::{collections::HashSet, fmt, io};
 
 use axum::Router;

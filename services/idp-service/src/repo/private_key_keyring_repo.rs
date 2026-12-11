@@ -1,7 +1,3 @@
-#![allow(
-    irrefutable_let_patterns,
-    reason = "pattern match on enum variant that is always Keyring"
-)]
 use core::fmt;
 
 use alloc::{format, sync::Arc};
@@ -88,8 +84,10 @@ impl PrivateKeyRepo for PrivateKeyKeyringRepo {
         namespace: &str,
         derivation_path: &DerivationPath,
     ) -> RepoResult<Option<DerivedKey>> {
-        let PrivateKeyStorage::Keyring(store) = &self.storage else {
-            unreachable!("PrivateKeyKeyringRepo only uses Keyring storage")
+        let store = match &self.storage {
+            PrivateKeyStorage::Keyring(store) => store,
+            #[cfg(feature = "local-private-keys")]
+            PrivateKeyStorage::Local(local) => return local.load(namespace, derivation_path),
         };
         let entry_name = derived_key_entry_name(namespace, &derivation_path.to_string());
         let entry = create_secret_entry(&**store, &self.service_name, &entry_name, "IdP")?;
@@ -106,8 +104,10 @@ impl PrivateKeyRepo for PrivateKeyKeyringRepo {
     }
 
     fn store(&self, namespace: &str, derived_key: &DerivedKey) -> RepoResult<()> {
-        let PrivateKeyStorage::Keyring(store) = &self.storage else {
-            unreachable!("PrivateKeyKeyringRepo only uses Keyring storage")
+        let store = match &self.storage {
+            PrivateKeyStorage::Keyring(store) => store,
+            #[cfg(feature = "local-private-keys")]
+            PrivateKeyStorage::Local(local) => return local.store(namespace, derived_key),
         };
         let entry_name =
             derived_key_entry_name(namespace, &derived_key.derivation_path().to_string());
@@ -117,8 +117,10 @@ impl PrivateKeyRepo for PrivateKeyKeyringRepo {
     }
 
     fn delete(&self, namespace: &str, derivation_path: &DerivationPath) -> RepoResult<()> {
-        let PrivateKeyStorage::Keyring(store) = &self.storage else {
-            unreachable!("PrivateKeyKeyringRepo only uses Keyring storage")
+        let store = match &self.storage {
+            PrivateKeyStorage::Keyring(store) => store,
+            #[cfg(feature = "local-private-keys")]
+            PrivateKeyStorage::Local(local) => return local.delete(namespace, derivation_path),
         };
         let entry_name = derived_key_entry_name(namespace, &derivation_path.to_string());
         let entry = create_secret_entry(&**store, &self.service_name, &entry_name, "IdP")?;

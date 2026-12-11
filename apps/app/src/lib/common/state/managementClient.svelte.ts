@@ -12,7 +12,7 @@ import { validateServiceApiUrl } from "./serviceApi";
 
 const managementApiUrl = createStorage<string | null>(
   "management-api-url",
-  env.PUBLIC_MANAGEMENT_BASE_URL ?? null
+  env["PUBLIC_MANAGEMENT_BASE_URL"] ?? null
 );
 
 function readAccessToken(): Promise<string> {

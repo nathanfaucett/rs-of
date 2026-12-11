@@ -1,4 +1,6 @@
+use std::io;
+
 #[tokio::main]
-async fn main() -> std::io::Result<()> {
+async fn main() -> io::Result<()> {
     unified_server::run().await
 }

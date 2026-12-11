@@ -1,3 +1,8 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::too_many_lines,
+    reason = "system scenarios use generated client paths and full flows"
+)]
 use std::{
     fs,
     io::{Read, Write},
@@ -342,7 +347,7 @@ impl Node {
         }
     }
 
-    fn write_config(&self, owner: &str, value: serde_json::Value) -> String {
+    fn write_config(&self, owner: &str, value: &serde_json::Value) -> String {
         let file = self.root.path().join(format!("{owner}.yaml"));
         fs::write(
             &file,
@@ -421,7 +426,7 @@ impl Node {
                 value["ui_public_uri"] = json!("https://localhost:5173");
                 value["password"] = json!({"memory_mib":1, "iterations":1});
             }
-            let file = self.write_config(owner, value);
+            let file = self.write_config(owner, &value);
             self.start(
                 owner,
                 &binaries().join("examples/system-test-service"),
@@ -617,7 +622,7 @@ impl Node {
             );
             value["identity_socket_deadline_ms"] = json!(20000);
         }
-        let file = self.write_config("management", value);
+        let file = self.write_config("management", &value);
         self.start(
             "management",
             &binaries().join("examples/system-test-service"),

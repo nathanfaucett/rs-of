@@ -1,3 +1,13 @@
+#![allow(
+    clippy::absolute_paths,
+    clippy::cast_possible_wrap,
+    clippy::clone_on_ref_ptr,
+    clippy::large_futures,
+    clippy::renamed_function_params,
+    clippy::too_many_lines,
+    dead_code,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

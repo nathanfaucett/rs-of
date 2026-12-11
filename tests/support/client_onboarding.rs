@@ -1,3 +1,7 @@
+#![allow(
+    clippy::too_many_lines,
+    reason = "integration scenarios exercise generated client APIs end to end"
+)]
 use http::StatusCode;
 use reqwest::Client;
 use serde_json::{Value, json};

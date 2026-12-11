@@ -1,3 +1,7 @@
+#![allow(
+    clippy::absolute_paths,
+    reason = "test assertions use fully qualified paths"
+)]
 use std::{convert::Infallible, io, path::Path, sync::Arc};
 
 use axum::{

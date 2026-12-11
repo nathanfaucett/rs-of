@@ -1125,27 +1125,35 @@ mod tests {
         fn load(
             &self,
             namespace: &str,
-            path: &bip32::DerivationPath,
+            derivation_path: &bip32::DerivationPath,
         ) -> RepoResult<Option<key::derived_key::DerivedKey>> {
             Ok(self
                 .0
                 .lock()
                 .unwrap()
-                .get(&(namespace.into(), path.to_string()))
+                .get(&(namespace.into(), derivation_path.to_string()))
                 .cloned())
         }
-        fn store(&self, namespace: &str, key: &key::derived_key::DerivedKey) -> RepoResult<()> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert((namespace.into(), key.to_string()), key.clone());
+        fn store(
+            &self,
+            namespace: &str,
+            derived_key: &key::derived_key::DerivedKey,
+        ) -> RepoResult<()> {
+            self.0.lock().unwrap().insert(
+                (namespace.into(), derived_key.to_string()),
+                derived_key.clone(),
+            );
             Ok(())
         }
-        fn delete(&self, namespace: &str, path: &bip32::DerivationPath) -> RepoResult<()> {
+        fn delete(
+            &self,
+            namespace: &str,
+            derivation_path: &bip32::DerivationPath,
+        ) -> RepoResult<()> {
             self.0
                 .lock()
                 .unwrap()
-                .remove(&(namespace.into(), path.to_string()));
+                .remove(&(namespace.into(), derivation_path.to_string()));
             Ok(())
         }
     }
