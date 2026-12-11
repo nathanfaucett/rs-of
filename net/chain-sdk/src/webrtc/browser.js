@@ -1,4 +1,4 @@
-// The Rust adapter owns one instance and closes it when admission or SQL ends.
+// The Rust adapter owns one instance and closes it when admission or history exchange ends.
 export class BrowserChannel {
   constructor(ice, fragmentLimit, queueLimit) {
     this.pc = new RTCPeerConnection(ice);
@@ -59,8 +59,11 @@ export class BrowserChannel {
   }
 
   async receive() {
-    if (!this.closed && !this.queue.length) await new Promise(resolve => { this.wakeRead = resolve; });
-    this.wakeRead = undefined;
+    if (this.wakeRead) throw new Error('DataChannel receive already pending');
+    if (!this.closed && !this.queue.length) {
+      await new Promise(resolve => { this.wakeRead = resolve; });
+      this.wakeRead = undefined;
+    }
     if (this.closed && !this.queue.length) {
       if (this.eof) return null;
       throw new Error('DataChannel closed');

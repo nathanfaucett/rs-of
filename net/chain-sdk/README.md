@@ -1,8 +1,7 @@
 # Direct Chain SDK
 
-`of-chain-sdk` exchanges application-registered SQL and native KV history and
-native filesystem replicas without Installation
-services. Each Peer has an independent ACL. A Chain UUID is a namespace, not
+`of-chain-sdk` exchanges application-registered SQL and KV history and
+native filesystem replicas without Installation services. Each Peer has an independent ACL. A Chain UUID is a namespace, not
 proof of access.
 
 ## Pairing
@@ -235,7 +234,7 @@ admission, and SQL history wire and data formats are unchanged. Native KV
 retains its separate v1 ALPN and existing KV database and history formats.
 No existing Installation state is imported.
 
-## Experimental WebRTC SQL
+## Optional WebRTC for SQL and KV
 
 The optional rendezvous router can exchange complete SDP offers and answers
 with ICE candidates gathered before publication. The lower Endpoint key offers;
@@ -250,14 +249,14 @@ know the Chain and Endpoint pair. The service sees SDP, including ICE addresses
 and short-lived ICE credentials. Do not treat a lookup or an open DataChannel as Chain admission.
 
 Opt in with `of-chain-sdk/webrtc-native` for `NativeWebRtc`, or
-`ofdb-wasm/chain-webrtc` for `WebRtcSqlPeer` and `WebRtcSqlAttempt`. Connect the
+`ofdb-wasm/chain-webrtc` for `WebRtcChainPeer` and `WebRtcChainAttempt`. Connect the
 same registered store IDs on both Peers. Give each Peer the other independently
 approved Endpoint key. The lower key gathers a complete offer, and the higher
 key gathers an answer from that offer. Pass the answer to the offerer's
-`synchronize` call. Each attempt can be used only once. The caller registers
+`synchronize` (SQL) or `synchronize_kv` (KV) call. Each attempt can be used only once. The caller registers
 trusted databases, confirms each approval, and schedules polling and retry.
 
-On a secure browser origin, `WebRtcSqlPeer.create_local` creates an Endpoint
+On a secure browser origin, `WebRtcChainPeer.create_local` creates an Endpoint
 identity and empty ACL. `open_local` restores the exact named Chain/protocol
 record or fails without generating a replacement key. The handle holds an
 exclusive Web Lock until released. IndexedDB stores the AES-GCM-sealed seed
@@ -276,14 +275,42 @@ own their HTTP signaling orchestration.
 The adapters use one newly created reliable, ordered `DataChannel` and bind
 mutual Chain admission to the negotiated offer and answer's DTLS SHA-256
 fingerprints and ICE credentials. Store attachment follows admission. Both
-ends use canonical SQL history: IndexedDB memory staging in the browser and the
-existing native facade on native. Only use this API for an already trusted SQL
-database. It does not replace application-specific validation or guarded Replica
-publication. The adapter adds transport framing, not a new SQL wire format.
+ends use canonical SQL history for SQL stores: IndexedDB memory staging in the
+browser and the existing native facade on native. Only use SQL sync for an
+already trusted database. It does not replace application-specific validation
+or guarded Replica publication.
 
-The receiver checks frame size before reassembly (1 MiB); fragments are at most
-16 KiB, with a 65-message adapter queue. The sender waits for the channel's
-buffer to drain below its threshold before sending more. These are adapter
-limits, not bounds on the browser's internal WebRTC stack. Setup and exchange
-have deadlines. Revocation cancels Chain work and checks approval before apply;
-it cannot undo an issued commit. No default browser transport is enabled.
+For KV in the browser, open the public WASM `KvDatabase` with a stable local
+name, then pass it to `WebRtcChainPeer.register_kv(storeId, database)`. On
+native, open `ofdb_kv::Database` and register it with `ChainPeer::register_kv`.
+Re-register the opened database after restart. Both sides must register the
+exact store UUID. The KV adapter uses the same kind/version attachment and
+canonical KV history protocol as native Iroh. It does not introduce databases
+or use Storage. Each store admits one session at a time across all peers.
+Revocation cancels pending I/O and blocks later apply; it does not roll back an
+issued commit or delete any local data.
+
+The receiver checks frame size before reassembly: 1 MiB for SQL and 8 MiB for
+KV. Fragments are at most 16 KiB, with a 513-message adapter queue (at most
+8 MiB plus 16 KiB). The sender waits for the channel buffer before sending
+more. These bounds do not cover internal WebRTC buffers. Setup and exchange
+have deadlines. The opt-in WASM artifact reserves a 4 MiB Rust stack for KV
+imports. No default browser transport is enabled.
+
+`WebRtcChainPeer` and `WebRtcChainAttempt` replace the SQL-specific names in the
+opt-in WASM API. IndexedDB data, trust records, and existing SQL and Iroh wire
+formats do not change. No migration is needed.
+
+The external KV test uses real headless Chromium, IndexedDB, and a native
+WebRTC process with redb. The harness passes SDP out of band. It does not test
+rendezvous deployment, WAN traversal, mobile, or other browsers.
+
+```sh
+wasm-pack build db/wasm --target web --dev --out-dir ../../.tmp/webrtc-wasm -- --locked --features chain-webrtc
+cargo test --locked -p of-chain-sdk --features webrtc-native --test webrtc_kv --no-run
+node net/chain-sdk/tests/webrtc-kv/run.mjs <playwright-index.mjs> <chromium-binary> .tmp/webrtc-wasm <webrtc_kv-test-executable>
+```
+
+Set `CHAIN_TEST_NATIVE_OFFERS=1` to reverse the offerer. Set `CHAIN_TEST_TURN` to
+a JSON object with `urls` (one `turn:` URL), `username`, and `credential` to
+require relay candidates at both peers and run with relay-only ICE policy.

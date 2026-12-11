@@ -10,15 +10,17 @@ publish = false
 [features]
 default = ["native-replica"]
 native-replica = ["ofdb-sql/redb", "dep:postcard", "dep:sha2"]
+kv = ["dep:ofdb-kv"]
 webrtc = ["dep:sha2"]
-webrtc-native = ["webrtc", "dep:webrtc-rs", "dep:bytes", "tokio/rt"]
-webrtc-browser = ["webrtc", "dep:postcard", "ofdb-sql/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "ofdb-sql/indexeddb", "uuid/js"]
+webrtc-native = ["webrtc", "kv", "ofdb-kv/redb", "dep:webrtc-rs", "dep:bytes", "tokio/rt"]
+webrtc-browser = ["webrtc", "kv", "ofdb-kv/indexeddb", "dep:postcard", "ofdb-sql/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "ofdb-sql/indexeddb", "uuid/js"]
 native = [
-    "ofdb-sql/redb", "dep:ofdb-kv", "dep:iroh", "dep:iroh-chain", "dep:key", "dep:tempfile",
+    "ofdb-sql/redb", "kv", "ofdb-kv/redb", "dep:iroh", "dep:iroh-chain", "dep:key", "dep:tempfile",
     "dep:file-system", "dep:axum", "dep:reqwest", "dep:ring",
 ]
 
 [dependencies]
+ofdb-kv = { version = "0.1", path = "../../db/kv", default-features = false, features = ["sync"], optional = true }
 platform = { version = "0.1", package = "ofdb-platform", path = "../../db/platform", default-features = false, features = ["time"] }
 ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
 getrandom = { version = "0.4", default-features = false }
@@ -44,7 +46,6 @@ bytes = { version = "1.11", default-features = false, optional = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"], optional = true }
 file-system = { version = "0.1", path = "../../fs/file-system", default-features = false, features = ["iroh"], optional = true }
-ofdb-kv = { version = "0.1", path = "../../db/kv", default-features = false, features = ["redb", "sync"], optional = true }
 iroh = { version = "1.4", default-features = false, features = ["tls-ring"], optional = true }
 iroh-chain = { version = "0.1", path = "../iroh-chain", default-features = false, optional = true }
 key = { version = "0.1", path = "../../services/key", default-features = false, features = ["secure-store"], optional = true }

@@ -827,6 +827,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom",
  "js-sys",
+ "ofdb-kv",
  "ofdb-platform",
  "ofdb-sql",
  "postcard",

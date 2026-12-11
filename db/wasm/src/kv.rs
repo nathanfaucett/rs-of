@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use ofdb_kv::{Client as InnerKvClient, Database, Transaction as InnerKvTransaction};
 use serde_json::Value as Json;
 use wasm_bindgen::JsError;
@@ -7,7 +9,14 @@ use crate::value::{parse_json, value_to_json, write_json};
 
 #[wasm_bindgen]
 pub struct KvDatabase {
-    database: Database,
+    database: Rc<Database>,
+}
+
+#[cfg(all(feature = "chain-webrtc", target_arch = "wasm32"))]
+impl KvDatabase {
+    pub fn database(&self) -> Rc<Database> {
+        Rc::clone(&self.database)
+    }
 }
 
 #[wasm_bindgen]
@@ -15,7 +24,9 @@ impl KvDatabase {
     /// Open a KV database backed by IndexedDB.
     pub async fn open(name: String) -> Result<KvDatabase, JsError> {
         let database = Database::open_indexeddb(&name).await?;
-        Ok(Self { database })
+        Ok(Self {
+            database: Rc::new(database),
+        })
     }
 
     /// Create a query handle sharing this database's storage.

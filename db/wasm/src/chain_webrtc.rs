@@ -11,13 +11,15 @@ use zeroize::Zeroizing;
 
 use crate::SqlDatabase;
 
+mod kv;
+
 #[wasm_bindgen]
-pub struct WebRtcSqlPeer {
+pub struct WebRtcChainPeer {
     peer: ChainPeer,
     trust: Option<StoredTrust>,
 }
 
-#[wasm_bindgen(module = "/src/sql_webrtc_trust.js")]
+#[wasm_bindgen(module = "/src/chain_webrtc_trust.js")]
 extern "C" {
     type LocalTrust;
     #[wasm_bindgen(js_name = connectTrust)]
@@ -60,7 +62,7 @@ fn trust_error(error: JsValue) -> JsError {
     JsError::new(message.as_deref().unwrap_or("Chain trust storage failed"))
 }
 
-impl WebRtcSqlPeer {
+impl WebRtcChainPeer {
     async fn local(name: &str, chain: &str, protocol: &str, create: bool) -> Result<Self, JsError> {
         let chain = uuid(chain)?;
         if name.is_empty() || name.len() > 128 {
@@ -144,13 +146,13 @@ impl WebRtcSqlPeer {
 }
 
 #[wasm_bindgen]
-pub struct WebRtcSqlAttempt {
+pub struct WebRtcChainAttempt {
     session: Option<BrowserWebRtc>,
     sdp: String,
     kind: SignalKind,
 }
 
-#[wasm_bindgen(module = "/src/sql_webrtc_signal.js")]
+#[wasm_bindgen(module = "/src/chain_webrtc_signal.js")]
 extern "C" {
     #[wasm_bindgen(js_name = exchangeSignal)]
     fn exchange_signal(challenge: bool, json: &str) -> Promise;
@@ -184,7 +186,7 @@ fn endpoint(bytes: &[u8]) -> Result<EndpointPublicKey, JsError> {
 }
 
 #[wasm_bindgen]
-impl WebRtcSqlPeer {
+impl WebRtcChainPeer {
     /// A seed restores caller-owned identity; without one a new key is generated.
     #[wasm_bindgen(constructor)]
     pub fn new(chain: &str, protocol: &str, seed: Option<Vec<u8>>) -> Result<Self, JsError> {
@@ -274,7 +276,7 @@ impl WebRtcSqlPeer {
         &self,
         peer: &[u8],
         id: &str,
-        attempt: &WebRtcSqlAttempt,
+        attempt: &WebRtcChainAttempt,
     ) -> Result<(), JsError> {
         let remote = endpoint(peer)?;
         let id = uuid(id)?;
@@ -324,7 +326,7 @@ impl WebRtcSqlPeer {
         &self,
         peer: &[u8],
         store: &str,
-        attempt: &mut WebRtcSqlAttempt,
+        attempt: &mut WebRtcChainAttempt,
         answer: Option<String>,
     ) -> Result<(), JsError> {
         let session = attempt
@@ -338,7 +340,7 @@ impl WebRtcSqlPeer {
 }
 
 #[wasm_bindgen]
-impl WebRtcSqlAttempt {
+impl WebRtcChainAttempt {
     /// Uses an RTCConfiguration, and an offer only when answering.
     pub async fn gather(ice: JsValue, offer: Option<String>) -> Result<Self, JsError> {
         let kind = if offer.is_some() {

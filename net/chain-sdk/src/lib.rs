@@ -1,7 +1,9 @@
-//! Direct Chain synchronization for SQL stores and native filesystems.
+//! Direct Chain synchronization for SQL, KV, and native filesystems.
 #![forbid(unsafe_code)]
 
 mod admission;
+#[cfg(feature = "kv")]
+mod kv;
 mod peer;
 #[cfg(all(
     feature = "native",
