@@ -261,7 +261,11 @@ admission, and SQL history wire and data formats are unchanged. Native KV
 retains its separate v1 ALPN and existing KV database and history formats.
 No existing Installation state is imported.
 
-## Optional WebRTC for SQL and KV
+## WebRTC for browser Direct Chain
+
+WebRTC is the selected browser transport for Direct Chain. The browser
+`chain-webrtc` feature remains opt-in; generic Iroh WASM is not a second Direct
+Chain transport. Native Iroh and Installation-based sync are unchanged.
 
 The optional rendezvous router can exchange complete SDP offers and answers
 with ICE candidates gathered before publication. The lower Endpoint key offers;
@@ -299,9 +303,12 @@ redirects. It signs with the local Endpoint key and does not send the seed.
 Check the returned attempt UUID before using an answer. For native SQL,
 `ChainPeer::synchronize_webrtc_sql` and its `NativeChainTrust` forwarding method
 can poll and publish through `RendezvousClient` without an Iroh listener. The
-caller chooses the store, ICE configuration, and retry schedule. This helper
-has native-to-native coverage; the browser-to-native probe has not been rerun
-with it.
+caller chooses the store, ICE configuration, and retry schedule. Linux x86-64
+headless Chromium 158 and the native SDK passed SQL restore and offline
+convergence through this helper with either side offering, both directly and
+with local UDP TURN. The tests verify restart, cancellation, duplicate-call
+rejection, and rendezvous loss after admission. This does not qualify WAN,
+other browser engines, mobile, or the Password Manager workflow.
 
 The adapters use one newly created reliable, ordered `DataChannel` and bind
 mutual Chain admission to the negotiated offer and answer's DTLS SHA-256
@@ -326,7 +333,7 @@ KV. Fragments are at most 16 KiB, with a 513-message adapter queue (at most
 8 MiB plus 16 KiB). The sender waits for the channel buffer before sending
 more. These bounds do not cover internal WebRTC buffers. Setup and exchange
 have deadlines. The opt-in WASM artifact reserves a 4 MiB Rust stack for KV
-imports. No default browser transport is enabled.
+imports. Ordinary browser builds do not enable this feature.
 
 `WebRtcChainPeer` and `WebRtcChainAttempt` replace the SQL-specific names in the
 opt-in WASM API. IndexedDB data, trust records, and existing SQL and Iroh wire
