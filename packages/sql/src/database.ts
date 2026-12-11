@@ -5,6 +5,7 @@ import {
   type SqlReplicaPeer,
 } from "../pkg/ofdb_wasm.js";
 import { Client } from "./client.js";
+import type { DirectPeer } from "./direct-replica.js";
 import { SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
 import { matchesSchema } from "./schema.js";
@@ -178,6 +179,28 @@ export class Database {
           }
         }
       )
+    );
+  }
+
+  /** Register only staged, application-validated direct exchange for this store ID. */
+  registerDirectReplica(
+    peer: DirectPeer,
+    store: string,
+    records: readonly HistoryRecord[],
+    validate: (stage: Database) => Promise<unknown>
+  ): void {
+    peer.register_validated_sql(
+      store,
+      this.handle.get(),
+      historyPolicy(records),
+      async (handle) => {
+        const stage = new Database(handle);
+        try {
+          await validate(stage);
+        } finally {
+          stage.close();
+        }
+      }
     );
   }
 

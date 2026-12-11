@@ -27,11 +27,29 @@ After sign-in, the Password Manager sync coordinator attaches the persistent `pa
 
 The coordinator owns the status shown in the sidebar: local only, connecting, syncing, synced, or stopped on error. It owns one sync attachment. It ignores status and open results from an attachment request that is no longer current. A replacement login waits for the old worker to detach, its SQL handle to close, and the decrypted vault to lock before attaching. Vault lock alone closes only the decrypted vault handle. Sign-out locks the vault, clears the session, and waits for sync to detach before releasing its SQL handle. It does not delete local vaults. If cleanup fails, retry sign-out without clearing browser data.
 
-`switchTo` in `sync-coordinator.svelte.ts` is the composition point for a future explicit direct sync choice. A new attachment must use the same database policy, worker slot, and status model. There is no direct attachment, parallel worker, or fallback today. The coordinator does not change vault data, Storage keys, or wire protocols.
+The same coordinator owns the experimental direct mode described below. A Storage login replaces the direct attachment; the two modes do not run in parallel. Direct denial or transport failure never starts Storage sign-in.
 
 Storage authorizes browser WebSocket sync in the current User/Application Resource namespace. The SDK uses the exact local Database name `password-manager` as the Storage creation key. It does not probe retired creation keys or migrate Resources. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
 
 Automated real-backend Chromium acceptance starts a fresh local unified owner composition with one User and the Password Manager Application. It verifies encrypted first upload, changed remote ciphertext after edits, clean-profile restore, offline edit/deletion merge, no Device Selection request, and sign-out with no further app token exchanges or remote change. It reads SQL rows through authorized Storage operations and checks isolated server persistence for raw test secrets and the master password. This qualifies only that local Chromium workflow. A successful attach alone is not proof of synchronization. It does not qualify production password-manager behavior, other browser engines, continuous remote delivery, durable replay, or native two-Device convergence.
+
+## Experimental direct vault sync
+
+Direct mode is off by default. In an enabled web build, use **Direct vault sync** on the signed-out vault selector. Create an invitation, share it through a trusted channel, and import the other peer's invitation. Compare the Chain ID and peer public keys before approving. Each peer must approve locally. Approval shares encrypted history for all local vaults, not only the last vault you opened. Keep an independent encrypted backup.
+
+The direct worker uses the vault record policy in both directions and validates private SQL stages before publication. It does not use generic SQL history exchange, Storage authorization, or vault unlock credentials. It can run with the vault locked while the page remains open. Endpoint identities and local approvals persist; a reload does not start a worker without explicit pairing consent. To reconnect after reload, re-import the peer invitation and approve. To revoke, use **Revoke peer and stop** in the selector. Earlier copies remain, and an IndexedDB commit already issued may finish. Neither peer is a permanent authority; Endpoint key order only selects the WebRTC offerer. Retries can wait for the rendezvous attempt window to expire.
+
+For local qualification after `pnpm frontend:prepare`, build the optional transport and the app:
+
+```sh
+RUSTFLAGS='-C link-arg=-zstack-size=16777216' wasm-pack build db/wasm --target web --release --no-opt --out-dir ../../packages/sql/pkg --features chain-webrtc --locked
+pnpm --filter @ofsdk/sql run build:esm
+VITE_DIRECT_VAULT_SYNC=1 pnpm --filter @ofsdk/password-manager run build
+cargo build --locked -p of-chain-sdk --features native --bin chain-rendezvous
+pnpm --filter @ofsdk/password-manager exec playwright test --config playwright.direct-sync.config.ts
+```
+
+The test starts only the static app preview and the rendezvous process. It uses two isolated Chromium contexts. For a separate deployment, forward the same-origin `/chain-rendezvous/v1` and `/chain-rendezvous/webrtc/v1` paths to the rendezvous process. This app supplies no STUN or TURN configuration. Direct browser-to-browser ICE on the test host is qualified; cross-network reach, relays, other browsers, extensions, background sync after page close, and trust backup are not qualified.
 
 ## Vault format and development data
 

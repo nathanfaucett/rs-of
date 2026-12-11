@@ -6,16 +6,16 @@
 
 **Status:** ready-for-agent
 
-- [ ] A User can create or import a pairing invitation, inspect the Chain and Peer identity, and approve the other client without an account.
-- [ ] Two clients synchronize only when each local ACL actively contains the other public key; one-sided approval exposes no vault metadata or history.
-- [ ] A missing vault is restored and independently created vault histories merge through the existing vault record policy and validation.
-- [ ] Offline edits and deletions on both clients converge after reconnection without designating a permanent primary.
-- [ ] Ciphertext synchronization continues while clients are locked, and master passwords, Account Encryption Keys, decrypted private keys, plaintext records, and Endpoint private keys never enter the Chain or rendezvous payloads.
-- [ ] Password Manager exposes only its versioned encrypted-vault SQL protocol, not generic SQL, KV, filesystem, or arbitrary Resource attachment.
-- [ ] Status distinguishes local-only, waiting for mutual approval, connecting, syncing, synced, and stopped states without revealing the remote ACL.
-- [ ] Local revocation stops later work on both sides, retains already received local history, and offers no remote-erasure claim.
-- [ ] Existing Storage sign-in remains explicit and never becomes an automatic fallback for direct denial or transport failure.
-- [ ] Production-build acceptance uses two isolated browser profiles and no IdP, Management, Device, or Storage processes; only rendezvous and any required relay run.
+- [x] A User can create or import a pairing invitation, inspect the Chain and Peer identity, and approve the other client without an account.
+- [x] Two clients synchronize only when each local ACL actively contains the other public key; one-sided approval exposes no vault metadata or history.
+- [x] A missing vault is restored and independently created vault histories merge through the existing vault record policy and validation.
+- [x] Offline edits and deletions on both clients converge after reconnection without designating a permanent primary.
+- [x] Ciphertext synchronization continues while clients are locked, and master passwords, Account Encryption Keys, decrypted private keys, plaintext records, and Endpoint private keys never enter the Chain or rendezvous payloads.
+- [x] Password Manager exposes only its versioned encrypted-vault SQL protocol, not generic SQL, KV, filesystem, or arbitrary Resource attachment.
+- [x] Status distinguishes local-only, waiting for mutual approval, connecting, syncing, synced, and stopped states without revealing the remote ACL.
+- [x] Local revocation stops later work on both sides, retains already received local history, and offers no remote-erasure claim.
+- [x] Existing Storage sign-in remains explicit and never becomes an automatic fallback for direct denial or transport failure.
+- [x] Production-build acceptance uses two isolated browser profiles and no IdP, Management, Device, or Storage processes; only rendezvous and any required relay run.
 
 ## Browser SQL prerequisite (partial)
 
@@ -44,7 +44,24 @@ cargo build --locked -p of-chain-sdk --features native --bin chain-rendezvous
 CHAIN_TEST_VALIDATED=1 node net/chain-sdk/tests/webrtc-sql/run.mjs <playwright-index.mjs> <chromium-binary> .tmp/webrtc-wasm '' target/debug/chain-rendezvous
 ```
 
-Still open: Password Manager pairing and status controls, the single
-coordinator's direct attachment, application-policy and locked-vault
-acceptance, relay and broader browser qualification, and backup linking.
-Neither the default SQL WASM build nor Password Manager enables direct sync.
+## Product qualification
+
+The opt-in app adds signed-out invitation creation/import, Chain and Peer
+inspection, explicit approval, and local revocation. Direct and Storage use the
+same worker slot and vault record policy. No vault format, Storage contract, or
+existing retained data migration is required. Direct invitation and attachment
+versions are independent of the Storage contract. Endpoint trust persists in
+browser-local storage; the user must explicitly reselect direct mode after reload.
+
+The production static build passes two Chromium tests with two isolated browser
+contexts and the existing rendezvous router, without owner service processes.
+They cover locked restore, unlock and decrypt, independent vault history merge,
+offline edits and Trash convergence, synthetic secret absence from observed
+signaling and DataChannel sends, and local revocation with retained data. The
+SQL prerequisite probe separately covers one-sided admission denial and retry
+of guarded publication after reload. The product test checks immediate local
+revocation, not a full additional rendezvous retry window after revocation.
+
+Limits: host-local direct ICE, foreground browser tabs, one pair per active
+worker, no relay configuration, no backup link, no remote erasure, and no
+qualification of other browsers or the extension. Default builds stay off.

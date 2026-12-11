@@ -6,7 +6,7 @@ import { defineConfig, loadEnv } from "vite";
 import devtoolsJson from "vite-plugin-devtools-json";
 import { VitePWA } from "vite-plugin-pwa";
 
-const { OF_APP_ENV_DIR: envDir, PORT, PORTLESS_URL } = process.env;
+const { OF_APP_ENV_DIR: envDir, OF_CHAIN_RENDEZVOUS_ORIGIN, PORT, PORTLESS_URL } = process.env;
 
 function parseInteger(value: string | undefined, defaultValue: number): number {
   const parsed = Number.parseInt(value ?? "", 10);
@@ -97,6 +97,14 @@ export default defineConfig(({ command, mode, isPreview }) => {
     preview: {
       port: parseInteger(PORT, 5173),
       strictPort: true,
+      ...(OF_CHAIN_RENDEZVOUS_ORIGIN
+        ? {
+            proxy: {
+              "/chain-rendezvous/v1": OF_CHAIN_RENDEZVOUS_ORIGIN,
+              "/chain-rendezvous/webrtc/v1": OF_CHAIN_RENDEZVOUS_ORIGIN,
+            },
+          }
+        : {}),
     },
   };
 });
