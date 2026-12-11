@@ -23,7 +23,6 @@ onMount(() => {
 // Redirect to root if vault is locked and accessing protected route
 $effect(() => {
     const isProtected = page.url.pathname.startsWith("/vault") ||
-        page.url.pathname.startsWith("/settings") ||
         page.url.pathname.startsWith("/trash");
     if (!isProtected) return;
     // Don't redirect while loading - wait for vault to initialize

@@ -147,6 +147,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                         <SyncStatus />
                         <Button variant="secondary" size="md" type="button" disabled={signingOut} onclick={signOut}>Sign out</Button>
                     {/if}
+                    <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/settings")}>Device settings</a>
                     <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => { notice = ""; vaultStateModule.state = { status: "restore-vault" }; }}>Restore encrypted backup</Button>
                     {#if vaultStateModule.state.vaults.length > 0}
                         <div class="flex flex-col gap-2">

@@ -1,0 +1,247 @@
+import { type RoomMessage, SignalingRoom } from "@ofsdk/signaling-client";
+import type { PeerApprovals } from "./peer-approvals.js";
+import { hex, isPeerKey, type PeerIdentity, verifyPeerSignature } from "./peer-identity.js";
+
+const lifetime = 5 * 60_000;
+const prefix = "#of-pair-v1=";
+const protocol = "of/direct-peer-pairing/v1";
+const encoder = new TextEncoder();
+
+export type PairingInvitation = Readonly<{ roomId: string; id: string; publicKey: string }>;
+export type PairingState =
+  | { status: "waiting" }
+  | { status: "review"; publicKey: string }
+  | { status: "confirming" | "waiting-for-confirmation" }
+  | { status: "confirmed" | "complete" | "rejected" | "canceled" | "expired" | "incomplete" };
+
+type MessageKind = "request" | "accept" | "finish" | "reject";
+type Peer = Pick<PairingInvitation, "id" | "publicKey">;
+type Options = {
+  signalingUrl: string;
+  identity: PeerIdentity;
+  approvals: PeerApprovals;
+  signal?: AbortSignal;
+};
+
+function validId(id: unknown): id is string {
+  return typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+}
+
+export function pairingFragment({ roomId, id, publicKey }: PairingInvitation): string {
+  return `${prefix}${roomId}.${id}.${publicKey}`;
+}
+
+export function parsePairingFragment(fragment: string): PairingInvitation | undefined {
+  if (!fragment.startsWith(prefix)) return undefined;
+  const [roomId, id, publicKey, extra] = fragment.slice(prefix.length).split(".");
+  if (extra !== undefined || !isPeerKey(roomId) || !validId(id) || !isPeerKey(publicKey)) {
+    throw new Error("Invalid pairing invitation");
+  }
+  return { roomId, id, publicKey };
+}
+
+/** A single temporary exchange. Only confirm changes the local ACL. */
+export class PeerPairing {
+  readonly #room: SignalingRoom;
+  readonly #options: Options;
+  readonly #inviting: boolean;
+  readonly #deadline = Date.now() + lifetime;
+  readonly #timer: ReturnType<typeof setTimeout>;
+  readonly #watchers = new Set<(state: PairingState) => void>();
+  #state: PairingState = { status: "waiting" };
+  #peer: Peer | undefined;
+  #ended: boolean = false;
+  #verifying: boolean = false;
+
+  static async invite(options: Options): Promise<PeerPairing> {
+    const id = hex(crypto.getRandomValues(new Uint8Array(32)));
+    const room = await SignalingRoom.join(options.signalingUrl, id, {}, options.signal);
+    return new PeerPairing(room, options);
+  }
+
+  static async request(options: Options, invitation: PairingInvitation): Promise<PeerPairing> {
+    if (
+      !isPeerKey(invitation.publicKey) ||
+      invitation.publicKey === options.identity.publicKey ||
+      !validId(invitation.id)
+    ) {
+      throw new Error("Invalid pairing invitation");
+    }
+    const room = await SignalingRoom.join(
+      options.signalingUrl,
+      invitation.roomId,
+      {},
+      options.signal
+    );
+    const pairing = new PeerPairing(room, options, invitation);
+    try {
+      if (!room.peers.some(({ id }) => id === invitation.id)) throw new Error();
+      await pairing.#send("request", invitation);
+      return pairing;
+    } catch {
+      pairing.#end("incomplete");
+      throw new Error("Invitation is no longer available");
+    }
+  }
+
+  private constructor(room: SignalingRoom, options: Options, peer?: Peer) {
+    this.#room = room;
+    this.#options = options;
+    this.#peer = peer;
+    this.#inviting = !peer;
+    this.#timer = setTimeout(() => this.#end("expired"), lifetime);
+    room.closed.addEventListener(
+      "abort",
+      () => this.#end(options.signal?.aborted ? "canceled" : "incomplete"),
+      { once: true }
+    );
+    room.onMessage((message) => void this.#receive(message));
+    room.watch(() => this.#checkPeer());
+    if (room.closed.aborted) this.#end("incomplete");
+  }
+
+  get invitation(): PairingInvitation | undefined {
+    if (this.#inviting && this.#active()) {
+      return {
+        roomId: this.#room.roomId,
+        id: this.#room.id,
+        publicKey: this.#options.identity.publicKey,
+      };
+    }
+    return undefined;
+  }
+
+  watch(listener: (state: PairingState) => void): () => void {
+    if (!this.#ended) this.#watchers.add(listener);
+    listener(this.#state);
+    return () => this.#watchers.delete(listener);
+  }
+
+  async confirm(): Promise<void> {
+    const peer = this.#peer;
+    if (!peer || !this.#active() || this.#state.status !== "review") return;
+    this.#publish({ status: "confirming" });
+    try {
+      await this.#options.approvals.add(peer.publicKey);
+      if (!this.#active()) return;
+      if (this.#inviting) this.#publish({ status: "waiting-for-confirmation" });
+      await this.#send(this.#inviting ? "accept" : "finish", peer);
+      if (!this.#inviting) this.#end("confirmed");
+    } catch {
+      this.#end("incomplete");
+      throw new Error("Could not complete pairing");
+    }
+  }
+
+  async reject(): Promise<void> {
+    const peer = this.#peer;
+    if (!peer || !this.#active() || this.#state.status !== "review") return;
+    this.#publish({ status: "confirming" });
+    try {
+      await this.#send("reject", peer);
+    } finally {
+      this.#end("rejected");
+    }
+  }
+
+  cancel(): void {
+    this.#end("canceled");
+  }
+
+  #active(): boolean {
+    if (!this.#ended && Date.now() >= this.#deadline) this.#end("expired");
+    return !this.#ended;
+  }
+
+  #end(
+    status: "confirmed" | "complete" | "rejected" | "canceled" | "expired" | "incomplete"
+  ): void {
+    if (this.#ended) return;
+    this.#ended = true;
+    clearTimeout(this.#timer);
+    this.#room.close();
+    this.#publish({ status });
+    this.#watchers.clear();
+  }
+
+  #checkPeer(): void {
+    if (
+      this.#peer &&
+      !this.#verifying &&
+      !this.#room.peers.some(({ id }) => id === this.#peer?.id)
+    ) {
+      this.#end("incomplete");
+    }
+  }
+
+  #publish(state: PairingState): void {
+    this.#state = Object.freeze(state);
+    for (const listener of this.#watchers) listener(state);
+  }
+
+  #bytes(kind: MessageKind, sender: Peer, recipient: Peer): Uint8Array<ArrayBuffer> {
+    return encoder.encode(
+      JSON.stringify([
+        protocol,
+        this.#room.roomId,
+        kind,
+        sender.id,
+        sender.publicKey,
+        recipient.id,
+        recipient.publicKey,
+      ])
+    );
+  }
+
+  async #send(kind: MessageKind, peer: Peer): Promise<void> {
+    const publicKey = this.#options.identity.publicKey;
+    const signature = await this.#options.identity.sign(
+      this.#bytes(kind, { id: this.#room.id, publicKey }, peer)
+    );
+    if (!this.#active()) throw new Error("Pairing has ended");
+    this.#room.send(peer.id, { protocol, kind, publicKey, signature: hex(signature) });
+  }
+
+  async #receive({ from, payload }: RoomMessage): Promise<void> {
+    if (
+      !this.#active() ||
+      this.#verifying ||
+      !validId(from) ||
+      !payload ||
+      typeof payload !== "object"
+    )
+      return;
+    const p = payload as Record<string, unknown>;
+    const { kind, publicKey, signature, protocol: name } = p;
+    const localKey = this.#options.identity.publicKey;
+    if (name !== protocol || !isPeerKey(publicKey) || publicKey === localKey) return;
+    if (kind !== "request" && kind !== "accept" && kind !== "finish" && kind !== "reject") return;
+    const state = this.#state;
+    if (this.#peer && (this.#peer.id !== from || this.#peer.publicKey !== publicKey)) return;
+    if (state.status === "waiting") {
+      if (this.#inviting ? kind !== "request" : kind !== "accept" && kind !== "reject") return;
+    } else if (state.status === "waiting-for-confirmation") {
+      if (kind !== "finish" && kind !== "reject") return;
+    } else return;
+    const peer = { id: from, publicKey };
+    this.#verifying = true;
+    try {
+      const bytes = this.#bytes(kind, peer, { id: this.#room.id, publicKey: localKey });
+      if (
+        !(await verifyPeerSignature(publicKey, bytes, signature)) ||
+        !this.#active() ||
+        this.#state !== state
+      )
+        return;
+      if (kind === "finish") this.#end("complete");
+      else if (kind === "reject") this.#end("rejected");
+      else {
+        this.#peer = peer;
+        this.#publish({ status: "review", publicKey });
+      }
+    } finally {
+      this.#verifying = false;
+      this.#checkPeer();
+    }
+  }
+}

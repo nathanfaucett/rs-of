@@ -104,6 +104,25 @@ for (const name of new Set(resetNames)) {
 
 This reset affects only the local `password-manager` database. It does not delete a remote Storage Resource. Test runs use isolated browser profiles.
 
+## Device settings
+
+Open **Settings → Devices**, or **Device settings** from the vault selector. No account or unlocked vault is required. Set the same trusted [signaling URL](../../services/signaling-server/README.md) on both devices. Use the same Password Manager HTTPS origin on both devices.
+
+- On the first device, **Create invitation**. On the second device, scan the QR code in Settings or open the link. Compare the displayed fingerprint against the other device's public key. Confirm on the first device, then confirm on the second. Invitations expire after five minutes. Create a new invitation after a disconnect. If only one device confirmed, its approval stays until removed.
+- To approve a device on this browser only, paste its public key, review the fingerprint, and confirm. Labels and approvals stay local. You can remove an offline device. If a removal cannot be saved, the current tab blocks that key and asks you to retry. Reopen other tabs to pick up saved changes.
+- To select a discovery Room, generate a phrase or enter an existing 12-word Room phrase. Copy a new phrase before saving. Do not reuse a vault recovery phrase. Only the derived Room ID is saved or sent to signaling. Presence is an unverified hint, not a connection or an approval.
+
+The app keeps a nonextractable Ed25519 signing key in IndexedDB. This does not protect it from compromised same-origin code. Clearing browser site data removes the device identity and approvals. Pairing does not create a vault, add an Installation Device, or attach a store.
+
+To test against the real service, prepare the frontend dependencies, install Playwright Chromium, and run:
+
+```sh
+cargo build --locked -p signaling-server
+pnpm --filter @ofsdk/password-manager test:devices
+```
+
+Set `SIGNALING_SERVER` to an absolute executable path to reuse a built binary. The test serves the production build and signaling on loopback. It uses two isolated Chromium profiles and a simulated camera stream for QR decoding.
+
 ## Local development
 
 Use the toolchain versions in `rust-toolchain.toml`, `.nvmrc`, and the root contributor guide. From the repository root:

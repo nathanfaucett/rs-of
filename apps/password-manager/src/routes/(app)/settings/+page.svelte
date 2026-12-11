@@ -2,6 +2,7 @@
 import { Lock } from "@lucide/svelte";
 import { Alert, Button, Card } from "@ofsdk/ui";
 
+import DeviceSettings from "$lib/devices/DeviceSettings.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
 
@@ -43,14 +44,15 @@ async function downloadBackup() {
 <svelte:head><title>Settings | Password Manager</title></svelte:head>
 
 <div class="flex min-h-0 grow items-start justify-center overflow-auto p-4 sm:p-6">
-	{#if vaultData}
-		<div class="w-full min-w-0 max-w-3xl">
-			<Card title="Settings" description="Vault lock and backup options for this device.">
-				<div class="flex flex-col gap-6">
-					{#if error}<Alert tone="danger">{error}</Alert>{/if}
-					{#if notice}<Alert tone="success">{notice}</Alert>{/if}
+	<div class="w-full min-w-0 max-w-3xl">
+		<Card title="Settings" description="Manage this device and your vault settings.">
+			<div class="flex flex-col gap-6">
+				{#if error}<Alert tone="danger">{error}</Alert>{/if}
+				{#if notice}<Alert tone="success">{notice}</Alert>{/if}
 
-					<section class="flex flex-col gap-4">
+				<DeviceSettings />
+				{#if vaultData}
+					<section class="flex flex-col gap-4 border-t border-border pt-6">
 						<h2 class="text-sm font-semibold">Automatic lock</h2>
 						<LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
 					</section>
@@ -73,8 +75,8 @@ async function downloadBackup() {
 							</Button>
 						</div>
 					</section>
-				</div>
-			</Card>
-		</div>
-	{/if}
+				{/if}
+			</div>
+		</Card>
+	</div>
 </div>

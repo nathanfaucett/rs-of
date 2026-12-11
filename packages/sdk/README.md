@@ -92,6 +92,12 @@ Renewal for the same verified identity retains the session and open collections.
 | `abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about` | `b0978083b86f2337381227e1e3169a5455c2b865c49c27b802e780a013539037` |
 | `legal winner thank year wave sausage worth useful legal winner thank yellow` | `4bf0569dd7a2c8764df73525224b5f319e1845af7d0ffe8dfee5ff91213d3c0c` |
 
+## Pairing invitations
+
+Pass a `PeerIdentity`, `PeerApprovals`, and a signaling URL to `PeerPairing.invite`. Once it joins a fresh temporary Room, encode `invitation` with `pairingFragment` in the app's HTTPS URL. On the other device, parse and clear the fragment, then call `PeerPairing.request` with the same signaling URL. The app displays the key from the `review` state and calls `confirm` only after the User compares the fingerprint. `watch` emits the current state and returns an unsubscribe function.
+
+Only local confirmation writes the ACL. Each message signs the exchange Room, message type, both keys, and both connection IDs. The inviting device accepts one request; it reports `complete` only after it verifies the final confirmation. The other device reports `confirmed` when it sends that confirmation; it cannot tell whether the invitation owner received it. Call `cancel` or abort the caller signal when leaving the UI. Rejection, disconnect, or five-minute expiry ends the local exchange without undoing any approval already saved. Use a new invitation to retry. This protocol does not start WebRTC, use a sync Room, or attach any store.
+
 ## Checks and limits
 
 `pnpm --filter @ofsdk/sdk test` runs real OIDC workflows against controlled HTTP/browser responses. Tests cover guarded list/create/open, obsolete token exchanges/discovery/create/open completions, queued and late connection requests, one-owner/idempotent cleanup, caller cancellation, callback-generation replacement, Storage denial versus transient failure, fresh-runtime redirect continuity, reload, metadata/prefixes, invalid/no-op/substituted callbacks, client isolation, renewal/concurrency, identity changes, missing credentials, denial versus transient/terminal failures, local logout with failed provider discovery, unsubscribe, and disposal during discovery/callback/renewal.

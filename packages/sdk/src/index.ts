@@ -19,6 +19,13 @@ import { ContextSocket } from "./storage.js";
 
 export { PeerApprovals } from "./peer-approvals.js";
 export type { PeerIdentity } from "./peer-identity.js";
+export {
+  type PairingInvitation,
+  type PairingState,
+  PeerPairing,
+  pairingFragment,
+  parsePairingFragment,
+} from "./peer-pairing.js";
 export { type ApprovedPeer, watchApprovedPeers } from "./peer-presence.js";
 export { createRoomPhrase, deriveRoomId } from "./peer-room-id.js";
 export type { SqlNamedSyncStatus };

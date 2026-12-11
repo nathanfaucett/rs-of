@@ -1,0 +1,296 @@
+import { expect, type Page, test } from "@playwright/test";
+
+const server = "ws://127.0.0.1:4182/v1/ws";
+const confirm = (page: Page) => page.getByRole("button", { name: "Confirm device" });
+const reject = (page: Page) => page.getByRole("button", { name: "Reject device" });
+const empty = (page: Page) => page.getByText("No approved devices");
+const key = (page: Page) => page.getByLabel("This device’s public key").inputValue();
+
+async function settings(page: Page) {
+  await page.goto("/settings");
+  await page.getByLabel("Signaling URL").fill(server);
+  await page.getByRole("button", { name: "Save signaling URL" }).click();
+  await expect(page.getByText("Signaling URL saved")).toBeVisible();
+}
+
+async function invite(page: Page) {
+  await page.getByRole("button", { name: "Create invitation" }).click();
+  await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
+  return page.getByLabel("Invitation link").inputValue();
+}
+
+async function request(first: Page, second: Page, link: string) {
+  await second.goto(link);
+  await expect(second.getByText("Waiting for the inviting device")).toBeVisible();
+  await expect(confirm(first)).toBeVisible();
+  await expect(second).toHaveURL(/\/settings\/?$/);
+}
+
+function observeRooms(page: Page) {
+  const sockets: { joined: string; closed: boolean; sent: string[] }[] = [];
+  page.on("websocket", (socket) => {
+    if (socket.url() !== server) return;
+    const entry = { joined: "", closed: false, sent: [] as string[] };
+    sockets.push(entry);
+    socket.on("framesent", ({ payload }) => {
+      if (typeof payload !== "string") return;
+      const frame = JSON.parse(payload);
+      if (frame.type === "join") entry.joined = frame.room;
+      else if (frame.type === "send") entry.sent.push(frame.payload.kind);
+    });
+    socket.on("close", () => {
+      entry.closed = true;
+    });
+  });
+  return sockets;
+}
+
+async function countPeerConnections(page: Page) {
+  await page.addInitScript(() => {
+    const counts = { rtc: 0 };
+    Object.assign(window, { pairingTest: counts });
+    window.RTCPeerConnection = new Proxy(window.RTCPeerConnection, {
+      construct(target, args, newTarget) {
+        counts.rtc++;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+  });
+}
+
+const devices = test.extend<{ first: Page; second: Page }>({
+  first: async ({ page }, use) => {
+    await countPeerConnections(page);
+    await use(page);
+  },
+  second: async ({ browser, baseURL }, use) => {
+    const context = await browser.newContext({ baseURL });
+    try {
+      const page = await context.newPage();
+      await countPeerConnections(page);
+      await use(page);
+    } finally {
+      await context.close();
+    }
+  },
+});
+
+devices(
+  "one invitation requires two local confirmations and survives reopening",
+  async ({ first, second }) => {
+    const socketsA = observeRooms(first);
+    const socketsB = observeRooms(second);
+    await settings(first);
+    await settings(second);
+    const aKey = await key(first);
+    const bKey = await key(second);
+    expect(aKey).not.toBe(bKey);
+    const link = await invite(first);
+    const room = new URL(link).hash.slice("#of-pair-v1=".length).split(".")[0];
+    expect(socketsA.map(({ joined }) => joined)).toEqual([room]);
+    await request(first, second, link);
+    expect(socketsB.map(({ joined }) => joined)).toEqual([room]);
+    expect(socketsB[0]?.sent).toEqual(["request"]);
+    await expect(empty(first)).toBeVisible();
+    await expect(empty(second)).toBeVisible();
+    await first.getByLabel("Device label").fill("Second browser");
+    await confirm(first).click();
+    await expect(first.getByText("Second browser", { exact: true })).toBeVisible();
+    await expect(confirm(second)).toBeVisible();
+    await expect(empty(second)).toBeVisible();
+    await confirm(second).click();
+    await expect(first.getByText("Pairing complete")).toBeVisible();
+    await expect(second.getByText("Device approved. Confirmation sent.")).toBeVisible();
+    await expect.poll(() => [...socketsA, ...socketsB].every(({ closed }) => closed)).toBe(true);
+    expect(socketsA[0]?.sent).toEqual(["accept"]);
+    expect(socketsB[0]?.sent).toEqual(["request", "finish"]);
+    for (const page of [first, second]) {
+      expect(await page.evaluate(() => Reflect.get(window, "pairingTest").rtc)).toBe(0);
+      await page.goto("/");
+      await expect(page.getByRole("button", { name: "Create new vault" })).toBeVisible();
+      await expect(page.getByText("Existing vaults")).toBeHidden();
+    }
+    const reopened = await second.context().newPage();
+    await second.close();
+    await reopened.goto("/settings");
+    expect(await key(reopened)).toBe(bKey);
+    await expect(reopened.getByText("Unnamed device", { exact: true })).toBeVisible();
+    await reopened.close();
+    await first.goto("/settings");
+    expect(await key(first)).toBe(aKey);
+    await expect(first.getByText("Second browser", { exact: true })).toBeVisible();
+    await first.getByRole("button", { name: "Remove device" }).click();
+    await first.reload();
+    await expect(empty(first)).toBeVisible();
+  }
+);
+
+devices(
+  "rejection is local on either side; cancel and expiry end invitations",
+  async ({ first, second }) => {
+    await settings(first);
+    await settings(second);
+    const rejected = await invite(first);
+    await request(first, second, rejected);
+    await reject(first).click();
+    await expect(second.getByText("Pairing rejected")).toBeVisible();
+    await expect(empty(first)).toBeVisible();
+    await expect(empty(second)).toBeVisible();
+
+    const canceled = await invite(first);
+    expect(canceled).not.toBe(rejected);
+    await request(first, second, canceled);
+    await second.getByRole("button", { name: "Cancel pairing" }).click();
+    await expect(first.getByText("Pairing incomplete", { exact: false })).toBeVisible();
+    await expect(empty(first)).toBeVisible();
+    await expect(empty(second)).toBeVisible();
+
+    await first.clock.install();
+    const expired = await invite(first);
+    await first.clock.fastForward(5 * 60_000);
+    await expect(first.getByText("Pairing expired", { exact: false })).toBeVisible();
+    await second.goto(expired);
+    await expect(second.getByText("Invitation is no longer available")).toBeVisible();
+    await expect(empty(first)).toBeVisible();
+    await expect(empty(second)).toBeVisible();
+
+    await request(first, second, await invite(first));
+    await confirm(first).click();
+    await reject(second).click();
+    await expect(first.getByText("Pairing rejected")).toBeVisible();
+    await expect(first.getByText("Unnamed device", { exact: true })).toBeVisible();
+    await expect(empty(second)).toBeVisible();
+  }
+);
+
+devices(
+  "Room discovery does not grant approval; pasted approval stays when a peer leaves",
+  async ({ first, second }) => {
+    await settings(first);
+    await settings(second);
+    await first.getByRole("button", { name: "Generate Room phrase" }).click();
+    const phrase = await first.getByLabel("Room phrase").inputValue();
+    expect(phrase.split(" ")).toHaveLength(12);
+    await first.getByRole("button", { name: "Select Room" }).click();
+    await second.getByLabel("Room phrase").fill(`  ${phrase.toUpperCase()}  `);
+    await second.getByRole("button", { name: "Select Room" }).click();
+    await expect(first.getByText("Room selected on this device")).toBeVisible();
+    await expect(second.getByText("Room selected on this device")).toBeVisible();
+    await expect(empty(first)).toBeVisible();
+    await first.getByLabel("Paste public key").fill(await key(second));
+    await first.getByRole("button", { name: "Review key" }).click();
+    await expect(empty(first)).toBeVisible();
+    await confirm(first).click();
+    await expect(first.getByText("Seen in Room (unverified)")).toBeVisible();
+    await expect(empty(second)).toBeVisible();
+    await second.close();
+    await expect(first.getByText("Not seen in Room")).toBeVisible();
+    await expect(first.getByText("Unnamed device", { exact: true })).toBeVisible();
+  }
+);
+
+devices("a lost acknowledgment never lets the requester confirm", async ({ first, second }) => {
+  await first.routeWebSocket(server, (client) => {
+    const endpoint = client.connectToServer();
+    client.onMessage((message) => {
+      if (JSON.parse(String(message)).payload?.kind !== "accept") endpoint.send(message);
+    });
+  });
+  await settings(first);
+  await settings(second);
+  await request(first, second, await invite(first));
+  await confirm(first).click();
+  await expect(first.getByText("Waiting for the other device to confirm")).toBeVisible();
+  await expect(first.getByText("Unnamed device", { exact: true })).toBeVisible();
+  await expect(second.getByText("Waiting for the inviting device")).toBeVisible();
+  await expect(confirm(second)).toBeHidden();
+  await first.getByRole("button", { name: "Cancel pairing" }).click();
+  await expect(second.getByText("Pairing incomplete", { exact: false })).toBeVisible();
+  await expect(empty(second)).toBeVisible();
+});
+
+devices(
+  "scans a QR code after ignoring unrelated and unsigned introductions",
+  async ({ first, second }) => {
+    await settings(first);
+    await settings(second);
+    const link = await invite(first);
+    const [room, target] = new URL(link).hash.slice("#of-pair-v1=".length).split(".");
+    const publicKey = await key(second);
+    const response = await second.evaluate(
+      async ({ server, room, target, publicKey }) => {
+        async function send(roomId: string | undefined) {
+          const socket = new WebSocket(server);
+          try {
+            return await new Promise<string>((resolve, reject) => {
+              socket.onerror = () => reject(new Error("Test Room disconnected"));
+              socket.onopen = () =>
+                socket.send(
+                  JSON.stringify({ type: "join", room: roomId, metadata: { publicKey } })
+                );
+              socket.onmessage = ({ data }) => {
+                const frame = JSON.parse(data);
+                if (frame.type !== "joined") {
+                  resolve(frame.code);
+                  return;
+                }
+                socket.send(
+                  JSON.stringify({
+                    type: "send",
+                    to: target,
+                    payload: {
+                      protocol: "of/direct-peer-pairing/v1",
+                      kind: "request",
+                      publicKey,
+                      signature: "0".repeat(128),
+                    },
+                  })
+                );
+                // A second, invalid address serves as a delivery barrier in the real service.
+                socket.send(JSON.stringify({ type: "send", to: frame.id, payload: {} }));
+              };
+            });
+          } finally {
+            socket.close();
+          }
+        }
+        return [await send("0".repeat(64)), await send(room)];
+      },
+      { server, room, target, publicKey }
+    );
+    expect(response).toEqual(["unavailable", "unavailable"]);
+    await expect(confirm(first)).toBeHidden();
+    await expect(empty(first)).toBeVisible();
+    const qr = await first.getByRole("img", { name: "Pairing QR code" }).getAttribute("src");
+    if (!qr) throw new Error("Invitation QR code has no image");
+    await second.evaluate(async (source) => {
+      const image = new Image();
+      image.src = source;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = image.width * 2;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Could not draw QR code");
+      navigator.mediaDevices.getUserMedia = async () => {
+        const stream = canvas.captureStream(15);
+        const timer = setInterval(() => {
+          if (!stream.active) clearInterval(timer);
+          else {
+            context.fillStyle = "white";
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(image, image.width / 2, image.height / 2);
+          }
+        }, 70);
+        return stream;
+      };
+    }, qr);
+    await second.getByRole("button", { name: "Scan invitation" }).click();
+    await expect(confirm(first)).toBeVisible();
+    await expect(second.getByText("Waiting for the inviting device")).toBeVisible();
+    await expect(empty(first)).toBeVisible();
+    await expect(empty(second)).toBeVisible();
+    await confirm(first).click();
+    await confirm(second).click();
+    await expect(first.getByText("Pairing complete")).toBeVisible();
+  }
+);
