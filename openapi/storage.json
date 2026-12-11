@@ -801,6 +801,7 @@
     },
     "/databases/ensure": {
       "post": {
+        "description": "# Errors\n\nReturns an error if the authorization fails, the caller lacks write permission,\nthe request is malformed, the creation key is invalid, or the database service is unavailable.",
         "operationId": "ensure_database",
         "requestBody": {
           "content": {
@@ -909,6 +910,7 @@
             "authorization": []
           }
         ],
+        "summary": "Ensures a database exists, creating it if necessary.",
         "tags": ["resources"]
       }
     },

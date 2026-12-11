@@ -71,7 +71,11 @@ impl Key {
             id,
             name,
             parent_id,
-            public_jwk: public_jwk.map(Box::new),
+            public_jwk: if let Some(x) = public_jwk {
+                Some(Box::new(x))
+            } else {
+                None
+            },
             revoked_at,
             updated_at,
         }

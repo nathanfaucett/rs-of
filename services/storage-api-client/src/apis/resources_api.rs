@@ -546,6 +546,7 @@ pub async fn delete_kv(
     }
 }
 
+/// # Errors  Returns an error if the authorization fails, the caller lacks write permission, the request is malformed, the creation key is invalid, or the database service is unavailable.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn ensure_database(

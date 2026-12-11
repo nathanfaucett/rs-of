@@ -292,7 +292,8 @@ export interface ResourcesApiInterface {
     ensureDatabaseRequestOpts(requestParameters: EnsureDatabaseOperationRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * 
+     * # Errors  Returns an error if the authorization fails, the caller lacks write permission, the request is malformed, the creation key is invalid, or the database service is unavailable.
+     * @summary Ensures a database exists, creating it if necessary.
      * @param {EnsureDatabaseRequest} ensureDatabaseRequest 
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -301,6 +302,8 @@ export interface ResourcesApiInterface {
     ensureDatabaseRaw(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseResource>>;
 
     /**
+     * # Errors  Returns an error if the authorization fails, the caller lacks write permission, the request is malformed, the creation key is invalid, or the database service is unavailable.
+     * Ensures a database exists, creating it if necessary.
      */
     ensureDatabase(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseResource>;
 
@@ -826,6 +829,8 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
     }
 
     /**
+     * # Errors  Returns an error if the authorization fails, the caller lacks write permission, the request is malformed, the creation key is invalid, or the database service is unavailable.
+     * Ensures a database exists, creating it if necessary.
      */
     async ensureDatabaseRaw(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseResource>> {
         const requestOptions = await this.ensureDatabaseRequestOpts(requestParameters);
@@ -835,6 +840,8 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
     }
 
     /**
+     * # Errors  Returns an error if the authorization fails, the caller lacks write permission, the request is malformed, the creation key is invalid, or the database service is unavailable.
+     * Ensures a database exists, creating it if necessary.
      */
     async ensureDatabase(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseResource> {
         const response = await this.ensureDatabaseRaw(requestParameters, initOverrides);
