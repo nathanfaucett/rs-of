@@ -17,6 +17,7 @@
 | Storage    | [Storage](services/storage-service/GLOSSARY.md)        | [Design](services/storage-service/docs/design.md), [API](services/storage-service/docs/api.md), [security](services/storage-service/docs/security.md), [sync](services/storage-service/docs/sync-architecture.md) |
 | `ofdb`     | [Database terms](GLOSSARY.md#database-ofdb)            | [Overview](db/README.md), [design](db/design.md)                                                                                                                                                                  |
 | `ofnet`    | [Endpoint Mesh terms](GLOSSARY.md#endpoint-mesh-ofnet) | [Overview](net/README.md), [crate](net/iroh-chain/README.md)                                                                                                                                                      |
+| Direct Chain | [Direct Chain terms](GLOSSARY.md#direct-chain) | [SDK contract](net/chain-sdk/README.md) |
 | `offs`     | [File System terms](GLOSSARY.md#file-system-offs)      | [Overview](fs/README.md), [crate](fs/file-system/README.md)                                                                                                                                                       |
 
 Each context covers its related model, service, server, and client packages. Definitions belong in the relevant glossary. Current contracts belong in stable topic files. Commit-specific evidence belongs in CI records, not in definitions or tracked task notes.

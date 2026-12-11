@@ -181,6 +181,110 @@ async fn denied_without_store_frames(
     }
 }
 
+fn approve_pair(a: &ChainPeer, b: &ChainPeer) {
+    a.approve(b.public_key()).expect("approve peer at A");
+    b.approve(a.public_key()).expect("approve peer at B");
+}
+
+async fn exchange(a: &ChainPeer, b: &ChainPeer, store: Uuid) {
+    let (x, y) = link();
+    let (left, right) = tokio::join!(
+        a.synchronize(b.public_key(), store, x),
+        b.synchronize(a.public_key(), store, y)
+    );
+    left.expect("exchange at first peer");
+    right.expect("exchange at second peer");
+}
+
+#[tokio::test]
+async fn independent_acls_deny_direct_sessions_not_onward_history() {
+    let chain = Uuid::new_v4();
+    let store = Uuid::new_v4();
+    let mut a = peer(chain, "example/vault");
+    let mut b = peer(chain, "example/vault");
+    let mut c = peer(chain, "example/vault");
+    approve_pair(&a, &b);
+    approve_pair(&b, &c);
+
+    let a_db = Database::in_memory();
+    let c_db = Database::in_memory();
+    let query = "SELECT name FROM items ORDER BY name";
+    execute(&a_db, "CREATE TABLE items (id UUID PRIMARY KEY, name TEXT)").await;
+    a.register_sql(store, a_db.clone()).expect("register A");
+    b.register_sql(store, Database::in_memory())
+        .expect("register B");
+    c.register_sql(store, c_db.clone()).expect("register C");
+    exchange(&a, &b, store).await;
+    exchange(&b, &c, store).await;
+
+    execute(&a_db, "INSERT INTO items (name) VALUES ('from A')").await;
+    let (x, y) = link();
+    denied_without_store_frames(&a, &c, store, x, y).await;
+    assert!(execute(&c_db, query).await.rows.is_empty());
+
+    exchange(&a, &b, store).await;
+    a.revoke(b.public_key());
+    execute(
+        &a_db,
+        "INSERT INTO items (name) VALUES ('after revocation')",
+    )
+    .await;
+    let (x, y) = link();
+    denied_without_store_frames(&b, &a, store, x, y).await;
+    exchange(&b, &c, store).await;
+    assert_eq!(execute(&c_db, query).await.rows, [Row::from(["from A"])]);
+}
+
+#[tokio::test]
+async fn separate_chains_deny_onward_history_even_with_matching_store_id() {
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let store = Uuid::new_v4();
+    let mut a = peer(first, "example/vault");
+    let mut b_first = peer(first, "example/vault");
+    let mut b_second = peer(second, "example/vault");
+    let mut c = peer(second, "example/vault");
+    approve_pair(&a, &b_first);
+    approve_pair(&b_first, &c);
+    approve_pair(&b_second, &c);
+
+    let a_db = Database::in_memory();
+    let b_first_db = Database::in_memory();
+    let b_second_db = Database::in_memory();
+    let c_db = Database::in_memory();
+    let query = "SELECT name FROM items ORDER BY name";
+    for db in [&a_db, &b_second_db] {
+        execute(db, "CREATE TABLE items (id UUID PRIMARY KEY, name TEXT)").await;
+    }
+    execute(&a_db, "INSERT INTO items (name) VALUES ('from A')").await;
+    execute(
+        &b_second_db,
+        "INSERT INTO items (name) VALUES ('from second Chain')",
+    )
+    .await;
+    a.register_sql(store, a_db).expect("register A");
+    b_first
+        .register_sql(store, b_first_db.clone())
+        .expect("register B in first Chain");
+    b_second
+        .register_sql(store, b_second_db)
+        .expect("register B in second Chain");
+    c.register_sql(store, c_db.clone()).expect("register C");
+
+    exchange(&a, &b_first, store).await;
+    assert_eq!(
+        execute(&b_first_db, query).await.rows,
+        [Row::from(["from A"])]
+    );
+    let (x, y) = link();
+    denied_without_store_frames(&b_first, &c, store, x, y).await;
+    exchange(&b_second, &c, store).await;
+    assert_eq!(
+        execute(&c_db, query).await.rows,
+        [Row::from(["from second Chain"])]
+    );
+}
+
 #[tokio::test]
 async fn each_peer_requires_its_own_active_approval() {
     let chain = Uuid::new_v4();

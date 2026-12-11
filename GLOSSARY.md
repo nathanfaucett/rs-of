@@ -107,3 +107,17 @@ A message intended for one identified Endpoint, whether reached directly or thro
 
 **Byte Stream**:
 An ordered flow of bytes between two Endpoints without mesh message interpretation.
+
+## Direct Chain
+
+**Chain**:
+An application-defined namespace for direct synchronization between **Chain Peers**, identified by a UUID. It is not an **Installation** or a Storage Resource Namespace.
+
+**Chain Peer**:
+An **Endpoint** that participates in a **Chain**. It need not be an Installation **Device**.
+
+**ChainTrust**:
+One Chain Peer's retained identity and independent peer approval state for a Chain. It is not shared Installation policy.
+
+**Chain Store**:
+An application-registered data store for direct synchronization in a **Chain**. Registration is not Storage **Resource** creation or **Selection**, and a local copy need not be an Installation **Replica**.

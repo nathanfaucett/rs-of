@@ -12,6 +12,33 @@ fresh nonce. Verify the inviter key before explicit local approval. Creating or
 reading an invitation does not approve either Peer. Repeat approval independently
 on the other Peer. The invitation does not start discovery or carry credentials.
 
+## Peer approval and data isolation
+
+Each session requires active approval at both ends. If A and B approve each
+other, and B and C approve each other, A and C still cannot start a session
+with each other without their own approvals. But with the same Chain UUID,
+application protocol, and SQL store registration, B can reconcile history
+from A and later reconcile that history with C. This uses two separate
+sessions, not message forwarding. The ACL controls sessions, not who can
+receive history that an approved Peer already holds.
+
+When two groups must not share history, use separate Chain UUIDs **and**
+separate underlying stores. A session across different Chain UUIDs is denied
+even if both sides approve each other and register the same store UUID. Do not
+register one database in both Chains or copy history between their stores.
+A Chain cannot stop an approved Peer from sharing data outside the protocol.
+
+Revocation changes local trust only. An offline Peer can retain stale approval
+and try again, but the revoking Peer denies the next session even if the caller
+still approves it. Other pairs keep using their own ACLs. On existing sessions,
+local revocation cancels authorized work as described for native Iroh below;
+a commit that has crossed its final check can still finish. Revocation is not
+global and does not erase or recall history already delivered.
+
+Direct approval and store registration are separate from Installation Device
+approval, Storage Resource access, and Selection. They do not create or change
+any of those records.
+
 ## Native Iroh
 
 Enable `native` to create or reopen `NativeChainTrust` in a dedicated local
