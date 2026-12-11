@@ -2,7 +2,7 @@
 
 This standalone process provides transient Room presence and addressed setup messages. It does not use an account service, Installation, database, or SDK. It does not verify metadata, approve peers, relay application data, or manage WebRTC state. Deployment starts with empty Rooms; restart drops all connections and creates no persisted data.
 
-`signaling-server` owns the WebSocket endpoint and connection lifecycle. `signaling-service` owns in-memory Room state, rosters, and message routing.
+`signaling-server` owns the WebSocket endpoint and connection lifecycle. `signaling-service` owns in-memory Room state, rosters, and message routing. The [signaling client](../../packages/signaling-client/README.md) provides the browser Room interface.
 
 ## Deploy
 

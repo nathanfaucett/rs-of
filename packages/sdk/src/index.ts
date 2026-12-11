@@ -17,6 +17,10 @@ import {
 import { type SqlNamedSyncStatus, storageSqlPeer, watchSqlSync } from "./sql-sync.js";
 import { ContextSocket } from "./storage.js";
 
+export { PeerApprovals } from "./peer-approvals.js";
+export type { PeerIdentity } from "./peer-identity.js";
+export { type ApprovedPeer, watchApprovedPeers } from "./peer-presence.js";
+export { createRoomPhrase, deriveRoomId } from "./peer-room-id.js";
 export type { SqlNamedSyncStatus };
 export type ApplicationSyncStatus = SqlNamedSyncStatus & Readonly<{ databaseName: string }>;
 

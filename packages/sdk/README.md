@@ -81,6 +81,17 @@ The connection guard exposes only `close`/`error` lifecycle event subscription, 
 
 Renewal for the same verified identity retains the session and open collections. Filesystem-only switching is app/adapter cleanup, not an authentication reset. Retire the view/adapter synchronously on any generation or authenticated-state change; create a new SDK instance when changing configuration or after ending/disposal. Storage denials (including 401/403) and transient network failures reject the resource operation without automatically ending authentication. Terminal OIDC credential/identity failure still ends it. The filesystem adapter reuses a healthy connection or explicitly reopens a failed one on Refresh. This is not polling, push synchronization, or token revocation.
 
+## Local Peer approvals
+
+`PeerApprovals` takes the local public key, an initial list, and an optional persistence callback. The caller owns persistence and loads its identity separately. Removing a key invalidates its current approval immediately; retry a removal if it could not be saved. The [signaling client](../signaling-client/README.md) supplies optional presence hints. `watchApprovedPeers` reports the approved list even when signaling is unavailable. Presence never grants approval.
+
+`createRoomPhrase` generates a 12-word BIP-39 discovery phrase. `deriveRoomId` hashes its 16 decoded entropy bytes with the domain label `of/direct-peer-room/v1` followed by a zero byte. Do not reuse a vault recovery phrase or send the phrase or entropy to the signaling server.
+
+| BIP-39 phrase | Room ID |
+| --- | --- |
+| `abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about` | `b0978083b86f2337381227e1e3169a5455c2b865c49c27b802e780a013539037` |
+| `legal winner thank year wave sausage worth useful legal winner thank yellow` | `4bf0569dd7a2c8764df73525224b5f319e1845af7d0ffe8dfee5ff91213d3c0c` |
+
 ## Checks and limits
 
 `pnpm --filter @ofsdk/sdk test` runs real OIDC workflows against controlled HTTP/browser responses. Tests cover guarded list/create/open, obsolete token exchanges/discovery/create/open completions, queued and late connection requests, one-owner/idempotent cleanup, caller cancellation, callback-generation replacement, Storage denial versus transient failure, fresh-runtime redirect continuity, reload, metadata/prefixes, invalid/no-op/substituted callbacks, client isolation, renewal/concurrency, identity changes, missing credentials, denial versus transient/terminal failures, local logout with failed provider discovery, unsubscribe, and disposal during discovery/callback/renewal.

@@ -19,12 +19,15 @@
   },
   "dependencies": {
     "@ofsdk/oidc-client": "workspace:*",
-    "@ofsdk/storage-client": "workspace:*",
+    "@ofsdk/signaling-client": "workspace:*",
     "@ofsdk/sql": "workspace:*",
-    "@ofsdk/storage-sync-client": "workspace:*"
+    "@ofsdk/storage-client": "workspace:*",
+    "@ofsdk/storage-sync-client": "workspace:*",
+    "@scure/bip39": "^2.5.0"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",
+    "@types/node": "^26.1.2",
     "typescript": "^5.9.3",
     "vitest": "4.1.10"
   }
