@@ -61,7 +61,7 @@ Do not duplicate route tables, method inventories, or implementation-status tabl
 | Change               | Required focused checks                                           | Broader checks when behavior or risk requires                                |
 | -------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | Documentation only   | `git diff --check`                                                | Render or execute changed examples where practical                           |
-| Rust crate           | Focused crate tests, `cargo fmt --all -- --check`, focused Clippy | `cargo hack test --feature-powerset --workspace --all-targets`, `just crap`  |
+| Rust crate           | Focused crate tests, `cargo fmt --all -- --check`, focused Clippy | `just test` (workspace plus curated feature sets), `just crap`               |
 | TypeScript package   | Filtered build, test, lint, and type check                        | `pnpm check`, `pnpm lint`, `pnpm test`, dependent package checks             |
 | Public HTTP contract | OpenAPI export, generation, and SDK builds                        | Local unified composition and owner process tests                            |
 | Browser/WASM         | Filtered WASM build and package browser tests                     | Supported browser matrix where the package defines one                       |

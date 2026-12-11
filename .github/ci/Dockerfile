@@ -17,6 +17,7 @@ RUN apt-get update \
     libgtk-3-dev \
     libnss3-tools \
     libprotobuf-dev \
+    libwebkit2gtk-4.1-dev \
     openjdk-21-jdk-headless \
     openssl \
     pkg-config \

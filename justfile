@@ -43,8 +43,14 @@ check:
 sdk-build:
     pnpm sdk:build
 
+# Workspace defaults plus the feature sets used by real build targets:
+# db facade backends, device/idp persistence, local keyring, and WS sync.
 test: sdk-build
-    CARGO_INCREMENTAL=0 RUST_MIN_STACK=67108864 cargo hack test --feature-powerset --workspace --all-targets
+    CARGO_INCREMENTAL=0 RUST_MIN_STACK=67108864 cargo test --workspace --all-targets
+    CARGO_INCREMENTAL=0 RUST_MIN_STACK=67108864 cargo test -p of-db --features native,remote,server
+    CARGO_INCREMENTAL=0 RUST_MIN_STACK=67108864 cargo test -p device-service --features ofdb
+    CARGO_INCREMENTAL=0 RUST_MIN_STACK=67108864 cargo test -p idp-service --features ofdb,local-private-keys
+    CARGO_INCREMENTAL=0 RUST_MIN_STACK=67108864 cargo test -p storage-server --features sync
 
 clippy:
     cargo clippy --workspace --all-targets -- -D warnings
