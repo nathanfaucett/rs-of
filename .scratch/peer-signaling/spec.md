@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: open
+Work status: resolved
 
 ## Problem Statement
 
