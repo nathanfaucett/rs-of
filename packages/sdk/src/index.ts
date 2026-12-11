@@ -529,3 +529,9 @@ export {
   createBrowserApplicationSdk,
   NodeSetupRequiredError,
 } from "./browser.js";
+export {
+  acceptPeerTransport,
+  openPeerTransport,
+  type PeerConnection,
+  type PeerTransportOptions,
+} from "./peer-transport.js";
