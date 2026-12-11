@@ -8,17 +8,13 @@ use axum::http::{StatusCode, header::CACHE_CONTROL};
 use axum::response::{IntoResponse, Response};
 use ed25519_dalek::Signature;
 use iroh::EndpointId;
-use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Version};
 
 use super::{Rendezvous, read_control_body};
 use crate::admission::verifying_key;
-use crate::rendezvous::{Nonce, RoomEndpoint};
+use crate::rendezvous::webrtc::{Control, Descriptions, MAX_BODY, valid_sdp};
 use crate::webrtc_signal::{SignalKind as Kind, transcript};
 
-pub const ROUTE: &str = "/chain-rendezvous/webrtc/v1";
-const MAX_BODY: usize = 64 * 1024;
-const MAX_SDP: usize = 16 * 1024;
 const MAX_ATTEMPTS: usize = 256;
 const ATTEMPT_TTL: Duration = Duration::from_secs(30);
 
@@ -40,33 +36,7 @@ impl Pair {
     }
 }
 
-#[derive(Clone, Serialize)]
-pub struct Descriptions {
-    attempt: Uuid,
-    offer: String,
-    answer: Option<String>,
-}
-
 pub type Attempts = HashMap<Pair, (Descriptions, Instant)>;
-
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum Control {
-    Publish {
-        key: RoomEndpoint,
-        recipient: EndpointId,
-        nonce: Nonce,
-        attempt: Uuid,
-        kind: Kind,
-        sdp: String,
-        signature: Vec<u8>,
-    },
-    Lookup {
-        chain: Uuid,
-        offerer: EndpointId,
-        answerer: EndpointId,
-    },
-}
 
 pub async fn exchange(
     State(service): State<Rendezvous>,
@@ -118,10 +88,7 @@ pub async fn exchange(
                 answerer,
             }
             .validate()?;
-            if sdp.len() > MAX_SDP
-                || !sdp.starts_with("v=0\r\n")
-                || attempt.get_version() != Some(Version::Random)
-            {
+            if !valid_sdp(&sdp) || attempt.get_version() != Some(Version::Random) {
                 return Err(StatusCode::BAD_REQUEST);
             }
             if !rooms

@@ -8,6 +8,8 @@ use tokio::time::{Duration, sleep};
 use url::Url;
 
 use super::{Direct, loopback, new_trust, test_keys};
+#[cfg(feature = "webrtc-native")]
+use of_chain_sdk::ChainPeer;
 use of_chain_sdk::rendezvous::{Rendezvous, RendezvousClient};
 use of_chain_sdk::{NativeChainPeer, NativeChainTrust, Uuid};
 
@@ -535,4 +537,168 @@ async fn webrtc_signaling_pairs_only_signed_descriptions_in_key_order() {
         status(publish(low, high, low, "offer", Uuid::new_v4()).await).await,
         StatusCode::NO_CONTENT
     );
+}
+
+#[cfg(feature = "webrtc-native")]
+fn webrtc_peers() -> (ChainPeer, ChainPeer) {
+    use of_chain_sdk::EndpointKey;
+
+    let chain = Uuid::new_v4();
+    let peer = || {
+        ChainPeer::new(
+            chain,
+            "test/webrtc-rendezvous",
+            EndpointKey::generate().expect("key"),
+        )
+        .expect("peer")
+    };
+    let (first, second) = (peer(), peer());
+    if first.public_key() < second.public_key() {
+        (first, second)
+    } else {
+        (second, first)
+    }
+}
+
+#[cfg(feature = "webrtc-native")]
+#[tokio::test]
+async fn native_webrtc_polls_for_approved_sql_and_excludes_duplicate_attempts() {
+    use of_chain_sdk::ChainError;
+    use of_chain_sdk::rendezvous::RendezvousError;
+    use of_chain_sdk::webrtc::IceConfig;
+    use ofdb_sql::{Database, Row};
+    use tokio::time::timeout;
+
+    let (listener, base) = listener().await;
+    let _server = serve(listener, Duration::from_secs(5));
+    let client = RendezvousClient::new(base.clone()).expect("client");
+    let duplicate = RendezvousClient::new(base).expect("independent client");
+    let store = Uuid::new_v4();
+    let (mut lower, mut upper) = webrtc_peers();
+    let lower_key = lower.public_key();
+    let upper_key = upper.public_key();
+    let source = Database::in_memory();
+    let target = Database::in_memory();
+    lower
+        .register_sql(store, source.clone())
+        .expect("register lower store");
+    upper
+        .register_sql(store, target.clone())
+        .expect("register upper store");
+    assert_eq!(
+        lower
+            .synchronize_webrtc_sql(&client, upper_key, store, IceConfig::default())
+            .await,
+        Err(ChainError::Denied)
+    );
+    lower.approve(upper_key).expect("approve upper");
+    upper.approve(lower_key).expect("approve lower");
+    super::execute(
+        &source,
+        "CREATE TABLE items (id UUID PRIMARY KEY, name TEXT)",
+    )
+    .await;
+    super::execute(&source, "INSERT INTO items (name) VALUES ('first')").await;
+
+    let first = lower.synchronize_webrtc_sql(&client, upper_key, store, IceConfig::default());
+    tokio::pin!(first);
+    let offer = tokio::select! {
+        result = &mut first => panic!("offerer finished before answerer started: {result:?}"),
+        hint = timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(hint) = client.lookup_webrtc(&lower, upper_key).await.expect("read hint") { break hint; }
+                sleep(Duration::from_millis(20)).await;
+            }
+        }) => hint.expect("published offer"),
+    };
+    assert!(offer.answer.is_none());
+    assert_eq!(
+        lower
+            .synchronize_webrtc_sql(&duplicate, upper_key, store, IceConfig::default())
+            .await,
+        Err(ChainError::Busy)
+    );
+    assert_eq!(
+        duplicate
+            .publish_webrtc(&lower, upper_key, Uuid::new_v4(), offer.offer)
+            .await,
+        Err(RendezvousError::Conflict)
+    );
+    let second = upper.synchronize_webrtc_sql(&client, lower_key, store, IceConfig::default());
+    let (left, right) = tokio::join!(&mut first, second);
+    left.expect("lower completed");
+    right.expect("upper completed");
+    assert_eq!(
+        super::execute(&target, "SELECT name FROM items").await.rows,
+        [Row::from(["first"])]
+    );
+
+    timeout(Duration::from_secs(7), async {
+        while client
+            .lookup_webrtc(&lower, upper_key)
+            .await
+            .expect("read hint")
+            .is_some()
+        {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("previous attempt expired");
+    super::execute(&target, "INSERT INTO items (name) VALUES ('second')").await;
+    let (left, right) = tokio::join!(
+        lower.synchronize_webrtc_sql(&client, upper_key, store, IceConfig::default()),
+        upper.synchronize_webrtc_sql(&client, lower_key, store, IceConfig::default()),
+    );
+    left.expect("lower reconnected");
+    right.expect("upper reconnected");
+    assert_eq!(
+        super::execute(&source, "SELECT name FROM items ORDER BY name")
+            .await
+            .rows,
+        [Row::from(["first"]), Row::from(["second"])]
+    );
+}
+
+#[cfg(feature = "webrtc-native")]
+#[tokio::test]
+async fn native_webrtc_revocation_cancels_polling_releases_attempt() {
+    use std::future::ready;
+
+    use of_chain_sdk::ChainError;
+    use of_chain_sdk::webrtc::IceConfig;
+    use ofdb_sql::Database;
+    use tokio::time::timeout;
+
+    let root = tempfile::tempdir().expect("trust root");
+    let (initiator, mut responder) = pair(root.path(), Uuid::new_v4());
+    let (server_listener, base) = listener().await;
+    let _server = serve(server_listener, Duration::from_secs(5));
+    let client = RendezvousClient::new(base).expect("rendezvous client");
+    let store = Uuid::new_v4();
+    responder
+        .register_sql(store, Database::in_memory())
+        .expect("register store");
+    let remote = initiator.public_key();
+    let attempt = || responder.synchronize_webrtc_sql(&client, remote, store, IceConfig::default());
+    let first = attempt();
+    tokio::pin!(first);
+    tokio::select! {
+        biased;
+        result = &mut first => panic!("polling ended before revocation: {result:?}"),
+        () = ready(()) => (),
+    }
+    responder.revoke(remote).expect("revoke while polling");
+    assert_eq!(
+        timeout(Duration::from_secs(1), &mut first)
+            .await
+            .expect("canceled"),
+        Err(ChainError::Denied)
+    );
+    responder.approve(remote).expect("reapprove remote");
+    tokio::select! {
+        biased;
+        result = attempt() => panic!("fresh polling ended instead of waiting: {result:?}"),
+        () = ready(()) => (),
+    }
 }

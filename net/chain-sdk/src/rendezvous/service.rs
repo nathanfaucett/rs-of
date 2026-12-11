@@ -55,7 +55,10 @@ impl Rendezvous {
     pub fn router(self) -> Router {
         Router::new()
             .route(&format!("/{ROUTE}"), post(exchange))
-            .route(webrtc::ROUTE, post(webrtc::exchange))
+            .route(
+                &format!("/{}", super::webrtc::ROUTE),
+                post(webrtc::exchange),
+            )
             .with_state(self)
     }
 }

@@ -36,6 +36,13 @@ mod filesystem_admission;
 #[cfg(feature = "kv")]
 mod kv;
 
+#[cfg(all(
+    feature = "native",
+    feature = "webrtc-native",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+mod webrtc_rendezvous;
+
 mod pairing;
 pub use pairing::PairingInvitation;
 
@@ -83,7 +90,13 @@ pub struct ChainPeer {
         all(feature = "webrtc-browser", target_arch = "wasm32")
     ))]
     replicas: BTreeMap<Uuid, replica::ValidatedSql>,
-    sessions: Sessions,
+    sessions: Mutex<BTreeSet<Uuid>>,
+    #[cfg(all(
+        feature = "native",
+        feature = "webrtc-native",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
+    webrtc_attempts: Mutex<BTreeSet<EndpointPublicKey>>,
 }
 
 impl Debug for ChainPeer {
@@ -119,6 +132,12 @@ impl ChainPeer {
             ))]
             replicas: BTreeMap::new(),
             sessions: Mutex::default(),
+            #[cfg(all(
+                feature = "native",
+                feature = "webrtc-native",
+                any(target_os = "linux", target_os = "macos", target_os = "windows")
+            ))]
+            webrtc_attempts: Mutex::default(),
         })
     }
 
@@ -233,7 +252,7 @@ impl ChainPeer {
     /// On native platforms, call from a Tokio runtime with time enabled.
     ///
     /// # Errors
-    /// Fails on a concurrent attempt for this peer and store, failed mutual
+    /// Fails on a concurrent attempt for this store, failed mutual
     /// admission, a 30-second deadline, or a history exchange error.
     ///
     /// # Panics
@@ -248,15 +267,7 @@ impl ChainPeer {
         T::Error: Display + platform::MaybeSend,
     {
         let mut approval = self.approval(peer)?;
-        let registered = self.stores.contains_key(&id);
-        #[cfg(any(
-            all(feature = "native-replica", not(target_arch = "wasm32")),
-            all(feature = "webrtc-browser", target_arch = "wasm32")
-        ))]
-        let registered = registered || self.replicas.contains_key(&id);
-        if !registered {
-            return Err(ChainError::Denied);
-        }
+        self.require_sql(id)?;
         let check = approval.clone();
         let mut wire = wire;
         let exchange = self.exchange_sql(peer, Some(id), &mut wire, check);
@@ -265,6 +276,16 @@ impl ChainPeer {
             _ = approval.changed() => Err(ChainError::Denied),
             result = timeout(SESSION_TIMEOUT, exchange) => result.unwrap_or(Err(ChainError::Denied)),
         }
+    }
+
+    fn require_sql(&self, id: Uuid) -> Result<(), ChainError> {
+        let registered = self.stores.contains_key(&id);
+        #[cfg(any(
+            all(feature = "native-replica", not(target_arch = "wasm32")),
+            all(feature = "webrtc-browser", target_arch = "wasm32")
+        ))]
+        let registered = registered || self.replicas.contains_key(&id);
+        registered.then_some(()).ok_or(ChainError::Denied)
     }
 
     fn role(&self, peer: EndpointPublicKey) -> SyncRole {
@@ -297,7 +318,7 @@ impl ChainPeer {
         let remote = verifying_key(peer)?;
         let role = self.role(peer);
         let _known_session = requested
-            .map(|id| Session::acquire(&self.sessions, (peer, id)))
+            .map(|id| Session::acquire(&self.sessions, id))
             .transpose()?;
         authenticate(wire, role, self.chain, &self.protocol, &self.key, &remote).await?;
         #[cfg(any(
@@ -325,7 +346,7 @@ impl ChainPeer {
             attach_sql(wire, role, id).await?;
             None
         } else {
-            let session = Session::acquire(&self.sessions, (peer, id))?;
+            let session = Session::acquire(&self.sessions, id)?;
             accept_sql(wire, id).await?;
             Some(session)
         };
@@ -351,18 +372,13 @@ impl ChainPeer {
     }
 }
 
-type Sessions = Mutex<BTreeSet<(EndpointPublicKey, Uuid)>>;
-
-struct Session<'a> {
-    sessions: &'a Sessions,
-    scope: (EndpointPublicKey, Uuid),
+struct Session<'a, T: Copy + Ord> {
+    sessions: &'a Mutex<BTreeSet<T>>,
+    scope: T,
 }
 
-impl<'a> Session<'a> {
-    fn acquire(
-        sessions: &'a Sessions,
-        scope: (EndpointPublicKey, Uuid),
-    ) -> Result<Self, ChainError> {
+impl<'a, T: Copy + Ord> Session<'a, T> {
+    fn acquire(sessions: &'a Mutex<BTreeSet<T>>, scope: T) -> Result<Self, ChainError> {
         if !sessions.lock().expect("session lock").insert(scope) {
             return Err(ChainError::Busy);
         }
@@ -370,7 +386,7 @@ impl<'a> Session<'a> {
     }
 }
 
-impl Drop for Session<'_> {
+impl<T: Copy + Ord> Drop for Session<'_, T> {
     fn drop(&mut self) {
         self.sessions
             .lock()
