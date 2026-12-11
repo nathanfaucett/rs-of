@@ -46,11 +46,11 @@ sdk-build:
 # Workspace defaults plus the feature sets used by real build targets:
 # db facade backends, device/idp persistence, local keyring, and WS sync.
 test: sdk-build
-    CARGO_INCREMENTAL=0 RUST_MIN_STACK=67108864 cargo test --workspace --all-targets
-    CARGO_INCREMENTAL=0 RUST_MIN_STACK=67108864 cargo test -p of-db --features native,remote,server
-    CARGO_INCREMENTAL=0 RUST_MIN_STACK=67108864 cargo test -p device-service --features ofdb
-    CARGO_INCREMENTAL=0 RUST_MIN_STACK=67108864 cargo test -p idp-service --features ofdb,local-private-keys
-    CARGO_INCREMENTAL=0 RUST_MIN_STACK=67108864 cargo test -p storage-server --features sync
+    cargo test --workspace --all-targets
+    cargo test -p of-db --features native,remote,server
+    cargo test -p device-service --features ofdb
+    cargo test -p idp-service --features ofdb,local-private-keys
+    cargo test -p storage-server --features sync
 
 clippy:
     cargo clippy --workspace --all-targets -- -D warnings
@@ -59,13 +59,13 @@ clippy-fix:
     cargo clippy --workspace --all-targets --fix --allow-dirty --broken-code -- -D warnings
 
 crap *args: sdk-build
-    RUST_MIN_STACK=67108864 cargo llvm-cov --workspace --lcov --output-path /tmp/lcov.info && cargo crap --workspace --lcov /tmp/lcov.info  {{ args }}
+    cargo llvm-cov --workspace --lcov --output-path /tmp/lcov.info && cargo crap --workspace --lcov /tmp/lcov.info  {{ args }}
 
 crap-summary:
     just crap --summary
 
 cov: sdk-build
-    RUST_MIN_STACK=67108864 cargo llvm-cov --workspace --open
+    cargo llvm-cov --workspace --open
 
 fmt:
     cargo fmt --all
