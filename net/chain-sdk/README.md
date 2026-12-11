@@ -28,13 +28,6 @@ even if both sides approve each other and register the same store UUID. Do not
 register one database in both Chains or copy history between their stores.
 A Chain cannot stop an approved Peer from sharing data outside the protocol.
 
-Validated SQL exchange uses a fresh responder-issued operation for each candidate.
-The responder keeps its latest committed outcome per peer and store, atomically
-with the history. An unknown or superseded operation does not write a receipt.
-After an uncertain result, both peers use fresh snapshots, not the old candidate.
-An unchanged destination needs no publication. Earlier development wire and
-replica journal formats are not accepted.
-
 Revocation changes local trust only. An offline Peer can retain stale approval
 and try again, but the revoking Peer denies the next session even if the caller
 still approves it. Other pairs keep using their own ACLs. On existing sessions,
@@ -183,22 +176,25 @@ policy; both applications validate the exact candidate before publication. The
 validator must not change the candidate. Use a new application protocol when the
 validation or record policy changes.
 
-Validated SQL uses the same `ChainPeer::synchronize` channel interface. An exact
-snapshot revision and operation receipt come from the SQL facade. The responder
-records the receipt and applies the candidate in the same guarded transaction.
-If the response is lost, retry resolves the exact operation and restages from
-fresh history. There is no transaction across two Peers: a committed responder
-can be ahead of the initiator until retry. Work that has already crossed the
+Validated SQL uses the same `ChainPeer::synchronize` channel interface.
+The responder issues a fresh operation for each candidate. It keeps the latest
+committed receipt per peer and store, atomically with the history. An unknown
+or superseded operation does not write a receipt. After an uncertain result,
+retry checks the exact operation and restages from fresh snapshots. An unchanged
+destination needs no publication. There is no transaction across two Peers:
+a committed responder can be ahead of the initiator. Work that has crossed its
 final commit check can finish. Routine exchange skips application validation
 only when both sides retain the validated binding for this peer and store.
 
-The default `native-replica` feature adds a distinct version 1 attachment and a
-local-only binding and pending-operation tag. It does not change the existing
-trusted attachment, SQL history wire format, or exported data. Use a dedicated
-file per registration. Validated history is staged in bounded memory. This
-native slice is qualified on Linux with controlled channels and reopened
-databases, not over Iroh. For the separate opt-in browser vault workflow, see
-[Password Manager](../../apps/password-manager/README.md).
+The default `native-replica` feature uses the version 2 validated attachment
+and local binding and receipt state. Earlier development validated attachments
+and replica journals are not supported. This does not change the trusted SQL
+attachment, canonical SQL history, or exported vault data. Resolve pending work
+with its original build before switching. Use a dedicated file per native
+registration. Validated history stages in bounded memory. Native validated SQL
+has Linux controlled-channel and database-reopen coverage, not native Iroh
+qualification. See [Password Manager](../../apps/password-manager/README.md#direct-vault-sync)
+for browser vault acceptance.
 
 ## Native rendezvous
 
@@ -250,8 +246,8 @@ CHAIN_TEST_RELAY=https://your-relay.example/ cargo test -p of-chain-sdk --featur
   --test native rendezvous::discovery_and_recovery_reconcile_sql_over_relay_only -- --ignored --exact
 ```
 
-The test disables direct IP transports. A successful local relay run does not
-qualify WAN, NAT traversal, or other platforms.
+The test disables direct IP transports. The local Linux SQL run passed with a separate Iroh relay 1.4.1 process.
+It does not qualify WAN, NAT traversal, or other platforms.
 
 ## Limits and compatibility
 
@@ -346,8 +342,9 @@ imports. Ordinary browser builds do not enable this feature.
 opt-in WASM API. IndexedDB data, trust records, and existing SQL and Iroh wire
 formats do not change. No migration is needed.
 
-The external KV test uses real headless Chromium, IndexedDB, and a native
-WebRTC process with redb. The harness passes SDP out of band. It does not test
+The external KV test uses Linux x86-64 headless Chromium 159, IndexedDB, and a
+native WebRTC process with redb. Both offerer roles passed direct ICE and local
+UDP TURN (coturn 4.6.1). The harness passes SDP out of band. It does not test
 rendezvous deployment, WAN traversal, mobile, or other browsers.
 
 ```sh
@@ -359,3 +356,11 @@ node net/chain-sdk/tests/webrtc-kv/run.mjs <playwright-index.mjs> <chromium-bina
 Set `CHAIN_TEST_NATIVE_OFFERS=1` to reverse the offerer. Set `CHAIN_TEST_TURN` to
 a JSON object with `urls` (one `turn:` URL), `username`, and `credential` to
 require relay candidates at both peers and run with relay-only ICE policy.
+
+## Optional WebRTC for browser filesystem pulls
+
+The optional browser filesystem path has local Linux Chromium coverage with a
+native provider and direct, out-of-band SDP. It uses IndexedDB for metadata and
+OPFS for explicitly fetched content revisions. Metadata convergence does not
+mean content is resident. This does not qualify TURN, rendezvous, browser Full
+Residency, Passthrough, browser-to-browser filesystems, or other platforms.

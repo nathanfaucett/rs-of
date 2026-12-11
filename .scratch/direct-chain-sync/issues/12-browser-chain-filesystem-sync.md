@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+**Work status:** resolved
+
 - [x] The public browser filesystem wrapper exposes the existing metadata and file-session synchronization bridge with typed lifecycle and error behavior.
 - [x] Browser and native Peers complete mutual authenticated admission before metadata, file operations, or content are exchanged.
 - [x] Filesystem metadata converges into browser persistence while stable file identities and content revisions remain intact.
@@ -21,4 +23,8 @@ The optional WebRTC path qualifies browser pulls from a registered native
 provider in local Chromium. Browser storage uses IndexedDB for metadata and
 OPFS for content. The acceptance fixture uses direct SDP exchange, not public
 signaling or TURN. Metadata reconciliation alone is not Full Residency.
-The broader browser WebRTC gate remains open.
+
+## Comments
+
+The separate SQL transport gate was later resolved in 07. This does not add
+filesystem TURN, rendezvous, or browser Full Residency coverage.

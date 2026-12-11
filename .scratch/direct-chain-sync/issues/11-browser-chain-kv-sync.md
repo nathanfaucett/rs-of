@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+**Work status:** resolved
+
 **Work status:** Resolved for optional WebRTC. The default transport gate stays open.
 
 - [x] Browser clients can open persistent KV databases and register them through the public Chain SDK.
@@ -23,3 +25,8 @@
 - The test uses persistent IndexedDB and redb through the public KV facades. It checks an exact 96 KiB value, delete and recreate, offline updates and deletion, profile and process restart, one-sided denial, wrong store ID, and revocation at the authenticated attachment. Revocation closes the pending receive and retains committed local data. A batch that has passed its final apply check can still finish.
 - The fixture passes SDP out of band and uses the real SDP-bound WebRTC transport. It does not qualify rendezvous deployment for KV, WAN traversal, other browser engines, or mobile. No default transport or Storage fallback was added.
 - The opt-in WASM build reserves a 4 MiB stack. A debug KV import also overflowed the default WASM stack without WebRTC; the larger stack fixed the public KV reproducer and the live acceptance case.
+
+## Comments
+
+Resolved on the recorded browser/native direct and local UDP TURN runs above.
+SDP is out of band; no rendezvous, WAN, or additional platform qualification.

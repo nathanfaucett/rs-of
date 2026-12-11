@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+**Work status:** resolved
+
 - [x] A User can create or import a pairing invitation, inspect the Chain and Peer identity, and approve the other client without an account.
 - [x] Two clients synchronize only when each local ACL actively contains the other public key; one-sided approval exposes no vault metadata or history.
 - [x] A missing vault is restored and independently created vault histories merge through the existing vault record policy and validation.
@@ -65,3 +67,14 @@ revocation, not a full additional rendezvous retry window after revocation.
 Limits: host-local direct ICE, foreground browser tabs, one pair per active
 worker, no relay configuration, no backup link, no remote erasure, and no
 qualification of other browsers or the extension. Default builds stay off.
+
+## Comments
+
+Review-fix `1f83f75b`: `direct-final.log` records four passing production-build
+Chromium cases, including binding to the first Chain after revoke/reload and
+retry after a revocation write failure. `da82fd0a` waits for the Storage
+attachment in the clean-profile fixture; `real-storage-final.log` records the
+passing real-Node encrypted-history regression. The binding covers one
+Chain/protocol or one Storage base/issuer/subject/Application; unknown pre-
+binding history stays local. No fallback, catalog bridge, or vault format
+migration.

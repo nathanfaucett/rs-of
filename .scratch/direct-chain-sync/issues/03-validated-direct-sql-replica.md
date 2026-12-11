@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+**Work status:** resolved
+
 - [x] An authorized Peer can introduce a supported database that has no local retained history, and the destination restores it through the validated replica workflow.
 - [x] Two independently created histories merge using the caller-supplied record policy and application validation before local publication.
 - [x] The direct adapter supplies real pinned snapshot revisions and guarded publication outcomes required by the existing SQL facade.
@@ -23,3 +25,12 @@
 - Passed: Chain feature powerset (14 tests with native replicas, 6 without), 14 SQL initial-merge tests, strict focused Clippy, package formatting, and Chain coverage-backed CRAP (0 of 42 production functions over threshold). Chromium SQL passed 77 tests; Password Manager initial-merge and account-key passed 13; Storage sync client passed 72, including publication and recovery contract tests.
 - Workspace format check reports existing differences in `tests/owner_composition_tests/create.rs` and `tests/owner_composition_tests/operation.rs`. Full frontend preparation timed out after building SQL WASM and before finishing all packages; the listed focused suites ran. No full workspace, real Iroh, browser direct-sync, or platform restart qualification.
 - The validated attachment is distinct from trusted history exchange. The native tag and receipt state are local-only. No migration, fallback, or change to the existing SQL history wire is required. Commits are guarded per destination, not atomic across both Peers.
+
+## Comments
+
+Review-fix log `replica-final.log` at `1f83f75b` records 10 passing Chain
+replica tests, including exact receipts, stale operation denial, revocation
+fencing, and fresh staging after a lost receipt. `sql-validated.log` records 18
+passing native facade tests and one ignored test. The current validated wire
+attachment and journal payload are v2; earlier development versions are not
+supported. This does not qualify native validated SQL over Iroh.

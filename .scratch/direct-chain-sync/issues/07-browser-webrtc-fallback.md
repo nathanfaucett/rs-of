@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+**Work status:** resolved
+
 **Work status:** Resolved for the Direct Chain browser transport selection. WebRTC is selected; the browser feature remains opt-in.
 
 - [x] Rendezvous carries bounded SDP offers, answers, and ICE candidates using glare-safe negotiation without carrying application history or ACL state.
@@ -223,3 +225,10 @@ Issue 11 qualifies browser KV direct and local TURN with SDP exchanged out of
 band. Issue 12 qualifies local Chromium filesystem pulls with direct SDP, not
 rendezvous or TURN. Neither result expands this SQL matrix. No WAN, NAT,
 mobile, other browser engine, or Password Manager acceptance is claimed here.
+
+## Comments
+
+The selected browser path remains opt-in WebRTC after integration `baf9f0cf`.
+The direct and local UDP TURN matrix above is the trusted SQL browser/native
+run, not Password Manager TURN acceptance. Generic Iroh WASM and its rejection
+fixture are not a second production Chain path.

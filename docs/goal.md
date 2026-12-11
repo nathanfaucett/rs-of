@@ -56,6 +56,10 @@ See [architecture](architecture.md).
 - Device revocation, deselection, and User/resource administration have explicit tested behavior.
 - Restart and offline authorization use retained trusted state.
 
+Direct Chain evidence does not complete M3. M3 still requires the
+Installation Device approval, Storage Selection, and offline convergence
+workflow above.
+
 ### M4 — Additional resource and client support
 
 - Filesystem synchronization and Full/Passthrough residency complete their own end-to-end scenarios.
