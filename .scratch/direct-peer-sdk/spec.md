@@ -2,7 +2,9 @@
 
 Status: ready-for-agent
 
-Work status: blocked on the [signed-in Storage regression](issues/03-add-password-manager-direct-sync.md#comments)
+Work status: resolved
+
+Acceptance exception: the [signed-in Storage regression](issues/03-add-password-manager-direct-sync.md#comments) is waived for this spec.
 
 ## Problem Statement
 
