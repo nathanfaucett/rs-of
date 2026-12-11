@@ -28,6 +28,31 @@ console.log(new TextDecoder().decode(content));
 fileSystem.close();
 ```
 
+## Browser peer synchronization
+
+Open the selected local file system with a stable, distinct `{ peerId }` for each
+peer. Use the same ID when this peer is addressed by the remote file system. For
+an approved SDK connection, use its endpoint public key. The app chooses the
+local root, peer, and connection scopes. A `PeerConnection` satisfies
+`FileSystemFrameTransport`; its `canApply` check also guards local publication.
+
+1. Open a dedicated metadata connection. Call `exchangeMetadata(remotePeerId,
+   connection)` on both ends. After both finish, close the connection. An entry
+   can now exist even when `read(path)` fails because the bytes are not local.
+2. Open a separate file-session connection with a distinct scope. On the
+   provider, call `serveFile(path, remotePeerId, connection)` for the approved
+   path. On the receiver, call `fetchFile(path, remotePeerId, connection)`. The
+   pull requests the revision named by the receiver's metadata. After it succeeds,
+   use `read(path)` to read local content.
+
+The app owns connection lifetime. Close the connection after the pull, on failure,
+or if the content is already local and the pull needs no file session. Use a new
+connection for another pull. The file session permits reads of one selected path;
+it does not permit remote writes. The browser adapter uses the existing metadata
+snapshot and file operation/response types. It does not change on-disk formats,
+Storage or Iroh protocols, or qualify Full Residency, FUSE, or browser-to-native
+sync.
+
 ## Build and checks
 
 Run from the repository root:

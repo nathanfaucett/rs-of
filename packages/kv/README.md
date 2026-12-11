@@ -48,6 +48,12 @@ back. `sync_changes()` observes local durable commits, including incoming histor
 It does not notify for remote-only writes or start another session. The Storage SQL
 WebSocket is not a KV transport.
 
+An approved SDK `PeerConnection` already satisfies `KvSyncTransport`. Map its
+`role` to `KvSyncRole.Initiator` or `KvSyncRole.Responder` and pass its
+`canApply` callback as `canSync`. The app selects the database and the connection
+scope. Close the connection after the exchange. Use a new connection to reconcile
+after offline writes or a restart; no change subscription is required.
+
 ## Build and checks
 
 Run from the repository root:

@@ -1,3 +1,7 @@
+#[cfg(all(target_arch = "wasm32", feature = "browser"))]
+#[path = "browser_sync.rs"]
+pub mod browser_sync;
+
 use std::{
     collections::BTreeMap,
     fmt::{self, Debug, Display},
@@ -346,12 +350,12 @@ where
             }
             SyncMessage::SnapshotDelta { snapshots } => {
                 let _execution = self.wait(self.file_system.owner.execution.lock()).await?;
+                let access = self.file_system.access().await?;
                 match self.admit(peer, RemoteOperation::ImportSnapshots).await {
                     Ok(()) => {}
                     Err(Error::PermissionDenied) => return Ok(()),
                     Err(error) => return Err(error),
                 }
-                let access = self.file_system.access().await?;
                 access
                     .database()
                     .import_snapshots(snapshots)
