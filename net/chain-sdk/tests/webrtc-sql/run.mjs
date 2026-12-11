@@ -112,7 +112,7 @@ try {
           const wasm = await import('/ofdb_wasm.js');
           await wasm.default();
           const db = await wasm.SqlDatabase.open('validated-gate');
-          const peer = await wasm.WebRtcSqlPeer[create ? 'create_local' : 'open_local']('validated', chain, 'test/validated-sql');
+          const peer = await wasm.WebRtcChainPeer[create ? 'create_local' : 'open_local']('validated', chain, 'test/validated-sql');
           const run = async sql => {
             const client = db.client();
             try { return await client.execute(sql); }
@@ -156,7 +156,7 @@ try {
         const id = randomUUID();
         await evaluate(offerer, async ({ ice, key, id }) => {
           const gate = window.gate;
-          gate.attempt = await gate.wasm.WebRtcSqlAttempt.gather(ice);
+          gate.attempt = await gate.wasm.WebRtcChainAttempt.gather(ice);
           await gate.peer.publish_signal(Uint8Array.from(key), id, gate.attempt);
         }, { ice, key: remote(offerer), id });
         await evaluate(answerer, async ({ ice, key, id }) => {
@@ -164,7 +164,7 @@ try {
           const remote = Uint8Array.from(key);
           const hint = await gate.peer.lookup_signal(remote);
           if (hint.attempt !== id) throw new Error('unexpected offer attempt');
-          gate.attempt = await gate.wasm.WebRtcSqlAttempt.gather(ice, hint.offer);
+          gate.attempt = await gate.wasm.WebRtcChainAttempt.gather(ice, hint.offer);
           await gate.peer.publish_signal(remote, id, gate.attempt);
         }, { ice, key: remote(answerer), id });
         const answer = await evaluate(offerer, async ({ key, id }) => {

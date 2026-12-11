@@ -169,6 +169,27 @@ impl NativeWebRtc {
             .map_err(|_error| ChainError::Denied)
     }
 
+    /// Connects a fresh, ordered channel for the native filesystem adapter.
+    /// The adapter must authenticate the peers and attach the store before use.
+    ///
+    /// # Errors
+    /// Rejects the wrong negotiation role or a failed connection.
+    #[cfg(feature = "native")]
+    pub async fn filesystem_wire(
+        self,
+        peer: &ChainPeer,
+        remote: EndpointPublicKey,
+        answer: Option<String>,
+    ) -> Result<impl crate::ChainTransport<Error = io::Error>, ChainError> {
+        if self.offerer != (peer.public_key() < remote) || self.offerer != answer.is_some() {
+            return Err(ChainError::Denied);
+        }
+        platform::timeout(SETUP_TIMEOUT, self.into_transport(answer))
+            .await
+            .map_err(|_| ChainError::Denied)?
+            .map_err(|_| ChainError::Denied)
+    }
+
     async fn into_transport(
         mut self,
         answer: Option<String>,

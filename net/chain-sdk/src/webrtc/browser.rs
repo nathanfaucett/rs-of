@@ -174,3 +174,6 @@ impl BrowserWebRtc {
         WebRtcTransport::new(self.channel, offer, answer).map_err(|_error| ChainError::Denied)
     }
 }
+
+#[path = "browser_filesystem.rs"]
+mod filesystem;

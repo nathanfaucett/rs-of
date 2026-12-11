@@ -30,6 +30,9 @@ pub mod native;
 #[path = "replica.rs"]
 mod replica;
 
+#[cfg(all(feature = "webrtc-browser", target_arch = "wasm32"))]
+#[path = "webrtc/filesystem_admission.rs"]
+mod filesystem_admission;
 #[cfg(feature = "kv")]
 mod kv;
 
