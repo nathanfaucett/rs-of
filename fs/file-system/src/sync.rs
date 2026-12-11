@@ -7,7 +7,7 @@ use std::{
     io,
 };
 
-use futures_util::stream::try_unfold;
+use futures_util::{StreamExt as _, stream::try_unfold};
 use ofdb_kv::KvSnapshot;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc::error::TrySendError};
@@ -189,11 +189,16 @@ where
             })?;
             Ok(Some((bytes, (handle, next_offset))))
         });
+        // Erase the stream type so native callers can prove the fetch future is Send.
+        #[cfg(not(target_arch = "wasm32"))]
+        let content = content.boxed();
+        #[cfg(target_arch = "wasm32")]
+        let content = content.boxed_local();
         self.file_system
             .store_content(
                 entry.meta.file_id,
                 revision,
-                Box::pin(content),
+                content,
                 &self.control,
                 provider,
             )
