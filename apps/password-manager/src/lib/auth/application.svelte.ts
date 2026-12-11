@@ -11,6 +11,7 @@ import { syncCoordinator } from "$lib/vault/sync-coordinator.svelte";
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
 let signingOut: Promise<void> | undefined;
+let backupLogin = new AbortController();
 let authenticated = $state(false);
 let error = $state<string | null>(null);
 let logoutError = $state<string | null>(null);
@@ -128,7 +129,23 @@ export const application = {
     await sdk.handleSigninCallback(url);
     startup = Promise.resolve();
   },
+  async chainTrustBackup(
+    action: "backup" | "restore",
+    input: string,
+    phrase: string,
+    consent: boolean,
+    signal: AbortSignal
+  ) {
+    if (signingOut !== undefined || !authenticated) throw new Error("Sign in first.");
+    const active = AbortSignal.any([signal, backupLogin.signal]);
+    const sdk = await getSdk();
+    const { runChainTrustBackup } = await import("$lib/vault/chain-trust-backup");
+    active.throwIfAborted();
+    return runChainTrustBackup(sdk, action, input, phrase, consent, active);
+  },
   signout() {
+    backupLogin.abort();
+    backupLogin = new AbortController();
     signingOut ??= (async () => {
       const clearSession = vaultStateModule.showVaultSelector().finally(async () => {
         await (await getSdk()).signout();

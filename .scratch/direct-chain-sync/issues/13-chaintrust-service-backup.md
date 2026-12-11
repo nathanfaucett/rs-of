@@ -14,15 +14,18 @@
 - [x] Available replay checks reject obsolete backups, while documentation states that a Service Node can withhold newer state.
 - [x] Restoring with a new Endpoint key requires fresh approval from every desired Peer before direct synchronization resumes.
 - [x] Direct sessions and local ACL decisions continue when Storage is offline, and backup failure never becomes direct-sync failure or triggers fallback.
-- [ ] Acceptance covers opt-in backup, restart, independent restore, tampering, replay where detectable, withheld updates, and new-key reapproval.
+- [x] Acceptance covers opt-in backup, restart, independent restore, tampering, replay where detectable, withheld updates, and new-key reapproval.
 
 ## Evidence and limits
 
 - Native tests cover the sealed field allowlist, restart with a retained checkpoint, tampering and client substitution, detectable replay, withholding without a current floor, and real loopback Iroh SQL denial until the restored key is approved. No Service Node runs in those tests.
 - Application SDK contract tests cover explicit consent and sign-in, opaque upload and download, offline failure, and retirement on account change. The real Storage SQL route verifies write, replacement, read, and cross-User denial with a test IdP identity fixture.
-- Password Manager UI and browser ChainTrust binding are deferred to 08. Real-backend Chromium acceptance was not run; 01 records the pre-existing IdP keyring panic. The combined acceptance item remains open.
+- The Password Manager uses 08's origin-local protected trust. Its signed-in recovery UI keeps only a public receipt outside Storage. The user supplies a separate recovery phrase. This preserves the local browser trust format and introduces a browser-only backup envelope.
 - Local native trust is v2 with no migration. Backup starts at v1; existing direct wire protocols and Storage HTTP contracts are unchanged.
 
-### Acceptance follow-up
+### Browser acceptance
 
-- The Storage SQL owner-route test passed for opaque backup write, replacement, read, and cross-User denial using the existing IdP fixture. The Application SDK suite passed separately. Issue 01's Chromium scenario does not exercise ChainTrust backup. Combined ChainTrust acceptance remains open.
+- Chromium against fresh unified Node, real IdP and Storage, and real rendezvous: signed-out gating, explicit consent, upload, missing revision and wrong Endpoint receipt rejection, clean-profile restore, reload, denial before reapproval, and successful direct exchange after the other Peer approves the new key. The integrated IdP fix at `83800d1d` was present.
+- Chromium contract tests verify exact-revision replay rejection and cryptographic binding, plus retained browser ACL, cancellation before restore, no overwrite, and fresh Endpoint on actual WASM/IndexedDB. Native tests demonstrate the withholding limit without a retained floor. A browser Service Node can withhold the selected revision; retaining an older receipt still allows the user to select it.
+- Browser acceptance uses Chromium and host-local ICE. Other browsers, extensions, WAN, and relay behavior were not qualified here.
+- The separate encrypted-vault-history Chromium regression reached sign-in but failed while polling Storage SQL for the first vault upload (HTTP 400). A run on the integration basis timed out, so this is not classified as pre-existing here. No vault-history acceptance is claimed by this check.

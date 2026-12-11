@@ -23,7 +23,14 @@ pub struct WebRtcChainPeer {
 extern "C" {
     type LocalTrust;
     #[wasm_bindgen(js_name = connectTrust)]
-    fn connect_trust(name: &str, chain: &str, protocol: &str, create: bool) -> Promise;
+    fn connect_trust(
+        name: &str,
+        chain: &str,
+        protocol: &str,
+        create: bool,
+        approvals: Option<Uint8Array>,
+        signal: &JsValue,
+    ) -> Promise;
     #[wasm_bindgen(method)]
     fn seed(this: &LocalTrust) -> Promise;
     #[wasm_bindgen(method)]
@@ -63,7 +70,14 @@ fn trust_error(error: JsValue) -> JsError {
 }
 
 impl WebRtcChainPeer {
-    async fn local(name: &str, chain: &str, protocol: &str, create: bool) -> Result<Self, JsError> {
+    async fn local(
+        name: &str,
+        chain: &str,
+        protocol: &str,
+        create: bool,
+        approvals: Option<Uint8Array>,
+        signal: &JsValue,
+    ) -> Result<Self, JsError> {
         let chain = uuid(chain)?;
         if name.is_empty() || name.len() > 128 {
             return Err(JsError::new("invalid local Chain trust name"));
@@ -73,10 +87,17 @@ impl WebRtcChainPeer {
             return Err(JsError::new("invalid Chain trust scope"));
         }
         let lease = TrustLease(
-            JsFuture::from(connect_trust(name, &chain.to_string(), protocol, create))
-                .await
-                .map_err(trust_error)?
-                .unchecked_into(),
+            JsFuture::from(connect_trust(
+                name,
+                &chain.to_string(),
+                protocol,
+                create,
+                approvals,
+                signal,
+            ))
+            .await
+            .map_err(trust_error)?
+            .unchecked_into(),
         );
         let bytes = trust_bytes(lease.0.seed()).await?;
         let seed = Zeroizing::new(bytes.to_vec());
@@ -209,12 +230,63 @@ impl WebRtcChainPeer {
 
     /// Creates a new origin-local identity and empty ACL. Refuses an existing name.
     pub async fn create_local(name: &str, chain: &str, protocol: &str) -> Result<Self, JsError> {
-        Self::local(name, chain, protocol, true).await
+        Self::local(name, chain, protocol, true, None, &JsValue::UNDEFINED).await
     }
 
     /// Opens an existing record, without creating or recovering a missing key.
     pub async fn open_local(name: &str, chain: &str, protocol: &str) -> Result<Self, JsError> {
-        Self::local(name, chain, protocol, false).await
+        Self::local(name, chain, protocol, false, None, &JsValue::UNDEFINED).await
+    }
+
+    /// Installs a previously authenticated public ACL with a fresh local identity.
+    /// Never replaces an existing trust record or starts a session.
+    pub async fn restore_local(
+        name: &str,
+        chain: &str,
+        protocol: &str,
+        previous_key: &[u8],
+        approvals: Vec<u8>,
+        signal: JsValue,
+    ) -> Result<Self, JsError> {
+        let previous = endpoint(previous_key)?;
+        let (keys, remainder) = approvals.as_chunks::<32>();
+        if !remainder.is_empty() || keys.len() > 256 {
+            return Err(JsError::new("invalid backup ACL"));
+        }
+        let validation = ChainPeer::new(uuid(chain)?, protocol, EndpointKey::generate()?)?;
+        validation.validate_peer_key(previous)?;
+        let mut unique = BTreeSet::new();
+        for &key in keys {
+            validation.validate_peer_key(key)?;
+            if key == previous || !unique.insert(key) {
+                return Err(JsError::new("invalid backup approval"));
+            }
+        }
+        Self::local(
+            name,
+            chain,
+            protocol,
+            true,
+            Some(Uint8Array::from(approvals.as_slice())),
+            &signal,
+        )
+        .await
+    }
+
+    /// Returns only the public keys in the independently retained local ACL.
+    pub async fn backup_approvals(&self) -> Result<Vec<u8>, JsError> {
+        let trust = self
+            .trust
+            .as_ref()
+            .ok_or_else(|| JsError::new("local trust required"))?;
+        Ok(trust
+            .approvals
+            .lock()
+            .await
+            .iter()
+            .flatten()
+            .copied()
+            .collect())
     }
 
     pub fn public_key(&self) -> Vec<u8> {

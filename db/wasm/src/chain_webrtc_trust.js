@@ -68,7 +68,7 @@ class LocalTrust {
   }
 }
 
-export function connectTrust(name, chain, protocol, create) {
+export function connectTrust(name, chain, protocol, create, approvals, signal) {
   return new Promise((resolve, reject) => {
     // A second live handle would retain stale approvals after a revoke.
     navigator.locks.request(`${database}:${name}`, { ifAvailable: true }, async lock => {
@@ -83,7 +83,8 @@ export function connectTrust(name, chain, protocol, create) {
           const bytes = crypto.getRandomValues(new Uint8Array(32));
           try {
             const seed = await seal(key, scope, 'seed', bytes);
-            const acl = await seal(key, scope, 'acl', new Uint8Array());
+            const acl = await seal(key, scope, 'acl', approvals ?? new Uint8Array());
+            signal?.throwIfAborted();
             record = { key, seed, acl };
             await transaction(db, 'readwrite', records => records.add(record, name));
           } finally { bytes.fill(0); }

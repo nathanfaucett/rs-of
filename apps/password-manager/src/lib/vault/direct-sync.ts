@@ -1,6 +1,6 @@
 import { type Database, type DirectPeer, type HistoryRecord, loadDirectReplica } from "@ofsdk/sql";
 
-const protocol = "of/password-manager/encrypted-vault-sql/1";
+export const vaultChainProtocol = "of/password-manager/encrypted-vault-sql/1";
 const invitationPattern =
   /^of-vault-sync-1:([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}):([0-9a-f]{64})$/;
 const attemptTtl = 32_000;
@@ -15,14 +15,18 @@ export function readInvitation(value: string): Invitation {
   return { chain: match[1], key: match[2] };
 }
 
+export function pairingName(chain: string) {
+  return `password-manager:${chain}`;
+}
+
 export async function createPairing(chain: string = crypto.randomUUID()): Promise<Pairing> {
   const transport = await loadDirectReplica();
-  const name = `password-manager:${chain}`;
+  const name = pairingName(chain);
   const stored = localStorage.getItem(name) === "created";
   const peer = await transport.WebRtcChainPeer[stored ? "open_local" : "create_local"](
     name,
     chain,
-    protocol
+    vaultChainProtocol
   );
   try {
     if (!stored) localStorage.setItem(name, "created");

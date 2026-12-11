@@ -7,6 +7,7 @@ interface Attempt {
 interface DirectPeer {
   free(): void;
   public_key(): Uint8Array;
+  backup_approvals(): Promise<Uint8Array>;
   approve(key: Uint8Array): Promise<void>;
   revoke(key: Uint8Array): Promise<void>;
   register_validated_sql(
@@ -24,6 +25,14 @@ interface DirectModule {
   WebRtcChainPeer: {
     create_local(name: string, chain: string, protocol: string): Promise<DirectPeer>;
     open_local(name: string, chain: string, protocol: string): Promise<DirectPeer>;
+    restore_local(
+      name: string,
+      chain: string,
+      protocol: string,
+      previousKey: Uint8Array,
+      approvals: Uint8Array,
+      signal: AbortSignal
+    ): Promise<DirectPeer>;
   };
   WebRtcChainAttempt: {
     gather(ice: RTCConfiguration, offer?: string): Promise<Attempt>;
