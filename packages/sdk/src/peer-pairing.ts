@@ -95,6 +95,7 @@ export class PeerPairing {
       () => this.#end(options.signal?.aborted ? "canceled" : "incomplete"),
       { once: true }
     );
+    room.onError(() => this.#end("incomplete"));
     room.onMessage((message) => void this.#receive(message));
     room.watch(() => this.#checkPeer());
     if (room.closed.aborted) this.#end("incomplete");

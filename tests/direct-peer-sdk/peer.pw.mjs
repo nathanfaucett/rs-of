@@ -29,6 +29,7 @@ const test = base.extend({
                 sign: async (bytes) =>
                   new Uint8Array(await crypto.subtle.sign("Ed25519", pair.privateKey, bytes)),
               };
+              window.signalingUrl = url;
               window.room = await SignalingRoom.join(url, "12".repeat(32));
               window.api = await import("/packages/sdk/esm/peer-transport.js");
               window.db = await sql.Database.open("bound");
@@ -99,6 +100,55 @@ const test = base.extend({
     }
   },
 });
+test("paced fallback discovers a peer without metadata despite clock skew", async ({ peers }) => {
+  const [a, b] = peers;
+  await b.evaluate(() => room.close());
+  await a.evaluate(async () => {
+    const { SignalingRoom } = await import("/packages/signaling-client/esm/room.js");
+    window.otherRooms = [];
+    for (let i = 0; i < 34; i++) {
+      otherRooms.push(await SignalingRoom.join(signalingUrl, room.roomId));
+    }
+  });
+  const target = await b.evaluate(async () => {
+    const { SignalingRoom } = await import("/packages/signaling-client/esm/room.js");
+    window.room = await SignalingRoom.join(signalingUrl, room.roomId);
+    options.room = room;
+    const now = Date.now;
+    Date.now = () => now() - 4_000;
+    return room.id;
+  });
+  await a.waitForFunction((id) => room.peers.at(-1)?.id === id, target);
+  await attempt(peers);
+  await expect
+    .poll(() => a.evaluate(() => sent.filter((type) => type === "connect").length))
+    .toBeGreaterThan(32);
+  expect(await Promise.all(peers.map((page) => page.evaluate(() => result)))).toEqual([true, true]);
+  expect(await a.evaluate(() => room.closed.aborted)).toBe(false);
+});
+
+test("a departed Room peer reports a generic send error without closing the sender", async ({
+  peers: [a, b],
+}) => {
+  const departed = await b.evaluate(() => {
+    const id = room.id;
+    room.close();
+    return id;
+  });
+  await a.waitForFunction((id) => !room.peers.some((peer) => peer.id === id), departed);
+  const outcome = await a.evaluate(async (id) => {
+    const args = await new Promise((resolve) => {
+      const off = room.onError((...details) => {
+        off();
+        resolve(details);
+      });
+      room.send(id, { body: ["test"] });
+    });
+    return [args, room.closed.aborted];
+  }, departed);
+  expect(outcome).toEqual([[], false]);
+});
+
 test("isolated peers attach selected SQL owners; removal fences the old session", async ({
   peers: pages,
 }) => {

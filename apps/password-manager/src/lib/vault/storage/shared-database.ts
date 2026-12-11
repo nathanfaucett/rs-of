@@ -1,4 +1,5 @@
 import { type Client, Database } from "@ofsdk/sql";
+import { recordPristineVault } from "$lib/devices/device-config";
 import {
   VAULT_DATABASE_NAME,
   VAULT_SCHEMA,
@@ -7,9 +8,24 @@ import {
 
 export const SHARED_DB_NAME = VAULT_DATABASE_NAME;
 
+let provenance: Promise<void> | undefined;
+
+function recordProvenance(database: Database) {
+  provenance ??= (async () => {
+    if ((await database.initialRestoreIsEligible()) && !(await database.initialRestoreTag())) {
+      await recordPristineVault();
+    }
+  })().catch(() => {
+    // Local use and Storage do not require direct-sync provenance.
+    provenance = undefined;
+  });
+  return provenance;
+}
+
 export async function openSharedDatabase(): Promise<Database> {
   const database = await Database.open(SHARED_DB_NAME);
   try {
+    await recordProvenance(database);
     if (await database.matchesSchema(VAULT_SCHEMA)) {
       await validateVaultAccountKeyEnvelopes(database);
     }

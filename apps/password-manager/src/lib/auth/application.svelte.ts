@@ -9,7 +9,13 @@ import {
 import { SignalingRoom } from "@ofsdk/signaling-client";
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
-import { getDeviceConfig, type VaultSyncMode } from "$lib/devices/device-config";
+import {
+  claimVaultSyncMode,
+  type DeviceSettings,
+  getDeviceConfig,
+  readVaultSyncMode,
+  type VaultSyncMode,
+} from "$lib/devices/device-config";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { openSharedDatabase } from "$lib/vault/storage/shared-database";
 import { validateVaultDatabase, vaultHistoryRecords } from "$lib/vault/storage/vault-format";
@@ -130,11 +136,11 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
   status = "connecting";
   let database: Database | undefined;
   try {
-    const local = await loadSyncMode();
+    await loadSyncMode();
     if (connection !== current || mode?.kind === "direct") return;
     database = await openSharedDatabase();
     if (connection === current) {
-      mode = await local.claimVaultSyncMode({ kind: "storage" });
+      mode = await claimVaultSyncMode({ kind: "storage" });
     }
     if (connection !== current || mode?.kind !== "storage") {
       database.close();
@@ -153,10 +159,18 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
   }
 }
 
-function loadSyncMode() {
+async function loadSyncMode() {
+  mode = await readVaultSyncMode();
+  if (mode?.kind === "direct")
+    void loadDirectSettings().catch(() => {
+      directStatus = "error";
+    });
+  return mode;
+}
+
+function loadDirectSettings() {
   deviceStartup ??= getDeviceConfig()
     .then((config) => {
-      mode = config.vaultSyncMode;
       config.watchSettings(({ roomId, signalingUrl }) => {
         if (direct?.url === signalingUrl && direct.scope.store === roomId) return;
         direct?.stop.abort();
@@ -171,6 +185,23 @@ function loadSyncMode() {
       throw cause;
     });
   return deviceStartup;
+}
+
+async function joinDeviceRoom(
+  config: DeviceConfig,
+  { roomId, signalingUrl }: DeviceSettings,
+  signal: AbortSignal
+) {
+  if ((await readVaultSyncMode())?.kind === "direct") {
+    if (mode?.kind !== "direct") await loadSyncMode();
+    return loadDirectSettings().then(() => {
+      if (!direct || direct.scope.store !== roomId || direct.url !== signalingUrl) {
+        throw new Error("Direct Room is unavailable");
+      }
+      return joinDirect(direct);
+    });
+  }
+  return SignalingRoom.join(signalingUrl, roomId, { publicKey: config.identity.publicKey }, signal);
 }
 
 function startDirect(config: DeviceConfig, roomId: string, url: string) {
@@ -313,13 +344,15 @@ async function syncDirect(key: string) {
 }
 
 async function allowDirect(roomId: string) {
-  const config = await loadSyncMode();
+  await getDeviceConfig();
   if (authenticated) throw new Error("Direct vault sync is not available while signed in.");
-  mode = await config.claimVaultSyncMode({ kind: "direct", roomId });
+  const database = await openSharedDatabase();
+  database.close();
+  mode = await claimVaultSyncMode({ kind: "direct", roomId });
   if (mode.kind !== "direct" || mode.roomId !== roomId) {
     throw new Error("This vault database already uses another sync scope.");
   }
-  if (!direct) startDirect(config, roomId, config.settings.signalingUrl);
+  await loadDirectSettings();
 }
 
 function showAuthError(cause: unknown, fallback: string) {
@@ -380,6 +413,7 @@ export const application = {
     return requesting;
   },
   allowDirect,
+  joinDeviceRoom,
   syncDirect,
   restore,
   async signin() {
@@ -388,7 +422,7 @@ export const application = {
     error = null;
     setupUrl = null;
     try {
-      await (await getSdk()).signin();
+      if ((await loadSyncMode())?.kind !== "direct") await (await getSdk()).signin();
     } catch (cause) {
       showAuthError(cause, "Could not start sign-in.");
     }

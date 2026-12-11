@@ -14,6 +14,7 @@ test("validated direct publication survives loss of its receipt and reopen", asy
       const abort = new AbortController();
       const pipes = [new TransformStream<Uint8Array>(), new TransformStream<Uint8Array>()];
       let publishing = false;
+      let finishing = false;
       let pinned = false;
       const results = await Promise.allSettled(
         [a, b].map(async (db, i) => {
@@ -34,6 +35,10 @@ test("validated direct publication survives loss of its receipt and reopen", asy
                   pinned = true;
                   await sql(b, "INSERT INTO items VALUES ('later','concurrent')");
                 }
+                if (!i && text === '["done"]') finishing = true;
+                if (!i && mode === "other-peer" && text.startsWith('["resolve",')) {
+                  throw Error("Another destination must not resolve B’s publication");
+                }
                 if (!i && text.startsWith('["publish",')) publishing = true;
                 if (i && publishing && mode === "drop" && text === '["ok"]')
                   throw Error("lost receipt");
@@ -44,12 +49,13 @@ test("validated direct publication survives loss of its receipt and reopen", asy
               async receive() {
                 const { value } = await reader.read();
                 if (!value) throw Error("closed");
+                if (!i && finishing && mode === "close-after-ack") abort.abort();
                 return value;
               },
             },
             {
               scope: i && mode === "mismatch" ? "wrong" : "slot",
-              peerKey: i ? "A" : "B",
+              peerKey: i ? "A" : mode === "other-peer" ? "C" : "B",
               records,
               async validate(stage) {
                 if (i && mode === "stale")
@@ -88,7 +94,13 @@ test("validated direct publication survives loss of its receipt and reopen", asy
       b.close();
       a = await Database.open("direct-a");
       b = await Database.open("direct-b");
-      const retry = await run();
+      const other = await Database.open("direct-c");
+      const savedB = b;
+      b = other;
+      const thirdPeer = await run("other-peer");
+      b.close();
+      b = savedB;
+      const retry = await run("close-after-ack");
       return {
         mismatch: mismatch.every((x) => x !== "ok"),
         denied: denied.every((x) => x !== "ok"),
@@ -98,6 +110,7 @@ test("validated direct publication survives loss of its receipt and reopen", asy
         stale: stale.every((x) => x !== "ok"),
         afterRace,
         lost: lost.every((x) => x !== "ok"),
+        thirdPeer,
         retry,
         resolved,
         count: (await sql(a, "SELECT id FROM items"))[0].rows.length,
@@ -114,6 +127,7 @@ test("validated direct publication survives loss of its receipt and reopen", asy
     untouched: true,
     restore: ["ok", "ok"],
     lost: true,
+    thirdPeer: ["ok", "ok"],
     retry: ["ok", "ok"],
     resolved: true,
     count: 5,

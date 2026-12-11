@@ -46,6 +46,7 @@ export class SignalingRoom {
   readonly #roster = new Map<string, RoomPeer>();
   readonly #watchers = new Set<() => void>();
   readonly #messages = new Set<(message: RoomMessage) => void>();
+  readonly #errors = new Set<() => void>();
   #id = "";
 
   static async join(
@@ -140,6 +141,13 @@ export class SignalingRoom {
     return () => this.#messages.delete(listener);
   }
 
+  /** Observe generic Room errors. Events do not identify or acknowledge individual sends. */
+  onError(listener: () => void): () => void {
+    if (!this.closed.aborted) this.#errors.add(listener);
+    return () => this.#errors.delete(listener);
+  }
+
+  /** Queue a send locally. This does not confirm delivery. */
   send(to: string, payload: unknown): void {
     if (this.closed.aborted || this.#socket.readyState !== WebSocket.OPEN) {
       throw new Error("Room is disconnected");
@@ -160,11 +168,12 @@ export class SignalingRoom {
     const watchers = [...this.#watchers];
     this.#watchers.clear();
     this.#messages.clear();
+    this.#errors.clear();
     for (const watcher of watchers) watcher();
   }
 
   #receive(message: Metadata): void {
-    const { type, id, from, payload, peer: entry } = message;
+    const { type, id, from, payload, code, peer: entry } = message;
     switch (type) {
       case "peer_joined": {
         const peer = roomPeer(entry);
@@ -181,6 +190,14 @@ export class SignalingRoom {
         }
         return;
       }
+      case "error":
+        if (
+          typeof code === "string" &&
+          ["invalid_message", "payload_too_large", "unavailable", "rate_limit"].includes(code)
+        ) {
+          for (const listener of this.#errors) listener();
+        }
+        return;
       default:
         return;
     }

@@ -3,7 +3,10 @@ import { isPeerKey } from "./peer-identity.js";
 /** A local ACL. The caller loads and persists keys outside any synchronized store. */
 export class PeerApprovals {
   readonly #localKey: string;
-  readonly #persist: (keys: readonly string[]) => void | Promise<void>;
+  readonly #persist: (
+    keys: readonly string[],
+    change: { key: string; approved: boolean }
+  ) => void | Promise<void>;
   readonly #denied = new Map<string, symbol>();
   readonly #signals = new Map<string, AbortController>();
   readonly #watchers = new Set<(keys: readonly string[]) => void>();
@@ -13,7 +16,10 @@ export class PeerApprovals {
   constructor(
     localKey: string,
     keys: Iterable<string> = [],
-    persist: (keys: readonly string[]) => void | Promise<void> = () => {}
+    persist: (
+      keys: readonly string[],
+      change: { key: string; approved: boolean }
+    ) => void | Promise<void> = () => {}
   ) {
     if (!isPeerKey(localKey)) throw new Error("Invalid Peer key");
     this.#localKey = localKey;
@@ -49,30 +55,36 @@ export class PeerApprovals {
     await this.#queue(async () => {
       if (this.#approved(key)) return;
       const next = new Set(this.#saved).add(key);
-      await this.#save(next, "Could not save Peer approval");
+      await this.#save(next, { key, approved: true }, "Could not save Peer approval");
       if (this.#denied.get(key) === denial) this.#denied.delete(key);
       if (this.#approved(key)) this.#publish();
     });
   }
 
   async remove(key: string): Promise<void> {
-    this.#validate(key);
-    const approved = this.#approved(key);
-    const denial = Symbol();
-    this.#denied.set(key, denial);
-    const controller = this.#signals.get(key);
-    this.#signals.delete(key);
-    const removal = this.#queue(async () => {
-      if (this.#saved.has(key)) {
-        const next = new Set(this.#saved);
-        next.delete(key);
-        await this.#save(next, "Peer removal is not durable; retry removal");
-      }
+    this.invalidate(key);
+    const denial = this.#denied.get(key);
+    await this.#queue(async () => {
+      const next = new Set(this.#saved);
+      next.delete(key);
+      await this.#save(
+        next,
+        { key, approved: false },
+        "Peer removal is not durable; retry removal"
+      );
       if (this.#denied.get(key) === denial) this.#denied.delete(key);
     });
+  }
+
+  /** Stop using an approval revoked by another local runtime, without writing the ACL. */
+  invalidate(key: string): void {
+    this.#validate(key);
+    const approved = this.#approved(key);
+    this.#denied.set(key, Symbol());
+    const controller = this.#signals.get(key);
+    this.#signals.delete(key);
     controller?.abort(new Error("Peer approval was removed"));
     if (approved) this.#publish();
-    await removal;
   }
 
   #approved(key: string): boolean {
@@ -83,9 +95,13 @@ export class PeerApprovals {
     if (!isPeerKey(key) || key === this.#localKey) throw new Error("Invalid Peer key");
   }
 
-  async #save(keys: Set<string>, failure: string): Promise<void> {
+  async #save(
+    keys: Set<string>,
+    change: { key: string; approved: boolean },
+    failure: string
+  ): Promise<void> {
     try {
-      await this.#persist(Object.freeze([...keys]));
+      await this.#persist(Object.freeze([...keys]), change);
     } catch {
       throw new Error(failure);
     }

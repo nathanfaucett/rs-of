@@ -69,10 +69,10 @@ export async function directReplica(
     if (bytes.length > 4096) throw invalid();
     return send(bytes);
   }
-  async function read(): Promise<unknown[]> {
-    const frame = await receive();
-    if (frame.length > 4096) throw invalid();
-    const parts: unknown = JSON.parse(decoder.decode(frame));
+  async function read(frame = receive()): Promise<unknown[]> {
+    const bytes = await frame;
+    if (bytes.length > 4096) throw invalid();
+    const parts: unknown = JSON.parse(decoder.decode(bytes));
     if (!Array.isArray(parts)) throw invalid();
     return parts;
   }
@@ -116,13 +116,15 @@ export async function directReplica(
         },
         {
           ...options,
-          scope: JSON.stringify([route, options.scope]),
+          scope: JSON.stringify([route, options.scope, options.peerKey]),
           login: options.peerKey,
           established: undefined,
         }
       );
-      await control("done");
-      await result();
+      check();
+      // Once delivered, the terminal acknowledgment needs no further I/O or apply checks.
+      const [, [ack, ...extra]] = await Promise.all([control("done"), read(connection.receive())]);
+      if (ack !== "ok" || extra.length) throw invalid();
       connection.close();
     } else if (connection.role === "responder") {
       const [protocol, scope] = await read();

@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 
-const server = "ws://127.0.0.1:4182/v1/ws";
+const { DEVICES_SIGNAL_PORT = "4182" } = process.env;
+const server = `ws://127.0.0.1:${DEVICES_SIGNAL_PORT}/v1/ws`;
 const confirm = (page: Page) => page.getByRole("button", { name: "Confirm device" });
 const reject = (page: Page) => page.getByRole("button", { name: "Reject device" });
 const empty = (page: Page) => page.getByText("No approved devices");
@@ -100,7 +101,9 @@ devices(
     await expect(empty(second)).toBeVisible();
     await confirm(second).click();
     await expect(first.getByText("Pairing complete")).toBeVisible();
-    await expect(second.getByText("Device approved. Confirmation sent.")).toBeVisible();
+    await expect(
+      second.getByText("Device approved on this device. Delivery not confirmed.")
+    ).toBeVisible();
     await expect.poll(() => [...socketsA, ...socketsB].every(({ closed }) => closed)).toBe(true);
     expect(socketsA[0]?.sent).toEqual(["accept"]);
     expect(socketsB[0]?.sent).toEqual(["request", "finish"]);
@@ -119,7 +122,26 @@ devices(
     await first.goto("/settings");
     expect(await key(first)).toBe(aKey);
     await expect(first.getByText("Second browser", { exact: true })).toBeVisible();
+    const localTab = await first.context().newPage();
+    await localTab.goto("/settings");
+    await expect(localTab.getByText("Second browser", { exact: true })).toBeVisible();
+    await first.evaluate(() => {
+      const transaction = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (...args: Parameters<typeof transaction>) {
+        const tx = transaction.apply(this, args);
+        if (this.name === "password-manager-devices" && tx.mode === "readwrite") {
+          IDBDatabase.prototype.transaction = transaction;
+          queueMicrotask(() => tx.abort());
+        }
+        return tx;
+      };
+    });
     await first.getByRole("button", { name: "Remove device" }).click();
+    await expect(empty(localTab)).toBeVisible();
+    await expect(first.getByText(/Device is blocked here/i)).toBeVisible();
+    await first.getByRole("button", { name: "Retry removal" }).click();
+    await expect(first.getByText(/Device is blocked here/i)).toBeHidden();
+    await localTab.close();
     await first.reload();
     await expect(empty(first)).toBeVisible();
   }
@@ -329,6 +351,7 @@ devices(
       .getByRole("button", { name: "Lock vault" })
       .click();
     await expect(first.getByRole("button", { name: "Encrypted vault", exact: true })).toBeVisible();
+    const roomSockets = [observeRooms(first), observeRooms(second)];
     await settings(first);
     await settings(second);
     await request(first, second, await invite(first));
@@ -345,6 +368,13 @@ devices(
       await page.getByRole("button", { name: "Allow direct vault sync" }).click();
       await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
     }
+    await expect
+      .poll(() =>
+        roomSockets.map(
+          (sockets) => sockets.filter((socket) => socket.joined && !socket.closed).length
+        )
+      )
+      .toEqual([1, 1]);
     await expect(second.getByRole("button", { name: "Lock vault" })).toBeHidden();
     await second.getByRole("button", { name: "Sync vault" }).click();
     await expect(second.getByText("Direct vault sync complete")).toBeVisible({ timeout: 40_000 });
@@ -411,8 +441,61 @@ devices(
     await first.reload();
     await expect(first.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
     await expect(first.getByRole("button", { name: "Select Room" })).toBeDisabled();
+    await first.addInitScript(() => {
+      const exportKey = SubtleCrypto.prototype.exportKey;
+      SubtleCrypto.prototype.exportKey = function (
+        this: SubtleCrypto,
+        format: KeyFormat,
+        key: CryptoKey
+      ) {
+        if (key.algorithm.name === "Ed25519") return Promise.reject(new Error("Key unavailable"));
+        return Reflect.apply(exportKey, this, [format, key]);
+      } as typeof exportKey;
+    });
     await first.goto("/login");
     await expect(first.getByRole("link", { name: "Open Device settings" })).toBeVisible();
     await expect(first.getByRole("button", { name: "Sign in with IdP" })).toBeHidden();
+  }
+);
+
+devices(
+  "a retained vault without provenance stays local and cannot bind to a Room",
+  async ({ first }) => {
+    await first.goto("/");
+    await first.getByRole("button", { name: "Create new vault" }).click();
+    await first.getByLabel("Vault name").fill("Retained vault");
+    await first.getByLabel("Master password", { exact: true }).fill("retained vault password");
+    await first.getByLabel("Confirm password").fill("retained vault password");
+    await first.getByRole("button", { name: "Create vault", exact: true }).click();
+    await expect(first.getByRole("button", { name: "New item" })).toBeVisible();
+    // Model a pre-feature profile: retain SQL history but omit the new provenance record.
+    await first.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open("password-manager-devices", 1);
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            const tx = db.transaction("local", "readwrite");
+            tx.objectStore("local").delete("vaultKnownPristine");
+            tx.oncomplete = () => {
+              db.close();
+              resolve();
+            };
+            tx.onabort = () => {
+              db.close();
+              reject(tx.error);
+            };
+          };
+        })
+    );
+    await settings(first);
+    await first.getByRole("button", { name: "Generate Room phrase" }).click();
+    await first.getByRole("button", { name: "Select Room" }).click();
+    await first.getByRole("button", { name: "Allow direct vault sync" }).click();
+    await expect(first.getByText(/This vault has unknown sync history/)).toBeVisible();
+    await openVault(first, "retained vault password");
+    await first.goto("/");
+    await expect(first.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
   }
 );

@@ -1,6 +1,5 @@
 <script lang="ts">
 import { type ApprovedPeer, createRoomPhrase, deriveRoomId, type PairingInvitation, type PairingState, PeerPairing, pairingFragment, watchApprovedPeers } from "@ofsdk/sdk";
-import { SignalingRoom } from "@ofsdk/signaling-client";
 import { Alert, Button } from "@ofsdk/ui";
 import QrScanner from "qr-scanner";
 import QRCode from "qrcode";
@@ -32,7 +31,6 @@ let starting = $state(false);
 let saving = $state(false);
 let cameraOpen = $state(false);
 let unwatchSettings: (() => void) | undefined;
-let stopPresence: (() => void) | undefined;
 let invitePending: PairingInvitation | undefined;
 let attempt: AbortController | undefined;
 const lifetime = new AbortController();
@@ -58,7 +56,6 @@ onMount(() => {
     lifetime.abort();
     attempt?.abort();
     unwatchSettings?.();
-    stopPresence?.();
   };
 });
 
@@ -70,15 +67,22 @@ async function initialize() {
     url = loaded.settings.signalingUrl;
     unwatchSettings = loaded.watchSettings((next) => {
       settings = next;
-      observePresence(loaded, next);
     });
     if (invitePending && url) await acceptPending();
     else if (invitePending) status = "Save the signaling URL used by the inviting device to continue.";
   } catch { error = "Could not load local device settings"; }
 }
 
+$effect(() => {
+  const local = config;
+  const selected = settings;
+  // Switch from preview presence to the coordinator's Room after consent.
+  const mode = application.syncMode;
+  if (!local || (mode?.kind === "direct" && mode.roomId !== selected.roomId)) return;
+  return observePresence(local, selected);
+});
+
 function observePresence(local: NonNullable<typeof config>, { roomId, signalingUrl }: DeviceSettings) {
-  stopPresence?.();
   const controller = new AbortController();
   const publish = (entries: readonly ApprovedPeer[]) => {
     peers = entries;
@@ -86,14 +90,14 @@ function observePresence(local: NonNullable<typeof config>, { roomId, signalingU
   };
   let unwatch = watchApprovedPeers(local.approvals, undefined, publish);
   if (roomId && signalingUrl) {
-    void SignalingRoom.join(signalingUrl, roomId, { publicKey: local.identity.publicKey }, controller.signal)
+    void application.joinDeviceRoom(local, { roomId, signalingUrl }, controller.signal)
       .then((room) => {
         if (controller.signal.aborted) return;
         unwatch();
         unwatch = watchApprovedPeers(local.approvals, room, publish);
       }).catch(() => {});
   }
-  stopPresence = () => { unwatch(); controller.abort(); };
+  return () => { unwatch(); controller.abort(); };
 }
 
 function settingsUrl() {
@@ -173,7 +177,7 @@ async function start(invitation?: PairingInvitation) {
         case "review": link = ""; qr = ""; status = ""; return;
         case "confirming": status = "Saving confirmation"; return;
         case "waiting-for-confirmation": status = "Waiting for the other device to confirm"; return;
-        case "confirmed": status = "Device approved. Confirmation sent."; break;
+        case "confirmed": status = "Device approved on this device. Delivery not confirmed."; break;
         case "complete": status = "Pairing complete"; break;
         case "expired": status = "Pairing expired. Create a new invitation."; break;
         case "incomplete": status = "Pairing incomplete. Create a new invitation."; break;
@@ -259,7 +263,7 @@ async function remove(key: string) {
   saving = true;
   error = "";
   try {
-    await local.approvals.remove(key);
+    await local.removeDevice(key);
     failedRemoval = "";
   } catch { failedRemoval = key; error = "Device is blocked here. Retry removal to save it."; }
   finally { saving = false; }

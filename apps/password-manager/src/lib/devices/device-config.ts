@@ -60,33 +60,119 @@ async function loadIdentity(db: IDBDatabase): Promise<PeerIdentity> {
   });
 }
 
+let metadata: Promise<IDBDatabase> | undefined;
+
+function database() {
+  metadata ??= openDatabase().catch((error) => {
+    metadata = undefined;
+    throw error;
+  });
+  return metadata;
+}
+
+function parseMode(value: unknown): VaultSyncMode | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === "object" && value !== null && "kind" in value) {
+    if (value.kind === "storage") return { kind: "storage" };
+    if (
+      value.kind === "direct" &&
+      "roomId" in value &&
+      typeof value.roomId === "string" &&
+      /^[0-9a-f]{64}$/.test(value.roomId)
+    ) {
+      return { kind: "direct", roomId: value.roomId };
+    }
+  }
+  throw new Error("Could not read vault sync mode.");
+}
+
+export async function readVaultSyncMode(): Promise<VaultSyncMode | undefined> {
+  const db = await database();
+  return parseMode(await read(db.transaction("local").objectStore("local"), "vaultSyncMode"));
+}
+
+export async function recordPristineVault(): Promise<void> {
+  const db = await database();
+  const tx = db.transaction("local", "readwrite");
+  const done = committed(tx);
+  tx.objectStore("local").put(true, "vaultKnownPristine");
+  await done;
+}
+
+export async function claimVaultSyncMode(mode: VaultSyncMode): Promise<VaultSyncMode> {
+  const db = await database();
+  const tx = db.transaction("local", "readwrite");
+  const done = committed(tx);
+  const store = tx.objectStore("local");
+  const saved = store.get("vaultSyncMode");
+  const pristine = store.get("vaultKnownPristine");
+  const settings = store.get("settings");
+  let selected: VaultSyncMode | undefined;
+  let failure = "Select a Room and save the signaling URL first.";
+  settings.onsuccess = () => {
+    try {
+      selected = parseMode(saved.result);
+    } catch {
+      failure = "Could not read vault sync mode.";
+      return;
+    }
+    if (selected) return;
+    const current = settings.result as DeviceSettings | undefined;
+    if (mode.kind === "direct") {
+      if (pristine.result !== true) {
+        failure =
+          "This vault has unknown sync history. Back it up and import it in a new browser profile to use direct sync.";
+        return;
+      }
+      if (current?.roomId !== mode.roomId || !current.signalingUrl) return;
+    }
+    selected = mode;
+    store.add(mode, "vaultSyncMode");
+  };
+  await done;
+  if (!selected) throw new Error(failure);
+  return Object.freeze(selected);
+}
+
 class DeviceConfig {
   readonly approvals: PeerApprovals;
   readonly identity: PeerIdentity;
   readonly #db: IDBDatabase;
+  readonly #revocations: BroadcastChannel;
   readonly #watchers = new Set<(settings: DeviceSettings) => void>();
   #settings: DeviceSettings;
-  #vaultSyncMode?: VaultSyncMode;
 
   static async open() {
-    const db = await openDatabase();
+    const db = await database();
+    const revocations = new BroadcastChannel("password-manager-device-revocations");
+    const pending = new Set<string>();
+    let config: DeviceConfig | undefined;
+    revocations.onmessage = ({ data }) => {
+      if (typeof data !== "string" || !/^[0-9a-f]{64}$/.test(data)) return;
+      if (!config) pending.add(data);
+      else if (data !== config.identity.publicKey) config.approvals.invalidate(data);
+    };
     try {
       const identity = await loadIdentity(db);
       const store = db.transaction("local").objectStore("local");
-      const [keys, settings, mode] = await Promise.all([
+      const [keys, settings] = await Promise.all([
         read<string[]>(store, "approvals"),
         read<DeviceSettings>(store, "settings"),
-        read<VaultSyncMode>(store, "vaultSyncMode"),
       ]);
-      return new DeviceConfig(
+      config = new DeviceConfig(
         db,
         identity,
         keys ?? [],
         settings ?? { roomId: "", signalingUrl: "" },
-        mode
+        revocations
       );
+      for (const key of pending) {
+        if (key !== identity.publicKey) config.approvals.invalidate(key);
+      }
+      pending.clear();
+      return config;
     } catch (error) {
-      db.close();
+      revocations.close();
       throw error;
     }
   }
@@ -96,29 +182,32 @@ class DeviceConfig {
     identity: PeerIdentity,
     keys: readonly string[],
     settings: DeviceSettings,
-    mode?: VaultSyncMode
+    revocations: BroadcastChannel
   ) {
     this.#db = db;
+    this.#revocations = revocations;
     this.identity = identity;
     this.#settings = Object.freeze(settings);
-    this.#vaultSyncMode = mode && Object.freeze(mode);
-    this.approvals = new PeerApprovals(identity.publicKey, keys, async (next) => {
-      const added = next.filter((key) => !keys.includes(key));
-      const removed = new Set(keys.filter((key) => !next.includes(key)));
+    this.approvals = new PeerApprovals(identity.publicKey, keys, async (_, { key, approved }) => {
       const tx = db.transaction("local", "readwrite");
       const done = committed(tx);
       const store = tx.objectStore("local");
       const request = store.get("approvals");
       request.onsuccess = () => {
-        const saved = (request.result as string[] | undefined) ?? [];
-        store.put(
-          [...new Set([...saved.filter((key) => !removed.has(key)), ...added])],
-          "approvals"
-        );
+        const saved = new Set((request.result as string[] | undefined) ?? []);
+        if (approved) saved.add(key);
+        else saved.delete(key);
+        store.put([...saved], "approvals");
       };
       await done;
-      keys = next;
     });
+  }
+
+  async removeDevice(key: string): Promise<void> {
+    const removed = this.approvals.remove(key);
+    // Live tabs must stop using the key even if the write fails.
+    this.#revocations.postMessage(key);
+    await removed;
   }
 
   get settings(): DeviceSettings {
@@ -129,34 +218,6 @@ class DeviceConfig {
     this.#watchers.add(listener);
     listener(this.#settings);
     return () => this.#watchers.delete(listener);
-  }
-
-  get vaultSyncMode(): VaultSyncMode | undefined {
-    return this.#vaultSyncMode;
-  }
-
-  async claimVaultSyncMode(mode: VaultSyncMode): Promise<VaultSyncMode> {
-    const tx = this.#db.transaction("local", "readwrite");
-    const done = committed(tx);
-    const store = tx.objectStore("local");
-    const saved = store.get("vaultSyncMode");
-    const settings = store.get("settings");
-    let selected: VaultSyncMode | undefined;
-    settings.onsuccess = () => {
-      selected = saved.result as VaultSyncMode | undefined;
-      const current = settings.result as DeviceSettings | undefined;
-      if (
-        !selected &&
-        (mode.kind === "storage" || (current?.roomId === mode.roomId && current.signalingUrl))
-      ) {
-        selected = mode;
-        store.add(mode, "vaultSyncMode");
-      }
-    };
-    await done;
-    if (!selected) throw new Error("Select a Room and save the signaling URL first.");
-    this.#vaultSyncMode = Object.freeze(selected);
-    return this.#vaultSyncMode;
   }
 
   async saveSettings(settings: DeviceSettings): Promise<void> {

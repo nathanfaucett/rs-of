@@ -16,6 +16,10 @@ const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)
 const nonce = () => crypto.randomUUID();
 const busy = new WeakSet<AbortSignal>();
 const TTL = 30_000;
+const CLOCK_SKEW = 5_000;
+// Share the discovery budget across attempts on one socket. Leave room for setup messages.
+const PROBE_INTERVAL = 80;
+const nextProbe = new WeakMap<SignalingRoom, number>();
 function fingerprint(desc: RTCSessionDescription | null) {
   const prints = new Set(
     desc?.sdp.match(/^a=fingerprint:sha-256 [0-9a-f:]+\r?$/gim)?.map((s) => s.trim().toLowerCase())
@@ -55,6 +59,7 @@ async function connect(
   return new Promise((resolve, reject) => {
     let request: string = nonce(),
       expires = Date.now() + TTL,
+      deadline = performance.now() + TTL,
       challenge = "",
       remote = "",
       state = opening ? "request" : "listen";
@@ -66,7 +71,7 @@ async function connect(
     const transcript = (from: string, to: string, fromId: string, toId: string, body: unknown) =>
       bytes(["of/direct-peer/v1", room.roomId, binding, from, to, fromId, toId, body]);
     const fresh = () => {
-      if (closed.aborted || Date.now() >= expires) throw Error();
+      if (closed.aborted || performance.now() >= deadline) throw Error();
     };
     async function send(to: string, type: string, data = "") {
       fresh();
@@ -191,8 +196,6 @@ async function connect(
           typeof id !== "string" ||
           id.length !== 36 ||
           !Number.isSafeInteger(until) ||
-          until <= Date.now() ||
-          until > Date.now() + TTL ||
           typeof cookie !== "string" ||
           typeof data !== "string"
         )
@@ -203,14 +206,18 @@ async function connect(
             transcript(peer, local, from, room.id, body),
             payload.signature
           )) ||
-          closed.aborted ||
-          Date.now() >= until
+          closed.aborted
         )
           return;
-        if (type === "connect" && state === "request" && local < peer && !collisions.has(from)) {
-          collisions.add(from);
-          await send(from, "connect");
-          return;
+        if (type === "connect") {
+          const remaining = until - Date.now();
+          if (remaining <= -CLOCK_SKEW || remaining > TTL + CLOCK_SKEW || cookie || data) return;
+          if (state === "request" && local < peer && !collisions.has(from)) {
+            collisions.add(from);
+            retry.add(from);
+            discover();
+            return;
+          }
         }
         if (
           type === "connect" &&
@@ -221,8 +228,10 @@ async function connect(
           opening = false;
           request = id;
           expires = until;
+          const remaining = Math.min(TTL, until - Date.now() + CLOCK_SKEW);
+          deadline = performance.now() + remaining;
           clearTimeout(timer);
-          timer = setTimeout(close, until - Date.now());
+          timer = setTimeout(close, remaining);
           // A replayed request alone cannot create RTC: the offer must echo this challenge.
           challenge = nonce();
           remote = from;
@@ -231,6 +240,7 @@ async function connect(
           return;
         }
         if (id !== request || until !== expires || (remote && remote !== from)) return;
+        fresh();
         if (type === "accept" && state === "request" && cookie.length === 36 && data === "") {
           challenge = cookie;
           remote = from;
@@ -254,18 +264,33 @@ async function connect(
       })().catch(close);
     });
     const collisions = new Set<string>();
+    const retry = new Set<string>();
     const tried = new Set<string>();
+    let probe: ReturnType<typeof setTimeout> | undefined;
     const discover = () => {
-      if (state !== "request") return;
-      for (const p of room.peers) {
-        if (tried.has(p.id)) continue;
-        tried.add(p.id);
-        void send(p.id, "connect").catch(close);
+      if (state !== "request" || closed.aborted || probe !== undefined) return;
+      const peers = room.peers.filter(({ id }) => !tried.has(id));
+      const target =
+        retry.values().next().value ??
+        (peers.find(({ metadata: { publicKey } }) => publicKey === peer) ?? peers[0])?.id;
+      if (!target) return;
+      const wait = (nextProbe.get(room) ?? 0) - performance.now();
+      if (wait > 0) {
+        probe = setTimeout(() => {
+          probe = undefined;
+          discover();
+        }, wait);
+        return;
       }
+      nextProbe.set(room, performance.now() + PROBE_INTERVAL);
+      retry.delete(target);
+      tried.add(target);
+      void send(target, "connect").then(discover).catch(close);
     };
     const unwatch = room.watch(discover);
     function cleanup() {
       clearTimeout(timer);
+      clearTimeout(probe);
       off();
       unwatch();
       room.closed.removeEventListener("abort", close);
