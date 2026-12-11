@@ -6,6 +6,12 @@ import {
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
 import { LoggerStore, loggerHistoryRecords, validateLoggerDatabase } from "$lib/store/logger";
+import {
+  attachFileSystemSync,
+  detachFileSystemSync,
+  type FileSystemSyncStatus,
+  fileSystemSyncStatus,
+} from "$lib/sync/file-system";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
 type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
@@ -64,6 +70,9 @@ function getSdk() {
             .catch((cause: unknown) => {
               console.error("Could not detach Logger synchronization", cause);
             });
+          void detachFileSystemSync().catch((cause: unknown) => {
+            console.error("Could not detach Logger File System synchronization", cause);
+          });
         }
         if (authenticated) {
           const next: Connection = { generation: session.generation };
@@ -95,6 +104,8 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
       records: loggerHistoryRecords,
       validate: validateLoggerDatabase,
     });
+    const subject = sdk.session.identity?.subject;
+    if (subject) void attachFileSystemSync(sdk, subject);
   } catch {
     if (connection === current) status = "error";
     if (current.store === store) current.store = undefined;
@@ -138,6 +149,9 @@ export const application = {
   },
   get syncStatus() {
     return status;
+  },
+  get fileSystemSyncStatus(): FileSystemSyncStatus {
+    return fileSystemSyncStatus();
   },
   get error() {
     return error;

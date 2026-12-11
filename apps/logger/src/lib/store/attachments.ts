@@ -13,6 +13,7 @@ import {
   attachmentsDir,
   attachmentsRoot,
 } from "$lib/domain/attachment";
+import { loadPeerIdentity } from "$lib/sync/peer-identity";
 
 /** Bounded web-friendly import: max edge in pixels. */
 export const maxImageEdge = 2048;
@@ -29,7 +30,10 @@ let fileSystem: FileSystem | undefined;
 
 /** Open (once) the persistent offline-first File System for image content. */
 export async function openAttachmentsFileSystem(): Promise<FileSystem> {
-  fileSystem ??= await FileSystem.open(attachmentsRoot);
+  if (!fileSystem) {
+    const { publicKey } = await loadPeerIdentity();
+    fileSystem = await FileSystem.open(attachmentsRoot, { peerId: publicKey });
+  }
   try {
     await fileSystem.createDir(attachmentsDir);
   } catch {

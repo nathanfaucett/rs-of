@@ -1,15 +1,6 @@
-import type {
-  Database,
-  HistoryRecord,
-  SqlPublication,
-  SqlReplicaPeer,
-} from "@ofsdk/sql";
+import type { Database, HistoryRecord, SqlPublication, SqlReplicaPeer } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
-import {
-  type AttachOptions,
-  SyncClient,
-  SyncError,
-} from "@ofsdk/storage-sync-client";
+import { type AttachOptions, SyncClient, SyncError } from "@ofsdk/storage-sync-client";
 
 export type SqlNamedSyncStatus =
   | { status: "connecting" | "idle" | "syncing" | "synced" }
@@ -20,15 +11,12 @@ export function storageSqlPeer(
   url: string,
   name: string,
   signal: AbortSignal,
-  active: () => boolean,
+  active: () => boolean
 ): SqlReplicaPeer {
   async function connect<T>(
     id: string,
     readOnly: boolean,
-    attach: (
-      client: SyncClient,
-      options: Omit<AttachOptions, "direction">,
-    ) => Promise<T>,
+    attach: (client: SyncClient, options: Omit<AttachOptions, "direction">) => Promise<T>
   ): Promise<T> {
     const attempt = AbortSignal.any([signal, AbortSignal.timeout(135_000)]);
     let tokenFailure: { cause: unknown } | undefined;
@@ -39,7 +27,7 @@ export function storageSqlPeer(
           return await storage.getStorageToken(
             "storage:sync",
             readOnly ? ["read"] : ["read", "write"],
-            tokenSignal,
+            tokenSignal
           );
         } catch (cause) {
           tokenFailure = { cause };
@@ -70,8 +58,7 @@ export function storageSqlPeer(
     async locate(create) {
       const existing = await storage.findSqlDatabaseByCreationKey(name, signal);
       if (existing || !create) return existing?.id;
-      return (await storage.ensureDatabase({ creationKey: name, name }, signal))
-        .id;
+      return (await storage.ensureDatabase({ creationKey: name, name }, signal)).id;
     },
     open(id, intent, publication) {
       return connect(id, intent === "pull", async (client, options) => {
@@ -96,8 +83,7 @@ export function storageSqlPeer(
               return { session, receipt: () => session.waitForPublish() };
             }
             case "publish": {
-              if (!publication)
-                throw new Error("Missing SQL publication tuple");
+              if (!publication) throw new Error("Missing SQL publication tuple");
               const session = await client.attachComparePublish({
                 ...options,
                 publication,
@@ -117,7 +103,7 @@ export function storageSqlPeer(
     },
     resolve(id, publication: SqlPublication) {
       return connect(id, false, (client, options) =>
-        client.resolvePublication({ ...options, publication }),
+        client.resolvePublication({ ...options, publication })
       );
     },
   };
@@ -133,7 +119,7 @@ export function watchSqlSync(
     validate: (stage: Database) => Promise<unknown>;
     signal: AbortSignal;
     onStatus: (status: SqlNamedSyncStatus) => void;
-  },
+  }
 ): { close(): Promise<void> } {
   const { signal, onStatus } = options;
   const events = ["online", "focus", "pageshow"];
@@ -162,9 +148,7 @@ export function watchSqlSync(
           report({
             status: "error",
             error:
-              cause instanceof Error
-                ? cause
-                : new Error("SQL synchronization failed", { cause }),
+              cause instanceof Error ? cause : new Error("SQL synchronization failed", { cause }),
           });
         }
       }

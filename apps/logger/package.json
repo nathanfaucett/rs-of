@@ -50,6 +50,7 @@
     "@lucide/svelte": "^1.24.0",
     "@ofsdk/file-system": "workspace:*",
     "@ofsdk/sdk": "workspace:*",
+    "@ofsdk/signaling-client": "workspace:*",
     "@ofsdk/sql": "workspace:*",
     "@ofsdk/svelte-headless": "workspace:*",
     "@ofsdk/ui": "workspace:*",

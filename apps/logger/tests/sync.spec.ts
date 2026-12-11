@@ -117,7 +117,10 @@ async function readRemote(client: StorageClient): Promise<RemoteSnapshot | undef
           params: [],
         },
         { sql: "SELECT id, log_id, occurred_at, text FROM summaries", params: [] },
-        { sql: "SELECT id, log_id, entry_id, path, media_type, size_bytes FROM attachments", params: [] },
+        {
+          sql: "SELECT id, log_id, entry_id, path, media_type, size_bytes FROM attachments",
+          params: [],
+        },
       ],
     },
     ["read"]
@@ -305,9 +308,13 @@ function changedEntryValues(before: RemoteSnapshot, after: RemoteSnapshot): bool
 }
 
 function snapshotFingerprint(snapshot: RemoteSnapshot): string {
-  const rows = [snapshot.logs, snapshot.fields, snapshot.entries, snapshot.summaries, snapshot.attachments].map(
-    (table) => table.map((row) => JSON.stringify(row)).sort()
-  );
+  const rows = [
+    snapshot.logs,
+    snapshot.fields,
+    snapshot.entries,
+    snapshot.summaries,
+    snapshot.attachments,
+  ].map((table) => table.map((row) => JSON.stringify(row)).sort());
   return JSON.stringify(rows);
 }
 
@@ -397,7 +404,13 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
   async function syncStatusText(): Promise<string> {
     await page.goto(loggerOrigin).catch(() => {});
     await page.waitForLoadState("networkidle").catch(() => {});
-    return (await page.getByText(/^Sync status:/).first().textContent().catch(() => "unavailable")) ?? "unavailable";
+    return (
+      (await page
+        .getByText(/^Sync status:/)
+        .first()
+        .textContent()
+        .catch(() => "unavailable")) ?? "unavailable"
+    );
   }
 
   try {
@@ -493,9 +506,7 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
 
     const resources = await client.listSqlDatabases();
     expect(
-      resources
-        .filter((resource) => resource.name === "logger")
-        .map((resource) => resource.id)
+      resources.filter((resource) => resource.name === "logger").map((resource) => resource.id)
     ).toEqual([firstUpload.resourceId]);
 
     const profileA = await createSignedInProfile(

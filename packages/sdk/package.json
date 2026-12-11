@@ -19,6 +19,7 @@
     "format": "biome format ."
   },
   "dependencies": {
+    "@ofsdk/file-system": "workspace:*",
     "@ofsdk/oidc-client": "workspace:*",
     "@ofsdk/signaling-client": "workspace:*",
     "@ofsdk/sql": "workspace:*",

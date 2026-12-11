@@ -9,7 +9,11 @@ export const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "
 function portlessWorktreePrefix(root: string): string {
   try {
     const git = (args: string[]) =>
-      execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      execFileSync("git", args, {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
     const list = git(["worktree", "list", "--porcelain"]);
     const count = list.split("\n").filter((line) => line.startsWith("worktree ")).length;
     if (count <= 1) return "";
@@ -31,7 +35,8 @@ function portlessWorktreePrefix(root: string): string {
 }
 
 const checkout = basename(repositoryRoot);
-const hostPrefix = portlessWorktreePrefix(repositoryRoot) || (checkout === "of" ? "" : `${checkout}.`);
+const hostPrefix =
+  portlessWorktreePrefix(repositoryRoot) || (checkout === "of" ? "" : `${checkout}.`);
 const { PORTLESS_PORT, OF_SYNC_PORT_BASE } = process.env;
 const proxyPort = PORTLESS_PORT ?? "1355";
 // Logger uses its own default port range so it never collides with the

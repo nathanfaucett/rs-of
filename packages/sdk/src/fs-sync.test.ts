@@ -1,0 +1,230 @@
+import type { FileSystem, FileSystemFrameTransport } from "@ofsdk/file-system";
+import { describe, expect, it } from "vitest";
+import { type FileSystemPeer, type FileSystemSyncStatus, watchFileSystemSync } from "./fs-sync.js";
+import type { PeerConnection } from "./peer-frames.js";
+
+type FakeFile = { revision: string; content?: Uint8Array };
+
+class FakeFileSystem {
+  readonly files = new Map<string, FakeFile>();
+
+  async write(path: string, content: Uint8Array): Promise<void> {
+    this.files.set(path, {
+      revision: crypto.randomUUID(),
+      content: content.slice(),
+    });
+  }
+
+  async scan(_path: string, cursor?: string, limit?: number) {
+    const all = [...this.files.keys()].sort().map((path) => ({
+      path,
+      meta: { kind: "File" as const },
+    }));
+    const start = cursor ? all.findIndex((entry) => entry.path === cursor) + 1 : 0;
+    const slice = all.slice(start, start + (limit ?? all.length));
+    const next = start + slice.length < all.length ? slice.at(-1)?.path : undefined;
+    return { entries: slice, ...(next ? { next } : {}) };
+  }
+
+  async read(path: string): Promise<Uint8Array> {
+    const file = this.files.get(path);
+    if (!file?.content) throw new Error("content unavailable");
+    return file.content;
+  }
+
+  async revision(path: string): Promise<string> {
+    const file = this.files.get(path);
+    if (!file) throw new Error("not found");
+    return file.revision;
+  }
+
+  async exchangeMetadata(_peer: string, frames: FileSystemFrameTransport): Promise<void> {
+    const mine = [...this.files.entries()].map(([path, file]) => [path, file.revision]);
+    await frames.send(encode({ kind: "meta", files: mine }));
+    const message = decode(await frames.receive());
+    if (message.kind !== "meta") throw new Error("expected metadata");
+    for (const [path, revision] of message.files) {
+      if (!this.files.has(path)) this.files.set(path, { revision });
+    }
+  }
+
+  async fetchFile(path: string, _peer: string, frames: FileSystemFrameTransport): Promise<void> {
+    if (this.files.get(path)?.content) return;
+    await frames.send(encode({ kind: "fetch", path }));
+    const message = decode(await frames.receive());
+    if (message.kind !== "content" || message.path !== path) throw new Error("expected content");
+    this.files.set(path, {
+      revision: this.files.get(path)?.revision ?? "",
+      content: message.content,
+    });
+  }
+
+  async serveFile(path: string, _peer: string, frames: FileSystemFrameTransport): Promise<void> {
+    const request = decode(await frames.receive());
+    if (request.kind !== "fetch" || request.path !== path) throw new Error("path mismatch");
+    const content = this.files.get(path)?.content;
+    if (!content) throw new Error("no content");
+    await frames.send(encode({ kind: "content", path, content }));
+  }
+}
+
+function encode(value: unknown): Uint8Array {
+  return new TextEncoder().encode(
+    JSON.stringify(value, (_, v) => (v instanceof Uint8Array ? { $bytes: [...v] } : v))
+  );
+}
+
+type WireMessage =
+  | { kind: "meta"; files: [string, string][] }
+  | { kind: "fetch"; path: string }
+  | { kind: "content"; path: string; content: Uint8Array };
+
+function decode(frame: Uint8Array): WireMessage {
+  return JSON.parse(new TextDecoder().decode(frame), (_, v) =>
+    v?.$bytes ? Uint8Array.from(v.$bytes) : v
+  ) as WireMessage;
+}
+
+type Loopback = PeerConnection & {
+  peer?: Loopback;
+  push(frame: Uint8Array): void;
+};
+
+function loopbackPair(): [PeerConnection, PeerConnection] {
+  const make = (): Loopback => {
+    const queue: Uint8Array[] = [];
+    let waiting: ((frame: Uint8Array) => void) | undefined;
+    const closed = new AbortController();
+    const conn: Loopback = {
+      role: "initiator",
+      closed: closed.signal,
+      canApply: () => !closed.signal.aborted,
+      close: () => closed.abort(),
+      async send(frame) {
+        if (!conn.peer) throw new Error("loopback not paired");
+        conn.peer.push(frame);
+      },
+      async receive() {
+        const frame = queue.shift();
+        if (frame) return frame;
+        return new Promise((resolve) => {
+          waiting = resolve;
+        });
+      },
+      push(frame) {
+        const done = waiting;
+        waiting = undefined;
+        if (done) done(frame);
+        else queue.push(frame);
+      },
+    };
+    return conn;
+  };
+  const left = make();
+  const right = make();
+  left.peer = right;
+  right.peer = left;
+  return [left, right];
+}
+
+/** Connects two fake file systems; connections pair by scope in call order. */
+function fakePeer(
+  fs: FakeFileSystem,
+  other: FakeFileSystem,
+  id: string,
+  otherId: string
+): FileSystemPeer {
+  return {
+    peers: () => [otherId],
+    connect: (_peer, _scope, signal) =>
+      new Promise<PeerConnection>((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), {
+          once: true,
+        });
+        // The watcher connects once per side in the same order; pair the calls.
+        pending.push({ fs, other, id, otherId, resolve, reject });
+        pump();
+      }),
+  };
+}
+
+const pending: {
+  fs: FakeFileSystem;
+  other: FakeFileSystem;
+  id: string;
+  otherId: string;
+  resolve: (c: PeerConnection) => void;
+  reject: (e: unknown) => void;
+}[] = [];
+let pairing = false;
+function pump() {
+  if (pairing) return;
+  pairing = true;
+  queueMicrotask(() => {
+    pairing = false;
+    while (pending.length >= 2) {
+      const a = pending.shift();
+      const b = pending.shift();
+      if (!a || !b) break;
+      const [left, right] = loopbackPair();
+      a.resolve(left);
+      b.resolve(right);
+    }
+  });
+}
+
+function makeWatcher(fs: FakeFileSystem, other: FakeFileSystem, id: string, otherId: string) {
+  const statuses: FileSystemSyncStatus[] = [];
+  const peer = fakePeer(fs, other, id, otherId);
+  const controller = new AbortController();
+  const watcher = watchFileSystemSync(fs as unknown as FileSystem, peer, {
+    store: "test-store",
+    signal: controller.signal,
+    onStatus: (status) => statuses.push(status),
+  });
+  return { watcher, statuses, controller };
+}
+
+async function waitForRound(statuses: FileSystemSyncStatus[]): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    const last = statuses.at(-1);
+    if (last?.status === "synced" || last?.status === "error") return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`no round completed: ${JSON.stringify(statuses)}`);
+}
+
+describe("watchFileSystemSync", () => {
+  it("exchanges metadata then pulls missing content and reports synced", async () => {
+    const left = new FakeFileSystem();
+    const right = new FakeFileSystem();
+    await left.write("/a.txt", new Uint8Array([1, 2, 3]));
+    await left.write("/b.txt", new Uint8Array([4, 5]));
+    const a = makeWatcher(left, right, "aa", "bb");
+    const b = makeWatcher(right, left, "bb", "aa");
+    await waitForRound(a.statuses);
+    await waitForRound(b.statuses);
+    await a.watcher.close();
+    await b.watcher.close();
+    // Both sides ran one round: right pulled both files from left.
+    expect(await right.read("/a.txt")).toEqual(new Uint8Array([1, 2, 3]));
+    expect(await right.read("/b.txt")).toEqual(new Uint8Array([4, 5]));
+    expect(a.statuses.at(-1)).toEqual({ status: "synced" });
+    expect(b.statuses.at(-1)).toEqual({ status: "synced" });
+  }, 15_000);
+
+  it("reports pending content when no peer has it and detaches without deleting", async () => {
+    const left = new FakeFileSystem();
+    const right = new FakeFileSystem();
+    // Metadata exists on right but content exists nowhere.
+    right.files.set("/orphan.txt", { revision: "r1" });
+    const a = makeWatcher(left, right, "aa", "bb");
+    const b = makeWatcher(right, left, "bb", "aa");
+    await waitForRound(a.statuses);
+    await waitForRound(b.statuses);
+    await a.watcher.close();
+    await b.watcher.close();
+    expect(b.statuses.some((s) => s.status === "error")).toBe(true);
+    expect(right.files.has("/orphan.txt")).toBe(true);
+  }, 15_000);
+});
