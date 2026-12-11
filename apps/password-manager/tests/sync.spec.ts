@@ -384,6 +384,7 @@ async function createSignedInProfile(
   const identity = captureStorageIdentity(page, selectionRequests);
   await page.goto(passwordManagerOrigin);
   await signInFromPasswordManager(page, username, password);
+  await expect.poll(() => identity.subjectToken, { timeout: 30_000 }).toBeTruthy();
   return { context, page, client: storageClient(context, identity), identity };
 }
 
