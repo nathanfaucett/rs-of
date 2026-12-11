@@ -63,7 +63,7 @@ pub struct NodeRuntime {
     pub replica_storage: ReplicaStorage,
     pub base: String,
     pub ui: String,
-    pub pm: String,
+    pub apps: Vec<String>,
     pub client: reqwest::Client,
     pub database: EmbeddedDatabase,
 }
@@ -260,7 +260,10 @@ impl NodeRuntime {
         )?;
         storage.set_policy_changes(self.database.database.sync_changes()?);
         let ui = server_common::setup_origin(&self.ui)?;
-        let pm = server_common::setup_origin(&self.pm)?;
+        let mut apps = Vec::with_capacity(self.apps.len());
+        for app in &self.apps {
+            apps.push(server_common::setup_origin(app)?);
+        }
         let cors = |origins: Vec<HeaderValue>| {
             CorsLayer::new()
                 .allow_origin(origins)
@@ -268,12 +271,14 @@ impl NodeRuntime {
                 .allow_headers(Any)
                 .allow_private_network(true)
         };
+        let mut browser_origins = vec![ui.clone()];
+        browser_origins.append(&mut apps);
         Ok((
             compose_router(
-                idp.layer(cors(vec![ui.clone(), pm.clone()])),
+                idp.layer(cors(browser_origins.clone())),
                 management.layer(cors(vec![ui.clone()])),
                 device.layer(cors(vec![ui.clone()])),
-                storage.router().layer(cors(vec![ui, pm])),
+                storage.router().layer(cors(browser_origins)),
             ),
             storage,
         ))

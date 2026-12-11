@@ -113,11 +113,17 @@ jobs:
           VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/password-manager
         run: pnpm --filter @ofsdk/password-manager build
 
+      - name: Build logger
+        env:
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/logger
+        run: pnpm --filter @ofsdk/logger build
+
       - name: Assemble Pages artifact
         run: |
-          mkdir -p .pages/app .pages/password-manager
+          mkdir -p .pages/app .pages/password-manager .pages/logger
           cp -R apps/app/build/. .pages/app/
           cp -R apps/password-manager/build/. .pages/password-manager/
+          cp -R apps/logger/build/. .pages/logger/
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

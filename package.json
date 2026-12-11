@@ -5,7 +5,7 @@
   "scripts": {
     "test": "CI=1 pnpm -r --workspace-concurrency=2 run test",
     "check": "pnpm -r run check",
-    "frontend:prepare": "pnpm --filter @ofsdk/sql run build:all && pnpm --filter @ofsdk/file-system run build && pnpm sdk:build && pnpm --filter @ofsdk/native-fetch --filter @ofsdk/oidc-client run build:esm && pnpm --filter @ofsdk/svelte-headless exec svelte-kit sync && pnpm --filter @ofsdk/svelte-headless exec svelte-package && pnpm --filter @ofsdk/ui exec svelte-kit sync && pnpm --filter @ofsdk/ui exec svelte-package && pnpm --filter @ofsdk/sdk run build && pnpm --filter @ofsdk/app --filter @ofsdk/password-manager exec svelte-kit sync",
+    "frontend:prepare": "pnpm --filter @ofsdk/sql run build:all && pnpm --filter @ofsdk/file-system run build && pnpm sdk:build && pnpm --filter @ofsdk/native-fetch --filter @ofsdk/oidc-client run build:esm && pnpm --filter @ofsdk/svelte-headless exec svelte-kit sync && pnpm --filter @ofsdk/svelte-headless exec svelte-package && pnpm --filter @ofsdk/ui exec svelte-kit sync && pnpm --filter @ofsdk/ui exec svelte-package && pnpm --filter @ofsdk/sdk run build && pnpm --filter @ofsdk/app --filter @ofsdk/password-manager --filter @ofsdk/logger exec svelte-kit sync",
     "coverage": "pnpm -r run coverage",
     "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",

@@ -1,0 +1,626 @@
+/**
+ * Logger store: the only persistence interface for views. It hides SQL
+ * statements, schema creation, transactions, File System paths, image
+ * encoding, and commit subscriptions. SQL owns Log/Entry/Summary records and
+ * Attachment metadata; the offline-first File System owns immutable image
+ * bytes. A store operation coordinates both facades without a cross-Resource
+ * transaction: image bytes are written before SQL publishes a reference, SQL
+ * references are removed before File System content, and failed writes clean
+ * up the unreferenced side.
+ */
+
+import { type Client, Database, type DbValue } from "@ofsdk/sql";
+import { type Attachment, validateAttachment } from "$lib/domain/attachment";
+import {
+  type Entry,
+  type EntryValues,
+  isValidOccurredAt,
+  type Summary,
+  validateEntry,
+} from "$lib/domain/entry";
+import { type Field, validateFieldDefinition } from "$lib/domain/fields";
+import { newId } from "$lib/domain/ids";
+import { type Log, validateLog } from "$lib/domain/log";
+import {
+  deleteAttachmentContent,
+  type NewAttachment,
+  openAttachmentsFileSystem,
+  readAttachmentContent,
+  writeAttachmentContent,
+} from "./attachments";
+import {
+  decodeAttachment,
+  decodeEntry,
+  decodeField,
+  decodeLog,
+  decodeSummary,
+  LOGGER_DATABASE_NAME,
+  LOGGER_SCHEMA,
+} from "./schema";
+
+const text = (value: string): DbValue => ({ type: "text", value });
+const int = (value: number): DbValue => ({ type: "integer", value: String(value) });
+const nil = (): DbValue => ({ type: "null" });
+
+/** An Entry being created or edited, before persistence. */
+export interface EntryDraft {
+  occurredAt: string;
+  values: EntryValues;
+  /** New image attachments referenced by image field values. */
+  newAttachments: NewAttachment[];
+}
+
+export interface LogHistory {
+  log: Log;
+  fields: Field[];
+  entries: Entry[];
+  summaries: Summary[];
+  attachments: Attachment[];
+}
+
+export class LoggerStore {
+  private readonly db: Database;
+  private readonly client: Client;
+
+  private constructor(db: Database, client: Client) {
+    this.db = db;
+    this.client = client;
+  }
+
+  /** Open the persistent `logger` SQL Database and the attachments File System. */
+  static async open(): Promise<LoggerStore> {
+    const database = await Database.open(LOGGER_DATABASE_NAME);
+    try {
+      await database.withSchemaTransaction(LOGGER_SCHEMA, async () => {});
+      await openAttachmentsFileSystem();
+      return new LoggerStore(database, database.client());
+    } catch (error) {
+      database.close();
+      throw error;
+    }
+  }
+
+  close(): void {
+    this.client.close();
+    this.db.close();
+  }
+
+  /**
+   * The open SQL Database handle and its stable storage name. Exposed only for
+   * the synchronization module, which attaches the exact handle through the
+   * public SDK seam; views never see them.
+   */
+  get database(): Database {
+    return this.db;
+  }
+
+  get databaseName(): string | undefined {
+    return this.db.storageName;
+  }
+
+  /** Store-level change notification for views (wraps the SQL commit subscription). */
+  onChange(listener: () => void): () => void {
+    return this.db.onCommit(listener);
+  }
+
+  // --- Logs and fields -------------------------------------------------------
+
+  async createLog(log: Log, fields: Field[]): Promise<{ log: Log; fields: Field[] }> {
+    const now = new Date().toISOString();
+    const fullLog: Log = {
+      ...log,
+      id: log.id || newId(),
+      createdAt: log.createdAt || now,
+      updatedAt: log.updatedAt || now,
+    };
+    const fullFields = fields.map((field) => ({
+      ...field,
+      id: field.id || newId(),
+      logId: fullLog.id,
+      createdAt: field.createdAt || now,
+      updatedAt: field.updatedAt || now,
+    }));
+    const issues = validateLog(fullLog, fullFields);
+    if (issues.length > 0) throw new Error(`Invalid Log: ${issues.join(" ")}`);
+    const tx = await this.client.transaction();
+    try {
+      await tx.executeRaw(
+        "INSERT INTO logs (id, name, time_zone, grouping, first_weekday, schedule, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+          text(fullLog.id),
+          text(fullLog.name),
+          text(fullLog.timeZone),
+          text(fullLog.history.grouping),
+          int(fullLog.history.firstWeekday),
+          fullLog.schedule ? text(JSON.stringify(fullLog.schedule)) : nil(),
+          text(fullLog.createdAt),
+          text(fullLog.updatedAt),
+        ]
+      );
+      for (const field of fullFields) {
+        await insertField(tx, field);
+      }
+      await tx.commit();
+    } catch (error) {
+      await tx.rollback().catch(() => {});
+      throw error;
+    } finally {
+      tx.close();
+    }
+    return { log: fullLog, fields: fullFields };
+  }
+
+  async listLogs(): Promise<Log[]> {
+    return this.client.execute("SELECT * FROM logs ORDER BY created_at ASC, id ASC", decodeLog);
+  }
+
+  async getLog(logId: string): Promise<Log | undefined> {
+    const rows = await this.client.execute("SELECT * FROM logs WHERE id = ?", decodeLog, [
+      text(logId),
+    ]);
+    return rows[0];
+  }
+
+  async getFields(logId: string): Promise<Field[]> {
+    return this.client.execute(
+      "SELECT * FROM fields WHERE log_id = ? ORDER BY ord ASC, created_at ASC, id ASC",
+      decodeField,
+      [text(logId)]
+    );
+  }
+
+  async getLogWithFields(logId: string): Promise<{ log: Log; fields: Field[] } | undefined> {
+    const log = await this.getLog(logId);
+    if (!log) return undefined;
+    return { log, fields: await this.getFields(logId) };
+  }
+
+  async requireLog(logId: string): Promise<Log> {
+    const log = await this.getLog(logId);
+    if (!log) throw new Error(`Unknown Log "${logId}".`);
+    return log;
+  }
+
+  async updateLog(
+    logId: string,
+    patch: Partial<Pick<Log, "name" | "timeZone" | "history" | "schedule">>
+  ): Promise<Log> {
+    const existing = await this.requireLog(logId);
+    const log: Log = { ...existing, ...patch, id: logId, updatedAt: new Date().toISOString() };
+    const issues = validateLog(log, await this.getFields(logId));
+    if (issues.length > 0) throw new Error(`Invalid Log: ${issues.join(" ")}`);
+    await this.client.executeRaw(
+      "UPDATE logs SET name = ?, time_zone = ?, grouping = ?, first_weekday = ?, schedule = ?, updated_at = ? WHERE id = ?",
+      [
+        text(log.name),
+        text(log.timeZone),
+        text(log.history.grouping),
+        int(log.history.firstWeekday),
+        log.schedule ? text(JSON.stringify(log.schedule)) : nil(),
+        text(log.updatedAt),
+        text(logId),
+      ]
+    );
+    return log;
+  }
+
+  /**
+   * Replace the field set of a Log. Field type is immutable: changing the kind
+   * of an existing field is rejected; create a replacement field and archive
+   * the old one instead. Fields absent from `fields` are archived, never
+   * deleted, so historical Entry values stay readable.
+   */
+  async saveFields(logId: string, fields: Field[]): Promise<Field[]> {
+    const log = await this.requireLog(logId);
+    const existing = await this.getFields(logId);
+    const existingById = new Map(existing.map((field) => [field.id, field]));
+    const now = new Date().toISOString();
+    const fullFields = fields.map((field) => {
+      const previous = field.id ? existingById.get(field.id) : undefined;
+      if (previous && previous.kind !== field.kind) {
+        throw new Error(
+          `Field "${field.label}" cannot change type from "${previous.kind}" to "${field.kind}". Create a replacement field and archive the old one.`
+        );
+      }
+      return {
+        ...field,
+        id: field.id || newId(),
+        logId,
+        createdAt: previous?.createdAt ?? now,
+        updatedAt: now,
+      };
+    });
+    for (const field of fullFields) {
+      const issues = validateFieldDefinition(field);
+      if (issues.length > 0) throw new Error(`Invalid field "${field.label}": ${issues.join(" ")}`);
+    }
+    const issues = validateLog(log, fullFields);
+    if (issues.length > 0) throw new Error(`Invalid Log: ${issues.join(" ")}`);
+    const keepIds = new Set(fullFields.map((field) => field.id));
+    const tx = await this.client.transaction();
+    try {
+      for (const field of fullFields) {
+        await upsertField(tx, field);
+      }
+      for (const previous of existing) {
+        if (!keepIds.has(previous.id) && !previous.archived) {
+          await tx.executeRaw("UPDATE fields SET archived = 1, updated_at = ? WHERE id = ?", [
+            int(1),
+            text(previous.id),
+          ]);
+        }
+      }
+      await tx.commit();
+    } catch (error) {
+      await tx.rollback().catch(() => {});
+      throw error;
+    } finally {
+      tx.close();
+    }
+    return this.getFields(logId);
+  }
+
+  // --- Entries ---------------------------------------------------------------
+
+  async listEntries(logId: string): Promise<Entry[]> {
+    return this.client.execute(
+      "SELECT * FROM entries WHERE log_id = ? ORDER BY occurred_at DESC, created_at DESC, id DESC",
+      decodeEntry,
+      [text(logId)]
+    );
+  }
+
+  async getEntry(entryId: string): Promise<Entry | undefined> {
+    const rows = await this.client.execute("SELECT * FROM entries WHERE id = ?", decodeEntry, [
+      text(entryId),
+    ]);
+    return rows[0];
+  }
+
+  async listAttachmentsForEntry(entryId: string): Promise<Attachment[]> {
+    return this.client.execute(
+      "SELECT * FROM attachments WHERE entry_id = ? ORDER BY created_at ASC, id ASC",
+      decodeAttachment,
+      [text(entryId)]
+    );
+  }
+
+  async getAttachment(attachmentId: string): Promise<Attachment | undefined> {
+    const rows = await this.client.execute(
+      "SELECT * FROM attachments WHERE id = ?",
+      decodeAttachment,
+      [text(attachmentId)]
+    );
+    return rows[0];
+  }
+
+  /**
+   * Attachment metadata plus content. `content` is undefined when the File
+   * System bytes are pending or unavailable; the Entry is never corrupt.
+   */
+  async readAttachment(
+    attachmentId: string
+  ): Promise<{ attachment: Attachment; content: Blob | undefined } | undefined> {
+    const attachment = await this.getAttachment(attachmentId);
+    if (!attachment) return undefined;
+    const bytes = await readAttachmentContent(attachment.path);
+    return {
+      attachment,
+      content: bytes
+        ? new Blob([bytes.buffer as ArrayBuffer], { type: attachment.mediaType })
+        : undefined,
+    };
+  }
+
+  async createEntry(logId: string, draft: EntryDraft): Promise<Entry> {
+    await this.requireLog(logId);
+    const fields = await this.getFields(logId);
+    const entry = await this.persistEntry(null, logId, draft, fields);
+    return entry;
+  }
+
+  async updateEntry(entryId: string, draft: EntryDraft): Promise<Entry> {
+    const existing = await this.getEntry(entryId);
+    if (!existing) throw new Error(`Unknown Entry "${entryId}".`);
+    const fields = await this.getFields(existing.logId);
+    return this.persistEntry(existing, existing.logId, draft, fields);
+  }
+
+  /**
+   * Validate a draft, write new image bytes to the File System, then publish
+   * Attachment metadata and the Entry through one SQL transaction. If SQL
+   * fails, the unreferenced File System writes are removed.
+   */
+  private async persistEntry(
+    existing: Entry | null,
+    logId: string,
+    draft: EntryDraft,
+    fields: Field[]
+  ): Promise<Entry> {
+    if (!isValidOccurredAt(draft.occurredAt)) {
+      throw new Error("Entry needs a valid occurrence timestamp.");
+    }
+    const attachmentCounts: Record<string, number> = {};
+    const referencedIds = new Set<string>();
+    for (const [fieldId, value] of Object.entries(draft.values)) {
+      if (value.kind === "image") {
+        attachmentCounts[fieldId] = value.attachmentIds.length;
+        for (const id of value.attachmentIds) referencedIds.add(id);
+      }
+    }
+    const issues = validateEntry(fields, draft.values, attachmentCounts);
+    const messages = Object.values(issues).flat();
+    if (messages.length > 0) throw new Error(messages.join(" "));
+
+    const now = new Date().toISOString();
+    const entry: Entry = {
+      id: existing?.id ?? newId(),
+      logId,
+      occurredAt: draft.occurredAt,
+      values: draft.values,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    const existingAttachments = existing ? await this.listAttachmentsForEntry(existing.id) : [];
+    const existingIds = new Map(
+      existingAttachments.map((attachment) => [attachment.id, attachment])
+    );
+    const newById = new Map(draft.newAttachments.map((item) => [item.attachment.id, item]));
+
+    for (const id of referencedIds) {
+      if (!newById.has(id) && !existingIds.has(id)) {
+        throw new Error(`Entry references unknown attachment "${id}".`);
+      }
+    }
+    for (const item of draft.newAttachments) {
+      const attachmentIssues = validateAttachment(item.attachment);
+      if (attachmentIssues.length > 0) throw new Error(attachmentIssues.join(" "));
+      if (!referencedIds.has(item.attachment.id)) {
+        throw new Error(`Attachment "${item.attachment.id}" is not referenced by any image field.`);
+      }
+    }
+    const removed = existingAttachments.filter((attachment) => !referencedIds.has(attachment.id));
+
+    // File System first: immutable bytes exist before SQL publishes a reference.
+    for (const item of draft.newAttachments) {
+      await writeAttachmentContent(item.attachment, item.bytes);
+    }
+    try {
+      const tx = await this.client.transaction();
+      try {
+        for (const item of draft.newAttachments) {
+          await insertAttachment(tx, { ...item.attachment, entryId: entry.id });
+        }
+        if (existing) {
+          await tx.executeRaw(
+            "UPDATE entries SET occurred_at = ?, values = ?, updated_at = ? WHERE id = ?",
+            [
+              text(entry.occurredAt),
+              text(JSON.stringify(entry.values)),
+              text(entry.updatedAt),
+              text(entry.id),
+            ]
+          );
+          for (const attachment of removed) {
+            await tx.executeRaw("DELETE FROM attachments WHERE id = ?", [text(attachment.id)]);
+          }
+        } else {
+          await tx.executeRaw(
+            "INSERT INTO entries (id, log_id, occurred_at, values, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+              text(entry.id),
+              text(entry.logId),
+              text(entry.occurredAt),
+              text(JSON.stringify(entry.values)),
+              text(entry.createdAt),
+              text(entry.updatedAt),
+            ]
+          );
+        }
+        await tx.commit();
+      } catch (error) {
+        await tx.rollback().catch(() => {});
+        throw error;
+      } finally {
+        tx.close();
+      }
+    } catch (error) {
+      for (const item of draft.newAttachments) {
+        await deleteAttachmentContent(item.attachment.path);
+      }
+      throw error;
+    }
+    // SQL references are gone before File System content is removed.
+    for (const attachment of removed) {
+      await deleteAttachmentContent(attachment.path);
+    }
+    return entry;
+  }
+
+  /** Delete an Entry: SQL references first, then File System content, best effort. */
+  async deleteEntry(entryId: string): Promise<void> {
+    const existing = await this.getEntry(entryId);
+    if (!existing) return;
+    const attachments = await this.listAttachmentsForEntry(entryId);
+    const tx = await this.client.transaction();
+    try {
+      await tx.executeRaw("DELETE FROM attachments WHERE entry_id = ?", [text(entryId)]);
+      await tx.executeRaw("DELETE FROM entries WHERE id = ?", [text(entryId)]);
+      await tx.commit();
+    } catch (error) {
+      await tx.rollback().catch(() => {});
+      throw error;
+    } finally {
+      tx.close();
+    }
+    for (const attachment of attachments) {
+      await deleteAttachmentContent(attachment.path);
+    }
+  }
+
+  // --- Summaries ---------------------------------------------------------------
+
+  async listSummaries(logId: string): Promise<Summary[]> {
+    return this.client.execute(
+      "SELECT * FROM summaries WHERE log_id = ? ORDER BY occurred_at DESC, created_at DESC, id DESC",
+      decodeSummary,
+      [text(logId)]
+    );
+  }
+
+  async createSummary(
+    logId: string,
+    summary: { occurredAt: string; text: string }
+  ): Promise<Summary> {
+    await this.requireLog(logId);
+    return this.persistSummary(null, logId, summary);
+  }
+
+  async updateSummary(
+    summaryId: string,
+    patch: { occurredAt?: string; text?: string }
+  ): Promise<Summary> {
+    const rows = await this.client.execute("SELECT * FROM summaries WHERE id = ?", decodeSummary, [
+      text(summaryId),
+    ]);
+    const existing = rows[0];
+    if (!existing) throw new Error(`Unknown Summary "${summaryId}".`);
+    return this.persistSummary(existing, existing.logId, {
+      occurredAt: patch.occurredAt ?? existing.occurredAt,
+      text: patch.text ?? existing.text,
+    });
+  }
+
+  private async persistSummary(
+    existing: Summary | null,
+    logId: string,
+    draft: { occurredAt: string; text: string }
+  ): Promise<Summary> {
+    if (!isValidOccurredAt(draft.occurredAt)) {
+      throw new Error("Summary needs a valid occurrence timestamp.");
+    }
+    if (!draft.text.trim()) throw new Error("Summary text is required.");
+    const now = new Date().toISOString();
+    const summary: Summary = {
+      id: existing?.id ?? newId(),
+      logId,
+      occurredAt: draft.occurredAt,
+      text: draft.text,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    if (existing) {
+      await this.client.executeRaw(
+        "UPDATE summaries SET occurred_at = ?, text = ?, updated_at = ? WHERE id = ?",
+        [text(summary.occurredAt), text(summary.text), text(summary.updatedAt), text(summary.id)]
+      );
+    } else {
+      await this.client.executeRaw(
+        "INSERT INTO summaries (id, log_id, occurred_at, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+          text(summary.id),
+          text(summary.logId),
+          text(summary.occurredAt),
+          text(summary.text),
+          text(summary.createdAt),
+          text(summary.updatedAt),
+        ]
+      );
+    }
+    return summary;
+  }
+
+  async deleteSummary(summaryId: string): Promise<void> {
+    await this.client.executeRaw("DELETE FROM summaries WHERE id = ?", [text(summaryId)]);
+  }
+
+  // --- Read models ---------------------------------------------------------------
+
+  /** One read model for the history view: Log, fields, and all its records. */
+  async readHistory(logId: string): Promise<LogHistory> {
+    const log = await this.requireLog(logId);
+    const [fields, entries, summaries, attachments] = await Promise.all([
+      this.getFields(logId),
+      this.listEntries(logId),
+      this.listSummaries(logId),
+      this.client.execute(
+        "SELECT * FROM attachments WHERE log_id = ? ORDER BY created_at ASC, id ASC",
+        decodeAttachment,
+        [text(logId)]
+      ),
+    ]);
+    return { log, fields, entries, summaries, attachments };
+  }
+}
+
+async function insertField(
+  tx: { executeRaw(sql: string, params?: DbValue[]): Promise<unknown> },
+  field: Field
+): Promise<void> {
+  await tx.executeRaw(
+    "INSERT INTO fields (id, log_id, kind, label, help_text, required, ord, archived, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [
+      text(field.id),
+      text(field.logId),
+      text(field.kind),
+      text(field.label),
+      text(field.helpText),
+      int(field.required ? 1 : 0),
+      int(field.order),
+      int(field.archived ? 1 : 0),
+      text(JSON.stringify(field.config)),
+      text(field.createdAt),
+      text(field.updatedAt),
+    ]
+  );
+}
+
+async function upsertField(
+  tx: { executeRaw(sql: string, params?: DbValue[]): Promise<unknown> },
+  field: Field
+): Promise<void> {
+  await tx.executeRaw(
+    `INSERT INTO fields (id, log_id, kind, label, help_text, required, ord, archived, config, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, label = excluded.label, help_text = excluded.help_text,
+       required = excluded.required, ord = excluded.ord, archived = excluded.archived, config = excluded.config,
+       updated_at = excluded.updated_at`,
+    [
+      text(field.id),
+      text(field.logId),
+      text(field.kind),
+      text(field.label),
+      text(field.helpText),
+      int(field.required ? 1 : 0),
+      int(field.order),
+      int(field.archived ? 1 : 0),
+      text(JSON.stringify(field.config)),
+      text(field.createdAt),
+      text(field.updatedAt),
+    ]
+  );
+}
+
+async function insertAttachment(
+  tx: { executeRaw(sql: string, params?: DbValue[]): Promise<unknown> },
+  attachment: Attachment
+): Promise<void> {
+  await tx.executeRaw(
+    "INSERT INTO attachments (id, log_id, entry_id, path, media_type, size_bytes, width, height, caption, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [
+      text(attachment.id),
+      text(attachment.logId),
+      attachment.entryId ? text(attachment.entryId) : nil(),
+      text(attachment.path),
+      text(attachment.mediaType),
+      int(attachment.sizeBytes),
+      attachment.width === null ? nil() : int(attachment.width),
+      attachment.height === null ? nil() : int(attachment.height),
+      attachment.caption ? text(attachment.caption) : nil(),
+      text(attachment.createdAt),
+    ]
+  );
+}
+
+export { loggerHistoryRecords, validateLoggerDatabase } from "./schema";
+export { LOGGER_DATABASE_NAME, LOGGER_SCHEMA };

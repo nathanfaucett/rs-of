@@ -51,7 +51,7 @@ pub struct NodeSetup {
     join: watch::Sender<Option<Arc<JoinHost>>>,
     binding: String,
     ui: HeaderValue,
-    pm: HeaderValue,
+    apps: Vec<HeaderValue>,
     shutdown: CancellationToken,
 }
 
@@ -87,14 +87,16 @@ impl NodeSetup {
     pub fn open(
         root: &Path,
         ui: &str,
-        pm: &str,
+        apps: &[String],
         base: &str,
         store: SetupStore,
         shutdown: CancellationToken,
     ) -> io::Result<Self> {
         let path = root.join(ADMISSION);
         let admission = Arc::new(SetupAdmission::open_with_history(&path, Arc::new(store))?);
-        let binding = format!("{base} {ui} {pm}");
+        let mut binding_parts = vec![base, ui];
+        binding_parts.extend(apps.iter().map(String::as_str));
+        let binding = binding_parts.join(" ");
         let retained = admission.host_intent().map_err(io::Error::other)?;
         let choice = match retained.as_deref() {
             None => None,
@@ -126,7 +128,10 @@ impl NodeSetup {
             join: watch::Sender::new(None),
             binding,
             ui: setup_origin(ui)?,
-            pm: setup_origin(pm)?,
+            apps: apps
+                .iter()
+                .map(|app| setup_origin(app))
+                .collect::<io::Result<Vec<_>>>()?,
             shutdown,
         })
     }
@@ -161,12 +166,14 @@ impl NodeSetup {
     }
 
     pub fn router(&self, create: Router) -> Router {
+        let mut reads_origins = vec![self.ui.clone()];
+        reads_origins.extend(self.apps.iter().cloned());
         let reads = Router::new()
             .route("/setup/node", get(describe))
             .with_state(self.clone())
             .layer(
                 CorsLayer::new()
-                    .allow_origin([self.ui.clone(), self.pm.clone()])
+                    .allow_origin(reads_origins)
                     .allow_methods([Method::GET]),
             );
         let events = Router::new()
@@ -377,7 +384,7 @@ mod tests {
         let node = NodeSetup::open(
             root.path(),
             "https://app.test",
-            "https://pm.test",
+            &["https://pm.test".to_string()],
             "https://node.test",
             store,
             stop.clone(),
@@ -432,7 +439,7 @@ mod tests {
         let node = NodeSetup::open(
             root.path(),
             "https://app.test",
-            "https://pm.test",
+            &["https://pm.test".to_string()],
             "https://node.test",
             store.clone(),
             stop.clone(),
@@ -462,7 +469,7 @@ mod tests {
         let node = NodeSetup::open(
             root.path(),
             "https://app.test",
-            "https://pm.test",
+            &["https://pm.test".to_string()],
             "https://node.test",
             store,
             stop,

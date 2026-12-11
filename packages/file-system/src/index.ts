@@ -46,7 +46,7 @@ interface WasmFileSystemHandle {
     path: string,
     expectedRevision: string,
     offset: bigint,
-    data: Uint8Array
+    data: Uint8Array,
   ): Promise<number>;
   append(path: string, data: Uint8Array): Promise<void>;
   create_dir(path: string): Promise<Entry>;
@@ -56,9 +56,20 @@ interface WasmFileSystemHandle {
   rename(from: string, to: string): Promise<void>;
   revision(path: string): Promise<string>;
   export_snapshots(): Promise<unknown>;
-  exchange_metadata(peer: string, frames: FileSystemFrameTransport): Promise<void>;
-  fetch_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
-  serve_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
+  exchange_metadata(
+    peer: string,
+    frames: FileSystemFrameTransport,
+  ): Promise<void>;
+  fetch_file(
+    path: string,
+    peer: string,
+    frames: FileSystemFrameTransport,
+  ): Promise<void>;
+  serve_file(
+    path: string,
+    peer: string,
+    frames: FileSystemFrameTransport,
+  ): Promise<void>;
   close(): void;
 }
 
@@ -72,6 +83,13 @@ async function loadWasm(): Promise<WasmModule> {
   return wasmModule;
 }
 
+/**
+ * In-flight opens per root. The WASM registry is a single-threaded RefCell, so
+ * two concurrent opens of the same root race inside Rust ("filesystem is busy");
+ * concurrent callers must share one open instead.
+ */
+const openPromises = new Map<string, Promise<FileSystem>>();
+
 /** High-level file system backed by browser OPFS + IndexedDB. */
 export class FileSystem {
   private readonly handle: WasmFileSystemHandle;
@@ -79,11 +97,44 @@ export class FileSystem {
     this.handle = handle;
   }
 
-  static async open(root = "default", options?: { peerId: string }): Promise<FileSystem> {
+  /**
+   * Open a root. Concurrent calls for the same root share a single open. The
+   * root is owned through an exclusive Web Lock, so a reload briefly races the
+   * outgoing page; retry that case for a few seconds before failing. Any other
+   * error, or a genuinely held lock, fails immediately.
+   */
+  static open(
+    root = "default",
+    options?: { peerId: string },
+  ): Promise<FileSystem> {
+    const pending = openPromises.get(root);
+    if (pending) return pending;
+    const promise = FileSystem.openRoot(root, options?.peerId);
+    openPromises.set(root, promise);
+    return promise.finally(() => {
+      openPromises.delete(root);
+    });
+  }
+
+  private static async openRoot(
+    root: string,
+    peerId?: string,
+  ): Promise<FileSystem> {
     const { FileSystemHandle } = await loadWasm();
-    const handle = await FileSystemHandle.open(root, options?.peerId);
-    await handle.set_residency("", "full");
-    return new FileSystem(handle);
+    const maxAttempts = 20;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const handle = await FileSystemHandle.open(root, peerId);
+        await handle.set_residency("", "full");
+        return new FileSystem(handle);
+      } catch (error) {
+        const lockHeld =
+          error instanceof Error &&
+          error.message.includes("owned by another context");
+        if (!lockHeld || attempt >= maxAttempts) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+    }
   }
 
   async residency(path: string): Promise<Residency> {
@@ -114,7 +165,7 @@ export class FileSystem {
     path: string,
     expectedRevision: string,
     offset: bigint,
-    data: Uint8Array
+    data: Uint8Array,
   ): Promise<number> {
     return this.handle.write_at(path, expectedRevision, offset, data);
   }
@@ -152,17 +203,28 @@ export class FileSystem {
   }
 
   /** Exchanges metadata only. Both peers call this on the same ordered connection. */
-  exchangeMetadata(peer: string, frames: FileSystemFrameTransport): Promise<void> {
+  exchangeMetadata(
+    peer: string,
+    frames: FileSystemFrameTransport,
+  ): Promise<void> {
     return this.handle.exchange_metadata(peer, frames);
   }
 
   /** Pulls the current revision from a peer on a separate file-session connection. */
-  fetchFile(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
+  fetchFile(
+    path: string,
+    peer: string,
+    frames: FileSystemFrameTransport,
+  ): Promise<void> {
     return this.handle.fetch_file(path, peer, frames);
   }
 
   /** Serves one read-only file session for the selected path. */
-  serveFile(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
+  serveFile(
+    path: string,
+    peer: string,
+    frames: FileSystemFrameTransport,
+  ): Promise<void> {
     return this.handle.serve_file(path, peer, frames);
   }
 

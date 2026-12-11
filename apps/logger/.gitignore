@@ -1,0 +1,35 @@
+/node_modules
+
+# Output
+/.output
+/.vercel
+/.netlify
+/.wrangler
+/.svelte-kit
+/build
+/build-extension
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+/.env
+/.env.*
+!/.env.example
+!/.env.test
+
+# Vite
+/vite.config.js.timestamp-
+/vite.config.ts.timestamp-
+/.vitest-attachments
+/**/__screenshots__/**
+/src/test/screenshots/
+
+# Paraglide
+/src/lib/paraglide
+
+# OpenAPI
+/src/lib/common/openapi/**/.openapi-generator
+/src/lib/common/openapi/**/.openapi-generator-ignore
+/openapitools.json

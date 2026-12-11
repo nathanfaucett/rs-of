@@ -1,0 +1,7 @@
+{
+  "extends": ["../../tsconfig.base.json", "./.svelte-kit/tsconfig.json"],
+  "compilerOptions": {
+    "rewriteRelativeImportExtensions": true,
+    "skipLibCheck": true
+  }
+}

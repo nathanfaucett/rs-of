@@ -47,7 +47,7 @@
     const messageId = `${fieldId}-message`;
     const showInvalid = $derived(invalid || issues.length > 0);
     const context = $derived<FormFieldContext>({
-        id,
+        id: fieldId,
         "aria-describedby":
             [
                 description ? descriptionId : undefined,

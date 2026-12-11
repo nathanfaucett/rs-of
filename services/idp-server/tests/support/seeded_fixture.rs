@@ -36,7 +36,7 @@ pub async fn build_seeded_router(
     data_dir: &std::path::Path,
     base: &str,
     origin: &str,
-    password_manager_origin: Option<&str>,
+    app_origins: &[&str],
     db: Option<Arc<ofdb_sql::Database>>,
     storage: Option<ofdb_sql::SharedHost>,
     users: &[(String, String)],
@@ -45,7 +45,7 @@ pub async fn build_seeded_router(
         data_dir,
         base,
         origin,
-        password_manager_origin,
+        app_origins,
         db,
         storage,
         users,
@@ -62,7 +62,7 @@ pub async fn build_seeded_router_with_management_application(
     data_dir: &std::path::Path,
     base: &str,
     origin: &str,
-    password_manager_origin: Option<&str>,
+    app_origins: &[&str],
     db: Option<Arc<ofdb_sql::Database>>,
     storage: Option<ofdb_sql::SharedHost>,
     users: &[(String, String)],
@@ -118,7 +118,7 @@ pub async fn build_seeded_router_with_management_application(
     let permissions = LocalPermissions::new(engine.clone());
     let keys = PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?;
     let state = build_state_with_keys(&config, engine, None, None, Some(permissions), keys).await?;
-    let management_application = seed(&state, origin, password_manager_origin).await?;
+    let management_application = seed(&state, origin, app_origins).await?;
     for (username, password) in users {
         let user = of_model::id::Id::new_v5(
             &of_model::id::Id::NAMESPACE_URL,
@@ -167,11 +167,7 @@ fn frontend_origin(value: &str) -> io::Result<reqwest::Url> {
     Ok(origin)
 }
 
-async fn seed(
-    state: &RouterState,
-    origin: &str,
-    password_manager_origin: Option<&str>,
-) -> io::Result<Option<Id>> {
+async fn seed(state: &RouterState, origin: &str, app_origins: &[&str]) -> io::Result<Option<Id>> {
     let oauth = &state.oauth2_service;
     let user = Id::new_v5(&Id::NAMESPACE_URL, b"of:local:admin");
     seed_user(state, user, "admin@local.test", "password").await?;
@@ -185,17 +181,18 @@ async fn seed(
     let mut frontend = frontend_origin(origin)?;
     frontend.set_path("/callback");
     let app_redirect = frontend.to_string();
-    let mut password_manager = if let Some(origin) = password_manager_origin {
-        frontend_origin(origin)?
-    } else {
-        let mut origin = frontend_origin(origin)?;
-        origin
+    let app_urls = if app_origins.is_empty() {
+        let mut default_app = frontend_origin(origin)?;
+        default_app
             .set_port(Some(5174))
             .map_err(|()| io::Error::other("frontend origin cannot use a port"))?;
-        origin
+        vec![default_app]
+    } else {
+        app_origins
+            .iter()
+            .map(|app| frontend_origin(app))
+            .collect::<io::Result<Vec<_>>>()?
     };
-    password_manager.set_path("/callback");
-    let password_redirect = password_manager.to_string();
     let audiences = vec![
         state.api_base_uri.clone(),
         state.api_base_uri.trim_end_matches("/idp").to_owned() + "/device",
@@ -206,37 +203,56 @@ async fn seed(
         "storage:filesystems".into(),
         "storage:sync".into(),
     ];
-    for (name, client_id, redirect) in [
+    let mut entries: Vec<(String, String, Option<String>)> = vec![
         (
-            "app",
-            "01a22309-c40d-7063-af4b-122c916579d2",
+            "app".into(),
+            "01a22309-c40d-7063-af4b-122c916579d2".into(),
             Some(app_redirect.clone()),
         ),
         (
-            "Management browser",
-            "01a22309-c40d-7a69-be00-aafa0eda997c",
+            "Management browser".into(),
+            "01a22309-c40d-7a69-be00-aafa0eda997c".into(),
             Some(app_redirect),
         ),
         (
-            "password-manager",
-            "01a22309-c40d-7c9e-a4a2-8780536ed7ae",
-            Some(password_redirect),
-        ),
-        ("local-device", "01a22309-c40d-71b5-b1b5-1f76efc88f46", None),
-        (
-            "Device and Management to IdP",
-            "01a22309-c40d-7249-b58f-a3d2c2ee94af",
+            "local-device".into(),
+            "01a22309-c40d-71b5-b1b5-1f76efc88f46".into(),
             None,
         ),
         (
-            "local-storage",
-            "01a22309-c40d-76f8-9d1a-816e5b0fbeb6",
+            "Device and Management to IdP".into(),
+            "01a22309-c40d-7249-b58f-a3d2c2ee94af".into(),
             None,
         ),
-    ] {
+        (
+            "local-storage".into(),
+            "01a22309-c40d-76f8-9d1a-816e5b0fbeb6".into(),
+            None,
+        ),
+    ];
+    for app in app_urls {
+        let name = app
+            .host_str()
+            .and_then(|host| host.strip_suffix(".localhost"))
+            .unwrap_or("password-manager")
+            .to_string();
+        let client_id = if name == "password-manager" {
+            "01a22309-c40d-7c9e-a4a2-8780536ed7ae".to_string()
+        } else {
+            Id::new_v5(
+                &Id::NAMESPACE_URL,
+                format!("of:seeded:app-client:{name}").as_bytes(),
+            )
+            .to_string()
+        };
+        let mut redirect = app;
+        redirect.set_path("/callback");
+        entries.push((name, client_id, Some(redirect.to_string())));
+    }
+    for (name, client_id, redirect) in entries {
         if oauth
             .client_repo
-            .find_client_by_client_id(client_id)
+            .find_client_by_client_id(&client_id)
             .await
             .map_err(io::Error::other)?
             .is_some()
@@ -246,14 +262,11 @@ async fn seed(
         let public = redirect.is_some();
         let mut registration = ClientRegistration {
             application: ApplicationRegistration {
-                name: Some(
-                    if name == "Management browser" {
-                        "Management"
-                    } else {
-                        name
-                    }
-                    .into(),
-                ),
+                name: Some(if name == "Management browser" {
+                    "Management".to_string()
+                } else {
+                    name.clone()
+                }),
                 uri: if name == "Management browser" {
                     MANAGEMENT_UI_APPLICATION_URI.into()
                 } else if public {
@@ -263,11 +276,11 @@ async fn seed(
                 },
                 description: None,
             },
-            client_id: Some(client_id.into()),
+            client_id: Some(client_id),
             client_secret: (!public).then(|| "local-password".into()),
             client_id_issued_at: None,
             client_secret_expires_at: None,
-            client_name: name.into(),
+            client_name: name.clone(),
             client_uri: None,
             logo_uri: None,
             contacts: vec![],

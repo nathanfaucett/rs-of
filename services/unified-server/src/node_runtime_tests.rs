@@ -48,7 +48,7 @@ async fn check_storage_sync_introspection() {
             replica_storage: device_service::ReplicaStorage::Managed(managed_root.clone()),
             base: BASE.into(),
             ui: "https://app.node.test".into(),
-            pm: "https://password-manager.node.test".into(),
+            apps: vec!["https://password-manager.node.test".into()],
             client: reqwest::Client::new(),
             database: db::EmbeddedDatabase::open(root.path())
                 .await
