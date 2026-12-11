@@ -75,6 +75,17 @@ impl StagedHistory {
 }
 
 impl Database {
+    /// Captures bounded history in one transaction, independent of later source writes.
+    ///
+    /// # Errors
+    /// Returns an error if the snapshot fails or exceeds the session budget.
+    pub async fn pin_history(&self) -> Result<StagedHistory, Error> {
+        self.staging_snapshot()
+            .await
+            .map(StagedHistory)
+            .map_err(from_engine)
+    }
+
     /// Reads the exact bounded history revision from one transaction.
     /// # Errors
     /// Returns an error if the snapshot fails or exceeds the history budget.

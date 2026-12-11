@@ -818,3 +818,32 @@ async fn includes_the_authentication_proof_context_in_envelope_provenance() {
         before
     );
 }
+
+#[tokio::test]
+async fn pinned_history_survives_a_later_local_write() {
+    let db = encrypted_rows().await;
+    let before = db.history_revision().await.expect("read initial revision");
+    let pinned = db
+        .pin_history()
+        .await
+        .expect("pin history")
+        .into_memory_database()
+        .await
+        .expect("open snapshot");
+    execute(
+        &db,
+        "INSERT INTO items (id, envelope) VALUES (\x27late\x27, \x27cipher\x27)",
+    )
+    .await;
+    assert_ne!(
+        db.history_revision().await.expect("read changed revision"),
+        before
+    );
+    assert_eq!(
+        pinned
+            .history_revision()
+            .await
+            .expect("read pinned revision"),
+        before
+    );
+}
