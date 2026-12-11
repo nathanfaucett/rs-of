@@ -27,7 +27,7 @@ extern "C" {
         name: &str,
         chain: &str,
         protocol: &str,
-        create: bool,
+        mode: &str,
         approvals: Option<Uint8Array>,
         signal: &JsValue,
     ) -> Promise;
@@ -74,7 +74,7 @@ impl WebRtcChainPeer {
         name: &str,
         chain: &str,
         protocol: &str,
-        create: bool,
+        mode: &str,
         approvals: Option<Uint8Array>,
         signal: &JsValue,
     ) -> Result<Self, JsError> {
@@ -91,7 +91,7 @@ impl WebRtcChainPeer {
                 name,
                 &chain.to_string(),
                 protocol,
-                create,
+                mode,
                 approvals,
                 signal,
             ))
@@ -230,12 +230,29 @@ impl WebRtcChainPeer {
 
     /// Creates a new origin-local identity and empty ACL. Refuses an existing name.
     pub async fn create_local(name: &str, chain: &str, protocol: &str) -> Result<Self, JsError> {
-        Self::local(name, chain, protocol, true, None, &JsValue::UNDEFINED).await
+        Self::local(name, chain, protocol, "create", None, &JsValue::UNDEFINED).await
     }
 
     /// Opens an existing record, without creating or recovering a missing key.
     pub async fn open_local(name: &str, chain: &str, protocol: &str) -> Result<Self, JsError> {
-        Self::local(name, chain, protocol, false, None, &JsValue::UNDEFINED).await
+        Self::local(name, chain, protocol, "open", None, &JsValue::UNDEFINED).await
+    }
+
+    /// Opens committed trust or creates it only when the locked read finds no record.
+    pub async fn open_or_create_local(
+        name: &str,
+        chain: &str,
+        protocol: &str,
+    ) -> Result<Self, JsError> {
+        Self::local(
+            name,
+            chain,
+            protocol,
+            "open-or-create",
+            None,
+            &JsValue::UNDEFINED,
+        )
+        .await
     }
 
     /// Installs a previously authenticated public ACL with a fresh local identity.
@@ -266,7 +283,7 @@ impl WebRtcChainPeer {
             name,
             chain,
             protocol,
-            true,
+            "create",
             Some(Uint8Array::from(approvals.as_slice())),
             &signal,
         )

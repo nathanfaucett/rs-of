@@ -7,8 +7,8 @@ use engine_automerge::AutomergeRowCodec;
 use engine_redb::{NativeResource, RedbKernel};
 
 use history::{
-    HistoryPublication, HistoryRevision, MemorySyncStageFactory, SessionConfig, SyncError,
-    SyncRole, SyncTransport,
+    HistoryPublication, HistoryRevision, MemorySyncStageFactory, ReplicaTagUpdate, SessionConfig,
+    SyncError, SyncRole, SyncTransport,
 };
 
 use super::{Database, DatabaseBackend, conflict_stage, native_error};
@@ -116,6 +116,51 @@ impl Database {
         })
         .await
         .map_err(from_engine)
+    }
+
+    /// Publishes an exact candidate and compare-replaces the Chain journal in the same commit.
+    /// # Errors
+    /// Rejects unsupported backends, stale history or journal, denied guards and failed commits.
+    pub async fn publish_tagged_native_replica(
+        &self,
+        staged: &Self,
+        revisions: (HistoryRevision, HistoryRevision),
+        previous: Option<Vec<u8>>,
+        next: Vec<u8>,
+        check: impl FnOnce() -> Result<(), String> + Send,
+    ) -> Result<(), SyncError<Infallible>> {
+        let resource = self
+            .native_replica()
+            .map_err(|error| SyncError::PreApply(error.to_string()))?;
+        let DatabaseBackend::InMemory(stage) = &staged.backend else {
+            return Err(engine::EngineError::Unsupported("detached snapshot").into());
+        };
+        resource
+            .session(conflict_stage(|| async {
+                let engine = resource
+                    .read()
+                    .await
+                    .map_err(|error| SyncError::PreApply(error.to_string()))?;
+                history::publish_tagged_history_for(
+                    &*engine,
+                    stage,
+                    history::DEFAULT_MAX_SESSION_BYTES,
+                    revisions,
+                    ReplicaTagUpdate {
+                        key: Vec::new(),
+                        expected: previous,
+                        next,
+                    },
+                    || {
+                        self.check_native_replica()
+                            .map_err(|error| error.to_string())?;
+                        check()
+                    },
+                )
+                .await
+            }))
+            .await
+            .map_err(|error| SyncError::PreApply(error.to_string()))?
     }
 
     /// Compare-publishes an exact detached candidate under the dedicated writer. If an operation

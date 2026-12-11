@@ -15,6 +15,7 @@ let backupLogin = new AbortController();
 let authenticated = $state(false);
 let error = $state<string | null>(null);
 let logoutError = $state<string | null>(null);
+const backupOnlyKey = "password-manager:backup-only-sign-in";
 let setupUrl = $state<string | null>(null);
 const cleanupError =
   "Sign-out is incomplete. Check browser storage and retry sign-out. Local vaults are still available.";
@@ -48,7 +49,9 @@ function getSdk() {
         void syncCoordinator
           .updateStorageSession(
             sdk,
-            authenticated ? session.generation : undefined,
+            authenticated && localStorage.getItem(backupOnlyKey) !== "1"
+              ? session.generation
+              : undefined,
             vaultStateModule.showVaultSelector
           )
           .catch((cause: unknown) => {
@@ -99,6 +102,9 @@ export const application = {
   get isAuthenticated() {
     return authenticated;
   },
+  get syncError() {
+    return syncCoordinator.error;
+  },
   get syncStatus() {
     return syncCoordinator.status;
   },
@@ -112,12 +118,14 @@ export const application = {
     return setupUrl;
   },
   restore,
-  async signin() {
+  async signin(backupOnly = false) {
     await restore();
     if (signingOut !== undefined || logoutError || authenticated || !sdkPromise) return;
     error = null;
     setupUrl = null;
     try {
+      if (backupOnly) localStorage.setItem(backupOnlyKey, "1");
+      else localStorage.removeItem(backupOnlyKey);
       await (await getSdk()).signin();
     } catch (cause) {
       showAuthError(cause, "Could not start sign-in.");

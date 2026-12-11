@@ -21,19 +21,34 @@ export function pairingName(chain: string) {
 
 export async function createPairing(chain: string = crypto.randomUUID()): Promise<Pairing> {
   const transport = await loadDirectReplica();
-  const name = pairingName(chain);
-  const stored = localStorage.getItem(name) === "created";
-  const peer = await transport.WebRtcChainPeer[stored ? "open_local" : "create_local"](
-    name,
+  const peer = await transport.WebRtcChainPeer.open_or_create_local(
+    pairingName(chain),
     chain,
     vaultChainProtocol
   );
+  return new Pairing(chain, peer, transport);
+}
+
+function peerKey(key: string) {
+  return Uint8Array.from(key.match(/../g) ?? [], (byte) => Number.parseInt(byte, 16));
+}
+
+function keyHex(key: Uint8Array) {
+  return Array.from(key, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function retryRevoke(local: Invitation, remote: Invitation) {
+  const { WebRtcChainPeer } = await loadDirectReplica();
+  const peer = await WebRtcChainPeer.open_local(
+    pairingName(local.chain),
+    local.chain,
+    vaultChainProtocol
+  );
   try {
-    if (!stored) localStorage.setItem(name, "created");
-    return new Pairing(chain, peer, transport);
-  } catch (cause) {
+    if (keyHex(peer.public_key()) !== local.key) throw new Error("Chain identity changed.");
+    await peer.revoke(peerKey(remote.key));
+  } finally {
     peer.free();
-    throw cause;
   }
 }
 
@@ -47,7 +62,7 @@ export class Pairing {
     this.chain = chain;
     this.peer = peer;
     this.transport = transport;
-    this.key = Array.from(peer.public_key(), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    this.key = keyHex(peer.public_key());
   }
 
   get invitation() {
@@ -69,7 +84,7 @@ export class Pairing {
   ) {
     if (remote.chain !== this.chain || remote.key === this.key)
       throw new Error("Wrong peer invitation.");
-    const key = Uint8Array.from(remote.key.match(/../g) ?? [], (b) => Number.parseInt(b, 16));
+    const key = peerKey(remote.key);
     options.database.registerDirectReplica(
       this.peer,
       this.chain,
@@ -89,9 +104,12 @@ export class Pairing {
             await this.peer.revoke(key);
           }
         } finally {
-          await done;
+          try {
+            await done;
+          } finally {
+            this.close();
+          }
         }
-        this.close();
       },
     };
   }

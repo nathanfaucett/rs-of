@@ -6,7 +6,7 @@ const status = $derived(application.syncStatus);
 const label = $derived(status === "idle" ? "Local only"
   : status === "connecting" ? "Connecting"
   : status === "syncing" ? "Syncing"
-  : status === "error" ? "Sync stopped. Local vaults are still available."
+  : status === "error" ? (application.syncError ?? "Sync stopped. Local vaults are still available.")
   : "Synced");
 const short = $derived({
   idle: "Local", connecting: "Wait", syncing: "Sync", synced: "Done", error: "Error",

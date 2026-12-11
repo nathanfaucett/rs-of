@@ -72,3 +72,45 @@ test.runIf(import.meta.env["VITE_DIRECT_VAULT_SYNC"] === "1")(
     }
   }
 );
+
+// biome-ignore lint/complexity/useLiteralKeys: Vite exposes this flag via an index signature.
+test.runIf(import.meta.env["VITE_DIRECT_VAULT_SYNC"] === "1")(
+  "pairing opens committed identity without a localStorage marker",
+  async () => {
+    const { createPairing, pairingName } = await import("./direct-sync");
+    const first = await createPairing();
+    const { chain, key } = first;
+    await expect(createPairing(chain)).rejects.toThrow("open in another handle");
+    first.close();
+    localStorage.removeItem(pairingName(chain));
+    const reopened = await createPairing(chain);
+    try {
+      expect(reopened.key).toBe(key);
+    } finally {
+      reopened.close();
+    }
+    const name = pairingName(chain);
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("of-chain-trust");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const write = db.transaction("local-trust", "readwrite");
+        write.objectStore("local-trust").put(null, name);
+        write.oncomplete = () => resolve();
+        write.onabort = () => reject(write.error);
+      });
+      await expect(createPairing(chain)).rejects.toThrow();
+      const stored = await new Promise<unknown>((resolve, reject) => {
+        const read = db.transaction("local-trust").objectStore("local-trust").get(name);
+        read.onsuccess = () => resolve(read.result);
+        read.onerror = () => reject(read.error);
+      });
+      expect(stored).toBeNull();
+    } finally {
+      db.close();
+    }
+  }
+);

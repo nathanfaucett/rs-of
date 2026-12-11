@@ -25,6 +25,7 @@ interface DirectModule {
   WebRtcChainPeer: {
     create_local(name: string, chain: string, protocol: string): Promise<DirectPeer>;
     open_local(name: string, chain: string, protocol: string): Promise<DirectPeer>;
+    open_or_create_local(name: string, chain: string, protocol: string): Promise<DirectPeer>;
     restore_local(
       name: string,
       chain: string,

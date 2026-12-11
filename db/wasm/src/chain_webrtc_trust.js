@@ -51,8 +51,8 @@ class LocalTrust {
     this.#release = release;
   }
 
-  seed() { return unseal(this.#record.key, this.#scope, 'seed', this.#record.seed, 32); }
-  acl() { return unseal(this.#record.key, this.#scope, 'acl', this.#record.acl, 256 * 32); }
+  async seed() { return unseal(this.#record.key, this.#scope, 'seed', this.#record.seed, 32); }
+  async acl() { return unseal(this.#record.key, this.#scope, 'acl', this.#record.acl, 256 * 32); }
 
   async saveAcl(bytes) {
     if (bytes.length > 256 * 32) throw new Error('Chain trust ACL limit exceeded');
@@ -68,7 +68,7 @@ class LocalTrust {
   }
 }
 
-export function connectTrust(name, chain, protocol, create, approvals, signal) {
+export function connectTrust(name, chain, protocol, mode, approvals, signal) {
   return new Promise((resolve, reject) => {
     // A second live handle would retain stale approvals after a revoke.
     navigator.locks.request(`${database}:${name}`, { ifAvailable: true }, async lock => {
@@ -76,9 +76,10 @@ export function connectTrust(name, chain, protocol, create, approvals, signal) {
       const db = await openDatabase();
       try {
         const scope = ['of-chain/browser-trust/1', name, chain, protocol];
-        let record = await transaction(db, 'readonly', records => records.get(name));
-        if (create) {
-          if (record !== undefined) throw new Error('Chain trust already exists');
+        const existing = await transaction(db, 'readonly', records => records.getAll(name, 1));
+        let [record] = existing;
+        if (mode === 'create' || (mode === 'open-or-create' && existing.length === 0)) {
+          if (existing.length !== 0) throw new Error('Chain trust already exists');
           const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
           const bytes = crypto.getRandomValues(new Uint8Array(32));
           try {
@@ -88,7 +89,7 @@ export function connectTrust(name, chain, protocol, create, approvals, signal) {
             record = { key, seed, acl };
             await transaction(db, 'readwrite', records => records.add(record, name));
           } finally { bytes.fill(0); }
-        } else if (record === undefined) {
+        } else if (existing.length === 0) {
           throw new Error('Chain trust does not exist');
         }
         await new Promise(release => resolve(new LocalTrust(db, name, scope, record, release)));

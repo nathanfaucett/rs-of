@@ -138,6 +138,16 @@ impl SqlDatabase {
         }
     }
 
+    /// Marks pristine local provenance or claims a persistent database for one sync scope.
+    #[cfg(all(feature = "sync", target_arch = "wasm32"))]
+    pub async fn bind_sync_scope(&self, scope: String) -> Result<bool, JsError> {
+        self.database
+            .bind_browser_sync_scope(scope.into_bytes())
+            .await
+            .map_err(JsError::from)
+    }
+
+    /// Returns the current history digest.
     #[cfg(feature = "sync")]
     pub async fn history_revision(&self) -> Result<Vec<u8>, JsError> {
         Ok(self.database.history_revision().await?.to_vec())

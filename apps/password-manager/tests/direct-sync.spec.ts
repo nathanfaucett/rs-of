@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 
+const publicKey = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
 const password = "synthetic-direct-master";
 
 async function createVault(page: Page, name: string) {
@@ -178,4 +179,52 @@ test("independently created vault histories merge through the locked selector", 
   } finally {
     await context.close();
   }
+});
+
+test("a local vault keeps its first Chain after revocation and reload", async ({ page }) => {
+  await page.goto("/");
+  await createVault(page, "Scoped vault");
+  await lock(page);
+  const remote = (chain: string) => `of-vault-sync-1:${chain}:${publicKey}`;
+  await importInvitation(page, remote("01890f4e-7c00-4000-8000-000000000001"));
+  await page.getByRole("button", { name: "Approve peer and start" }).click();
+  await page.getByRole("button", { name: "Revoke peer and stop" }).click();
+  await expect(page.getByRole("button", { name: "Create invitation" })).toBeVisible();
+  await page.reload();
+  await importInvitation(page, remote("01890f4e-7c00-4000-8000-000000000002"));
+  await page.getByRole("button", { name: "Approve peer and start" }).click();
+  await expect(page.getByRole("alert")).toContainText("already bound to a different sync scope");
+  await unlock(page);
+  await expect(page.getByRole("button", { name: "New item", exact: true })).toBeVisible();
+});
+
+test("failed revocation releases the trust lock and can be retried", async ({ page }) => {
+  const chain = "01890f4e-7c00-4000-8000-000000000003";
+  await page.goto("/");
+  await importInvitation(page, `of-vault-sync-1:${chain}:${publicKey}`);
+  await page.getByRole("button", { name: "Approve peer and start" }).click();
+  await expect(page.getByText("Waiting for mutual approval", { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === "local-trust") {
+        IDBObjectStore.prototype.put = put;
+        throw new Error("Injected ACL write failure");
+      }
+      return Reflect.apply(put, this, args);
+    };
+  });
+  await page.getByRole("button", { name: "Revoke peer and stop" }).click();
+  await expect(page.getByRole("alert")).toContainText("revocation is pending");
+  await expect
+    .poll(() =>
+      page.evaluate(async (id) => {
+        const { held } = await navigator.locks.query();
+        return held?.some(({ name }) => name === `of-chain-trust:password-manager:${id}`);
+      }, chain)
+    )
+    .toBe(false);
+  await page.getByRole("button", { name: "Retry revocation" }).click();
+  await expect(page.getByRole("button", { name: "Create invitation" })).toBeVisible();
+  await expect(page.getByText("Direct sync stopped", { exact: true })).toBeVisible();
 });
