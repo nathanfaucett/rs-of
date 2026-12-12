@@ -244,4 +244,4 @@ Local use requires neither an account nor a network. Logger uses the offline-fir
 
 ## Comments
 
-- Work status: in progress on `logger`. Tickets 01, 03, 08, 09, and 11 are resolved. The offline Chromium workflow covers all five Templates and running-app reminders. Signed-in Storage now restores photos after the source closes, merges offline additions, and passes the 100 MiB corpus gate in Chromium. See tickets 02–04 and 12 for remaining qualification. This does not change the target contract.
+- Work status: all Logger tickets are resolved on `logger`. The offline Chromium workflow covers all five Templates, field and choice lifecycle, history views, Summaries, running-app reminders, and disabled default reminders. Signed-in Storage restores photos after the source browser closes, merges disjoint offline additions, and passes the >100 MiB JPEG corpus gate. Final qualification in ticket 12 records the exercised Chromium and local unified Node only. This does not change the target contract.

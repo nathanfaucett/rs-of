@@ -21,7 +21,7 @@
 - [x] Independent offline edits on two browser profiles converge after reconnection without losing file content or metadata.
 - [x] Detach, sign-out, cancellation, failed connection, and obsolete identity handling clean up according to the existing SDK ownership contracts and never delete local content.
 - [x] Synchronization status and failures are visible through the public interface; a successful attach alone is not accepted as evidence of synchronization.
-- [ ] Focused File System, SDK/Storage adapter, real composition, check, lint, and browser tests pass, including affected dependents.
+- [x] Focused File System, SDK/Storage adapter, real composition, check, lint, and browser tests pass, including affected dependents.
 - [x] Public documentation states the supported browser workflow and remaining replication limits.
 
 ## Evidence and qualification limits
@@ -34,5 +34,5 @@ The Chromium clean-restore test reads the same photo bytes after the source clos
 - Already public on main: `FileSystem.open(root, { peerId })` + `exchangeMetadata`/`fetchFile`/`serveFile` over a `FileSystemFrameTransport` (`packages/file-system`); the SDK `PeerConnection` satisfies that transport (`packages/sdk/src/peer-transport.ts`). FS metadata syncs with the KV snapshot protocol on the same generic transport; file content moves through read-only file sessions on a separate scoped connection. Browser-covered by `tests/direct-peer-owners/owners.pw.mjs` (metadata-before-content, fetch/serve, permission denial).
 - Remaining: a public SDK attach adapter (`packages/sdk/src/fs-sync.ts`) that attaches an open FileSystem handle to an approved peer connection with status reporting, wake-on-online/focus, and detach-without-delete, plus README/doc lines. Server side stays as main left it (iroh P2P; Storage validation for direct peer is waived per `.scratch/direct-peer-sdk/spec.md`).
 
-- Current work status: in progress.
-- The signed-in `ApplicationSdk.attachFileSystem` binds the exact open local root to a verified Storage namespace. The real-Node Chromium tests cover restore with the source closed, offline additions, and sign-out retention. SDK tests cover detach, failed sessions, and replacement. The package-owned Chromium test covers offline create, write, rename, delete, and reopen without sign-in. The final dependent check remains open.
+- Current work status: resolved on `logger`.
+- File System browser, KV, SDK, Storage client, Storage sync client, unified composition, service tests, Logger real-backend acceptance, and Password Manager real sync pass. The signed-in gate remains qualified for Chromium and the local unified Node only.

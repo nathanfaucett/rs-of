@@ -16,13 +16,13 @@
 ## Acceptance checks
 
 - [x] A user can create a blank Log, configure supported fields, and record Entries through the generated form.
-- [ ] Every supported field type has externally tested validation and display behavior.
-- [ ] Label, help text, default, required state, and order changes appear in new and edited Entry forms without rewriting stable field identities.
-- [ ] Existing Entry values remain associated with their fields after label and display-order changes.
-- [ ] Adding a required field does not make historical Entries unreadable; validation applies to new and edited Entries.
+- [x] Every supported field type has externally tested validation and display behavior.
+- [x] Label, help text, default, required state, and order changes appear in new and edited Entry forms without rewriting stable field identities.
+- [x] Existing Entry values remain associated with their fields after label and display-order changes.
+- [x] Adding a required field does not make historical Entries unreadable; validation applies to new and edited Entries.
 - [x] Image-field configuration uses the SQL metadata and offline-first File System content contract when image support is present.
-- [ ] Log and field configuration survives offline reload and uses validated structured data in SQL.
-- [ ] Public-UI tests cover configuration, Entry CRUD, reload, and validation failures; focused check, lint, and build pass.
+- [x] Log and field configuration survives offline reload and uses validated structured data in SQL.
+- [x] Public-UI tests cover configuration, Entry CRUD, reload, and validation failures; focused check, lint, and build pass.
 
 ## Evidence and qualification limits
 
@@ -32,5 +32,5 @@ This ticket establishes only the listed basic field types. Number units, choice 
 
 - Work status: resolved on `logger`. Blank and Diary Logs with text fields and Entry CRUD are implemented (`domain/log.ts`, `domain/entry.ts`, `store/logger.ts`, routes under `routes/(app)/logs`). Covered by domain vitest (52/52) and the offline Playwright suite (3/3), including blank-Log edit/delete offline.
 
-- Current work status: in progress.
-- Offline Chromium covers blank Log CRUD and configuring a replacement field on Kid Counts. Settings now opens for populated Logs. Finish public-UI coverage of basic field types, configuration changes, and historical readability.
+- Current work status: resolved on `logger`.
+- Production Chromium covers every basic field type, defaults, help text, required changes, order changes, stable identities, historical values, offline persistence, and validation failures. Validation now comes from the Logger domain instead of browser `required` inheritance.

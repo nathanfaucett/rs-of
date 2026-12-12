@@ -16,7 +16,7 @@
 
 ## Acceptance checks
 
-- [ ] A user can disable reminders, configure daily times, weekly weekdays, monthly month days, custom intervals, start/end dates, and offsets.
+- [x] A user can disable reminders, configure daily times, weekly weekdays, monthly month days, custom intervals, start/end dates, and offsets.
 - [x] Monthly occurrences on absent dates are skipped rather than moved to month end.
 - [x] Daylight-saving gap and overlap behavior follows the specification: nonexistent local times shift forward by the gap; repeated times select the earlier instant.
 - [x] The UI displays the next future reminder in the Log time zone and recalculates it on start, schedule or time-zone edits, focus, and visibility restoration.
@@ -33,5 +33,5 @@ This ticket delivers schedule configuration and in-app next-reminder display onl
 
 - Work status: resolved on `logger`. Recurrence (daily intervals, weekdays, month days, leap years, month lengths, start/end, offsets, first-weekday, DST gap/overlap in named IANA zones) is pure domain code in `domain/schedule.ts` (`nextOccurrence`, `validateSchedule`); Entry creation never alters occurrences and closed periods create no backlog. Covered by `domain/schedule.test.ts` (14 tests, part of 52/52).
 
-- Current work status: in progress.
-- Domain tests cover recurrence, leap years, offsets, and daylight-saving rules. Chromium tests verify disabled defaults, next-reminder display, and that a schedule does not restrict Entries. Public-UI coverage of every recurrence and boundary control is still open.
+- Current work status: resolved on `logger`.
+- Production Chromium covers disabling reminders, daily times, weekly weekdays, monthly month days, custom intervals, start/end dates, offsets, next-reminder display, and persistence across reload.

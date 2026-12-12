@@ -66,7 +66,7 @@ Restart with the same data root and public URLs to continue setup or use a compl
 | `fs/`       | Offline-first filesystem                                                          |
 | `net/`      | Iroh endpoint, pairing, mesh, and byte-stream support                             |
 | `packages/` | TypeScript clients and browser wrappers                                           |
-| `apps/`     | Main application and the small password-manager reference application             |
+| `apps/`     | Main application, Password Manager reference application, and Logger              |
 | `openapi/`  | Generated HTTP contracts                                                          |
 | `scripts/`  | Cross-package and cross-crate tooling only                                        |
 
