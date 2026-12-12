@@ -28,6 +28,11 @@ export {
 } from "./peer-pairing.js";
 export { type ApprovedPeer, watchApprovedPeers } from "./peer-presence.js";
 export { createRoomPhrase, deriveRoomId } from "./peer-room-id.js";
+export {
+  BrowserPeerStore,
+  getBrowserPeerStore,
+  type PeerStoreSettings,
+} from "./peer-store.js";
 export type { SqlNamedSyncStatus };
 export type ApplicationSyncStatus = SqlNamedSyncStatus & Readonly<{ databaseName: string }>;
 
