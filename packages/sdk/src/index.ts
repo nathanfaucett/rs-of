@@ -26,7 +26,12 @@ export {
   pairingFragment,
   parsePairingFragment,
 } from "./peer-pairing.js";
-export { type ApprovedPeer, watchApprovedPeers } from "./peer-presence.js";
+export {
+  type ApprovedPeer,
+  type PeerPresenceOptions,
+  watchApprovedPeers,
+  watchPeerPresence,
+} from "./peer-presence.js";
 export { createRoomPhrase, deriveRoomId } from "./peer-room-id.js";
 export {
   BrowserPeerStore,
@@ -529,6 +534,7 @@ export class ApplicationSdk {
   }
 }
 
+export { parseSignalingUrl } from "@ofsdk/signaling-client";
 export {
   type BrowserApplicationSdkOptions,
   createBrowserApplicationSdk,

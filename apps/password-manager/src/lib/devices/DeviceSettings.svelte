@@ -1,5 +1,5 @@
 <script lang="ts">
-import { type ApprovedPeer, createRoomPhrase, deriveRoomId, type PairingInvitation, type PairingState, PeerPairing, pairingFragment, watchApprovedPeers } from "@ofsdk/sdk";
+import { type ApprovedPeer, createRoomPhrase, deriveRoomId, getBrowserPeerStore, type PairingInvitation, type PairingState, PeerPairing, pairingFragment, parseSignalingUrl, watchApprovedPeers, watchPeerPresence } from "@ofsdk/sdk";
 import { Alert, Button } from "@ofsdk/ui";
 import QrScanner from "qr-scanner";
 import QRCode from "qrcode";
@@ -8,11 +8,14 @@ import { replaceState } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import { application } from "$lib/auth/application.svelte";
-import { type DeviceSettings, getDeviceConfig } from "./device-config";
-import { isLocalHttp, readInvitation, signalingUrl } from "./device-invitation";
+import { isLocalHttp, readInvitation } from "./device-invitation";
+import { deviceLabel, setDeviceLabel } from "./device-labels";
+import { saveDeviceSettings, type VaultSyncMode } from "./vault-binding";
 
-let config = $state<Awaited<ReturnType<typeof getDeviceConfig>>>();
-let settings = $state<DeviceSettings>({ roomId: "", signalingUrl: "" });
+type PeerStore = Awaited<ReturnType<typeof getBrowserPeerStore>>;
+
+let store = $state<PeerStore>();
+let settings = $state<{ roomId: string; signalingUrl: string }>({ roomId: "", signalingUrl: "" });
 let url = $state("");
 let phrase = $state("");
 let link = $state("");
@@ -35,6 +38,7 @@ let invitePending: PairingInvitation | undefined;
 let attempt: AbortController | undefined;
 const lifetime = new AbortController();
 const field = "w-full rounded-md border border-border bg-background p-2 font-mono";
+const rebinding = "Direct vault sync is already bound to another Room.";
 
 function receiveLink() {
   const current = new URL(location.href);
@@ -42,7 +46,7 @@ function receiveLink() {
     replaceState(`${current.pathname}${current.search}`, page.state);
     try {
       invitePending = readInvitation(current.href, settingsUrl());
-      if (config && settings.signalingUrl) void acceptPending();
+      if (store && settings.signalingUrl) void acceptPending();
       else status = "Save the signaling URL used by the inviting device to continue.";
     }
     catch { error = "Invalid pairing invitation"; }
@@ -61,9 +65,9 @@ onMount(() => {
 
 async function initialize() {
   try {
-    const loaded = await getDeviceConfig();
+    const loaded = await getBrowserPeerStore();
     if (lifetime.signal.aborted) return;
-    config = loaded;
+    store = loaded;
     url = loaded.settings.signalingUrl;
     unwatchSettings = loaded.watchSettings((next) => {
       settings = next;
@@ -74,30 +78,36 @@ async function initialize() {
 }
 
 $effect(() => {
-  const local = config;
+  const local = store;
   const selected = settings;
-  // Switch from preview presence to the coordinator's Room after consent.
+  // Switch from preview presence to the session's Room after consent.
   const mode = application.syncMode;
   if (!local || (mode?.kind === "direct" && mode.roomId !== selected.roomId)) return;
-  return observePresence(local, selected);
+  return observePresence(local, mode);
 });
 
-function observePresence(local: NonNullable<typeof config>, { roomId, signalingUrl }: DeviceSettings) {
-  const controller = new AbortController();
+function observePresence(local: PeerStore, mode: VaultSyncMode | undefined) {
   const publish = (entries: readonly ApprovedPeer[]) => {
     peers = entries;
-    labels = Object.fromEntries(entries.map(({ publicKey }) => [publicKey, local.label(publicKey)]));
+    labels = Object.fromEntries(entries.map(({ publicKey }) => [publicKey, deviceLabel(publicKey)]));
   };
-  let unwatch = watchApprovedPeers(local.approvals, undefined, publish);
-  if (roomId && signalingUrl) {
-    void application.joinDeviceRoom(local, { roomId, signalingUrl }, controller.signal)
-      .then((room) => {
-        if (controller.signal.aborted) return;
-        unwatch();
-        unwatch = watchApprovedPeers(local.approvals, room, publish);
-      }).catch(() => {});
+  if (mode?.kind === "direct") {
+    const session = application.directSession;
+    return session
+      ? session.watch((next) => publish(next.peers))
+      : watchApprovedPeers(local.approvals, undefined, publish);
   }
-  return () => { unwatch(); controller.abort(); };
+  if (!settings.roomId || !settings.signalingUrl)
+    return watchApprovedPeers(local.approvals, undefined, publish);
+  return watchPeerPresence(
+    {
+      signalingUrl: settings.signalingUrl,
+      roomId: settings.roomId,
+      identity: local.identity,
+      approvals: local.approvals,
+    },
+    publish
+  );
 }
 
 function settingsUrl() {
@@ -109,16 +119,16 @@ function fingerprint(key: string) {
 }
 
 async function saveRoom() {
-  const local = config;
+  const local = store;
   if (!local || saving) return;
   saving = true;
   error = "";
   try {
     const roomId = await deriveRoomId(phrase);
-    await local.saveSettings({ ...local.settings, roomId });
+    await saveDeviceSettings({ ...local.settings, roomId });
     phrase = "";
     status = "Room selected on this device";
-  } catch (cause) { error = cause instanceof Error && cause.message === "Invalid Room phrase" ? cause.message : "Could not save Room"; }
+  } catch (cause) { error = reason(cause, ["Invalid Room phrase", rebinding], "Could not save Room"); }
   finally { saving = false; }
 }
 
@@ -132,18 +142,30 @@ async function allowDirect() {
 }
 
 async function saveUrl() {
-  const local = config;
+  const local = store;
   if (!local || saving) return;
   saving = true;
   error = "";
   try {
     const server = signalingUrl(url);
-    await local.saveSettings({ ...local.settings, signalingUrl: server });
+    await saveDeviceSettings({ ...local.settings, signalingUrl: server });
     url = server;
     status = "Signaling URL saved";
     await acceptPending();
-  } catch (cause) { error = cause instanceof Error && cause.message.startsWith("Enter a secure") ? cause.message : "Could not save signaling URL"; }
+  } catch (cause) { error = reason(cause, ["Enter a secure signaling URL ending in /v1/ws or /signaling/v1/ws"], "Could not save signaling URL"); }
   finally { saving = false; }
+}
+
+function reason(cause: unknown, known: readonly string[], fallback: string) {
+  return cause instanceof Error && known.includes(cause.message) ? cause.message : fallback;
+}
+
+function signalingUrl(value: string) {
+  try {
+    return parseSignalingUrl(value).href;
+  } catch {
+    throw new Error("Enter a secure signaling URL ending in /v1/ws or /signaling/v1/ws");
+  }
 }
 
 async function acceptPending() {
@@ -154,7 +176,7 @@ async function acceptPending() {
 }
 
 async function start(invitation?: PairingInvitation) {
-  const local = config;
+  const local = store;
   if (!local || starting || pairing || !settings.signalingUrl) return;
   cameraOpen = false;
   starting = true;
@@ -226,7 +248,7 @@ function scanCamera(video: HTMLVideoElement) {
 
 function reviewPasted() {
   const key = pasted.trim().toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(key) || key === config?.identity.publicKey) {
+  if (!/^[0-9a-f]{64}$/.test(key) || key === store?.identity.publicKey) {
     error = "Enter a different device’s 64-character public key";
     return;
   }
@@ -236,7 +258,7 @@ function reviewPasted() {
 }
 
 async function confirm(key: string) {
-  const local = config;
+  const local = store;
   if (!local || saving) return;
   const session = pairing;
   saving = true;
@@ -250,24 +272,24 @@ async function confirm(key: string) {
       status = "Device approved on this device only";
     }
     if (label.trim() && !local.approvals.signal(key).aborted) {
-      local.setLabel(key, label);
-      labels = { ...labels, [key]: local.label(key) };
+      setDeviceLabel(key, label);
+      labels = { ...labels, [key]: deviceLabel(key) };
     }
   } catch { error = "Could not complete approval. Check the approved list before you retry."; }
   finally { saving = false; }
 }
 
 async function remove(key: string) {
-  const local = config;
+  const local = store;
   if (!local || saving) return;
   saving = true;
   error = "";
   try {
-    await local.removeDevice(key);
+    await local.removeApproval(key);
     failedRemoval = "";
   } catch { failedRemoval = key; error = "Device is blocked here. Retry removal to save it."; }
   finally { saving = false; }
-  try { if (!failedRemoval) local.setLabel(key, ""); }
+  try { if (!failedRemoval) setDeviceLabel(key, ""); }
   catch { error = "Device removed, but its local label could not be cleared."; }
 }
 
@@ -289,9 +311,9 @@ const candidate = $derived(pairingState?.status === "review" ? pairingState.publ
   <p class="text-sm text-muted-foreground">Approve each device separately. Devices and Rooms do not grant vault access.</p>
   {#if error}<Alert tone="danger">{error}</Alert>{/if}
   <p class="text-sm" role="status">{status}</p>
-  {#if config}
+  {#if store}
     <label class="grid gap-1 text-sm">This device’s public key
-      <input class={field} readonly value={config.identity.publicKey} />
+      <input class={field} readonly value={store.identity.publicKey} />
     </label>
     <form class="grid gap-2" onsubmit={(event) => { event.preventDefault(); void saveUrl(); }}>
       <label class="grid gap-1 text-sm">Signaling URL

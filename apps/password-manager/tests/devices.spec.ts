@@ -129,7 +129,7 @@ devices(
       const transaction = IDBDatabase.prototype.transaction;
       IDBDatabase.prototype.transaction = function (...args: Parameters<typeof transaction>) {
         const tx = transaction.apply(this, args);
-        if (this.name === "password-manager-devices" && tx.mode === "readwrite") {
+        if (this.name === "ofsdk-peer-store" && tx.mode === "readwrite") {
           IDBDatabase.prototype.transaction = transaction;
           queueMicrotask(() => tx.abort());
         }

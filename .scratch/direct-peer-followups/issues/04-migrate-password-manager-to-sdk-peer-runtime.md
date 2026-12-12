@@ -6,10 +6,16 @@
 
 **Status:** ready-for-agent
 
-- [ ] The application's peer persistence, identity storage, revocation fan-out, settings store, and direct-sync coordinator are deleted, not wrapped
-- [ ] The application no longer imports the signaling client; room access flows through the SDK
-- [ ] Vault binding policy, validation, labels, consent UI, QR UI, and Svelte bindings remain application code
-- [ ] Mode separation is preserved: no fallback or automatic rebinding between direct sync and signed-in Storage
-- [ ] Removals stop live tabs immediately even when the durable write fails
-- [ ] The existing Password Manager devices acceptance passes unchanged: pairing, locked-vault restore, offline merge, mode isolation, and removal
-- [ ] No stale documentation references the deleted application glue
+**Work status:** resolved
+
+- [x] The application's peer persistence, identity storage, revocation fan-out, settings store, and direct-sync coordinator are deleted, not wrapped
+- [x] The application no longer imports the signaling client; room access flows through the SDK
+- [x] Vault binding policy, validation, labels, consent UI, QR UI, and Svelte bindings remain application code
+- [x] Mode separation is preserved: no fallback or automatic rebinding between direct sync and signed-in Storage
+- [x] Removals stop live tabs immediately even when the durable write fails
+- [x] The existing Password Manager devices acceptance passes unchanged: pairing, locked-vault restore, offline merge, mode isolation, and removal
+- [x] No stale documentation references the deleted application glue
+
+## Comments
+
+- 2026-12-11: The Settings preview keeps presence hints, so the SDK gained `watchPeerPresence` (Room join through the SDK, no caller Room handle) and re-exports `parseSignalingUrl`; the application no longer imports the signaling client. The devices acceptance injects its removal-failure into the peer store database `ofsdk-peer-store` instead of the deleted application database. The direct-sync session keeps one attempt per approved Peer, so `Sync vault` reports a requested sync and restarts only a session without a Room.

@@ -1,27 +1,28 @@
 import {
   type ApplicationSdk,
-  acceptPeerTransport,
   createBrowserApplicationSdk,
+  type DirectSyncScope,
+  type DirectSyncSession,
+  type DirectSyncStatus,
+  getBrowserPeerStore,
   NodeSetupRequiredError,
-  openPeerTransport,
-  type PeerTransportOptions,
+  type PeerConnection,
+  startDirectSyncSession,
 } from "@ofsdk/sdk";
-import { SignalingRoom } from "@ofsdk/signaling-client";
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
 import {
   claimVaultSyncMode,
-  type DeviceSettings,
-  getDeviceConfig,
   readVaultSyncMode,
   type VaultSyncMode,
-} from "$lib/devices/device-config";
+} from "$lib/devices/vault-binding";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { openSharedDatabase } from "$lib/vault/storage/shared-database";
 import { validateVaultDatabase, vaultHistoryRecords } from "$lib/vault/storage/vault-format";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
 type Database = Awaited<ReturnType<typeof openSharedDatabase>>;
+type PeerStore = Awaited<ReturnType<typeof getBrowserPeerStore>>;
 type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
 type Connection = {
   generation: number;
@@ -29,23 +30,20 @@ type Connection = {
   attachment?: Attachment;
   attaching?: Promise<void>;
 };
-
-type DeviceConfig = Awaited<ReturnType<typeof getDeviceConfig>>;
-type Attempt = { cancel: AbortController; done: Promise<void>; exchanging: boolean };
 type Direct = {
-  config: DeviceConfig;
-  scope: PeerTransportOptions["scope"];
+  session: DirectSyncSession;
+  store: PeerStore;
+  scope: DirectSyncScope;
   url: string;
-  stop: AbortController;
-  attempts: Map<string, Attempt>;
-  room?: Promise<SignalingRoom>;
 };
 
-let direct: Direct | undefined;
-let deviceStartup: Promise<DeviceConfig> | undefined;
-let mode = $state.raw<VaultSyncMode>();
+let direct = $state.raw<Direct | undefined>(undefined);
+const requested = new Map<string, boolean>();
+let deviceStartup: Promise<PeerStore> | undefined;
+let mode = $state.raw<VaultSyncMode | undefined>(undefined);
 let directStatus = $state<Status>("idle");
 let requesting = $state(false);
+let owner: "idle" | "syncing" | "synced" | "error" = "idle";
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
 let connection: Connection | undefined;
@@ -159,26 +157,12 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
   }
 }
 
-async function loadSyncMode() {
-  mode = await readVaultSyncMode();
-  if (mode?.kind === "direct")
-    void loadDirectSettings().catch(() => {
-      directStatus = "error";
-    });
-  return mode;
-}
-
-function loadDirectSettings() {
-  deviceStartup ??= getDeviceConfig()
-    .then((config) => {
-      config.watchSettings(({ roomId, signalingUrl }) => {
-        if (direct?.url === signalingUrl && direct.scope.store === roomId) return;
-        direct?.stop.abort();
-        direct = undefined;
-        if (mode?.kind !== "direct" || mode.roomId !== roomId || !signalingUrl) return;
-        startDirect(config, roomId, signalingUrl);
-      });
-      return config;
+/** One peer store per origin, shared by this coordinator and the Settings UI. */
+function deviceRuntime() {
+  deviceStartup ??= getBrowserPeerStore()
+    .then((store) => {
+      store.watchSettings(() => void syncDirectSettings());
+      return store;
     })
     .catch((cause: unknown) => {
       deviceStartup = undefined;
@@ -187,172 +171,101 @@ function loadDirectSettings() {
   return deviceStartup;
 }
 
-async function joinDeviceRoom(
-  config: DeviceConfig,
-  { roomId, signalingUrl }: DeviceSettings,
-  signal: AbortSignal
-) {
-  if ((await readVaultSyncMode())?.kind === "direct") {
-    if (mode?.kind !== "direct") await loadSyncMode();
-    return loadDirectSettings().then(() => {
-      if (!direct || direct.scope.store !== roomId || direct.url !== signalingUrl) {
-        throw new Error("Direct Room is unavailable");
-      }
-      return joinDirect(direct);
-    });
+async function loadSyncMode() {
+  mode = await readVaultSyncMode();
+  if (mode?.kind === "direct") await deviceRuntime();
+  await syncDirectSettings();
+  return mode;
+}
+
+/** Runs the SDK session only for the Room this vault database is bound to. */
+async function syncDirectSettings() {
+  const bound = mode?.kind === "direct" ? mode : undefined;
+  if (!bound) {
+    stopDirect();
+    return;
   }
-  return SignalingRoom.join(signalingUrl, roomId, { publicKey: config.identity.publicKey }, signal);
-}
-
-function startDirect(config: DeviceConfig, roomId: string, url: string) {
-  const current: Direct = {
-    config,
-    scope: { protocol: "of/password-manager/vault", kind: "sql", store: roomId, version: 1 },
-    url,
-    stop: new AbortController(),
-    attempts: new Map(),
-  };
-  direct = current;
-  directStatus = "idle";
-  const wake = () => void joinDirect(current).catch(() => {});
-  window.addEventListener("online", wake, { signal: current.stop.signal });
-  wake();
-}
-
-function joinDirect(current: Direct): Promise<SignalingRoom> {
-  const { config, scope, stop, url } = current;
-  stop.signal.throwIfAborted();
-  if (current.room !== undefined) return current.room;
-  const reconnect = () => {
-    current.room = undefined;
-    if (!stop.signal.aborted) {
-      setTimeout(() => {
-        if (!stop.signal.aborted) void joinDirect(current).catch(() => {});
-      }, 2000);
-    }
-  };
-  current.room = SignalingRoom.join(
-    url,
-    scope.store,
-    { publicKey: config.identity.publicKey },
-    stop.signal
-  )
-    .then((room) => {
-      room.closed.throwIfAborted();
-      const unwatch = config.approvals.watch((keys) => {
-        for (const key of keys) listenDirect(current, room, key);
-      });
-      room.closed.addEventListener(
-        "abort",
-        () => {
-          unwatch();
-          reconnect();
-        },
-        { once: true }
-      );
-      return room;
-    })
-    .catch((cause: unknown) => {
-      reconnect();
-      throw cause;
-    });
-  return current.room;
-}
-
-function listenDirect(current: Direct, room: SignalingRoom, key: string) {
-  if (
-    !room.closed.aborted &&
-    !current.stop.signal.aborted &&
-    !current.config.approvals.signal(key).aborted &&
-    !current.attempts.has(key)
-  ) {
-    exchangeDirect(current, room, key, false);
+  const store = await deviceRuntime();
+  const { roomId, signalingUrl } = store.settings;
+  if (roomId !== bound.roomId || !signalingUrl) {
+    stopDirect();
+    return;
   }
-}
-
-function exchangeDirect(current: Direct, room: SignalingRoom, key: string, opening: boolean) {
-  const { identity, approvals } = current.config;
-  const cancel = new AbortController();
-  const attempt: Attempt = { cancel, exchanging: opening, done: run() };
-  current.attempts.set(key, attempt);
-  void attempt.done.finally(() => {
-    if (current.attempts.get(key) !== attempt) return;
-    current.attempts.delete(key);
-    const joined = current.room;
-    if (joined !== undefined) {
-      void joined.then((active) => listenDirect(current, active, key)).catch(() => {});
-    }
+  if (direct?.session && direct.scope.store === roomId && direct.url === signalingUrl) return;
+  stopDirect();
+  const scope: DirectSyncScope = {
+    protocol: "of/password-manager/vault",
+    kind: "sql",
+    store: roomId,
+    version: 1,
+  };
+  const session = startDirectSyncSession({
+    signalingUrl,
+    roomId,
+    identity: store.identity,
+    approvals: store.approvals,
+    scope,
+    onTransport: (transport, peer) => syncDirectVault(transport, peer, scope),
+    onStatus: (next) => {
+      resolveRequests(next);
+      publishDirectStatus();
+    },
   });
-  return attempt;
+  direct = { session, store, scope, url: signalingUrl };
+  publishDirectStatus();
+}
 
-  async function run() {
-    try {
-      const transport = await (opening ? openPeerTransport : acceptPeerTransport)({
-        room,
-        peer: key,
-        identity,
-        approvals,
-        scope: current.scope,
-        signal: AbortSignal.any([cancel.signal, current.stop.signal]),
-      });
-      attempt.exchanging = true;
-      try {
-        if (direct === current) directStatus = "syncing";
-        const database = await openSharedDatabase();
-        try {
-          transport.closed.throwIfAborted();
-          const { protocol, version, store } = current.scope;
-          await database.syncDirectReplica(transport, {
-            scope: `${protocol}/v${version}/${store}`,
-            peerKey: key,
-            records: vaultHistoryRecords,
-            validate: validateVaultDatabase,
-          });
-        } finally {
-          database.close();
-        }
-        if (direct === current) directStatus = "synced";
-      } finally {
-        transport.close();
-      }
-    } catch {
-      if (direct === current && (opening || attempt.exchanging)) directStatus = "error";
+function resolveRequests(status: DirectSyncStatus) {
+  for (const [key, started] of requested) {
+    const attempt = status.peers.find((peer) => peer.publicKey === key)?.attempt;
+    if (started && !attempt) {
+      requested.delete(key);
+      if (owner === "syncing") owner = "error";
+    } else if (attempt) {
+      requested.set(key, true);
     }
   }
 }
 
-async function syncDirect(key: string) {
+function stopDirect() {
+  direct?.session.stop();
+  direct = undefined;
+  owner = "idle";
+  publishDirectStatus();
+}
+
+/** Reports the outcome of the last completed sync; the session keeps retrying on its own. */
+function publishDirectStatus() {
   const current = direct;
-  if (!current || requesting || current.config.approvals.signal(key).aborted) return;
-  requesting = true;
-  directStatus = "connecting";
-  try {
-    const room = await joinDirect(current);
-    const pending = current.attempts.get(key);
-    if (pending?.exchanging) {
-      await pending.done;
-    } else {
-      pending?.cancel.abort();
-      // The SDK releases the listening attempt synchronously on abort.
-      await exchangeDirect(current, room, key, true).done;
-    }
-  } catch {
-    if (direct === current) directStatus = "error";
-  } finally {
-    requesting = false;
-  }
+  directStatus = !current
+    ? "idle"
+    : current.session.status.state === "joining"
+      ? "connecting"
+      : owner;
 }
 
-async function allowDirect(roomId: string) {
-  await getDeviceConfig();
-  if (authenticated) throw new Error("Direct vault sync is not available while signed in.");
-  const database = await openSharedDatabase();
-  database.close();
-  mode = await claimVaultSyncMode({ kind: "direct", roomId });
-  if (mode.kind !== "direct" || mode.roomId !== roomId) {
-    throw new Error("This vault database already uses another sync scope.");
+/** Hands one admitted transport to the validated SQL replica workflow. */
+async function syncDirectVault(transport: PeerConnection, peer: string, scope: DirectSyncScope) {
+  requested.delete(peer);
+  let database: Database | undefined;
+  try {
+    database = await openSharedDatabase();
+    transport.closed.throwIfAborted();
+    const { protocol, version, store } = scope;
+    await database.syncDirectReplica(transport, {
+      scope: `${protocol}/v${version}/${store}`,
+      peerKey: peer,
+      records: vaultHistoryRecords,
+      validate: validateVaultDatabase,
+    });
+    owner = "synced";
+  } catch {
+    owner = "error";
+  } finally {
+    transport.close();
+    database?.close();
   }
-  await loadDirectSettings();
+  publishDirectStatus();
 }
 
 function showAuthError(cause: unknown, fallback: string) {
@@ -409,11 +322,13 @@ export const application = {
   get directStatus() {
     return directStatus;
   },
+  get directSession() {
+    return direct?.session;
+  },
   get requestingDirectSync() {
     return requesting;
   },
   allowDirect,
-  joinDeviceRoom,
   syncDirect,
   restore,
   async signin() {
@@ -468,3 +383,40 @@ export const application = {
     }
   },
 };
+
+async function allowDirect(roomId: string) {
+  await deviceRuntime();
+  if (authenticated) throw new Error("Direct vault sync is not available while signed in.");
+  const database = await openSharedDatabase();
+  database.close();
+  mode = await claimVaultSyncMode({ kind: "direct", roomId });
+  if (mode.kind !== "direct" || mode.roomId !== roomId) {
+    throw new Error("This vault database already uses another sync scope.");
+  }
+  await syncDirectSettings();
+}
+
+/**
+ * Requests a sync now instead of waiting for a wakeup or a presence hint. A joined session
+ * already keeps one attempt per approved Peer, so only a session without a Room restarts.
+ */
+async function syncDirect(key: string) {
+  const current = direct;
+  if (!current || requesting || current.store.approvals.signal(key).aborted) return;
+  if (current.session.status.state !== "joined") {
+    requesting = true;
+    directStatus = "connecting";
+    try {
+      stopDirect();
+      await syncDirectSettings();
+    } catch {
+      directStatus = "error";
+    } finally {
+      requesting = false;
+    }
+    return;
+  }
+  requested.set(key, false);
+  owner = "syncing";
+  publishDirectStatus();
+}

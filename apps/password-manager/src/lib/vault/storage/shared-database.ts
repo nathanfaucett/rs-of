@@ -1,5 +1,5 @@
 import { type Client, Database } from "@ofsdk/sql";
-import { recordPristineVault } from "$lib/devices/device-config";
+import { recordPristineVault } from "$lib/devices/vault-binding";
 import {
   VAULT_DATABASE_NAME,
   VAULT_SCHEMA,

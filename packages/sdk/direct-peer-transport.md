@@ -21,6 +21,10 @@ If both apps call `openPeerTransport`, use `connection.role` (`"initiator"` or `
 
 Use one attempt at a time per approved peer. Cancel a pending or active attempt with the caller's signal. Approval removal closes that generation, including pending reads; re-adding the peer requires a fresh attempt. Failures do not retry. An idle responder waits until canceled. Each connect request has a 30-second deadline and requires comparable peer clocks. Established channels do not need the signaling service. An owner frame can contain up to 1 MiB; each endpoint bounds queued bytes (2 MiB), and the receiver allows at most 128 unread frames. Overflow closes the connection instead of silently dropping frames.
 
+## Presence hints
+
+`watchPeerPresence(options, listener)` joins one Room and reports the approved list with presence hints. The SDK owns the Room, so no application imports the signaling client. `parseSignalingUrl` is re-exported so an application can validate and normalize a User-entered signaling URL with the same rules the Room join uses.
+
 ## Direct-sync session
 
 Use `startDirectSyncSession(options)` to stop orchestrating the Room from application code. The caller gives a signaling URL, Room ID, Peer identity and approvals, the caller-supplied `{ protocol, kind, store, version }` scope, and an `onTransport(transport, peer)` owner callback. The SDK joins the Room, reconnects with backoff after room loss, wakes on browser `online` events, runs at most one attempt per approved Peer (opener when the local public key is lower, listener otherwise), cancels obsolete opens, and reports a status surface: `watch(listener)` receives the current state (`joining`, `joined`, `stopped`) plus per-Peer presence and attempt state, and `stop()` closes the session.

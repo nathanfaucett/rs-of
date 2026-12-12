@@ -89,6 +89,8 @@ Renewal for the same verified identity retains the session and open collections.
 
 ### Browser peer store
 
+`watchPeerPresence` joins one Room through the SDK and reports approved Peer presence hints (`recent`, `absent`, `unknown`) without giving the caller a Room handle or a transport. Use it for a Settings preview before direct sync is enabled; `watchApprovedPeers` covers an already joined Room. Room access flows through the SDK, so applications do not import the signaling client.
+
 `getBrowserPeerStore()` returns one shared `BrowserPeerStore` per origin. It loads a nonextractable Ed25519 device `identity` from origin-local IndexedDB — created once per origin, with simultaneous first launches converging on one key — plus the persistent `approvals` ACL and device `settings` (`signalingUrl`, `roomId`). Use `addApproval`/`removeApproval` and `watchApprovals` for approvals and `saveSettings`/`watchSettings` for settings; both watch functions emit the current state and then updates. Approvals keep the `PeerApprovals` semantics: duplicate adds and removals are idempotent, invalid and local keys are rejected, and a removal whose durable write fails stays revoked in the current runtime and reports that it must be retried. `removeApproval` also broadcasts the key to live tabs on the origin so they stop using it immediately, even when the write fails. Applications keep labels, consent, and application policy.
 
 | BIP-39 phrase                                                                                   | Room ID                                                            |
