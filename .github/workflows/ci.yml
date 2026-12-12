@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   ci-image:
     name: CI image
@@ -235,6 +239,43 @@ jobs:
 
       - name: Lint logger
         run: pnpm --filter @ofsdk/logger lint
+
+  browser-tests:
+    name: Browser suites
+    needs: ci-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    container: *ci-container
+    steps:
+      - *checkout
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+            target
+          key: ${{ runner.os }}-trixie-cargo-browser-${{ hashFiles('**/Cargo.lock') }}
+
+      - *cache-pnpm
+
+      - *install-frontend-dependencies
+
+      - name: Build frontend dependencies
+        run: pnpm frontend:prepare
+
+      - name: Build peer signaling server
+        run: cargo build --locked -p signaling-server
+
+      - name: Install browser
+        run: pnpm exec playwright install chromium
+
+      - name: Run package browser suites
+        run: SIGNALING_SERVER_BIN=${{ github.workspace }}/target/debug/signaling-server pnpm test:browser
 
   openapi:
     name: OpenAPI contracts and SDKs

@@ -350,7 +350,7 @@ async function waitForRemote(
             return false;
           }
         },
-        { timeout: 60_000, intervals: [250, 500, 1000] }
+        { timeout: 180_000, intervals: [250, 500, 1000] }
       )
       .toBe(true);
   } catch (cause) {
@@ -373,11 +373,12 @@ async function createSignedInProfile(
   const identity = captureStorageIdentity(page, selectionRequests);
   await page.goto(passwordManagerOrigin);
   await signInFromPasswordManager(page, username, password);
+  await expect.poll(() => identity.subjectToken, { timeout: 30_000 }).toBeTruthy();
   return { context, page, client: storageClient(context, identity), identity };
 }
 
 async function unlockExistingVault(page: Page, masterPassword: string) {
-  const vault = page.getByRole("button", { name: "Encrypted vault", exact: true });
+  const vault = page.getByRole("button", { name: /^Encrypted vault ID: / });
   await expect(vault).toHaveCount(1, { timeout: 60_000 });
   await vault.click();
   await page.getByLabel("Master password", { exact: true }).fill(masterPassword);

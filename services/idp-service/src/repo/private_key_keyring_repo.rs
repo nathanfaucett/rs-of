@@ -1,7 +1,3 @@
-#![allow(
-    irrefutable_let_patterns,
-    reason = "pattern match on enum variant that is always Keyring"
-)]
 use core::fmt;
 
 use alloc::{format, sync::Arc};
@@ -24,10 +20,6 @@ pub mod local_private_keys;
 enum PrivateKeyStorage {
     Keyring(Arc<keyring_core::CredentialStore>),
     #[cfg(feature = "local-private-keys")]
-    #[allow(
-        dead_code,
-        reason = "feature-gated variant field is intentionally unused when feature is disabled"
-    )]
     Local(local_private_keys::LocalPrivateKeys),
 }
 
@@ -88,54 +80,51 @@ impl PrivateKeyRepo for PrivateKeyKeyringRepo {
         namespace: &str,
         derivation_path: &DerivationPath,
     ) -> RepoResult<Option<DerivedKey>> {
-        #[cfg(feature = "local-private-keys")]
-        if let PrivateKeyStorage::Local(local) = &self.storage {
-            return local.load(namespace, derivation_path);
-        }
-        let PrivateKeyStorage::Keyring(store) = &self.storage else {
-            unreachable!("PrivateKeyKeyringRepo only uses Keyring storage")
-        };
-        let entry_name = derived_key_entry_name(namespace, &derivation_path.to_string());
-        let entry = create_secret_entry(&**store, &self.service_name, &entry_name, "IdP")?;
+        match &self.storage {
+            #[cfg(feature = "local-private-keys")]
+            PrivateKeyStorage::Local(local) => local.load(namespace, derivation_path),
+            PrivateKeyStorage::Keyring(store) => {
+                let entry_name = derived_key_entry_name(namespace, &derivation_path.to_string());
+                let entry = create_secret_entry(&**store, &self.service_name, &entry_name, "IdP")?;
 
-        match entry.get_secret() {
-            Ok(secret_bytes) => {
-                let xprv = String::from_utf8(secret_bytes)
-                    .map_err(|error| RepoError::InvalidInput(error.to_string()))?;
-                Ok(Some(DerivedKey::from_xprv(xprv, derivation_path.clone())?))
+                match entry.get_secret() {
+                    Ok(secret_bytes) => {
+                        let xprv = String::from_utf8(secret_bytes)
+                            .map_err(|error| RepoError::InvalidInput(error.to_string()))?;
+                        Ok(Some(DerivedKey::from_xprv(xprv, derivation_path.clone())?))
+                    }
+                    Err(keyring_core::Error::NoEntry) => Ok(None),
+                    Err(e) => Err(e.into()),
+                }
             }
-            Err(keyring_core::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.into()),
         }
     }
 
     fn store(&self, namespace: &str, derived_key: &DerivedKey) -> RepoResult<()> {
-        #[cfg(feature = "local-private-keys")]
-        if let PrivateKeyStorage::Local(local) = &self.storage {
-            return local.store(namespace, derived_key);
+        match &self.storage {
+            #[cfg(feature = "local-private-keys")]
+            PrivateKeyStorage::Local(local) => local.store(namespace, derived_key),
+            PrivateKeyStorage::Keyring(store) => {
+                let entry_name =
+                    derived_key_entry_name(namespace, &derived_key.derivation_path().to_string());
+                let entry = create_secret_entry(&**store, &self.service_name, &entry_name, "IdP")?;
+                entry.set_secret(derived_key.to_xprv_string().as_bytes())?;
+                Ok(())
+            }
         }
-        let PrivateKeyStorage::Keyring(store) = &self.storage else {
-            unreachable!("PrivateKeyKeyringRepo only uses Keyring storage")
-        };
-        let entry_name =
-            derived_key_entry_name(namespace, &derived_key.derivation_path().to_string());
-        let entry = create_secret_entry(&**store, &self.service_name, &entry_name, "IdP")?;
-        entry.set_secret(derived_key.to_xprv_string().as_bytes())?;
-        Ok(())
     }
 
     fn delete(&self, namespace: &str, derivation_path: &DerivationPath) -> RepoResult<()> {
-        #[cfg(feature = "local-private-keys")]
-        if let PrivateKeyStorage::Local(local) = &self.storage {
-            return local.delete(namespace, derivation_path);
+        match &self.storage {
+            #[cfg(feature = "local-private-keys")]
+            PrivateKeyStorage::Local(local) => local.delete(namespace, derivation_path),
+            PrivateKeyStorage::Keyring(store) => {
+                let entry_name = derived_key_entry_name(namespace, &derivation_path.to_string());
+                let entry = create_secret_entry(&**store, &self.service_name, &entry_name, "IdP")?;
+                entry.delete_credential()?;
+                Ok(())
+            }
         }
-        let PrivateKeyStorage::Keyring(store) = &self.storage else {
-            unreachable!("PrivateKeyKeyringRepo only uses Keyring storage")
-        };
-        let entry_name = derived_key_entry_name(namespace, &derivation_path.to_string());
-        let entry = create_secret_entry(&**store, &self.service_name, &entry_name, "IdP")?;
-        entry.delete_credential()?;
-        Ok(())
     }
 }
 fn derived_key_entry_name(namespace: &str, derivation_path: &str) -> String {

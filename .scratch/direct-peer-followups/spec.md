@@ -73,12 +73,12 @@ Move the browser suites into the packages they test, following the existing pack
 - Peer store: SDK-level tests cover identity reuse across reopen, duplicate-safe add/remove, persistence-failure fail-closed behavior, and cross-tab revocation fan-out. Prior art: the existing approvals unit tests.
 - Session manager: SDK-level browser tests with real DataChannels and the real signaling server cover reconnect after room loss, online wakeups, one-attempt-per-peer, cancelation, and transport handoff to an owner. Prior art: the relocated SDK peer suite and the owners composition suite.
 - Behavior preservation: the existing Password Manager devices acceptance (pairing, locked-vault restore, offline merge, mode isolation, removal) must pass unchanged after the glue move; it is the highest seam and needs no new scenarios.
-- Qualification status stays manual: these suites remain local Chromium evidence until CI wiring is decided separately.
+- Qualification status: CI runs the SQL, KV, and SDK package browser suites in the `browser-tests` job through `pnpm test:browser`. The Password Manager sync and devices workflows stay manual local evidence.
 
 ## Out of Scope
 
-- CI wiring for browser suites and the Password Manager sync/devices workflows; that is a separate qualification decision.
-- Re-running the waived signed-in Storage regression; it is tracked in the direct-peer SDK spec comments.
+- CI wiring for the Password Manager sync and devices workflows; those need a Portless HTTPS proxy and a full local Node, so they stay local evidence.
+- The signed-in Storage regression was re-run after the relocation; see the direct-peer SDK spec comments.
 - Changes to the signaling wire protocol, service limits, or the direct peer transport protocol.
 - New transports, native or browser-to-native WebRTC, TURN, WAN, or package publication.
 - Changing vault formats, backup/import, or Installation-based sync contracts.
