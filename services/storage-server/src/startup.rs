@@ -4,6 +4,7 @@ use setup::independent_setup::IndependentSetupHost;
 
 use crate::config::app_config::AppConfig;
 
+#[cfg(feature = "cli")]
 pub fn load_config(path: &Path) -> io::Result<AppConfig> {
     let raw = config::Config::builder()
         .add_source(config::File::from(path).required(false))

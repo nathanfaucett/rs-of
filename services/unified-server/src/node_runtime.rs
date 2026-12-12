@@ -277,7 +277,7 @@ impl NodeRuntime {
             compose_router(
                 idp.layer(cors(browser_origins.clone())),
                 management.layer(cors(vec![ui.clone()])),
-                device.layer(cors(vec![ui.clone()])),
+                device.layer(cors(vec![ui])),
                 storage.router().layer(cors(browser_origins)),
             ),
             storage,
