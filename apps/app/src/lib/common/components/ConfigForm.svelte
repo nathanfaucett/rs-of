@@ -126,15 +126,6 @@
         }
     }
 
-    export function reset() {
-        form.fields.storageApiUrl.value = getStorageApiUrl() ?? "";
-        form.fields.deviceApiUrl.value = getDeviceApiUrl() ?? "";
-        form.fields.idpApiUrl.value = getIdpApiUrl() ?? "";
-        form.fields.managementApiUrl.value = getManagementApiUrl() ?? "";
-        serviceBase = getIdpApiUrl()?.replace(/\/idp\/$|\/idp$/, "") ?? "";
-        clearDiscovery();
-    }
-
     async function onSubmit(event: SubmitEvent) {
         event.preventDefault();
 
@@ -155,7 +146,8 @@
 <form onsubmit={onSubmit} class="flex flex-col gap-4">
     <FormField
         label="Service base URL"
-        description="Detect a unified deployment or one separate service through public /version endpoints.">
+        description="Enter the address of your server. Detect services to fill in matching addresses below."
+    >
         {#snippet children({
             id,
             "aria-describedby": describedby,
@@ -173,7 +165,13 @@
             />
         {/snippet}
     </FormField>
-    <Button variant="secondary" size="md" type="button" onclick={detect} disabled={discovering || !serviceBase.trim()}>
+    <Button
+        variant="secondary"
+        size="md"
+        type="button"
+        onclick={detect}
+        disabled={discovering || !serviceBase.trim()}
+    >
         {discovering ? "Checking services…" : "Detect services"}
     </Button>
     {#if discovery}
@@ -184,7 +182,17 @@
         </Alert>
     {/if}
     {#if discoveryError}<Alert tone="danger">{discoveryError}</Alert>{/if}
-    <FormField label={m.env_config_idp_url()} issues={form.fields.idpApiUrl.issues}>
+    <div class="border-t border-border pt-4">
+        <h3 class="text-sm font-semibold">Service addresses</h3>
+        <p class="mt-1 text-sm text-muted-foreground">
+            Review the detected addresses, or enter each address if your
+            services run separately.
+        </p>
+    </div>
+    <FormField
+        label={m.env_config_idp_url()}
+        issues={form.fields.idpApiUrl.issues}
+    >
         {#snippet children({
             id,
             "aria-describedby": describedby,
@@ -206,7 +214,8 @@
     </FormField>
     <FormField
         label={m.env_config_management_url()}
-        issues={form.fields.managementApiUrl.issues}>
+        issues={form.fields.managementApiUrl.issues}
+    >
         {#snippet children({
             id,
             "aria-describedby": describedby,
@@ -246,7 +255,10 @@
             />
         {/snippet}
     </FormField>
-    <FormField label="Storage API URL" issues={form.fields.storageApiUrl.issues}>
+    <FormField
+        label="Storage API URL"
+        issues={form.fields.storageApiUrl.issues}
+    >
         {#snippet children({
             id,
             "aria-describedby": describedby,

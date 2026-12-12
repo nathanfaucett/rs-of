@@ -289,13 +289,16 @@
 </script>
 
 <Card
-    title="Storage"
-    description="Resource metadata for one User and Application. Selection requests placement; it does not grant Resource access or confirm Replica readiness. Residency is local to this Node, and Storage does not report content readiness."
+    title="Resource inventory"
+    description="Choose a User and Application to browse Resources. Choose an approved Device to change its Selection. Selection does not grant access or confirm that a copy is ready."
 >
-    <div class="flex flex-wrap gap-4">
+    <div
+        class="grid min-w-0 gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))]"
+    >
         <FormField label="User">
             {#snippet children(control)}
                 <Select
+                    class="min-w-0 max-w-full"
                     aria-label="Storage User"
                     bind:value={userId}
                     onchange={loadInventory}
@@ -317,6 +320,7 @@
         <FormField label="Application">
             {#snippet children(control)}
                 <Select
+                    class="min-w-0 max-w-full"
                     aria-label="Storage Application"
                     bind:value={applicationId}
                     onchange={loadInventory}
@@ -335,6 +339,7 @@
         <FormField label="Approved Device">
             {#snippet children(control)}
                 <Select
+                    class="min-w-0 max-w-full"
                     aria-label="Storage Device"
                     bind:value={deviceId}
                     onchange={loadSelections}
@@ -398,10 +403,10 @@
                 <tbody>
                     {#each items as item (`${item.type}:${item.id}`)}
                         <tr>
-                            <td>{item.id}</td>
-                            <td>{item.name ?? "Unnamed"}</td>
-                            <td>{typeLabels[item.type]}</td>
-                            <td>
+                            <td data-label="Resource ID">{item.id}</td>
+                            <td data-label="Name">{item.name ?? "Unnamed"}</td>
+                            <td data-label="Type">{typeLabels[item.type]}</td>
+                            <td data-label="Desired Selection">
                                 {#if !deviceId}
                                     Select a Device
                                 {:else if selectionLoading}
@@ -413,7 +418,14 @@
                                                 ? "Selected"
                                                 : "Not selected"}
                                         </span>
-                                        <Button variant="secondary" size="sm" type="button" disabled={selectionBusyId !== ""} onclick={() => updateSelection(item)}>
+                                        <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            type="button"
+                                            disabled={selectionBusyId !== ""}
+                                            onclick={() =>
+                                                updateSelection(item)}
+                                        >
                                             {selectionBusyId === item.id
                                                 ? "Saving…"
                                                 : isSelected(item)
@@ -423,8 +435,10 @@
                                     </div>
                                 {/if}
                             </td>
-                            <td>Not reported by Storage</td>
-                            <td>
+                            <td data-label="Replica readiness">
+                                Not reported by Storage
+                            </td>
+                            <td data-label="Local Residency">
                                 {#if item.type === ResourceKind.Filesystem}
                                     <details>
                                         <summary>
@@ -443,12 +457,24 @@
                 </tbody>
             </table>
         </div>
-        <div class="mt-3 flex items-center gap-2">
-            <Button variant="secondary" size="sm" type="button" disabled={offset === 0 || loading} onclick={() => void changePage(Math.max(0, offset - pageSize))}>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+            <Button
+                variant="secondary"
+                size="sm"
+                type="button"
+                disabled={offset === 0 || loading}
+                onclick={() => void changePage(Math.max(0, offset - pageSize))}
+            >
                 Previous
             </Button>
             <span>Items {offset + 1}–{offset + items.length}</span>
-            <Button variant="secondary" size="sm" type="button" disabled={!hasMore || loading} onclick={() => void changePage(offset + pageSize)}>
+            <Button
+                variant="secondary"
+                size="sm"
+                type="button"
+                disabled={!hasMore || loading}
+                onclick={() => void changePage(offset + pageSize)}
+            >
                 Next
             </Button>
         </div>

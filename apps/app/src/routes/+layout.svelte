@@ -3,6 +3,8 @@
 </script>
 
 <script lang="ts">
+    import IdCard from "@lucide/svelte/icons/id-card";
+    import Settings from "@lucide/svelte/icons/settings";
     import { getTheme } from "@ofsdk/svelte-headless";
     import { isTauri } from "@tauri-apps/api/core";
     import { onMount } from "svelte";
@@ -10,7 +12,7 @@
     import { page } from "$app/state";
     import type { RouteId } from "$app/types";
     import favicon from "$lib/assets/favicon.svg";
-    import ConfigButton from "$lib/common/components/ConfigButton.svelte";
+
     import Notifications from "$lib/common/components/Notifications.svelte";
     import { createdClients } from "$lib/common/state/createdClients.svelte";
     import { handleDeepLink } from "$lib/common/util/handleDeepLink";
@@ -19,14 +21,18 @@
     const routeTitles: Partial<Record<RouteId, string>> = {
         "/(auth)": "Dashboard",
         "/(auth)/applications": "Applications",
+        "/(auth)/applications/[applicationId]": "Application details",
         "/(auth)/authorize": "Authorize",
         "/(auth)/clients": "Clients",
+        "/(auth)/clients/[clientId]": "Client details",
         "/(auth)/devices": "Devices",
         "/(auth)/register": "Register Client",
         "/(auth)/roles": "Roles",
+        "/(auth)/storage": "Storage",
         "/(auth)/users": "Users",
+        "/(auth)/users/[userId]": "User details",
         "/callback": "Complete sign-in",
-        "/config": "Configuration",
+        "/config": "Settings",
         "/logout": "Sign out",
         "/maintenance": "Local Node maintenance",
         "/native-callback": "Complete native sign-in",
@@ -38,6 +44,7 @@
         "/terms": "Terms of service",
     };
     const title = $derived(page.route.id && routeTitles[page.route.id]);
+    const settings = $derived(page.route.id === "/config");
 
     let { children }: LayoutProps = $props();
 
@@ -93,10 +100,53 @@
     />
 </svelte:head>
 
-{@render children()}
+<a
+    href="#main-content"
+    class="sr-only z-50 rounded-lg bg-card p-3 focus:not-sr-only focus:absolute focus:top-2 focus:left-2"
+>
+    Skip to main content
+</a>
 
 {#if page.error || !page.route.id?.startsWith("/(auth)")}
-    <ConfigButton floating />
+    <header class="shrink-0 border-b border-border bg-card">
+        <div
+            class="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 py-2 sm:px-6"
+        >
+            <a
+                href={resolve("/")}
+                class="flex items-center gap-2.5 text-sm font-semibold no-underline"
+            >
+                <span
+                    class="grid size-9 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground"
+                >
+                    <IdCard size={20} aria-hidden="true" />
+                </span>
+                OF Management
+            </a>
+            <a
+                href={resolve("/config")}
+                aria-current={settings ? "page" : undefined}
+                class={[
+                    "flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium no-underline",
+                    settings
+                        ? "bg-accent text-accent-foreground"
+                        : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                ]}
+            >
+                <Settings size={17} aria-hidden="true" />
+                Settings
+            </a>
+        </div>
+    </header>
+    <main
+        id="main-content"
+        tabindex="-1"
+        class="min-h-0 flex-1 overflow-auto py-6 wrap-anywhere focus-visible:-outline-offset-2 sm:py-10"
+    >
+        {@render children()}
+    </main>
+{:else}
+    {@render children()}
 {/if}
 
 <Notifications />

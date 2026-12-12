@@ -1,119 +1,63 @@
 <script lang="ts">
-    import { Card, Page, PageHeader } from "@ofsdk/ui";
-    import { onMount } from "svelte";
+    import ArrowRight from "@lucide/svelte/icons/arrow-right";
+    import { Page, PageHeader } from "@ofsdk/ui";
     import { resolve } from "$app/paths";
-    import { deviceApi } from "$lib/common/state/deviceClient.svelte";
-    import { idpApi } from "$lib/common/state/idpClient.svelte";
+    import { managementSections } from "$lib/common/navigation";
     import type { PageProps } from "./$types";
 
     let { data }: PageProps = $props();
-
-    const userInfo = $derived(data.userInfo);
     const displayName = $derived(
-        userInfo?.name ||
-            userInfo?.preferredUsername ||
-            userInfo?.givenName ||
-            userInfo?.email ||
+        data.userInfo.name ||
+            data.userInfo.preferredUsername ||
+            data.userInfo.givenName ||
+            data.userInfo.email ||
             "User",
     );
-
-    let statsLoading = $state(true);
-    let statsError = $state<string | null>(null);
-    let userCount = $state(0);
-    let deviceCount = $state(0);
-
-    async function loadStats() {
-        statsLoading = true;
-        statsError = null;
-        try {
-            const [users, devices] = await Promise.all([
-                idpApi.listUsers({ limit: 1000 }),
-                deviceApi.listDevices(),
-            ]);
-            userCount = users.length;
-            deviceCount = devices.length;
-        } catch (cause) {
-            console.error(cause);
-            statsError =
-                cause instanceof Error ? cause.message : "Failed to load stats";
-        } finally {
-            statsLoading = false;
-        }
-    }
-
-    onMount(() => {
-        void loadStats();
-    });
 </script>
 
 <Page>
     <PageHeader
         title="Dashboard"
-        description="Manage applications, devices, and user records."
+        description="Choose what to manage in this Installation."
     />
 
-    <Card>
-        <p class="mb-0">Signed in as <strong>{displayName}</strong></p>
-    </Card>
-
-    {#if statsError}
-        <Card tone="danger">Failed to load stats: {statsError}</Card>
-    {:else if statsLoading}
-        <Card tone="subtle">Loading dashboard...</Card>
-    {:else}
-        <div class="grid grid-cols-2 gap-4 md:grid-cols-2 mb-6">
-            <div
-                class="rounded-xl border border-border bg-card p-5 text-center"
-            >
-                <p class="mb-0 text-3xl font-bold">{userCount}</p>
-                <p class="mb-0 text-sm text-muted-foreground">Users</p>
-            </div>
-            <div
-                class="rounded-xl border border-border bg-card p-5 text-center"
-            >
-                <p class="mb-0 text-3xl font-bold">{deviceCount}</p>
-                <p class="mb-0 text-sm text-muted-foreground">Devices</p>
-            </div>
+    <section aria-labelledby="manage-heading" class="space-y-3">
+        <h2
+            id="manage-heading"
+            class="text-sm font-semibold text-muted-foreground"
+        >
+            Manage Installation
+        </h2>
+        <div class="grid gap-3 sm:grid-cols-2">
+            {#each managementSections as section (section.path)}
+                <a
+                    class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 no-underline hover:border-ring hover:bg-accent/40 sm:p-5"
+                    href={resolve(section.path)}
+                >
+                    <span
+                        class="grid size-10 shrink-0 place-items-center rounded-lg bg-accent text-accent-foreground"
+                    >
+                        <section.icon size={20} aria-hidden="true" />
+                    </span>
+                    <div class="min-w-0 flex-1">
+                        <h3 class="font-semibold">{section.label}</h3>
+                        <p class="mt-1 text-sm text-muted-foreground">
+                            {section.description}
+                        </p>
+                    </div>
+                    <ArrowRight
+                        size={17}
+                        class="mt-1 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                    />
+                </a>
+            {/each}
         </div>
-    {/if}
+    </section>
 
-    <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <a
-            class="rounded-xl border border-border bg-card p-5 no-underline shadow-sm transition-colors hover:bg-accent"
-            href={resolve("/applications")}
-        >
-            <h2 class="mb-1 text-lg">Applications</h2>
-            <p class="mb-0 text-sm text-muted-foreground">
-                Manage application settings, roles, permissions, and clients.
-            </p>
-        </a>
-        <a
-            class="rounded-xl border border-border bg-card p-5 no-underline shadow-sm transition-colors hover:bg-accent"
-            href={resolve("/devices")}
-        >
-            <h2 class="mb-1 text-lg">Devices</h2>
-            <p class="mb-0 text-sm text-muted-foreground">
-                Approve and revoke the devices that can synchronize your files.
-            </p>
-        </a>
-        <a
-            class="rounded-xl border border-border bg-card p-5 no-underline shadow-sm transition-colors hover:bg-accent"
-            href={resolve("/storage")}
-        >
-            <h2 class="mb-1 text-lg">Storage</h2>
-            <p class="mb-0 text-sm text-muted-foreground">
-                Browse registered databases and filesystems by User and
-                Application.
-            </p>
-        </a>
-        <a
-            class="rounded-xl border border-border bg-card p-5 no-underline shadow-sm transition-colors hover:bg-accent"
-            href={resolve("/users")}
-        >
-            <h2 class="mb-1 text-lg">Users</h2>
-            <p class="mb-0 text-sm text-muted-foreground">
-                Browse and manage user records.
-            </p>
-        </a>
-    </div>
+    <p class="border-t border-border pt-4 text-sm text-muted-foreground">
+        Signed in as <strong class="font-medium text-foreground">
+            {displayName}
+        </strong>
+    </p>
 </Page>

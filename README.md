@@ -46,10 +46,12 @@ just unified
 pnpm apps:dev
 ```
 
-Open the [main app](https://of.localhost:1355). To select **Start a new Installation** or **Join an existing Installation**, enter the protected Node code from the private file whose path the server prints. The browser reuses that code in memory only. Reenter it if setup resumes after a reload or an OIDC sign-in redirect. Portless can prefix these hostnames in a Git worktree; use the URLs it prints. You do not need to set environment variables.
+Open the [main app](https://of.localhost:1355). Choose **Start a new Installation** or **Join an existing Installation**, enter the protected Node code from the private file whose path the server prints, then select **Continue**. The browser reuses that code in memory only. Reenter it if setup resumes after a reload or an OIDC sign-in redirect. Portless can prefix these hostnames in a Git worktree; use the URLs it prints. You do not need to set environment variables.
 
 - **Create** sets the first administrator and starts the services with shared local control state. Resource Replicas use the Device-configured local root. It does not expose owner setup routes or seed accounts. The Node pushes readiness updates to the app.
 - **Join** uses the same Node code, but still requires pairing and approval from the existing Installation. It does not start local owner APIs or create accounts.
+
+After sign-in, use the sidebar or mobile bottom navigation to switch between Dashboard, Applications, Devices, Storage, and Users. Use **Settings** to check or change service addresses. Approve Devices in **Devices** and select resources for replication in **Storage**.
 
 The [Password Manager](https://password-manager.localhost:1355) can use local vaults immediately. For sign-in it reads the selected IdP and Storage from the [Node setup descriptor](openapi/node.json) after setup completes.
 

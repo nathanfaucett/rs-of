@@ -1,5 +1,14 @@
 <script lang="ts">
-    import { Alert, Button, Card, Dialog, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
+    import {
+        Alert,
+        Button,
+        Card,
+        Dialog,
+        FormField,
+        Input,
+        Page,
+        PageHeader,
+    } from "@ofsdk/ui";
 
     import { onMount } from "svelte";
     import DevicePolicy from "$lib/common/components/DevicePolicy.svelte";
@@ -210,18 +219,30 @@
 </script>
 
 <Page>
-    <PageHeader title="Devices">
+    <PageHeader
+        title="Devices"
+        description="Pair, approve, and manage Devices in this Installation."
+    >
         {#snippet actions()}
-            <Button variant="primary" size="md" type="button" onclick={openEnrollmentForm}>
+            <Button
+                variant="primary"
+                size="md"
+                type="button"
+                onclick={openEnrollmentForm}
+            >
                 Add device
             </Button>
-            <Button variant="secondary" size="md" type="button" onclick={() => void loadDevices()} disabled={loading}>
+            <Button
+                variant="secondary"
+                size="md"
+                type="button"
+                onclick={() => void loadDevices()}
+                disabled={loading}
+            >
                 Refresh
             </Button>
         {/snippet}
     </PageHeader>
-
-    <DevicePolicy {devices} />
 
     {#if error}
         <Alert tone="danger">{error}</Alert>
@@ -275,11 +296,24 @@
                             <td data-label="Actions">
                                 {#if device.state !== "revoked"}
                                     <div class="flex flex-wrap gap-2">
-                                        <Button variant="secondary" size="md" type="button" disabled={renaming} onclick={() => onStartRename(device)}>
+                                        <Button
+                                            variant="secondary"
+                                            size="md"
+                                            type="button"
+                                            disabled={renaming}
+                                            onclick={() =>
+                                                onStartRename(device)}
+                                        >
                                             Rename
                                         </Button>
                                         {#if deviceEndpointId !== null && device.publicKey !== deviceEndpointId}
-                                            <Button variant="secondary" size="md" type="button" onclick={() => void onRevoke(device)}>
+                                            <Button
+                                                variant="secondary"
+                                                size="md"
+                                                type="button"
+                                                onclick={() =>
+                                                    void onRevoke(device)}
+                                            >
                                                 Revoke
                                             </Button>
                                         {/if}
@@ -315,7 +349,15 @@
                                 </td>
                                 <td data-label="State">{enrollment.state}</td>
                                 <td data-label="Actions">
-                                    <Button variant="primary" size="md" type="button" onclick={() => void onApproveEnrollment( enrollment, )}>
+                                    <Button
+                                        variant="primary"
+                                        size="md"
+                                        type="button"
+                                        onclick={() =>
+                                            void onApproveEnrollment(
+                                                enrollment,
+                                            )}
+                                    >
                                         Approve
                                     </Button>
                                 </td>
@@ -326,6 +368,13 @@
             </div>
         </Card>
     {/if}
+
+    <details class="rounded-xl border border-border bg-card">
+        <summary class="cursor-pointer px-4 py-3 text-sm font-semibold">
+            Advanced replication policy
+        </summary>
+        <div class="px-3 pb-3"><DevicePolicy {devices} /></div>
+    </details>
 
     <Dialog bind:this={renameModalRef} title="Rename Device">
         <form class="flex flex-col gap-4" onsubmit={onRename}>
@@ -341,10 +390,21 @@
             </FormField>
             {#if renameError}<Alert tone="danger">{renameError}</Alert>{/if}
             <div class="flex justify-end gap-2">
-                <Button variant="secondary" size="md" type="button" onclick={() => renameModalRef.close()} disabled={renaming}>
+                <Button
+                    variant="secondary"
+                    size="md"
+                    type="button"
+                    onclick={() => renameModalRef.close()}
+                    disabled={renaming}
+                >
                     Cancel
                 </Button>
-                <Button variant="primary" size="md" type="submit" disabled={renaming}>
+                <Button
+                    variant="primary"
+                    size="md"
+                    type="submit"
+                    disabled={renaming}
+                >
                     {renaming ? "Saving..." : "Save"}
                 </Button>
             </div>
@@ -406,10 +466,20 @@
                 <Alert tone="danger">{enrollmentError}</Alert>
             {/if}
             <div class="flex justify-end gap-2">
-                <Button variant="secondary" size="md" type="button" onclick={() => enrollmentFormModalRef?.close()}>
+                <Button
+                    variant="secondary"
+                    size="md"
+                    type="button"
+                    onclick={() => enrollmentFormModalRef?.close()}
+                >
                     Cancel
                 </Button>
-                <Button variant="primary" size="md" type="submit" disabled={enrolling}>
+                <Button
+                    variant="primary"
+                    size="md"
+                    type="submit"
+                    disabled={enrolling}
+                >
                     {enrolling ? "Enrolling..." : "Enroll device"}
                 </Button>
             </div>
