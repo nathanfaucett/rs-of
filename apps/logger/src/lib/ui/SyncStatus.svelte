@@ -1,35 +1,48 @@
 <script lang="ts">
+import CircleAlert from "@lucide/svelte/icons/circle-alert";
+import Cloud from "@lucide/svelte/icons/cloud";
+import HardDrive from "@lucide/svelte/icons/hard-drive";
+import LoaderCircle from "@lucide/svelte/icons/loader-circle";
 import { application } from "$lib/auth/application.svelte";
 
 let { compact = false }: { compact?: boolean } = $props();
 const status = $derived(application.syncStatus);
-
+const pending = $derived(status === "connecting" || status === "syncing");
 const label = $derived(!application.isAuthenticated || status === "idle" ? "Local only"
-  : status === "connecting" ? "Connecting"
-  : status === "syncing" ? "Syncing"
-  : status === "error" ? "Sync stopped. Local Logs are still available."
+  : status === "connecting" ? "Connecting…"
+  : status === "syncing" ? "Syncing…"
+  : status === "error" ? "Sync needs attention"
   : "Synced");
 
-const imageLabels = {
-  idle: "Local only", connecting: "Connecting", syncing: "Syncing", synced: "Synced",
-  error: "Sync stopped. Local images are still available.",
-};
-
-const short = $derived(!application.isAuthenticated ? "Local" : {
-  idle: "Local", connecting: "Wait", syncing: "Sync", synced: "Done", error: "Error",
-}[status]);
+const imageLabel = $derived(!application.isAuthenticated || application.imageSyncStatus === "idle" ? "Local only"
+  : application.imageSyncStatus === "connecting" ? "Connecting…"
+  : application.imageSyncStatus === "syncing" ? "Syncing…"
+  : application.imageSyncStatus === "error" ? "Sync needs attention"
+  : "Synced");
 </script>
 
-<div class="border-t border-border px-3 py-3">
-  <p class="text-xs text-muted-foreground" role="status" title={compact ? label : undefined}>
-    {#if compact}
-      <span class="sr-only">Sync status: {label}</span>
-      <span aria-hidden="true">{short}</span>
+{#if compact}
+  <div class="flex items-center gap-2 text-xs text-muted-foreground" role="status" title={label}>
+    {#if pending}
+      <LoaderCircle class="size-4 shrink-0 animate-spin" aria-hidden="true" />
+    {:else if status === "error"}
+      <CircleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true" />
+    {:else if application.isAuthenticated && status === "synced"}
+      <Cloud class="size-4 shrink-0 text-primary" aria-hidden="true" />
     {:else}
-      Sync status: {label}
+      <HardDrive class="size-4 shrink-0" aria-hidden="true" />
     {/if}
-  </p>
-  {#if !compact && application.isAuthenticated}
-    <p class="text-xs text-muted-foreground" role="status">Image sync: {imageLabels[application.imageSyncStatus]}</p>
-  {/if}
-</div>
+    <span>{label}</span>
+  </div>
+{:else}
+  <div class="flex flex-col gap-3">
+    <div class="flex items-center justify-between gap-4 text-sm" role="status">
+      <span class="text-muted-foreground">Sync status:</span>
+      <span class={status === "error" ? "font-medium text-destructive" : "font-medium"}>{label}</span>
+    </div>
+    <div class="flex items-center justify-between gap-4 text-sm" role="status">
+      <span class="text-muted-foreground">Image sync:</span>
+      <span class={application.imageSyncStatus === "error" ? "font-medium text-destructive" : "font-medium"}>{imageLabel}</span>
+    </div>
+  </div>
+{/if}

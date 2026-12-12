@@ -187,24 +187,24 @@ async function save() {
 }
 </script>
 
-<div class="flex flex-col gap-3">
-  <div class="flex flex-wrap items-center gap-2">
+<div class="flex flex-col gap-5">
+  <div class="flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 p-3">
     <Select bind:value={newKind} aria-label="New field kind" disabled={busy}>
       {#each fieldKinds as kind (kind)}
         <option value={kind}>{kindLabels[kind]}</option>
       {/each}
     </Select>
-    <Button variant="secondary" size="sm" type="button" disabled={busy} onclick={addField}>Add field</Button>
+    <Button variant="secondary" size="sm" type="button" disabled={busy} onclick={addField}>Add Field</Button>
   </div>
 
   {#each draft as field, index (field.id)}
-    <fieldset class="flex flex-col gap-2 rounded border border-border p-3" disabled={busy}>
+    <fieldset class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-muted/20 p-4" disabled={busy}>
       <legend class="flex items-center gap-2 text-sm font-medium">
         {field.label || kindLabels[field.kind]}
         {#if field.archived}<span class="text-xs text-muted-foreground">(archived)</span>{/if}
-        <span class="text-xs font-normal text-muted-foreground">{kindLabels[field.kind]} · type cannot change</span>
+        <span class="rounded-md bg-muted px-2 py-1 text-xs font-normal text-muted-foreground">{kindLabels[field.kind]}</span>
       </legend>
-      <div class="flex flex-wrap gap-2">
+      <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5rem]">
         <FormField id="field-label-{index}" label="Label">
           {#snippet children(control)}
             <Input {...control} value={field.label} type="text" oninput={(event) => updateField(field.id, { label: event.currentTarget.value })} />
@@ -222,7 +222,7 @@ async function save() {
           {/snippet}
         </FormField>
       </div>
-      <div class="flex flex-wrap items-center gap-4 text-sm">
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
         <label class="flex items-center gap-2" for="field-required-{index}">
           <Checkbox id="field-required-{index}" checked={field.required} onCheckedChange={(checked) => updateField(field.id, { required: checked === true })} />
           Required
@@ -232,8 +232,8 @@ async function save() {
         {:else}
           <Button variant="ghost" size="sm" type="button" onclick={() => archiveField(field.id)}>Archive (keeps history)</Button>
         {/if}
-        <Button variant="ghost" size="sm" type="button" onclick={() => move(field.id, -1)}>Up</Button>
-        <Button variant="ghost" size="sm" type="button" onclick={() => move(field.id, 1)}>Down</Button>
+        <Button variant="ghost" size="sm" type="button" onclick={() => move(field.id, -1)}>Move Up</Button>
+        <Button variant="ghost" size="sm" type="button" onclick={() => move(field.id, 1)}>Move Down</Button>
       </div>
 
       {#if field.config.kind === "shortText" || field.config.kind === "multilineText"}
@@ -397,5 +397,5 @@ async function save() {
     </Alert>
   {/if}
   {#if saved}<p class="text-xs text-green-600" role="status">Fields saved.</p>{/if}
-  <div><Button variant="primary" size="md" type="button" disabled={busy} onclick={() => void save()}>{busy ? "Saving…" : "Save fields"}</Button></div>
+  <div class="flex justify-end border-t pt-4"><Button variant="primary" size="md" type="button" disabled={busy} onclick={() => void save()}>{busy ? "Saving…" : "Save Fields"}</Button></div>
 </div>

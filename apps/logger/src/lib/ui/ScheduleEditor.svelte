@@ -11,7 +11,8 @@ import {
   nextOccurrence,
   type Recurrence,
   type ReminderSchedule,
-  validateSchedule,wallClockOf
+  validateSchedule,
+  wallClockOf,
 } from "$lib/domain";
 
 const weekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -105,8 +106,8 @@ async function save() {
 }
 </script>
 
-<div class="flex flex-col gap-3 rounded border border-border p-3">
-  <label class="flex items-center gap-2 text-sm" for="schedule-enabled">
+<div class="flex flex-col gap-5">
+  <label class="flex min-h-10 items-center gap-3 text-sm font-medium" for="schedule-enabled">
     <Checkbox id="schedule-enabled" checked={enabled} disabled={busy} onCheckedChange={(checked) => { enabled = checked === true; }} />
     Reminder schedule enabled
   </label>
@@ -122,7 +123,7 @@ async function save() {
               <Button variant="ghost" size="sm" type="button" disabled={busy} onclick={() => { times = times.filter((_, i) => i !== index); }}>Remove</Button>
             </div>
           {/each}
-          <div><Button variant="secondary" size="sm" type="button" disabled={busy} onclick={addTime}>Add time</Button></div>
+          <div><Button variant="secondary" size="sm" type="button" disabled={busy} onclick={addTime}>Add Time</Button></div>
         </div>
       {/snippet}
     </FormField>
@@ -171,7 +172,7 @@ async function save() {
       </FormField>
     </div>
 
-    <p class="text-xs text-muted-foreground">
+    <p class="rounded-lg bg-muted/50 p-3 text-xs leading-5 text-muted-foreground">
       {describeSchedule(previewSchedule)}
       {#if next}
         · next reminder {wallClockOf(next, timeZone)} ({next})
@@ -189,6 +190,6 @@ async function save() {
       </ul>
     </Alert>
   {/if}
-  {#if saved}<p class="text-xs text-green-600" role="status">Schedule saved.</p>{/if}
-  <div><Button variant="primary" size="sm" type="button" disabled={busy} onclick={() => void save()}>{busy ? "Saving…" : "Save schedule"}</Button></div>
+  {#if saved}<p class="text-sm text-primary" role="status">Schedule saved.</p>{/if}
+  <div class="flex justify-end border-t pt-4"><Button variant="primary" size="md" type="button" disabled={busy} onclick={() => void save()}>{busy ? "Saving…" : "Save Schedule"}</Button></div>
 </div>

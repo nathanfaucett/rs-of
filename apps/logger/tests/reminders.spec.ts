@@ -29,11 +29,15 @@ async function installNotifications(
           initial === "unsupported"
             ? undefined
             : class TestNotification {
-                static permission = initial;
+                static permission =
+                  (sessionStorage.getItem(
+                    "test-notification-permission"
+                  ) as NotificationPermission | null) ?? initial;
 
                 static async requestPermission() {
                   probe.requests++;
                   TestNotification.permission = response;
+                  sessionStorage.setItem("test-notification-permission", response);
                   return response;
                 }
 
@@ -62,15 +66,17 @@ const diaryReminder = {
 
 async function saveSchedule(page: Page, time: string) {
   await page.getByLabel("Reminder time 1", { exact: true }).fill(time);
-  await page.getByRole("button", { name: "Save schedule" }).click();
+  await page.getByRole("button", { name: "Save Schedule" }).click();
   await expect(page.getByText("Schedule saved.", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Back to history" }).click();
+  await page.goto(page.url().replace(/\/settings$/, ""));
 }
 
 async function createDiary(page: Page) {
   await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.goto("/logs/new");
   await page.getByRole("button", { name: /^Diary/ }).click();
-  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Diary", exact: true })).toBeVisible();
+  await page.goto(`${page.url()}/settings`);
   await page.getByRole("checkbox", { name: "Reminder schedule enabled" }).click();
   await saveSchedule(page, "20:00");
   await expect(nextReminder(page)).toHaveText("Next reminder: Jun 15, 2026, 8:00 PM");
@@ -82,11 +88,11 @@ test("focus after a late timer delivers the running occurrence once, even across
 }) => {
   await installNotifications(context, "granted");
   await pauseClock(page);
-  await page.goto("/");
+  await page.goto("/settings");
   await expect(reminderStatus(page)).toHaveText("Permission: granted · Reminders: off");
   expect((await notificationProbe(page)).requests).toBe(0);
-  await page.getByRole("button", { name: "Enable notifications" }).click();
-  await expect(page.getByRole("button", { name: "Disable notifications" })).toBeVisible();
+  await page.getByRole("button", { name: "Enable Notifications" }).click();
+  await expect(page.getByRole("button", { name: "Disable Notifications" })).toBeVisible();
   expect((await notificationProbe(page)).requests).toBe(1);
   await createDiary(page);
 
@@ -114,27 +120,28 @@ test("a granted request delivers at the edited schedule time in the Log time zon
 }) => {
   await installNotifications(context, "default");
   await pauseClock(page);
-  await page.goto("/");
+  await page.goto("/settings");
   await expect(reminderStatus(page)).toHaveText("Permission: default · Reminders: off");
   expect((await notificationProbe(page)).requests).toBe(0);
-  await page.getByRole("button", { name: "Enable notifications" }).click();
+  await page.getByRole("button", { name: "Enable Notifications" }).click();
   await expect(reminderStatus(page)).toHaveText("Permission: granted · Reminders: on");
+  expect((await notificationProbe(page)).requests).toBe(1);
   await createDiary(page);
 
-  await page.getByRole("button", { name: "Settings" }).click();
+  await page.goto(`${page.url()}/settings`);
   await saveSchedule(page, "20:02");
   await expect(nextReminder(page)).toHaveText("Next reminder: Jun 15, 2026, 8:02 PM");
 
-  await page.getByRole("button", { name: "Settings" }).click();
-  await page.getByLabel("Time zone").fill("America/New_York");
-  await page.getByRole("button", { name: "Save settings" }).click();
+  await page.goto(`${page.url()}/settings`);
+  await page.getByLabel("Time Zone").fill("America/New_York");
+  await page.getByRole("button", { name: "Save Settings" }).click();
   await expect(page.getByText("Settings saved.", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Back to history" }).click();
+  await page.goto(page.url().replace(/\/settings$/, ""));
   await expect(nextReminder(page)).toHaveText("Next reminder: Jun 15, 2026, 8:02 PM");
 
   // Both old UTC times pass before 20:02 New York time (00:02 UTC).
   await page.clock.fastForward("04:02:59");
-  expect(await notificationProbe(page)).toEqual({ requests: 1, delivered: [] });
+  expect(await notificationProbe(page)).toEqual({ requests: 0, delivered: [] });
   await page.clock.runFor(1_000);
   await expect(nextReminder(page)).toHaveText("Next reminder: Jun 16, 2026, 8:02 PM");
   expect((await notificationProbe(page)).delivered).toEqual([
@@ -149,18 +156,19 @@ for (const permission of ["denied", "unsupported"] as const) {
   }) => {
     await installNotifications(context, permission === "denied" ? "default" : permission, "denied");
     await pauseClock(page);
-    await page.goto("/");
+    await page.goto("/settings");
     await expect(reminderStatus(page)).toHaveText(
       `Permission: ${permission === "denied" ? "default" : permission} · Reminders: off`
     );
-    await page.getByRole("button", { name: "Enable notifications" }).click();
+    await page.getByRole("button", { name: "Enable Notifications" }).click();
     await expect(reminderStatus(page)).toHaveText(`Permission: ${permission} · Reminders: off`);
+    expect((await notificationProbe(page)).requests).toBe(permission === "denied" ? 1 : 0);
     await createDiary(page);
 
-    await page.getByRole("button", { name: "Add entry" }).click();
-    await page.getByLabel("Occurred at").fill("2026-06-15T18:00");
+    await page.goto(`${page.url()}/entries/new`);
+    await page.getByLabel("Date & Time").fill("2026-06-15T18:00");
     await page.getByLabel("Entry", { exact: true }).fill("Written without notifications");
-    await page.getByRole("button", { name: "Save entry" }).click();
+    await page.getByRole("button", { name: "Save Entry" }).click();
     await expect(page.getByText("Written without notifications", { exact: true })).toBeVisible();
     await expect(nextReminder(page)).toHaveText("Next reminder: Jun 15, 2026, 8:00 PM");
 
@@ -168,7 +176,7 @@ for (const permission of ["denied", "unsupported"] as const) {
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await expect(nextReminder(page)).toHaveText("Next reminder: Jun 16, 2026, 8:00 PM");
     expect(await notificationProbe(page)).toEqual({
-      requests: permission === "denied" ? 1 : 0,
+      requests: 0,
       delivered: [],
     });
   });
@@ -180,8 +188,8 @@ test("reopening Logger skips closed periods and still delivers the next running 
 }) => {
   await installNotifications(context, "granted");
   await pauseClock(page);
-  await page.goto("/");
-  await page.getByRole("button", { name: "Enable notifications" }).click();
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "Enable Notifications" }).click();
   await expect(reminderStatus(page)).toHaveText("Permission: granted · Reminders: on");
   await createDiary(page);
   const logUrl = page.url();
@@ -207,8 +215,8 @@ test("a second browser profile with granted permission still requires explicit e
 }) => {
   await installNotifications(context, "granted");
   await pauseClock(page);
-  await page.goto("/");
-  await page.getByRole("button", { name: "Enable notifications" }).click();
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "Enable Notifications" }).click();
   await expect(reminderStatus(page)).toHaveText("Permission: granted · Reminders: on");
   await createDiary(page);
   await page.close();
@@ -218,7 +226,7 @@ test("a second browser profile with granted permission still requires explicit e
     await installNotifications(otherContext, "granted");
     const otherPage = await otherContext.newPage();
     await pauseClock(otherPage);
-    await otherPage.goto("/");
+    await otherPage.goto("/settings");
     await expect(reminderStatus(otherPage)).toHaveText("Permission: granted · Reminders: off");
     await createDiary(otherPage);
     await otherPage.clock.runFor(60_000);
@@ -233,7 +241,9 @@ const weekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /** Create a Log from the Diary template and land on its history page. */
 async function openDiary(page: Page) {
   await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.goto("/logs/new");
   await page.getByRole("button", { name: /^Diary/ }).click();
+  await expect(page.getByRole("heading", { name: "Diary", exact: true })).toBeVisible();
 }
 
 interface ScheduleDraft {
@@ -255,7 +265,7 @@ interface ScheduleDraft {
  * weekly editor preselects Monday.
  */
 async function configureSchedule(page: Page, draft: ScheduleDraft) {
-  await page.getByRole("button", { name: "Settings" }).click();
+  await page.goto(`${page.url()}/settings`);
   const enabledBox = page.getByRole("checkbox", { name: "Reminder schedule enabled" });
   if (draft.enabled ?? true) {
     if (!(await enabledBox.isChecked())) await enabledBox.click();
@@ -268,7 +278,7 @@ async function configureSchedule(page: Page, draft: ScheduleDraft) {
     if (draft.times) {
       // The editor opens with the saved schedule's times (one input for a fresh Diary).
       for (let index = 1; index < draft.times.length; index++) {
-        await page.getByRole("button", { name: "Add time" }).click();
+        await page.getByRole("button", { name: "Add Time" }).click();
       }
       for (let index = 0; index < draft.times.length; index++) {
         const time = draft.times[index] ?? "";
@@ -297,19 +307,19 @@ async function configureSchedule(page: Page, draft: ScheduleDraft) {
       await page.getByLabel("Remind minutes before").fill(String(draft.offsetMinutes));
     }
   }
-  await page.getByRole("button", { name: "Save schedule" }).click();
+  await page.getByRole("button", { name: "Save Schedule" }).click();
   await expect(page.getByText("Schedule saved.", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Back to history" }).click();
+  await page.goto(page.url().replace(/\/settings$/, ""));
 }
 
 test("a disabled default reminder shows no next reminder until it is enabled and stays hidden after disabling", async ({
   page,
 }) => {
   await pauseClock(page);
-  await page.goto("/");
+  await page.goto("/settings");
   await openDiary(page);
   await expect(
-    page.getByText("History is ordered by occurrence time.", { exact: true })
+    page.getByText("Your entries and summaries, newest first.", { exact: true })
   ).toBeVisible();
   await expect(nextReminder(page)).toHaveCount(0);
 
@@ -318,14 +328,14 @@ test("a disabled default reminder shows no next reminder until it is enabled and
 
   await configureSchedule(page, { enabled: false });
   await expect(
-    page.getByText("History is ordered by occurrence time.", { exact: true })
+    page.getByText("Your entries and summaries, newest first.", { exact: true })
   ).toBeVisible();
   await expect(nextReminder(page)).toHaveCount(0);
 });
 
 test("a user can configure daily times and see the earliest next reminder", async ({ page }) => {
   await pauseClock(page, "2026-06-15T08:00:00Z");
-  await page.goto("/");
+  await page.goto("/settings");
   await openDiary(page);
   await configureSchedule(page, { enabled: true, times: ["09:00", "20:00"] });
   await expect(nextReminder(page)).toHaveText("Next reminder: Jun 15, 2026, 9:00 AM");
@@ -335,7 +345,7 @@ test("a user can configure weekly weekdays and the next reminder survives a relo
   page,
 }) => {
   await pauseClock(page, "2026-06-15T12:00:00Z");
-  await page.goto("/");
+  await page.goto("/settings");
   await openDiary(page);
   await configureSchedule(page, {
     enabled: true,
@@ -351,7 +361,7 @@ test("a user can configure weekly weekdays and the next reminder survives a relo
 
 test("a user can configure monthly month days and see the next existing day", async ({ page }) => {
   await pauseClock(page, "2026-02-01T00:00:00Z");
-  await page.goto("/");
+  await page.goto("/settings");
   await openDiary(page);
   await configureSchedule(page, {
     enabled: true,
@@ -365,7 +375,7 @@ test("a user can configure monthly month days and see the next existing day", as
 
 test("a user can configure a custom interval that skips days", async ({ page }) => {
   await pauseClock(page, "2026-06-15T10:00:00Z");
-  await page.goto("/");
+  await page.goto("/settings");
   await openDiary(page);
   await configureSchedule(page, { enabled: true, kind: "everyNDays", n: 3, times: ["09:00"] });
   await expect(nextReminder(page)).toHaveText("Next reminder: Jun 18, 2026, 9:00 AM");
@@ -373,7 +383,7 @@ test("a user can configure a custom interval that skips days", async ({ page }) 
 
 test("a start date delays the next reminder until the schedule begins", async ({ page }) => {
   await pauseClock(page, "2026-06-15T12:00:00Z");
-  await page.goto("/");
+  await page.goto("/settings");
   await openDiary(page);
   await configureSchedule(page, { enabled: true, times: ["09:00"], startDate: "2026-06-20" });
   await expect(nextReminder(page)).toHaveText("Next reminder: Jun 20, 2026, 9:00 AM");
@@ -381,16 +391,18 @@ test("a start date delays the next reminder until the schedule begins", async ({
 
 test("an end date in the past leaves no future reminder", async ({ page }) => {
   await pauseClock(page, "2026-06-15T12:00:00Z");
-  await page.goto("/");
+  await page.goto("/settings");
   await openDiary(page);
   await configureSchedule(page, { enabled: true, times: ["09:00"], endDate: "2026-06-14" });
-  await expect(page.getByText("Reminder schedule enabled; no future occurrence.")).toBeVisible();
+  await expect(
+    page.getByText("Reminders are on. No future occurrence is scheduled.")
+  ).toBeVisible();
   await expect(nextReminder(page)).toHaveCount(0);
 });
 
 test("a reminder offset shows the earlier reminder time", async ({ page }) => {
   await pauseClock(page, "2026-06-15T18:50:00Z");
-  await page.goto("/");
+  await page.goto("/settings");
   await openDiary(page);
   await configureSchedule(page, { enabled: true, times: ["20:00"], offsetMinutes: 15 });
   await expect(nextReminder(page)).toHaveText("Next reminder: Jun 15, 2026, 7:45 PM");

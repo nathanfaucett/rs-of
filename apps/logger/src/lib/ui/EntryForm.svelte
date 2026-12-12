@@ -113,12 +113,12 @@ async function submit() {
 }
 </script>
 
-<form class="flex flex-col gap-4" onsubmit={(event) => { event.preventDefault(); void submit(); }}>
+<form class="flex flex-col gap-6" onsubmit={(event) => { event.preventDefault(); void submit(); }}>
   {#if formError}<Alert tone="danger">{formError}</Alert>{/if}
 
-  <FormField id="occurred-at" label="Occurred at" description="When this happened, shown in the Log's time zone." required>
+  <FormField id="occurred-at" label="Date & Time" description="When this happened, shown in the log’s time zone." required>
     {#snippet children(control)}
-      <Input {...control} bind:value={occurredLocal} type="datetime-local" required disabled={busy} />
+      <Input {...control} name="occurred-at" autocomplete="off" bind:value={occurredLocal} type="datetime-local" required disabled={busy} />
     {/snippet}
   </FormField>
 
@@ -127,15 +127,15 @@ async function submit() {
     <FormField id="field-{field.id}" label={field.label} description={field.helpText || undefined} required={field.required} issues={fieldIssues(field)}>
       {#snippet children(control)}
         {#if field.kind === "shortText" && value?.kind === "shortText"}
-          <Input {...control} required={undefined} value={value.text} type="text" disabled={busy}
+          <Input {...control} name={field.id} autocomplete="off" required={undefined} value={value.text} type="text" disabled={busy}
             oninput={(event) => setValue(field.id, { kind: "shortText", text: event.currentTarget.value })} />
         {:else if field.kind === "multilineText" && value?.kind === "multilineText"}
-          <Textarea {...control} required={undefined} value={value.text} rows={4} disabled={busy}
+          <Textarea {...control} name={field.id} autocomplete="off" required={undefined} value={value.text} rows={4} disabled={busy}
             oninput={(event) => setValue(field.id, { kind: "multilineText", text: event.currentTarget.value })} />
         {:else if field.kind === "number" && value?.kind === "number"}
           {@const numberConfig = field.config.kind === "number" ? field.config.number : undefined}
           <div class="flex items-center gap-2">
-            <Input {...control} required={undefined} value={value.amount} type="text" inputmode="decimal" placeholder="0" class="flex-1" disabled={busy}
+            <Input {...control} name={field.id} autocomplete="off" required={undefined} value={value.amount} type="text" inputmode="decimal" placeholder="0" class="flex-1" disabled={busy}
               oninput={(event) => setValue(field.id, { ...value, amount: event.currentTarget.value })} />
             {#if numberConfig?.unit.kind === "fixed"}
               <span class="text-sm text-muted-foreground">{numberConfig.unit.unit.symbol ?? numberConfig.unit.unit.label}</span>
@@ -201,7 +201,7 @@ async function submit() {
     </FormField>
   {/each}
 
-  <div class="flex gap-2">
+  <div class="flex flex-wrap justify-end gap-2 border-t pt-4">
     <Button variant="secondary" size="md" type="button" disabled={busy} onclick={oncancel}>Cancel</Button>
     <Button variant="primary" size="md" type="submit" disabled={busy}>{busy ? "Saving…" : submitLabel}</Button>
   </div>

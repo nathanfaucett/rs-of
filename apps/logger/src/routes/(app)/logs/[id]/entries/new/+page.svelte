@@ -1,5 +1,6 @@
 <script lang="ts">
-import { Page, PageHeader } from "@ofsdk/ui";
+import ArrowLeft from "@lucide/svelte/icons/arrow-left";
+import { Card, Page, PageHeader } from "@ofsdk/ui";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
@@ -35,28 +36,34 @@ async function save(draft: Parameters<LogController["createEntry"]>[0]) {
 }
 </script>
 
-<svelte:head><title>New entry | Logger</title></svelte:head>
+<svelte:head><title>New Entry | Logger</title></svelte:head>
 
-<div class="flex min-h-screen justify-center p-6">
-  <Page width="narrow">
+<Page width="wide">
+  <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
     {#if controller?.history}
       {@const log = mustLog()}
-      <PageHeader title="New entry" description={`In ${log.name}`} />
-      <EntryForm
-        logId={log.id}
-        entryId={null}
-        timeZone={log.timeZone || browserTimeZone()}
-        fields={controller.activeFields}
-        initialOccurredAt={new Date().toISOString()}
-        initialValues={{}}
-        existingAttachments={new Map()}
-        {readAttachment}
-        submitLabel="Save entry"
-        onsubmit={save}
-        oncancel={() => goto(resolve(`/logs/${log.id}`))}
-      />
+      <a class="inline-flex items-center gap-2 self-start rounded-md text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" href={resolve(`/logs/${log.id}`)}>
+        <ArrowLeft class="size-4" aria-hidden="true" />
+        Back to {log.name}
+      </a>
+      <PageHeader title="New Entry" description={`Add an entry to ${log.name}.`} />
+      <Card>
+        <EntryForm
+          logId={log.id}
+          entryId={null}
+          timeZone={log.timeZone || browserTimeZone()}
+          fields={controller.activeFields}
+          initialOccurredAt={new Date().toISOString()}
+          initialValues={{}}
+          existingAttachments={new Map()}
+          {readAttachment}
+          submitLabel="Save Entry"
+          onsubmit={save}
+          oncancel={() => goto(resolve(`/logs/${log.id}`))}
+        />
+      </Card>
     {:else}
-      <p role="status">Loading…</p>
+      <p class="py-16 text-center text-sm text-muted-foreground" role="status">Loading entry form…</p>
     {/if}
-  </Page>
-</div>
+  </div>
+</Page>

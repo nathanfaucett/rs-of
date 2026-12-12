@@ -1,5 +1,6 @@
 <script lang="ts">
 import "@ofsdk/ui/theme.css";
+import "$lib/ui/logger.css";
 
 import { getTheme } from "@ofsdk/svelte-headless";
 import { onMount } from "svelte";

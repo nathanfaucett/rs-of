@@ -216,16 +216,17 @@ async function setUpInstallation(page: Page, username: string, password: string)
 async function createDiaryLogAndEntry(page: Page, marker: string) {
   await page.goto(loggerOrigin);
   await page.waitForLoadState("networkidle");
+  await page.getByRole("link", { name: "New Log" }).click();
   await page.getByRole("button", { name: "Diary" }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Add entry" }).click();
+  await page.getByRole("link", { name: "Add Entry" }).click();
   await page.waitForURL("**/entries/new");
-  await page.getByLabel("Occurred at").fill("2026-06-15T20:00");
+  await page.getByLabel("Date & Time").fill("2026-06-15T20:00");
   const entry = page.getByLabel("Entry", { exact: true });
   await entry.fill(marker);
   await expect(entry).toHaveValue(marker);
-  await page.getByRole("button", { name: "Save entry" }).click();
+  await page.getByRole("button", { name: "Save Entry" }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
   await expect(page.getByText(marker, { exact: true })).toBeVisible();
 }
@@ -233,23 +234,23 @@ async function createDiaryLogAndEntry(page: Page, marker: string) {
 async function openDiaryLog(page: Page) {
   await page.goto(loggerOrigin);
   await page.waitForLoadState("networkidle");
-  await page.getByRole("link", { name: /Diary/ }).click();
+  await page.getByRole("main").getByRole("link", { name: /Diary/ }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
 }
 
 async function addEntry(page: Page, occurredAt: string, marker: string) {
-  await page.getByRole("button", { name: "Add entry" }).click();
-  await page.getByLabel("Occurred at").fill(occurredAt);
+  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByLabel("Date & Time").fill(occurredAt);
   await page.getByLabel("Entry", { exact: true }).fill(marker);
-  await page.getByRole("button", { name: "Save entry" }).click();
+  await page.getByRole("button", { name: "Save Entry" }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
   await expect(page.getByText(marker, { exact: true })).toBeVisible();
 }
 
 async function editEntryText(page: Page, marker: string) {
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("link", { name: "Edit", exact: true }).click();
   await page.getByLabel("Entry", { exact: true }).fill(marker);
-  await page.getByRole("button", { name: "Save changes" }).click();
+  await page.getByRole("button", { name: "Save Changes" }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
   await expect(page.getByText(marker, { exact: true })).toBeVisible();
 }
@@ -259,12 +260,12 @@ async function warmEntryRoutes(page: Page) {
   // offline context cannot reach. Pre-visit the edit and new-entry routes so
   // offline client-side navigation stays in memory (same trick as the
   // password-manager sync suite's warmLoginEditor).
-  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await page.getByRole("link", { name: "Edit", exact: true }).first().click();
   await expect(page.getByLabel("Entry", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
-  await page.getByRole("button", { name: "Add entry" }).click();
-  await expect(page.getByLabel("Occurred at")).toBeVisible();
+  await page.getByRole("link", { name: "Add Entry" }).click();
+  await expect(page.getByLabel("Date & Time")).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
 }
@@ -272,7 +273,8 @@ async function warmEntryRoutes(page: Page) {
 async function signInFromLogger(page: Page, usernameValue: string, passwordValue: string) {
   await page.goto(loggerOrigin);
   await page.waitForLoadState("networkidle");
-  await page.getByRole("button", { name: "Sign in to sync" }).click();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Sign In to Sync" }).click();
   await page.waitForURL((url) => url.origin !== new URL(loggerOrigin).origin, { timeout: 60_000 });
 
   for (let step = 0; step < 5 && new URL(page.url()).origin !== loggerOrigin; step++) {
@@ -314,7 +316,8 @@ async function signInFromLogger(page: Page, usernameValue: string, passwordValue
   }
 
   await expect(page).toHaveURL(loggerOrigin, { timeout: 60_000 });
-  await expect(page.getByRole("button", { name: "Sign out (keeps local Logs)" })).toBeVisible();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Sign Out", exact: true })).toBeVisible();
 }
 
 function changedEntryValues(before: RemoteSnapshot, after: RemoteSnapshot): boolean {
@@ -499,7 +502,7 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     }
     expect(onlineEdit.resourceId).toBe(firstUpload.resourceId);
 
-    await page.goto(loggerOrigin);
+    await page.goto(`${loggerOrigin}/settings`);
     await page.waitForLoadState("networkidle");
     try {
       await expect(page.getByText(/^Sync status: Synced$/)).toBeVisible({ timeout: 60_000 });
@@ -514,10 +517,10 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
         { cause }
       );
     }
-    await expect(page.getByRole("button", { name: "Sign out (keeps local Logs)" })).toBeVisible();
-    await page.getByRole("button", { name: "Sign out (keeps local Logs)" }).click();
-    await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
-    await expect(page.getByRole("link", { name: /Diary/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign Out", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Sign Out", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Sign In to Sync" })).toBeVisible();
+    await expect(page.getByRole("link", { name: /Diary/ }).first()).toBeVisible();
     const exchangesAfterSignOut = storageIdentity.exchangeCount;
     await page.waitForTimeout(1500);
     expect(storageIdentity.exchangeCount).toBe(exchangesAfterSignOut);
@@ -631,15 +634,15 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
 });
 
 async function addSyncSummary(page: Page, value: string, time: string) {
-  await page.getByRole("button", { name: "Add summary", exact: true }).click();
-  await page.getByLabel("Summary time", { exact: true }).fill(time);
+  await page.getByRole("button", { name: "Add Summary", exact: true }).click();
+  await page.getByLabel("Summary Time", { exact: true }).fill(time);
   await page.getByLabel("Summary", { exact: true }).fill(value);
-  await page.getByRole("button", { name: "Save summary", exact: true }).click();
+  await page.getByRole("button", { name: "Save Summary", exact: true }).click();
   await expect(page.getByText(value, { exact: true })).toBeVisible();
 }
 
 async function addOfflineMealPhoto(page: Page, color: string, caption: string) {
-  await page.getByRole("button", { name: "Add entry" }).click();
+  await page.getByRole("link", { name: "Add Entry" }).click();
   const pixels = await page.evaluate(async (color) => {
     const canvas = new OffscreenCanvas(32, 32);
     const context = canvas.getContext("2d");
@@ -657,7 +660,7 @@ async function addOfflineMealPhoto(page: Page, color: string, caption: string) {
     buffer: Buffer.from(pixels),
   });
   await page.getByRole("textbox", { name: "Image caption" }).fill(caption);
-  await page.getByRole("button", { name: "Save entry" }).click();
+  await page.getByRole("button", { name: "Save Entry" }).click();
   const image = page.getByRole("img", { name: caption, exact: true });
   await expect(image).toBeVisible();
   return image;
@@ -676,8 +679,9 @@ test("Logger restores a photo after the source browser closes and merges offline
   const contexts: BrowserContext[] = [];
   try {
     await page.goto(loggerOrigin);
+    await page.getByRole("link", { name: "New Log" }).click();
     await page.getByRole("button", { name: /^Meals/ }).click();
-    await page.getByRole("button", { name: "Add entry" }).click();
+    await page.getByRole("link", { name: "Add Entry" }).click();
     const chooser = page.waitForEvent("filechooser");
     await page.getByRole("button", { name: "Add image" }).click();
     await (await chooser).setFiles({
@@ -689,7 +693,7 @@ test("Logger restores a photo after the source browser closes and merges offline
       ),
     });
     await expect(page.getByRole("img", { name: "New attachment preview" })).toBeVisible();
-    await page.getByRole("button", { name: "Save entry" }).click();
+    await page.getByRole("button", { name: "Save Entry" }).click();
     const sourceImage = page.getByRole("img", { name: "Attachment", exact: true });
     await expect(sourceImage).toBeVisible();
     const digest = (image: typeof sourceImage) =>
@@ -762,7 +766,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     await expect(other.page.getByRole("img", { name: "Attachment", exact: true })).toBeVisible();
     for (const profile of [photoProfile, other]) {
       // Warm the lazy route before disconnecting the development browser.
-      await profile.page.getByRole("button", { name: "Add entry" }).click();
+      await profile.page.getByRole("link", { name: "Add Entry" }).click();
       await profile.page.getByRole("button", { name: "Cancel", exact: true }).click();
       await profile.context.setOffline(true);
     }
@@ -780,7 +784,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     expect(additions[0]?.digest).not.toEqual(additions[1]?.digest);
     for (const [index, profile] of [photoProfile, other].entries()) {
       await profile.context.setOffline(false);
-      await profile.page.goto(loggerOrigin);
+      await profile.page.goto(`${loggerOrigin}/settings`);
       await expect(profile.page.getByText("Image sync: Synced", { exact: true })).toBeVisible({
         timeout: 60_000,
       });
@@ -809,8 +813,9 @@ test("Logger restores a photo after the source browser closes and merges offline
         merged.page.getByText(`${photo.caption} summary`, { exact: true })
       ).toBeVisible();
     }
-    await merged.page.getByRole("button", { name: "All logs" }).click();
-    await merged.page.getByRole("button", { name: "Sign out (keeps local Logs)" }).click();
+    await merged.page.getByRole("link", { name: "All Logs" }).click();
+    await merged.page.getByRole("link", { name: "Settings", exact: true }).click();
+    await merged.page.getByRole("button", { name: "Sign Out", exact: true }).click();
     await merged.context.setOffline(true);
     await merged.page.getByRole("link", { name: /^Meals/ }).click();
     const localImage = merged.page.getByRole("img", { name: "Attachment", exact: true });
@@ -955,10 +960,11 @@ test("Logger synchronizes number units and choice history with independent offli
   async function configureFields() {
     await page.goto(loggerOrigin);
     await page.waitForLoadState("networkidle");
-    await page.getByLabel("Log name").fill("Sync fields");
-    await page.getByRole("button", { name: "Create blank log" }).click();
+    await page.getByRole("link", { name: "New Log" }).click();
+    await page.getByLabel("Log Name").fill("Sync fields");
+    await page.getByRole("button", { name: "Create Blank Log" }).click();
     await expect(page.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("link", { name: "Log Settings" }).click();
 
     const addConfiguredField = async (
       kind: string,
@@ -966,7 +972,7 @@ test("Logger synchronizes number units and choice history with independent offli
       configure?: (field: ReturnType<typeof page.locator>) => Promise<void>
     ) => {
       await page.getByRole("combobox", { name: "New field kind" }).selectOption({ label: kind });
-      await page.getByRole("button", { name: "Add field" }).click();
+      await page.getByRole("button", { name: "Add Field" }).click();
       const field = page.locator("fieldset").last();
       await field.getByLabel("Label", { exact: true }).fill(label);
       await configure?.(field);
@@ -1009,9 +1015,9 @@ test("Logger synchronizes number units and choice history with independent offli
       await field.getByLabel("Option label").nth(1).fill("Read");
     });
 
-    await page.getByRole("button", { name: "Save fields" }).click();
+    await page.getByRole("button", { name: "Save Fields" }).click();
     await expect(page.getByText("Fields saved.")).toBeVisible();
-    await page.getByRole("button", { name: "Back to history" }).click();
+    await page.getByRole("link", { name: "Back to History" }).click();
   }
 
   async function recordEntry(
@@ -1023,8 +1029,8 @@ test("Logger synchronizes number units and choice history with independent offli
     mood: string,
     activities: string[]
   ) {
-    await page.getByRole("button", { name: "Add entry" }).click();
-    await page.getByLabel("Occurred at").fill(occurredAt);
+    await page.getByRole("link", { name: "Add Entry" }).click();
+    await page.getByLabel("Date & Time").fill(occurredAt);
     await page.getByLabel("Marker", { exact: true }).fill(marker);
     await page.getByLabel("Count", { exact: true }).fill(count);
     await page.getByLabel("Distance", { exact: true }).fill(distance);
@@ -1033,7 +1039,7 @@ test("Logger synchronizes number units and choice history with independent offli
     for (const activity of activities) {
       await page.getByRole("checkbox", { name: activity, exact: true }).check();
     }
-    await page.getByRole("button", { name: "Save entry" }).click();
+    await page.getByRole("button", { name: "Save Entry" }).click();
     await expect(page.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
     await expect(page.getByText(marker, { exact: true })).toBeVisible();
   }
@@ -1041,15 +1047,18 @@ test("Logger synchronizes number units and choice history with independent offli
   async function openSyncFieldsLog(target: Page) {
     await target.goto(loggerOrigin);
     await target.waitForLoadState("networkidle");
-    await target.getByRole("link", { name: /Sync fields/ }).click();
+    await target
+      .getByRole("main")
+      .getByRole("link", { name: /Sync fields/ })
+      .click();
     await expect(target.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
   }
 
   async function warmFieldsRoutes(target: Page) {
-    await target.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await target.getByRole("link", { name: "Edit", exact: true }).first().click();
     await expect(target.getByLabel("Marker", { exact: true }).first()).toBeVisible();
     await target.getByRole("button", { name: "Cancel", exact: true }).click();
-    await target.getByRole("button", { name: "Add entry" }).click();
+    await target.getByRole("link", { name: "Add Entry" }).click();
     await expect(target.getByLabel("Marker", { exact: true }).first()).toBeVisible();
     await target.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(target.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
@@ -1061,7 +1070,7 @@ test("Logger synchronizes number units and choice history with independent offli
       .filter({ has: target.getByText(marker, { exact: true }) })
       .locator("div")
       .filter({ hasText: marker })
-      .filter({ has: target.getByRole("button", { name: "Edit", exact: true }) })
+      .filter({ has: target.getByRole("link", { name: "Edit", exact: true }) })
       .last();
   }
 
@@ -1075,7 +1084,7 @@ test("Logger synchronizes number units and choice history with independent offli
       "Read",
     ]);
 
-    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("link", { name: "Log Settings" }).click();
     await page
       .locator("fieldset")
       .nth(3)
@@ -1087,9 +1096,9 @@ test("Logger synchronizes number units and choice history with independent offli
       .getByRole("checkbox", { name: "Archived" })
       .nth(1)
       .check();
-    await page.getByRole("button", { name: "Save fields" }).click();
+    await page.getByRole("button", { name: "Save Fields" }).click();
     await expect(page.getByText("Fields saved.")).toBeVisible();
-    await page.getByRole("button", { name: "Back to history" }).click();
+    await page.getByRole("link", { name: "Back to History" }).click();
     await expect(page.getByText("Mood (archived)", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("2.50 mi", { exact: true })).toBeVisible();
 
@@ -1130,22 +1139,22 @@ test("Logger synchronizes number units and choice history with independent offli
     await restored.context.setOffline(true);
 
     const sourceCard = entryCard(page, markers.first);
-    await sourceCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await sourceCard.getByRole("link", { name: "Edit", exact: true }).click();
     await page.getByLabel("Marker", { exact: true }).fill(markers.firstEdited);
     await page.getByLabel("Count", { exact: true }).fill("3");
     await page
       .getByRole("combobox", { name: "Unit", exact: true })
       .selectOption({ label: "Kilometers (km)" });
-    await page.getByRole("button", { name: "Save changes" }).click();
+    await page.getByRole("button", { name: "Save Changes" }).click();
     await expect(page.getByText(markers.firstEdited, { exact: true })).toBeVisible();
     await expect(page.getByText("2.50 km", { exact: true })).toBeVisible();
 
     const restoredCard = entryCard(restored.page, markers.second);
-    await restoredCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await restoredCard.getByRole("link", { name: "Edit", exact: true }).click();
     await restored.page.getByLabel("Marker", { exact: true }).fill(markers.secondEdited);
     await restored.page.getByLabel("Distance", { exact: true }).fill("1.25");
     await restored.page.getByRole("checkbox", { name: "Walk", exact: true }).check();
-    await restored.page.getByRole("button", { name: "Save changes" }).click();
+    await restored.page.getByRole("button", { name: "Save Changes" }).click();
     await expect(restored.page.getByText(markers.secondEdited, { exact: true })).toBeVisible();
     await expect(restored.page.getByText("1.25 km", { exact: true })).toBeVisible();
 

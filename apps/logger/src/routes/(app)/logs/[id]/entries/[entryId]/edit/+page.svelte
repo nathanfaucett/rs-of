@@ -1,5 +1,6 @@
 <script lang="ts">
-import { Alert, Page, PageHeader } from "@ofsdk/ui";
+import ArrowLeft from "@lucide/svelte/icons/arrow-left";
+import { Alert, Card, Page, PageHeader } from "@ofsdk/ui";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
@@ -37,30 +38,36 @@ async function save(draft: EntryDraft) {
 }
 </script>
 
-<svelte:head><title>Edit entry | Logger</title></svelte:head>
+<svelte:head><title>Edit Entry | Logger</title></svelte:head>
 
-<div class="flex min-h-screen justify-center p-6">
-  <Page width="narrow">
+<Page width="wide">
+  <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
     {#if controller?.history && entry}
       {@const log = mustLog()}
-      <PageHeader title="Edit entry" description={`In ${log.name}`} />
-      <EntryForm
-        logId={log.id}
-        entryId={entry.id}
-        timeZone={log.timeZone}
-        fields={controller.activeFields}
-        initialOccurredAt={entry.occurredAt}
-        initialValues={entry.values}
-        existingAttachments={controller.attachmentsById}
-        {readAttachment}
-        submitLabel="Save changes"
-        onsubmit={save}
-        oncancel={() => goto(resolve(`/logs/${log.id}`))}
-      />
+      <a class="inline-flex items-center gap-2 self-start rounded-md text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" href={resolve(`/logs/${log.id}`)}>
+        <ArrowLeft class="size-4" aria-hidden="true" />
+        Back to {log.name}
+      </a>
+      <PageHeader title="Edit Entry" description={`Update this entry in ${log.name}.`} />
+      <Card>
+        <EntryForm
+          logId={log.id}
+          entryId={entry.id}
+          timeZone={log.timeZone}
+          fields={controller.activeFields}
+          initialOccurredAt={entry.occurredAt}
+          initialValues={entry.values}
+          existingAttachments={controller.attachmentsById}
+          {readAttachment}
+          submitLabel="Save Changes"
+          onsubmit={save}
+          oncancel={() => goto(resolve(`/logs/${log.id}`))}
+        />
+      </Card>
     {:else if controller?.history}
-      <Alert tone="danger">Entry not found.</Alert>
+      <Alert tone="danger">Entry not found. Return to the log and choose another entry.</Alert>
     {:else}
-      <p role="status">Loading…</p>
+      <p class="py-16 text-center text-sm text-muted-foreground" role="status">Loading entry…</p>
     {/if}
-  </Page>
-</div>
+  </div>
+</Page>
