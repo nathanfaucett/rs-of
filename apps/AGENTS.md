@@ -7,4 +7,5 @@ Follow the root `AGENTS.md` and the north-star workflow in `docs/goal.md`.
 - Do not require sibling source checkouts. Build workspace packages with their local scripts.
 - Run the affected package's `check`, `test`, and `lint` scripts. For identity, Storage, Device, or synchronization changes, also run the affected local composition or system process tests.
 - Keep local encrypted vault behavior separate from OIDC authentication and Device authorization.
+- Keep `apps/<app>/pages.json` current when the app's name, summary, web build, or downloads change; GitHub Pages reads it to publish the app. See `docs/pages.md`.
 - Delete obsolete application documentation and component inventories when the owning source changes.
