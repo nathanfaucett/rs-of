@@ -530,6 +530,14 @@ export {
   NodeSetupRequiredError,
 } from "./browser.js";
 export {
+  type DirectSyncPeerStatus,
+  type DirectSyncScope,
+  type DirectSyncSession,
+  type DirectSyncSessionOptions,
+  type DirectSyncStatus,
+  startDirectSyncSession,
+} from "./peer-session.js";
+export {
   acceptPeerTransport,
   openPeerTransport,
   type PeerConnection,

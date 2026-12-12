@@ -15,7 +15,8 @@
     "test": "vitest run",
     "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",
-    "format": "biome format ."
+    "format": "biome format .",
+    "test:browser": "playwright test"
   },
   "dependencies": {
     "@ofsdk/oidc-client": "workspace:*",
@@ -27,6 +28,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",
+    "@playwright/test": "1.64.1",
     "@types/node": "^26.1.2",
     "typescript": "^5.9.3",
     "vitest": "4.1.10"

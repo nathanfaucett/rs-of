@@ -9,4 +9,8 @@ export default defineConfig({
       ),
     },
   },
+  test: {
+    // Browser tests run through Playwright; see the test:browser script.
+    exclude: ["**/node_modules/**", "**/browser-tests/**"],
+  },
 });

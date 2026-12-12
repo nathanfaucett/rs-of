@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>SDK browser qualification</title>
+<script type="importmap">
+  {
+    "imports": {
+      "@ofsdk/signaling-client": "/packages/signaling-client/esm/index.js"
+    }
+  }
+</script>
+<script type="module">
+  import { PeerApprovals } from "/packages/sdk/esm/peer-approvals.js";
+  import { hex } from "/packages/sdk/esm/peer-identity.js";
+  import { startDirectSyncSession } from "/packages/sdk/esm/peer-session.js";
+  import { SignalingRoom } from "/packages/signaling-client/esm/room.js";
+
+  window.peer = { PeerApprovals, hex, startDirectSyncSession, SignalingRoom };
+</script>
