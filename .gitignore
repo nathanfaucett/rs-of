@@ -4,6 +4,7 @@
 !/.env.example
 /.data
 /.tmp/
+/.pages/
 
 /config/**/*.redb
 **/node_modules/

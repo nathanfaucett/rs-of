@@ -1,0 +1,15 @@
+{
+  "title": "Password Manager",
+  "summary": "Offline-first encrypted vault. The platform reference application.",
+  "web": {
+    "build": "build",
+    "path": "password-manager"
+  },
+  "downloads": [
+    {
+      "label": "Chrome extension (Manifest V3)",
+      "source": "build-extension",
+      "file": "password-manager-chrome-extension.zip"
+    }
+  ]
+}

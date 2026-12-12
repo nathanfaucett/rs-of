@@ -88,10 +88,13 @@ pnpm frontend:prepare
 
 `pnpm frontend:prepare` builds local WASM artifacts and generated clients. It needs `wasm-pack` and the `wasm32-unknown-unknown` Rust target. Use change-appropriate focused checks during development. See [Contributing](CONTRIBUTING.md).
 
+GitHub Pages publishes both apps and their downloads at `https://nathanfaucett.github.io/rs-of/`. The Pages root lists each app from its `apps/<app>/pages.json`; see [docs/pages.md](docs/pages.md).
+
 ## Documentation
 
 - [Goal, north-star workflow, and milestones](docs/goal.md)
 - [Target architecture and ownership](docs/architecture.md)
+- [GitHub Pages releases](docs/pages.md)
 
 - [Glossary map](GLOSSARY-MAP.md)
 - [Contributing](CONTRIBUTING.md)

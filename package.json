@@ -15,6 +15,7 @@
     "apps:dev:seeded": "pnpm --filter @ofsdk/app run dev:seeded",
     "apps:build": "pnpm --filter \"./apps/*\" run build",
     "apps:desktop": "pnpm --filter \"./apps/*\" run desktop",
+    "pages:build": "node scripts/generate-pages-index.mjs .pages",
     "sdk:build": "pnpm --filter @ofsdk/idp-client --filter @ofsdk/management-client --filter @ofsdk/device-client --filter @ofsdk/storage-client run build:esm && pnpm --filter @ofsdk/storage-sync-client --filter @ofsdk/signaling-client run build",
     "packages:build": "pnpm --filter \"./packages/*...\" --filter \"./services/*...\" run build",
     "openapi:idp": "pnpm --filter \"./packages/idp-client\" run openapi",

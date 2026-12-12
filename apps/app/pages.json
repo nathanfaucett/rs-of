@@ -1,0 +1,14 @@
+{
+  "title": "of",
+  "summary": "Local-first identity, management, and storage administration.",
+  "web": {
+    "build": "build",
+    "path": "app"
+  },
+  "downloads": [
+    {
+      "label": "Desktop builds (GitHub Releases)",
+      "href": "https://github.com/{repo}/releases"
+    }
+  ]
+}
