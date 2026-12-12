@@ -6,6 +6,7 @@
  */
 
 import { FileSystem } from "@ofsdk/file-system";
+import { getBrowserPeerStore } from "@ofsdk/sdk";
 import { maxImageBytes, newId } from "$lib/domain";
 import {
   type Attachment,
@@ -13,7 +14,6 @@ import {
   attachmentsDir,
   attachmentsRoot,
 } from "$lib/domain/attachment";
-import { loadPeerIdentity } from "$lib/sync/peer-identity";
 
 /** Bounded web-friendly import: max edge in pixels. */
 export const maxImageEdge = 2048;
@@ -31,7 +31,7 @@ let fileSystem: FileSystem | undefined;
 /** Open (once) the persistent offline-first File System for image content. */
 export async function openAttachmentsFileSystem(): Promise<FileSystem> {
   if (!fileSystem) {
-    const { publicKey } = await loadPeerIdentity();
+    const { publicKey } = (await getBrowserPeerStore()).identity;
     fileSystem = await FileSystem.open(attachmentsRoot, { peerId: publicKey });
   }
   try {

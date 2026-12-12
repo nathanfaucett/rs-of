@@ -1,5 +1,6 @@
 import { OidcClient } from "@ofsdk/oidc-client";
 import { isTauri } from "@tauri-apps/api/core";
+import { browser } from "$app/environment";
 import { env } from "$env/dynamic/public";
 import icon256x256Png from "$lib/assets/icon256x256.png";
 import { createdClients } from "./createdClients.svelte";
@@ -23,6 +24,7 @@ export async function ensureOidcClientId(observation?: OnboardingObservation): P
   return clientId;
 }
 
+const appUrl = $derived(env["PUBLIC_URL"] ?? (browser ? location.origin : ""));
 const oidcClient = $derived.by(() => {
   const authority = getIdpApiUrl();
   const { PUBLIC_OIDC_APPLICATION_URI: applicationUri = "local.aicacia.com" } = env;
@@ -32,7 +34,7 @@ const oidcClient = $derived.by(() => {
     projectOwnedPasswordLogin: CLIENT_ID !== undefined,
     clientConfig: {
       authority,
-      redirectUri: `${env["PUBLIC_URL"]}/callback`,
+      redirectUri: `${appUrl}/callback`,
       ...(CLIENT_ID === undefined ? {} : { clientId: CLIENT_ID }),
       responseType: "code",
       registration: {
@@ -42,12 +44,12 @@ const oidcClient = $derived.by(() => {
         ...(CLIENT_ID === undefined ? {} : { clientId: CLIENT_ID }),
         clientName: "IdP",
         scope: "openid profile address offline email phone",
-        redirectUris: [`${env["PUBLIC_URL"]}/callback`],
-        postLogoutRedirectUris: [`${env["PUBLIC_URL"]}/logout`],
-        logoUri: `${env["PUBLIC_URL"]}${icon256x256Png}`,
-        clientUri: `${env["PUBLIC_URL"]}`,
-        policyUri: `${env["PUBLIC_URL"]}/policy`,
-        tosUri: `${env["PUBLIC_URL"]}/terms`,
+        redirectUris: [`${appUrl}/callback`],
+        postLogoutRedirectUris: [`${appUrl}/logout`],
+        logoUri: `${appUrl}${icon256x256Png}`,
+        clientUri: `${appUrl}`,
+        policyUri: `${appUrl}/policy`,
+        tosUri: `${appUrl}/terms`,
         profile: "web_application",
         clientType: "public",
         tokenEndpointAuthMethod: "none",

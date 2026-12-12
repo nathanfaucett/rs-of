@@ -2,6 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import * as v from "valibot";
 import { env } from "$env/dynamic/public";
 import { getIdpApiUrl } from "./idpClient.svelte";
+import { normalizeOrigin } from "./serviceApi";
 
 const loginClientSchema = v.object({
   client_id: v.pipe(v.string(), v.nonEmpty()),
@@ -46,9 +47,15 @@ const setupInit: RequestInit = {
 let handoff: { node: string; choice: Choice; code: string } | undefined;
 
 export function unifiedNode(): string | undefined {
-  const { PUBLIC_UNIFIED_ORIGIN: base } = env;
-  if (base && !isTauri() && getIdpApiUrl()?.replace(/\/$/, "") === `${base}/idp`) return base;
-  return undefined;
+  const { PUBLIC_UNIFIED_ORIGIN: configured } = env;
+  if (!configured || isTauri()) return undefined;
+  let base: string;
+  try {
+    base = normalizeOrigin(configured);
+  } catch {
+    return undefined;
+  }
+  return getIdpApiUrl()?.replace(/\/$/, "") === `${base}/idp` ? base : undefined;
 }
 
 export function nodeSetupCode(choice: Choice): string {

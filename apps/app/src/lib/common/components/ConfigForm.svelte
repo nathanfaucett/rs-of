@@ -1,68 +1,9 @@
-<script lang="ts" module>
-    import * as v from "valibot";
+<script lang="ts">
+    import { Alert, Button, FormField, Input } from "@ofsdk/ui";
     import {
         getDeviceApiUrl,
         setDeviceApiUrl,
-        validateDeviceApiUrl,
     } from "$lib/common/state/deviceClient.svelte";
-    import { validateIdpApiUrl } from "$lib/common/state/idpClient.svelte";
-    import { validateManagementApiUrl } from "$lib/common/state/managementClient.svelte";
-    import {
-        discoverServices,
-        type ServiceDiscovery,
-        serviceOwners,
-    } from "$lib/common/state/serviceApi";
-    import {
-        getStorageApiUrl,
-        setStorageApiUrl,
-        validateStorageApiUrl,
-    } from "$lib/common/state/storageApiUrl.svelte";
-    import { m } from "$lib/paraglide/messages";
-
-    const configSchema = v.objectAsync({
-        storageApiUrl: v.pipeAsync(
-            v.string(),
-            v.nonEmpty(m.errors_message_required()),
-            v.url(m.errors_message_invalid_url()),
-            v.checkAsync(
-                validateStorageApiUrl,
-                "Storage /version must identify storage-server",
-            ),
-        ),
-        deviceApiUrl: v.pipeAsync(
-            v.string(),
-            v.nonEmpty(m.errors_message_required()),
-            v.url(m.errors_message_invalid_url()),
-            v.checkAsync(
-                validateDeviceApiUrl,
-                "Device /version must identify device-server",
-            ),
-        ),
-        idpApiUrl: v.pipeAsync(
-            v.string(),
-            v.nonEmpty(m.errors_message_required()),
-            v.url(m.errors_message_invalid_url()),
-            v.checkAsync(
-                validateIdpApiUrl,
-                "IdP /version must identify idp-server",
-            ),
-        ),
-        managementApiUrl: v.pipeAsync(
-            v.string(),
-            v.nonEmpty(m.errors_message_required()),
-            v.url(m.errors_message_invalid_url()),
-            v.checkAsync(
-                validateManagementApiUrl,
-                "Management /version must identify management-server",
-            ),
-        ),
-    });
-</script>
-
-<script lang="ts">
-    import { createForm } from "@aicacia/svelte-forms";
-    import { Alert, Button, FormField, Input } from "@ofsdk/ui";
-
     import {
         getIdpApiUrl,
         setIdpApiUrl,
@@ -72,6 +13,20 @@
         setManagementApiUrl,
     } from "$lib/common/state/managementClient.svelte";
     import { notifications } from "$lib/common/state/notifications.svelte";
+    import {
+        discoverServices,
+        localNodeOrigin,
+        normalizeOrigin,
+        type ServiceApiUrls,
+        type ServiceDiscovery,
+        serviceOwners,
+        serviceUrlFromOrigin,
+    } from "$lib/common/state/serviceApi";
+    import {
+        getStorageApiUrl,
+        setStorageApiUrl,
+    } from "$lib/common/state/storageApiUrl.svelte";
+    import { m } from "$lib/paraglide/messages";
 
     interface Props {
         onSaved?: () => void;
@@ -79,48 +34,81 @@
 
     let { onSaved = () => {} }: Props = $props();
 
-    const form = createForm(configSchema, {
-        storageApiUrl: getStorageApiUrl() ?? "",
-        deviceApiUrl: getDeviceApiUrl() ?? "",
-        idpApiUrl: getIdpApiUrl() ?? "",
-        managementApiUrl: getManagementApiUrl() ?? "",
-    });
-    const serviceFields = {
-        idp: form.fields.idpApiUrl,
-        management: form.fields.managementApiUrl,
-        device: form.fields.deviceApiUrl,
-        storage: form.fields.storageApiUrl,
-    };
-    let serviceBase = $state(
-        getIdpApiUrl()?.replace(/\/idp\/$|\/idp$/, "") ?? "",
-    );
+    function configuredOrigin(): string {
+        for (const configured of [
+            getIdpApiUrl(),
+            getManagementApiUrl(),
+            getDeviceApiUrl(),
+            getStorageApiUrl(),
+        ]) {
+            if (!configured) continue;
+            try {
+                return normalizeOrigin(configured);
+            } catch {}
+        }
+        return localNodeOrigin;
+    }
+
+    function originAddresses(input: string): ServiceApiUrls | undefined {
+        try {
+            const origin = normalizeOrigin(input);
+            return Object.fromEntries(
+                serviceOwners.map((owner) => [
+                    owner,
+                    serviceUrlFromOrigin(origin, owner),
+                ]),
+            ) as ServiceApiUrls;
+        } catch {
+            return undefined;
+        }
+    }
+
+    let serviceBase = $state(configuredOrigin());
     let discovery = $state.raw<ServiceDiscovery>();
     let discoveryError = $state("");
     let discovering = $state(false);
+    const addresses = $derived.by(() => {
+        if (discovery?.kind === "unified") return discovery.urls;
+        return (
+            originAddresses(serviceBase) ?? {
+                idp: getIdpApiUrl() ?? "",
+                management: getManagementApiUrl() ?? "",
+                device: getDeviceApiUrl() ?? "",
+                storage: getStorageApiUrl() ?? "",
+            }
+        );
+    });
 
     function clearDiscovery() {
         discovery = undefined;
         discoveryError = "";
     }
 
-    async function detect() {
-        if (discovering) return;
+    async function detect(): Promise<boolean> {
+        if (discovering) return false;
         clearDiscovery();
         discovering = true;
         try {
+            try {
+                serviceBase = normalizeOrigin(serviceBase);
+            } catch {
+                discoveryError =
+                    "Enter a server origin such as https://node.example or localhost:5173. Do not add a path.";
+                return false;
+            }
             const detected = await discoverServices(serviceBase);
             if (!detected) {
                 discoveryError =
-                    "No supported /version endpoint was found at this base or its /idp, /management, /device, and /storage prefixes.";
-                return;
+                    "No supported unified /version endpoints were found at this origin.";
+                return false;
+            }
+            if (detected.kind !== "unified") {
+                discoveryError =
+                    "Enter a unified Node origin. Separate services are not supported here.";
+                return false;
             }
             discovery = detected;
-            if (detected.kind === "unified") {
-                for (const owner of serviceOwners)
-                    serviceFields[owner].value = detected.urls[owner];
-            } else {
-                serviceFields[detected.owner].value = detected.url;
-            }
+            return true;
         } finally {
             discovering = false;
         }
@@ -128,25 +116,28 @@
 
     async function onSubmit(event: SubmitEvent) {
         event.preventDefault();
-
-        const [_input, output, error] = await form.validate();
-        if (error) {
+        if (discovering) return;
+        if (!(await detect())) {
+            notifications.add(m.errors_message_invalid(), "error");
+            return;
+        }
+        if (discovery?.kind !== "unified") {
             notifications.add(m.errors_message_invalid(), "error");
             return;
         }
 
-        setStorageApiUrl(output.storageApiUrl);
-        setIdpApiUrl(output.idpApiUrl);
-        setDeviceApiUrl(output.deviceApiUrl);
-        setManagementApiUrl(output.managementApiUrl);
+        setStorageApiUrl(discovery.urls.storage);
+        setIdpApiUrl(discovery.urls.idp);
+        setDeviceApiUrl(discovery.urls.device);
+        setManagementApiUrl(discovery.urls.management);
         onSaved();
     }
 </script>
 
 <form onsubmit={onSubmit} class="flex flex-col gap-4">
     <FormField
-        label="Service base URL"
-        description="Enter the address of your server. Detect services to fill in matching addresses below."
+        label="Server origin"
+        description="Enter your Node origin. Use HTTPS. Plain HTTP is allowed only on loopback. Do not add a path."
     >
         {#snippet children({
             id,
@@ -157,9 +148,9 @@
                 {id}
                 aria-describedby={describedby}
                 aria-invalid={invalid}
-                type="url"
-                aria-label="Service base URL"
-                placeholder="https://unified.localhost:1355"
+                type="text"
+                aria-label="Server origin"
+                placeholder="https://node.example:3444"
                 bind:value={serviceBase}
                 oninput={clearDiscovery}
             />
@@ -169,115 +160,32 @@
         variant="secondary"
         size="md"
         type="button"
-        onclick={detect}
+        onclick={() => void detect()}
         disabled={discovering || !serviceBase.trim()}
     >
         {discovering ? "Checking services…" : "Detect services"}
     </Button>
     {#if discovery}
         <Alert tone="success">
-            {discovery.kind === "unified"
-                ? "Unified services detected. Review the four URLs and save."
-                : `Separate ${discovery.owner} service detected. Its URL is filled in; check the other services separately.`}
+            Unified services detected. Save this server connection.
         </Alert>
     {/if}
     {#if discoveryError}<Alert tone="danger">{discoveryError}</Alert>{/if}
     <div class="border-t border-border pt-4">
         <h3 class="text-sm font-semibold">Service addresses</h3>
         <p class="mt-1 text-sm text-muted-foreground">
-            Review the detected addresses, or enter each address if your
-            services run separately.
+            The app adds the fixed IdP, Management, Device, and Storage paths.
         </p>
+        <ul class="mt-2 grid gap-1 text-sm">
+            <li>{m.env_config_idp_url()}: <code>{addresses.idp}</code></li>
+            <li>
+                {m.env_config_management_url()}:
+                <code>{addresses.management}</code>
+            </li>
+            <li>Device API URL: <code>{addresses.device}</code></li>
+            <li>Storage API URL: <code>{addresses.storage}</code></li>
+        </ul>
     </div>
-    <FormField
-        label={m.env_config_idp_url()}
-        issues={form.fields.idpApiUrl.issues}
-    >
-        {#snippet children({
-            id,
-            "aria-describedby": describedby,
-            "aria-invalid": invalid,
-            required,
-        })}
-            <Input
-                {id}
-                aria-describedby={describedby}
-                aria-invalid={invalid}
-                {required}
-                type="text"
-                aria-label={m.env_config_idp_url()}
-                placeholder={m.env_config_idp_url_placeholder()}
-                bind:value={form.fields.idpApiUrl.value}
-                oninput={clearDiscovery}
-            />
-        {/snippet}
-    </FormField>
-    <FormField
-        label={m.env_config_management_url()}
-        issues={form.fields.managementApiUrl.issues}
-    >
-        {#snippet children({
-            id,
-            "aria-describedby": describedby,
-            "aria-invalid": invalid,
-            required,
-        })}
-            <Input
-                {id}
-                aria-describedby={describedby}
-                aria-invalid={invalid}
-                {required}
-                type="text"
-                aria-label={m.env_config_management_url()}
-                placeholder={m.env_config_management_url_placeholder()}
-                bind:value={form.fields.managementApiUrl.value}
-                oninput={clearDiscovery}
-            />
-        {/snippet}
-    </FormField>
-    <FormField label="Device API URL" issues={form.fields.deviceApiUrl.issues}>
-        {#snippet children({
-            id,
-            "aria-describedby": describedby,
-            "aria-invalid": invalid,
-            required,
-        })}
-            <Input
-                {id}
-                aria-describedby={describedby}
-                aria-invalid={invalid}
-                {required}
-                type="url"
-                aria-label="Device API URL"
-                placeholder="https://node.example/device"
-                bind:value={form.fields.deviceApiUrl.value}
-                oninput={clearDiscovery}
-            />
-        {/snippet}
-    </FormField>
-    <FormField
-        label="Storage API URL"
-        issues={form.fields.storageApiUrl.issues}
-    >
-        {#snippet children({
-            id,
-            "aria-describedby": describedby,
-            "aria-invalid": invalid,
-            required,
-        })}
-            <Input
-                {id}
-                aria-describedby={describedby}
-                aria-invalid={invalid}
-                {required}
-                type="url"
-                aria-label="Storage API URL"
-                placeholder="https://node.example/storage"
-                bind:value={form.fields.storageApiUrl.value}
-                oninput={clearDiscovery}
-            />
-        {/snippet}
-    </FormField>
     <Button variant="primary" size="md" type="submit">
         {m.env_config_save()}
     </Button>

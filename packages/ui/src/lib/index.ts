@@ -15,8 +15,17 @@ export type { CheckboxIndicatorProps } from "./CheckboxIndicator.svelte";
 export { default as CheckboxIndicator } from "./CheckboxIndicator.svelte";
 export { cardVariants } from "./card-variants";
 export { checkboxGroupVariants, checkboxVariants } from "./checkbox-variants";
+export type { DeviceSettingsProps as DeviceSettingsComponentProps } from "./DeviceSettings.svelte";
+export { default as DeviceSettings } from "./DeviceSettings.svelte";
 export type { DialogProps } from "./Dialog.svelte";
 export { default as Dialog } from "./Dialog.svelte";
+export type {
+  DeviceSettingsCopy,
+  DeviceSettingsProps,
+  DeviceSyncMode,
+  DeviceSyncStatus,
+} from "./device-sync";
+export { defaultDeviceSettingsCopy, unifiedSignalingUrl } from "./device-sync";
 export { dialogBackdropVariants, dialogContentVariants } from "./dialog-variants";
 export type { FormFieldContext, FormFieldProps } from "./Field.svelte";
 export { default as FormField } from "./Field.svelte";

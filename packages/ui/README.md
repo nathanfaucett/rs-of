@@ -11,6 +11,10 @@ Presentational (styled markup over the shared tokens):
 - **Page** — Page container with wide (72rem) and narrow (34rem) width variants
 - **PageHeader** — Page title, optional description, and action area
 
+Composite (application workflows with one shared implementation):
+
+- **DeviceSettings** — Direct device setup: signaling URL, Room, mutual approval/pairing, manual key approval, device labels, presence hints, and sync-now controls. Apps provide their sync mode, sync status, and sync actions. `unifiedSignalingUrl()` supplies the default Unified endpoint.
+
 Interactive (built on [@ui-sdk/svelte](https://www.npmjs.com/package/@ui-sdk/svelte) primitives, so keyboard, focus, and ARIA behavior come from the SDK):
 
 - **Button** — `variant` (primary, secondary, ghost, danger, warning), `size` (sm, md, lg, icon), `type` (including `submit`), async `onclick` pending state, `bind:element` for focus management

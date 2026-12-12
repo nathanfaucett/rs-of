@@ -17,10 +17,13 @@ import { getDeviceApiUrl } from "./deviceClient.svelte";
 import { ensureLocalhostBaseUrl, getLocalhostBaseUrlCached } from "./localhostBaseUrl.svelte";
 
 import { getOidcClient, isCurrentOidcClient, oidcSessionAccessToken } from "./oidc.svelte";
-import { validateServiceApiUrl } from "./serviceApi";
+import { configuredServiceUrl } from "./serviceApi";
 import { SessionExpiredError } from "./sessionAccess";
 
-const idpApiUrl = createStorage<string | null>("idp-api-url", env["PUBLIC_IDP_BASE_URL"] ?? null);
+const idpApiUrl = createStorage<string | null>(
+  "idp-api-url",
+  configuredServiceUrl(env["PUBLIC_IDP_BASE_URL"] ?? env["PUBLIC_UNIFIED_ORIGIN"], "idp") ?? null
+);
 
 function readBasePath(): string | undefined {
   const basePath = idpApiUrl.item;
@@ -204,8 +207,4 @@ export async function ensureTauriIdpApiUrl(fetchApi: typeof fetch = fetch): Prom
   const baseUrl = await ensureLocalhostBaseUrl(fetchApi);
   idpApiUrl.item = `${baseUrl}/idp`;
   return idpApiUrl.item;
-}
-
-export async function validateIdpApiUrl(basePath: string): Promise<boolean> {
-  return validateServiceApiUrl(basePath, "idp");
 }

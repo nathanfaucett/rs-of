@@ -8,12 +8,12 @@ import { env } from "$env/dynamic/public";
 import { afterSigninRedirect } from "./afterSigninRedirect.svelte";
 import { ownerAccessToken, usesRemoteApis } from "./idpClient.svelte";
 import { ensureLocalhostBaseUrl } from "./localhostBaseUrl.svelte";
-import { validateServiceApiUrl } from "./serviceApi";
+import { configuredServiceUrl } from "./serviceApi";
 
-const { PUBLIC_DEVICE_BASE_URL: configuredDeviceBaseUrl } = env;
 const deviceApiUrl = createStorage<string | null>(
   "device-api-url",
-  configuredDeviceBaseUrl ?? null
+  configuredServiceUrl(env["PUBLIC_DEVICE_BASE_URL"] ?? env["PUBLIC_UNIFIED_ORIGIN"], "device") ??
+    null
 );
 
 function readAccessToken(): Promise<string> {
@@ -75,10 +75,6 @@ export async function ensureTauriDeviceApiUrl(fetchApi: typeof fetch = fetch): P
 
 export function getDeviceApiUrl(): string | null {
   return deviceApiUrl.item;
-}
-
-export async function validateDeviceApiUrl(basePath: string): Promise<boolean> {
-  return validateServiceApiUrl(basePath, "device");
 }
 
 export async function checkStorageSyncCapability(

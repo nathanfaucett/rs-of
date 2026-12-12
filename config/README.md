@@ -17,6 +17,8 @@ These recipes run each server through `portless`. Portless terminates HTTPS, ass
 
 The current server entry points skip the independent setup ceremony when `PORTLESS_URL` or `PUBLIC_BASE_URL` is set. Run the IdP, Device, and Storage setup flows directly against the configured listener and advertised base, then use the portless recipes for ordinary serving. Current independent Management serves policy APIs and has no separate setup-owner ceremony. These current flows do not make Management the owner of Device records in the target model.
 
+Set `PUBLIC_BASE_URL` to a deployed origin only, with an optional port and no path. A local example is `http://127.0.0.1:3000`; a deployed example is `https://idp.example.com:3444`. The same rule applies to `api_public_uri`, `ui_public_uri`, `setup_ui_origin`, and `oauth2.issuer`, with OAuth issuer exceptions kept in the IdP configuration.
+
 Preserve each server's retained data and TLS/setup state across restart. Do not place passwords, private keys, setup capabilities, or internal record IDs in these samples.
 
 ## Local composition

@@ -1,0 +1,111 @@
+import { expect, type Page, test } from "@playwright/test";
+
+const { DEVICES_SIGNAL_PORT = "4184" } = process.env;
+const server = `ws://127.0.0.1:${DEVICES_SIGNAL_PORT}/v1/ws`;
+const confirm = (page: Page) => page.getByRole("button", { name: "Confirm device", exact: true });
+
+async function saveSignalingUrl(page: Page) {
+  await page.goto("/settings");
+  const input = page.getByLabel("Signaling URL");
+  await expect(input).toHaveValue("wss://unified.localhost:1355/signaling/v1/ws");
+  await input.fill(server);
+  await page.getByRole("button", { name: "Save signaling URL" }).click();
+  await expect(page.getByText("Signaling URL saved")).toBeVisible();
+}
+
+async function selectRoom(page: Page, phrase?: string) {
+  await page.goto("/settings");
+  if (phrase === undefined) {
+    await page.getByRole("button", { name: "Generate Room phrase" }).click();
+    phrase = await page.getByLabel("Room phrase").inputValue();
+  }
+  await page.getByLabel("Room phrase").fill(phrase);
+  await page.getByRole("button", { name: "Select Room" }).click();
+  await expect(page.getByText("Room selected on this device")).toBeVisible();
+  return phrase;
+}
+
+async function allowSync(page: Page) {
+  await page.goto("/settings");
+  const bound = page.getByText("Direct Logger sync is bound to this Room.");
+  if (await bound.isVisible()) return;
+  await page.getByRole("button", { name: "Allow direct Logger sync" }).click();
+  await expect(bound).toBeVisible();
+}
+
+async function pair(first: Page, second: Page) {
+  await first.goto("/settings");
+  await first.getByRole("button", { name: "Create invitation" }).click();
+  await expect(first.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
+  const qr = await first.getByRole("img", { name: "Pairing QR code" }).getAttribute("src");
+  if (!qr) throw new Error("Invitation QR code has no image");
+  await second.goto("/settings");
+  await second.evaluate(async (source) => {
+    const image = new Image();
+    image.src = source;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = image.width * 2;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Could not draw the QR code");
+    navigator.mediaDevices.getUserMedia = async () => {
+      const stream = canvas.captureStream(15);
+      const timer = setInterval(() => {
+        if (!stream.active) clearInterval(timer);
+        else {
+          context.fillStyle = "white";
+          context.fillRect(0, 0, canvas.width, canvas.height);
+          context.drawImage(image, image.width / 2, image.height / 2);
+        }
+      }, 70);
+      return stream;
+    };
+  }, qr);
+  await second.getByRole("button", { name: "Scan invitation" }).click();
+  await expect(second.getByText("Waiting for the inviting device")).toBeVisible();
+  await expect(confirm(first)).toBeVisible();
+  await confirm(first).click();
+  await expect(confirm(second)).toBeVisible();
+  await confirm(second).click();
+  await expect(first.getByText("Pairing complete")).toBeVisible();
+}
+
+const devices = test.extend<{ first: Page; second: Page }>({
+  first: async ({ page }, use) => {
+    await use(page);
+  },
+  second: async ({ browser, baseURL }, use) => {
+    const context = await browser.newContext({ baseURL });
+    try {
+      await use(await context.newPage());
+    } finally {
+      await context.close();
+    }
+  },
+});
+
+devices(
+  "direct Logger sync shares a Log and its records between approved devices",
+  async ({ first, second }) => {
+    test.setTimeout(120_000);
+    await saveSignalingUrl(first);
+    await saveSignalingUrl(second);
+    const phrase = await selectRoom(first);
+    await selectRoom(second, phrase);
+    await pair(first, second);
+    await allowSync(first);
+    await allowSync(second);
+
+    await first.goto("/logs/new");
+    await first.getByLabel("Log Name").fill("Shared Log");
+    await first.getByRole("button", { name: "Create Blank Log" }).click();
+    await expect(first.getByRole("heading", { name: "Shared Log", exact: true })).toBeVisible();
+
+    await second.goto("/settings");
+    await second.getByRole("button", { name: "Sync Logger" }).click();
+    await second.goto("/");
+    await expect(second.getByRole("link", { name: "Shared Log", exact: true })).toBeVisible({
+      timeout: 40_000,
+    });
+  }
+);

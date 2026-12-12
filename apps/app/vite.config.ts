@@ -15,12 +15,14 @@ function parseInteger(value: string | undefined, defaultValue: number): number {
 export default defineConfig(({ command, mode, isPreview }) => {
   const portless = PORTLESS_URL?.match(/^https:\/\/((?:[a-z0-9-]+\.)*)of\.localhost(:[0-9]+)?$/);
   if (command === "serve" && !isPreview && portless && PORTLESS_URL) {
-    const unified = `https://${portless[1] ?? ""}unified.localhost${portless[2] ?? ""}`;
     const env: Record<string, string | undefined> = loadEnv(
       mode,
       envDir ?? process.cwd(),
       "PUBLIC_"
     );
+    const unified =
+      env["PUBLIC_UNIFIED_ORIGIN"] ??
+      `https://${portless[1] ?? ""}unified.localhost${portless[2] ?? ""}`;
     const idp = `${unified}/idp`;
     const { PUBLIC_IDP_BASE_URL: configuredIdp } = env;
     if (configuredIdp === undefined || configuredIdp.replace(/\/$/, "") === idp) {

@@ -25,7 +25,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
     );
     const suffix = `${portless[2] ?? ""}`;
     const prefix = portless[1] ?? "";
-    const unified = `https://${prefix}unified.localhost${suffix}`;
+    const unified = env["PUBLIC_UNIFIED_ORIGIN"] ?? `https://${prefix}unified.localhost${suffix}`;
     const defaults = {
       PUBLIC_UNIFIED_ORIGIN: unified,
       PUBLIC_NODE_SETUP_URL: `https://${prefix}of.localhost${suffix}/setup`,

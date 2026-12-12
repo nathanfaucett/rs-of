@@ -9,7 +9,9 @@ const key = (page: Page) => page.getByLabel("This device’s public key").inputV
 
 async function settings(page: Page) {
   await page.goto("/settings");
-  await page.getByLabel("Signaling URL").fill(server);
+  const input = page.getByLabel("Signaling URL");
+  await expect(input).toHaveValue("wss://unified.localhost:1355/signaling/v1/ws");
+  await input.fill(server);
   await page.getByRole("button", { name: "Save signaling URL" }).click();
   await expect(page.getByText("Signaling URL saved")).toBeVisible();
 }

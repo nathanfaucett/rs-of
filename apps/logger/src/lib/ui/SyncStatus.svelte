@@ -7,17 +7,30 @@ import { application } from "$lib/auth/application.svelte";
 
 let { compact = false }: { compact?: boolean } = $props();
 const status = $derived(application.syncStatus);
-const pending = $derived(status === "connecting" || status === "syncing");
-const label = $derived(!application.isAuthenticated || status === "idle" ? "Local only"
-  : status === "connecting" ? "Connecting…"
-  : status === "syncing" ? "Syncing…"
-  : status === "error" ? "Sync needs attention"
-  : "Synced");
+const direct = $derived(application.syncMode?.kind === "direct");
+const effectiveStatus = $derived(direct ? application.directStatus : status);
+const pending = $derived(
+  effectiveStatus === "connecting" || effectiveStatus === "syncing"
+);
+const label = $derived(
+  direct
+    ? "Direct sync — see Device settings"
+    : !application.isAuthenticated || status === "idle"
+      ? "Local only"
+      : status === "connecting"
+        ? "Connecting…"
+        : status === "syncing"
+          ? "Syncing…"
+          : status === "error"
+            ? "Sync needs attention"
+            : "Synced"
+);
 
-const imageLabel = $derived(!application.isAuthenticated || application.imageSyncStatus === "idle" ? "Local only"
-  : application.imageSyncStatus === "connecting" ? "Connecting…"
-  : application.imageSyncStatus === "syncing" ? "Syncing…"
-  : application.imageSyncStatus === "error" ? "Sync needs attention"
+const imageStatus = $derived(direct ? application.directImageStatus : application.imageSyncStatus);
+const imageLabel = $derived(!application.isAuthenticated || imageStatus === "idle" ? "Local only"
+  : imageStatus === "connecting" ? "Connecting…"
+  : imageStatus === "syncing" ? "Syncing…"
+  : imageStatus === "error" ? "Sync needs attention"
   : "Synced");
 </script>
 
@@ -25,9 +38,9 @@ const imageLabel = $derived(!application.isAuthenticated || application.imageSyn
   <div class="flex items-center gap-2 text-xs text-muted-foreground" role="status" title={label}>
     {#if pending}
       <LoaderCircle class="size-4 shrink-0 animate-spin" aria-hidden="true" />
-    {:else if status === "error"}
+    {:else if effectiveStatus === "error"}
       <CircleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true" />
-    {:else if application.isAuthenticated && status === "synced"}
+    {:else if direct ? application.directStatus === "synced" : application.isAuthenticated && status === "synced"}
       <Cloud class="size-4 shrink-0 text-primary" aria-hidden="true" />
     {:else}
       <HardDrive class="size-4 shrink-0" aria-hidden="true" />

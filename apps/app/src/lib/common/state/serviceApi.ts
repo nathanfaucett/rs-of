@@ -1,3 +1,4 @@
+export const localNodeOrigin = "https://unified.localhost:1355";
 export const serviceOwners = ["idp", "management", "device", "storage"] as const;
 export type ServiceOwner = (typeof serviceOwners)[number];
 export type ServiceApiUrls = Record<ServiceOwner, string>;
@@ -12,17 +13,43 @@ const serviceNames: Record<ServiceOwner, string> = {
   storage: "storage-server",
 };
 
-function normalizeBase(base: string): string {
-  const url = new URL(base);
-  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+const loopbackHosts = ["localhost", "127.0.0.1", "[::1]"];
+function isLoopback(url: URL): boolean {
+  return loopbackHosts.includes(url.hostname);
+}
+function checkUrl(url: URL): void {
   if (
     url.username ||
     url.password ||
     url.search ||
     url.hash ||
-    !(url.protocol === "https:" || (url.protocol === "http:" && loopback))
+    !(url.protocol === "https:" || (url.protocol === "http:" && isLoopback(url)))
   )
     throw new Error("A valid HTTPS or loopback HTTP service URL is required");
+}
+export function normalizeOrigin(input: string): string {
+  const value = input.trim();
+  const url = new URL(value.includes("://") ? value : `https://${value}`);
+  checkUrl(url);
+  if (url.pathname !== "/") throw new Error("Enter an origin without a path");
+  return url.origin;
+}
+export function serviceUrlFromOrigin(origin: string, owner: ServiceOwner): string {
+  return new URL(`/${owner}`, normalizeOrigin(origin)).href;
+}
+export function configuredServiceUrl(
+  input: string | undefined,
+  owner: ServiceOwner
+): string | undefined {
+  const value = input?.trim();
+  if (!value) return undefined;
+  const url = new URL(value.includes("://") ? value : `https://${value}`);
+  checkUrl(url);
+  return url.pathname === "/" ? serviceUrlFromOrigin(url.origin, owner) : normalizeBase(url.href);
+}
+function normalizeBase(base: string): string {
+  const url = new URL(base);
+  checkUrl(url);
   return url.href.replace(/\/+$/, "");
 }
 

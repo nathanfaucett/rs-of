@@ -1,6 +1,7 @@
 <script lang="ts">
 import { Alert, Button, Card, Page, PageHeader } from "@ofsdk/ui";
 import { application } from "$lib/auth/application.svelte";
+import DeviceSettings from "$lib/devices/DeviceSettings.svelte";
 import { reminderService } from "$lib/reminders/reminder-service.svelte";
 import SyncStatus from "$lib/ui/SyncStatus.svelte";
 
@@ -46,8 +47,9 @@ async function toggleReminders() {
   <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
     <PageHeader title="Settings" description="Manage sync, notifications, and local storage for this browser." />
 
-    <Card title="Sync & Account" description="Sign in only when you want to back up and synchronize your logs. Local logging always works.">
-      <div class="flex flex-col gap-5">
+    {#if application.syncMode?.kind !== "direct"}
+      <Card title="Sync & Account" description="Sign in only when you want to back up and synchronize your logs. Local logging always works.">
+        <div class="flex flex-col gap-5">
         <SyncStatus />
         {#if application.error}<Alert tone="warning">{application.error}</Alert>{/if}
         {#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
@@ -68,6 +70,9 @@ async function toggleReminders() {
         </div>
       </div>
     </Card>
+    {/if}
+
+    <Card><DeviceSettings /></Card>
 
     <Card title="Notifications" description="Control reminders for every log in this browser. Set each log’s schedule in its own settings.">
       <div class="flex flex-col gap-4">

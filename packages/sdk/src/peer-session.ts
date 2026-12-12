@@ -37,6 +37,8 @@ export interface DirectSyncSessionOptions {
 
 export interface DirectSyncSession {
   readonly status: DirectSyncStatus;
+  /** Current shared Room, when joined. */
+  readonly room: SignalingRoom | undefined;
   watch(listener: (status: DirectSyncStatus) => void): () => void;
   stop(): void;
 }
@@ -109,6 +111,10 @@ class DirectSyncSessionManager implements DirectSyncSession {
 
   get status(): DirectSyncStatus {
     return this.#status;
+  }
+
+  get room(): SignalingRoom | undefined {
+    return this.#room;
   }
 
   watch(listener: (status: DirectSyncStatus) => void): () => void {

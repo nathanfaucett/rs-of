@@ -53,6 +53,7 @@
     "@sveltejs/package": "^2.5.8",
     "@sveltejs/vite-plugin-svelte": "^7.2.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@types/qrcode": "^1.5.6",
     "publint": "^0.3.22",
     "svelte": "^5.56.8",
     "svelte-check": "^4.7.4",
@@ -63,10 +64,13 @@
   },
   "dependencies": {
     "@lucide/svelte": "^1.28.0",
+    "@ofsdk/sdk": "workspace:*",
     "@ui-sdk/core": "0.1.0-beta.24",
     "@ui-sdk/svelte": "0.1.0-beta.24",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "qr-scanner": "^1.4.2",
+    "qrcode": "^1.5.4",
     "tailwind-merge": "^3.7.3"
   }
 }

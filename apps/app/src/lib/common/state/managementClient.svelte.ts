@@ -8,11 +8,14 @@ import { env } from "$env/dynamic/public";
 import { afterSigninRedirect } from "./afterSigninRedirect.svelte";
 import { ownerAccessToken, usesRemoteApis } from "./idpClient.svelte";
 import { ensureLocalhostBaseUrl } from "./localhostBaseUrl.svelte";
-import { validateServiceApiUrl } from "./serviceApi";
+import { configuredServiceUrl } from "./serviceApi";
 
 const managementApiUrl = createStorage<string | null>(
   "management-api-url",
-  env["PUBLIC_MANAGEMENT_BASE_URL"] ?? null
+  configuredServiceUrl(
+    env["PUBLIC_MANAGEMENT_BASE_URL"] ?? env["PUBLIC_UNIFIED_ORIGIN"],
+    "management"
+  ) ?? null
 );
 
 function readAccessToken(): Promise<string> {
@@ -72,8 +75,4 @@ export async function ensureTauriManagementApiUrl(fetchApi: typeof fetch = fetch
 
 export function getManagementApiUrl(): string | null {
   return managementApiUrl.item;
-}
-
-export async function validateManagementApiUrl(basePath: string): Promise<boolean> {
-  return validateServiceApiUrl(basePath, "management");
 }

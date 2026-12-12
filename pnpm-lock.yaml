@@ -878,6 +878,9 @@ importers:
       '@lucide/svelte':
         specifier: ^1.28.0
         version: 1.28.0(svelte@5.56.8)
+      '@ofsdk/sdk':
+        specifier: workspace:*
+        version: link:../sdk
       '@ui-sdk/core':
         specifier: 0.1.0-beta.24
         version: 0.1.0-beta.24
@@ -890,6 +893,12 @@ importers:
       clsx:
         specifier: ^2.1.1
         version: 2.1.1
+      qr-scanner:
+        specifier: ^1.4.2
+        version: 1.4.2
+      qrcode:
+        specifier: ^1.5.4
+        version: 1.5.4
       tailwind-merge:
         specifier: ^3.7.3
         version: 3.7.3
@@ -912,6 +921,9 @@ importers:
       '@tailwindcss/vite':
         specifier: ^4.3.3
         version: 4.3.3(vite@8.3.5(@types/node@26.1.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.0))
+      '@types/qrcode':
+        specifier: ^1.5.6
+        version: 1.5.6
       publint:
         specifier: ^0.3.22
         version: 0.3.22
@@ -5865,7 +5877,6 @@ snapshots:
   '@exodus/bytes@1.16.0(@noble/hashes@2.5.0)':
     optionalDependencies:
       '@noble/hashes': 2.5.0
-    optional: true
 
   '@gerrit0/mini-shiki@3.23.0':
     dependencies:
@@ -6779,7 +6790,6 @@ snapshots:
       - '@vitest/browser-playwright'
       - jsdom
       - vite
-    optional: true
 
   '@vitest/expect@4.1.10':
     dependencies:
@@ -7632,7 +7642,6 @@ snapshots:
       '@exodus/bytes': 1.16.0(@noble/hashes@2.5.0)
     transitivePeerDependencies:
       - '@noble/hashes'
-    optional: true
 
   html-escaper@2.0.2: {}
 
@@ -7894,7 +7903,6 @@ snapshots:
       - bufferutil
       - supports-color
       - utf-8-validate
-    optional: true
 
   jsesc@3.1.0: {}
 
