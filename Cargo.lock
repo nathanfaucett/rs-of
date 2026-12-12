@@ -3030,6 +3030,7 @@ dependencies = [
  "ofdb-sql",
  "reqwest 0.12.28",
  "rust-argon2",
+ "rustix",
  "serde",
  "serde_json",
  "server-common",

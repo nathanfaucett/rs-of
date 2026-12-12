@@ -483,6 +483,7 @@ async fn permission_runtime_rejects_remote_database_configuration_before_opening
     .expect("HTTP evaluation must be rejected before runtime construction");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     configuration.management_data_dir = Some(directory.to_string_lossy().into_owned());
+    configuration.management_permissions = None;
     configuration.oauth2.local_signer = Some(NodeSignerBinding {
         member_id: Id::now_v7(), key_id: Id::now_v7(), endpoint_id: "deliberately-mismatched-local-endpoint".into(),
     });

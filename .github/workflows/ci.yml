@@ -171,11 +171,8 @@ jobs:
       - name: Check TypeScript, Svelte, Biome, and formatting
         run: pnpm check && pnpm lint
 
-      - name: Test main app unit logic
-        run: pnpm --filter @ofsdk/app test
-
-  password-manager:
-    name: Password manager frontend
+  apps:
+    name: Apps
     needs: ci-image
     runs-on: ubuntu-latest
     permissions:
@@ -195,50 +192,17 @@ jobs:
       - name: Install browser
         run: pnpm exec playwright install chromium
 
-      - name: Test password manager
-        run: pnpm --filter @ofsdk/password-manager test
+      - name: Test apps
+        run: pnpm --filter "./apps/*" run test
 
-      - name: Check password manager
-        run: pnpm --filter @ofsdk/password-manager check
+      - name: Check apps
+        run: pnpm --filter "./apps/*" run check
 
-      - name: Build password manager
-        run: pnpm --filter @ofsdk/password-manager build
+      - name: Build apps
+        run: pnpm --filter "./apps/*" run build
 
-      - name: Lint password manager
-        run: pnpm --filter @ofsdk/password-manager lint
-
-  logger:
-    name: Logger frontend
-    needs: ci-image
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    container: *ci-container
-    steps:
-      - *checkout
-
-      - *cache-pnpm
-
-      - *install-frontend-dependencies
-
-      - name: Build frontend dependencies
-        run: pnpm frontend:prepare
-
-      - name: Install browser
-        run: pnpm exec playwright install chromium
-
-      - name: Test logger
-        run: pnpm --filter @ofsdk/logger test
-
-      - name: Check logger
-        run: pnpm --filter @ofsdk/logger check
-
-      - name: Build logger
-        run: pnpm --filter @ofsdk/logger build
-
-      - name: Lint logger
-        run: pnpm --filter @ofsdk/logger lint
+      - name: Lint apps
+        run: pnpm --filter "./apps/*" run lint
 
   browser-tests:
     name: Browser suites
@@ -288,6 +252,9 @@ jobs:
     container: *ci-container
     steps:
       - *checkout
+
+      - name: Configure Git safe directory
+        run: git config --global --add safe.directory /__w/rs-of/rs-of
 
       - name: Check OpenAPI toolchain
         run: rustc --version && cargo --version && protoc --version

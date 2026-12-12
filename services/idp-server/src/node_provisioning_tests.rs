@@ -541,7 +541,13 @@ async fn node_preparation_unknown_inventory_never_grants_creation() {
 #[cfg(unix)]
 #[tokio::test]
 async fn inventory_cleanup_retry_requires_durable_resetting_fence() {
+    // Root bypasses Unix DAC; this fault is meaningful only for an unprivileged host.
+    use rustix::process::geteuid;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    if geteuid().is_root() {
+        return;
+    }
 
     let root = std::env::temp_dir().join(format!("inventory-fence-sync-{}", Id::now_v7()));
     let config = AppConfig {

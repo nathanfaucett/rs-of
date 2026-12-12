@@ -17,6 +17,7 @@
         value = $bindable(),
         class: className,
         children,
+        id,
         ...rest
     }: SelectProps = $props();
 </script>
@@ -27,7 +28,7 @@
 	custom listbox select is available as UiSdk.Select for new components.
 -->
 <div class="relative w-full">
-    <select bind:value class={cn(selectVariants(), className)} {...rest}>
+    <select bind:value class={cn(selectVariants(), className)} {id} {...rest}>
         {@render children?.()}
     </select>
     <ChevronDown

@@ -134,6 +134,12 @@ pub async fn build_state(
     device_identity: Option<Arc<DeviceIdentity>>,
     local_permissions: Option<LocalPermissions>,
 ) -> io::Result<RouterState> {
+    if config.management_data_dir.is_some() && config.management_permissions.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "remote Management evaluation and a local Management data directory are mutually exclusive",
+        ));
+    }
     let keys = PrivateKeyKeyringRepo::new(&config.oauth2.issuer).map_err(io::Error::other)?;
     build_state_with_keys(
         config,
