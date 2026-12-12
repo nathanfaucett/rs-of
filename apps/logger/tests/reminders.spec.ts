@@ -227,3 +227,171 @@ test("a second browser profile with granted permission still requires explicit e
     await otherContext.close();
   }
 });
+
+const weekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** Create a Log from the Diary template and land on its history page. */
+async function openDiary(page: Page) {
+  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /^Diary/ }).click();
+}
+
+interface ScheduleDraft {
+  enabled?: boolean;
+  times?: string[];
+  kind?: "everyNDays" | "everyNWeeks" | "everyNMonths";
+  n?: number;
+  weekdays?: number[];
+  monthDays?: string;
+  startDate?: string;
+  endDate?: string;
+  offsetMinutes?: number;
+}
+
+/**
+ * Configure the Log's Reminder Schedule through the public UI and return to
+ * history. The editor opens from the saved schedule, so only listed fields
+ * change; weekday checkboxes are forced to the exact requested set because the
+ * weekly editor preselects Monday.
+ */
+async function configureSchedule(page: Page, draft: ScheduleDraft) {
+  await page.getByRole("button", { name: "Settings" }).click();
+  const enabledBox = page.getByRole("checkbox", { name: "Reminder schedule enabled" });
+  if (draft.enabled ?? true) {
+    if (!(await enabledBox.isChecked())) await enabledBox.click();
+  } else if (await enabledBox.isChecked()) {
+    await enabledBox.click();
+  }
+  if (draft.enabled ?? true) {
+    if (draft.kind) await page.getByLabel("Recurrence kind").selectOption(draft.kind);
+    if (draft.n !== undefined) await page.getByLabel("Interval N").fill(String(draft.n));
+    if (draft.times) {
+      // The editor opens with the saved schedule's times (one input for a fresh Diary).
+      for (let index = 1; index < draft.times.length; index++) {
+        await page.getByRole("button", { name: "Add time" }).click();
+      }
+      for (let index = 0; index < draft.times.length; index++) {
+        const time = draft.times[index] ?? "";
+        await page.getByLabel(`Reminder time ${index + 1}`, { exact: true }).fill(time);
+      }
+    }
+    if (draft.kind === "everyNWeeks") {
+      const desired = draft.weekdays ?? [];
+      for (let weekday = 0; weekday < weekdayNames.length; weekday++) {
+        const name = weekdayNames[weekday];
+        if (!name) continue;
+        const box = page.getByRole("checkbox", { name, exact: true });
+        if ((await box.isChecked()) !== desired.includes(weekday)) await box.click();
+      }
+    }
+    if (draft.kind === "everyNMonths" && draft.monthDays !== undefined) {
+      await page.getByLabel("Month days").fill(draft.monthDays);
+    }
+    if (draft.startDate !== undefined) {
+      await page.getByLabel("Start date (optional)").fill(draft.startDate);
+    }
+    if (draft.endDate !== undefined) {
+      await page.getByLabel("End date (optional)").fill(draft.endDate);
+    }
+    if (draft.offsetMinutes !== undefined) {
+      await page.getByLabel("Remind minutes before").fill(String(draft.offsetMinutes));
+    }
+  }
+  await page.getByRole("button", { name: "Save schedule" }).click();
+  await expect(page.getByText("Schedule saved.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Back to history" }).click();
+}
+
+test("a disabled default reminder shows no next reminder until it is enabled and stays hidden after disabling", async ({
+  page,
+}) => {
+  await pauseClock(page);
+  await page.goto("/");
+  await openDiary(page);
+  await expect(
+    page.getByText("History is ordered by occurrence time.", { exact: true })
+  ).toBeVisible();
+  await expect(nextReminder(page)).toHaveCount(0);
+
+  await configureSchedule(page, { enabled: true, times: ["20:00"] });
+  await expect(nextReminder(page)).toHaveText("Next reminder: Jun 15, 2026, 8:00 PM");
+
+  await configureSchedule(page, { enabled: false });
+  await expect(
+    page.getByText("History is ordered by occurrence time.", { exact: true })
+  ).toBeVisible();
+  await expect(nextReminder(page)).toHaveCount(0);
+});
+
+test("a user can configure daily times and see the earliest next reminder", async ({ page }) => {
+  await pauseClock(page, "2026-06-15T08:00:00Z");
+  await page.goto("/");
+  await openDiary(page);
+  await configureSchedule(page, { enabled: true, times: ["09:00", "20:00"] });
+  await expect(nextReminder(page)).toHaveText("Next reminder: Jun 15, 2026, 9:00 AM");
+});
+
+test("a user can configure weekly weekdays and the next reminder survives a reload", async ({
+  page,
+}) => {
+  await pauseClock(page, "2026-06-15T12:00:00Z");
+  await page.goto("/");
+  await openDiary(page);
+  await configureSchedule(page, {
+    enabled: true,
+    kind: "everyNWeeks",
+    n: 1,
+    weekdays: [3],
+    times: ["09:00"],
+  });
+  await expect(nextReminder(page)).toHaveText("Next reminder: Jun 17, 2026, 9:00 AM");
+  await page.reload();
+  await expect(nextReminder(page)).toHaveText("Next reminder: Jun 17, 2026, 9:00 AM");
+});
+
+test("a user can configure monthly month days and see the next existing day", async ({ page }) => {
+  await pauseClock(page, "2026-02-01T00:00:00Z");
+  await page.goto("/");
+  await openDiary(page);
+  await configureSchedule(page, {
+    enabled: true,
+    kind: "everyNMonths",
+    n: 1,
+    monthDays: "31",
+    times: ["09:00"],
+  });
+  await expect(nextReminder(page)).toHaveText("Next reminder: Mar 31, 2026, 9:00 AM");
+});
+
+test("a user can configure a custom interval that skips days", async ({ page }) => {
+  await pauseClock(page, "2026-06-15T10:00:00Z");
+  await page.goto("/");
+  await openDiary(page);
+  await configureSchedule(page, { enabled: true, kind: "everyNDays", n: 3, times: ["09:00"] });
+  await expect(nextReminder(page)).toHaveText("Next reminder: Jun 18, 2026, 9:00 AM");
+});
+
+test("a start date delays the next reminder until the schedule begins", async ({ page }) => {
+  await pauseClock(page, "2026-06-15T12:00:00Z");
+  await page.goto("/");
+  await openDiary(page);
+  await configureSchedule(page, { enabled: true, times: ["09:00"], startDate: "2026-06-20" });
+  await expect(nextReminder(page)).toHaveText("Next reminder: Jun 20, 2026, 9:00 AM");
+});
+
+test("an end date in the past leaves no future reminder", async ({ page }) => {
+  await pauseClock(page, "2026-06-15T12:00:00Z");
+  await page.goto("/");
+  await openDiary(page);
+  await configureSchedule(page, { enabled: true, times: ["09:00"], endDate: "2026-06-14" });
+  await expect(page.getByText("Reminder schedule enabled; no future occurrence.")).toBeVisible();
+  await expect(nextReminder(page)).toHaveCount(0);
+});
+
+test("a reminder offset shows the earlier reminder time", async ({ page }) => {
+  await pauseClock(page, "2026-06-15T18:50:00Z");
+  await page.goto("/");
+  await openDiary(page);
+  await configureSchedule(page, { enabled: true, times: ["20:00"], offsetMinutes: 15 });
+  await expect(nextReminder(page)).toHaveText("Next reminder: Jun 15, 2026, 7:45 PM");
+});
