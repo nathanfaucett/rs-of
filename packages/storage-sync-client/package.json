@@ -10,7 +10,8 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build:esm": "tsc -p tsconfig.json",
+    "build": "pnpm run build:esm",
     "check": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "lint": "biome check --error-on-warnings .",

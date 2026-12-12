@@ -38,7 +38,6 @@
     "build:browser": "rolldown -c",
     "build": "pnpm run build:wasm && pnpm run clean && pnpm run build:esm && pnpm run build:browser",
     "build:wasm": "cd ../../db/wasm && RUSTFLAGS='-C link-arg=-zstack-size=16777216' CARGO_BUILD_JOBS=\"${CARGO_BUILD_JOBS:-2}\" wasm-pack build --target web --release --no-opt --out-dir ../../packages/sql/pkg --features sync --locked && rm -f ../../packages/sql/pkg/.gitignore",
-    "build:all": "pnpm run build",
     "clean": "shx rm -rf esm types browser tsconfig.tsbuildinfo",
     "test": "playwright test",
     "test:package": "node browser-tests/package.mjs && SQL_TEST_PAGE=/consumer/index.html playwright test",
@@ -47,7 +46,7 @@
     "lint:fix": "biome check --write .",
     "format": "biome format .",
     "format:fix": "biome format --write .",
-    "prepublishOnly": "pnpm run build:all"
+    "prepublishOnly": "pnpm run build"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.6",

@@ -29,15 +29,15 @@
     "build:browser": "rolldown -c",
     "build": "pnpm run build:wasm && pnpm run clean && pnpm run build:esm && pnpm run build:browser",
     "build:wasm": "cd ../../db/wasm && wasm-pack build --target web --out-dir ../../packages/kv/pkg --features sync --locked",
-    "build:all": "pnpm run build",
     "clean": "shx rm -rf esm types browser tsconfig.tsbuildinfo",
-    "check": "tsc --noEmit",
+    "check": "pnpm run build:wasm && tsc --noEmit",
+    "pretest": "pnpm run build",
     "test": "playwright test",
     "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",
     "format": "biome format .",
     "format:fix": "biome format --write .",
-    "prepublishOnly": "pnpm run build:all"
+    "prepublishOnly": "pnpm run build"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",

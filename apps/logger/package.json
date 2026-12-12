@@ -15,7 +15,6 @@
     "lint:fix": "biome check --write .",
     "format": "biome format .",
     "format:fix": "biome format --write .",
-    "postinstall": "svelte-kit sync",
     "test": "vitest run",
     "test:offline": "vite build && playwright test --config playwright.offline.config.ts",
     "test:sync": "cargo build --locked -p unified-server && playwright test --config playwright.sync.config.ts"

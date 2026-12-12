@@ -45,7 +45,7 @@ sdk-build:
 
 # Workspace defaults plus the feature sets used by real build targets:
 # db facade backends, device/idp persistence, local keyring, and WS sync.
-test: sdk-build
+test:
     cargo test --workspace --all-targets
     cargo test -p of-db --features native,remote,server
     cargo test -p device-service --features ofdb
@@ -58,13 +58,13 @@ clippy:
 clippy-fix:
     cargo clippy --workspace --all-targets --fix --allow-dirty --broken-code -- -D warnings
 
-crap *args: sdk-build
+crap *args:
     cargo llvm-cov --workspace --lcov --output-path /tmp/lcov.info && cargo crap --workspace --lcov /tmp/lcov.info  {{ args }}
 
 crap-summary:
     just crap --summary
 
-cov: sdk-build
+cov:
     cargo llvm-cov --workspace --open
 
 fmt:

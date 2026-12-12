@@ -164,9 +164,7 @@ jobs:
       - *install-frontend-dependencies
 
       - name: Build frontend dependencies
-        run: |
-          pnpm frontend:prepare
-          pnpm --filter @ofsdk/kv --filter @ofsdk/net run build:wasm
+        run: pnpm frontend:prepare
 
       - name: Check TypeScript, Svelte, Biome, and formatting
         run: pnpm check && pnpm lint
@@ -265,7 +263,6 @@ jobs:
 
       - name: Verify canonical contracts and generated SDKs
         run: |
-          pnpm sdk:build
           pnpm openapi:export
           pnpm openapi
           pnpm sdk:build

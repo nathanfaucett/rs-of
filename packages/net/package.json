@@ -16,7 +16,7 @@
     "build:wasm": "cd ../../net/iroh-chain-wasm && wasm-pack build --target web --out-dir ../../packages/net/pkg --release",
     "build:ts": "tsc -p tsconfig.json",
     "clean": "rm -rf esm types pkg tsconfig.tsbuildinfo",
-    "check": "tsc -p tsconfig.json --noEmit",
+    "check": "pnpm run build:wasm && tsc -p tsconfig.json --noEmit",
     "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",
     "format": "biome format .",
