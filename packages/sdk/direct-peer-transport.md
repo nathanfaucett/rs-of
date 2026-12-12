@@ -33,7 +33,7 @@ The session never selects or opens a store, never derives the scope from Room me
 
 Browser qualification uses Chromium on loopback with gathered host ICE candidates. No STUN/TURN deployment, native transport, or WAN connectivity is implied.
 
-The suites live in `packages/sdk/browser-tests` and run through the SDK package scripts. With the SQL browser build, SDK and signaling client builds, and the signaling binary available, run from the repository root:
+The suites live in `packages/sdk/browser-tests` and run through the SDK package scripts. CI runs them with the SQL, KV, and SDK package suites in the `browser-tests` job. With the SQL browser build, SDK and signaling client builds, and the signaling binary available, run from the repository root:
 
 ```sh
 pnpm --filter @ofsdk/sdk run test:browser

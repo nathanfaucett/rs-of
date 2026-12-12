@@ -156,7 +156,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                             <p class="text-sm font-medium text-muted-foreground">Existing vaults</p>
                             {#each vaultStateModule.state.vaults as identity (identity.id)}
                                 <Button variant="secondary" size="md" class="w-full justify-start" type="button" disabled={busy} onclick={() => selectVault(identity)}>
-                                    {identity.label}
+                                    {identity.label} ID: {identity.id}
                                 </Button>
                             {/each}
                         </div>

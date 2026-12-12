@@ -319,7 +319,7 @@ devices(
 
 async function openVault(page: Page, password: string) {
   await page.goto("/");
-  await page.getByRole("button", { name: "Encrypted vault", exact: true }).click();
+  await page.getByRole("button", { name: /^Encrypted vault ID: / }).click();
   await page.getByLabel("Master password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(page.getByRole("button", { name: "New item" })).toBeVisible();
@@ -350,7 +350,7 @@ devices(
       .getByRole("navigation", { name: "Main navigation" })
       .getByRole("button", { name: "Lock vault" })
       .click();
-    await expect(first.getByRole("button", { name: "Encrypted vault", exact: true })).toBeVisible();
+    await expect(first.getByRole("button", { name: /^Encrypted vault ID: / })).toBeVisible();
     const roomSockets = [observeRooms(first), observeRooms(second)];
     await settings(first);
     await settings(second);

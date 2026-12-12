@@ -64,7 +64,7 @@ Do not duplicate route tables, method inventories, or implementation-status tabl
 | Rust crate           | Focused crate tests, `cargo fmt --all -- --check`, focused Clippy | `just test` (workspace plus curated feature sets), `just crap`               |
 | TypeScript package   | Filtered build, test, lint, and type check                        | `pnpm check`, `pnpm lint`, `pnpm test`, dependent package checks             |
 | Public HTTP contract | OpenAPI export, generation, and SDK builds                        | Local unified composition and owner process tests                            |
-| Browser/WASM         | Filtered WASM build and package browser tests                     | Supported browser matrix where the package defines one                       |
+| Browser/WASM         | Filtered WASM build and package browser tests                     | `pnpm test:browser` (package suites run in CI), supported browser matrix     |
 | Deployment/lifecycle | Focused process tests                                             | Independent Create, restart, and Device admission and platform qualification |
 
 Do not claim a check passed unless you ran it or can link to a specific CI result. Record unrun or failed qualification explicitly.
@@ -86,6 +86,7 @@ just crap
 pnpm check
 pnpm lint
 pnpm test
+pnpm test:browser
 pnpm frontend:prepare
 ```
 
