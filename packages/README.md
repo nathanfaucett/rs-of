@@ -34,6 +34,7 @@ npm and must not use registry installation or publication instructions.
 | `@ofsdk/kv`                  | `packages/kv`                  | Key-value storage over IndexedDB            |
 | `@ofsdk/net`                 | `packages/net`                 | Browser mesh networking                     |
 | `@ofsdk/sdk`                 | `packages/sdk`                 | Authenticated browser Storage access        |
+| `@ofsdk/signaling-client`    | `packages/signaling-client`    | Signaling room WebSocket client             |
 | `@ofsdk/storage-sync-client` | `packages/storage-sync-client` | Storage SQL sync WebSocket transport        |
 
 ## Local development

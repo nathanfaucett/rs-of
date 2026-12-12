@@ -12,7 +12,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
+    "test": "vitest run && pnpm run test:browser && pnpm run test:browser:owners",
+    "test:browser": "playwright test",
+    "test:browser:owners": "playwright test -c playwright.owners.config.ts",
     "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",
     "format": "biome format ."
@@ -27,6 +29,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",
+    "@playwright/test": "1.64.1",
     "@types/node": "^26.1.2",
     "typescript": "^5.9.3",
     "vitest": "4.1.10"
