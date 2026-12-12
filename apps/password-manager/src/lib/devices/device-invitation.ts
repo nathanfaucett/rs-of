@@ -1,5 +1,4 @@
-import { parsePairingFragment } from "@ofsdk/sdk";
-import { parseSignalingUrl } from "@ofsdk/signaling-client";
+import { parsePairingFragment, parseSignalingUrl } from "@ofsdk/sdk";
 
 export function isLocalHttp(url: URL): boolean {
   return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);

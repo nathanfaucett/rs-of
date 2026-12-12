@@ -25,7 +25,6 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",
-
     "@ofsdk/storage-client": "workspace:*",
     "@playwright/test": "^1.64.1",
     "@standard-schema/spec": "^1.1.0",
@@ -56,7 +55,6 @@
     "@aicacia/svelte-forms": "^0.1.1",
     "@lucide/svelte": "^1.24.0",
     "@ofsdk/sdk": "workspace:*",
-    "@ofsdk/signaling-client": "workspace:*",
     "@ofsdk/sql": "workspace:*",
     "@ofsdk/svelte-headless": "workspace:*",
     "@ofsdk/ui": "workspace:*",
