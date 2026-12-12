@@ -87,6 +87,10 @@ Renewal for the same verified identity retains the session and open collections.
 
 `createRoomPhrase` generates a 12-word BIP-39 discovery phrase. `deriveRoomId` hashes its 16 decoded entropy bytes with the domain label `of/direct-peer-room/v1` followed by a zero byte. Do not reuse a vault recovery phrase or send the phrase or entropy to the signaling server.
 
+### Browser peer store
+
+`getBrowserPeerStore()` returns one shared `BrowserPeerStore` per origin. It loads a nonextractable Ed25519 device `identity` from origin-local IndexedDB — created once per origin, with simultaneous first launches converging on one key — plus the persistent `approvals` ACL and device `settings` (`signalingUrl`, `roomId`). Use `addApproval`/`removeApproval` and `watchApprovals` for approvals and `saveSettings`/`watchSettings` for settings; both watch functions emit the current state and then updates. Approvals keep the `PeerApprovals` semantics: duplicate adds and removals are idempotent, invalid and local keys are rejected, and a removal whose durable write fails stays revoked in the current runtime and reports that it must be retried. `removeApproval` also broadcasts the key to live tabs on the origin so they stop using it immediately, even when the write fails. Applications keep labels, consent, and application policy.
+
 | BIP-39 phrase                                                                                   | Room ID                                                            |
 | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | `abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about` | `b0978083b86f2337381227e1e3169a5455c2b865c49c27b802e780a013539037` |
