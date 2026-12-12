@@ -27,7 +27,7 @@ To add a Device to an existing Installation, use the [Device API](openapi/device
 
 The [signaling server](services/signaling-server/README.md) provides transient Room presence and addressed setup messages over WebSocket. Run it standalone or use the [Unified endpoint](services/unified-server/README.md#peer-signaling). It does not require an Installation. The [signaling client](packages/signaling-client/README.md) does not manage approvals or WebRTC.
 
-The [application SDK](packages/sdk/direct-peer-transport.md) opens a browser transport only after mutual approval. Local Chromium tests cover [Password Manager direct vault sync](apps/password-manager/README.md#device-settings) and established SQL, KV, and File System owner workflows. This does not qualify native, WAN, or signed-in Storage workflows.
+The [application SDK](packages/sdk/direct-peer-transport.md) opens a browser transport only after mutual approval. Its direct-sync session manager owns Room join, reconnect, and per-peer attempts; the application supplies the sync scope and receives each opened transport in a callback. Local Chromium tests cover [Password Manager direct vault sync](apps/password-manager/README.md#device-settings) and established SQL, KV, and File System owner workflows. This does not qualify native, WAN, or signed-in Storage workflows.
 
 ## Local backend
 

@@ -10,8 +10,19 @@
       "tsconfig.json",
       "vitest.config.ts",
       "playwright.config.ts",
-      "playwright.owners.config.ts",
       "!test-results"
     ]
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["browser-tests/**"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noEmptyPattern": "off"
+          }
+        }
+      }
+    }
+  ]
 }

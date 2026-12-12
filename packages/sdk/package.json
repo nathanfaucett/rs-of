@@ -12,9 +12,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run && pnpm run test:browser && pnpm run test:browser:owners",
+    "test": "vitest run && pnpm run test:browser",
     "test:browser": "playwright test",
-    "test:browser:owners": "playwright test -c playwright.owners.config.ts",
     "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",
     "format": "biome format ."
