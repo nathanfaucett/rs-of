@@ -377,7 +377,7 @@ async function createSignedInProfile(
 }
 
 async function unlockExistingVault(page: Page, masterPassword: string) {
-  const vault = page.getByRole("button", { name: /^Encrypted vault ID:/ });
+  const vault = page.getByRole("button", { name: "Encrypted vault", exact: true });
   await expect(vault).toHaveCount(1, { timeout: 60_000 });
   await vault.click();
   await page.getByLabel("Master password", { exact: true }).fill(masterPassword);
