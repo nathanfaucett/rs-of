@@ -16,10 +16,7 @@ import {
 } from "@ofsdk/storage-client";
 import { type SqlNamedSyncStatus, storageSqlPeer, watchSqlSync } from "./sql-sync.js";
 import { ContextSocket } from "./storage.js";
-import {
-  type AttachFileSystemOptions,
-  watchStorageFileSystem,
-} from "./storage-fs-sync.js";
+import { type AttachFileSystemOptions, watchStorageFileSystem } from "./storage-fs-sync.js";
 
 export {
   type FileSystemPeer,
@@ -421,10 +418,7 @@ export class ApplicationSdk {
     if (!identity) throw new Error("Sign in before attaching a File System");
     const epoch = this.#epoch;
     const controller = new AbortController();
-    const signal = AbortSignal.any([
-      this.#controller.signal,
-      controller.signal,
-    ]);
+    const signal = AbortSignal.any([this.#controller.signal, controller.signal]);
     const requireActive = () => {
       signal.throwIfAborted();
       this.#active(epoch);
@@ -444,12 +438,7 @@ export class ApplicationSdk {
         });
       },
     });
-    const watch = watchStorageFileSystem(
-      options,
-      client,
-      signal,
-      requireActive,
-    );
+    const watch = watchStorageFileSystem(options, client, signal, requireActive);
     return {
       sync: watch.sync,
       detach() {

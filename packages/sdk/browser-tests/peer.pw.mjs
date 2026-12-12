@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-// biome-ignore lint/correctness/noUndeclaredDependencies: Playwright is declared at the workspace root.
 import { test as base, expect } from "@playwright/test";
 
 const signalingServer = fileURLToPath(
@@ -59,7 +58,12 @@ const test = base.extend({
                 room,
                 peer,
                 approvals: new PeerApprovals(identity.publicKey, [peer]),
-                scope: { protocol: "demo", store: "demo", kind: "sql", version: 7 },
+                scope: {
+                  protocol: "demo",
+                  store: "demo",
+                  kind: "sql",
+                  version: 7,
+                },
               };
             },
             keys[1 - i]
@@ -89,7 +93,10 @@ const test = base.extend({
             };
             window.start = (op) => {
               window.cancel = new AbortController();
-              window.result = api[op]({ ...options, signal: cancel.signal }).then(
+              window.result = api[op]({
+                ...options,
+                signal: cancel.signal,
+              }).then(
                 (c) => {
                   window.conn = c;
                   return true;
