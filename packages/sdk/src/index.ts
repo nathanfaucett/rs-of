@@ -26,8 +26,18 @@ export {
   pairingFragment,
   parsePairingFragment,
 } from "./peer-pairing.js";
-export { type ApprovedPeer, watchApprovedPeers } from "./peer-presence.js";
+export {
+  type ApprovedPeer,
+  type PeerPresenceOptions,
+  watchApprovedPeers,
+  watchPeerPresence,
+} from "./peer-presence.js";
 export { createRoomPhrase, deriveRoomId } from "./peer-room-id.js";
+export {
+  BrowserPeerStore,
+  getBrowserPeerStore,
+  type PeerStoreSettings,
+} from "./peer-store.js";
 export type { SqlNamedSyncStatus };
 export type ApplicationSyncStatus = SqlNamedSyncStatus & Readonly<{ databaseName: string }>;
 
@@ -524,11 +534,20 @@ export class ApplicationSdk {
   }
 }
 
+export { parseSignalingUrl } from "@ofsdk/signaling-client";
 export {
   type BrowserApplicationSdkOptions,
   createBrowserApplicationSdk,
   NodeSetupRequiredError,
 } from "./browser.js";
+export {
+  type DirectSyncPeerStatus,
+  type DirectSyncScope,
+  type DirectSyncSession,
+  type DirectSyncSessionOptions,
+  type DirectSyncStatus,
+  startDirectSyncSession,
+} from "./peer-session.js";
 export {
   acceptPeerTransport,
   openPeerTransport,

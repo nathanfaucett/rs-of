@@ -21,10 +21,22 @@ If both apps call `openPeerTransport`, use `connection.role` (`"initiator"` or `
 
 Use one attempt at a time per approved peer. Cancel a pending or active attempt with the caller's signal. Approval removal closes that generation, including pending reads; re-adding the peer requires a fresh attempt. Failures do not retry. An idle responder waits until canceled. Each connect request has a 30-second deadline and requires comparable peer clocks. Established channels do not need the signaling service. An owner frame can contain up to 1 MiB; each endpoint bounds queued bytes (2 MiB), and the receiver allows at most 128 unread frames. Overflow closes the connection instead of silently dropping frames.
 
-Browser qualification uses Chromium on loopback with gathered host ICE candidates. No STUN/TURN deployment, native transport, or WAN connectivity is implied. With the SQL browser build, SDK and signaling client builds, and the signaling binary available, run from the repository root:
+## Presence hints
+
+`watchPeerPresence(options, listener)` joins one Room and reports the approved list with presence hints. The SDK owns the Room, so no application imports the signaling client. `parseSignalingUrl` is re-exported so an application can validate and normalize a User-entered signaling URL with the same rules the Room join uses.
+
+## Direct-sync session
+
+Use `startDirectSyncSession(options)` to stop orchestrating the Room from application code. The caller gives a signaling URL, Room ID, Peer identity and approvals, the caller-supplied `{ protocol, kind, store, version }` scope, and an `onTransport(transport, peer)` owner callback. The SDK joins the Room, reconnects with backoff after room loss, wakes on browser `online` events, runs at most one attempt per approved Peer (opener when the local public key is lower, listener otherwise), cancels obsolete opens, and reports a status surface: `watch(listener)` receives the current state (`joining`, `joined`, `stopped`) plus per-Peer presence and attempt state, and `stop()` closes the session.
+
+The session never selects or opens a store, never derives the scope from Room membership, and never interprets history. Mutual approval is still required before any WebRTC; every admitted transport comes from the signed connect/accept flow. A late result from a canceled or obsolete open is closed, never handed to the owner. Approval removal cancels pending opens and active sessions for that key immediately, without waiting for the Peer or signaling. With this manager, applications no longer import the signaling client for direct sync.
+
+Browser qualification uses Chromium on loopback with gathered host ICE candidates. No STUN/TURN deployment, native transport, or WAN connectivity is implied.
+
+The suites live in `packages/sdk/browser-tests` and run through the SDK package scripts. With the SQL browser build, SDK and signaling client builds, and the signaling binary available, run from the repository root:
 
 ```sh
-pnpm exec playwright test -c tests/direct-peer-sdk/playwright.config.mjs
+pnpm --filter @ofsdk/sdk run test:browser
 ```
 
 Use `SIGNALING_SERVER_BIN` to select a binary other than `target/debug/signaling-server`.

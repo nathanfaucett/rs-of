@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve } from "node:path";
 
-const root = resolve(".");
+const root = resolve(process.env.TEST_SERVER_ROOT ?? ".");
 const types = {
   ".js": "text/javascript",
   ".wasm": "application/wasm",

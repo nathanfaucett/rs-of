@@ -6,10 +6,12 @@
 
 **Status:** ready-for-agent
 
-- [ ] The SDK public interface returns a working peer store with identity, approvals, and settings from origin-local storage
-- [ ] Identity survives reopen and concurrent first launches converge on one nonextractable key
-- [ ] Add/remove are duplicate-safe; invalid and local keys are rejected
-- [ ] A failed removal persists fail-closed behavior for that key in the current runtime and reports that removal must be retried
-- [ ] A removal in one tab stops use of that key in other live tabs immediately
-- [ ] Settings and approvals expose watch functions emitting the current state plus updates
-- [ ] SDK-level tests cover all of the above; the applications are unchanged
+**Work status:** resolved
+
+- [x] The SDK public interface returns a working peer store with identity, approvals, and settings from origin-local storage
+- [x] Identity survives reopen and concurrent first launches converge on one nonextractable key
+- [x] Add/remove are duplicate-safe; invalid and local keys are rejected
+- [x] A failed removal persists fail-closed behavior for that key in the current runtime and reports that removal must be retried
+- [x] A removal in one tab stops use of that key in other live tabs immediately
+- [x] Settings and approvals expose watch functions emitting the current state plus updates
+- [x] SDK-level tests cover all of the above; the applications are unchanged

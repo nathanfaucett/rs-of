@@ -112,7 +112,7 @@ Open **Settings → Devices**, or **Device settings** from the vault selector. N
 - To approve a device on this browser only, paste its public key, review the fingerprint, and confirm. Labels and approvals stay local. You can remove an offline device. If a removal cannot be saved, the current tab blocks that key and asks you to retry. Reopen other tabs to pick up saved changes.
 - To select a discovery Room, generate a phrase or enter an existing 12-word Room phrase. Copy a new phrase before saving. Do not reuse a vault recovery phrase. Only the derived Room ID is saved or sent to signaling. Presence is an unverified hint, not a connection or an approval.
 
-The app keeps a nonextractable Ed25519 signing key in IndexedDB. This does not protect it from compromised same-origin code. Clearing browser site data removes the device identity and approvals. Pairing does not create a vault, add an Installation Device, or attach a store.
+The application SDK peer store keeps a nonextractable Ed25519 device identity in origin-local IndexedDB. This does not protect it from compromised same-origin code. Clearing browser site data removes the device identity and approvals. Pairing does not create a vault, add an Installation Device, or attach a store.
 
 ### Direct vault sync
 
