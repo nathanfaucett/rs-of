@@ -349,7 +349,7 @@ export class LoggerStore {
         for (const id of value.attachmentIds) referencedIds.add(id);
       }
     }
-    const issues = validateEntry(fields, draft.values, attachmentCounts);
+    const issues = validateEntry(fields, draft.values, attachmentCounts, existing?.values);
     const messages = Object.values(issues).flat();
     if (messages.length > 0) throw new Error(messages.join(" "));
 

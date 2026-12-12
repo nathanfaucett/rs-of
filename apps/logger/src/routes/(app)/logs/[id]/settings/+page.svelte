@@ -134,7 +134,7 @@ async function saveSchedule(schedule: ReminderSchedule | null) {
 
       <div class="mt-6">
         <h2 class="mb-2 text-sm font-medium text-muted-foreground">Fields</h2>
-        <FieldEditor fields={controller?.fields ?? []} logId={log.id} onSave={(next) => controller?.saveFields(next) ?? Promise.resolve()} />
+        <FieldEditor fields={controller?.fields ?? []} logId={log.id} timeZone={log.timeZone} onSave={(next) => controller?.saveFields(next) ?? Promise.resolve()} />
       </div>
     {:else}
       <p role="status">Loading…</p>

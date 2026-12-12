@@ -164,6 +164,36 @@ describe("validateEntryValue", () => {
     ).toBe(true);
   });
 
+  it("keeps unchanged archived choice values but blocks newly selected ones", () => {
+    const field = makeField({
+      config: {
+        kind: "singleSelect",
+        options: [
+          { id: "a", label: "A", archived: false },
+          { id: "b", label: "B", archived: true },
+        ],
+      },
+    });
+    expect(
+      validateEntryValue(
+        field,
+        { kind: "singleSelect", optionId: "b" },
+        {
+          existingValue: { kind: "singleSelect", optionId: "b" },
+        }
+      )
+    ).toEqual([]);
+    expect(
+      validateEntryValue(
+        field,
+        { kind: "singleSelect", optionId: "b" },
+        {
+          existingValue: { kind: "singleSelect", optionId: "a" },
+        }
+      ).some((issue) => issue.includes("archived"))
+    ).toBe(true);
+  });
+
   it("validates date, time, dateTime shapes", () => {
     expect(
       validateEntryValue(makeField({ config: { kind: "date" } }), {
@@ -220,6 +250,34 @@ describe("validateEntryValue", () => {
 });
 
 describe("defaultValueFor", () => {
+  it("uses configured defaults for basic fields", () => {
+    expect(
+      defaultValueFor(
+        makeField({ config: { kind: "shortText", defaultText: "Draft", maxLength: 10 } })
+      )
+    ).toEqual({ kind: "shortText", text: "Draft" });
+    expect(
+      defaultValueFor(makeField({ config: { kind: "multilineText", defaultText: "One\nTwo" } }))
+    ).toEqual({ kind: "multilineText", text: "One\nTwo" });
+    expect(defaultValueFor(makeField({ config: { kind: "boolean", defaultValue: true } }))).toEqual(
+      { kind: "boolean", value: true }
+    );
+    expect(
+      defaultValueFor(makeField({ config: { kind: "date", defaultDate: "2026-06-15" } }))
+    ).toEqual({ kind: "date", date: "2026-06-15" });
+    expect(defaultValueFor(makeField({ config: { kind: "time", defaultTime: "08:30" } }))).toEqual({
+      kind: "time",
+      time: "08:30",
+    });
+    expect(
+      defaultValueFor(
+        makeField({
+          config: { kind: "dateTime", defaultInstant: "2026-06-15T09:45:00.000Z" },
+        })
+      )
+    ).toEqual({ kind: "dateTime", instant: "2026-06-15T09:45:00.000Z" });
+  });
+
   it("gives fixed and selectable unit defaults", () => {
     const fixed = makeField({
       config: {

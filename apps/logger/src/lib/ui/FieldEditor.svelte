@@ -4,7 +4,7 @@
  * offers archiving and replacement instead of changing the kind. Removed
  * fields are archived so historical Entry values stay readable.
  */
-import { Alert, Button, Checkbox, FormField, Input, Select } from "@ofsdk/ui";
+import { Alert, Button, Checkbox, FormField, Input, Select, Textarea } from "@ofsdk/ui";
 import { untrack } from "svelte";
 import {
   type ChoiceOption,
@@ -17,6 +17,7 @@ import {
   type UnitOption,
   validateFieldDefinition,
 } from "$lib/domain";
+import { instantToLocalInput, localInputToInstant } from "./datetime";
 
 const kindLabels: Record<FieldKind, string> = {
   shortText: "Short text",
@@ -34,10 +35,12 @@ const kindLabels: Record<FieldKind, string> = {
 let {
   fields,
   logId,
+  timeZone,
   onSave,
 }: {
   fields: FieldDef[];
   logId: string;
+  timeZone: string;
   onSave: (next: FieldDef[]) => Promise<void>;
 } = $props();
 
@@ -244,6 +247,17 @@ async function save() {
               }} />
           {/snippet}
         </FormField>
+        <FormField id="field-default-{index}" label="Default value">
+          {#snippet children(control)}
+            {#if config.kind === "shortText"}
+              <Input {...control} value={config.defaultText ?? ""} type="text"
+                oninput={(event) => updateConfig(field.id, { ...config, defaultText: event.currentTarget.value || undefined })} />
+            {:else}
+              <Textarea {...control} value={config.defaultText ?? ""} rows={3}
+                oninput={(event) => updateConfig(field.id, { ...config, defaultText: event.currentTarget.value || undefined })} />
+            {/if}
+          {/snippet}
+        </FormField>
       {:else if field.config.kind === "number"}
         {@const number = field.config.number}
         {#if number}
@@ -307,6 +321,40 @@ async function save() {
             <p class="text-xs text-muted-foreground">Units never convert: changing the unit does not change the amount.</p>
           {/if}
         {/if}
+      {:else if field.config.kind === "boolean"}
+        <label class="flex items-center gap-2 text-sm" for="field-default-{index}">
+          <Checkbox id="field-default-{index}" checked={field.config.defaultValue === true}
+            onCheckedChange={(checked) => updateConfig(field.id, { kind: "boolean", defaultValue: checked === true })} />
+          Default value
+        </label>
+      {:else if field.config.kind === "date"}
+        {@const config = field.config}
+        <FormField id="field-default-{index}" label="Default value">
+          {#snippet children(control)}
+            <Input {...control} value={config.defaultDate ?? ""} type="date"
+              oninput={(event) => updateConfig(field.id, { kind: "date", defaultDate: event.currentTarget.value || undefined })} />
+          {/snippet}
+        </FormField>
+      {:else if field.config.kind === "time"}
+        {@const config = field.config}
+        <FormField id="field-default-{index}" label="Default value">
+          {#snippet children(control)}
+            <Input {...control} value={config.defaultTime ?? ""} type="time"
+              oninput={(event) => updateConfig(field.id, { kind: "time", defaultTime: event.currentTarget.value || undefined })} />
+          {/snippet}
+        </FormField>
+      {:else if field.config.kind === "dateTime"}
+        {@const config = field.config}
+        <FormField id="field-default-{index}" label="Default value" description="Shown in the Log's time zone.">
+          {#snippet children(control)}
+            <Input {...control} value={config.defaultInstant ? instantToLocalInput(timeZone, config.defaultInstant) : ""} type="datetime-local"
+              oninput={(event) => {
+                const raw = event.currentTarget.value;
+                const instant = raw ? localInputToInstant(timeZone, raw) : undefined;
+                if (!raw || instant) updateConfig(field.id, { kind: "dateTime", defaultInstant: instant ?? undefined });
+              }} />
+          {/snippet}
+        </FormField>
       {:else if field.config.kind === "singleSelect" || field.config.kind === "multiSelect"}
         {@const options = field.config.options}
         <div class="flex flex-col gap-1">

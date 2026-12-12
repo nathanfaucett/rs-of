@@ -935,3 +935,254 @@ test("signed-in Storage restores and merges a 100 MiB JPEG corpus", async ({ bro
     await Promise.all(contexts.map((context) => context.close().catch(() => {})));
   }
 });
+
+test("Logger synchronizes number units and choice history with independent offline edits", async ({
+  browser,
+  page,
+}) => {
+  test.setTimeout(1_020_000);
+  const markers = {
+    first: `sync-field-first-${randomUUID()}`,
+    second: `sync-field-second-${randomUUID()}`,
+    firstEdited: `sync-field-first-edited-${randomUUID()}`,
+    secondEdited: `sync-field-second-edited-${randomUUID()}`,
+  };
+  const selectionRequests: string[] = [];
+  const storageIdentity = captureStorageIdentity(page, selectionRequests);
+  const contexts: BrowserContext[] = [];
+  const sourceContext = page.context();
+
+  async function configureFields() {
+    await page.goto(loggerOrigin);
+    await page.waitForLoadState("networkidle");
+    await page.getByLabel("Log name").fill("Sync fields");
+    await page.getByRole("button", { name: "Create blank log" }).click();
+    await expect(page.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Settings" }).click();
+
+    const addConfiguredField = async (
+      kind: string,
+      label: string,
+      configure?: (field: ReturnType<typeof page.locator>) => Promise<void>
+    ) => {
+      await page.getByRole("combobox", { name: "New field kind" }).selectOption({ label: kind });
+      await page.getByRole("button", { name: "Add field" }).click();
+      const field = page.locator("fieldset").last();
+      await field.getByLabel("Label", { exact: true }).fill(label);
+      await configure?.(field);
+    };
+
+    await addConfiguredField("Short text", "Marker", async (field) => {
+      await field.getByRole("checkbox", { name: "Required" }).click();
+    });
+
+    await addConfiguredField("Number", "Count", async (field) => {
+      await field
+        .getByRole("combobox", { name: "Unit kind" })
+        .selectOption({ label: "One fixed unit" });
+      await field.getByLabel("Fixed unit label").fill("kids");
+      await field.getByLabel("Fixed unit symbol").fill("kids");
+      await field.getByLabel("Default amount").fill("1");
+    });
+
+    await addConfiguredField("Number", "Distance", async (field) => {
+      await field
+        .getByRole("combobox", { name: "Unit kind" })
+        .selectOption({ label: "Selectable units" });
+      await field.getByLabel("Unit label").first().fill("Kilometers");
+      await field.getByLabel("Unit symbol").first().fill("km");
+      await field.getByRole("button", { name: "Add unit" }).click();
+      await field.getByLabel("Unit label").nth(1).fill("Miles");
+      await field.getByLabel("Unit symbol").nth(1).fill("mi");
+      await field.getByLabel("Default amount").fill("1");
+    });
+
+    await addConfiguredField("Single choice", "Mood", async (field) => {
+      await field.getByLabel("Option label").first().fill("Calm");
+      await field.getByRole("button", { name: "Add option" }).click();
+      await field.getByLabel("Option label").nth(1).fill("Tired");
+    });
+
+    await addConfiguredField("Multiple choice", "Activities", async (field) => {
+      await field.getByLabel("Option label").first().fill("Walk");
+      await field.getByRole("button", { name: "Add option" }).click();
+      await field.getByLabel("Option label").nth(1).fill("Read");
+    });
+
+    await page.getByRole("button", { name: "Save fields" }).click();
+    await expect(page.getByText("Fields saved.")).toBeVisible();
+    await page.getByRole("button", { name: "Back to history" }).click();
+  }
+
+  async function recordEntry(
+    occurredAt: string,
+    marker: string,
+    count: string,
+    distance: string,
+    unit: string,
+    mood: string,
+    activities: string[]
+  ) {
+    await page.getByRole("button", { name: "Add entry" }).click();
+    await page.getByLabel("Occurred at").fill(occurredAt);
+    await page.getByLabel("Marker", { exact: true }).fill(marker);
+    await page.getByLabel("Count", { exact: true }).fill(count);
+    await page.getByLabel("Distance", { exact: true }).fill(distance);
+    await page.getByRole("combobox", { name: "Unit", exact: true }).selectOption({ label: unit });
+    await page.getByRole("combobox", { name: "Mood" }).selectOption({ label: mood });
+    for (const activity of activities) {
+      await page.getByRole("checkbox", { name: activity, exact: true }).check();
+    }
+    await page.getByRole("button", { name: "Save entry" }).click();
+    await expect(page.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
+    await expect(page.getByText(marker, { exact: true })).toBeVisible();
+  }
+
+  async function openSyncFieldsLog(target: Page) {
+    await target.goto(loggerOrigin);
+    await target.waitForLoadState("networkidle");
+    await target.getByRole("link", { name: /Sync fields/ }).click();
+    await expect(target.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
+  }
+
+  async function warmFieldsRoutes(target: Page) {
+    await target.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await expect(target.getByLabel("Marker", { exact: true }).first()).toBeVisible();
+    await target.getByRole("button", { name: "Cancel", exact: true }).click();
+    await target.getByRole("button", { name: "Add entry" }).click();
+    await expect(target.getByLabel("Marker", { exact: true }).first()).toBeVisible();
+    await target.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(target.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
+  }
+
+  function entryCard(target: Page, marker: string) {
+    return target
+      .locator("section")
+      .filter({ has: target.getByText(marker, { exact: true }) })
+      .locator("div")
+      .filter({ hasText: marker })
+      .filter({ has: target.getByRole("button", { name: "Edit", exact: true }) })
+      .last();
+  }
+
+  try {
+    await configureFields();
+    await recordEntry("2026-06-15T09:00", markers.first, "1", "2.50", "Miles (mi)", "Calm", [
+      "Walk",
+      "Read",
+    ]);
+    await recordEntry("2026-06-15T10:00", markers.second, "2", "1", "Kilometers (km)", "Tired", [
+      "Read",
+    ]);
+
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page
+      .locator("fieldset")
+      .nth(3)
+      .getByRole("button", { name: "Archive (keeps history)" })
+      .click();
+    await page
+      .locator("fieldset")
+      .nth(4)
+      .getByRole("checkbox", { name: "Archived" })
+      .nth(1)
+      .check();
+    await page.getByRole("button", { name: "Save fields" }).click();
+    await expect(page.getByText("Fields saved.")).toBeVisible();
+    await page.getByRole("button", { name: "Back to history" }).click();
+    await expect(page.getByText("Mood (archived)", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("2.50 mi", { exact: true })).toBeVisible();
+
+    await signInFromLogger(page, adminName, adminPassword);
+    await expect.poll(() => storageIdentity.subjectToken, { timeout: 60_000 }).toBeTruthy();
+    const client = storageClient(page.context(), storageIdentity);
+    const uploaded = await waitForRemote(
+      client,
+      (snapshot) =>
+        entryTexts(snapshot).some((values) => values.includes(markers.first)) &&
+        entryTexts(snapshot).some((values) => values.includes(markers.second)),
+      "Storage did not expose the configured number and choice Entries"
+    );
+    expect(uploaded.fields.some((field) => text(field, "label") === "Mood")).toBe(true);
+    await expect(page.getByText(/^Sync status: Synced$/)).toBeVisible({ timeout: 120_000 });
+
+    const restored = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await openSyncFieldsLog(restored.page);
+    await expect(restored.page.getByText(markers.first, { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("1 kids", { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("2.50 mi", { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("Calm", { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("Walk, Read", { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("Mood (archived)", { exact: true }).first()).toBeVisible();
+
+    await openSyncFieldsLog(page);
+    await expect(page.getByText(markers.first, { exact: true })).toBeVisible();
+    await expect(page.getByText(markers.second, { exact: true })).toBeVisible();
+    await warmFieldsRoutes(page);
+    await warmFieldsRoutes(restored.page);
+    await sourceContext.setOffline(true);
+    await restored.context.setOffline(true);
+
+    const sourceCard = entryCard(page, markers.first);
+    await sourceCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await page.getByLabel("Marker", { exact: true }).fill(markers.firstEdited);
+    await page.getByLabel("Count", { exact: true }).fill("3");
+    await page
+      .getByRole("combobox", { name: "Unit", exact: true })
+      .selectOption({ label: "Kilometers (km)" });
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByText(markers.firstEdited, { exact: true })).toBeVisible();
+    await expect(page.getByText("2.50 km", { exact: true })).toBeVisible();
+
+    const restoredCard = entryCard(restored.page, markers.second);
+    await restoredCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await restored.page.getByLabel("Marker", { exact: true }).fill(markers.secondEdited);
+    await restored.page.getByLabel("Distance", { exact: true }).fill("1.25");
+    await restored.page.getByRole("checkbox", { name: "Walk", exact: true }).check();
+    await restored.page.getByRole("button", { name: "Save changes" }).click();
+    await expect(restored.page.getByText(markers.secondEdited, { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("1.25 km", { exact: true })).toBeVisible();
+
+    await sourceContext.setOffline(false);
+    await restored.context.setOffline(false);
+    await page.reload();
+    await restored.page.reload();
+    await openSyncFieldsLog(page);
+    await openSyncFieldsLog(restored.page);
+    const merged = await waitForRemote(
+      client,
+      (snapshot) =>
+        entryTexts(snapshot).some((values) => values.includes(markers.firstEdited)) &&
+        entryTexts(snapshot).some((values) => values.includes(markers.secondEdited)),
+      "Independent offline number and choice edits did not merge"
+    );
+    expect(merged.resourceId).toBe(uploaded.resourceId);
+
+    const finalProfile = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await openSyncFieldsLog(finalProfile.page);
+    await expect(finalProfile.page.getByText(markers.firstEdited, { exact: true })).toBeVisible();
+    await expect(finalProfile.page.getByText("2.50 km", { exact: true })).toBeVisible();
+    await expect(finalProfile.page.getByText(markers.secondEdited, { exact: true })).toBeVisible();
+    await expect(finalProfile.page.getByText("1.25 km", { exact: true })).toBeVisible();
+    await expect(finalProfile.page.getByText("Walk, Read", { exact: true }).first()).toBeVisible();
+    await expect(finalProfile.page.getByText("Calm", { exact: true }).first()).toBeVisible();
+    await expect(
+      finalProfile.page.getByText("Mood (archived)", { exact: true }).first()
+    ).toBeVisible();
+    expect(selectionRequests).toEqual([]);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});

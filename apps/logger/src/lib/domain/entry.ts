@@ -36,7 +36,8 @@ export interface Summary {
 export function validateEntry(
   fields: readonly Field[],
   values: EntryValues,
-  attachmentCounts: Record<string, number> = {}
+  attachmentCounts: Record<string, number> = {},
+  existingValues: EntryValues = {}
 ): Record<string, string[]> {
   const issues: Record<string, string[]> = {};
   const active = fields
@@ -45,6 +46,7 @@ export function validateEntry(
   for (const field of active) {
     const fieldIssues = validateEntryValue(field, values[field.id], {
       attachmentCount: attachmentCounts[field.id],
+      existingValue: existingValues[field.id],
     });
     if (fieldIssues.length > 0) issues[field.id] = fieldIssues;
   }

@@ -62,15 +62,15 @@ export interface ImageFieldConfig {
 }
 
 export type FieldConfig =
-  | { kind: "shortText"; maxLength?: number }
-  | { kind: "multilineText"; maxLength?: number }
+  | { kind: "shortText"; maxLength?: number; defaultText?: string }
+  | { kind: "multilineText"; maxLength?: number; defaultText?: string }
   | { kind: "number"; number: NumberFieldConfig }
-  | { kind: "boolean" }
+  | { kind: "boolean"; defaultValue?: boolean }
   | { kind: "singleSelect"; options: ChoiceOption[] }
   | { kind: "multiSelect"; options: ChoiceOption[] }
-  | { kind: "date" }
-  | { kind: "time" }
-  | { kind: "dateTime" }
+  | { kind: "date"; defaultDate?: string }
+  | { kind: "time"; defaultTime?: string }
+  | { kind: "dateTime"; defaultInstant?: string }
   | { kind: "image"; image: ImageFieldConfig };
 
 export interface Field {
@@ -230,6 +230,13 @@ export function validateFieldDefinition(field: Field): string[] {
       ) {
         issues.push("Maximum length must be a positive number.");
       }
+      if (config.defaultText !== undefined) {
+        if (typeof config.defaultText !== "string") {
+          issues.push("Default value must be text.");
+        } else if (config.maxLength !== undefined && config.defaultText.length > config.maxLength) {
+          issues.push(`Default value must be at most ${config.maxLength} characters.`);
+        }
+      }
       break;
     }
     case "number": {
@@ -258,6 +265,26 @@ export function validateFieldDefinition(field: Field): string[] {
       validateUnit(number.unit, "Number field", issues);
       break;
     }
+    case "boolean":
+      if (config.defaultValue !== undefined && typeof config.defaultValue !== "boolean") {
+        issues.push("Default value must be true or false.");
+      }
+      break;
+    case "date":
+      if (config.defaultDate !== undefined && !parseDate(config.defaultDate)) {
+        issues.push("Default value is not a valid date.");
+      }
+      break;
+    case "time":
+      if (config.defaultTime !== undefined && !parseTime(config.defaultTime)) {
+        issues.push("Default value is not a valid time.");
+      }
+      break;
+    case "dateTime":
+      if (config.defaultInstant !== undefined && !isIsoInstant(config.defaultInstant)) {
+        issues.push("Default value is not a valid date and time.");
+      }
+      break;
     case "singleSelect":
     case "multiSelect": {
       const options = validateChoiceOptions(config.options, `Field "${field.label}"`, issues);
@@ -318,7 +345,7 @@ export function validateAmount(config: NumberFieldConfig, amount: string, issues
 export function validateEntryValue(
   field: Field,
   value: EntryValue | undefined,
-  options: { attachmentCount?: number } = {}
+  options: { attachmentCount?: number; existingValue?: EntryValue } = {}
 ): string[] {
   const issues: string[] = [];
   const label = field.label || "Field";
@@ -350,6 +377,10 @@ export function validateEntryValue(
         issues.push(`${label} is not configured as a number field.`);
         break;
       }
+      if (value.amount.trim() === "") {
+        if (field.required) issues.push(`${label} is required.`);
+        return issues;
+      }
       validateAmount(config, value.amount, issues);
       const unit = config.unit;
       if (unit.kind === "fixed" && value.unitId !== undefined && value.unitId !== unit.unit.id) {
@@ -368,19 +399,38 @@ export function validateEntryValue(
       if (typeof value.value !== "boolean") issues.push(`${label} must be true or false.`);
       break;
     case "singleSelect": {
-      const options = field.config.kind === "singleSelect" ? field.config.options : [];
-      const option = options.find((entry) => entry.id === value.optionId);
+      if (value.optionId === "") {
+        if (field.required) issues.push(`${label} is required.`);
+        break;
+      }
+      const choices = field.config.kind === "singleSelect" ? field.config.options : [];
+      const option = choices.find((entry) => entry.id === value.optionId);
       if (!option) issues.push(`${label} has an unknown option.`);
-      else if (option.archived)
+      else if (
+        option.archived &&
+        !(
+          options.existingValue?.kind === "singleSelect" &&
+          options.existingValue.optionId === value.optionId
+        )
+      )
         issues.push(`${label} option "${option.label}" is archived and can no longer be selected.`);
       break;
     }
     case "multiSelect": {
-      const options = field.config.kind === "multiSelect" ? field.config.options : [];
+      if (value.optionIds.length === 0 && field.required) {
+        issues.push(`${label} is required.`);
+      }
+      if (value.optionIds.length === 0) {
+        break;
+      }
+      const choices = field.config.kind === "multiSelect" ? field.config.options : [];
       for (const optionId of value.optionIds) {
-        const option = options.find((entry) => entry.id === optionId);
+        const option = choices.find((entry) => entry.id === optionId);
+        const historical =
+          options.existingValue?.kind === "multiSelect" &&
+          options.existingValue.optionIds.includes(optionId);
         if (!option) issues.push(`${label} has an unknown option.`);
-        else if (option.archived)
+        else if (option.archived && !historical)
           issues.push(
             `${label} option "${option.label}" is archived and can no longer be selected.`
           );
@@ -391,15 +441,26 @@ export function validateEntryValue(
       break;
     }
     case "date": {
-      if (field.required && !parseDate(value.date)) issues.push(`${label} needs a valid date.`);
-      else if (!parseDate(value.date)) issues.push(`${label} is not a valid date.`);
+      if (value.date === "") {
+        if (field.required) issues.push(`${label} is required.`);
+        break;
+      }
+      if (!parseDate(value.date)) issues.push(`${label} is not a valid date.`);
       break;
     }
     case "time": {
+      if (value.time === "") {
+        if (field.required) issues.push(`${label} is required.`);
+        break;
+      }
       if (!parseTime(value.time)) issues.push(`${label} is not a valid time.`);
       break;
     }
     case "dateTime": {
+      if (value.instant === "") {
+        if (field.required) issues.push(`${label} is required.`);
+        break;
+      }
       if (!isIsoInstant(value.instant)) issues.push(`${label} is not a valid date and time.`);
       break;
     }
@@ -432,7 +493,7 @@ export function defaultValueFor(field: Field): EntryValue | undefined {
   switch (field.config.kind) {
     case "shortText":
     case "multilineText":
-      return { kind: field.config.kind, text: "" };
+      return { kind: field.config.kind, text: field.config.defaultText ?? "" };
     case "number": {
       const config = field.config.number;
       return {
@@ -446,17 +507,17 @@ export function defaultValueFor(field: Field): EntryValue | undefined {
       };
     }
     case "boolean":
-      return { kind: "boolean", value: false };
+      return { kind: "boolean", value: field.config.defaultValue ?? false };
     case "singleSelect":
       return { kind: "singleSelect", optionId: "" };
     case "multiSelect":
       return { kind: "multiSelect", optionIds: [] };
     case "date":
-      return { kind: "date", date: "" };
+      return { kind: "date", date: field.config.defaultDate ?? "" };
     case "time":
-      return { kind: "time", time: "" };
+      return { kind: "time", time: field.config.defaultTime ?? "" };
     case "dateTime":
-      return { kind: "dateTime", instant: "" };
+      return { kind: "dateTime", instant: field.config.defaultInstant ?? "" };
     case "image":
       return { kind: "image", attachmentIds: [] };
   }

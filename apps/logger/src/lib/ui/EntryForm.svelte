@@ -52,11 +52,12 @@ let {
 // The form captures the initial occurrence time and values once; edits are local draft state.
 let occurredLocal = $state(untrack(() => instantToLocalInput(timeZone, initialOccurredAt)));
 let values = $state<EntryValues>(
-  untrack(() =>
-    Object.fromEntries(
+  untrack(() => ({
+    ...initialValues,
+    ...Object.fromEntries(
       fields.map((field) => [field.id, initialValues[field.id] ?? defaultValueFor(field)])
-    ) as EntryValues
-  )
+    ),
+  }) as EntryValues)
 );
 let pending = $state<NewAttachment[]>([]);
 let issues = $state<Record<string, string[]>>({});
@@ -96,7 +97,7 @@ async function submit() {
   for (const [fieldId, value] of Object.entries(values)) {
     if (value?.kind === "image") attachmentCounts[fieldId] = value.attachmentIds.length;
   }
-  const found = validateEntry(fields, values, attachmentCounts);
+  const found = validateEntry(fields, values, attachmentCounts, initialValues);
   if (Object.keys(found).length > 0) {
     issues = found;
     return;
@@ -126,15 +127,15 @@ async function submit() {
     <FormField id="field-{field.id}" label={field.label} description={field.helpText || undefined} required={field.required} issues={fieldIssues(field)}>
       {#snippet children(control)}
         {#if field.kind === "shortText" && value?.kind === "shortText"}
-          <Input {...control} value={value.text} type="text" disabled={busy}
+          <Input {...control} required={undefined} value={value.text} type="text" disabled={busy}
             oninput={(event) => setValue(field.id, { kind: "shortText", text: event.currentTarget.value })} />
         {:else if field.kind === "multilineText" && value?.kind === "multilineText"}
-          <Textarea {...control} value={value.text} rows={4} disabled={busy}
+          <Textarea {...control} required={undefined} value={value.text} rows={4} disabled={busy}
             oninput={(event) => setValue(field.id, { kind: "multilineText", text: event.currentTarget.value })} />
         {:else if field.kind === "number" && value?.kind === "number"}
           {@const numberConfig = field.config.kind === "number" ? field.config.number : undefined}
           <div class="flex items-center gap-2">
-            <Input {...control} value={value.amount} type="text" inputmode="decimal" placeholder="0" class="flex-1" disabled={busy}
+            <Input {...control} required={undefined} value={value.amount} type="text" inputmode="decimal" placeholder="0" class="flex-1" disabled={busy}
               oninput={(event) => setValue(field.id, { ...value, amount: event.currentTarget.value })} />
             {#if numberConfig?.unit.kind === "fixed"}
               <span class="text-sm text-muted-foreground">{numberConfig.unit.unit.symbol ?? numberConfig.unit.unit.label}</span>
@@ -156,7 +157,7 @@ async function submit() {
             onCheckedChange={(checked) => setValue(field.id, { kind: "boolean", value: checked === true })} />
         {:else if field.kind === "singleSelect" && value?.kind === "singleSelect"}
           {@const options = field.config.kind === "singleSelect" ? field.config.options : []}
-          <Select {...control} value={value.optionId} disabled={busy}
+          <Select {...control} required={undefined} value={value.optionId} disabled={busy}
             onchange={(event) => setValue(field.id, { kind: "singleSelect", optionId: event.currentTarget.value })}>
             <option value="">—</option>
             {#each options as option (option.id)}
@@ -175,17 +176,14 @@ async function submit() {
             {/each}
           </div>
         {:else if field.kind === "date" && value?.kind === "date"}
-          <Input {...control} value={value.date} type="date" disabled={busy}
+          <Input {...control} required={undefined} value={value.date} type="date" disabled={busy}
             oninput={(event) => setValue(field.id, { kind: "date", date: event.currentTarget.value })} />
         {:else if field.kind === "time" && value?.kind === "time"}
-          <Input {...control} value={value.time} type="time" disabled={busy}
+          <Input {...control} required={undefined} value={value.time} type="time" disabled={busy}
             oninput={(event) => setValue(field.id, { kind: "time", time: event.currentTarget.value })} />
         {:else if field.kind === "dateTime" && value?.kind === "dateTime"}
-          <Input {...control} value={value.instant ? instantToLocalInput(timeZone, value.instant) : ""} type="datetime-local" disabled={busy}
-            oninput={(event) => {
-              const instant = localInputToInstant(timeZone, event.currentTarget.value);
-              if (instant) setValue(field.id, { kind: "dateTime", instant });
-            }} />
+          <Input {...control} required={undefined} value={value.instant ? instantToLocalInput(timeZone, value.instant) : ""} type="datetime-local" disabled={busy}
+            oninput={(event) => setValue(field.id, { kind: "dateTime", instant: localInputToInstant(timeZone, event.currentTarget.value) ?? "" })} />
         {:else if field.kind === "image" && value?.kind === "image"}
           <ImageInput
             {field}
