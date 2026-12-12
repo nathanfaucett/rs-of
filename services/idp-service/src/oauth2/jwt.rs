@@ -227,6 +227,8 @@ pub(crate) fn verifing_key_from_jwt(jwk: &JwkPublic) -> ErrorResponseResult<Veri
 #[cfg(test)]
 mod tests {
     use alloc::format;
+    #[cfg(not(feature = "std"))]
+    use alloc::string::{String, ToString};
 
     use base64::{
         Engine,
