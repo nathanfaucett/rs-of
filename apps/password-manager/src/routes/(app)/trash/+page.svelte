@@ -9,7 +9,7 @@
 	<title>Trash | Password Manager</title>
 </svelte:head>
 
-<div class="flex min-h-0 grow items-start justify-center p-4 sm:p-6">
+<div class="min-w-0">
 	{#if vaultData}
 		{#key vaultData.vault}
 			<TrashItems vault={vaultData.vault} />

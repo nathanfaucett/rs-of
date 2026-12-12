@@ -27,12 +27,12 @@ onMount(() => { void completeSignin(); });
 
 <div class="flex min-h-screen items-center justify-center p-6 bg-background">
   <Page width="narrow">
-    <PageHeader title="Password Manager" description="Completing sign in…" />
+    <PageHeader title="Sync Server sign-in" />
     <Card>
       <div class="flex flex-col gap-4 items-center text-center">
         {#if status === "processing"}
-          <div class="animate-spin rounded-full h-8 w-8 border-2 border-primary border-t-transparent"></div>
-          <p>Completing sign in…</p>
+          <div class="motion-safe:animate-spin rounded-full h-8 w-8 border-2 border-primary border-t-transparent" aria-hidden="true"></div>
+          <p role="status">Completing sign-in…</p>
         {:else if status === "success"}
           <svg class="h-12 w-12 text-green-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
@@ -42,8 +42,12 @@ onMount(() => { void completeSignin(); });
           <svg class="h-12 w-12 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
           </svg>
-          <Alert tone="danger">{message}</Alert>
-          <a href={resolve("/login")} class={buttonVariants({ variant: "secondary", size: "md" })}>Try again</a>
+          <Alert tone="danger" title="Could not complete sign-in">{message}</Alert>
+          <p class="text-sm text-muted-foreground">Start a new sign-in to try again, or return to the vault selector to use your local vaults.</p>
+          <div class="flex flex-wrap justify-center gap-2">
+            <a href={resolve("/login")} class={buttonVariants({ variant: "primary", size: "md" })}>Try again</a>
+            <a href={resolve("/")} class={buttonVariants({ variant: "secondary", size: "md" })}>Continue with local vaults</a>
+          </div>
         {/if}
       </div>
     </Card>

@@ -9,9 +9,10 @@ let { workflow, navigate }: { workflow: ReturnType<typeof createLocalSecretWorkf
 let form = $state<{ action: "create" | "rename" | "delete"; id: string; name: string } | null>(null);
 const selected = $derived(workflow.folders.find((folder) => folder.id === workflow.folderFilter));
 export function dirty() { return form !== null; }
-export function retire() { form = null; }
-function openForm(value: NonNullable<typeof form>) {
-    navigate(() => { workflow.cancel(); form = value; });
+let formTrigger: HTMLButtonElement | undefined;
+export function retire() { form = null; formTrigger = undefined; }
+function openForm(value: NonNullable<typeof form>, trigger: HTMLButtonElement) {
+    navigate(() => { workflow.cancel(); form = value; formTrigger = trigger; });
 }
 async function save() {
     if (!form) return;
@@ -22,16 +23,18 @@ async function save() {
     if (!workflow.error) await closeForm();
 }
 async function closeForm() {
-    form = null;
+    const trigger = formTrigger;
+    retire();
     await tick();
+    if (trigger?.isConnected) trigger.focus();
 }</script>
 
-<section class="flex flex-col gap-3" aria-label="Folders">
-    <p>Names are literal. Slashes do not create a hierarchy. Duplicate names keep separate IDs.</p>
+<section class="mb-4 flex flex-col gap-3 rounded-xl border bg-card p-3 shadow-sm" aria-label="Folders">
+    <p class="mb-0 text-sm text-muted-foreground">Folders are not nested. Folders can share a name.</p>
     <div class="flex flex-wrap gap-2">
-        <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={() => openForm({ action: "create", id: "", name: "" })}>New folder</Button>
-        <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit || !selected} onclick={() => { const folder = selected; if (folder) openForm({ action: "rename", ...folder }); }}>Rename folder</Button>
-        <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit || !selected} onclick={() => { const folder = selected; if (folder) openForm({ action: "delete", ...folder }); }}>Delete folder</Button>
+        <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={(event) => openForm({ action: "create", id: "", name: "" }, event.currentTarget)}>New folder</Button>
+        <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit || !selected} onclick={(event) => { const folder = selected; if (folder) openForm({ action: "rename", ...folder }, event.currentTarget); }}>Rename folder</Button>
+        <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit || !selected} onclick={(event) => { const folder = selected; if (folder) openForm({ action: "delete", ...folder }, event.currentTarget); }}>Delete folder</Button>
     </div>
     {#if form}
         {@const current = form}
@@ -43,9 +46,9 @@ async function closeForm() {
                     <Input id="folder-name-input" required bind:value={current.name} disabled={!workflow.canEdit} {@attach (element) => { element.focus(); }} />
                 </label>
             {/if}
-            <div class="flex gap-2">
-                <Button variant="primary" size="md" type="submit" disabled={!workflow.canEdit} {@attach (element) => { if (current.action === "delete") element.focus(); }}>{current.action === "delete" ? "Confirm folder delete" : "Save folder"}</Button>
-                <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={() => { void closeForm(); }}>Cancel folder</Button>
+            <div class="flex flex-wrap justify-end gap-2 border-t pt-3">
+                <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} {@attach (element) => { if (current.action === "delete") element.focus(); }} onclick={() => { void closeForm(); }}>Cancel folder</Button>
+                <Button variant={current.action === "delete" ? "danger" : "primary"} size="md" type="submit" disabled={!workflow.canEdit}>{current.action === "delete" ? "Confirm folder delete" : "Save folder"}</Button>
             </div>
         </form>
     {/if}

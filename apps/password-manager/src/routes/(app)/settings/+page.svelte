@@ -1,14 +1,23 @@
 <script lang="ts">
 import { Lock } from "@lucide/svelte";
-import { Alert, Button, Card } from "@ofsdk/ui";
+import { Alert, Button, buttonVariants, Card, PageHeader } from "@ofsdk/ui";
 
+import { resolve } from "$app/paths";
+import { application } from "$lib/auth/application.svelte";
 import DeviceSettings from "$lib/devices/DeviceSettings.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
 
 let error = $state("");
 let notice = $state("");
 let busy = $state(false);
+let signingOut = $state(false);
+
+async function signOut() {
+	signingOut = true;
+	try { await application.signout(); } finally { signingOut = false; }
+}
 let session = 0;
 
 let vaultData = $derived(vaultStateModule.vaultData);
@@ -43,40 +52,43 @@ async function downloadBackup() {
 
 <svelte:head><title>Settings | Password Manager</title></svelte:head>
 
-<div class="flex min-h-0 grow items-start justify-center overflow-auto p-4 sm:p-6">
-	<div class="w-full min-w-0 max-w-3xl">
-		<Card title="Settings" description="Manage this device and your vault settings.">
-			<div class="flex flex-col gap-6">
-				{#if error}<Alert tone="danger">{error}</Alert>{/if}
-				{#if notice}<Alert tone="success">{notice}</Alert>{/if}
+<div class="min-w-0">
+	<div class="grid w-full min-w-0  gap-6">
+		<PageHeader title="Settings" description="Manage vault protection, backups, and direct device sync." />
+		{#if vaultData}
+			<Card title="Automatic lock">
+				<LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
+			</Card>
 
-				<DeviceSettings />
-				{#if vaultData}
-					<section class="flex flex-col gap-4 border-t border-border pt-6">
-						<h2 class="text-sm font-semibold">Automatic lock</h2>
-						<LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
-					</section>
+			<Card title="Encrypted backup" description="Keep an encrypted copy outside this browser. Browser storage is not a backup.">
+				<div class="grid gap-3">
+					{#if error}<Alert tone="danger">{error}</Alert>{/if}
+					{#if notice}<Alert tone="success">{notice}</Alert>{/if}
+					<p class="text-sm text-muted-foreground">To verify recovery, open the vault selector in a clean browser profile and choose Restore encrypted backup. Use the vault master password from when you made the backup.</p>
+					<div><Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => void downloadBackup()}>{busy ? "Preparing backup…" : "Download encrypted backup"}</Button></div>
+				</div>
+			</Card>
 
-					<section class="flex flex-col gap-2 border-t border-border pt-6">
-						<h2 class="text-sm font-semibold">Encrypted backup</h2>
-						<p class="text-sm text-muted-foreground">Download an encrypted copy of this vault. Opening it requires your master password.</p>
-						<div>
-							<Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => void downloadBackup()}>{busy ? "Preparing backup…" : "Download encrypted backup"}</Button>
-						</div>
-					</section>
-
-					<section class="flex flex-col gap-2 border-t border-border pt-6">
-						<h2 class="text-sm font-semibold">Session</h2>
-						<p class="text-sm text-muted-foreground">Lock the vault now. You will need your master password to unlock it again.</p>
-						<div>
-							<Button variant="danger" size="md" class="flex items-center gap-2" type="button" onclick={() => void vaultStateModule.lockVault()}>
-								<Lock class="h-4 w-4" />
-								Lock vault
-							</Button>
-						</div>
-					</section>
+			<Card title="Session" description="Lock the vault now. You will need your master password to unlock it again.">
+				<Button variant="danger" size="md" class="flex items-center gap-2" type="button" onclick={() => void vaultStateModule.lockVault()}>
+					<Lock class="h-4 w-4" aria-hidden="true" />
+					Lock vault
+				</Button>
+			</Card>
+		{:else}
+			<div><a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/")}>Back to vault selector</a></div>
+		{/if}
+		{#if application.syncMode?.kind !== "direct"}
+			<Card title="Sync Server" description="Optional. Sign in to sync encrypted vault data with your server. Your master password stays local.">
+				<SyncStatus />
+				{#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
+				{#if application.isAuthenticated || application.logoutError}
+					<Button variant="secondary" disabled={signingOut} onclick={signOut}>{signingOut ? "Signing out…" : application.logoutError ? "Retry sign-out" : "Sign out"}</Button>
+				{:else}
+					<a class={buttonVariants({ variant: "secondary" })} href={resolve("/login")}>Sign in to sync</a>
 				{/if}
-			</div>
-		</Card>
+			</Card>
+		{/if}
+		<Card><DeviceSettings /></Card>
 	</div>
 </div>

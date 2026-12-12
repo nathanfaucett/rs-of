@@ -307,23 +307,21 @@ const candidate = $derived(pairingState?.status === "review" ? pairingState.publ
 <svelte:window onhashchange={receiveLink} />
 
 <section class="grid gap-4" aria-label="Devices">
-  <h2 class="text-sm font-semibold">Devices</h2>
-  <p class="text-sm text-muted-foreground">Approve each device separately. Devices and Rooms do not grant vault access.</p>
+  <h2 class="text-lg font-semibold">Devices</h2>
+  <p class="text-sm text-muted-foreground">Direct sync does not need a server account. Use the same Password Manager web address and trusted signaling URL on both devices. Ask whoever runs your signaling service for its URL.</p>
   {#if error}<Alert tone="danger">{error}</Alert>{/if}
   <p class="text-sm" role="status">{status}</p>
   {#if store}
-    <label class="grid gap-1 text-sm">This device’s public key
-      <input class={field} readonly value={store.identity.publicKey} />
-    </label>
-    <form class="grid gap-2" onsubmit={(event) => { event.preventDefault(); void saveUrl(); }}>
+    <form class="grid gap-2 border-t border-border pt-4" onsubmit={(event) => { event.preventDefault(); void saveUrl(); }}>
+      <h3 class="text-sm font-semibold">1. Set the signaling URL</h3>
       <label class="grid gap-1 text-sm">Signaling URL
-        <input class={field} bind:value={url} placeholder="wss://signal.example.com/v1/ws" required />
+        <input class={field} inputmode="url" name="signaling-url" autocomplete="off" spellcheck="false" bind:value={url} placeholder="wss://signal.example.com/v1/ws" required />
       </label>
       <div><Button variant="secondary" type="submit" disabled={saving || starting || !!pairing}>Save signaling URL</Button></div>
     </form>
     <form class="grid gap-2" onsubmit={(event) => { event.preventDefault(); void saveRoom(); }}>
-      <h3 class="text-sm font-semibold">Room</h3>
-      <p class="text-sm text-muted-foreground">{settings.roomId ? "A Room is selected." : "No Room selected."} Copy the phrase before saving. Do not reuse a vault recovery phrase.</p>
+      <h3 class="text-sm font-semibold">2. Select a Room</h3>
+      <p class="text-sm text-muted-foreground">{settings.roomId ? "A Room is selected." : "No Room selected."} Generate a phrase on one device and copy it before saving. Enter the same phrase on the other device. This is not your vault master password.</p>
       <label class="grid gap-1 text-sm">Room phrase
         <textarea class={field} disabled={syncMode?.kind === "direct"} bind:value={phrase} rows="2" spellcheck="false" autocomplete="off" required></textarea>
       </label>
@@ -333,20 +331,23 @@ const candidate = $derived(pairingState?.status === "review" ? pairingState.publ
       </div>
     </form>
 
-    <div class="grid gap-2">
-      <h3 class="text-sm font-semibold">Vault sync</h3>
+    <div class="grid gap-2 border-t border-border pt-4">
+      <h3 class="text-sm font-semibold">3. Allow vault sync</h3>
       {#if syncMode?.kind === "direct"}
         <p class="text-sm">Direct vault sync is bound to this Room.</p>
         <p class="text-sm" role="status">{syncStatus}</p>
       {:else if syncMode?.kind === "storage" || application.isAuthenticated}
-        <p class="text-sm">This vault database uses signed-in Storage, not direct sync.</p>
+        <p class="text-sm">Direct sync is unavailable with signed-in server sync. To switch modes, restore an encrypted backup in a new browser profile.</p>
       {:else}
-        <p class="text-sm">Allow approved devices in the selected Room to exchange this database’s encrypted vault history, even while locked. An empty profile can restore vaults from a peer. This choice binds the database to this Room and does not use Storage.</p>
+        <p class="text-sm">Allow sync on both devices. This allows approved devices to exchange all encrypted vault history in this browser profile, even while locked. You cannot change the bound Room or switch to server sync in this profile.</p>
+                {#if !settings.roomId || !settings.signalingUrl}<p class="text-sm text-muted-foreground">Save a signaling URL and select a Room first.</p>{/if}
         <div><Button variant="secondary" type="button" disabled={saving || !settings.roomId || !settings.signalingUrl} onclick={() => void allowDirect()}>Allow direct vault sync</Button></div>
       {/if}
     </div>
 
-    <h3 class="text-sm font-semibold">Add device</h3>
+    <h3 class="border-t border-border pt-4 text-sm font-semibold">4. Add a device</h3>
+    <p class="text-sm text-muted-foreground">Create an invitation on one device. On the other, scan the QR code or open the link. Compare fingerprints and confirm on both devices. Invitations expire after 5 minutes.</p>
+    {#if !settings.signalingUrl}<p class="text-sm text-muted-foreground">Save the signaling URL before using an invitation.</p>{/if}
     <div class="flex flex-wrap gap-2">
       <Button variant="secondary" type="button" disabled={!settings.signalingUrl || starting || !!pairing || cameraOpen} onclick={() => void start()}>Create invitation</Button>
       <Button variant="secondary" type="button" disabled={!settings.signalingUrl || starting || !!pairing || cameraOpen} onclick={() => { error = ""; cameraOpen = true; }}>Scan invitation</Button>
@@ -364,7 +365,12 @@ const candidate = $derived(pairingState?.status === "review" ? pairingState.publ
         catch { error = "Could not copy link. Select and copy it manually."; }
       }}>Copy link</Button></div>
     {/if}
-    <form class="grid gap-2" onsubmit={(event) => { event.preventDefault(); reviewPasted(); }}>
+    <form class="grid gap-2 rounded-md border border-border p-3" onsubmit={(event) => { event.preventDefault(); reviewPasted(); }}>
+      <h4 class="text-sm font-semibold">Manual approval</h4>
+      <p class="text-sm text-muted-foreground">Manual approval applies only to this device. Approve the other device separately.</p>
+      <label class="grid gap-1 text-sm">This device’s public key
+        <input class={field} readonly value={store.identity.publicKey} />
+      </label>
       <label class="grid gap-1 text-sm">Paste public key<input class={field} bind:value={pasted} required /></label>
       <div><Button variant="secondary" type="submit" disabled={starting || !!pairing || saving}>Review key</Button></div>
     </form>
@@ -383,7 +389,9 @@ const candidate = $derived(pairingState?.status === "review" ? pairingState.publ
       </div>
     {/if}
 
-    <h3 class="text-sm font-semibold">Approved devices</h3>
+    <h3 class="border-t border-border pt-4 text-sm font-semibold">5. Sync with an approved device</h3>
+    <p class="text-sm text-muted-foreground">For direct sync, keep Password Manager open on the other device and select Sync vault. To restore to a clean profile, sync before creating a vault. Unlock the restored vault with its existing master password.</p>
+    <p class="text-sm text-muted-foreground">Removing approval does not erase copies already on the other device.</p>
     {#if peers.length}
       <ul class="grid gap-2">
         {#each peers as peer (peer.publicKey)}

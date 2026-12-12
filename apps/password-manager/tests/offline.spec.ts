@@ -58,5 +58,12 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await page.getByRole("button", { name: "Offline note", exact: true }).click();
   await page.getByRole("button", { name: "Show Notes", exact: true }).click();
   await expect(page.getByText("Saved without a network", { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const navigation = page.getByRole("navigation", { name: "Main navigation" });
+  await expect(navigation.getByRole("link", { name: "Vault", exact: true })).toHaveAttribute(
+    "aria-current",
+    "page"
+  );
+  await navigation.getByRole("link", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
 });

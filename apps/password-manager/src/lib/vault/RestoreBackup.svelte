@@ -35,6 +35,14 @@ async function validate() {
         if (active) busy = false;
     }
 }
+function chooseAnotherBackup() {
+    prepared = undefined;
+    files = undefined;
+    password = "";
+    collision = false;
+    error = "";
+}
+
 async function restore() {
     if (busy || !prepared || collision) return;
     error = "";
@@ -50,30 +58,36 @@ async function restore() {
 }
 </script>
 
-<Card>
+<Card title="Restore encrypted backup" description="Restore a local vault from an encrypted file. This does not overwrite an existing vault.">
     <div class="flex flex-col gap-4">
-        <h2 class="text-lg font-semibold">Restore encrypted backup</h2>
-        <p>Restore creates a complete local vault and never overwrites a vault in the shared database. Use the master password used when the backup was made. Keep the file until you verify the restored data.</p>
         {#if error}<Alert tone="danger">{error}</Alert>{/if}
         {#if prepared}
-            <p role="status">Validated encrypted backup. ID: {prepared.id}. {prepared.recordCount} encrypted records.</p>
+            <h3 class="text-sm font-semibold">2. Restore the vault</h3>
+            <p class="break-words" role="status">Validated encrypted backup. ID: {prepared.id}. {prepared.recordCount} encrypted records.</p>
+            <p class="text-sm text-muted-foreground">After restore, unlock the vault and check your data before discarding the backup.</p>
             {#if collision}
                 <Alert tone="danger">This vault ID already exists. Select the existing vault, or restore in a clean browser profile. Do not delete the source vault.</Alert>
             {/if}
-            <Button variant="primary" size="md" type="button" disabled={busy || collision} onclick={restore}>{busy ? "Restoring…" : "Restore vault"}</Button>
+            <div class="flex flex-wrap gap-2">
+                {#if !collision}<Button variant="primary" size="md" type="button" disabled={busy} onclick={restore}>{busy ? "Restoring…" : "Restore vault"}</Button>{/if}
+                <Button variant="secondary" size="md" type="button" disabled={busy} onclick={chooseAnotherBackup}>Choose another backup</Button>
+            </div>
         {:else}
-            <FormField id="backup-file" label="Encrypted backup file" required>
-                {#snippet children(control)}
-                    <input {...control} type="file" accept=".json,application/json" bind:files disabled={busy} class={inputVariants()} />
-                {/snippet}
-            </FormField>
-            <FormField id="backup-password" label="Backup master password" required>
-                {#snippet children(control)}
-                    <Input {...control} type="password" autocomplete="off" bind:value={password} disabled={busy} />
-                {/snippet}
-            </FormField>
-            <Button variant="primary" size="md" type="button" disabled={busy} onclick={validate}>{busy ? "Validating…" : "Validate backup"}</Button>
+            <form class="grid gap-4" onsubmit={(event) => { event.preventDefault(); void validate(); }}>
+                <h3 class="text-sm font-semibold">1. Validate the backup</h3>
+                <FormField id="backup-file" label="Encrypted backup file" required>
+                    {#snippet children(control)}
+                        <input {...control} type="file" accept=".json,application/json" bind:files disabled={busy} class={inputVariants()} />
+                    {/snippet}
+                </FormField>
+                <FormField id="backup-password" label="Backup master password" description="Use the vault master password from when the backup was made, not your server account password." required>
+                    {#snippet children(control)}
+                        <Input {...control} type="password" autocomplete="off" bind:value={password} disabled={busy} />
+                    {/snippet}
+                </FormField>
+                <div><Button variant="primary" size="md" type="submit" disabled={busy}>{busy ? "Validating…" : "Validate backup"}</Button></div>
+            </form>
         {/if}
-        <Button variant="secondary" size="md" type="button" disabled={busy} onclick={oncancel}>Cancel restore</Button>
+        <Button variant="secondary" size="md" type="button" disabled={busy} onclick={oncancel}>Back to vault selector</Button>
     </div>
 </Card>

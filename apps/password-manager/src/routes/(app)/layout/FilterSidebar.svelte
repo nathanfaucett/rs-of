@@ -32,6 +32,8 @@ let {
 	onClearFilters
 }: Props = $props();
 
+const favoritesId = $props.id();
+
 const typeFilters = $derived<{ value: ItemTypeFilter; label: string; icon: typeof Grid }[]>([
 	{ value: "all", label: "All types", icon: Grid },
 	{ value: "login", label: "Logins", icon: Key },
@@ -56,7 +58,7 @@ const folderChoices = $derived([
 
 </script>
 
-<nav aria-label="Filters" class="hidden w-full min-w-0 lg:block">
+<aside aria-label="Filters" class="hidden w-full min-w-0 lg:block">
 	<Card title="Filters">
 		{#snippet actions()}
 			{#if hasActiveFilters}
@@ -73,15 +75,15 @@ const folderChoices = $derived([
 				<div class="flex max-h-48 flex-col gap-0.5 overflow-y-auto">
 					{#each folderChoices as folder (folder.id)}
 						<button
-							class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-accent hover:text-accent-foreground aria-pressed:bg-accent aria-pressed:text-accent-foreground"
+							class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring text-foreground transition-colors hover:bg-accent hover:text-accent-foreground aria-pressed:bg-accent aria-pressed:text-accent-foreground"
 							type="button"
 							onclick={() => onFolderFilterChange(folder.id)}
 							aria-pressed={folderFilter === folder.id}
 						>
 							<span class="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
-								<FolderKanban class="size-4" />
+								<FolderKanban class="size-4" aria-hidden="true" />
 							</span>
-							<span class="min-w-0 flex-1 truncate">{folder.label}</span>
+							<span class="min-w-0 flex-1 wrap-anywhere">{folder.label}</span>
 							{#if folderFilter === folder.id}
 								<span class="text-primary" aria-hidden="true">✓</span>
 							{/if}
@@ -108,7 +110,7 @@ const folderChoices = $derived([
 								class="size-4 shrink-0 cursor-pointer accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 							/>
 							<span class="flex size-5 items-center justify-center text-muted-foreground">
-								<filter.icon class="size-4" />
+								<filter.icon class="size-4" aria-hidden="true" />
 							</span>
 							<span class="truncate">{filter.label}</span>
 						</label>
@@ -117,9 +119,9 @@ const folderChoices = $derived([
 			</section>
 
 			<section aria-label="Favorites" class="flex flex-col gap-1">
-				<label class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-accent hover:text-accent-foreground" for="favorites-only">
+				<label class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-accent hover:text-accent-foreground" for={favoritesId}>
 					<Checkbox
-						id="favorites-only"
+						id={favoritesId}
 						checked={favoritesOnly}
 						onCheckedChange={(checked) => onFavoritesOnlyChange(checked === true)}
 					/>
@@ -143,4 +145,4 @@ const folderChoices = $derived([
 			</FormField>
 		</div>
 	</Card>
-</nav>
+</aside>

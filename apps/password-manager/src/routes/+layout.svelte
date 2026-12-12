@@ -45,3 +45,20 @@ $effect(() => {
 {@render children()}
 
 <Notifications />
+
+<style>
+    :global(:root) {
+        color-scheme: light;
+        --background: oklch(0.98 0.008 254);
+        --primary: oklch(0.45 0.15 260);
+        --ring: oklch(0.57 0.15 260);
+    }
+    :global(:root.dark) {
+        color-scheme: dark;
+        --background: oklch(0.17 0.015 260);
+        --card: oklch(0.22 0.018 260);
+        --primary: oklch(0.79 0.12 254);
+        --primary-foreground: oklch(0.19 0.03 260);
+        --ring: oklch(0.7 0.12 254);
+    }
+</style>

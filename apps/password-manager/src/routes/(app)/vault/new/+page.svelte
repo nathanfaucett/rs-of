@@ -21,9 +21,9 @@ function returnToVault() {
 
 <svelte:head><title>New item | Password Manager</title></svelte:head>
 
-<div class="flex min-h-0 grow overflow-auto px-3 pb-6 pt-16 sm:px-6 lg:pt-6">
+<div class="min-w-0">
     {#if vaultData}
-        <div class="w-full max-w-3xl mx-auto">
+        <div class="w-full  mx-auto">
             <PageHeader title="New item" description="Create a new item in your vault.">
                 {#snippet actions()}
                     <Button variant="ghost" size="md" type="button" onclick={returnToVault} aria-label="Back to vault">

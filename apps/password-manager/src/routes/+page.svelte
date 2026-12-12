@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Eye, EyeOff } from "@lucide/svelte";
+import { Eye, EyeOff, Vault } from "@lucide/svelte";
 import { Alert, Button, buttonVariants, Card, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 
 import { isRedirect } from "@sveltejs/kit";
@@ -100,6 +100,7 @@ function selectVault(identity: VaultIdentity) {
     notice = "";
     error = "";
     password = "";
+    showPassword = false;
     vaultStateModule.state = { status: "unlock-vault", identity };
 }
 
@@ -123,22 +124,30 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
 
 <svelte:head><title>{title}</title></svelte:head>
 
-<div class="flex min-h-0 grow items-start justify-center overflow-auto p-6">
+<main class="min-h-0 grow overflow-auto px-2 py-6 sm:py-10">
     {#if vaultStateModule.state.status === "loading"}
         <Page width="narrow">
             <p role="status">Loading…</p>
         </Page>
     {:else if vaultStateModule.state.status === "select-vault"}
         <Page width="narrow">
-            <PageHeader
-                title="Password Manager"
-                description="Select a vault to unlock, or create a new one."
-            />
+            <span class="grid size-12 place-items-center rounded-xl bg-primary text-primary-foreground"><Vault class="size-6" aria-hidden="true" /></span>
+            <PageHeader title="Password Manager" description="Keep your passwords and private notes in an encrypted vault. No account is required." />
             {#if notice}<p role="status">{notice}</p>{/if}
             {#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>
             {:else if error}<Alert tone="danger">{error}</Alert>{/if}
-            <Card>
-                <div class="flex flex-col gap-4">
+            <Card title="Your vaults" description={vaultStateModule.state.vaults.length ? "Vault names stay encrypted until you unlock them. Use the ID to identify a locked vault." : "No vaults in this browser yet. Create one to get started."}>
+                <div class="grid gap-3">
+                    {#each vaultStateModule.state.vaults as identity (identity.id)}
+                        <Button variant="secondary" class="h-auto min-h-10 justify-start whitespace-normal break-all text-left" type="button" disabled={busy} onclick={() => selectVault(identity)}>
+                            {identity.label} ID: {identity.id}
+                        </Button>
+                    {/each}
+                    <div><Button variant="primary" type="button" disabled={busy} onclick={showCreateVault}>Create new vault</Button></div>
+                </div>
+            </Card>
+            <Card title="Restore & sync" description="Restore from an encrypted file, or connect to the Sync Server that has your vault. If you sign in to restore, wait for your vault to appear here before creating another one.">
+                <div class="grid gap-3">
                     {#if application.logoutError}
                         <Button variant="secondary" size="md" type="button" disabled={signingOut} onclick={signOut}>Retry sign-out</Button>
                     {:else if application.syncMode?.kind === "direct"}
@@ -151,18 +160,6 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                     {/if}
                     <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/settings")}>Device settings</a>
                     <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => { notice = ""; vaultStateModule.state = { status: "restore-vault" }; }}>Restore encrypted backup</Button>
-                    {#if vaultStateModule.state.vaults.length > 0}
-                        <div class="flex flex-col gap-2">
-                            <p class="text-sm font-medium text-muted-foreground">Existing vaults</p>
-                            {#each vaultStateModule.state.vaults as identity (identity.id)}
-                                <Button variant="secondary" size="md" class="w-full justify-start" type="button" disabled={busy} onclick={() => selectVault(identity)}>
-                                    {identity.label} ID: {identity.id}
-                                </Button>
-                            {/each}
-                        </div>
-                        <hr class="my-2" />
-                    {/if}
-                    <Button variant="primary" size="md" type="button" disabled={busy} onclick={showCreateVault}>Create new vault</Button>
                 </div>
             </Card>
         </Page>
@@ -174,7 +171,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
         <Page width="narrow">
             <PageHeader
                 title="Create your vault"
-                description="Your passwords are stored locally, encrypted with your master password. No account or server needed."
+                description="Your passwords are stored locally, encrypted with your master password. Keep your master password safe. It cannot be reset, and an encrypted backup still needs it."
             />
             <Card>
                 <form class="flex flex-col gap-4" onsubmit={(event) => { event.preventDefault(); void createVault(); }}>
@@ -278,4 +275,4 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
             </div>
         </Page>
     {/if}
-</div>
+</main>

@@ -55,14 +55,11 @@ test("a vault can be created, used, and unlocked in the extension", async ({
     await expect(page.getByRole("link", { name: "New login" })).toBeVisible({ timeout: 30000 });
 
     // Client-side routing works from the extension page.
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
     await expect(page).toHaveURL(/\/settings$/);
 
     // The vault persists in extension IndexedDB and can be unlocked again.
-    await page
-      .getByRole("navigation", { name: "Main navigation" })
-      .getByRole("button", { name: "Lock vault" })
-      .click();
+    await page.getByRole("complementary").getByRole("button", { name: "Lock vault" }).click();
     // Extension pages have no SPA fallback server: reloading a client-side
     // route fails, so re-enter through index.html (as the popup always does).
     await page.goto(`chrome-extension://${extensionId}/index.html`);

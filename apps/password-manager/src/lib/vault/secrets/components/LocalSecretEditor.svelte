@@ -47,8 +47,7 @@ onDestroy(retire);
 let retired = $state(false);
 
 export function clearFilters() {
-    setFolderFilter("all");
-    onClearFilters?.();
+    if (setFolderFilter("all")) onClearFilters?.();
 }
 
 const results = $derived(retired ? [] : searchItems(workflow.records, {
@@ -60,7 +59,7 @@ let pendingDelete = $state<Secret | null>(null);
 let deleteTrigger: HTMLButtonElement | null = null;
 const uid = $props.id();
 
-const navigationId = `${uid}-navigation`;
+
 async function cancelDelete() {
     const trigger = deleteTrigger;
     pendingDelete = null;
@@ -90,11 +89,16 @@ export function hasUnsavedChanges() { return workflow.dirty || workflow.busy || 
 export function folders() { return folderChoices; }
 export function folderFilter() { return workflow.folderFilter; }
 export function setFolderFilter(id: string) {
-    if (id !== workflow.folderFilter) workflow.setFolderFilter(id);
+    if (id === workflow.folderFilter) return true;
+    if (!workflow.canEdit) return false;
+    if (folderControls?.dirty() && !window.confirm("Discard unsaved changes?")) return false;
+    folderControls?.retire();
+    workflow.setFolderFilter(id);
+    return true;
 }
 export function retire() {
     retired = true;
-    clearFilters();
+    onClearFilters?.();
     pendingDelete = null;
     deleteTrigger = null;
     folderControls?.retire();
@@ -138,11 +142,14 @@ function navigate(action: () => void) {
                     {/snippet}
                 </FormField>
             </div>
-            <fieldset class="mb-4 flex min-w-0 flex-wrap items-end gap-3 [&>div]:min-w-0 [&>div]:max-w-full lg:hidden" disabled={workflow.loading || !!workflow.loadError}>
-                <legend class="text-sm font-medium">Filters</legend>
+            <details class="mb-4 rounded-lg border px-3 lg:hidden">
+                <summary class="cursor-pointer py-3 text-sm font-medium">Filters and sort{#if workflow.folderFilter !== "all" || itemType !== "all" || favoritesOnly} · Filters active{/if}</summary>
+                <fieldset aria-label="Filters and sort" class="flex min-w-0 flex-wrap items-end gap-3 pb-3 [&>div]:min-w-0 [&>div]:max-w-full" disabled={workflow.loading || !!workflow.loadError}>
                 <FormField id={`${searchId}-folder`} label="Folder">
                     {#snippet children(control)}
-                        <Select {...control} class="max-w-full" value={workflow.folderFilter} onchange={(e) => setFolderFilter(e.currentTarget.value)}>
+                        <Select {...control} class="max-w-full" value={workflow.folderFilter} onchange={(e) => {
+                                                    if (!setFolderFilter(e.currentTarget.value)) e.currentTarget.value = workflow.folderFilter;
+                                                }}>
                             <option value="all">All folders</option>
                             <option value="unfiled">Unfiled</option>
                             {#each folderChoices as folder (folder.id)}
@@ -160,8 +167,8 @@ function navigate(action: () => void) {
                         </Select>
                     {/snippet}
                 </FormField>
-                <label class="flex items-center gap-2 text-sm text-foreground" for="favorites-only">
-                    <Checkbox id="favorites-only" checked={favoritesOnly} onCheckedChange={(checked) => onFavoritesOnlyChange?.(checked === true)} /> Favorites only
+                <label class="flex items-center gap-2 text-sm text-foreground" for={`${searchId}-favorites`}>
+                    <Checkbox id={`${searchId}-favorites`} checked={favoritesOnly} onCheckedChange={(checked) => onFavoritesOnlyChange?.(checked === true)} /> Favorites only
                 </label>
                 <FormField id={`${searchId}-sort`} label="Sort items">
                     {#snippet children(control)}
@@ -174,8 +181,11 @@ function navigate(action: () => void) {
                         </Select>
                     {/snippet}
                 </FormField>
-                <Button variant="secondary" size="md" type="button" onclick={clearFilters}>Clear filters</Button>
-            </fieldset>
+                {#if results.length > 0}
+                    <Button variant="secondary" size="md" type="button" onclick={clearFilters}>Clear filters</Button>
+                {/if}
+                </fieldset>
+            </details>
         {/if}
         {#if workflow.refreshing}
             <p role="status">Refreshing items…</p>
@@ -199,22 +209,26 @@ function navigate(action: () => void) {
                     <p class="text-foreground">Move {pendingDelete.name} to Trash? You can restore it later.</p>
                     <div class="flex gap-2 justify-end">
                         <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={cancelDelete}>Cancel</Button>
-                        <Button variant="primary" size="md" type="button" disabled={!workflow.canEdit} onclick={async () => { const value = pendingDelete; pendingDelete = null; deleteTrigger = null; if (value) await workflow.delete(value); document.getElementById(navigationId)?.focus(); }}>Confirm delete</Button>
+                        <Button variant="primary" size="md" type="button" disabled={!workflow.canEdit} onclick={async () => { const value = pendingDelete; pendingDelete = null; deleteTrigger = null; if (value) await workflow.delete(value); await tick(); document.getElementById(`${searchId}-text`)?.focus(); }}>Confirm delete</Button>
                     </div>
                 </Dialog>
             {/if}
             {#if results.length === 0}
-                <p class="mb-0" role="status">{!workflow.hasItems ? "No items yet." : searchText.trim() || itemType !== "all" || favoritesOnly ? "No items match. Clear filters to show all items." : "No items in this folder view."}</p>
+                <div class="flex flex-col items-center rounded-2xl border border-dashed bg-card px-6 py-10 text-center">
+                                <p class="mb-0 text-sm text-muted-foreground" role="status">{!workflow.hasItems ? "No items yet." : searchText.trim() || itemType !== "all" || favoritesOnly ? "No items match. Clear filters to show all items." : "No items in this folder view."}</p>
                 {#if !workflow.hasItems}
                     <div class="mt-3 flex flex-wrap gap-2">
                         <a class={buttonVariants({ variant: "default", size: "md" })} href={resolve("/vault/new?kind=login")}>New login</a>
                     </div>
+                {:else}
+                    <Button variant="secondary" size="md" class="mt-4" type="button" onclick={clearFilters}>Clear filters</Button>
                 {/if}
+                </div>
             {:else}
                 <p aria-live="polite" aria-atomic="true">{results.length} {results.length === 1 ? "item" : "items"} found.</p>
                 <ul aria-label="Items" class="@container flex list-none flex-col gap-2 p-0">
                     {#each results as value (value.id)}
-                        <li class="flex items-center justify-between gap-4 rounded-md border border-border bg-muted/40 px-3 py-2 @max-[15rem]:flex-col @max-[15rem]:items-stretch @max-[15rem]:gap-1">
+                        <li class="flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3 shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 @max-[15rem]:flex-col @max-[15rem]:items-stretch @max-[15rem]:gap-1">
                             <div class="min-w-0 flex-1">
                                 <Button variant="ghost" size="md" class="h-auto min-h-9 w-full justify-start whitespace-normal px-0 text-left font-medium" type="button" disabled={!workflow.canEdit} onclick={(event) => navigate(() => { detailTrigger = event.currentTarget; workflow.open(value.id); })}>
                                     <span class="min-w-0 wrap-anywhere">{#if value.favorite}<span aria-hidden="true">★ </span>{/if}{value.name}</span>
@@ -225,10 +239,10 @@ function navigate(action: () => void) {
                                 {/each}
                             </div>
                             <div class="flex shrink-0 items-center gap-1 @max-[15rem]:justify-end">
-                                    <Button variant="ghost" size="sm" class="p-1.5 text-muted-foreground hover:text-foreground hover:bg-accent rounded" type="button" disabled={!workflow.canEdit} aria-label="Edit" onclick={() => navigate(() => goto(resolve(`/vault/edit/${value.id}`)))}>
+                                    <Button variant="ghost" size="sm" class="p-1.5 text-muted-foreground hover:text-foreground hover:bg-accent rounded" type="button" disabled={!workflow.canEdit} aria-label={`Edit: ${value.name}`} onclick={() => navigate(() => goto(resolve(`/vault/edit/${value.id}`)))}>
                                         <Pencil class="w-4 h-4" />
                                     </Button>
-                                    <Button variant="ghost" size="sm" class="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded" type="button" disabled={!workflow.canEdit} aria-label="Delete" onclick={(event) => navigate(() => { workflow.open(null); deleteTrigger = event.currentTarget; pendingDelete = value; })}>
+                                    <Button variant="ghost" size="sm" class="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded" type="button" disabled={!workflow.canEdit} aria-label={`Move to Trash: ${value.name}`} onclick={(event) => navigate(() => { workflow.open(null); deleteTrigger = event.currentTarget; pendingDelete = value; })}>
                                         <Trash2 class="w-4 h-4" />
                                     </Button>
                             </div>

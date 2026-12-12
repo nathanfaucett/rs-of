@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Alert, Button, buttonVariants, Card, FormField, Page, PageHeader } from "@ofsdk/ui";
+import { Alert, Button, buttonVariants, Card, Page, PageHeader } from "@ofsdk/ui";
 
 import { onMount } from "svelte";
 import { goto } from "$app/navigation";
@@ -30,7 +30,7 @@ onMount(() => {
 
 <div class="flex min-h-screen items-center justify-center p-6 bg-background">
   <Page width="narrow">
-    <PageHeader title="Password Manager" description="Sign in to access your vaults across devices." />
+    <PageHeader title="Sign in to sync" description="Sign in to your Sync Server to upload or restore encrypted vault history. You do not need an account to use local vaults." />
     <Card>
       <div class="flex flex-col gap-4">
         {#if application.error}
@@ -45,16 +45,16 @@ onMount(() => {
         {:else if application.logoutError}
           <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/")}>Return to the vault selector to retry sign-out</a>
         {:else}
-          <FormField id="login" label="Sign in with your identity provider">
-            <div class="flex flex-col gap-3">
-              <Button variant="primary" size="md" class="w-full" type="button" disabled={busy} onclick={handleLogin}>
-                {busy ? "Redirecting…" : "Sign in with IdP"}
-              </Button>
-              <p class="text-sm text-muted-foreground text-center">
-                You will be redirected to your identity provider to authenticate.
-              </p>
-            </div>
-          </FormField>
+          <p class="text-sm text-muted-foreground">Use your server account on the next screen. You still need your vault master password to unlock any restored vault.</p>
+          <p class="text-sm text-muted-foreground">Signing in sets this browser profile to use server sync, not direct device sync. Signing out stops sync but does not change that choice.</p>
+          <div>
+            <Button variant="primary" size="md" class="w-full" type="button" disabled={busy} onclick={handleLogin}>
+              {busy ? "Redirecting…" : "Sign in with IdP"}
+            </Button>
+          </div>
+        {/if}
+        {#if !application.logoutError}
+          <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/")}>Continue with local vaults</a>
         {/if}
       </div>
     </Card>

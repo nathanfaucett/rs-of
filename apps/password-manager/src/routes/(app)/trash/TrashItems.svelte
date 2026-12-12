@@ -37,7 +37,7 @@
 	}
 </script>
 
-<div class="w-full min-w-0 max-w-3xl">
+<div class="w-full min-w-0 ">
 	<Card>
 		<header class="mb-4 flex flex-wrap items-start justify-between gap-3">
 			<div>

@@ -31,14 +31,15 @@ function websiteHref(value: string): string | undefined {
 
 <Card title="Item details" description="Use Edit to change item fields.">
     <div class="flex min-w-0 flex-col gap-4 wrap-anywhere">
-        <h2 tabindex="-1" {@attach (element) => { element.focus(); }}>{record.name}</h2>
+        <h2 class="text-xl font-semibold tracking-tight" tabindex="-1" {@attach (element) => { element.focus(); }}>{record.name}</h2>
         <div class="flex flex-wrap gap-2">
             <Button variant="primary" size="md" type="button" disabled={!canEdit} onclick={onedit}>Edit</Button>
             <Button variant="secondary" size="md" type="button" disabled={!canEdit} onclick={onclose}>Close details</Button>
         </div>
         {@render folderAssignment()}
-        <p>Type: {record.kind}</p>
-        <p>Favorite: {record.favorite ? "Yes" : "No"}</p>
+        <p class="mb-0 border-t pt-3 text-sm text-muted-foreground">
+            {record.kind === "login" ? "Login" : "Secure note"} · {record.favorite ? "Favorite" : "Not a favorite"}
+        </p>
         {#if record.kind === "login"}
             <ProtectedValue label="Username" value={record.username} protected={false} />
             <ProtectedValue label="Password" value={record.secret} />
@@ -55,8 +56,6 @@ function websiteHref(value: string): string | undefined {
                 </ProtectedValue>
                 <p>Match rule: {uri.match ?? "Default (inherited)"}</p>
             {:else}<p>No websites.</p>{/each}
-        {:else if record.kind === "secureNote"}
-            <p>Secure Note: private plain text.</p>
         {/if}
         <ProtectedValue label="Notes" value={record.notes} protected={record.kind === "secureNote"} />
         <h3>Custom fields</h3>

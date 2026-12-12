@@ -1,13 +1,14 @@
 <script lang="ts">
 import { onMount } from "svelte";
-import { goto } from "$app/navigation";
+import { afterNavigate, goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { LayoutProps } from "./$types";
 import NavSidebar from "./layout/NavSidebar.svelte";
 
-type NavigationView = "vault" | "settings" | "trash";
+let main: HTMLElement;
+afterNavigate(() => main?.scrollTo(0, 0));
 
 let { children }: LayoutProps = $props();
 let vaultData = $derived(vaultStateModule.vaultData);
@@ -22,8 +23,8 @@ onMount(() => {
 
 // Redirect to root if vault is locked and accessing protected route
 $effect(() => {
-    const isProtected = page.url.pathname.startsWith("/vault") ||
-        page.url.pathname.startsWith("/trash");
+    const isProtected = page.route.id?.startsWith("/(app)/vault") ||
+        page.route.id === "/(app)/trash";
     if (!isProtected) return;
     // Don't redirect while loading - wait for vault to initialize
     if (vaultStatus === "loading") return;
@@ -36,16 +37,13 @@ $effect(() => {
     }
 });</script>
 
-<div class="flex min-h-screen flex-col bg-background lg:flex-row">
-    <NavSidebar onNavigate={(view: NavigationView) => void goto(resolve(`/${view}`))} />
-
-    <main class="flex-1 min-h-0 min-w-0 flex flex-col">
-        <div class="flex-1 flex flex-col min-h-0">
-            <div class="flex-1 min-h-0 overflow-auto flex">
-                <div class="flex-1 min-h-0 overflow-auto">
-                    {@render children()}
-                </div>
+<a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-card focus:p-3">Skip to content</a>
+<div class="flex h-full min-h-0 flex-col lg:flex-row">
+    <NavSidebar>
+        <main id="main-content" bind:this={main} tabindex="-1" class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
+            <div class="mx-auto w-full max-w-5xl min-w-0">
+                {@render children()}
             </div>
-        </div>
-    </main>
+        </main>
+    </NavSidebar>
 </div>

@@ -24,9 +24,9 @@ $effect(() => {
 
 <svelte:head><title>Items | Password Manager</title></svelte:head>
 
-<div class="p-3 pt-16 sm:px-6 lg:pt-6">
+<div class="min-w-0">
 	{#if vaultData}
-		<div class="mx-auto flex w-full max-w-[1400px] flex-col gap-4 lg:flex-row lg:gap-6">
+		<div class="mx-auto flex w-full flex-col gap-4 lg:flex-row lg:gap-6">
 			<div class="min-w-0 lg:w-64 lg:shrink-0">
 				<FilterSidebar
 					folders={itemEditor?.folders() ?? []}

@@ -74,7 +74,7 @@ async function handleSave() {
         {@const editor = workflow.editor}
         {@const draft = editor.draft}
         <Card>
-            <form class="flex flex-col gap-4" onsubmit={(event) => { event.preventDefault(); void handleSave(); }}>
+            <form class="flex flex-col gap-6" onsubmit={(event) => { event.preventDefault(); void handleSave(); }}>
                 <FormField id="name" label="Name" required>
                     {#snippet children(control)}
                         <Input {...control} {@attach (element) => element?.focus()} bind:value={draft.name} autocomplete="off" disabled={!workflow.canEdit} />
@@ -143,10 +143,18 @@ async function handleSave() {
                         </FormField>
                         <FormField id={`field-type-${i}`} label={`Field type ${i + 1}`}>
                             {#snippet children(control)}
-                                <Select {...control} bind:value={() => field.type, (type) => {
-                                    if (field.type === "hidden" && type !== "hidden") field.value = "";
-                                    field.type = type;
-                                }}>
+                                <Select {...control} value={field.type} onchange={(event) => {
+                                                                    const type = event.currentTarget.value;
+                                                                    if (type !== "text" && type !== "hidden" && type !== "boolean") return;
+                                                                    if (field.type === "hidden" && type !== "hidden") {
+                                                                        if (field.value && !window.confirm("Changing this field type clears its value from this draft. Continue?")) {
+                                                                            event.currentTarget.value = field.type;
+                                                                            return;
+                                                                        }
+                                                                        field.value = "";
+                                                                    }
+                                                                    field.type = type;
+                                                                }}>
                                     <option value="text">Text</option>
                                     <option value="hidden">Hidden</option>
                                     <option value="boolean">Boolean</option>
@@ -181,8 +189,12 @@ async function handleSave() {
             </fieldset>
             <FormField id="notes" label="Notes">
                 {#snippet children(control)}
-                    <Textarea {...control} bind:value={draft.notes} rows={3} disabled={!workflow.canEdit}
-                        autocomplete="off" spellcheck="false" autocapitalize="off"></Textarea>
+                    {#if draft.kind === "secureNote" && editor.record}
+                        <PasswordInput {...control} label="Notes" bind:value={draft.notes} rows={3} disabled={!workflow.canEdit} />
+                    {:else}
+                        <Textarea {...control} bind:value={draft.notes} rows={3} disabled={!workflow.canEdit}
+                            autocomplete="off" spellcheck="false" autocapitalize="off"></Textarea>
+                    {/if}
                 {/snippet}
             </FormField>
             <label class="flex items-center gap-2 text-sm text-foreground" for="favorite">
@@ -195,12 +207,12 @@ async function handleSave() {
             {#if workflow.notice}
                 <Alert tone="success">{workflow.notice}</Alert>
             {/if}
-            <div class="flex gap-2">
-                <Button variant="primary" size="md" type="submit" disabled={!workflow.canEdit || workflow.busy}>
-                    {workflow.busy ? "Saving..." : (editor.record ? "Save changes" : "Create item")}
-                </Button>
+            <div class="flex flex-wrap justify-end gap-2 border-t pt-4">
                 <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={onExit}>
                     Cancel
+                </Button>
+                <Button variant="primary" size="md" type="submit" disabled={!workflow.canEdit || workflow.busy}>
+                    {workflow.busy ? "Saving…" : (editor.record ? "Save changes" : "Create item")}
                 </Button>
             </div>
             </form>

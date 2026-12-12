@@ -409,7 +409,7 @@ async function warmLoginEditor(page: Page, loginName: string) {
 async function moveItemToTrash(page: Page, itemName: string) {
   const item = page.getByRole("button", { name: itemName, exact: true });
   const row = page.getByRole("listitem").filter({ has: item });
-  await row.getByRole("button", { name: "Delete", exact: true }).click();
+  await row.getByRole("button", { name: `Move to Trash: ${itemName}`, exact: true }).click();
   await page.getByRole("button", { name: "Confirm delete", exact: true }).click();
   await expect(page.getByRole("button", { name: itemName, exact: true })).toHaveCount(0);
 }
@@ -437,7 +437,7 @@ async function verifyMergedVault(
   await unlockExistingVault(page, masterPassword);
   await expect(page.getByRole("button", { name: noteName, exact: true })).toHaveCount(0);
   await verifyLoginPassword(page, loginName, loginPassword);
-  await page.getByRole("button", { name: "Trash", exact: true }).click();
+  await page.getByRole("link", { name: "Trash", exact: true }).click();
   await expect(page.getByRole("listitem").filter({ hasText: noteName })).toBeVisible();
 }
 
