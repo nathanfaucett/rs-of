@@ -141,8 +141,8 @@ jobs:
       - name: Show toolchain versions
         run: rustc --version && cargo --version && node --version && pnpm --version
 
-      - name: Test feature combinations
-        run: just crap-summary
+      - name: Run workspace and feature-set tests
+        run: just test
 
   typescript:
     name: TypeScript and Biome
@@ -224,6 +224,7 @@ jobs:
 
       - name: Verify canonical contracts and generated SDKs
         run: |
+          pnpm sdk:build
           pnpm openapi:export
           pnpm openapi
           pnpm sdk:build
