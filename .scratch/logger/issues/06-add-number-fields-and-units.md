@@ -16,17 +16,22 @@
 
 ## Acceptance checks
 
-- [ ] Number fields enforce integer or decimal input and configured limits, steps, required state, and defaults through the dynamic Entry form.
-- [ ] A fixed unit such as kids is displayed and retained with the Entry value.
-- [ ] A user can record Walk distance in kilometers or miles and duration in minutes or hours through selectable unit options.
-- [ ] Changing a selected unit never recalculates the entered amount.
-- [ ] Numeric validation applies to the entered amount and does not infer cross-unit conversion.
-- [ ] Amounts and unit identities survive Entry edit, offline reload, synchronization, and clean restore when those capabilities are present.
-- [ ] Walks supports its numeric and text workflow, and Kid Counts supports a required integer count with optional text; image fields compose with Walks when image support is present.
-- [ ] Public-UI and domain validation tests cover invalid numbers, boundaries, fixed/selectable units, and no-conversion behavior; check, lint, and build pass.
+- [x] Number fields enforce integer or decimal input and configured limits, steps, required state, and defaults through the dynamic Entry form.
+- [x] A fixed unit such as kids is displayed and retained with the Entry value.
+- [x] A user can record Walk distance in kilometers or miles and duration in minutes or hours through selectable unit options.
+- [x] Changing a selected unit never recalculates the entered amount.
+- [x] Numeric validation applies to the entered amount and does not infer cross-unit conversion.
+- [x] Amounts and unit identities survive Entry edit, offline reload, synchronization, and clean restore when those capabilities are present.
+- [x] Walks supports its numeric and text workflow, and Kid Counts supports a required integer count with optional text; image fields compose with Walks when image support is present.
+- [x] Public-UI and domain validation tests cover invalid numbers, boundaries, fixed/selectable units, and no-conversion behavior; check, lint, and build pass.
 
 ## Evidence and qualification limits
 
 Units are labels and stable value identities, not a conversion system. Final Template acceptance, including all optional Walks images and synchronization interactions, is completed in ticket 12.
 
 ## Comments
+
+- Work status: resolved on `logger`. Number fields with fixed and selectable units are in `domain/fields.ts`; changing a unit leaves the amount unchanged and units survive create/edit/reload. Covered by `domain/fields.test.ts` (part of the 52/52 domain suite).
+
+- Current work status: resolved on `logger`.
+- Production Chromium and real-Node Chromium cover integer/decimal validation, configured limits, steps, boundaries, defaults, fixed and selectable units, no conversion, edit/reload, and signed-in clean restore.

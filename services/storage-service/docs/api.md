@@ -8,6 +8,8 @@ The Storage namespace is `(verified User subject, verified Application)`. OAuth 
 
 Database and filesystem identities are stable and kind-specific. Display names are optional and non-unique. Unknown, deleted, wrong-kind, and wrong-namespace Resources do not grant access.
 
+Filesystem ensure-by-name requires write access and a non-empty exact name. It creates a Resource only if there is no live match in the verified namespace. One match returns its existing ID. Multiple matches are a conflict. Matching is case-sensitive and does not trim the name. Concurrent ensures on the same Storage runtime share its catalog mutation lock. This does not enforce name uniqueness for ordinary creation or across Nodes.
+
 Resource deletion creates a Tombstone and removes local runtime/catalog availability. It does not guarantee immediate removal of every physical or offline copy. Deselection is a separate desired-replication operation. Full/Passthrough Residency is local filesystem policy, not Selection, Resource ownership, or proof of content availability.
 
 ## Explicit database creation

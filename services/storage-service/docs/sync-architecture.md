@@ -18,6 +18,12 @@ Policy invalidation fences both directions. Execution checks protect later reads
 
 The Device API does not manage Resource Selection. Storage owns SQL, KV, and filesystem Selection and checks the exact User/Application/Resource-kind/Resource-ID tuple plus Management and Device policy. The current Device contract does not define native Resource placement. Management authorization does not grant Resource access, and Device approval does not select a Resource.
 
+### WebSocket File System synchronization
+
+The browser File System binding reuses the existing `offs` framed exchanges. The User token must permit read and write in `storage:filesystems`. Storage binds each socket to the exact live File System Resource in the verified User/Application namespace and checks access during the exchange. KV snapshots exchange metadata; separate revision-bound read-only sessions transfer file bytes. Storage acknowledges metadata and uploads after publication. The browser acknowledges downloads after local publication. See the [Storage OpenAPI contract](../../../openapi/storage.json).
+
+This is not the remote file operation socket and does not require Device Selection. Logger's real-Node Chromium checks cover clean restore, offline additions, and a photo corpus larger than 100 MiB. They do not qualify native File System replication, background delivery, or other browsers.
+
 ### WebSocket SQL synchronization
 
 The `sync` feature mounts a binary WebSocket route for Storage SQL synchronization. Its v1 framing carries a Hello/Attach handshake and opaque SQL v7 messages with Postcard encoding and CRC32 integrity checks.
@@ -45,6 +51,14 @@ Use `ResolvePublication` (15) with the same attach fields and tuple to stop an u
 Publication and cancellation receipts are Resource-local opaque SQL storage, not SQL tables exposed to queries or data exported by history sync. They persist with the physical copy and are not pruned. Receipt lookup and resolution can reopen a cold Replica without registering it. Resolution does not change SQL history. Existing publication receipts and wire tags are unchanged, and no migration is needed. Update Storage to use resolution; clients do not fall back to receipt lookup or ordinary sync.
 
 The generated Rust Storage API client contains the HTTP APIs and models. TypeScript packages contain a raw WebSocket session and SQL owner adapter code. Their presence does not qualify every browser application flow.
+
+### WebSocket filesystem synchronization
+
+A connection exchanges metadata or transfers one revision at one path with the exact filesystem Replica in the verified User/Application namespace. All three modes require a User access token with both `read` and `write` for audience and resource `storage:filesystems`. Storage rechecks authorization and Replica availability during the exchange. It uses cached service credentials for rechecks and does not use Device approval, Selection, or provider claims to grant access.
+
+The binary messages are the existing `offs` ordered frames. Each frame is limited to 1 MiB. Admission has a 15-second deadline and the exchange has a 120-second deadline; an owner mutation that already passed admission can finish. Storage sends a binary `0` byte after metadata import or upload publication. Upload can acknowledge immediately if the expected revision is already local. Downloads complete only after the client sends binary `0` after publishing the revision. Neither upgrade nor file-session close alone confirms publication. Failed or unacknowledged exchanges do not report success.
+
+No migration is needed: this adapter uses the existing filesystem catalog, persistence, and owner protocols. Use the [Storage OpenAPI document](../../../openapi/storage.json) for the upgrade and ensure contracts.
 
 ## Target boundaries
 

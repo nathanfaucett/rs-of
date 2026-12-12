@@ -150,10 +150,15 @@ impl ContentStore for NativeContent {
     ) -> BoxFuture<'_, Result<Bytes, Error>> {
         Box::pin(async move {
             let mut file = File::open(self.path(file_id, revision)?).map_err(read_error)?;
-            file.seek(SeekFrom::Start(offset))?;
-            let mut chunk = vec![0; length as usize];
-            let read = file.read(&mut chunk)?;
-            chunk.truncate(read);
+            if let Err(error) = file.seek(SeekFrom::Start(offset)) {
+                // Some offsets beyond EOF cannot be represented by the native seek.
+                if error.kind() == io::ErrorKind::InvalidInput && offset >= file.metadata()?.len() {
+                    return Ok(Bytes::new());
+                }
+                return Err(error.into());
+            }
+            let mut chunk = Vec::new();
+            file.take(u64::from(length)).read_to_end(&mut chunk)?;
             Ok(Bytes::from(chunk))
         })
     }

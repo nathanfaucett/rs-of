@@ -113,6 +113,11 @@ jobs:
           VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/password-manager
         run: pnpm --filter @ofsdk/password-manager build
 
+      - name: Build logger
+        env:
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/logger
+        run: pnpm --filter @ofsdk/logger build
+
       - name: Build password manager extension
         run: pnpm --filter @ofsdk/password-manager build:chrome-extension
 

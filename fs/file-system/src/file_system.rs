@@ -229,6 +229,16 @@ where
         self.access().await?.entry(path).await
     }
 
+    /// Checks whether the current file revision's content is stored locally without reading it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid or missing path, a directory, or a storage failure.
+    pub async fn has_content(&self, path: &str) -> Result<bool, Error> {
+        let (_, stored) = self.access().await?.content_entry(path).await?;
+        Ok(stored)
+    }
+
     /// Returns the locally retained content length without fetching remote content.
     ///
     /// # Errors
@@ -380,10 +390,6 @@ where
     pub async fn revision(&self, path: &str) -> Result<Uuid, Error> {
         self.access().await?.revision(path).await
     }
-
-    pub(crate) async fn content(&self, file_id: Uuid, revision: Uuid) -> Result<Vec<u8>, Error> {
-        self.access().await?.content(file_id, revision).await
-    }
 }
 
 pub(crate) struct FileSystemAccess<'a, PeerId>
@@ -477,6 +483,19 @@ where
             .ok_or(Error::NotFound)
     }
 
+    pub(crate) async fn content_entry(&self, path: &str) -> Result<(Entry<PeerId>, bool), Error> {
+        let _execution = self.owner.execution.lock().await;
+        let entry = self.entry(path).await?;
+        if entry.meta.kind == FileKind::Directory {
+            return Err(Error::IsDirectory);
+        }
+        let stored = self
+            .content_store()
+            .has(entry.meta.file_id, entry.meta.revision)
+            .await?;
+        Ok((entry, stored))
+    }
+
     pub async fn local_content_len(&self, path: &str) -> Result<u64, Error> {
         let _execution = self.owner.execution.lock().await;
         let entry = self.entry(path).await?;
@@ -499,22 +518,31 @@ where
             .await
     }
 
-    pub async fn stream(&self, path: &str, chunk_size: usize) -> Result<ReadStream, Error> {
-        self.stream_revision(path, None, chunk_size, false).await
-    }
-
-    pub(crate) async fn stream_revision(
+    pub(crate) async fn read_range(
         &self,
         path: &str,
-        expected_revision: Option<Uuid>,
-        chunk_size: usize,
-        admitted: bool,
-    ) -> Result<ReadStream, Error> {
-        let _execution = self.owner.execution.lock().await;
-        let entry = self.entry(path).await?;
-        if expected_revision.is_some_and(|revision| entry.meta.revision != revision) {
+        revision: Uuid,
+        offset: u64,
+        length: u32,
+    ) -> Result<Bytes, Error> {
+        let entry = {
+            let _execution = self.owner.execution.lock().await;
+            self.entry(path).await?
+        };
+        if entry.meta.revision != revision {
             return Err(Error::StaleRevision);
         }
+        if entry.meta.kind == FileKind::Directory {
+            return Err(Error::IsDirectory);
+        }
+        self.content_store()
+            .read_range(entry.meta.file_id, revision, offset, length)
+            .await
+    }
+
+    pub async fn stream(&self, path: &str, chunk_size: usize) -> Result<ReadStream, Error> {
+        let _execution = self.owner.execution.lock().await;
+        let entry = self.entry(path).await?;
         if entry.meta.kind == FileKind::Directory {
             return Err(Error::IsDirectory);
         }
@@ -524,7 +552,6 @@ where
             entry.meta.revision,
             chunk_size,
             Arc::clone(&self.owner),
-            admitted,
         )
     }
 
@@ -889,13 +916,6 @@ where
             .await?
             .map(|meta| meta.revision)
             .ok_or(Error::NotFound)
-    }
-
-    pub(crate) async fn content(&self, file_id: Uuid, revision: Uuid) -> Result<Vec<u8>, Error> {
-        if !self.has_revision(file_id, revision).await? {
-            return Err(Error::ContentUnavailable);
-        }
-        self.content_store().read(file_id, revision).await
     }
 
     pub(crate) async fn store_content<S>(

@@ -45,20 +45,24 @@ pub async fn serve(
     root: PathBuf,
     ui_origin: String,
     public_origin: String,
-    pm_origin: String,
+    app_origins: Vec<String>,
     port: u16,
     shutdown: CancellationToken,
 ) -> io::Result<()> {
     let url = Url::parse(&public_origin).map_err(io::Error::other)?;
     server_common::setup_origin(&public_origin)?;
     server_common::setup_origin(&ui_origin)?;
-    server_common::setup_origin(&pm_origin)?;
+    for app_origin in &app_origins {
+        server_common::setup_origin(app_origin)?;
+    }
     if url.scheme() != "https"
         || !url
             .host_str()
             .is_some_and(|host| host.ends_with(".localhost"))
         || !ui_origin.starts_with("https://")
-        || !pm_origin.starts_with("https://")
+        || app_origins
+            .iter()
+            .any(|origin| !origin.starts_with("https://"))
     {
         return Err(io::Error::other("setup requires local Portless HTTPS"));
     }
@@ -116,7 +120,7 @@ pub async fn serve(
         let result = async {
             let database = open_database(&root).await?;
             let store = SetupStore::open(&database).await?;
-            let node = NodeSetup::open(&root, &ui_origin, &pm_origin, &public_origin, store.clone(), shutdown.clone())?;
+            let node = NodeSetup::open(&root, &ui_origin, &app_origins, &public_origin, store.clone(), shutdown.clone())?;
             let mut selection = node.choice();
             published.send_replace(Some(node.router(Router::new())));
             let choice = tokio::select! {
@@ -140,7 +144,7 @@ pub async fn serve(
                     }
                     jobs.spawn(create.run(NodeRuntime {
                         replica_storage: device_config.replica_storage,
-                        root: root.clone(), base: public_origin, ui: ui_origin, pm: pm_origin, client, database,
+                        root: root.clone(), base: public_origin, ui: ui_origin, apps: app_origins, client, database,
                     }, commands, shutdown.clone()));
                 }
                 Choice::Join => {

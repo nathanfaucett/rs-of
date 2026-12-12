@@ -1,0 +1,21 @@
+{
+  "extends": "//",
+  "assist": {
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
+  "html": {
+    "experimentalFullSupportEnabled": true
+  },
+  "javascript": {
+    "experimentalEmbeddedSnippetsEnabled": true
+  }
+}

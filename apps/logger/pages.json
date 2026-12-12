@@ -1,0 +1,8 @@
+{
+  "title": "Logger",
+  "summary": "Offline-first personal logging with optional synchronization.",
+  "web": {
+    "build": "build",
+    "path": "logger"
+  }
+}

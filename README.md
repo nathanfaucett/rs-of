@@ -53,6 +53,8 @@ Open the [main app](https://of.localhost:1355). To select **Start a new Installa
 
 The [Password Manager](https://password-manager.localhost:1355) can use local vaults immediately. For sign-in it reads the selected IdP and Storage from the [Node setup descriptor](openapi/node.json) after setup completes.
 
+[Logger](apps/logger/README.md) records personal Logs offline. After sign-in it can synchronize records and image files through Storage.
+
 Restart with the same data root and public URLs to continue setup or use a completed Installation. The default root is `.data`. The server rejects previous split-database and seeded roots without modifying them. See [local setup and recovery](services/unified-server/README.md).
 
 ## Repository map
@@ -64,7 +66,7 @@ Restart with the same data root and public URLs to continue setup or use a compl
 | `fs/`       | Offline-first filesystem                                                          |
 | `net/`      | Iroh endpoint, pairing, mesh, and byte-stream support                             |
 | `packages/` | TypeScript clients and browser wrappers                                           |
-| `apps/`     | Main application and the small password-manager reference application             |
+| `apps/`     | Main application, Password Manager reference application, and Logger              |
 | `openapi/`  | Generated HTTP contracts                                                          |
 | `scripts/`  | Cross-package and cross-crate tooling only                                        |
 

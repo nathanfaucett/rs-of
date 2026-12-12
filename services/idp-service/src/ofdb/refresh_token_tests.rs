@@ -1,8 +1,9 @@
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
+use std::thread;
 
-use of_model::id::Id;
 use crate::ofdb::up;
-use ofdb_sql::Database;
+use of_model::id::Id;
+use ofdb_sql::{Database, SharedHost};
 
 use crate::repo::{OAuth2RefreshToken, OAuth2RefreshTokenRepo};
 
@@ -19,6 +20,42 @@ fn token(value: &str, client_id: Id, user_id: Id) -> OAuth2RefreshToken {
         authorization_details: None,
         expires_at: 200,
         created_at: 100,
+    }
+}
+
+#[tokio::test]
+async fn concurrent_independent_token_issuances_both_succeed() {
+    let path = std::env::temp_dir().join(format!("of-refresh-{}.redb", Id::now_v7()));
+    let host = SharedHost::create(&path).expect("open temporary control host");
+    let database = Database::open_shared(&host, "control").expect("open control database");
+    up(&database.client()).await.expect("initialize IdP schema");
+    let repo = DbOAuth2RefreshTokenRepo::new(database.client());
+    let client = Id::now_v7();
+    let user = Id::now_v7();
+    let barrier = Barrier::new(8);
+    let results = thread::scope(|scope| {
+        core::array::from_fn::<_, 8, _>(|index| index)
+            .map(|resource| {
+                let (barrier, repo) = (&barrier, &repo);
+                scope.spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .build()
+                        .expect("start token endpoint runtime");
+                    barrier.wait();
+                    runtime.block_on(repo.issue_refresh_token(
+                        token(&format!("exchange-{resource}"), client, user),
+                        None,
+                    ))
+                })
+            })
+            .map(|request| request.join().expect("token endpoint did not panic"))
+    });
+    drop(repo);
+    drop(database);
+    drop(host);
+    std::fs::remove_file(path).expect("remove temporary database");
+    for result in results {
+        result.expect("persist independent token");
     }
 }
 
@@ -150,59 +187,59 @@ async fn refresh_rotation_and_revocation_survive_database_reopen() {
     let path = std::env::temp_dir().join(format!("of-refresh-{}.redb", Id::now_v7()));
     let client = Id::now_v7();
     let user = Id::now_v7();
-    {
-        let engine = Arc::new(Database::open(&path).expect("open temporary database"));
-        up(&engine.client()).await.expect("initialize IdP schema");
-        let repo = DbOAuth2RefreshTokenRepo::new(engine.client());
-        repo.issue_refresh_token(token("old", client, user), None)
+    let engine = Arc::new(Database::open(&path).expect("open temporary database"));
+    up(&engine.client()).await.expect("initialize IdP schema");
+    let repo = DbOAuth2RefreshTokenRepo::new(engine.client());
+    repo.issue_refresh_token(token("old", client, user), None)
+        .await
+        .expect("persist original");
+    repo.issue_refresh_token(token("replacement", client, user), Some("old"))
+        .await
+        .expect("persist rotation");
+    repo.issue_refresh_token(token("revoked", client, user), None)
+        .await
+        .expect("persist revocable token");
+    repo.revoke_refresh_token("revoked", client, 100)
+        .await
+        .expect("persist revocation");
+    drop(repo);
+    drop(engine);
+    let engine = Arc::new(Database::open(&path).expect("reopen database"));
+    let repo = DbOAuth2RefreshTokenRepo::new(engine.client());
+    assert!(
+        repo.issue_refresh_token(token("reuse", client, user), Some("old"))
             .await
-            .expect("persist original");
-        repo.issue_refresh_token(token("replacement", client, user), Some("old"))
+            .is_err()
+    );
+    assert!(
+        repo.issue_refresh_token(token("revoked-child", client, user), Some("revoked"))
             .await
-            .expect("persist rotation");
-        repo.issue_refresh_token(token("revoked", client, user), None)
-            .await
-            .expect("persist revocable token");
-        repo.revoke_refresh_token("revoked", client, 100)
-            .await
-            .expect("persist revocation");
-    }
-    {
-        let engine = Arc::new(Database::open(&path).expect("reopen database"));
-        let repo = DbOAuth2RefreshTokenRepo::new(engine.client());
-        assert!(
-            repo.issue_refresh_token(token("reuse", client, user), Some("old"))
-                .await
-                .is_err()
-        );
-        assert!(
-            repo.issue_refresh_token(token("revoked-child", client, user), Some("revoked"))
-                .await
-                .is_err()
-        );
-        repo.issue_refresh_token(token("next", client, user), Some("replacement"))
-            .await
-            .expect("replacement survives restart");
-        let rows = engine
-            .client()
-            .execute(vec![select(
-                &["token_hash", "client_id", "user_id", "scopes", "resource"],
-                Some(equals("token_hash", Value::Text(token_hash("next")))),
-            )])
-            .await
-            .expect("read persisted grant")
-            .remove(0)
-            .rows;
-        assert_eq!(
-            rows[0].values,
-            vec![
-                Value::Text(token_hash("next")),
-                Value::Uuid(client),
-                Value::Uuid(user),
-                Value::Text("[\"openid\"]".into()),
-                Value::Text("https://storage.example".into())
-            ]
-        );
-    }
+            .is_err()
+    );
+    repo.issue_refresh_token(token("next", client, user), Some("replacement"))
+        .await
+        .expect("replacement survives restart");
+    let rows = engine
+        .client()
+        .execute(vec![select(
+            &["token_hash", "client_id", "user_id", "scopes", "resource"],
+            Some(equals("token_hash", Value::Text(token_hash("next")))),
+        )])
+        .await
+        .expect("read persisted grant")
+        .remove(0)
+        .rows;
+    assert_eq!(
+        rows[0].values,
+        vec![
+            Value::Text(token_hash("next")),
+            Value::Uuid(client),
+            Value::Uuid(user),
+            Value::Text("[\"openid\"]".into()),
+            Value::Text("https://storage.example".into())
+        ]
+    );
+    drop(repo);
+    drop(engine);
     std::fs::remove_file(path).expect("remove temporary database");
 }

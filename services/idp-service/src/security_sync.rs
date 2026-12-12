@@ -345,6 +345,8 @@ mod tests {
     use super::public_security_tables;
     #[cfg(feature = "ofdb")]
     use crate::ofdb::up;
+    #[cfg(not(feature = "std"))]
+    use alloc::string::String;
     #[cfg(feature = "ofdb")]
     use of_model::id::Id;
     #[cfg(feature = "ofdb")]

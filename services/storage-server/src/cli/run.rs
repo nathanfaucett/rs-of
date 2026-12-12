@@ -37,6 +37,7 @@ use std::{
 
 use server_common::{bind_addr, public_base_url, serve};
 
+use axum::{body::Body, http::Request};
 use clap::Parser;
 #[cfg(feature = "completions")]
 use clap_complete::Shell;
@@ -47,7 +48,11 @@ use env_logger::Env;
 
 use tokio::{select, spawn, time::sleep};
 use tokio_util::sync::CancellationToken;
-use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
+use tower_http::{
+    compression::CompressionLayer,
+    cors::CorsLayer,
+    trace::{DefaultMakeSpan, MakeSpan, TraceLayer},
+};
 
 #[cfg(not(unix))]
 use crate::AppConfig;
@@ -297,7 +302,18 @@ pub async fn run() -> io::Result<()> {
     let router = storage_runtime
         .router()
         .layer(CorsLayer::very_permissive().allow_private_network(true))
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &Request<Body>| {
+                // WebSocket credentials can be in the query string.
+                let request = Request::builder()
+                    .method(request.method())
+                    .version(request.version())
+                    .uri(request.uri().path_and_query().map_or("/", |uri| uri.path()))
+                    .body(())
+                    .expect("valid request head without query");
+                DefaultMakeSpan::new().make_span(&request)
+            }),
+        )
         .layer(CompressionLayer::new().gzip(app_config.server.gzip));
 
     let run_serve = |host: Option<IpAddr>, port: Option<u16>| {

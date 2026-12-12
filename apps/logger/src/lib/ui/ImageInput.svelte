@@ -1,0 +1,146 @@
+<script lang="ts">
+/**
+ * Image field input: pick files (bounded web-friendly import), caption them,
+ * preview, and remove them. New images become pending attachments; the store
+ * writes their bytes to the File System only when the Entry is saved.
+ */
+import { Button, Input } from "@ofsdk/ui";
+import type { Attachment, Field } from "$lib/domain";
+import { maxAttachmentsPerField, maxImageBytes } from "$lib/domain";
+import { type NewAttachment, prepareAttachment } from "$lib/store/attachments";
+import AttachmentImage from "./AttachmentImage.svelte";
+
+type ReadAttachment = (
+  id: string
+) => Promise<{ attachment: Attachment; content: Blob | undefined } | undefined>;
+
+let {
+  field,
+  logId,
+  entryId,
+  attachmentIds,
+  onAttachmentIdsChange,
+  pending = $bindable(),
+  existing,
+  readAttachment,
+  disabled = false,
+}: {
+  field: Field;
+  logId: string;
+  entryId: string | null;
+  attachmentIds: string[];
+  onAttachmentIdsChange: (ids: string[]) => void;
+  pending: NewAttachment[];
+  existing: Map<string, Attachment>;
+  readAttachment: ReadAttachment;
+  disabled?: boolean;
+} = $props();
+
+const config = $derived(
+  field.config.kind === "image" ? field.config.image : { minCount: 0, maxCount: maxAttachmentsPerField }
+);
+let fileInput = $state<HTMLInputElement | undefined>(undefined);
+let error = $state("");
+let previews = $state<Map<string, string>>(new Map());
+
+async function addFiles(files: FileList | null) {
+  if (!files || disabled) return;
+  error = "";
+  for (const file of Array.from(files)) {
+    if (attachmentIds.length >= config.maxCount) {
+      error = `At most ${config.maxCount} images per Entry (application limit ${maxAttachmentsPerField}, ${maxImageBytes / (1024 * 1024)} MiB each).`;
+      break;
+    }
+    try {
+      const prepared = await prepareAttachment(logId, entryId, file, "", new Date().toISOString());
+      previews = new Map(previews).set(
+        prepared.attachment.id,
+        URL.createObjectURL(new Blob([prepared.bytes.buffer as ArrayBuffer], { type: prepared.attachment.mediaType }))
+      );
+      pending = [...pending, prepared];
+      onAttachmentIdsChange([...attachmentIds, prepared.attachment.id]);
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : "Could not import this image.";
+    }
+  }
+  if (fileInput) fileInput.value = "";
+}
+
+function remove(id: string) {
+  const preview = previews.get(id);
+  if (preview) URL.revokeObjectURL(preview);
+  previews = new Map(previews);
+  previews.delete(id);
+  onAttachmentIdsChange(attachmentIds.filter((entry) => entry !== id));
+  pending = pending.filter((item) => item.attachment.id !== id);
+}
+
+function setCaption(id: string, caption: string) {
+  pending = pending.map((item) =>
+    item.attachment.id === id
+      ? { ...item, attachment: { ...item.attachment, caption: caption.trim() ? caption.trim() : null } }
+      : item
+  );
+}
+</script>
+
+<div class="flex flex-col gap-2">
+  <input
+    bind:this={fileInput}
+    type="file"
+    accept="image/*"
+    multiple
+    class="hidden"
+    data-testid="image-file-input"
+    onchange={(event) => void addFiles(event.currentTarget.files)}
+    {disabled}
+  />
+  <div>
+    <Button variant="secondary" size="sm" type="button" {disabled} onclick={() => fileInput?.click()}>
+      Add image
+    </Button>
+    <span class="ml-2 text-xs text-muted-foreground">
+      {attachmentIds.length}/{config.maxCount} images · at most {maxAttachmentsPerField} per Entry, {maxImageBytes / (1024 * 1024)} MiB each
+    </span>
+  </div>
+  {#if error}<p class="text-xs text-red-500" role="alert">{error}</p>{/if}
+  <ul class="flex flex-col gap-2">
+    {#each attachmentIds as id (id)}
+      {@const existingAttachment = existing.get(id)}
+      {@const pendingItem = pending.find((item) => item.attachment.id === id)}
+      {@const attachment = pendingItem?.attachment ?? existingAttachment}
+      {#if attachment}
+        <li class="flex items-start gap-2 rounded border border-border p-2">
+          {#if pendingItem}
+            {@const preview = previews.get(id)}
+            {#if preview}
+              <img src={preview} alt={attachment.caption ?? "New attachment preview"} class="max-h-24 rounded object-contain" />
+            {/if}
+          {:else}
+            <AttachmentImage {attachment} {readAttachment} />
+          {/if}
+          <div class="flex flex-1 flex-col gap-1">
+            {#if pendingItem}
+              <Input
+                value={attachment.caption ?? ""}
+                type="text"
+                placeholder="Caption (optional)"
+                aria-label="Image caption"
+                {disabled}
+                oninput={(event) => setCaption(id, event.currentTarget.value)}
+              />
+            {:else if attachment.caption}
+              <p class="text-xs text-muted-foreground">{attachment.caption}</p>
+            {/if}
+            <p class="text-xs text-muted-foreground">
+              {attachment.mediaType} · {(attachment.sizeBytes / 1024).toFixed(0)} KiB · {attachment.width}×{attachment.height}
+            </p>
+          </div>
+          <Button variant="ghost" size="sm" type="button" {disabled} onclick={() => remove(id)} aria-label="Remove image">
+            Remove
+          </Button>
+        </li>
+      {/if}
+    {/each}
+  </ul>
+</div>

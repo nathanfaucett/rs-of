@@ -5,6 +5,18 @@ export { ResidencyMode } from "./generated/models/ResidencyMode.js";
 export type { ResourceResidency } from "./generated/models/ResourceResidency.js";
 export { Configuration as StorageOwnerConfiguration } from "./generated/runtime.js";
 export type StorageAction = "read" | "write";
+export type FileSystemSyncTarget = {
+    mode: "metadata";
+} | {
+    mode: "upload" | "download";
+    path: string;
+};
+export interface StorageFileSystemFrames {
+    send(frame: Uint8Array): Promise<void>;
+    receive(): Promise<Uint8Array>;
+    canApply(): boolean;
+    close(): void;
+}
 export declare class DatabaseOperationError extends Error {
     readonly status: number;
     constructor(status: number);
@@ -117,6 +129,11 @@ export declare class StorageClient {
     executeSql(databaseId: string, request: SqlRequest, actions: StorageAction[], signal?: AbortSignal): Promise<SqlResponse>;
     listFileSystems(signal?: AbortSignal): Promise<FileSystemResource[]>;
     createFileSystem(name?: string, signal?: AbortSignal): Promise<FileSystemResource>;
+    ensureFileSystem(name: string, signal: AbortSignal): Promise<{
+        id: string;
+        name: string;
+    }>;
+    openFileSystemSync(id: string, target: FileSystemSyncTarget, signal: AbortSignal): Promise<StorageFileSystemFrames>;
     openSocket(filesystemId: string, signal?: AbortSignal): Promise<StorageSocket>;
     /** Get a Storage capability token for a resource and actions */
     getStorageToken(resource: string, actions: ("read" | "write")[], signal?: AbortSignal): Promise<string>;

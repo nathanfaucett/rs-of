@@ -15,6 +15,7 @@ use setup::IndependentSetupHost;
 
 use crate::AppConfig;
 
+#[cfg(feature = "cli")]
 pub(crate) fn load_config(path: &Path) -> io::Result<AppConfig> {
     let raw = config::Config::builder()
         .add_source(config::File::from(path).required(false))

@@ -88,7 +88,7 @@ keyring-core = { version = "1.0", default-features = false, features = [] }
 [dependencies.tokio]
 version = "1.53"
 default-features = false
-features = ["rt"]
+features = ["rt", "sync"]
 optional = true
 
 [dev-dependencies]

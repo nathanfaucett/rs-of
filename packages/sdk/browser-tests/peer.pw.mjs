@@ -1,10 +1,15 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { test as base, expect } from "@playwright/test";
+
+const signalingServer = fileURLToPath(
+  new URL("../../../target/debug/signaling-server", import.meta.url)
+);
 
 const test = base.extend({
   peers: async ({ browser }, use) => {
-    const server = spawn(process.env.SIGNALING_SERVER_BIN ?? "target/debug/signaling-server", [], {
+    const server = spawn(process.env.SIGNALING_SERVER_BIN ?? signalingServer, [], {
       env: { ...process.env, SIGNAL_BIND: "127.0.0.1:0" },
       stdio: ["ignore", "pipe", "inherit"],
     });
@@ -53,7 +58,12 @@ const test = base.extend({
                 room,
                 peer,
                 approvals: new PeerApprovals(identity.publicKey, [peer]),
-                scope: { protocol: "demo", store: "demo", kind: "sql", version: 7 },
+                scope: {
+                  protocol: "demo",
+                  store: "demo",
+                  kind: "sql",
+                  version: 7,
+                },
               };
             },
             keys[1 - i]
@@ -83,7 +93,10 @@ const test = base.extend({
             };
             window.start = (op) => {
               window.cancel = new AbortController();
-              window.result = api[op]({ ...options, signal: cancel.signal }).then(
+              window.result = api[op]({
+                ...options,
+                signal: cancel.signal,
+              }).then(
                 (c) => {
                   window.conn = c;
                   return true;

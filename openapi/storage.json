@@ -1186,6 +1186,55 @@
         "tags": ["resources"]
       }
     },
+    "/filesystems/by-name": {
+      "put": {
+        "operationId": "ensure_file_system_by_name",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateResourceRequest"
+              }
+            }
+          },
+          "description": "A non-empty name is required. Matching is exact and case-sensitive.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileSystemResourceResponse"
+                }
+              }
+            },
+            "description": "Created or reopened filesystem resource"
+          },
+          "400": {
+            "description": "Missing or empty filesystem name"
+          },
+          "401": {
+            "description": "Invalid storage authorization"
+          },
+          "403": {
+            "description": "Token does not permit writes"
+          },
+          "409": {
+            "description": "More than one live filesystem has this name"
+          },
+          "503": {
+            "description": "Storage runtime, catalog, or IdP unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resources"]
+      }
+    },
     "/filesystems/{filesystem_id}": {
       "delete": {
         "operationId": "delete_file_system",
@@ -1372,6 +1421,106 @@
           }
         ],
         "tags": ["resources::residency"]
+      }
+    },
+    "/filesystems/{filesystem_id}/sync": {
+      "get": {
+        "description": "One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. Generated HTTP clients do not implement the exchange.",
+        "operationId": "upgrade_file_system_sync",
+        "parameters": [
+          {
+            "description": "Filesystem ID in the verified User/Application namespace",
+            "in": "path",
+            "name": "filesystem_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "websocket",
+            "in": "header",
+            "name": "Upgrade",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Upgrade",
+            "in": "header",
+            "name": "Connection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Sec-WebSocket-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "13",
+            "in": "header",
+            "name": "Sec-WebSocket-Version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "User access token",
+            "in": "query",
+            "name": "access_token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "metadata, upload, or download",
+            "in": "query",
+            "name": "mode",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Relative file path; required for upload and download, absent for metadata",
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "WebSocket connection upgraded"
+          },
+          "400": {
+            "description": "Invalid filesystem ID, query, or upgrade request"
+          },
+          "401": {
+            "description": "Invalid storage authorization"
+          },
+          "403": {
+            "description": "Token does not permit both reads and writes"
+          },
+          "404": {
+            "description": "No live filesystem in this namespace"
+          },
+          "503": {
+            "description": "Filesystem Replica, catalog, or IdP unavailable"
+          }
+        },
+        "tags": ["resources"]
       }
     },
     "/health": {

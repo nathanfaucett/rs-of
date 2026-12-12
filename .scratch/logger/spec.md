@@ -243,3 +243,5 @@ Local use requires neither an account nor a network. Logger uses the offline-fir
 - This specification describes a new application, not current repository support.
 
 ## Comments
+
+- Work status: all Logger tickets are resolved on `logger`. The offline Chromium workflow covers all five Templates, field and choice lifecycle, history views, Summaries, running-app reminders, and disabled default reminders. Signed-in Storage restores photos after the source browser closes, merges disjoint offline additions, and passes the >100 MiB JPEG corpus gate. Final qualification in ticket 12 records the exercised Chromium and local unified Node only. This does not change the target contract.

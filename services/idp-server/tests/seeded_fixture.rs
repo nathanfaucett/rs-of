@@ -15,7 +15,7 @@ async fn seeded_fixture_opens_its_owner_file_without_setup() {
         &root,
         "http://127.0.0.1:1355/idp",
         "http://localhost:5173",
-        None,
+        &[],
         None,
         None,
         &[],
@@ -30,7 +30,7 @@ async fn seeded_fixture_opens_its_owner_file_without_setup() {
         &root,
         "http://127.0.0.1:1355/idp",
         "http://localhost:5173",
-        None,
+        &[],
         None,
         None,
         &[],
@@ -51,7 +51,7 @@ async fn seeded_fixture_seeds_frontends_and_admin_without_setup_and_is_repeatabl
             &root,
             "http://127.0.0.1:1355/idp",
             "http://localhost:5173",
-            None,
+            &[],
             Some(Arc::clone(&db)),
             Some(adapter.storage()),
             &[],
@@ -92,7 +92,7 @@ async fn seeded_fixture_seeds_frontends_and_admin_without_setup_and_is_repeatabl
 }
 
 #[tokio::test]
-async fn seeded_fixture_accepts_a_password_manager_origin() {
+async fn seeded_fixture_accepts_an_additional_app_origin() {
     let root = env::temp_dir().join(format!("idp-local-origins-{}", Id::now_v7()));
     let adapter = Arc::new(MemoryDatabase::new().await.expect("shared schema"));
     let db = Arc::new(adapter.database());
@@ -100,7 +100,7 @@ async fn seeded_fixture_accepts_a_password_manager_origin() {
         &root,
         "http://127.0.0.1:1355/idp",
         "http://localhost:4173",
-        Some("http://localhost:4174"),
+        &["http://localhost:4174"],
         Some(db),
         Some(adapter.storage()),
         &[],

@@ -56,8 +56,9 @@ enum Command {
         port: u16,
         #[arg(long)]
         origin: Option<String>,
-        #[arg(long)]
-        password_manager_origin: Option<String>,
+        /// Allow this exact browser app origin (repeatable); defaults to the Portless password-manager app.
+        #[arg(long = "app-origin", value_name = "ORIGIN")]
+        app_origins: Vec<String>,
         /// Also allow this exact browser origin to run the seeded Join flow.
         #[arg(long)]
         join_origin: Option<String>,
@@ -74,8 +75,9 @@ enum Command {
         data_dir: PathBuf,
         #[arg(long)]
         origin: Option<String>,
-        #[arg(long)]
-        password_manager_origin: Option<String>,
+        /// Allow this exact browser app origin (repeatable); defaults to the Portless password-manager app.
+        #[arg(long = "app-origin", value_name = "ORIGIN")]
+        app_origins: Vec<String>,
     },
     #[cfg(feature = "completions")]
     Completions { shell: clap_complete::Shell },
@@ -100,25 +102,15 @@ pub async fn run() -> io::Result<()> {
             data_dir,
             port,
             origin,
-            password_manager_origin,
+            app_origins,
             join_origin,
             seed,
-        } => {
-            run_seeded(
-                data_dir,
-                port,
-                origin,
-                password_manager_origin,
-                join_origin,
-                seed,
-            )
-            .await
-        }
+        } => run_seeded(data_dir, port, origin, app_origins, join_origin, seed).await,
         #[cfg(all(unix, feature = "independent-contracts"))]
         Command::Setup {
             data_dir,
             origin,
-            password_manager_origin,
+            app_origins,
         } => {
             let public_origin = env::var("PORTLESS_URL")
                 .map_err(|_error| io::Error::other("setup requires the Portless HTTPS URL"))?;
@@ -131,17 +123,13 @@ pub async fn run() -> io::Result<()> {
                 return Err(io::Error::other("setup public URL must match PORTLESS_URL"));
             }
             let origin = origin.map_or_else(|| portless_app(&public_origin, "of"), Ok)?;
-            let password_manager_origin = password_manager_origin
-                .map_or_else(|| portless_app(&public_origin, "password-manager"), Ok)?;
+            let app_origins = if app_origins.is_empty() {
+                vec![portless_app(&public_origin, "password-manager")?]
+            } else {
+                app_origins
+            };
             with_shutdown(|shutdown| {
-                serve_first_run(
-                    data_dir,
-                    origin,
-                    public_origin,
-                    password_manager_origin,
-                    port,
-                    shutdown,
-                )
+                serve_first_run(data_dir, origin, public_origin, app_origins, port, shutdown)
             })
             .await
         }
@@ -170,7 +158,7 @@ async fn run_seeded(
     data_dir: PathBuf,
     port: u16,
     origin: Option<String>,
-    password_manager_origin: Option<String>,
+    app_origins: Vec<String>,
     join_origin: Option<String>,
     seed: Option<PathBuf>,
 ) -> io::Result<()> {
@@ -187,8 +175,11 @@ async fn run_seeded(
             .unwrap_or_else(|| format!("https://{app}.localhost:1355"))
     };
     let origin = origin.unwrap_or_else(|| fixture_origin("of"));
-    let password_manager_origin =
-        Some(password_manager_origin.unwrap_or_else(|| fixture_origin("password-manager")));
+    let app_origins = if app_origins.is_empty() {
+        vec![fixture_origin("password-manager")]
+    } else {
+        app_origins
+    };
     let port = env::var("PORT")
         .ok()
         .and_then(|port| port.parse::<u16>().ok())
@@ -198,7 +189,7 @@ async fn run_seeded(
         public_base_url,
         data_dir,
         origin,
-        password_manager_origin,
+        app_origins,
         join_origin,
         seed,
     };

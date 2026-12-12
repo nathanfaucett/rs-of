@@ -190,16 +190,64 @@ where
     ) -> Result<FileSystemResource, String> {
         let id = storage_namespace_id(scope)?;
         let _resources = self.resources.lock().await;
+        self.create_resource_locked(&id, name).await
+    }
 
+    /// Returns the only live Resource with this exact name, or creates one.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput` for an empty name, `AlreadyExists` for an ambiguous name,
+    /// or an error if the namespace or catalog is unavailable.
+    pub async fn ensure_resource_by_name<S: StorageNamespace + Sync>(
+        &self,
+        scope: &S,
+        name: String,
+    ) -> io::Result<FileSystemResource> {
+        if name.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty filesystem name",
+            ));
+        }
+        let id = storage_namespace_id(scope).map_err(error)?;
+        let _resources = self.resources.lock().await;
+        let mut matches = self
+            .catalog(&id)
+            .map_err(error)?
+            .list()
+            .await
+            .map_err(error)?
+            .into_iter()
+            .filter(|resource| resource.name.as_deref() == Some(name.as_str()));
+        if let Some(resource) = matches.next() {
+            if matches.next().is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "ambiguous filesystem name",
+                ));
+            }
+            return Ok(resource);
+        }
+        self.create_resource_locked(&id, Some(name))
+            .await
+            .map_err(error)
+    }
+
+    async fn create_resource_locked(
+        &self,
+        id: &StorageNamespaceId,
+        name: Option<String>,
+    ) -> Result<FileSystemResource, String> {
         let resource = FileSystemResource {
             id: FileSystemId::new(),
             name,
         };
-        self.replica_path(&id, resource.id)?;
+        self.replica_path(id, resource.id)?;
         self.local_copies
-            .set_filesystem_ready(scope, resource.id.as_uuid(), false)
+            .set_filesystem_ready(id, resource.id.as_uuid(), false)
             .map_err(|error| error.to_string())?;
-        self.catalog(&id)?
+        self.catalog(id)?
             .import_snapshot(&[CatalogEntry {
                 resource: resource.clone(),
                 deleted: false,

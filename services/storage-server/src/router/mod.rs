@@ -1,3 +1,4 @@
+mod filesystem_sync;
 mod native_policy;
 pub mod openapi;
 pub mod openapi_router;

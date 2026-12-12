@@ -11,13 +11,58 @@ use std::{
 };
 
 use bytes::Bytes;
+use ofdb_platform::BoxFuture;
 use tokio::{task::yield_now, time::timeout};
 use uuid::Uuid;
 
 use crate::{
     Entry, Error, FileHandle, FileSessionService, FileSystem, MemoryNetwork, MemoryTransport,
-    MetadataSync, OpenRequest, OperationControl, Residency, staged_content::ContentStep,
+    MetadataSync, OpenRequest, OperationControl, Residency,
+    content::{ContentObject, ContentStore, StagedObject},
+    staged_content::ContentStep,
 };
+
+struct RecordedContent {
+    inner: Arc<dyn ContentObject>,
+    reads: Arc<Mutex<Vec<(u64, u32)>>>,
+}
+
+impl ContentStore for RecordedContent {
+    fn has(&self, file_id: Uuid, revision: Uuid) -> BoxFuture<'_, Result<bool, Error>> {
+        self.inner.has(file_id, revision)
+    }
+
+    fn content_len(&self, file_id: Uuid, revision: Uuid) -> BoxFuture<'_, Result<u64, Error>> {
+        self.inner.content_len(file_id, revision)
+    }
+
+    fn read(&self, file_id: Uuid, revision: Uuid) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
+        self.inner.read(file_id, revision)
+    }
+
+    fn read_range(
+        &self,
+        file_id: Uuid,
+        revision: Uuid,
+        offset: u64,
+        length: u32,
+    ) -> BoxFuture<'_, Result<Bytes, Error>> {
+        self.reads.lock().expect("read log").push((offset, length));
+        self.inner.read_range(file_id, revision, offset, length)
+    }
+
+    fn stage(
+        &self,
+        file_id: Uuid,
+        revision: Uuid,
+    ) -> BoxFuture<'_, Result<Box<dyn StagedObject>, Error>> {
+        self.inner.stage(file_id, revision)
+    }
+
+    fn remove(&self, file_id: Uuid) -> BoxFuture<'_, Result<(), Error>> {
+        self.inner.remove(file_id)
+    }
+}
 
 fn root() -> PathBuf {
     env::temp_dir().join(format!("offs-content-fault-{}", Uuid::now_v7()))
@@ -352,6 +397,63 @@ async fn admitted_session_write_finishes_when_cancelled_at_native_publication() 
         filesystem.read("file").await.expect("local content"),
         b"accepted offline"
     );
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn revision_bound_session_reads_do_not_read_the_file_prefix() {
+    let root = root();
+    let filesystem = FileSystem::open(&root, 1_u8)
+        .await
+        .expect("filesystem opens");
+    filesystem
+        .set_residency("", Residency::Full)
+        .await
+        .expect("full residency");
+    let mut content = vec![b'a'; 128 * 1024];
+    content.extend_from_slice(b"tail");
+    let entry = filesystem
+        .write("file", &content)
+        .await
+        .expect("file written");
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let mut slot = filesystem.owner.try_storage().expect("storage is idle");
+    let storage = slot.as_mut().expect("storage is open");
+    storage.content = Arc::new(RecordedContent {
+        inner: Arc::clone(&storage.content),
+        reads: Arc::clone(&reads),
+    });
+    drop(slot);
+
+    let network = MemoryNetwork::new(32);
+    let transport = network.transport(2);
+    let mut server = filesystem.metadata_sync(network.transport(1));
+    let mut handle = transport
+        .open(
+            1,
+            OpenRequest {
+                path: "file".into(),
+                revision: Some(entry.meta.revision),
+            },
+        )
+        .await
+        .expect("open queues");
+    server.pump().await.expect("open executes");
+    assert_eq!(
+        drive(handle.read(128 * 1024, 64 * 1024), &mut server)
+            .await
+            .expect("short read at EOF"),
+        b"tail".as_slice(),
+    );
+    assert_eq!(*reads.lock().expect("read log"), [(128 * 1024, 64 * 1024)],);
+    for (offset, length) in [(u64::MAX, 1), (0, 0)] {
+        assert!(
+            drive(handle.read(offset, length), &mut server)
+                .await
+                .expect("empty read")
+                .is_empty()
+        );
+    }
     fs::remove_dir_all(root).expect("cleanup");
 }
 

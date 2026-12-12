@@ -1,0 +1,1188 @@
+import { createHash, randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { ApplicationSdk } from "@ofsdk/sdk";
+import { StorageClient } from "@ofsdk/storage-client";
+import {
+  type APIRequestContext,
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Page,
+  test,
+} from "@playwright/test";
+import { expectFiles, writeImages } from "./photo-corpus.js";
+import {
+  dataRoot,
+  loggerOrigin,
+  managementOrigin,
+  nodeOrigin,
+  repositoryRoot,
+} from "./sync-test-config.js";
+
+declare global {
+  interface Window {
+    gateSdk: ApplicationSdk;
+    gateStatus: { status: string; message?: string };
+  }
+}
+
+type CapturedStorageIdentity = {
+  clientId?: string;
+  subjectToken?: string;
+  exchangeCount: number;
+};
+type SqlCell = { type: string; value?: unknown };
+type SqlRow = Record<string, SqlCell>;
+type RemoteSnapshot = {
+  resourceId: string;
+  logs: SqlRow[];
+  fields: SqlRow[];
+  entries: SqlRow[];
+  summaries: SqlRow[];
+  attachments: SqlRow[];
+};
+
+const storageAudience = "storage:databases";
+
+function captureStorageIdentity(page: Page, selectionRequests: string[]): CapturedStorageIdentity {
+  const identity: CapturedStorageIdentity = { exchangeCount: 0 };
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (/\/devices\/[^/]+\/selection(?:\/|$)/.test(url.pathname)) {
+      selectionRequests.push(`${request.method()} ${url.pathname}`);
+    }
+    if (url.origin !== new URL(nodeOrigin).origin || !url.pathname.endsWith("/idp/oauth2/token"))
+      return;
+    const body = request.postData();
+    if (!body) return;
+    const values = new URLSearchParams(body);
+    if (values.get("grant_type") !== "urn:ietf:params:oauth:grant-type:token-exchange") return;
+    identity.exchangeCount++;
+    if (values.get("resource") !== storageAudience) return;
+    identity.clientId = values.get("client_id") ?? undefined;
+    identity.subjectToken = values.get("subject_token") ?? undefined;
+  });
+  return identity;
+}
+
+function fetchThroughBrowserContext(request: APIRequestContext): typeof fetch {
+  return async (input, init) => {
+    const body = init?.body;
+    const headers = new Headers(init?.headers);
+    const data =
+      typeof body === "string"
+        ? body
+        : body instanceof URLSearchParams
+          ? body.toString()
+          : body instanceof Uint8Array
+            ? Buffer.from(body)
+            : undefined;
+    if (body instanceof URLSearchParams && !headers.has("content-type")) {
+      headers.set("content-type", "application/x-www-form-urlencoded;charset=UTF-8");
+    }
+    const response = await request.fetch(String(input), {
+      method: init?.method,
+      headers: Object.fromEntries(headers.entries()),
+      data,
+      timeout: 30_000,
+    });
+    const responseBody = await response.body();
+    return new Response(responseBody.byteLength > 0 ? responseBody.toString("utf8") : null, {
+      status: response.status(),
+      statusText: response.statusText(),
+      headers: response.headers(),
+    });
+  };
+}
+
+function storageClient(context: BrowserContext, identity: CapturedStorageIdentity): StorageClient {
+  if (!identity.clientId || !identity.subjectToken) {
+    throw new Error("Logger did not request a Storage database token");
+  }
+  return new StorageClient({
+    idpBaseUrl: `${nodeOrigin}/idp`,
+    storageBaseUrl: `${nodeOrigin}/storage`,
+    clientId: identity.clientId,
+    bearerToken: () => identity.subjectToken as string,
+    fetch: fetchThroughBrowserContext(context.request),
+  });
+}
+
+function sqlRows(result: { columns: string[]; rows: unknown[][] }): SqlRow[] {
+  return result.rows.map((row) =>
+    Object.fromEntries(result.columns.map((column, index) => [column, row[index] as SqlCell]))
+  );
+}
+
+async function readRemote(client: StorageClient): Promise<RemoteSnapshot | undefined> {
+  const resource = await client.findSqlDatabaseByCreationKey("logger");
+  if (!resource) return undefined;
+  const result = await client.executeSql(
+    resource.id,
+    {
+      statements: [
+        {
+          sql: "SELECT id, name, time_zone, grouping, schedule, created_at, updated_at FROM logs",
+          params: [],
+        },
+        { sql: "SELECT id, log_id, kind, label, config FROM fields", params: [] },
+        {
+          sql: "SELECT id, log_id, occurred_at, values, created_at, updated_at FROM entries",
+          params: [],
+        },
+        { sql: "SELECT id, log_id, occurred_at, text FROM summaries", params: [] },
+        {
+          sql: "SELECT id, log_id, entry_id, path, media_type, size_bytes FROM attachments",
+          params: [],
+        },
+      ],
+    },
+    ["read"]
+  );
+  const [logs, fields, entries, summaries, attachments] = result.results;
+  if (!logs || !fields || !entries || !summaries || !attachments) {
+    throw new Error("Storage returned an incomplete Logger SQL snapshot");
+  }
+  return {
+    resourceId: resource.id,
+    logs: sqlRows(logs),
+    fields: sqlRows(fields),
+    entries: sqlRows(entries),
+    summaries: sqlRows(summaries),
+    attachments: sqlRows(attachments),
+  };
+}
+
+function text(row: SqlRow, column: string): string {
+  const cell = row[column];
+  if (cell?.type !== "text" || typeof cell.value !== "string") {
+    throw new Error(`Expected remote SQL text column ${column}`);
+  }
+  return cell.value;
+}
+
+function entryTexts(snapshot: RemoteSnapshot): string[] {
+  return snapshot.entries.map((row) => text(row, "values"));
+}
+
+async function persistenceFiles(directory: string): Promise<Buffer[]> {
+  const entries = await readdir(directory, { withFileTypes: true });
+  const nested = await Promise.all(
+    entries.map(async (entry) => {
+      const path = join(directory, entry.name);
+      return entry.isDirectory()
+        ? persistenceFiles(path)
+        : entry.isFile()
+          ? [await readFile(path)]
+          : [];
+    })
+  );
+  return nested.flat();
+}
+
+function persistenceFingerprint(files: Buffer[]): string {
+  const hash = createHash("sha256");
+  for (const file of files.slice().sort(Buffer.compare)) {
+    hash.update(String(file.byteLength));
+    hash.update(file);
+  }
+  return hash.digest("hex");
+}
+
+async function setUpInstallation(page: Page, username: string, password: string) {
+  const setupCode = (await readFile(join(dataRoot, "node-admission/state"), "utf8")).trim();
+  if (!setupCode) throw new Error("The fresh Node did not write its protected setup code");
+
+  await page.goto(`${managementOrigin}/setup`);
+  await page.getByLabel("Node setup code").fill(setupCode);
+  await page.getByRole("button", { name: "Start a new Installation" }).click();
+  await expect(page).toHaveURL(`${managementOrigin}/setup/installation`);
+  await page.getByLabel("Administrator username").fill(username);
+  await page.getByLabel("Administrator password").fill(password);
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page).toHaveURL(`${managementOrigin}/signin`, { timeout: 120_000 });
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  try {
+    await expect(page).toHaveURL(`${managementOrigin}/`, { timeout: 30_000 });
+  } catch (cause) {
+    const pageText = (await page.locator("body").innerText()).trim();
+    throw new Error(`Management sign-in did not complete at ${page.url()}: ${pageText}`, { cause });
+  }
+}
+
+async function createDiaryLogAndEntry(page: Page, marker: string) {
+  await page.goto(loggerOrigin);
+  await page.waitForLoadState("networkidle");
+  await page.getByRole("button", { name: "Diary" }).click();
+  await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Add entry" }).click();
+  await page.waitForURL("**/entries/new");
+  await page.getByLabel("Occurred at").fill("2026-06-15T20:00");
+  const entry = page.getByLabel("Entry", { exact: true });
+  await entry.fill(marker);
+  await expect(entry).toHaveValue(marker);
+  await page.getByRole("button", { name: "Save entry" }).click();
+  await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
+  await expect(page.getByText(marker, { exact: true })).toBeVisible();
+}
+
+async function openDiaryLog(page: Page) {
+  await page.goto(loggerOrigin);
+  await page.waitForLoadState("networkidle");
+  await page.getByRole("link", { name: /Diary/ }).click();
+  await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
+}
+
+async function addEntry(page: Page, occurredAt: string, marker: string) {
+  await page.getByRole("button", { name: "Add entry" }).click();
+  await page.getByLabel("Occurred at").fill(occurredAt);
+  await page.getByLabel("Entry", { exact: true }).fill(marker);
+  await page.getByRole("button", { name: "Save entry" }).click();
+  await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
+  await expect(page.getByText(marker, { exact: true })).toBeVisible();
+}
+
+async function editEntryText(page: Page, marker: string) {
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByLabel("Entry", { exact: true }).fill(marker);
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
+  await expect(page.getByText(marker, { exact: true })).toBeVisible();
+}
+
+async function warmEntryRoutes(page: Page) {
+  // Dev-mode SvelteKit lazy-loads route chunks from the dev server, which an
+  // offline context cannot reach. Pre-visit the edit and new-entry routes so
+  // offline client-side navigation stays in memory (same trick as the
+  // password-manager sync suite's warmLoginEditor).
+  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await expect(page.getByLabel("Entry", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
+  await page.getByRole("button", { name: "Add entry" }).click();
+  await expect(page.getByLabel("Occurred at")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
+}
+
+async function signInFromLogger(page: Page, usernameValue: string, passwordValue: string) {
+  await page.goto(loggerOrigin);
+  await page.waitForLoadState("networkidle");
+  await page.getByRole("button", { name: "Sign in to sync" }).click();
+  await page.waitForURL((url) => url.origin !== new URL(loggerOrigin).origin, { timeout: 60_000 });
+
+  for (let step = 0; step < 5 && new URL(page.url()).origin !== loggerOrigin; step++) {
+    const next = await Promise.race([
+      page
+        .getByLabel("Username", { exact: true })
+        .waitFor({ state: "visible", timeout: 60_000 })
+        .then(() => "credentials" as const)
+        .catch(() => null),
+      page
+        .getByRole("button", { name: /^Accept$/i })
+        .waitFor({ state: "visible", timeout: 60_000 })
+        .then(() => "registration" as const)
+        .catch(() => null),
+      page
+        .getByRole("button", { name: /^Allow$/i })
+        .waitFor({ state: "visible", timeout: 60_000 })
+        .then(() => "consent" as const)
+        .catch(() => null),
+      page
+        .waitForURL((url) => url.origin === loggerOrigin, { timeout: 60_000 })
+        .then(() => "returned" as const)
+        .catch(() => null),
+    ]);
+
+    if (next === "returned") break;
+    if (!next) throw new Error(`IdP sign-in stopped at ${page.url()}`);
+    const priorUrl = page.url();
+    if (next === "credentials") {
+      await page.getByLabel("Username", { exact: true }).fill(usernameValue);
+      await page.getByLabel("Password", { exact: true }).fill(passwordValue);
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    } else {
+      await page
+        .getByRole("button", { name: next === "registration" ? /^Accept$/i : /^Allow$/i })
+        .click();
+    }
+    await page.waitForURL((url) => url.href !== priorUrl, { timeout: 60_000 });
+  }
+
+  await expect(page).toHaveURL(loggerOrigin, { timeout: 60_000 });
+  await expect(page.getByRole("button", { name: "Sign out (keeps local Logs)" })).toBeVisible();
+}
+
+function changedEntryValues(before: RemoteSnapshot, after: RemoteSnapshot): boolean {
+  const previous = new Map(before.entries.map((row) => [text(row, "id"), text(row, "values")]));
+  return after.entries.some((row) => {
+    const prior = previous.get(text(row, "id"));
+    return prior !== undefined && prior !== text(row, "values");
+  });
+}
+
+function snapshotFingerprint(snapshot: RemoteSnapshot): string {
+  const rows = [
+    snapshot.logs,
+    snapshot.fields,
+    snapshot.entries,
+    snapshot.summaries,
+    snapshot.attachments,
+  ].map((table) => table.map((row) => JSON.stringify(row)).sort());
+  return JSON.stringify(rows);
+}
+
+async function waitForRemote(
+  client: StorageClient,
+  predicate: (snapshot: RemoteSnapshot) => boolean,
+  outcome: string
+): Promise<RemoteSnapshot> {
+  let latest: RemoteSnapshot | undefined;
+  let lastState = "No authorized read completed";
+  try {
+    await expect
+      .poll(
+        async () => {
+          try {
+            latest = await readRemote(client);
+            if (!latest) {
+              lastState = "The Logger Resource is not visible";
+              return false;
+            }
+            lastState = `Resource ${latest.resourceId} has ${latest.entries.length} entry rows`;
+            return predicate(latest);
+          } catch (cause) {
+            lastState = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
+            return false;
+          }
+        },
+        { timeout: 60_000, intervals: [250, 500, 1000] }
+      )
+      .toBe(true);
+  } catch (cause) {
+    throw new Error(`${outcome}. Last authorized read: ${lastState}`, { cause });
+  }
+  if (!latest) throw new Error(`${outcome}: Storage returned no Resource`);
+  return latest;
+}
+
+async function createSignedInProfile(
+  browser: Browser,
+  username: string,
+  password: string,
+  selectionRequests: string[],
+  contexts: BrowserContext[],
+  prepare?: (page: Page) => Promise<void>
+) {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  contexts.push(context);
+  const page = await context.newPage();
+  const identity = captureStorageIdentity(page, selectionRequests);
+  await prepare?.(page);
+  await page.goto(loggerOrigin);
+  await signInFromLogger(page, username, password);
+  await expect.poll(() => identity.subjectToken, { timeout: 30_000 }).toBeTruthy();
+  return { context, page, client: storageClient(context, identity), identity };
+}
+
+const adminName = "logger-boundary-admin";
+const adminPassword = `node-admin-${randomUUID()}`;
+
+test.describe.configure({ mode: "serial" });
+test.beforeAll(async ({ browser }) => {
+  const setup = await browser.newPage({ ignoreHTTPSErrors: true });
+  try {
+    await setUpInstallation(setup, adminName, adminPassword);
+  } finally {
+    await setup.close();
+  }
+});
+
+test("Logger synchronizes, restores, and merges log history with a real Node", async ({
+  browser,
+  page,
+}) => {
+  const markers = [
+    `entry-marker-${randomUUID()}`,
+    `online-edit-${randomUUID()}`,
+    `signed-out-edit-${randomUUID()}`,
+    `offline-branch-a-${randomUUID()}`,
+    `offline-branch-b-${randomUUID()}`,
+  ] as const;
+  const selectionRequests: string[] = [];
+  const storageIdentity = captureStorageIdentity(page, selectionRequests);
+  const contexts: BrowserContext[] = [];
+  const consoleErrors: string[] = [];
+  const consoleLog: string[] = [];
+  page.on("console", (msg) => {
+    const text = msg.text();
+    if (msg.type() === "error" || text.startsWith("Logger record sync failed")) {
+      consoleErrors.push(text);
+    }
+    if (text.includes("[sql-sync]")) consoleLog.push(text);
+  });
+  page.on("pageerror", (error) => consoleErrors.push(String(error)));
+  page.on("response", (response) => {
+    const path = new URL(response.url()).pathname;
+    if (response.status() >= 400) consoleErrors.push(`${response.status()} ${path}`);
+    if (response.status() >= 500 && path.endsWith("/idp/oauth2/token")) {
+      void response
+        .json()
+        .then((body) => {
+          if (typeof body.error_description === "string")
+            consoleErrors.push(body.error_description);
+        })
+        .catch(() => {});
+    }
+    if (path.startsWith("/storage/") || path.startsWith("/idp/")) {
+      consoleLog.push(`${response.status()} ${response.request().method()} ${path}`);
+    }
+  });
+
+  async function syncStatusText(): Promise<string> {
+    await page.goto(loggerOrigin).catch(() => {});
+    await page.waitForLoadState("networkidle").catch(() => {});
+    return (
+      (await page
+        .getByText(/^Sync status:/)
+        .first()
+        .textContent()
+        .catch(() => "unavailable")) ?? "unavailable"
+    );
+  }
+
+  try {
+    await createDiaryLogAndEntry(page, markers[0]);
+    const persistenceBeforeSync = persistenceFingerprint(await persistenceFiles(dataRoot));
+    await signInFromLogger(page, adminName, adminPassword);
+
+    await expect.poll(() => storageIdentity.subjectToken, { timeout: 30_000 }).toBeTruthy();
+    const client = storageClient(page.context(), storageIdentity);
+    const firstUpload = await waitForRemote(
+      client,
+      (snapshot) =>
+        snapshot.logs.length === 1 &&
+        snapshot.entries.length === 1 &&
+        entryTexts(snapshot).some((values) => values.includes(markers[0])),
+      "Storage did not expose the uploaded Logger database"
+    );
+    await expect(page.getByText(/^Sync status: Synced$/)).toBeVisible({ timeout: 30_000 });
+    expect(text(firstUpload.logs[0] ?? {}, "name")).toBe("Diary");
+
+    const firstPersistence = await persistenceFiles(dataRoot);
+    expect(firstPersistence.length).toBeGreaterThan(0);
+    expect(persistenceFingerprint(firstPersistence)).not.toBe(persistenceBeforeSync);
+    // Logger content is plaintext through the Storage API by design; the
+    // firstUpload read above already asserted the marker in remote rows.
+
+    await openDiaryLog(page);
+    await editEntryText(page, markers[1]);
+    let onlineEdit: RemoteSnapshot;
+    try {
+      onlineEdit = await waitForRemote(
+        client,
+        (snapshot) =>
+          changedEntryValues(firstUpload, snapshot) &&
+          entryTexts(snapshot).some((values) => values.includes(markers[1])),
+        "The later Logger edit did not reach Storage"
+      );
+    } catch (cause) {
+      const status = await syncStatusText();
+      throw new Error(
+        `The later Logger edit did not reach Storage. Page sync status: ${status}. Console errors: ${consoleErrors.join(" | ") || "none"}. Sync log: ${consoleLog.join(" ; ") || "none"}`,
+        { cause }
+      );
+    }
+    expect(onlineEdit.resourceId).toBe(firstUpload.resourceId);
+
+    await page.goto(loggerOrigin);
+    await page.waitForLoadState("networkidle");
+    try {
+      await expect(page.getByText(/^Sync status: Synced$/)).toBeVisible({ timeout: 60_000 });
+    } catch (cause) {
+      const status = await page
+        .getByText(/^Sync status:/)
+        .first()
+        .textContent()
+        .catch(() => "unavailable");
+      throw new Error(
+        `Status after reload: ${status}. Console errors: ${consoleErrors.join(" | ") || "none"}. Sync log: ${consoleLog.slice(-8).join(" ; ") || "none"}`,
+        { cause }
+      );
+    }
+    await expect(page.getByRole("button", { name: "Sign out (keeps local Logs)" })).toBeVisible();
+    await page.getByRole("button", { name: "Sign out (keeps local Logs)" }).click();
+    await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
+    await expect(page.getByRole("link", { name: /Diary/ })).toBeVisible();
+    const exchangesAfterSignOut = storageIdentity.exchangeCount;
+    await page.waitForTimeout(1500);
+    expect(storageIdentity.exchangeCount).toBe(exchangesAfterSignOut);
+
+    const beforeSignedOutEdit = await readRemote(client);
+    if (!beforeSignedOutEdit) throw new Error("The signed-out Resource disappeared");
+    await openDiaryLog(page);
+    await editEntryText(page, markers[2]);
+    await page.waitForTimeout(1500);
+    const afterSignedOutEdit = await readRemote(client);
+    if (!afterSignedOutEdit) throw new Error("The signed-out Resource disappeared");
+    expect(snapshotFingerprint(afterSignedOutEdit)).toBe(snapshotFingerprint(beforeSignedOutEdit));
+    expect(storageIdentity.exchangeCount).toBe(exchangesAfterSignOut);
+
+    await signInFromLogger(page, adminName, adminPassword);
+    await expect
+      .poll(() => storageIdentity.exchangeCount, { timeout: 30_000 })
+      .toBeGreaterThan(exchangesAfterSignOut);
+    const signedInAgain = await waitForRemote(
+      client,
+      (snapshot) =>
+        changedEntryValues(afterSignedOutEdit, snapshot) &&
+        entryTexts(snapshot).some((values) => values.includes(markers[2])),
+      "The signed-out local edit did not synchronize after sign-in"
+    );
+    expect(signedInAgain.resourceId).toBe(firstUpload.resourceId);
+
+    const resources = await client.listSqlDatabases();
+    expect(
+      resources.filter((resource) => resource.name === "logger").map((resource) => resource.id)
+    ).toEqual([firstUpload.resourceId]);
+
+    const profileA = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await openDiaryLog(profileA.page);
+    await expect(profileA.page.getByText(markers[2], { exact: true })).toBeVisible();
+    await warmEntryRoutes(profileA.page);
+
+    const profileB = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await openDiaryLog(profileB.page);
+    await expect(profileB.page.getByText(markers[2], { exact: true })).toBeVisible();
+    await warmEntryRoutes(profileB.page);
+
+    const branchBase = await readRemote(client);
+    if (!branchBase) throw new Error("The synchronized Resource disappeared before offline edits");
+    await profileA.context.setOffline(true);
+    await editEntryText(profileA.page, markers[3]);
+    await profileB.context.setOffline(true);
+    await addEntry(profileB.page, "2026-06-16T08:00", markers[4]);
+
+    await profileA.context.setOffline(false);
+    await profileA.page.reload();
+    const afterBranchA = await waitForRemote(
+      client,
+      (snapshot) =>
+        changedEntryValues(branchBase, snapshot) &&
+        entryTexts(snapshot).some((values) => values.includes(markers[3])),
+      "The first independent offline edit did not reach Storage"
+    );
+    expect(afterBranchA.resourceId).toBe(firstUpload.resourceId);
+
+    await profileB.context.setOffline(false);
+    await profileB.page.reload();
+    const afterBranchB = await waitForRemote(
+      client,
+      (snapshot) =>
+        snapshot.entries.length === 2 &&
+        entryTexts(snapshot).some((values) => values.includes(markers[3])) &&
+        entryTexts(snapshot).some((values) => values.includes(markers[4])),
+      "The independent offline entry did not merge into Storage"
+    );
+    expect(afterBranchB.resourceId).toBe(firstUpload.resourceId);
+
+    const restored = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    const restoredSnapshot = await waitForRemote(
+      restored.client,
+      (snapshot) =>
+        snapshot.resourceId === firstUpload.resourceId &&
+        snapshot.entries.length === 2 &&
+        entryTexts(snapshot).some((values) => values.includes(markers[4])),
+      "A clean browser profile did not read the merged Resource"
+    );
+    expect(restoredSnapshot.resourceId).toBe(firstUpload.resourceId);
+    await openDiaryLog(restored.page);
+    await expect(restored.page.getByText(markers[3], { exact: true })).toBeVisible();
+    await expect(restored.page.getByText(markers[4], { exact: true })).toBeVisible();
+
+    expect(selectionRequests).toEqual([]);
+    const finalPersistence = await persistenceFiles(dataRoot);
+    expect(finalPersistence.length).toBeGreaterThan(0);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});
+
+async function addSyncSummary(page: Page, value: string, time: string) {
+  await page.getByRole("button", { name: "Add summary", exact: true }).click();
+  await page.getByLabel("Summary time", { exact: true }).fill(time);
+  await page.getByLabel("Summary", { exact: true }).fill(value);
+  await page.getByRole("button", { name: "Save summary", exact: true }).click();
+  await expect(page.getByText(value, { exact: true })).toBeVisible();
+}
+
+async function addOfflineMealPhoto(page: Page, color: string, caption: string) {
+  await page.getByRole("button", { name: "Add entry" }).click();
+  const pixels = await page.evaluate(async (color) => {
+    const canvas = new OffscreenCanvas(32, 32);
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Could not create a fixture image");
+    context.fillStyle = color;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const png = await canvas.convertToBlob({ type: "image/png" });
+    return Array.from(new Uint8Array(await png.arrayBuffer()));
+  }, color);
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Add image" }).click();
+  await (await chooser).setFiles({
+    name: "meal.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(pixels),
+  });
+  await page.getByRole("textbox", { name: "Image caption" }).fill(caption);
+  await page.getByRole("button", { name: "Save entry" }).click();
+  const image = page.getByRole("img", { name: caption, exact: true });
+  await expect(image).toBeVisible();
+  return image;
+}
+
+test("Logger restores a photo after the source browser closes and merges offline additions", async ({
+  browser,
+  page,
+}) => {
+  const syncErrors: string[] = [];
+  page.on("console", (message) => {
+    if (message.text().startsWith("Logger record sync failed")) syncErrors.push(message.text());
+  });
+  const selectionRequests: string[] = [];
+  const identity = captureStorageIdentity(page, selectionRequests);
+  const contexts: BrowserContext[] = [];
+  try {
+    await page.goto(loggerOrigin);
+    await page.getByRole("button", { name: /^Meals/ }).click();
+    await page.getByRole("button", { name: "Add entry" }).click();
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Add image" }).click();
+    await (await chooser).setFiles({
+      name: "meal.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "base64"
+      ),
+    });
+    await expect(page.getByRole("img", { name: "New attachment preview" })).toBeVisible();
+    await page.getByRole("button", { name: "Save entry" }).click();
+    const sourceImage = page.getByRole("img", { name: "Attachment", exact: true });
+    await expect(sourceImage).toBeVisible();
+    const digest = (image: typeof sourceImage) =>
+      image.evaluate(async (img: HTMLImageElement) => {
+        const bytes = await (await fetch(img.src)).arrayBuffer();
+        return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+      });
+    const sourceDigest = await digest(sourceImage);
+    const summary = "Meal history before sign-in";
+    await addSyncSummary(page, summary, "2026-06-15T12:30");
+    await signInFromLogger(page, adminName, adminPassword);
+    await expect.poll(() => identity.subjectToken).toBeTruthy();
+    const client = storageClient(page.context(), identity);
+    await expect(page.getByText("Image sync: Synced", { exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
+    await waitForRemote(
+      client,
+      (snapshot) =>
+        snapshot.attachments.length === 1 &&
+        snapshot.summaries.some((row) => text(row, "text") === summary),
+      "Photo reference or Summary not uploaded"
+    ).catch((cause) => {
+      throw new Error(syncErrors.join("; ") || "No Logger sync errors reported", { cause });
+    });
+    await page.close();
+
+    const download = Promise.withResolvers<void>();
+    const photoProfile = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts,
+      (page) =>
+        page.routeWebSocket(
+          (url) => url.searchParams.get("mode") === "download",
+          (route) => {
+            const server = route.connectToServer();
+            server.onMessage(async (frame) => {
+              await download.promise;
+              route.send(frame);
+            });
+          }
+        )
+    );
+    await photoProfile.page.getByRole("link", { name: /^Meals/ }).click();
+    const restoredImage = photoProfile.page.getByRole("img", { name: "Attachment", exact: true });
+    try {
+      await expect(
+        photoProfile.page.getByText("Image content pending or unavailable")
+      ).toBeVisible();
+    } finally {
+      download.resolve();
+    }
+    await expect(restoredImage).toBeVisible({ timeout: 60_000 });
+    expect(await digest(restoredImage)).toEqual(sourceDigest);
+    const summaryGroup = photoProfile.page.locator("section").filter({
+      has: photoProfile.page.getByRole("heading", { name: /Jun 15, 2026/ }),
+    });
+    await expect(summaryGroup.getByText(summary, { exact: true })).toBeVisible();
+    const other = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await other.page.getByRole("link", { name: /^Meals/ }).click();
+    await expect(other.page.getByRole("img", { name: "Attachment", exact: true })).toBeVisible();
+    for (const profile of [photoProfile, other]) {
+      // Warm the lazy route before disconnecting the development browser.
+      await profile.page.getByRole("button", { name: "Add entry" }).click();
+      await profile.page.getByRole("button", { name: "Cancel", exact: true }).click();
+      await profile.context.setOffline(true);
+    }
+    const additions = [];
+    for (const [profile, color, caption] of [
+      [photoProfile, "red", "Offline meal A"],
+      [other, "blue", "Offline meal B"],
+    ] as const) {
+      additions.push({
+        caption,
+        digest: await digest(await addOfflineMealPhoto(profile.page, color, caption)),
+      });
+      await addSyncSummary(profile.page, `${caption} summary`, "2026-06-15T15:00");
+    }
+    expect(additions[0]?.digest).not.toEqual(additions[1]?.digest);
+    for (const [index, profile] of [photoProfile, other].entries()) {
+      await profile.context.setOffline(false);
+      await profile.page.goto(loggerOrigin);
+      await expect(profile.page.getByText("Image sync: Synced", { exact: true })).toBeVisible({
+        timeout: 60_000,
+      });
+      await waitForRemote(
+        profile.client,
+        (snapshot) =>
+          snapshot.attachments.length === index + 2 && snapshot.summaries.length === index + 2,
+        "Offline photo reference or Summary did not merge"
+      );
+      await profile.context.close();
+    }
+
+    const merged = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await merged.page.getByRole("link", { name: /^Meals/ }).click();
+    for (const photo of additions) {
+      const image = merged.page.getByRole("img", { name: photo.caption, exact: true });
+      await expect(image).toBeVisible();
+      expect(await digest(image)).toEqual(photo.digest);
+      await expect(
+        merged.page.getByText(`${photo.caption} summary`, { exact: true })
+      ).toBeVisible();
+    }
+    await merged.page.getByRole("button", { name: "All logs" }).click();
+    await merged.page.getByRole("button", { name: "Sign out (keeps local Logs)" }).click();
+    await merged.context.setOffline(true);
+    await merged.page.getByRole("link", { name: /^Meals/ }).click();
+    const localImage = merged.page.getByRole("img", { name: "Attachment", exact: true });
+    await expect(localImage).toBeVisible();
+    expect(await digest(localImage)).toEqual(sourceDigest);
+
+    expect(selectionRequests).toEqual([]);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});
+
+async function openScaleGate(page: Page) {
+  await page.goto(loggerOrigin);
+  await page.evaluate(
+    async ({ fileSystemUrl, sdkUrl, nodeOrigin }) => {
+      const { FileSystem } = (await import(fileSystemUrl)) as typeof import("@ofsdk/file-system");
+      const { createBrowserApplicationSdk, hex } = (await import(
+        sdkUrl
+      )) as typeof import("@ofsdk/sdk");
+      let peerId = localStorage.getItem("photo-gate-peer");
+      if (!peerId) {
+        const keys = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
+        peerId = hex(new Uint8Array(await crypto.subtle.exportKey("raw", keys.publicKey)));
+        localStorage.setItem("photo-gate-peer", peerId);
+      }
+      window.fs = await FileSystem.open("logger-attachment-gate", { peerId });
+      window.fingerprint = async (path, bytes) => ({
+        path,
+        size: bytes.byteLength,
+        sha256: hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)))),
+      });
+      window.gateSdk = await createBrowserApplicationSdk({
+        nodeOrigin,
+        idpBaseUrl: `${nodeOrigin}/idp`,
+        storageBaseUrl: `${nodeOrigin}/storage`,
+        redirectUri: new URL("/callback", location.origin).href,
+        name: "Logger",
+      });
+      await window.gateSdk.restore();
+      if (window.gateSdk.session.status !== "authenticated")
+        throw new Error("Fixture login was not restored");
+    },
+    {
+      fileSystemUrl: `/@fs${repositoryRoot}/packages/file-system/esm/index.js`,
+      sdkUrl: `/@fs${repositoryRoot}/packages/sdk/esm/index.js`,
+      nodeOrigin,
+    }
+  );
+}
+
+async function syncScaleGate(page: Page) {
+  const result = await page.evaluate(async () => {
+    const outcome = Promise.withResolvers<{ status: string; message?: string }>();
+    const attachment = window.gateSdk.attachFileSystem({
+      fileSystem: window.fs,
+      onStatus(status) {
+        if (status.status === "synced") outcome.resolve(status);
+        else if (status.status === "error")
+          outcome.resolve({ status: "error", message: status.error.message });
+      },
+    });
+    try {
+      return await outcome.promise;
+    } finally {
+      await attachment.detach();
+    }
+  });
+  expect(result).toEqual({ status: "synced" });
+}
+
+test("signed-in Storage restores and merges a 100 MiB JPEG corpus", async ({ browser, page }) => {
+  test.setTimeout(600_000);
+  const selectionRequests: string[] = [];
+  const contexts: BrowserContext[] = [];
+  try {
+    const sourceContext = page.context();
+    await signInFromLogger(page, adminName, adminPassword);
+    await openScaleGate(page);
+    const minimum = 100 * 1024 * 1024;
+    const history = await writeImages(page, "history", 123, minimum);
+    expect(history.reduce((size, photo) => size + photo.size, 0)).toBeGreaterThanOrEqual(minimum);
+    await syncScaleGate(page);
+    await page.close();
+
+    const restored = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await openScaleGate(restored.page);
+    await syncScaleGate(restored.page);
+    await expectFiles(restored.page, history);
+
+    const incremental = await writeImages(restored.page, "incremental", 456);
+    await syncScaleGate(restored.page);
+    const source = await sourceContext.newPage();
+    await openScaleGate(source);
+    await syncScaleGate(source);
+    await expectFiles(source, incremental);
+
+    await sourceContext.setOffline(true);
+    await restored.context.setOffline(true);
+    const offlineA = await writeImages(source, "offline-a", 321);
+    const offlineB = await writeImages(restored.page, "offline-b", 654);
+    await sourceContext.setOffline(false);
+    await syncScaleGate(source);
+    await restored.context.setOffline(false);
+    await syncScaleGate(restored.page);
+    await syncScaleGate(source);
+    const merged = [...history, ...incremental, ...offlineA, ...offlineB];
+    await expectFiles(source, merged);
+    await expectFiles(restored.page, merged);
+
+    await openScaleGate(restored.page);
+    await restored.context.setOffline(true);
+    await expectFiles(restored.page, merged);
+    expect(selectionRequests).toEqual([]);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});
+
+test("Logger synchronizes number units and choice history with independent offline edits", async ({
+  browser,
+  page,
+}) => {
+  test.setTimeout(1_020_000);
+  const markers = {
+    first: `sync-field-first-${randomUUID()}`,
+    second: `sync-field-second-${randomUUID()}`,
+    firstEdited: `sync-field-first-edited-${randomUUID()}`,
+    secondEdited: `sync-field-second-edited-${randomUUID()}`,
+  };
+  const selectionRequests: string[] = [];
+  const storageIdentity = captureStorageIdentity(page, selectionRequests);
+  const contexts: BrowserContext[] = [];
+  const sourceContext = page.context();
+
+  async function configureFields() {
+    await page.goto(loggerOrigin);
+    await page.waitForLoadState("networkidle");
+    await page.getByLabel("Log name").fill("Sync fields");
+    await page.getByRole("button", { name: "Create blank log" }).click();
+    await expect(page.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Settings" }).click();
+
+    const addConfiguredField = async (
+      kind: string,
+      label: string,
+      configure?: (field: ReturnType<typeof page.locator>) => Promise<void>
+    ) => {
+      await page.getByRole("combobox", { name: "New field kind" }).selectOption({ label: kind });
+      await page.getByRole("button", { name: "Add field" }).click();
+      const field = page.locator("fieldset").last();
+      await field.getByLabel("Label", { exact: true }).fill(label);
+      await configure?.(field);
+    };
+
+    await addConfiguredField("Short text", "Marker", async (field) => {
+      await field.getByRole("checkbox", { name: "Required" }).click();
+    });
+
+    await addConfiguredField("Number", "Count", async (field) => {
+      await field
+        .getByRole("combobox", { name: "Unit kind" })
+        .selectOption({ label: "One fixed unit" });
+      await field.getByLabel("Fixed unit label").fill("kids");
+      await field.getByLabel("Fixed unit symbol").fill("kids");
+      await field.getByLabel("Default amount").fill("1");
+    });
+
+    await addConfiguredField("Number", "Distance", async (field) => {
+      await field
+        .getByRole("combobox", { name: "Unit kind" })
+        .selectOption({ label: "Selectable units" });
+      await field.getByLabel("Unit label").first().fill("Kilometers");
+      await field.getByLabel("Unit symbol").first().fill("km");
+      await field.getByRole("button", { name: "Add unit" }).click();
+      await field.getByLabel("Unit label").nth(1).fill("Miles");
+      await field.getByLabel("Unit symbol").nth(1).fill("mi");
+      await field.getByLabel("Default amount").fill("1");
+    });
+
+    await addConfiguredField("Single choice", "Mood", async (field) => {
+      await field.getByLabel("Option label").first().fill("Calm");
+      await field.getByRole("button", { name: "Add option" }).click();
+      await field.getByLabel("Option label").nth(1).fill("Tired");
+    });
+
+    await addConfiguredField("Multiple choice", "Activities", async (field) => {
+      await field.getByLabel("Option label").first().fill("Walk");
+      await field.getByRole("button", { name: "Add option" }).click();
+      await field.getByLabel("Option label").nth(1).fill("Read");
+    });
+
+    await page.getByRole("button", { name: "Save fields" }).click();
+    await expect(page.getByText("Fields saved.")).toBeVisible();
+    await page.getByRole("button", { name: "Back to history" }).click();
+  }
+
+  async function recordEntry(
+    occurredAt: string,
+    marker: string,
+    count: string,
+    distance: string,
+    unit: string,
+    mood: string,
+    activities: string[]
+  ) {
+    await page.getByRole("button", { name: "Add entry" }).click();
+    await page.getByLabel("Occurred at").fill(occurredAt);
+    await page.getByLabel("Marker", { exact: true }).fill(marker);
+    await page.getByLabel("Count", { exact: true }).fill(count);
+    await page.getByLabel("Distance", { exact: true }).fill(distance);
+    await page.getByRole("combobox", { name: "Unit", exact: true }).selectOption({ label: unit });
+    await page.getByRole("combobox", { name: "Mood" }).selectOption({ label: mood });
+    for (const activity of activities) {
+      await page.getByRole("checkbox", { name: activity, exact: true }).check();
+    }
+    await page.getByRole("button", { name: "Save entry" }).click();
+    await expect(page.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
+    await expect(page.getByText(marker, { exact: true })).toBeVisible();
+  }
+
+  async function openSyncFieldsLog(target: Page) {
+    await target.goto(loggerOrigin);
+    await target.waitForLoadState("networkidle");
+    await target.getByRole("link", { name: /Sync fields/ }).click();
+    await expect(target.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
+  }
+
+  async function warmFieldsRoutes(target: Page) {
+    await target.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await expect(target.getByLabel("Marker", { exact: true }).first()).toBeVisible();
+    await target.getByRole("button", { name: "Cancel", exact: true }).click();
+    await target.getByRole("button", { name: "Add entry" }).click();
+    await expect(target.getByLabel("Marker", { exact: true }).first()).toBeVisible();
+    await target.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(target.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
+  }
+
+  function entryCard(target: Page, marker: string) {
+    return target
+      .locator("section")
+      .filter({ has: target.getByText(marker, { exact: true }) })
+      .locator("div")
+      .filter({ hasText: marker })
+      .filter({ has: target.getByRole("button", { name: "Edit", exact: true }) })
+      .last();
+  }
+
+  try {
+    await configureFields();
+    await recordEntry("2026-06-15T09:00", markers.first, "1", "2.50", "Miles (mi)", "Calm", [
+      "Walk",
+      "Read",
+    ]);
+    await recordEntry("2026-06-15T10:00", markers.second, "2", "1", "Kilometers (km)", "Tired", [
+      "Read",
+    ]);
+
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page
+      .locator("fieldset")
+      .nth(3)
+      .getByRole("button", { name: "Archive (keeps history)" })
+      .click();
+    await page
+      .locator("fieldset")
+      .nth(4)
+      .getByRole("checkbox", { name: "Archived" })
+      .nth(1)
+      .check();
+    await page.getByRole("button", { name: "Save fields" }).click();
+    await expect(page.getByText("Fields saved.")).toBeVisible();
+    await page.getByRole("button", { name: "Back to history" }).click();
+    await expect(page.getByText("Mood (archived)", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("2.50 mi", { exact: true })).toBeVisible();
+
+    await signInFromLogger(page, adminName, adminPassword);
+    await expect.poll(() => storageIdentity.subjectToken, { timeout: 60_000 }).toBeTruthy();
+    const client = storageClient(page.context(), storageIdentity);
+    const uploaded = await waitForRemote(
+      client,
+      (snapshot) =>
+        entryTexts(snapshot).some((values) => values.includes(markers.first)) &&
+        entryTexts(snapshot).some((values) => values.includes(markers.second)),
+      "Storage did not expose the configured number and choice Entries"
+    );
+    expect(uploaded.fields.some((field) => text(field, "label") === "Mood")).toBe(true);
+    await expect(page.getByText(/^Sync status: Synced$/)).toBeVisible({ timeout: 120_000 });
+
+    const restored = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await openSyncFieldsLog(restored.page);
+    await expect(restored.page.getByText(markers.first, { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("1 kids", { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("2.50 mi", { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("Calm", { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("Walk, Read", { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("Mood (archived)", { exact: true }).first()).toBeVisible();
+
+    await openSyncFieldsLog(page);
+    await expect(page.getByText(markers.first, { exact: true })).toBeVisible();
+    await expect(page.getByText(markers.second, { exact: true })).toBeVisible();
+    await warmFieldsRoutes(page);
+    await warmFieldsRoutes(restored.page);
+    await sourceContext.setOffline(true);
+    await restored.context.setOffline(true);
+
+    const sourceCard = entryCard(page, markers.first);
+    await sourceCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await page.getByLabel("Marker", { exact: true }).fill(markers.firstEdited);
+    await page.getByLabel("Count", { exact: true }).fill("3");
+    await page
+      .getByRole("combobox", { name: "Unit", exact: true })
+      .selectOption({ label: "Kilometers (km)" });
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByText(markers.firstEdited, { exact: true })).toBeVisible();
+    await expect(page.getByText("2.50 km", { exact: true })).toBeVisible();
+
+    const restoredCard = entryCard(restored.page, markers.second);
+    await restoredCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await restored.page.getByLabel("Marker", { exact: true }).fill(markers.secondEdited);
+    await restored.page.getByLabel("Distance", { exact: true }).fill("1.25");
+    await restored.page.getByRole("checkbox", { name: "Walk", exact: true }).check();
+    await restored.page.getByRole("button", { name: "Save changes" }).click();
+    await expect(restored.page.getByText(markers.secondEdited, { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("1.25 km", { exact: true })).toBeVisible();
+
+    await sourceContext.setOffline(false);
+    await restored.context.setOffline(false);
+    await page.reload();
+    await restored.page.reload();
+    await openSyncFieldsLog(page);
+    await openSyncFieldsLog(restored.page);
+    const merged = await waitForRemote(
+      client,
+      (snapshot) =>
+        entryTexts(snapshot).some((values) => values.includes(markers.firstEdited)) &&
+        entryTexts(snapshot).some((values) => values.includes(markers.secondEdited)),
+      "Independent offline number and choice edits did not merge"
+    );
+    expect(merged.resourceId).toBe(uploaded.resourceId);
+
+    const finalProfile = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await openSyncFieldsLog(finalProfile.page);
+    await expect(finalProfile.page.getByText(markers.firstEdited, { exact: true })).toBeVisible();
+    await expect(finalProfile.page.getByText("2.50 km", { exact: true })).toBeVisible();
+    await expect(finalProfile.page.getByText(markers.secondEdited, { exact: true })).toBeVisible();
+    await expect(finalProfile.page.getByText("1.25 km", { exact: true })).toBeVisible();
+    await expect(finalProfile.page.getByText("Walk, Read", { exact: true }).first()).toBeVisible();
+    await expect(finalProfile.page.getByText("Calm", { exact: true }).first()).toBeVisible();
+    await expect(
+      finalProfile.page.getByText("Mood (archived)", { exact: true }).first()
+    ).toBeVisible();
+    expect(selectionRequests).toEqual([]);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});

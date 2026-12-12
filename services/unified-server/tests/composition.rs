@@ -826,7 +826,7 @@ impl OwnerFixture {
                 root.path(),
                 &idp_base,
                 "http://localhost:5173",
-                Some("http://localhost:5174"),
+                &["http://localhost:5174"],
                 Some(Arc::clone(&database)),
                 Some(shared.storage()),
                 &[

@@ -41,6 +41,6 @@ WebSocket reads and writes files on Storage. It does not replicate a local
 `@ofsdk/file-system` filesystem. Remote KV catalog calls reject as unsupported;
 use `@ofsdk/kv` for local KV operations.
 
-Browser SQL replication uses a separate WebSocket protocol and the
+For offline-first File System replication use [`ApplicationSdk.attachFileSystem`](../sdk/README.md#signed-in-file-system-sync), not the remote file operations socket. Browser SQL replication uses a separate WebSocket protocol and the
 [`ApplicationSdk.attachSqlDatabase`](../sdk/README.md#named-sql-sync) lifecycle. See the
 [Storage sync architecture](../../services/storage-service/docs/sync-architecture.md).

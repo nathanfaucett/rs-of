@@ -1,5 +1,9 @@
 use core::fmt::{self, Display};
 
+#[cfg(test)]
+#[path = "refresh_token_tests.rs"]
+mod tests;
+
 use super::insert::generated_id;
 use crate::ofdb::validators::SecurityRow;
 use crate::ofdb::validators::SecurityTable;
@@ -19,11 +23,13 @@ use ofdb_sql::Row;
 use ofdb_sql::Statement;
 use ofdb_sql::Value;
 use sha2::{Digest, Sha256};
+use tokio::sync::Mutex;
 
 const TABLE: &str = "oauth2_refresh_tokens";
 
 pub struct DbOAuth2RefreshTokenRepo {
     engine: ofdb_sql::Client,
+    writes: Mutex<()>,
 }
 
 impl fmt::Debug for DbOAuth2RefreshTokenRepo {
@@ -36,7 +42,10 @@ impl fmt::Debug for DbOAuth2RefreshTokenRepo {
 impl DbOAuth2RefreshTokenRepo {
     #[must_use]
     pub const fn new(engine: ofdb_sql::Client) -> Self {
-        Self { engine }
+        Self {
+            engine,
+            writes: Mutex::const_new(()),
+        }
     }
 
     async fn ensure_clear(&self, id: Id) -> RepoResult<()> {
@@ -79,6 +88,7 @@ impl OAuth2RefreshTokenRepo for DbOAuth2RefreshTokenRepo {
         token: OAuth2RefreshToken,
         previous: Option<&str>,
     ) -> RepoResult<()> {
+        let _write = self.writes.lock().await;
         let previous_id = if let Some(previous) = previous {
             let results = self
                 .engine
@@ -172,6 +182,7 @@ impl OAuth2RefreshTokenRepo for DbOAuth2RefreshTokenRepo {
         client_id: Id,
         revoked_at: i64,
     ) -> RepoResult<()> {
+        let _write = self.writes.lock().await;
         self.engine
             .execute(vec![update(
                 "revoked_at",

@@ -1,6 +1,5 @@
-#[cfg(all(target_arch = "wasm32", feature = "browser"))]
-#[path = "browser_sync.rs"]
-pub mod browser_sync;
+#[path = "ordered.rs"]
+pub mod ordered;
 
 use std::{
     collections::BTreeMap,
@@ -8,7 +7,7 @@ use std::{
     io,
 };
 
-use futures_util::stream::try_unfold;
+use futures_util::{StreamExt as _, stream::try_unfold};
 use ofdb_kv::KvSnapshot;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc::error::TrySendError};
@@ -145,20 +144,21 @@ where
     ///
     /// Returns an error for missing content/providers, admission, transport, or storage failures.
     pub async fn fetch(&self, path: &str) -> Result<(), Error> {
-        let entry = self.file_system.entry(path).await?;
-        if entry.meta.kind == crate::FileKind::Directory {
-            return Err(Error::IsDirectory);
-        }
-        let revision = self.file_system.revision(path).await?;
-        if self
-            .file_system
-            .content(entry.meta.file_id, revision)
-            .await
-            .is_ok()
-        {
+        self.fetch_revision(path, None).await
+    }
+
+    async fn fetch_revision(&self, path: &str, peer: Option<PeerId>) -> Result<(), Error> {
+        let (entry, has_content) = self
+            .wait(async { self.file_system.access().await?.content_entry(path).await })
+            .await??;
+        if has_content {
             return Ok(());
         }
-        let provider = self.provider(&entry.meta)?;
+        let revision = entry.meta.revision;
+        let provider = match peer {
+            Some(peer) => peer,
+            None => self.provider(&entry.meta)?,
+        };
         let handle = self
             .wait(self.transport.open(
                 provider.clone(),
@@ -189,11 +189,16 @@ where
             })?;
             Ok(Some((bytes, (handle, next_offset))))
         });
+        // Erase the stream type so native callers can prove the fetch future is Send.
+        #[cfg(not(target_arch = "wasm32"))]
+        let content = content.boxed();
+        #[cfg(target_arch = "wasm32")]
+        let content = content.boxed_local();
         self.file_system
             .store_content(
                 entry.meta.file_id,
                 revision,
-                Box::pin(content),
+                content,
                 &self.control,
                 provider,
             )
@@ -349,27 +354,35 @@ where
                     .await
             }
             SyncMessage::SnapshotDelta { snapshots } => {
-                let _execution = self.wait(self.file_system.owner.execution.lock()).await?;
-                let access = self.file_system.access().await?;
-                match self.admit(peer, RemoteOperation::ImportSnapshots).await {
-                    Ok(()) => {}
-                    Err(Error::PermissionDenied) => return Ok(()),
-                    Err(error) => return Err(error),
-                }
-                access
-                    .database()
-                    .import_snapshots(snapshots)
-                    .await
-                    .map_err(metadata_error)?;
-                self.last_snapshots = access
-                    .database()
-                    .export_snapshots()
-                    .await
-                    .map_err(metadata_error)?;
-                drop(access);
-                Ok(())
+                self.receive_snapshots(peer, snapshots, false).await
             }
         }
+    }
+
+    async fn receive_snapshots(
+        &mut self,
+        peer: PeerId,
+        snapshots: Vec<KvSnapshot>,
+        deny_is_error: bool,
+    ) -> Result<(), Error> {
+        let _execution = self.wait(self.file_system.owner.execution.lock()).await?;
+        let access = self.file_system.access().await?;
+        match self.admit(peer, RemoteOperation::ImportSnapshots).await {
+            Err(Error::PermissionDenied) if !deny_is_error => return Ok(()),
+            result => result?,
+        }
+        access
+            .database()
+            .import_snapshots(snapshots)
+            .await
+            .map_err(metadata_error)?;
+        self.last_snapshots = access
+            .database()
+            .export_snapshots()
+            .await
+            .map_err(metadata_error)?;
+        drop(access);
+        Ok(())
     }
 
     #[allow(

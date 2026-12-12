@@ -1,0 +1,300 @@
+import { expect, type Page, test } from "@playwright/test";
+
+const photo = {
+  name: "photo.png",
+  mimeType: "image/png",
+  buffer: Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64"
+  ),
+};
+
+async function addPhoto(page: Page) {
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Add image" }).click();
+  await (await chooser).setFiles(photo);
+  await expect(page.getByRole("img", { name: "New attachment preview" })).toBeVisible();
+}
+
+async function newEntry(page: Page, occurredAt: string) {
+  await page.getByRole("button", { name: "Add entry" }).click();
+  await page.getByLabel("Occurred at").fill(occurredAt);
+}
+
+function historyGroup(page: Page, name: string) {
+  return page.locator("section").filter({
+    has: page.getByRole("heading", { name, exact: true, level: 2 }),
+  });
+}
+
+test.use({ locale: "en-US", timezoneId: "UTC" });
+
+test.beforeEach(async ({ page, context }) => {
+  await page.goto("/");
+  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await context.setOffline(true);
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
+});
+
+test("Meals keeps repeated and unscheduled Entries and a Summary across offline history views", async ({
+  page,
+  context,
+}) => {
+  await page.getByRole("button", { name: /^Meals/ }).click();
+  await page.getByRole("button", { name: "Settings" }).click();
+  const schedule = page.getByRole("checkbox", { name: "Reminder schedule enabled" });
+  await expect(schedule).not.toBeChecked();
+  await schedule.click();
+  await expect(page.getByLabel("Reminder time 1", { exact: true })).toHaveValue("08:00");
+  await expect(page.getByLabel("Reminder time 2", { exact: true })).toHaveValue("12:30");
+  await expect(page.getByLabel("Reminder time 3", { exact: true })).toHaveValue("18:30");
+  await page.getByRole("button", { name: "Save schedule" }).click();
+  await expect(page.getByText("Schedule saved.")).toBeVisible();
+  await page.getByRole("button", { name: "Back to history" }).click();
+
+  for (const [time, note] of [
+    ["2026-06-08T08:00", "Oatmeal"],
+    ["2026-06-08T15:45", "Afternoon snack"],
+    ["2026-06-07T13:00", "Sunday lunch"],
+    ["2026-06-08T08:00", "Toast"],
+  ] as const) {
+    await newEntry(page, time);
+    await addPhoto(page);
+    await page.getByLabel("Notes", { exact: true }).fill(note);
+    await page.getByRole("button", { name: "Save entry" }).click();
+    await expect(page.getByText(note, { exact: true })).toBeVisible();
+  }
+
+  const summary = "More fruit this week";
+  const summaryTime = "Summary · Jun 8, 2026, 2:15 AM";
+  await page.getByRole("button", { name: "Add summary" }).click();
+  await page.getByLabel("Summary time", { exact: true }).fill("2026-06-08T02:15");
+  await page.getByLabel("Summary", { exact: true }).fill(summary);
+  await page.getByRole("button", { name: "Save summary" }).click();
+
+  const grouping = page.getByRole("combobox", { name: "History grouping" });
+  const headings = page.getByRole("heading", { level: 2 });
+  const assertGroups = async (recent: string, older?: string) => {
+    await expect(headings).toHaveText(older ? [recent, older] : [recent]);
+    const current = historyGroup(page, recent);
+    for (const text of ["Oatmeal", "Toast", "Afternoon snack", summary, summaryTime]) {
+      await expect(current.getByText(text, { exact: true })).toBeVisible();
+    }
+    await expect(historyGroup(page, older ?? recent).getByText("Sunday lunch")).toBeVisible();
+  };
+
+  await expect(grouping.getByRole("option", { selected: true })).toHaveText("By day (default)");
+  await assertGroups("Mon, Jun 8, 2026", "Sun, Jun 7, 2026");
+  await grouping.selectOption({ label: "By week" });
+  await assertGroups("Week of Mon, Jun 8, 2026", "Week of Mon, Jun 1, 2026");
+  await grouping.selectOption({ label: "By month" });
+  await assertGroups("June 2026");
+  await grouping.selectOption({ label: "No grouping" });
+  await assertGroups("All history");
+  await expect(page.getByText(/^(Summary · )?Jun [78], 2026, /)).toHaveText([
+    "Jun 8, 2026, 3:45 PM",
+    "Jun 8, 2026, 8:00 AM",
+    "Jun 8, 2026, 8:00 AM",
+    summaryTime,
+    "Jun 7, 2026, 1:00 PM",
+  ]);
+
+  await page.close();
+  const reopened = await context.newPage();
+  expect((await reopened.goto("/"))?.fromServiceWorker()).toBe(true);
+  await reopened.getByRole("link", { name: /^Meals/ }).click();
+  await expect(reopened.getByRole("heading", { level: 2 })).toHaveText([
+    "Mon, Jun 8, 2026",
+    "Sun, Jun 7, 2026",
+  ]);
+  await expect(reopened.getByRole("button", { name: "Edit", exact: true })).toHaveCount(4);
+  await expect(reopened.getByText(summaryTime, { exact: true })).toBeVisible();
+  await expect(reopened.getByText(summary, { exact: true })).toBeVisible();
+
+  await reopened.getByRole("button", { name: "Settings" }).click();
+  await reopened.getByLabel("Time zone").fill("America/New_York");
+  await reopened.getByRole("button", { name: "Save settings" }).click();
+  await expect(reopened.getByText("Settings saved.")).toBeVisible();
+  await reopened.getByRole("button", { name: "Back to history" }).click();
+  const sunday = historyGroup(reopened, "Sun, Jun 7, 2026");
+  await expect(sunday.getByText(summary, { exact: true })).toBeVisible();
+  await expect(sunday.getByText("Summary · Jun 7, 2026, 10:15 PM", { exact: true })).toBeVisible();
+  await reopened
+    .getByRole("combobox", { name: "History grouping" })
+    .selectOption({ label: "By month" });
+  await expect(
+    historyGroup(reopened, "June 2026").getByText(summary, { exact: true })
+  ).toBeVisible();
+
+  const edited = "More fruit and oats";
+  await reopened.getByRole("button", { name: "Edit summary", exact: true }).click();
+  await expect(reopened.getByLabel("Summary time", { exact: true })).toHaveValue(
+    "2026-06-07T22:15"
+  );
+  await expect(reopened.getByLabel("Summary", { exact: true })).toHaveValue(summary);
+  await reopened.getByLabel("Summary time", { exact: true }).fill("2026-06-09T09:30");
+  await reopened.getByLabel("Summary", { exact: true }).fill(edited);
+  await reopened.getByRole("button", { name: "Save summary" }).click();
+  await expect(reopened.getByText(edited, { exact: true })).toBeVisible();
+  await expect(reopened.getByText(summary, { exact: true })).toHaveCount(0);
+  expect((await reopened.reload())?.fromServiceWorker()).toBe(true);
+  const tuesday = historyGroup(reopened, "Tue, Jun 9, 2026");
+  await expect(tuesday.getByText(edited, { exact: true })).toBeVisible();
+  await expect(tuesday.getByText("Summary · Jun 9, 2026, 9:30 AM")).toBeVisible();
+  await tuesday.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(tuesday.getByText(edited, { exact: true })).toBeVisible();
+  await tuesday.getByRole("button", { name: "Confirm delete", exact: true }).click();
+  await expect(tuesday).toHaveCount(0);
+  expect((await reopened.reload())?.fromServiceWorker()).toBe(true);
+  await expect(reopened.getByText("Oatmeal", { exact: true })).toBeVisible();
+  await expect(reopened.getByText(edited, { exact: true })).toHaveCount(0);
+});
+
+test("Walks preserves selectable units and does not convert amounts when edited offline", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: /^Walks/ }).click();
+  await expect(page.getByRole("heading", { name: "Walks", exact: true })).toBeVisible();
+  await newEntry(page, "2026-06-08T07:00");
+  const distance = page.getByLabel("Distance", { exact: true });
+  const duration = page.getByLabel("Duration", { exact: true });
+  const units = page.getByRole("combobox", { name: "Unit", exact: true });
+  const distanceUnit = units.filter({ has: page.getByRole("option", { name: "Kilometers (km)" }) });
+  const durationUnit = units.filter({ has: page.getByRole("option", { name: "Minutes (min)" }) });
+  const notes = page.getByLabel("Notes", { exact: true });
+  await expect(distanceUnit.getByRole("option", { selected: true })).toHaveText("Kilometers (km)");
+  await expect(durationUnit.getByRole("option", { selected: true })).toHaveText("Minutes (min)");
+  await expect(page.getByRole("button", { name: "Add image" })).toBeVisible();
+  await distance.fill("2.50");
+  await duration.fill("1");
+  await notes.fill("Riverside path\nSteep climb at the end");
+  await distanceUnit.selectOption({ label: "Miles (mi)" });
+  await durationUnit.selectOption({ label: "Hours (h)" });
+  await page.getByRole("button", { name: "Save entry" }).click();
+  await expect(page.getByText("2.50 mi", { exact: true })).toBeVisible();
+
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  await expect(page.getByText("2.50 mi", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 h", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(notes).toHaveValue("Riverside path\nSteep climb at the end");
+  await expect(distanceUnit.getByRole("option", { selected: true })).toHaveText("Miles (mi)");
+  await expect(durationUnit.getByRole("option", { selected: true })).toHaveText("Hours (h)");
+  await distanceUnit.selectOption({ label: "Kilometers (km)" });
+  await durationUnit.selectOption({ label: "Minutes (min)" });
+  await expect(distance).toHaveValue("2.50");
+  await expect(duration).toHaveValue("1");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText("2.50 km", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 min", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm delete" }).click();
+  await expect(page.getByText("Nothing here.", { exact: true })).toBeVisible();
+});
+
+test("Kid Counts validates whole kids and keeps history when a field is replaced offline", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: /^Kid Counts/ }).click();
+  await newEntry(page, "2026-06-08T19:00");
+  const count = page.getByLabel("Count", { exact: true });
+  const save = page.getByRole("button", { name: "Save entry" });
+  await expect(page.getByText("kids", { exact: true })).toBeVisible();
+  await count.fill("2.5");
+  await save.click();
+  await expect(page.getByText("This field only accepts whole numbers.")).toBeVisible();
+  await count.fill("3");
+  await page.getByLabel("Notes", { exact: true }).fill("At the park");
+  await save.click();
+  await expect(page.getByText("3 kids", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(count).toHaveValue("3");
+  await count.fill("4");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText("4 kids", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByRole("checkbox", { name: "Reminder schedule enabled" })).not.toBeChecked();
+  await page.getByLabel("Log name").fill("Park counts");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Settings saved.")).toBeVisible();
+  await page
+    .getByRole("group", { name: /^Count\b/ })
+    .getByRole("button", { name: "Archive (keeps history)" })
+    .click();
+  await page
+    .getByRole("combobox", { name: "New field kind" })
+    .selectOption({ label: "Single choice" });
+  await page.getByRole("button", { name: "Add field" }).click();
+  const replacement = page.getByRole("group", { name: /^Single choice/ });
+  await replacement.getByLabel("Option label").fill("Small group");
+  await replacement.getByRole("checkbox", { name: "Required" }).click();
+  await replacement.getByLabel("Label", { exact: true }).fill("Group size");
+  await page.getByRole("button", { name: "Save fields" }).click();
+  await expect(page.getByText("Fields saved.")).toBeVisible();
+  await page.getByRole("button", { name: "Back to history" }).click();
+  await expect(page.getByText("Count (archived)", { exact: true })).toBeVisible();
+  await expect(page.getByText("4 kids", { exact: true })).toBeVisible();
+
+  await newEntry(page, "2026-06-09T19:00");
+  await page.getByRole("combobox", { name: "Group size" }).selectOption({ label: "Small group" });
+  await expect(count).toHaveCount(0);
+  await save.click();
+  await expect(page.getByText("Small group", { exact: true })).toBeVisible();
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  await expect(page.getByRole("heading", { name: "Park counts", exact: true })).toBeVisible();
+  await expect(page.getByText("4 kids", { exact: true })).toBeVisible();
+  await expect(page.getByText("At the park", { exact: true })).toBeVisible();
+  await expect(page.getByText("Small group", { exact: true })).toBeVisible();
+  const oldDay = historyGroup(page, "Mon, Jun 8, 2026");
+  await oldDay.getByRole("button", { name: "Delete", exact: true }).click();
+  await oldDay.getByRole("button", { name: "Confirm delete" }).click();
+  await expect(oldDay).toHaveCount(0);
+  await expect(page.getByText("Small group", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "All logs" }).click();
+  await page.getByRole("button", { name: /^Kid Counts/ }).click();
+  await expect(page.getByRole("heading", { name: "Kid Counts", exact: true })).toBeVisible();
+  await expect(page.getByText("Nothing here.", { exact: true })).toBeVisible();
+  await newEntry(page, "2026-06-09T20:00");
+  await expect(count).toBeVisible();
+  await expect(page.getByText("kids", { exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Group size" })).toHaveCount(0);
+});
+
+test("Bowel Movements requires a photo and keeps its history editable after offline reload", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: /^Bowel Movements/ }).click();
+  await expect(page.getByRole("heading", { name: "Bowel Movements", exact: true })).toBeVisible();
+  await newEntry(page, "2026-06-08T07:30");
+  const description = page.getByLabel("Description", { exact: true });
+  const save = page.getByRole("button", { name: "Save entry" });
+  await description.fill("Morning record");
+  await save.click();
+  await expect(page.getByText("Photo needs at least 1 image.", { exact: true })).toBeVisible();
+  await addPhoto(page);
+  await page.getByLabel("Image caption").fill("Reference photo");
+  await save.click();
+  await expect(historyGroup(page, "Mon, Jun 8, 2026").getByText("Morning record")).toBeVisible();
+
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  const image = page.getByRole("img", { name: "Reference photo", exact: true });
+  await expect(image).toBeVisible();
+  await expect(image).toHaveJSProperty("naturalWidth", 1);
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(description).toHaveValue("Morning record");
+  await description.fill("Corrected record");
+  await page.getByLabel("Occurred at").fill("2026-06-07T07:30");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  const sunday = historyGroup(page, "Sun, Jun 7, 2026");
+  await expect(sunday.getByText("Corrected record")).toBeVisible();
+  await expect(sunday.getByRole("img", { name: "Reference photo" })).toBeVisible();
+  await expect(historyGroup(page, "Mon, Jun 8, 2026")).toHaveCount(0);
+
+  await sunday.getByRole("button", { name: "Delete", exact: true }).click();
+  await sunday.getByRole("button", { name: "Confirm delete" }).click();
+  await expect(page.getByText("Nothing here.", { exact: true })).toBeVisible();
+});

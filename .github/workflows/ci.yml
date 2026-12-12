@@ -203,6 +203,39 @@ jobs:
       - name: Lint password manager
         run: pnpm --filter @ofsdk/password-manager lint
 
+  logger:
+    name: Logger frontend
+    needs: ci-image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    container: *ci-container
+    steps:
+      - *checkout
+
+      - *cache-pnpm
+
+      - *install-frontend-dependencies
+
+      - name: Build frontend dependencies
+        run: pnpm frontend:prepare
+
+      - name: Install browser
+        run: pnpm exec playwright install chromium
+
+      - name: Test logger
+        run: pnpm --filter @ofsdk/logger test
+
+      - name: Check logger
+        run: pnpm --filter @ofsdk/logger check
+
+      - name: Build logger
+        run: pnpm --filter @ofsdk/logger build
+
+      - name: Lint logger
+        run: pnpm --filter @ofsdk/logger lint
+
   openapi:
     name: OpenAPI contracts and SDKs
     needs: ci-image

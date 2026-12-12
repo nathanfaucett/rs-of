@@ -1,0 +1,389 @@
+#![cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::future_not_send,
+        reason = "browser transports stay on the calling thread"
+    )
+)]
+
+use core::fmt::{Debug, Display};
+
+use serde::{Serialize, de::DeserializeOwned};
+use tokio::sync::{broadcast, mpsc};
+
+use ofdb_platform::{MaybeSend, MaybeSync};
+
+use crate::{
+    Entry, Error, FileFuture, FileHandle, FileHandleId, FileMeta, FileOperation, FileResponse,
+    FileServiceError, FileSessionService, FileSystem, IncomingMessage,
+    MAX_FILESYSTEM_SYNC_FRAME_SIZE, OpenRequest, OperationControl, RemoteOperation, ScanPage,
+    SessionRequest, SyncMessage, Transport, decode_sync_message, encode_sync_message,
+};
+
+// Leave room for the response fields within the ordered transport's frame limit.
+const READ_LENGTH: u32 = 64 * 1024;
+
+/// One dedicated, ordered, bidirectional connection to an authorized peer.
+///
+/// Clones share the connection. The host binds the peer to the connection and supplies one
+/// connection per exchange or file session. `check` verifies that the connection is still
+/// authorized; `OperationControl` separately admits metadata and content operations.
+pub trait OrderedFrames: Clone + MaybeSend + MaybeSync + 'static {
+    fn send(&self, frame: Vec<u8>) -> impl Future<Output = Result<(), Error>> + MaybeSend;
+    fn receive(&self) -> impl Future<Output = Result<Vec<u8>, Error>> + MaybeSend;
+    /// Checks the current connection authorization.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the connection is no longer authorized or usable.
+    fn check(&self) -> Result<(), Error>;
+}
+
+#[derive(Clone)]
+struct CheckedFrames<F>(F);
+
+impl<F: OrderedFrames> CheckedFrames<F> {
+    async fn send(&self, frame: Vec<u8>) -> Result<(), Error> {
+        self.0.check()?;
+        check_frame_size(&frame)?;
+        self.0.send(frame).await
+    }
+
+    async fn receive(&self) -> Result<Vec<u8>, Error> {
+        self.0.check()?;
+        let frame = self.0.receive().await?;
+        self.0.check()?;
+        check_frame_size(&frame)?;
+        Ok(frame)
+    }
+
+    async fn send_value(&self, value: &(impl Serialize + MaybeSync)) -> Result<(), Error> {
+        self.send(postcard::to_allocvec(value).map_err(|_error| invalid_frame())?)
+            .await
+    }
+
+    async fn receive_value<T: DeserializeOwned>(&self) -> Result<T, Error> {
+        let frame = self.receive().await?;
+        let (value, rest) = postcard::take_from_bytes(&frame).map_err(|_error| invalid_frame())?;
+        if !rest.is_empty() {
+            return Err(invalid_frame());
+        }
+        Ok(value)
+    }
+}
+
+fn invalid_frame() -> Error {
+    Error::InvalidSyncFrame("invalid file session frame".into())
+}
+
+#[derive(Clone)]
+struct OrderedPeer<PeerId, F> {
+    peer: PeerId,
+    frames: CheckedFrames<F>,
+}
+
+impl<PeerId, F> OrderedPeer<PeerId, F> {
+    const fn new(peer: PeerId, frames: F) -> Self {
+        Self {
+            peer,
+            frames: CheckedFrames(frames),
+        }
+    }
+}
+
+impl<PeerId, F> Transport<PeerId> for OrderedPeer<PeerId, F>
+where
+    PeerId: Clone + Eq + Serialize + MaybeSend + MaybeSync,
+    F: OrderedFrames,
+{
+    type Error = Error;
+
+    fn peers(&self) -> Vec<PeerId> {
+        vec![self.peer.clone()]
+    }
+
+    async fn send(&self, peer: PeerId, message: SyncMessage<PeerId>) -> Result<(), Error> {
+        if peer != self.peer {
+            return Err(Error::NoReachableProvider);
+        }
+        self.broadcast(message).await
+    }
+
+    async fn broadcast(&self, message: SyncMessage<PeerId>) -> Result<(), Error> {
+        self.frames.send(encode_sync_message(&message)?).await
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<IncomingMessage<PeerId>> {
+        // Each ordered operation drives its own ordered receive loop.
+        broadcast::channel(1).1
+    }
+}
+
+impl<PeerId, F> FileSessionService<PeerId> for OrderedPeer<PeerId, F>
+where
+    PeerId: Clone + Eq + Serialize + MaybeSend + MaybeSync,
+    F: OrderedFrames,
+{
+    type Handle = ReadHandle<F>;
+
+    async fn open(&self, peer: PeerId, request: OpenRequest) -> Result<Self::Handle, Error> {
+        if peer != self.peer {
+            return Err(Error::NoReachableProvider);
+        }
+        self.frames
+            .send_value(&FileOperation::Open(request))
+            .await?;
+        match self.frames.receive_value::<FileResponse<String>>().await? {
+            FileResponse::Opened { handle, .. } => Ok(ReadHandle {
+                handle,
+                frames: self.frames.clone(),
+            }),
+            FileResponse::Error(_) => Err(Error::Offline),
+            _ => Err(invalid_frame()),
+        }
+    }
+
+    fn subscribe_file_sessions(&self) -> broadcast::Receiver<SessionRequest<PeerId>> {
+        broadcast::channel(1).1
+    }
+}
+
+struct ReadHandle<F> {
+    handle: FileHandleId,
+    frames: CheckedFrames<F>,
+}
+
+impl<PeerId, F: OrderedFrames> FileHandle<PeerId> for ReadHandle<F> {
+    type Error = Error;
+
+    fn read(&mut self, offset: u64, length: u32) -> FileFuture<'_, Result<bytes::Bytes, Error>> {
+        Box::pin(async move {
+            let length = length.min(READ_LENGTH);
+            self.frames
+                .send_value(&FileOperation::Read {
+                    handle: self.handle.clone(),
+                    offset,
+                    length,
+                })
+                .await?;
+            match self.frames.receive_value::<FileResponse<String>>().await? {
+                FileResponse::ReadChunk(bytes) if bytes.len() <= length as usize => {
+                    match self.frames.receive_value::<FileResponse<String>>().await? {
+                        FileResponse::ReadEnd => Ok(bytes),
+                        _ => Err(invalid_frame()),
+                    }
+                }
+                FileResponse::Error(_) => Err(Error::Offline),
+                _ => Err(invalid_frame()),
+            }
+        })
+    }
+
+    fn write(&mut self, _: u64, _: bytes::Bytes) -> FileFuture<'_, Result<u32, Error>> {
+        Box::pin(async { Err(Error::PermissionDenied) })
+    }
+
+    fn scan(
+        &mut self,
+        _: Option<String>,
+        _: u32,
+    ) -> FileFuture<'_, Result<ScanPage<PeerId>, Error>> {
+        Box::pin(async { Err(Error::PermissionDenied) })
+    }
+
+    fn close(self: Box<Self>) -> FileFuture<'static, Result<(), Error>> {
+        Box::pin(async move {
+            self.frames
+                .send_value(&FileOperation::Close {
+                    handle: self.handle,
+                })
+                .await?;
+            match self.frames.receive_value::<FileResponse<String>>().await? {
+                FileResponse::Closed => Ok(()),
+                _ => Err(invalid_frame()),
+            }
+        })
+    }
+}
+
+const fn check_frame_size(frame: &[u8]) -> Result<(), Error> {
+    if frame.len() > MAX_FILESYSTEM_SYNC_FRAME_SIZE {
+        return Err(Error::SyncFrameTooLarge);
+    }
+    Ok(())
+}
+
+/// Exchanges the existing KV snapshot delta with the peer on this connection.
+///
+/// # Errors
+///
+/// Returns an error for denied operations, cancellation, invalid frames, or transport or storage failures.
+pub async fn exchange_ordered_metadata<PeerId, F>(
+    fs: &FileSystem<PeerId>,
+    peer: PeerId,
+    frames: F,
+    control: OperationControl<PeerId>,
+) -> Result<(), Error>
+where
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
+    F: OrderedFrames,
+{
+    frames.check()?;
+    let transport = OrderedPeer::new(peer.clone(), frames);
+    let mut sync = fs
+        .metadata_sync(transport.clone())
+        .with_operation_control(control);
+    let snapshots = sync.wait(sync.export_snapshots()).await??;
+    sync.admit(peer.clone(), RemoteOperation::ExportSnapshots)
+        .await?;
+    sync.wait(transport.broadcast(SyncMessage::SnapshotDelta { snapshots }))
+        .await??;
+    let frame = sync.wait(transport.frames.receive()).await??;
+    let SyncMessage::SnapshotDelta { snapshots } = decode_sync_message::<String>(&frame)? else {
+        return Err(Error::InvalidSyncFrame(
+            "expected a metadata snapshot".into(),
+        ));
+    };
+    sync.receive_snapshots(peer, snapshots, true).await?;
+    transport.frames.0.check()
+}
+
+/// Fetches the current revision from this exact authorized connection if it is not stored locally.
+/// The connection peer need not appear in the entry's provider metadata.
+///
+/// # Errors
+///
+/// Returns an error for a missing or stale revision, denial, or transport or storage failures.
+pub async fn fetch_ordered_file<PeerId, F>(
+    fs: &FileSystem<PeerId>,
+    path: &str,
+    peer: PeerId,
+    frames: F,
+    control: OperationControl<PeerId>,
+) -> Result<(), Error>
+where
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
+    F: OrderedFrames,
+{
+    frames.check()?;
+    fs.metadata_sync(OrderedPeer::new(peer.clone(), frames))
+        .with_operation_control(control)
+        .fetch_revision(path, Some(peer))
+        .await
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "browser"))]
+pub async fn fetch_ordered_file_from_provider(
+    fs: &FileSystem<String>,
+    path: &str,
+    peer: String,
+    frames: impl OrderedFrames,
+    control: OperationControl<String>,
+) -> Result<(), Error> {
+    frames.check()?;
+    fs.metadata_sync(OrderedPeer::new(peer, frames))
+        .with_operation_control(control)
+        .fetch(path)
+        .await
+}
+
+/// Serves one read-only, revision-bound session for the specified path.
+///
+/// # Errors
+///
+/// Returns an error for denied or invalid operations, cancellation, or transport or storage failures.
+pub async fn serve_ordered_file<PeerId, F>(
+    fs: &FileSystem<PeerId>,
+    path: &str,
+    peer: PeerId,
+    frames: F,
+    control: OperationControl<PeerId>,
+) -> Result<(), Error>
+where
+    PeerId: Clone
+        + Debug
+        + Display
+        + Ord
+        + Serialize
+        + DeserializeOwned
+        + MaybeSend
+        + MaybeSync
+        + 'static,
+    F: OrderedFrames,
+{
+    let transport = OrderedPeer::new(peer.clone(), frames);
+    let frames = &transport.frames;
+    let mut sync = fs
+        .metadata_sync(transport.clone())
+        .with_operation_control(control);
+    let mut opened = false;
+    loop {
+        let operation: FileOperation = sync.wait(frames.receive_value()).await??;
+        let allowed = match &operation {
+            FileOperation::Open(request) => {
+                !opened && request.path == path && request.revision.is_some()
+            }
+            FileOperation::Read { length, .. } => opened && *length <= READ_LENGTH,
+            FileOperation::Close { .. } => opened,
+            _ => false,
+        };
+        if !allowed {
+            sync.wait(frames.send_value(&FileResponse::<String>::Error(
+                FileServiceError::PermissionDenied,
+            )))
+            .await??;
+            return Err(Error::PermissionDenied);
+        }
+        let (response, mut responses) = mpsc::channel(2);
+        sync.receive_session(peer.clone(), operation, response)
+            .await?;
+        while let Some(response) = responses.recv().await {
+            let response = read_response(response)?;
+            sync.wait(frames.send_value(&response)).await??;
+            match response {
+                FileResponse::Opened { .. } => opened = true,
+                FileResponse::Closed => return Ok(()),
+                FileResponse::Error(_) => return Err(Error::Offline),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn read_response<PeerId: Display>(
+    response: FileResponse<PeerId>,
+) -> Result<FileResponse<String>, Error> {
+    Ok(match response {
+        FileResponse::Opened {
+            handle,
+            entry,
+            revision,
+        } => FileResponse::Opened {
+            handle,
+            entry: Entry {
+                path: entry.path,
+                meta: FileMeta {
+                    file_id: entry.meta.file_id,
+                    revision: entry.meta.revision,
+                    kind: entry.meta.kind,
+                    providers: entry
+                        .meta
+                        .providers
+                        .into_iter()
+                        .map(|peer| peer.to_string())
+                        .collect(),
+                    local: entry.meta.local,
+                    mode: entry.meta.mode,
+                    owner: entry.meta.owner,
+                    group: entry.meta.group,
+                },
+            },
+            revision,
+        },
+        FileResponse::ReadChunk(bytes) => FileResponse::ReadChunk(bytes),
+        FileResponse::ReadEnd => FileResponse::ReadEnd,
+        FileResponse::Closed => FileResponse::Closed,
+        FileResponse::Error(error) => FileResponse::Error(error),
+        _ => return Err(invalid_frame()),
+    })
+}
