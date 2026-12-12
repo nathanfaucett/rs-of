@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: open
+Work status: resolved
 
 Related specs: [Peer Signaling Server](../peer-signaling/spec.md), [Direct Peer SDK and device settings](../direct-peer-sdk/spec.md)
 
