@@ -31,7 +31,6 @@
     import { fieldVariants } from "./field-variants";
 
     let {
-        id,
         name,
         disabled = false,
         invalid = false,
