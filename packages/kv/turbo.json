@@ -2,18 +2,8 @@
   "extends": ["//"],
   "tasks": {
     "build": {
-      "inputs": [
-        "$TURBO_DEFAULT$",
-        "!.turbo/**",
-        "!.svelte-kit/**",
-        "!dist/**",
-        "!esm/**",
-        "!types/**",
-        "!browser/**",
-        "!**/*.tsbuildinfo",
-        "!pkg/**",
-        "$TURBO_ROOT$/db/wasm/**"
-      ]
+      "dependsOn": ["$TURBO_EXTENDS$", "@ofsdk/file-system#build"],
+      "inputs": ["$TURBO_EXTENDS$", "$TURBO_ROOT$/db/wasm/**"]
     }
   }
 }
