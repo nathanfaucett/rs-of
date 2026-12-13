@@ -797,3 +797,87 @@ async fn persisted_bad_metadata_does_not_block_unrelated_paths() {
     drop(source);
     fs::remove_dir_all(root).expect("remove fixture");
 }
+
+#[tokio::test]
+async fn conflicting_content_binding_cannot_alias_retained_bytes() {
+    let root = env::temp_dir().join(format!("offs-conflicting-{}", Uuid::now_v7()));
+    let source_root = root.join("source");
+    let source = FileSystem::open(&source_root, SOURCE.to_owned())
+        .await
+        .expect("source");
+    let target = FileSystem::open(root.join("target"), NATIVE.to_owned())
+        .await
+        .expect("target");
+    for replica in [&source, &target] {
+        replica
+            .set_residency("", Residency::Full)
+            .await
+            .expect("Full");
+    }
+    source
+        .write("valid", b"retained")
+        .await
+        .expect("source writes");
+    exchange_bounded(&source, &target, allow_all())
+        .await
+        .expect("establish history");
+    let (left, right) = MemoryFrames::pair();
+    tokio::try_join!(
+        serve_ordered_file(&source, "valid", NATIVE.to_owned(), left, allow_all()),
+        fetch_ordered_file(&target, "valid", SOURCE.to_owned(), right, allow_all()),
+    )
+    .expect("retain valid bytes");
+    drop(source);
+    {
+        let db = Database::open_with_table(source_root.join("metadata.redb"), "metadata")
+            .expect("open fixture metadata");
+        let client = db.client();
+        let Some(Value::Blob(bytes)) = client.get("valid").await.expect("read metadata") else {
+            panic!("expected File Entry metadata");
+        };
+        let mut metadata: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("decode metadata");
+        metadata["content_digest"] = serde_json::json!(vec![0_u8; 32]);
+        client
+            .set(
+                "z-invalid",
+                Value::Blob(serde_json::to_vec(&metadata).expect("encode metadata")),
+                None,
+            )
+            .await
+            .expect("seed conflicting digest");
+    }
+    let source = FileSystem::open(&source_root, SOURCE.to_owned())
+        .await
+        .expect("reopen");
+    assert_invalid_exchange(&source, &target).await;
+    assert_eq!(
+        target.read("valid").await.expect("retained bytes"),
+        b"retained"
+    );
+    assert!(matches!(
+        target.entry("z-invalid").await,
+        Err(Error::NotFound)
+    ));
+    let current = target
+        .write("valid", b"replacement")
+        .await
+        .expect("advance revision");
+    assert_invalid_exchange(&source, &target).await;
+    assert_eq!(
+        target.entry("valid").await.expect("current metadata"),
+        current
+    );
+    assert!(matches!(
+        target.entry("z-invalid").await,
+        Err(Error::NotFound)
+    ));
+    let clean = FileSystem::open(root.join("clean"), NATIVE.to_owned())
+        .await
+        .expect("clean replica");
+    assert_invalid_exchange(&source, &clean).await;
+    assert!(matches!(clean.entry("valid").await, Err(Error::NotFound)));
+    drop(clean);
+    drop((source, target));
+    fs::remove_dir_all(root).expect("remove fixture");
+}

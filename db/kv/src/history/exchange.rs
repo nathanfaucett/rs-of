@@ -21,8 +21,14 @@ use super::{
     decode_frame, encode_frame, protocol::VERSION,
 };
 
-/// Validates a logical key and its reconciled value (`None` for deletion).
-pub type CandidateValidator<'a> = dyn Fn(&str, Option<Value>) -> Result<(), String> + Sync + 'a;
+/// Validates the touched reconciled values against the live values before the batch.
+/// A touched value of `None` represents deletion.
+pub type CandidateValidator<'a> = dyn Fn(
+        Vec<(String, Option<Value>)>,
+        Vec<(String, Value)>,
+    ) -> platform::BoxFuture<'a, Result<(), String>>
+    + Sync
+    + 'a;
 
 /// Synchronizes history without a pre-apply check.
 ///
@@ -617,6 +623,17 @@ where
     U: Future<Output = Result<(), String>>,
 {
     let mut tx = store.transaction().await.map_err(storage_error)?;
+    let previous = if validate.is_some() {
+        match tx.scan_all(i64::MIN).await {
+            Ok(values) => values,
+            Err(error) => {
+                tx.rollback().await.map_err(storage_error)?;
+                return Err(storage_error(error));
+            }
+        }
+    } else {
+        Vec::new()
+    };
     let result: BTreeResult<bool> = async {
         match message {
             Message::Snapshots(items) => {
@@ -670,7 +687,7 @@ where
     match result {
         Ok(true) => {
             if let Some(validate) = validate
-                && let Err(error) = validate_candidates(&tx, message, validate).await
+                && let Err(error) = validate_candidates(&tx, message, previous, validate).await
             {
                 tx.rollback().await.map_err(storage_error)?;
                 return Err(error);
@@ -695,6 +712,7 @@ where
 async fn validate_candidates<T: BTreeTransaction<Vec<u8>, Vec<u8>>, E>(
     tx: &KvTransaction<T>,
     message: &Message,
+    previous: Vec<(String, Value)>,
     validate: &CandidateValidator<'_>,
 ) -> Result<(), Error<E>> {
     let ids = match message {
@@ -702,12 +720,13 @@ async fn validate_candidates<T: BTreeTransaction<Vec<u8>, Vec<u8>>, E>(
         Message::Changes(items) => items.iter().map(|item| &item.id).collect(),
         _ => unreachable!("only data batches reach validation"),
     };
+    let mut candidates = Vec::with_capacity(ids.len());
     for id in ids {
         let (key, _) = decode_document_id(id).map_err(storage_error)?;
         let value = tx.candidate(&key).await.map_err(storage_error)?;
-        validate(&key, value).map_err(Error::Storage)?;
+        candidates.push((key, value));
     }
-    Ok(())
+    validate(candidates, previous).await.map_err(Error::Storage)
 }
 
 async fn send<T: SyncTransport>(

@@ -10,6 +10,7 @@ use std::{
 use bytes::Bytes;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 use tokio::sync::{RwLockReadGuard, broadcast};
 use uuid::Uuid;
 
@@ -980,6 +981,35 @@ where
             .await?
             .map(|meta| meta.revision)
             .ok_or(Error::NotFound)
+    }
+
+    pub(crate) async fn verify_retained_digest(
+        &self,
+        file_id: Uuid,
+        revision: Uuid,
+        expected: [u8; 32],
+    ) -> Result<(), Error> {
+        let store = self.content_store();
+        if !store.has(file_id, revision).await? {
+            return Ok(());
+        }
+        let mut offset = 0;
+        let mut digest = Sha256::new();
+        loop {
+            let bytes = store
+                .read_range(file_id, revision, offset, crate::MAX_FILE_READ_LENGTH)
+                .await?;
+            if bytes.is_empty() {
+                break;
+            }
+            offset += bytes.len() as u64;
+            digest.update(bytes);
+        }
+        let actual: [u8; 32] = digest.finalize().into();
+        if actual != expected {
+            return Err(Error::ContentIntegrity);
+        }
+        Ok(())
     }
 
     pub(crate) async fn store_content<S>(

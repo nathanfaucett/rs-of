@@ -11,11 +11,13 @@ use core::{
     fmt::{Debug, Display},
 };
 
+use std::collections::BTreeMap;
+
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc};
 
-use ofdb_kv::{SyncConfig, SyncError, SyncRole, SyncTransport};
-use ofdb_platform::{MaybeSend, MaybeSync};
+use ofdb_kv::{SyncConfig, SyncError, SyncRole, SyncTransport, Value};
+use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 
 use crate::{
     Entry, Error, FileFuture, FileHandle, FileHandleId, FileMeta, FileOperation, FileResponse,
@@ -276,12 +278,50 @@ where
         control: &control,
     };
     let valid_provider = fs.valid_provider;
-    let validate = |path: &str, candidate| {
-        file(path).map_err(|error| format!("{path}: {error}"))?;
-        if let Some(value) = candidate {
-            parse_metadata(path, value, valid_provider).map_err(|error| error.to_string())?;
-        }
-        Ok(())
+    let access_ref = &access;
+    let validate = |candidates: Vec<(String, Option<Value>)>,
+                    previous: Vec<(String, Value)>|
+     -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let mut bindings = BTreeMap::new();
+            for (path, value) in previous {
+                if let Ok(meta) = parse_metadata(&path, value, valid_provider)
+                    && let Some(digest) = meta.content_digest
+                {
+                    let binding = bindings
+                        .entry((meta.file_id, meta.revision))
+                        .or_insert(Some(digest));
+                    if *binding != Some(digest) {
+                        *binding = None;
+                    }
+                }
+            }
+            for (path, candidate) in candidates {
+                file(&path).map_err(|error| format!("{path}: {error}"))?;
+                let Some(value) = candidate else { continue };
+                let meta = parse_metadata(&path, value, valid_provider)
+                    .map_err(|error| error.to_string())?;
+                let Some(digest) = meta.content_digest else {
+                    continue;
+                };
+                match bindings.entry((meta.file_id, meta.revision)) {
+                    std::collections::btree_map::Entry::Occupied(binding)
+                        if *binding.get() != Some(digest) =>
+                    {
+                        return Err(format!("{path}: conflicting Content Revision digest"));
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => {}
+                    std::collections::btree_map::Entry::Vacant(binding) => {
+                        access_ref
+                            .verify_retained_digest(meta.file_id, meta.revision, digest)
+                            .await
+                            .map_err(|error| format!("{path}: {error}"))?;
+                        binding.insert(Some(digest));
+                    }
+                }
+            }
+            Ok(())
+        })
     };
     access
         .database()
