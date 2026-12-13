@@ -1,12 +1,11 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "envMode": "loose",
+  "globalPassThroughEnv": ["npm_execpath", "OPENAPI_SPEC_FILE", "GITHUB_REPOSITORY"],
   "ui": "stream",
   "tasks": {
     "build": {
-      "dependsOn": [
-        "^build"
-      ],
+      "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.turbo/**",
@@ -18,13 +17,7 @@
         "!**/*.tsbuildinfo",
         "!pkg/**"
       ],
-      "outputs": [
-        "esm/**",
-        "types/**",
-        "browser/**",
-        "dist/**",
-        "pkg/**"
-      ]
+      "outputs": ["esm/**", "types/**", "browser/**", "dist/**", "pkg/**"]
     }
   }
 }
