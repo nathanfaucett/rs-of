@@ -462,7 +462,7 @@ async fn cancelled_sync_closes_its_peer_stream_and_releases_local_filesystem() {
 
 #[tokio::test]
 async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         let lookup = MemoryLookup::new();
         let b = Endpoint::builder(presets::Minimal)
             .alpns(vec![b"filesystem-test".to_vec()])
@@ -548,6 +548,14 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
             .await
             .expect("write initial content");
 
+        // More than 1 MiB in metadata keys alone; no content transfer is needed.
+        let suffix = "x".repeat(8192);
+        for index in 0..132 {
+            left.create_dir(&format!("{index:03}{suffix}"))
+                .await
+                .expect("create large metadata fixture");
+        }
+
         let left_sync = {
             let left = Arc::clone(&left);
             tokio::spawn(async move { left_transport.run_sync(&left, allow_all()).await })
@@ -559,16 +567,22 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
             tokio::spawn(async move { sync_transport.run_sync(&right, allow_all()).await })
         };
 
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                if right.entry("shared.txt").await.is_ok() {
+                if right.list("").await.expect("list replica").len() == 133 {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
         .await
-        .expect("metadata entry replicated");
+        .expect("metadata larger than the old frame cap replicated");
+        assert!(
+            !right
+                .has_content("shared.txt")
+                .await
+                .expect("inspect content availability")
+        );
         assert!(
             authorization_checks.load(Ordering::SeqCst) > 1,
             "responder authorization is rechecked after the stream handshake"

@@ -501,3 +501,66 @@ async fn denying_a_later_batch_keeps_only_admitted_commits() {
     drop((source, target));
     fs::remove_dir_all(root).expect("remove test replicas");
 }
+
+#[tokio::test]
+async fn metadata_export_policy_and_cancellation_fence_outbound_frames() {
+    use ofdb_kv::SyncRole;
+    use tokio::sync::Notify;
+
+    let root = env::temp_dir().join(format!("offs-ordered-{}", Uuid::now_v7()));
+    let source = FileSystem::open(&root, SOURCE.to_owned())
+        .await
+        .expect("source opens");
+    let (left, right) = MemoryFrames::pair();
+    let denied = OperationControl::new(|_, _| Box::pin(async { false }));
+    assert!(matches!(
+        exchange_ordered_metadata(
+            &source,
+            CLEAN.to_owned(),
+            left.clone(),
+            denied,
+            SyncRole::Initiator,
+            TEST_CONFIG,
+        )
+        .await,
+        Err(Error::PermissionDenied)
+    ));
+    assert!(left.sent.lock().await.is_empty());
+
+    left.send(vec![0]).await.expect("fill the outgoing channel");
+    let admitted = Arc::new(Notify::new());
+    let control = OperationControl::new({
+        let admitted = Arc::clone(&admitted);
+        move |_, operation| {
+            assert!(matches!(operation, RemoteOperation::ExportSnapshots));
+            admitted.notify_one();
+            Box::pin(async { true })
+        }
+    });
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            exchange_ordered_metadata(
+                &source,
+                CLEAN.to_owned(),
+                left,
+                control.clone(),
+                SyncRole::Initiator,
+                TEST_CONFIG,
+            ),
+            async {
+                admitted.notified().await;
+                control.cancel();
+            },
+        )
+    })
+    .await
+    .expect("cancellation releases the blocked send");
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert_eq!(
+        right.receive().await.expect("only filler was admitted"),
+        [0]
+    );
+    assert!(matches!(right.receive().await, Err(Error::Offline)));
+    drop(source);
+    fs::remove_dir_all(root).expect("remove test replica");
+}
