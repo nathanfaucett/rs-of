@@ -51,10 +51,11 @@ connection, role)` with `"initiator"` on one end and `"responder"` on the
 The app owns connection lifetime. Close the connection after the pull, on failure,
 or if the content is already local and the pull needs no file session. Use a new
 connection for another pull. The file session permits reads of one selected path;
-it does not permit remote writes. Ordered metadata protocol v2 uses checked KV
+it does not permit remote writes. Ordered metadata protocol v3 uses checked KV
 history v3 with bounded batches. Reconnect compares inventories and sends only
-missing history. It rejects metadata protocol v1. File-session frames and local
-formats are unchanged. Metadata completion does not qualify Full Residency or
+missing history. It rejects older metadata protocols. File sessions and local metadata use the
+[Content Revision digest format](../../fs/file-system/README.md#content-integrity).
+A fetch with mismatched bytes fails before local publication. Metadata completion does not qualify Full Residency or
 FUSE.
 
 ## Build and checks
@@ -70,7 +71,7 @@ pnpm exec playwright test --config packages/file-system/browser-tests/playwright
 ```
 
 `build` builds the WASM module and TypeScript output. The generated `pkg/`,
-`esm/`, and `types/` directories are not tracked. The Chromium test verifies local file mutations and offline reopen without sign-in.
+`esm/`, and `types/` directories are not tracked. Chromium tests cover local mutations, offline reopen, and digest rejection and retry during sync.
 
 ## Related
 

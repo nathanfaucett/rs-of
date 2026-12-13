@@ -78,7 +78,7 @@ use tower::ServiceExt;
 
 const DATABASE_STREAM_KIND: u8 = 1;
 const FILESYSTEM_STREAM_KIND: u8 = 2;
-const FILESYSTEM_PROTOCOL_VERSION: u8 = 2;
+const FILESYSTEM_PROTOCOL_VERSION: u8 = 4;
 
 #[derive(Serialize)]
 enum ForgedFileSystemHello {

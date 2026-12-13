@@ -152,13 +152,7 @@ where
         #[cfg(target_arch = "wasm32")]
         let content = content.boxed_local();
         self.file_system
-            .store_content(
-                entry.meta.file_id,
-                revision,
-                content,
-                &self.control,
-                provider,
-            )
+            .store_content(entry, content, &self.control, provider)
             .await
     }
 

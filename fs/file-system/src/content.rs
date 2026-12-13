@@ -61,6 +61,8 @@ pub trait Staged: MaybeSend {
 
     fn truncate(&mut self, length: u64) -> BoxFuture<'_, Result<(), Error>>;
 
+    fn digest(&mut self) -> BoxFuture<'_, Result<[u8; 32], Error>>;
+
     fn sync(&mut self) -> BoxFuture<'_, Result<(), Error>>;
 
     fn publish(&mut self) -> BoxFuture<'_, Result<(), Error>>;

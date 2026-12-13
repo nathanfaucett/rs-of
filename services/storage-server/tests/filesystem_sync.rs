@@ -16,8 +16,9 @@ use axum::{
     http::{Request, StatusCode},
 };
 use file_system::{
-    Error, FileSystem, FileSystemId, OperationControl, OrderedFrames, Residency,
-    exchange_ordered_metadata, fetch_ordered_file, serve_ordered_file,
+    Error, FILESYSTEM_SYNC_PROTOCOL_VERSION, FileResponse, FileSystem, FileSystemId,
+    OperationControl, OrderedFrames, Residency, exchange_ordered_metadata, fetch_ordered_file,
+    serve_ordered_file,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use iroh::{EndpointId, SecretKey};
@@ -336,6 +337,34 @@ impl OrderedFrames for ClientFrames {
     }
 }
 
+#[derive(Clone)]
+struct CorruptUpload(ClientFrames);
+
+impl OrderedFrames for CorruptUpload {
+    async fn send(&self, frame: Vec<u8>) -> Result<(), Error> {
+        let frame = if let Ok((FileResponse::<String>::ReadChunk(bytes), [])) =
+            postcard::take_from_bytes(&frame)
+            && !bytes.is_empty()
+        {
+            let mut bytes = bytes.to_vec();
+            bytes[0] ^= 1;
+            postcard::to_allocvec(&FileResponse::<String>::ReadChunk(bytes.into()))
+                .expect("encode corrupted chunk")
+        } else {
+            frame
+        };
+        self.0.send(frame).await
+    }
+
+    async fn receive(&self) -> Result<Vec<u8>, Error> {
+        self.0.receive().await
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        self.0.check()
+    }
+}
+
 fn allow_all() -> OperationControl<String> {
     OperationControl::new(|_, _| Box::pin(async { true }))
 }
@@ -392,6 +421,26 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
     );
 
     let upload_url = format!("{url}&mode=upload&path={path}");
+    let corrupt = ClientFrames::connect(&upload_url).await;
+    serve_ordered_file(
+        &source,
+        path,
+        peer.clone(),
+        CorruptUpload(corrupt.clone()),
+        allow_all(),
+    )
+    .await
+    .expect("serve substituted bytes");
+    assert!(matches!(
+        timeout(Duration::from_secs(5), corrupt.next_message()).await.expect("close deadline"),
+        Some(Ok(Message::Close(Some(frame))))
+            if frame.code == CloseCode::Invalid && frame.reason == "content digest mismatch"
+    ));
+    assert!(matches!(
+        native.read(path).await,
+        Err(Error::ContentUnavailable)
+    ));
+
     let upload = ClientFrames::connect(&upload_url).await;
     serve_ordered_file(&source, path, peer.clone(), upload.clone(), allow_all())
         .await
@@ -458,12 +507,13 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
         "{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata"
     ))
     .await;
-    // Filesystem v2 wrapping a KV v3 Hello, followed by a broad Selection.
-    client.send(vec![2, 0, 3]).await.expect("send hello");
-    assert_eq!(client.receive().await.expect("server hello"), [2, 0, 3]);
+    // A filesystem frame wrapping a KV v3 Hello, followed by a broad Selection.
+    let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 3];
+    client.send(hello.to_vec()).await.expect("send hello");
+    assert_eq!(client.receive().await.expect("server hello"), hello);
     fixture.owner_allowed.store(false, Ordering::SeqCst);
     client
-        .send(vec![2, 1, 0])
+        .send(vec![FILESYSTEM_SYNC_PROTOCOL_VERSION, 1, 0])
         .await
         .expect("send after revocation");
     assert!(matches!(

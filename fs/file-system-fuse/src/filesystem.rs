@@ -845,6 +845,7 @@ fn errno(error: Error) -> Errno {
         }
         Error::Io(error) => return Errno::from(error),
         Error::ContentUnavailable
+        | Error::ContentIntegrity
         | Error::Offline
         | Error::NoPeers
         | Error::NoReachableProvider

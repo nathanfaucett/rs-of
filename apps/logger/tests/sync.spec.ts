@@ -195,8 +195,9 @@ async function setUpInstallation(page: Page, username: string, password: string)
   if (!setupCode) throw new Error("The fresh Node did not write its protected setup code");
 
   await page.goto(`${managementOrigin}/setup`);
+  await page.getByText("Start a new Installation", { exact: true }).click();
   await page.getByLabel("Node setup code").fill(setupCode);
-  await page.getByRole("button", { name: "Start a new Installation" }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page).toHaveURL(`${managementOrigin}/setup/installation`);
   await page.getByLabel("Administrator username").fill(username);
   await page.getByLabel("Administrator password").fill(password);
@@ -828,10 +829,10 @@ test("Logger restores a photo after the source browser closes and merges offline
   }
 });
 
-async function openScaleGate(page: Page) {
+async function openScaleGate(page: Page, name = "logger-attachment-gate") {
   await page.goto(loggerOrigin);
   await page.evaluate(
-    async ({ fileSystemUrl, sdkUrl, nodeOrigin }) => {
+    async ({ fileSystemUrl, sdkUrl, nodeOrigin, name }) => {
       const { FileSystem } = (await import(fileSystemUrl)) as typeof import("@ofsdk/file-system");
       const { createBrowserApplicationSdk, hex } = (await import(
         sdkUrl
@@ -842,7 +843,7 @@ async function openScaleGate(page: Page) {
         peerId = hex(new Uint8Array(await crypto.subtle.exportKey("raw", keys.publicKey)));
         localStorage.setItem("photo-gate-peer", peerId);
       }
-      window.fs = await FileSystem.open("logger-attachment-gate", { peerId });
+      window.fs = await FileSystem.open(name, { peerId });
       window.fingerprint = async (path, bytes) => ({
         path,
         size: bytes.byteLength,
@@ -863,6 +864,7 @@ async function openScaleGate(page: Page) {
       fileSystemUrl: `/@fs${repositoryRoot}/packages/file-system/esm/index.js`,
       sdkUrl: `/@fs${repositoryRoot}/packages/sdk/esm/index.js`,
       nodeOrigin,
+      name,
     }
   );
 }
@@ -886,6 +888,54 @@ async function syncScaleGate(page: Page) {
   });
   expect(result).toEqual({ status: "synced" });
 }
+
+test("Storage verifies browser-authored and native-authored File System revisions", async ({
+  page,
+}) => {
+  const identity = captureStorageIdentity(page, []);
+  await signInFromLogger(page, adminName, adminPassword);
+  await expect.poll(() => identity.subjectToken).toBeTruthy();
+  await openScaleGate(page, "logger-content-integrity");
+  await page.evaluate(() => window.fs.write("browser.bin", Uint8Array.of(0, 1, 255)));
+  await syncScaleGate(page);
+
+  const native = await page.evaluate(
+    async ({ url, nodeOrigin, clientId, subjectToken }) => {
+      const { StorageClient } = (await import(url)) as typeof import("@ofsdk/storage-client");
+      const client = new StorageClient({
+        idpBaseUrl: `${nodeOrigin}/idp`,
+        storageBaseUrl: `${nodeOrigin}/storage`,
+        clientId: clientId as string,
+        bearerToken: () => subjectToken as string,
+      });
+      const resource = await client.ensureFileSystem(
+        window.fs.storageName,
+        AbortSignal.timeout(30_000)
+      );
+      const socket = await client.openSocket(resource.id);
+      try {
+        return {
+          read: await socket.request({ type: "read", path: "browser.bin" }),
+          write: await socket.request({ type: "write", path: "native.bin", content: [255, 2, 0] }),
+        };
+      } finally {
+        socket.close();
+      }
+    },
+    {
+      url: `/@fs${repositoryRoot}/packages/storage-client/esm/index.js`,
+      nodeOrigin,
+      clientId: identity.clientId,
+      subjectToken: identity.subjectToken,
+    }
+  );
+  expect(native.read).toEqual({ type: "read", content: [0, 1, 255] });
+  expect(native.write.type).toBe("written");
+  await syncScaleGate(page);
+  expect(await page.evaluate(async () => Array.from(await window.fs.read("native.bin")))).toEqual([
+    255, 2, 0,
+  ]);
+});
 
 test("signed-in Storage restores and merges a 100 MiB JPEG corpus", async ({ browser, page }) => {
   test.setTimeout(600_000);

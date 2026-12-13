@@ -194,7 +194,7 @@ const fn check_frame_size(frame: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-pub const FILESYSTEM_SYNC_PROTOCOL_VERSION: u8 = 2;
+pub const FILESYSTEM_SYNC_PROTOCOL_VERSION: u8 = 3;
 pub const MAX_FILESYSTEM_SYNC_FRAME_SIZE: usize = 1024 * 1024;
 
 struct MetadataFrames<'a, PeerId, F> {
@@ -431,6 +431,7 @@ fn read_response<PeerId: Display>(
                 meta: FileMeta {
                     file_id: entry.meta.file_id,
                     revision: entry.meta.revision,
+                    content_digest: entry.meta.content_digest,
                     kind: entry.meta.kind,
                     providers: entry
                         .meta

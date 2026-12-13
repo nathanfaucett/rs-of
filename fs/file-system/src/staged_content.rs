@@ -1,10 +1,11 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::PathBuf,
 };
 
 use ofdb_platform::BoxFuture;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
@@ -88,6 +89,22 @@ impl Staged for StagedContent {
 
     fn truncate(&mut self, length: u64) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move { self.file.set_len(length).map_err(Error::from) })
+    }
+
+    fn digest(&mut self) -> BoxFuture<'_, Result<[u8; 32], Error>> {
+        Box::pin(async {
+            self.seek(SeekFrom::Start(0))?;
+            let mut hash = Sha256::new();
+            let mut buffer = [0; 16 * 1024];
+            loop {
+                match self.file.read(&mut buffer) {
+                    Ok(0) => return Ok(hash.finalize().into()),
+                    Ok(length) => hash.update(&buffer[..length]),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        })
     }
 
     fn sync(&mut self) -> BoxFuture<'_, Result<(), Error>> {

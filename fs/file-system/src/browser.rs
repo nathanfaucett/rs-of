@@ -12,6 +12,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use ofdb_kv::{Database, Value};
 use ofdb_platform::BoxFuture;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
@@ -410,6 +411,10 @@ impl Staged for BrowserStaged {
             self.buffer.resize(length, 0);
             Ok(())
         })
+    }
+
+    fn digest(&mut self) -> BoxFuture<'_, Result<[u8; 32], Error>> {
+        Box::pin(async { Ok(Sha256::digest(&self.buffer).into()) })
     }
 
     fn sync<'a>(&'a mut self) -> BoxFuture<'a, Result<(), Error>> {

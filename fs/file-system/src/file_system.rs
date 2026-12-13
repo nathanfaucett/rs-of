@@ -182,8 +182,7 @@ where
 
     pub(crate) async fn store_content<S>(
         &self,
-        file_id: Uuid,
-        revision: Uuid,
+        entry: &Entry<PeerId>,
         stream: S,
         control: &OperationControl<PeerId>,
         peer: PeerId,
@@ -193,7 +192,7 @@ where
     {
         self.access()
             .await?
-            .store_content(file_id, revision, stream, control, peer)
+            .store_content(entry, stream, control, peer)
             .await
     }
 
@@ -582,9 +581,10 @@ where
         if self.get(path).await?.is_some() {
             return Err(Error::AlreadyExists);
         }
-        let meta = FileMeta::file(Uuid::now_v7(), self.node_id.clone());
+        let mut meta = FileMeta::file(Uuid::now_v7(), self.node_id.clone());
         let mut stage = self.stage(meta.file_id, meta.revision).await?;
         self.stage_write(&mut *stage, &[]).await?;
+        meta.content_digest = Some(stage.digest().await?);
         self.stage_sync(&mut *stage).await?;
         self.stage_publish(&mut *stage).await?;
         self.put(path, meta.clone()).await?;
@@ -608,6 +608,7 @@ where
         meta.revision = Uuid::now_v7();
         let mut stage = self.stage(meta.file_id, meta.revision).await?;
         self.stage_write(&mut *stage, content).await?;
+        meta.content_digest = Some(stage.digest().await?);
         self.stage_sync(&mut *stage).await?;
         self.stage_publish(&mut *stage).await?;
         self.put(path, meta.clone()).await?;
@@ -661,6 +662,7 @@ where
         let mut stage = self.stage(meta.file_id, meta.revision).await?;
         stage.copy_from(meta.file_id, entry.meta.revision).await?;
         self.stage_write_at(&mut *stage, offset, &data).await?;
+        meta.content_digest = Some(stage.digest().await?);
         self.stage_sync(&mut *stage).await?;
         self.stage_publish(&mut *stage).await?;
         self.put(path, meta).await?;
@@ -696,6 +698,7 @@ where
         let mut stage = self.stage(meta.file_id, meta.revision).await?;
         stage.copy_from(meta.file_id, entry.meta.revision).await?;
         self.stage_truncate(&mut *stage, length).await?;
+        meta.content_digest = Some(stage.digest().await?);
         self.stage_sync(&mut *stage).await?;
         self.stage_publish(&mut *stage).await?;
         self.put(path, meta).await?;
@@ -716,6 +719,7 @@ where
         let mut stage = self.stage(meta.file_id, meta.revision).await?;
         stage.copy_from(meta.file_id, entry.meta.revision).await?;
         self.stage_write_end(&mut *stage, content).await?;
+        meta.content_digest = Some(stage.digest().await?);
         self.stage_sync(&mut *stage).await?;
         self.stage_publish(&mut *stage).await?;
         self.put(path, meta).await?;
@@ -841,6 +845,9 @@ where
             {
                 let mut stage = self.stage(meta.file_id, meta.revision).await?;
                 stage.copy_from(meta.file_id, source_revision).await?;
+                if Some(stage.digest().await?) != meta.content_digest {
+                    return Err(Error::ContentIntegrity);
+                }
                 self.stage_sync(&mut *stage).await?;
                 self.stage_publish(&mut *stage).await?;
                 prepared.push(stage);
@@ -967,8 +974,7 @@ where
 
     pub(crate) async fn store_content<S>(
         &self,
-        file_id: Uuid,
-        revision: Uuid,
+        entry: &Entry<PeerId>,
         stream: S,
         control: &OperationControl<PeerId>,
         peer: PeerId,
@@ -976,9 +982,15 @@ where
     where
         S: futures_core::Stream<Item = Result<Bytes, Error>>,
     {
+        let FileMeta {
+            file_id,
+            revision,
+            content_digest,
+            ..
+        } = entry.meta;
         if !self
             .owner
-            .wait(control.wait(self.has_revision(file_id, revision)))
+            .wait(control.wait(self.matches_content_entry(entry)))
             .await???
         {
             return Err(Error::StaleRevision);
@@ -988,13 +1000,17 @@ where
         while let Some(chunk) = self.owner.wait(control.wait(stream.next())).await?? {
             self.stage_write(&mut *stage, &chunk?).await?;
         }
+        let staged_digest = stage.digest().await?;
         self.stage_sync(&mut *stage).await?;
         let _execution = self
             .owner
             .wait(control.wait(self.owner.execution.lock()))
             .await??;
-        if !self.has_revision(file_id, revision).await? {
+        if !self.matches_content_entry(entry).await? {
             return Err(Error::StaleRevision);
+        }
+        if Some(staged_digest) != content_digest {
+            return Err(Error::ContentIntegrity);
         }
         let already_local = self.content_store().has(file_id, revision).await?;
         self.owner
@@ -1086,9 +1102,12 @@ where
         }
     }
 
-    async fn has_revision(&self, file_id: Uuid, revision: Uuid) -> Result<bool, Error> {
-        Ok(self.scan_metadata().await?.into_iter().any(|(_, meta)| {
-            meta.is_ok_and(|meta| meta.revision == revision && meta.file_id == file_id)
+    async fn matches_content_entry(&self, entry: &Entry<PeerId>) -> Result<bool, Error> {
+        Ok(self.get(&entry.path).await?.is_some_and(|meta| {
+            meta.kind == FileKind::File
+                && meta.file_id == entry.meta.file_id
+                && meta.revision == entry.meta.revision
+                && meta.content_digest == entry.meta.content_digest
         }))
     }
 
@@ -1164,6 +1183,9 @@ pub fn parse_metadata<PeerId: Ord + DeserializeOwned>(
             return Err(metadata_error(
                 "missing File Entry identity or Content Revision",
             ));
+        }
+        if (meta.kind == FileKind::File) != meta.content_digest.is_some() {
+            return Err(metadata_error("invalid content digest for entry kind"));
         }
         if meta.mode & !0o7777 != 0 {
             return Err(metadata_error("invalid mode"));

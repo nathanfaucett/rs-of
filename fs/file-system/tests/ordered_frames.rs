@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use bytes::Bytes;
 use ofdb_kv::{Database, SyncConfig, SyncRole, Value};
 use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
 use tokio::{
@@ -156,9 +157,34 @@ async fn uploads_and_restores_exact_revision_without_the_source() {
         .set_residency("", Residency::Full)
         .await
         .expect("full source");
+    let original = "images/original.bin";
+    let empty = source
+        .create_file(original)
+        .await
+        .expect("create empty file");
+    source
+        .write_at(
+            original,
+            empty.meta.revision,
+            2,
+            Bytes::from(vec![0x5a; 64 * 1024]),
+        )
+        .await
+        .expect("write after a zero-filled gap");
+    let written = source.revision(original).await.expect("written revision");
+    source
+        .truncate(original, written, 64 * 1024)
+        .await
+        .expect("truncate file");
+    source
+        .append(original, b"second frame")
+        .await
+        .expect("append bytes");
+    source.rename(original, PATH).await.expect("rename file");
+    let entry = source.entry(PATH).await.expect("renamed file");
     let mut bytes = vec![0x5a; 64 * 1024];
+    bytes[..2].fill(0);
     bytes.extend_from_slice(b"second frame");
-    let entry = source.write(PATH, &bytes).await.expect("source writes");
     assert!(source.has_content(PATH).await.expect("source content"));
 
     timeout(Duration::from_secs(10), async {
@@ -678,7 +704,28 @@ async fn malformed_delta_rolls_back_the_batch() {
         previous
     );
     drop(source);
-    corrupt_metadata(&source_root, "z-invalid").await;
+    {
+        let db = Database::open_with_table(source_root.join("metadata.redb"), "metadata")
+            .expect("open fixture metadata");
+        let client = db.client();
+        let Some(Value::Blob(bytes)) = client.get("z-invalid").await.expect("read metadata") else {
+            panic!("expected File Entry metadata");
+        };
+        let mut metadata: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("decode metadata");
+        metadata
+            .as_object_mut()
+            .expect("File Entry object")
+            .remove("content_digest");
+        client
+            .set(
+                "z-invalid",
+                Value::Blob(serde_json::to_vec(&metadata).expect("encode metadata")),
+                None,
+            )
+            .await
+            .expect("seed entry without digest");
+    }
     let source = FileSystem::open(&source_root, SOURCE.to_owned())
         .await
         .expect("reopen");

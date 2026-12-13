@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { fileSystemFrames } from "./file-system-frames";
 import * as storageClientApi from "./index";
 import { StorageClient } from "./index";
 
@@ -35,6 +36,18 @@ class TestSocket extends EventTarget {
   });
   close = vi.fn();
 }
+
+it("reports the Storage upload integrity error while waiting for a receipt", async () => {
+  const socket = new TestSocket("wss://storage.example/storage");
+  const frames = fileSystemFrames(socket as unknown as WebSocket, new AbortController().signal);
+  const receipt = frames.receive();
+  socket.readyState = 3;
+  socket.dispatchEvent(
+    Object.assign(new Event("close"), { code: 1007, reason: "content digest mismatch" })
+  );
+  await expect(receipt).rejects.toThrow("content digest mismatch");
+  expect(frames.canApply()).toBe(false);
+});
 
 describe("StorageClient", () => {
   it("does not expose obsolete SQL handle methods", () => {

@@ -64,19 +64,17 @@ test("browser sync exposes only ordered methods and requires canApply", async ({
   expect(result.calls).toBe(0);
 });
 
-test("explicit liveness callbacks permit ordered metadata exchange", async ({ page }) => {
+test("browser fetch verifies the full revision before publishing", async ({ page }) => {
   await page.goto("/packages/file-system/README.md");
   const result = await page.evaluate(async () => {
     const { FileSystem } = await import("/packages/file-system/esm/index.js");
-    const left = await FileSystem.open("explicit-left", {
-      peerId: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-    });
-    const right = await FileSystem.open("explicit-right", {
-      peerId: "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
-    });
-    await left.write("note", new TextEncoder().encode("admitted"));
-    const { port1, port2 } = new MessageChannel();
-    function frames(port) {
+    const leftId = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    const rightId = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+    const left = await FileSystem.open("explicit-left", { peerId: leftId });
+    const right = await FileSystem.open("explicit-right", { peerId: rightId });
+    const expected = Uint8Array.from({ length: 150_123 }, (_, index) => index % 251);
+    await left.write("note", expected);
+    function frames(port, corrupt = false) {
       const queue = [];
       let pending;
       port.onmessage = ({ data }) => {
@@ -91,6 +89,10 @@ test("explicit liveness callbacks permit ordered metadata exchange", async ({ pa
       return {
         canApply: () => true,
         async send(frame) {
+          if (corrupt && frame.length > 1024) {
+            frame = frame.slice();
+            frame[frame.length - 1] ^= 1;
+          }
           port.postMessage(frame);
         },
         async receive() {
@@ -103,20 +105,55 @@ test("explicit liveness callbacks permit ordered metadata exchange", async ({ pa
         },
       };
     }
+    async function exchange(run, corrupt = false) {
+      const { port1, port2 } = new MessageChannel();
+      try {
+        await run(frames(port1, corrupt), frames(port2));
+      } finally {
+        port1.close();
+        port2.close();
+      }
+    }
     try {
-      await Promise.all([
-        left.exchangeMetadata("right", frames(port1), "initiator"),
-        right.exchangeMetadata("left", frames(port2), "responder"),
-      ]);
-      return (await right.entry("note")).path;
+      await exchange((leftFrames, rightFrames) =>
+        Promise.all([
+          left.exchangeMetadata(rightId, leftFrames, "initiator"),
+          right.exchangeMetadata(leftId, rightFrames, "responder"),
+        ])
+      );
+      let mismatch = "";
+      function transfer(leftFrames, rightFrames) {
+        return Promise.all([
+          left.serveFile("note", rightId, leftFrames),
+          right.fetchFile("note", leftId, rightFrames).catch((error) => {
+            mismatch = String(error);
+          }),
+        ]);
+      }
+      await exchange(transfer, true);
+      const rejected = mismatch;
+      const retained = await right.hasContent("note");
+      mismatch = "";
+      await exchange(transfer);
+      const actual = await right.read("note");
+      return {
+        rejected,
+        retained,
+        retry: mismatch,
+        matches:
+          actual.length === expected.length && actual.every((byte, i) => byte === expected[i]),
+      };
     } finally {
-      port1.close();
-      port2.close();
       left.close();
       right.close();
     }
   });
-  expect(result).toBe("note");
+  expect(result).toEqual({
+    rejected: expect.stringContaining("content digest mismatch"),
+    retained: false,
+    retry: "",
+    matches: true,
+  });
 });
 
 test("browser sync needs an explicit valid peer key", async ({ page }) => {

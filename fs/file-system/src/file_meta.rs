@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -14,6 +15,9 @@ pub enum FileKind {
 pub struct FileMeta<PeerId = Uuid> {
     pub file_id: Uuid,
     pub revision: Uuid,
+    /// SHA-256 of the full revision bytes; absent only for directories.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub content_digest: Option<[u8; 32]>,
     pub kind: FileKind,
 
     pub providers: BTreeSet<PeerId>,
@@ -33,8 +37,12 @@ pub struct FileEntryMeta {
 }
 
 impl<PeerId: Ord> FileMeta<PeerId> {
+    /// Creates metadata for an empty regular file.
     pub fn file(file_id: Uuid, node_id: PeerId) -> Self {
-        Self::new(file_id, node_id, FileKind::File)
+        Self {
+            content_digest: Some(Sha256::digest([]).into()),
+            ..Self::new(file_id, node_id, FileKind::File)
+        }
     }
 
     pub fn directory(file_id: Uuid, node_id: PeerId) -> Self {
@@ -45,6 +53,7 @@ impl<PeerId: Ord> FileMeta<PeerId> {
         Self {
             file_id,
             revision: Uuid::now_v7(),
+            content_digest: None,
             kind,
 
             providers: BTreeSet::from([node_id]),

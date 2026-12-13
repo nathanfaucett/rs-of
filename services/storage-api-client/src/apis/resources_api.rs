@@ -1140,7 +1140,7 @@ pub async fn list_storage_inventory(
     }
 }
 
-/// One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. Generated HTTP clients do not implement the exchange.
+/// One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 /// Builds the WebSocket upgrade request without executing it.

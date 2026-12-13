@@ -53,7 +53,7 @@ pub struct SyncQuery {
 #[utoipa::path(
     get,
     path = "/storage/filesystems/{filesystem_id}/sync",
-    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. Generated HTTP clients do not implement the exchange.",
+    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.",
     params(
         ("filesystem_id" = String, Path, description = "Filesystem ID in the verified User/Application namespace"),
         ("Upgrade" = String, Header, description = "websocket"),
@@ -310,13 +310,16 @@ async fn serve(
             let _ = exchange.await;
         }
         result = &mut exchange => {
-            if result.is_ok() {
-                let _ = timeout_at(deadline, async {
-                    frames.socket.lock().await.send(Message::Close(Some(CloseFrame {
-                        code: close_code::NORMAL, reason: "".into(),
-                    }))).await
-                }).await;
-            }
+            let (code, reason) = match result {
+                Ok(()) => (close_code::NORMAL, String::new()),
+                Err(error @ Error::ContentIntegrity) => (close_code::INVALID, error.to_string()),
+                Err(_) => return,
+            };
+            let _ = timeout_at(deadline, async {
+                frames.socket.lock().await.send(Message::Close(Some(CloseFrame {
+                    code, reason: reason.into(),
+                }))).await
+            }).await;
         }
     }
 }

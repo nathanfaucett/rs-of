@@ -35,7 +35,7 @@ use file_system::{
 
 pub const FILESYSTEM_STREAM_KIND: u8 = 2;
 
-const IROH_FILE_PROTOCOL_VERSION: u8 = 3;
+const IROH_FILE_PROTOCOL_VERSION: u8 = 4;
 const METADATA_ENVELOPE_BYTES: usize = 4;
 
 const MAX_PENDING_RESPONSES: usize = 1;

@@ -50,9 +50,10 @@ export function fileSystemFrames(socket: WebSocket, signal: AbortSignal): Storag
   socket.addEventListener("error", () => close(), events);
   socket.addEventListener(
     "close",
-    ({ code }) => {
+    ({ code, reason }) => {
       // A normal server close can follow a receipt before the local metadata commit ends.
       if (code === 1000) end();
+      else if (code === 1007 && reason) close(new Error(reason));
       else close();
     },
     events
