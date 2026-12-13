@@ -663,8 +663,8 @@ export async function createEncryptedVault(
   const authentication = await createAuthentication(key, meta, vaultName, envelope);
   await database.writeBatch([
     {
-      sql: `INSERT INTO vaults (id, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, 'ready')`,
-      params: [meta.id, meta.salt, meta.iv, meta.createdAt, authentication],
+      sql: `INSERT INTO vaults (id, name, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, ?, 'ready')`,
+      params: [meta.id, vaultName, meta.salt, meta.iv, meta.createdAt, authentication],
     },
   ]);
   return new VaultHandle(
@@ -683,7 +683,7 @@ export async function unlockEncryptedVault(
   id: string
 ): Promise<VaultHandle | null> {
   const [row] = await database.read(
-    `SELECT id, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
+    `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
     database.parseMeta,
     [id]
   );
@@ -712,6 +712,7 @@ export async function unlockEncryptedVault(
   }
   const wrappingKey = await deriveKey(password, fromBase64(salt));
   const name = await verifyAuthentication(wrappingKey, meta, authentication);
+  if (name !== row.name) throw new Error("Vault name does not match the authentication proof.");
   let accountKey: CryptoKey;
   let privateKey: CryptoKey;
   try {

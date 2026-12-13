@@ -6,7 +6,7 @@ export interface VaultHandleLike {
   /** Unique vault identifier */
   readonly id: string;
 
-  /** Decrypted vault name, available only after unlock. */
+  /** Public vault name. This handle provides it while unlocked. */
   readonly name: string;
 
   /** Base64-encoded SPKI account public key, if the vault has an account key envelope. */

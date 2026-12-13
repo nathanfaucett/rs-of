@@ -26,28 +26,19 @@ it("lists an empty store repeatedly without retaining SQL history", async () => 
   }
 });
 
-it("rejects an unsupported versioned store without modifying it", async () => {
+it("rejects the previous vault schema without modifying it", async () => {
   const database = await openSharedDatabase();
   const client = database.client();
   try {
+    await client.executeRaw(VAULT_SCHEMA.replace("  name TEXT NOT NULL,\n", ""));
     await client.executeRaw(`
-      CREATE TABLE vaults (
-        id TEXT PRIMARY KEY,
-        salt TEXT NOT NULL,
-        iv TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        authentication TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'ready',
-        migrated INTEGER NOT NULL DEFAULT 1
-      );
-      INSERT INTO vaults VALUES (
+      INSERT INTO vaults (id, salt, iv, created_at, authentication, status) VALUES (
         '12345678-1234-4234-8234-123456789abc',
         'retained-salt',
         'retained-iv',
         '2026-01-01T00:00:00.000Z',
         '{}',
-        'ready',
-        0
+        'ready'
       )
     `);
   } finally {

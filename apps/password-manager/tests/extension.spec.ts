@@ -63,7 +63,7 @@ test("a vault can be created, used, and unlocked in the extension", async ({
     // Extension pages have no SPA fallback server: reloading a client-side
     // route fails, so re-enter through index.html (as the popup always does).
     await page.goto(`chrome-extension://${extensionId}/index.html`);
-    await page.getByRole("button", { name: /ID: [a-f0-9-]+/i }).click();
+    await page.getByRole("button", { name: "Extension vault", exact: true }).click();
     await page.getByLabel("Master password", { exact: true }).fill(password);
     await page.getByRole("button", { name: "Unlock", exact: true }).click();
     await expect(page).toHaveURL(/\/vault$/, { timeout: 60000 });

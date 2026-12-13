@@ -145,8 +145,9 @@ it("restores an authenticated empty backup in clean storage with the original ID
   const prepared = await prepareBackupRestore(fixturePassword, backup);
   const restored = await prepared.restore();
   expect(restored.id).toBe(id);
-  expect(restored.label).toBe("Encrypted vault");
-  expect(JSON.stringify(restored)).not.toContain("Empty backup");
+  expect(restored.label).toBe("Empty backup");
+  expect(await listVaults()).toEqual([restored]);
+  expect(backup).not.toContain("Empty backup");
   const reopened = await unlockVault(fixturePassword, restored.id);
   expect(reopened.name).toBe("Empty backup");
   expect(await reopened.loadSecrets()).toEqual([]);

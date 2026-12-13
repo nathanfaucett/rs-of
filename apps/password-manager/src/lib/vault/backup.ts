@@ -257,7 +257,7 @@ export async function encodeBackup(key: CryptoKey, input: BackupPayload): Promis
 
 export interface BackupRestore {
   readonly id: string;
-  readonly label: "Encrypted vault";
+  readonly label: string;
   readonly recordCount: number;
   restore(): Promise<VaultIdentity>;
 }
@@ -340,7 +340,7 @@ export async function prepareBackupRestore(
   let busy = false;
   return Object.freeze({
     id: payload.meta.id,
-    label: "Encrypted vault",
+    label: payload.name,
     recordCount: payload.secrets.length,
     async restore() {
       if (busy) throw new Error("Restore is already running. Check the selector before retrying.");
@@ -348,7 +348,7 @@ export async function prepareBackupRestore(
       try {
         const identity: VaultIdentity = {
           id: payload.meta.id,
-          label: "Encrypted vault",
+          label: payload.name,
           status: "ready",
         };
         await stageVault(identity.id, key, payload);
@@ -368,7 +368,7 @@ async function verifySharedDb(
 ): Promise<void> {
   // Verify vault metadata
   const vaultResults = await client.execute(
-    `SELECT id, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
+    `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
     (row: Row) => parseVaultRow(row),
     [dbParam(vaultId)]
   );
@@ -377,12 +377,20 @@ async function verifySharedDb(
 
   const expectedVault = [
     payload.meta.id,
+    payload.name,
     payload.meta.salt,
     payload.meta.iv,
     payload.meta.createdAt,
     payload.authentication,
   ];
-  const actualVault = [vault.id, vault.salt, vault.iv, vault.createdAt, vault.authentication ?? ""];
+  const actualVault = [
+    vault.id,
+    vault.name,
+    vault.salt,
+    vault.iv,
+    vault.createdAt,
+    vault.authentication,
+  ];
   if (JSON.stringify(actualVault) !== JSON.stringify(expectedVault)) throw invalid();
 
   // Verify secrets
@@ -471,9 +479,10 @@ async function stageVault(vaultId: string, key: CryptoKey, payload: BackupPayloa
       }
 
       await transaction.executeRaw(
-        `INSERT INTO vaults (id, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, 'ready')`,
+        `INSERT INTO vaults (id, name, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, ?, 'ready')`,
         dbParams(
           payload.meta.id,
+          payload.name,
           payload.meta.salt,
           payload.meta.iv,
           payload.meta.createdAt,

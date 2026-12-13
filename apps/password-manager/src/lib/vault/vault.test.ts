@@ -87,6 +87,7 @@ it("does not return decrypted data when close races in-flight reads", async () =
     writeBatch: async () => {},
     parseMeta: () => ({
       id,
+      name: "Test vault",
       salt: "salt",
       iv: "iv",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -162,6 +163,7 @@ it("does not start a mutation write after close wins during encryption", async (
     writeBatch,
     parseMeta: () => ({
       id,
+      name: "Test vault",
       salt: "salt",
       iv: "iv",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -212,6 +214,7 @@ it("waits for an accepted mutation write before close completes", async () => {
     writeBatch,
     parseMeta: () => ({
       id,
+      name: "Test vault",
       salt: "salt",
       iv: "iv",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -270,7 +273,15 @@ it("creates a vault and reopens without repeating schema changes", async () => {
       "SELECT name FROM table_fields WHERE table = 'vaults' ORDER BY position",
       (row) => parseText(row, "name")
     );
-    expect(vaultFields).toEqual(["id", "salt", "iv", "created_at", "authentication", "status"]);
+    expect(vaultFields).toEqual([
+      "id",
+      "name",
+      "salt",
+      "iv",
+      "created_at",
+      "authentication",
+      "status",
+    ]);
     const metaResult = await client.executeRaw(`SELECT * FROM vaults WHERE id = ?`, [
       { type: "text", value: id },
     ]);
@@ -426,7 +437,7 @@ it("lists current vault identities", async () => {
   await vault.close();
   const vaults = await listVaults();
   const found = vaults.find((v) => v.id === id);
-  expect(found).toEqual({ id, label: "Encrypted vault", status: "ready" });
+  expect(found).toEqual({ id, label: name, status: "ready" });
 }, 15000);
 
 it("reuses decrypted snapshots until a commit or successful write invalidates them", async () => {
@@ -442,6 +453,7 @@ it("reuses decrypted snapshots until a commit or successful write invalidates th
     writeBatch: async () => {},
     parseMeta: () => ({
       id,
+      name: "Test vault",
       salt: "salt",
       iv: "iv",
       createdAt: "2026-01-01T00:00:00.000Z",

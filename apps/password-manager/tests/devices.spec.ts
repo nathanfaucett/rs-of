@@ -319,9 +319,9 @@ devices(
   }
 );
 
-async function openVault(page: Page, password: string) {
+async function openVault(page: Page, name: string, password: string) {
   await page.goto("/");
-  await page.getByRole("button", { name: /^Encrypted vault ID: / }).click();
+  await page.getByRole("button", { name, exact: true }).click();
   await page.getByLabel("Master password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(page.getByRole("button", { name: "New item" })).toBeVisible();
@@ -350,7 +350,7 @@ devices(
     await addNote(first, "Original note");
     // The lock control lives in the navigation sidebar, outside the route navigation.
     await first.getByRole("button", { name: "Lock vault", exact: true }).click();
-    await expect(first.getByRole("button", { name: /^Encrypted vault ID: / })).toBeVisible();
+    await expect(first.getByRole("button", { name: "Direct vault", exact: true })).toBeVisible();
     const roomSockets = [observeRooms(first), observeRooms(second)];
     await settings(first);
     await settings(second);
@@ -379,12 +379,12 @@ devices(
     await second.getByRole("button", { name: "Sync vault" }).click();
     await expect(second.getByText("Direct vault sync complete")).toBeVisible({ timeout: 40_000 });
     await expect(first.getByText("Direct vault sync complete")).toBeVisible();
-    await openVault(second, password);
+    await openVault(second, "Direct vault", password);
     await second.getByRole("button", { name: "Original note", exact: true }).click();
     await second.getByRole("button", { name: "Show Notes" }).click();
     await expect(second.getByText("Private note: Original note", { exact: true })).toBeVisible();
 
-    await openVault(first, password);
+    await openVault(first, "Direct vault", password);
     // Keep the real signaling path, but hide the roster's unverified presence hint.
     await first.routeWebSocket(server, (client) => {
       const endpoint = client.connectToServer();
@@ -416,7 +416,7 @@ devices(
     await expect(first.getByText("Direct vault sync complete")).toBeVisible({ timeout: 40_000 });
     await expect(second.getByText("Direct vault sync complete")).toBeVisible();
     for (const page of [first, second]) {
-      await openVault(page, password);
+      await openVault(page, "Direct vault", password);
       await expect(
         page.getByRole("button", { name: "First offline note", exact: true })
       ).toBeVisible();
@@ -494,7 +494,7 @@ devices(
     await first.getByRole("button", { name: "Select Room" }).click();
     await first.getByRole("button", { name: "Allow direct vault sync" }).click();
     await expect(first.getByText(/This vault has unknown sync history/)).toBeVisible();
-    await openVault(first, "retained vault password");
+    await openVault(first, "Retained vault", "retained vault password");
     await first.goto("/");
     await expect(first.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
   }

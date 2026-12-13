@@ -7,6 +7,7 @@ export const VAULT_DATABASE_NAME = "password-manager";
 export const VAULT_SCHEMA = `
 CREATE TABLE IF NOT EXISTS vaults (
   id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
   salt TEXT NOT NULL,        -- base64, 16 bytes
   iv TEXT NOT NULL,          -- base64, 12 bytes
   created_at TEXT NOT NULL,
@@ -55,7 +56,7 @@ export const vaultHistoryRecords: HistoryRecord[] = [
   {
     table: "vaults",
     identity: "id",
-    stable: ["salt", "iv", "created_at", "authentication", "status"],
+    stable: ["name", "salt", "iv", "created_at", "authentication", "status"],
     envelope: ["salt", "iv", "created_at", "authentication"],
   },
 ];
@@ -79,6 +80,11 @@ export function parseOptionalText(row: Record<string, DbValue>, key: string): st
 
 export const VaultRowSchema = v.strictObject({
   id: v.pipe(v.string(), v.uuid()),
+  name: v.pipe(
+    v.string(),
+    v.nonEmpty(),
+    v.check((name) => name === name.trim())
+  ),
   salt: v.pipe(v.string(), v.minLength(1)),
   iv: v.pipe(v.string(), v.minLength(1)),
   createdAt: v.pipe(v.string(), v.isoTimestamp()),
@@ -91,6 +97,7 @@ export type VaultRow = v.InferOutput<typeof VaultRowSchema>;
 export function parseVaultRow(row: Record<string, DbValue>): VaultRow {
   return v.parse(VaultRowSchema, {
     id: parseText(row, "id"),
+    name: parseText(row, "name"),
     salt: parseText(row, "salt"),
     iv: parseText(row, "iv"),
     createdAt: parseText(row, "created_at"),
@@ -184,7 +191,7 @@ async function validateVaultRows(database: Database): Promise<void> {
   const client = database.client();
   try {
     const vaults = await client.execute(
-      "SELECT id, salt, iv, created_at, authentication, status FROM vaults",
+      "SELECT id, name, salt, iv, created_at, authentication, status FROM vaults",
       (row) => {
         const vault = parseVaultRow(row);
         if (fromBase64(vault.salt).byteLength !== 16 || fromBase64(vault.iv).byteLength !== 12) {

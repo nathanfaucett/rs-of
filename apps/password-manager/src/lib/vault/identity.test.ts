@@ -10,8 +10,8 @@ afterEach(async () => {
   await clearStorage();
 });
 
-it("uses the unversioned database and keeps vault names inside the authenticated envelope", async () => {
-  const name = "Private vault label";
+it("lists the public vault name without unlocking in the unversioned database", async () => {
+  const name = "Personal vault";
   const password = "current-master-password";
   const vault = await createVault(password, name);
   const id = vault.id;
@@ -22,11 +22,12 @@ it("uses the unversioned database and keeps vault names inside the authenticated
   const database = await openSharedDatabase();
   const client = database.client();
   try {
-    const fields = await client.execute(
-      "SELECT name FROM table_fields WHERE table = 'vaults' ORDER BY position",
-      (row) => parseText(row, "name")
+    const names = await client.execute(
+      "SELECT name FROM vaults WHERE id = ?",
+      (row) => parseText(row, "name"),
+      [dbParam(id)]
     );
-    expect(fields).not.toContain("name");
+    expect(names).toEqual([name]);
     const rows = await client.execute(
       "SELECT authentication FROM vaults WHERE id = ?",
       (row) => parseOptionalText(row, "authentication"),
@@ -42,14 +43,20 @@ it("uses the unversioned database and keeps vault names inside the authenticated
   }
 
   const entries = await listVaults();
-  expect(entries).toContainEqual({ id, label: "Encrypted vault", status: "ready" });
-  expect(JSON.stringify(entries)).not.toContain(name);
+  expect(entries).toContainEqual({ id, label: name, status: "ready" });
   const reopened = await unlockVault(password, id);
   try {
     expect(reopened.name).toBe(name);
   } finally {
     await reopened.close();
   }
+
+  const { client: writer } = await getStorageClient();
+  await writer.executeRaw("UPDATE vaults SET name = ? WHERE id = ?", [
+    dbParam("Different vault name"),
+    dbParam(id),
+  ]);
+  await expect(unlockVault(password, id)).rejects.toThrow("Vault name does not match");
 });
 
 it("does not read or change a retired local database when opening the current one", async () => {
@@ -87,9 +94,7 @@ it("does not read or change a retired local database when opening the current on
     const vaultId = vault.id;
     await vault.close();
     expect(SHARED_DB_NAME).toBe("password-manager");
-    expect(await listVaults()).toEqual([
-      { id: vaultId, label: "Encrypted vault", status: "ready" },
-    ]);
+    expect(await listVaults()).toEqual([{ id: vaultId, label: "New vault", status: "ready" }]);
 
     const reopenedLegacy = await Database.open(legacyName);
     const reopenedClient = reopenedLegacy.client();
@@ -129,8 +134,7 @@ it("keeps colliding display names and duplicate names isolated across reopen", a
   for (const [index, id] of ids.entries()) {
     const name = names[index];
     assert(name);
-    expect(entries).toContainEqual({ id, label: "Encrypted vault", status: "ready" });
-    expect(JSON.stringify(entries)).not.toContain(name.trim());
+    expect(entries).toContainEqual({ id, label: name.trim(), status: "ready" });
     const vault = await unlockVault(`password-${index}`, id);
     try {
       expect(vault.name).toBe(name.trim());

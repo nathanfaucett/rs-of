@@ -136,11 +136,14 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
             {#if notice}<p role="status">{notice}</p>{/if}
             {#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>
             {:else if error}<Alert tone="danger">{error}</Alert>{/if}
-            <Card title="Your vaults" description={vaultStateModule.state.vaults.length ? "Vault names stay encrypted until you unlock them. Use the ID to identify a locked vault." : "No vaults in this browser yet. Create one to get started."}>
+            <Card title="Your vaults" description={vaultStateModule.state.vaults.length ? "Select a vault to unlock its contents." : "No vaults in this browser yet. Create one to get started."}>
                 <div class="grid gap-3">
                     {#each vaultStateModule.state.vaults as identity (identity.id)}
                         <Button variant="secondary" class="h-auto min-h-10 justify-start whitespace-normal break-all text-left" type="button" disabled={busy} onclick={() => selectVault(identity)}>
-                            {identity.label} ID: {identity.id}
+                            {identity.label}
+                            {#if vaultStateModule.state.vaults.some((other) => other.id !== identity.id && other.label === identity.label)}
+                                <span class="text-xs text-muted-foreground">ID: {identity.id}</span>
+                            {/if}
                         </Button>
                     {/each}
                     <div><Button variant="primary" type="button" disabled={busy} onclick={showCreateVault}>Create new vault</Button></div>
@@ -178,7 +181,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                     {#if error}
                         <Alert tone="danger">{error}</Alert>
                     {/if}
-                    <FormField id="vault-name" label="Vault name" required>
+                    <FormField id="vault-name" label="Vault name" description="This name is not encrypted. It is visible while locked and to your Sync Server if you sync." required>
                         {#snippet children(control)}
                             <Input
                                 {...control}
