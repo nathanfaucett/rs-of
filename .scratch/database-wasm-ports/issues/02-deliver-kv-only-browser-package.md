@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 ## Scope and non-goals
 
 Create the KV-owned browser adapter, move the KV bindings and qualification to that owner, and rewire the KV package and its build inputs. Preserve plain JSON-serializable TypeScript values and the existing package-private release status. Leave the combined port available for SQL until ticket 03. Do not add signed-in Storage KV synchronization, application adoption, a global WASM runtime, SQL tagged values, or package publication.
@@ -29,4 +31,4 @@ No ticket gates this work. Ticket 01 may proceed in parallel because it changes 
 
 ## Current evidence and qualification limits
 
-KV currently has a private TypeScript wrapper and no production application or SDK consumer was found in the review. Its browser suite covers real IndexedDB and `MessageChannel` history exchange, while some raw commit behavior is qualified through the SQL artifact. No baseline artifact size or performance was measured. This ticket qualifies the KV-owned package only; final combined-port removal and affected-application qualification belong to ticket 03.
+The KV browser suite passed 20 tests. The temporary combined-port SQL browser suite passed 77 tests, and 18 focused Rust tests passed. These runs do not qualify the full native facade suites. No baseline artifact size or performance was measured. Final combined-port removal and dependent qualification are tracked in ticket 03.

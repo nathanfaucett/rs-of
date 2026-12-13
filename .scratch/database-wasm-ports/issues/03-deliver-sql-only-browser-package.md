@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 ## Scope and non-goals
 
 Move all SQL browser bindings and SQL-owned qualification to the new port, rewire the SQL package and packed artifact, delete the combined crate, and complete integration validation. Preserve the deep SQL synchronization workflow in the SQL adapter. Do not move reconciliation into the SDK, redesign filesystem internals, create a shared database facade, change supported TypeScript behavior, or add compatibility shims for raw generated modules.
@@ -33,4 +35,7 @@ Ticket 01 must remove SQL's serialization dependency on the KV facade. Ticket 02
 
 ## Current evidence and qualification limits
 
-The SQL port contains the largest share of the combined adapter, including replica publication and recovery. The accepted architecture assigns that behavior to the SQL WASM facade, so code movement must not weaken it. The review did not run baseline builds, browser tests, or artifact-size measurements. This ticket supplies final package and affected-application qualification; it does not claim broader browser, two-Device, filesystem, or KV Storage support.
+- Passed: 78 SQL browser tests in each checkout and both packed-consumer runs; 20 KV browser tests; 29 SDK browser tests on retry and 172 SDK unit tests. Frontend preparation, focused lint and type checks, and WASM Clippy passed.
+- Failed: Logger device image check and real-node setup for both Logger and Password Manager.
+- Timed out: Password Manager Vitest, `just test`, and `just crap`. Full native facade suites and workspace Clippy were not run. These checks remain unqualified.
+- Review fixes in `3e102ecd` update WASM cache inputs and packed SQL CI coverage. These results do not qualify broader browser, two-Device, filesystem, or KV Storage workflows.

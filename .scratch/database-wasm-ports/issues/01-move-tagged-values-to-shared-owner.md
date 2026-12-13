@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 ## Scope and non-goals
 
 Move the existing tagged `Value` and `JsonValue` JSON codec and its tests to the shared value owner. Update all current consumers and remove the old KV re-exports in the same complete change. Do not split the combined WASM port, redesign either TypeScript value interface, change SQL CLI shorthand, or add compatibility aliases.
@@ -27,4 +29,4 @@ None. The combined database WASM port remains in place and consumes the shared c
 
 ## Current evidence and qualification limits
 
-The current combined SQL binding imports the codec from `ofdb-kv`, while both facades already depend on `ofdb-value`. The preceding review did not run baseline builds or tests. This ticket qualifies codec behavior and current consumers only; it does not qualify independent SQL or KV browser artifacts.
+Three `ofdb-value` codec tests and ten SQL browser value tests passed. Native facade validation timed out; the full native suites remain unqualified. Independent browser artifact qualification is tracked in tickets 02 and 03.

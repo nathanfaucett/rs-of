@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 Advances [M4](../../docs/goal.md) by giving SQL and KV independently owned, tested browser contracts. It does not complete the M4 public-package support policy or change the M2/M3 synchronization workflows.
 
 ## Problem Statement
@@ -114,6 +116,12 @@ Final validation follows `CONTRIBUTING.md`: focused Rust and browser tests durin
 - Creating one shared database TypeScript facade, one global WASM runtime, or cross-resource handles.
 - Publishing new packages, expanding browser support claims, or promising artifact-size or startup-performance improvements without separate measurements.
 - Authorization, callback-requirement, protocol, and security hardening owned by other specifications, except that this work must preserve those changes when present.
+
+## Integration evidence and qualification limits
+
+The separate ports and shared codec are integrated. Review fixes in `3e102ecd` update WASM cache inputs and packed SQL CI coverage. SQL passed 78 browser tests in each checkout and both packed-consumer runs passed. KV passed 20 browser tests. The SDK passed 29 browser tests on retry and 172 unit tests. See tickets 01–03 for focused results and limits.
+
+Application and full native qualification remain incomplete: the Logger image check and both real-node app setups failed; Password Manager Vitest, `just test`, and `just crap` timed out. Full native facade suites and workspace Clippy were not run. Resolution does not qualify those checks or complete M4.
 
 ## Further Notes
 
