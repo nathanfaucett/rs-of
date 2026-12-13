@@ -10,13 +10,13 @@ const status = $derived(application.syncStatus);
 const direct = $derived(application.syncMode?.kind === "direct");
 const effectiveStatus = $derived(direct ? application.directStatus : status);
 const pending = $derived(
-  effectiveStatus === "connecting" || effectiveStatus === "syncing"
+	direct ? effectiveStatus !== "idle" : effectiveStatus === "connecting" || effectiveStatus === "syncing"
 );
 const label = $derived(
-  direct
-    ? "Direct sync — see Device settings"
-    : !application.isAuthenticated || status === "idle"
-      ? "Local only"
+	direct
+		? `Direct sync — ${application.directStatus === "synced" ? "complete" : "see Device settings"}`
+		: !application.isAuthenticated || status === "idle"
+		  ? "Local only"
       : status === "connecting"
         ? "Connecting…"
         : status === "syncing"

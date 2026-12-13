@@ -16,6 +16,20 @@ async function settings(page: Page) {
   await expect(page.getByText("Signaling URL saved")).toBeVisible();
 }
 
+/** Creates a private Room, or enters the phrase from the device that created one. */
+async function room(page: Page, phrase?: string) {
+  if (phrase === undefined) {
+    await page.getByRole("button", { name: "Create private Room" }).click();
+    phrase = await page.getByLabel("Room phrase").inputValue();
+    expect(phrase.split(" ")).toHaveLength(12);
+  } else {
+    await page.getByLabel("Room phrase").fill(phrase);
+  }
+  await page.getByRole("button", { name: "Use this Room" }).click();
+  await expect(page.getByText("Private Room set on this device.")).toBeVisible();
+  return phrase;
+}
+
 async function invite(page: Page) {
   await page.getByRole("button", { name: "Create invitation" }).click();
   await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
@@ -24,7 +38,7 @@ async function invite(page: Page) {
 
 async function request(first: Page, second: Page, link: string) {
   await second.goto(link);
-  await expect(second.getByText("Waiting for the inviting device")).toBeVisible();
+  await expect(second.getByText("Waiting for the other device to approve")).toBeVisible();
   await expect(confirm(first)).toBeVisible();
   await expect(second).toHaveURL(/\/settings\/?$/);
 }
@@ -46,6 +60,11 @@ function observeRooms(page: Page) {
     });
   });
   return sockets;
+}
+
+/** Every pairing message the page sent on any of its Room sockets. */
+function sent(sockets: { sent: readonly string[] }[]) {
+  return sockets.flatMap((entry) => entry.sent);
 }
 
 async function countPeerConnections(page: Page) {
@@ -80,6 +99,7 @@ const devices = test.extend<{ first: Page; second: Page }>({
 
 test("two tabs in the same browser profile cannot pair as different devices", async ({ page }) => {
   await settings(page);
+  await room(page);
   const otherTab = await page.context().newPage();
   await otherTab.goto("/settings");
   expect(await key(otherTab)).toBe(await key(page));
@@ -94,36 +114,42 @@ test("two tabs in the same browser profile cannot pair as different devices", as
 });
 
 devices(
-  "one invitation requires two local confirmations and survives reopening",
+  "one invitation needs one local approval and survives reopening",
   async ({ first, second }) => {
     const socketsA = observeRooms(first);
     const socketsB = observeRooms(second);
     await settings(first);
     await settings(second);
+    const phrase = await room(first);
+    await room(second, phrase);
     const aKey = await key(first);
     const bKey = await key(second);
     expect(aKey).not.toBe(bKey);
     const link = await invite(first);
-    const room = new URL(link).hash.slice("#of-pair-v1=".length).split(".")[0];
-    expect(socketsA.map(({ joined }) => joined)).toEqual([room]);
+    // Pairing rides on the selected private Room, not on a per-invitation Room.
+    const paired = new URL(link).hash.slice("#of-pair-v1=".length).split(".")[0];
+    expect(socketsA.every(({ joined }) => joined === paired)).toBe(true);
+    expect(socketsA.length).toBeGreaterThan(0);
     await request(first, second, link);
-    expect(socketsB.map(({ joined }) => joined)).toEqual([room]);
-    expect(socketsB[0]?.sent).toEqual(["request"]);
+    expect(socketsB.every(({ joined }) => joined === paired)).toBe(true);
+    expect(sent(socketsB)).toEqual(["request"]);
     await expect(empty(first)).toBeVisible();
     await expect(empty(second)).toBeVisible();
+    // Only the announcing device reviews a key; the joining device never confirms.
+    await expect(confirm(second)).toBeHidden();
     await first.getByLabel("Device label").fill("Second browser");
     await confirm(first).click();
     await expect(first.getByText("Second browser", { exact: true })).toBeVisible();
-    await expect(confirm(second)).toBeVisible();
-    await expect(empty(second)).toBeVisible();
-    await confirm(second).click();
+    // The joining device saves its own approval when it verifies the signed accept.
+    await expect(second.getByText("Device added on this device", { exact: false })).toBeVisible();
     await expect(first.getByText("Pairing complete")).toBeVisible();
-    await expect(
-      second.getByText("Device approved on this device. Delivery not confirmed.")
-    ).toBeVisible();
-    await expect.poll(() => [...socketsA, ...socketsB].every(({ closed }) => closed)).toBe(true);
-    expect(socketsA[0]?.sent).toEqual(["accept"]);
-    expect(socketsB[0]?.sent).toEqual(["request", "finish"]);
+    await expect
+      .poll(() =>
+        [...socketsA, ...socketsB].filter(({ sent }) => sent.length).every(({ closed }) => closed)
+      )
+      .toBe(true);
+    expect(sent(socketsA)).toEqual(["accept"]);
+    expect(sent(socketsB)).toEqual(["request", "finish"]);
     for (const page of [first, second]) {
       expect(await page.evaluate(() => Reflect.get(window, "pairingTest").rtc)).toBe(0);
       await page.goto("/");
@@ -169,6 +195,8 @@ devices(
   async ({ first, second }) => {
     await settings(first);
     await settings(second);
+    const phrase = await room(first);
+    await room(second, phrase);
     const rejected = await invite(first);
     await request(first, second, rejected);
     await reject(first).click();
@@ -176,29 +204,37 @@ devices(
     await expect(empty(first)).toBeVisible();
     await expect(empty(second)).toBeVisible();
 
-    const canceled = await invite(first);
-    expect(canceled).not.toBe(rejected);
-    await request(first, second, canceled);
+    const declined = await invite(first);
+    expect(declined).not.toBe(rejected);
+    await request(first, second, declined);
     await second.getByRole("button", { name: "Cancel pairing" }).click();
-    await expect(first.getByText("Pairing incomplete", { exact: false })).toBeVisible();
+    await expect(first.getByText("Pairing rejected")).toBeVisible();
+    await expect(empty(first)).toBeVisible();
+    await expect(empty(second)).toBeVisible();
+
+    const canceled = await invite(first);
+    await request(first, second, canceled);
+    await first.getByRole("button", { name: "Cancel pairing" }).click();
+    await expect(second.getByText("Pairing incomplete", { exact: false })).toBeVisible();
     await expect(empty(first)).toBeVisible();
     await expect(empty(second)).toBeVisible();
 
     await first.clock.install();
     const expired = await invite(first);
     await first.clock.fastForward(5 * 60_000);
-    await expect(first.getByText("Pairing expired", { exact: false })).toBeVisible();
+    await expect(first.getByText("Invitation expired", { exact: false })).toBeVisible();
     await second.goto(expired);
     await expect(second.getByText("Invitation is no longer available")).toBeVisible();
     await expect(empty(first)).toBeVisible();
     await expect(empty(second)).toBeVisible();
 
+    // The joining device has nothing to confirm: the announcing device completes pairing.
     await request(first, second, await invite(first));
+    await expect(confirm(second)).toBeHidden();
     await confirm(first).click();
-    await reject(second).click();
-    await expect(first.getByText("Pairing rejected")).toBeVisible();
+    await expect(first.getByText("Pairing complete")).toBeVisible();
+    await expect(second.getByText("Unnamed device", { exact: true })).toBeVisible();
     await expect(first.getByText("Unnamed device", { exact: true })).toBeVisible();
-    await expect(empty(second)).toBeVisible();
   }
 );
 
@@ -207,14 +243,8 @@ devices(
   async ({ first, second }) => {
     await settings(first);
     await settings(second);
-    await first.getByRole("button", { name: "Generate Room phrase" }).click();
-    const phrase = await first.getByLabel("Room phrase").inputValue();
-    expect(phrase.split(" ")).toHaveLength(12);
-    await first.getByRole("button", { name: "Select Room" }).click();
-    await second.getByLabel("Room phrase").fill(`  ${phrase.toUpperCase()}  `);
-    await second.getByRole("button", { name: "Select Room" }).click();
-    await expect(first.getByText("Room selected on this device")).toBeVisible();
-    await expect(second.getByText("Room selected on this device")).toBeVisible();
+    const phrase = await room(first);
+    await room(second, `  ${phrase.toUpperCase()}  `);
     await expect(empty(first)).toBeVisible();
     await first.getByLabel("Paste public key").fill(await key(second));
     await first.getByRole("button", { name: "Review key" }).click();
@@ -228,36 +258,43 @@ devices(
   }
 );
 
-devices("a lost acknowledgment never lets the requester confirm", async ({ first, second }) => {
-  await first.routeWebSocket(server, (client) => {
-    const endpoint = client.connectToServer();
-    client.onMessage((message) => {
-      if (JSON.parse(String(message)).payload?.kind !== "accept") endpoint.send(message);
+devices(
+  "a lost acknowledgment never lets the joining device approve",
+  async ({ first, second }) => {
+    await first.routeWebSocket(server, (client) => {
+      const endpoint = client.connectToServer();
+      client.onMessage((message) => {
+        if (JSON.parse(String(message)).payload?.kind !== "accept") endpoint.send(message);
+      });
     });
-  });
-  await settings(first);
-  await settings(second);
-  await request(first, second, await invite(first));
-  await confirm(first).click();
-  await expect(first.getByText("Waiting for the other device to confirm")).toBeVisible();
-  await expect(first.getByText("Unnamed device", { exact: true })).toBeVisible();
-  await expect(second.getByText("Waiting for the inviting device")).toBeVisible();
-  await expect(confirm(second)).toBeHidden();
-  await first.getByRole("button", { name: "Cancel pairing" }).click();
-  await expect(second.getByText("Pairing incomplete", { exact: false })).toBeVisible();
-  await expect(empty(second)).toBeVisible();
-});
+    await settings(first);
+    await settings(second);
+    const phrase = await room(first);
+    await room(second, phrase);
+    await request(first, second, await invite(first));
+    await confirm(first).click();
+    await expect(first.getByText("Waiting for the other device to accept")).toBeVisible();
+    await expect(first.getByText("Unnamed device", { exact: true })).toBeVisible();
+    await expect(second.getByText("Waiting for the other device to approve")).toBeVisible();
+    await expect(confirm(second)).toBeHidden();
+    await first.getByRole("button", { name: "Cancel pairing" }).click();
+    await expect(second.getByText("Pairing incomplete", { exact: false })).toBeVisible();
+    await expect(empty(second)).toBeVisible();
+  }
+);
 
 devices(
   "scans a QR code after ignoring unrelated and unsigned introductions",
   async ({ first, second }) => {
     await settings(first);
     await settings(second);
+    const phrase = await room(first);
+    await room(second, phrase);
     const link = await invite(first);
-    const [room, target] = new URL(link).hash.slice("#of-pair-v1=".length).split(".");
+    const [paired, target] = new URL(link).hash.slice("#of-pair-v1=".length).split(".");
     const publicKey = await key(second);
     const response = await second.evaluate(
-      async ({ server, room, target, publicKey }) => {
+      async ({ server, room: paired, target, publicKey }) => {
         async function send(roomId: string | undefined) {
           const socket = new WebSocket(server);
           try {
@@ -293,9 +330,9 @@ devices(
             socket.close();
           }
         }
-        return [await send("0".repeat(64)), await send(room)];
+        return [await send("0".repeat(64)), await send(paired)];
       },
-      { server, room, target, publicKey }
+      { server, room: paired, target, publicKey }
     );
     expect(response).toEqual(["unavailable", "unavailable"]);
     await expect(confirm(first)).toBeHidden();
@@ -325,12 +362,12 @@ devices(
     }, qr);
     await second.getByRole("button", { name: "Scan invitation" }).click();
     await expect(confirm(first)).toBeVisible();
-    await expect(second.getByText("Waiting for the inviting device")).toBeVisible();
+    await expect(second.getByText("Waiting for the other device to approve")).toBeVisible();
     await expect(empty(first)).toBeVisible();
     await expect(empty(second)).toBeVisible();
     await confirm(first).click();
-    await confirm(second).click();
     await expect(first.getByText("Pairing complete")).toBeVisible();
+    await expect(second.getByText("Unnamed device", { exact: true })).toBeVisible();
   }
 );
 
@@ -369,17 +406,12 @@ devices(
     const roomSockets = [observeRooms(first), observeRooms(second)];
     await settings(first);
     await settings(second);
+    const phrase = await room(first);
+    await room(second, phrase);
     await request(first, second, await invite(first));
     await confirm(first).click();
-    await confirm(second).click();
     await expect(first.getByText("Pairing complete")).toBeVisible();
-    await first.getByRole("button", { name: "Generate Room phrase" }).click();
-    const phrase = await first.getByLabel("Room phrase").inputValue();
-    await second.getByLabel("Room phrase").fill(phrase);
     for (const page of [first, second]) {
-      await page.getByRole("button", { name: "Select Room" }).click();
-      await expect(page.getByText("Room selected on this device")).toBeVisible();
-      await expect(page.getByRole("button", { name: "Sync vault" })).toBeHidden();
       await page.getByRole("button", { name: "Allow direct vault sync" }).click();
       await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
     }
@@ -390,8 +422,7 @@ devices(
         )
       )
       .toEqual([1, 1]);
-    await expect(second.getByRole("button", { name: "Lock vault" })).toBeHidden();
-    await second.getByRole("button", { name: "Sync vault" }).click();
+    // No sync button: both devices exchange history while they share the Room.
     await expect(second.getByText("Direct vault sync complete")).toBeVisible({ timeout: 40_000 });
     await expect(first.getByText("Direct vault sync complete")).toBeVisible();
     await openVault(second, "Direct vault", password);
@@ -424,10 +455,10 @@ devices(
       await page.context().setOffline(false);
       await page.goto("/settings");
       await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
-      await expect(page.getByRole("button", { name: "Select Room" })).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Use this Room" })).toBeDisabled();
     }
     await expect(first.getByText("Not seen in Room")).toBeVisible();
-    await first.getByRole("button", { name: "Sync vault" }).click();
+    // Reconnecting wakes both sessions; no manual request starts the exchange.
     await expect(first.getByText("Direct vault sync complete")).toBeVisible({ timeout: 40_000 });
     await expect(second.getByText("Direct vault sync complete")).toBeVisible();
     for (const page of [first, second]) {
@@ -448,14 +479,12 @@ devices(
   "Room consent survives restart and precludes Storage sign-in or Room changes",
   async ({ first }) => {
     await settings(first);
-    await first.getByRole("button", { name: "Generate Room phrase" }).click();
-    await first.getByRole("button", { name: "Select Room" }).click();
-    await expect(first.getByText("Room selected on this device")).toBeVisible();
+    await room(first);
     await first.getByRole("button", { name: "Allow direct vault sync" }).click();
     await expect(first.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
     await first.reload();
     await expect(first.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
-    await expect(first.getByRole("button", { name: "Select Room" })).toBeDisabled();
+    await expect(first.getByRole("button", { name: "Use this Room" })).toBeDisabled();
     await first.addInitScript(() => {
       const exportKey = SubtleCrypto.prototype.exportKey;
       SubtleCrypto.prototype.exportKey = function (
@@ -505,8 +534,7 @@ devices(
         })
     );
     await settings(first);
-    await first.getByRole("button", { name: "Generate Room phrase" }).click();
-    await first.getByRole("button", { name: "Select Room" }).click();
+    await room(first);
     await first.getByRole("button", { name: "Allow direct vault sync" }).click();
     await expect(first.getByText(/This vault has unknown sync history/)).toBeVisible();
     await openVault(first, "Retained vault", "retained vault password");

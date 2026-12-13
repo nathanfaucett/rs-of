@@ -3,7 +3,6 @@ import {
   createBrowserApplicationSdk,
   type DirectSyncScope,
   type DirectSyncSession,
-  type DirectSyncStatus,
   fileSystemPeer,
   getBrowserPeerStore,
   NodeSetupRequiredError,
@@ -44,12 +43,10 @@ type Direct = {
 };
 
 let direct = $state.raw<Direct | undefined>(undefined);
-const requested = new Map<string, boolean>();
 let deviceStartup: Promise<PeerStore> | undefined;
 let mode = $state.raw<LoggerSyncMode | undefined>(undefined);
 let directStatus = $state<Status>("idle");
 let directImageStatus = $state<Status>("idle");
-let requesting = $state(false);
 let owner: "idle" | "syncing" | "synced" | "error" = "idle";
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
@@ -213,10 +210,7 @@ async function syncDirectSettings() {
     approvals: store.approvals,
     scope,
     onTransport: (transport, peer) => syncDirectLogger(transport, peer, scope),
-    onStatus: (next) => {
-      resolveRequests(next);
-      publishDirectStatus();
-    },
+    onStatus: () => publishDirectStatus(),
   });
   const images = watchFileSystemSync(
     getAttachmentsFileSystem(),
@@ -230,6 +224,8 @@ async function syncDirectSettings() {
       signal: imagesStop.signal,
       onStatus: (next) => {
         directImageStatus = next.status === "error" ? "error" : next.status;
+        // A finished round can deliver pending content, so let readers look again.
+        if (next.status === "synced") imageRevision += 1;
       },
     }
   );
@@ -243,18 +239,6 @@ async function syncDirectSettings() {
     unwatchStore: records.onChange(() => images.sync()),
   };
   publishDirectStatus();
-}
-
-function resolveRequests(status: DirectSyncStatus) {
-  for (const [key, started] of requested) {
-    const attempt = status.peers.find((peer) => peer.publicKey === key)?.attempt;
-    if (started && !attempt) {
-      requested.delete(key);
-      if (owner === "syncing") owner = "error";
-    } else if (attempt) {
-      requested.set(key, true);
-    }
-  }
 }
 
 function stopDirect() {
@@ -271,7 +255,7 @@ function stopDirect() {
   publishDirectStatus();
 }
 
-/** Reports the outcome of the last completed sync; the session keeps retrying on its own. */
+/** Reports the last exchange outcome; the session keeps one attempt per approved Peer. */
 function publishDirectStatus() {
   const current = direct;
   directStatus = !current
@@ -283,7 +267,8 @@ function publishDirectStatus() {
 
 /** Hands one admitted transport to the validated SQL history workflow. */
 async function syncDirectLogger(transport: PeerConnection, peer: string, scope: DirectSyncScope) {
-  requested.delete(peer);
+  owner = "syncing";
+  publishDirectStatus();
   try {
     const store = await loggerState.start();
     transport.closed.throwIfAborted();
@@ -369,11 +354,7 @@ export const application = {
   get directImageStatus() {
     return directImageStatus;
   },
-  get requestingDirectSync() {
-    return requesting;
-  },
   allowDirect,
-  syncDirect,
   restore,
   async signin() {
     await restore();
@@ -418,30 +399,4 @@ async function allowDirect(roomId: string) {
     throw new Error("This Logger installation already uses another sync scope.");
   }
   await syncDirectSettings();
-}
-
-/**
- * Requests a sync now instead of waiting for a wakeup or a presence hint. A joined session
- * already keeps one attempt per approved Peer, so only a session without a Room restarts.
- */
-async function syncDirect(key: string) {
-  const current = direct;
-  if (!current || requesting || current.store.approvals.signal(key).aborted) return;
-  if (current.session.status.state !== "joined") {
-    requesting = true;
-    directStatus = "connecting";
-    try {
-      stopDirect();
-      await syncDirectSettings();
-    } catch {
-      directStatus = "error";
-    } finally {
-      requesting = false;
-    }
-    return;
-  }
-  requested.set(key, false);
-  owner = "syncing";
-  publishDirectStatus();
-  current.images.watcher.sync();
 }

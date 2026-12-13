@@ -5,22 +5,25 @@
 	const deviceCopy: DeviceSettingsCopy = {
 		...defaultDeviceSettingsCopy,
 		intro:
-			"Direct sync does not need a server account. Use the same Logger web address and trusted signaling URL on both devices. Ask whoever runs your signaling service for its URL.",
-		roomWarning: "This phrase protects your Logger Room only. It is not a password for your logs.",
-		allowHeading: "Allow Logger sync",
+			"Direct sync needs no account and no server sign-in. Two devices exchange Log records and image files automatically when both are online in the same private Room. Use the same Logger web address and trusted signaling URL on both devices.",
+		roomPrivate:
+			"A Room is one 12-word phrase. Create it here and enter the same phrase on your other device. The phrase never leaves this device. Only the Room ID reaches the signaling service.",
+		roomKept:
+			"Keep this phrase. This device stores only the Room ID and cannot show the phrase again. You need the phrase to add another device.",
+		roomWarning: "This phrase protects your Room. It is not a password for your logs.",
+		allowHeading: "Direct Logger sync on this device",
 		allowButton: "Allow direct Logger sync",
 		allowText:
-			"Allow sync on both devices. This allows approved devices to exchange local Logs and image files in this browser profile, even while locked. You cannot change the bound Room or switch to server sync in this profile.",
+			"Allow direct Logger sync to exchange local Log records and image files with the other approved devices in this Room. This applies to all data in this browser profile, even while locked. You cannot change the bound Room or switch to server sync in this profile.",
 		directBound: "Direct Logger sync is bound to this Room.",
-		syncButton: "Sync Logger",
-		syncHint:
-			"For direct sync, keep Logger open on the other device and select Sync Logger. Records and image files exchange on their own connections.",
+		listAutoText:
+			"Approved devices exchange records and image files on their own. Records and images use their own connections. Open Logger on the other device; both must be online in the same Room.",
 		syncStatus: {
-			idle: "Ready for a sync request",
-			connecting: "Connecting to device…",
-			syncing: "Synchronizing Logs and images…",
-			synced: "Direct sync complete",
-			error: "Direct sync did not complete. Try again. Local Logs are still available.",
+			idle: "Ready to exchange records with your devices",
+			connecting: "Connecting to your Room…",
+			syncing: "Synchronizing Log records…",
+			synced: "Direct Logger sync complete",
+			error: "Direct Logger sync needs attention. Local Logs are still available.",
 		},
 	};
 </script>
@@ -50,10 +53,8 @@ const imageStatusText: Record<DeviceSyncStatus, string> = {
 	extraStatus={application.syncMode?.kind === "direct"
 		? { text: imageStatusText[application.directImageStatus] }
 		: undefined}
-	requesting={application.requestingDirectSync}
 	unifiedOrigin={env["PUBLIC_UNIFIED_ORIGIN"]}
 	copy={deviceCopy}
 	saveSettings={saveDeviceSettings}
 	allowSync={(roomId) => application.allowDirect(roomId)}
-	syncNow={(publicKey) => application.syncDirect(publicKey)}
 />

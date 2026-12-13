@@ -16,12 +16,14 @@ async function saveSignalingUrl(page: Page) {
 async function selectRoom(page: Page, phrase?: string) {
   await page.goto("/settings");
   if (phrase === undefined) {
-    await page.getByRole("button", { name: "Generate Room phrase" }).click();
+    await page.getByRole("button", { name: "Create private Room" }).click();
     phrase = await page.getByLabel("Room phrase").inputValue();
+    expect(phrase.split(" ")).toHaveLength(12);
+  } else {
+    await page.getByLabel("Room phrase").fill(phrase);
   }
-  await page.getByLabel("Room phrase").fill(phrase);
-  await page.getByRole("button", { name: "Select Room" }).click();
-  await expect(page.getByText("Room selected on this device")).toBeVisible();
+  await page.getByRole("button", { name: "Use this Room" }).click();
+  await expect(page.getByText("Private Room set on this device.")).toBeVisible();
   return phrase;
 }
 
@@ -62,12 +64,12 @@ async function pair(first: Page, second: Page) {
     };
   }, qr);
   await second.getByRole("button", { name: "Scan invitation" }).click();
-  await expect(second.getByText("Waiting for the inviting device")).toBeVisible();
+  await expect(second.getByText("Waiting for the other device to approve")).toBeVisible();
   await expect(confirm(first)).toBeVisible();
+  await expect(confirm(second)).toBeHidden();
   await confirm(first).click();
-  await expect(confirm(second)).toBeVisible();
-  await confirm(second).click();
   await expect(first.getByText("Pairing complete")).toBeVisible();
+  await expect(second.getByText("Device added on this device", { exact: false })).toBeVisible();
 }
 
 const png = Buffer.from(
@@ -82,7 +84,8 @@ const devices = test.extend<{ first: Page; second: Page }>({
   second: async ({ browser, baseURL }, use) => {
     const context = await browser.newContext({ baseURL });
     try {
-      await use(await context.newPage());
+      const page = await context.newPage();
+      await use(page);
     } finally {
       await context.close();
     }
@@ -91,6 +94,7 @@ const devices = test.extend<{ first: Page; second: Page }>({
 
 test("two tabs in the same browser profile cannot pair as different devices", async ({ page }) => {
   await saveSignalingUrl(page);
+  await selectRoom(page);
   const otherTab = await page.context().newPage();
   await otherTab.goto("/settings");
   const localKey = page.getByLabel("This device’s public key");
@@ -124,8 +128,7 @@ devices(
     await first.getByRole("button", { name: "Create Blank Log" }).click();
     await expect(first.getByRole("heading", { name: "Shared Log", exact: true })).toBeVisible();
 
-    await second.goto("/settings");
-    await second.getByRole("button", { name: "Sync Logger" }).click();
+    // No sync button: both devices exchange records while they share the Room.
     await second.goto("/");
     await expect(second.getByRole("link", { name: "Shared Log", exact: true })).toBeVisible({
       timeout: 40_000,
@@ -161,8 +164,6 @@ devices(
     await first.getByRole("button", { name: "Save Entry" }).click();
     await expect(first.getByRole("img", { name: "Shared meal photo" })).toBeVisible();
 
-    await second.goto("/settings");
-    await second.getByRole("button", { name: "Sync Logger" }).click();
     await second.goto("/");
     await expect(second.getByRole("link", { name: /Meals/ }).first()).toBeVisible({
       timeout: 40_000,

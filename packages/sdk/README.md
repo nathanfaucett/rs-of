@@ -85,7 +85,7 @@ Renewal for the same verified identity retains the session and open collections.
 
 `PeerApprovals` takes the local public key, an initial list, and an optional persistence callback. The caller owns persistence and loads its identity separately. Removing a key invalidates its current approval immediately; retry a removal if it could not be saved. The [signaling client](../signaling-client/README.md) supplies optional presence hints. `watchApprovedPeers` reports the approved list even when signaling is unavailable. Presence never grants approval.
 
-`createRoomPhrase` generates a 12-word BIP-39 discovery phrase. `deriveRoomId` hashes its 16 decoded entropy bytes with the domain label `of/direct-peer-room/v1` followed by a zero byte. Do not reuse a vault recovery phrase or send the phrase or entropy to the signaling server.
+`createRoomPhrase` generates a 12-word BIP-39 discovery phrase. `deriveRoomId` hashes its 16 decoded entropy bytes with the domain label `of/direct-peer-room/v1` followed by a zero byte. Do not reuse a vault recovery phrase or send the phrase or entropy to the signaling server. One phrase is one private Room: it is stable across restarts, it is not stored, and it is shared only with the devices that join that Room.
 
 ### Browser peer store
 
@@ -100,9 +100,9 @@ Renewal for the same verified identity retains the session and open collections.
 
 ## Pairing invitations
 
-Pass a `PeerIdentity`, `PeerApprovals`, and a signaling URL to `PeerPairing.invite`. Once it joins a fresh temporary Room, encode `invitation` with `pairingFragment` in the app's HTTPS URL. On the other device, parse and clear the fragment, then call `PeerPairing.request` with the same signaling URL. The app displays the key from the `review` state and calls `confirm` only after the User compares the fingerprint. `watch` emits the current state and returns an unsubscribe function.
+Pass a `PeerIdentity`, `PeerApprovals`, a signaling URL, and the selected `roomId` to `PeerPairing.invite`. Pairing rides on that Room, so both devices must select the same Room before they pair. Encode `invitation` with `pairingFragment` in the app's HTTPS URL. On the other device, parse and clear the fragment, then call `PeerPairing.request` with the same signaling URL and Room. The app displays the key from the `review` state and calls `confirm` only on the inviting device, after the User compares the fingerprint. `watch` emits the current state and returns an unsubscribe function.
 
-Only local confirmation writes the ACL. Each message signs the exchange Room, message type, both keys, and both connection IDs. The inviting device accepts one request; it reports `complete` only after it verifies the final confirmation. The other device reports `confirmed` when it sends that confirmation; it cannot tell whether the invitation owner received it. Call `cancel` or abort the caller signal when leaving the UI. Rejection, disconnect, or five-minute expiry ends the local exchange without undoing any approval already saved. Use a new invitation to retry. This protocol does not start WebRTC, use a sync Room, or attach any store.
+Only the inviting device reviews a key. The joining device admits that key when it verifies the signed `accept`, because it already trusted the invitation link it opened. Each message signs the Room, message type, both keys, and both connection IDs. The inviting device accepts one request; it reports `complete` only after it verifies the final confirmation. The joining device reports `complete` when it saves its approval and sends that confirmation. Call `reject` or `cancel`, or abort the caller signal, when leaving the UI. Rejection, disconnect, or five-minute expiry ends the local exchange without undoing any approval already saved. Use a new invitation to retry. This protocol does not start WebRTC or attach any store.
 
 ## Signed-in File System sync
 

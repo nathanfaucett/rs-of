@@ -39,12 +39,10 @@
 		directStatus,
 		directSession,
 		extraStatus,
-		requesting,
 		unifiedOrigin,
 		copy = defaultDeviceSettingsCopy,
 		saveSettings,
 		allowSync,
-		syncNow,
 	}: DeviceSettingsProps = $props();
 
 	type PeerStore = Awaited<ReturnType<typeof getBrowserPeerStore>>;
@@ -57,6 +55,8 @@
 	});
 	let url = $state("");
 	let phrase = $state("");
+	let created = $state("");
+	let copied = $state(false);
 	let link = $state("");
 	let qr = $state("");
 	let label = $state("");
@@ -72,7 +72,9 @@
 	let starting = $state(false);
 	let saving = $state(false);
 	let cameraOpen = $state(false);
+	let joining = $state(false);
 	const candidate = $derived(pairingState?.status === "review" ? pairingState.publicKey : review);
+	const generated = $derived(created !== "" && phrase === created);
 	let unwatchSettings: (() => void) | undefined;
 	let invitePending: PairingInvitation | undefined;
 	let attempt: AbortController | undefined;
@@ -198,6 +200,22 @@
 		else localStorage.removeItem(storageKey);
 	}
 
+	function createRoom() {
+		phrase = createRoomPhrase();
+		created = phrase;
+		copied = false;
+		error = "";
+	}
+
+	async function copyPhrase() {
+		try {
+			await navigator.clipboard.writeText(phrase);
+			copied = true;
+		} catch {
+			error = "Could not copy the phrase. Select it and copy it manually.";
+		}
+	}
+
 	async function saveRoom() {
 		const local = store;
 		if (!local || saving) return;
@@ -206,8 +224,7 @@
 		try {
 			const roomId = await deriveRoomId(phrase);
 			await saveSettings({ ...local.settings, roomId });
-			phrase = "";
-			status = "Room selected on this device";
+			status = copy.roomSelected;
 		} catch (cause) {
 			error = reason(cause, ["Invalid Room phrase", rebinding], "Could not save Room");
 		} finally {
@@ -269,14 +286,24 @@
 		await start(pending);
 	}
 
+	/** Pairing rides on the selected private Room, so it needs one before it can start. */
+	function pairingReady() {
+		return !!store && !!settings.signalingUrl && !!settings.roomId;
+	}
+
 	async function start(invitation?: PairingInvitation) {
 		const local = store;
-		if (!local || starting || pairing || !settings.signalingUrl) return;
+		if (!local || starting || pairing) return;
+		if (!pairingReady()) {
+			error = copy.prerequisites;
+			return;
+		}
 		cameraOpen = false;
 		error = "";
 		status = "";
 		label = "";
 		review = "";
+		joining = invitation !== undefined;
 		if (invitation?.publicKey === local.identity.publicKey) {
 			error =
 				"This invitation is from the same browser profile. Use a different browser profile or device.";
@@ -288,6 +315,7 @@
 		try {
 			const options = {
 				signalingUrl: settings.signalingUrl,
+				roomId: settings.roomId,
 				identity: local.identity,
 				approvals: local.approvals,
 				signal: controller.signal,
@@ -302,7 +330,9 @@
 				pairingState = state;
 				switch (state.status) {
 					case "waiting":
-						status = invitation ? "Waiting for the inviting device" : "Waiting for a pairing request";
+						status = joining
+							? "Waiting for the other device to approve"
+							: "Waiting for a pairing request";
 						return;
 					case "review":
 						link = "";
@@ -310,19 +340,22 @@
 						status = "";
 						return;
 					case "confirming":
-						status = "Saving confirmation";
+						status = joining
+							? "Approving the device on this device"
+							: "Saving the new device";
 						return;
 					case "waiting-for-confirmation":
-						status = "Waiting for the other device to confirm";
+						status = "Waiting for the other device to accept";
 						return;
-					case "confirmed":
-						status = "Device approved on this device. Delivery not confirmed.";
-						break;
 					case "complete":
-						status = "Pairing complete";
+						status = joining
+							? settings.roomId
+								? "Device added on this device"
+								: "Device added. Enter the same Room phrase on this device to start syncing."
+							: "Pairing complete";
 						break;
 					case "expired":
-						status = "Pairing expired. Create a new invitation.";
+						status = "Invitation expired. Create a new invitation.";
 						break;
 					case "incomplete":
 						status = "Pairing incomplete. Create a new invitation.";
@@ -436,7 +469,7 @@
 			failedRemoval = "";
 		} catch {
 			failedRemoval = key;
-			error = "Device is blocked here. Retry removal to save it.";
+			error = copy.blockedRemoval;
 		} finally {
 			saving = false;
 		}
@@ -458,7 +491,6 @@
 	<h2 class="text-lg font-semibold">Devices</h2>
 	<p class="text-sm text-muted-foreground">{copy.intro}</p>
 	{#if error}<Alert tone="danger">{error}</Alert>{/if}
-	<p class="text-sm" role="status">{status}</p>
 	{#if store}
 		<form
 			class="grid gap-2 border-t border-border pt-4"
@@ -467,7 +499,7 @@
 				void saveUrl();
 			}}
 		>
-			<h3 class="text-sm font-semibold">1. Set the signaling URL</h3>
+			<h3 class="text-sm font-semibold">Signaling URL</h3>
 			<label class="grid gap-1 text-sm">
 				Signaling URL
 				<input
@@ -487,47 +519,67 @@
 				>
 			</div>
 		</form>
-		<form
-			class="grid gap-2"
-			onsubmit={(event) => {
-				event.preventDefault();
-				void saveRoom();
-			}}
-		>
-			<h3 class="text-sm font-semibold">2. Select a Room</h3>
-			<p class="text-sm text-muted-foreground">
-				{settings.roomId ? copy.roomSelected : copy.roomEmpty} Generate a phrase on one device and copy
-				it before saving. Enter the same phrase on the other device. {copy.roomWarning}
-			</p>
-			<label class="grid gap-1 text-sm">
-				Room phrase
-				<textarea
-					class={field}
-					disabled={mode?.kind === "direct"}
-					bind:value={phrase}
-					rows="2"
-					spellcheck="false"
-					autocomplete="off"
-					required
-				></textarea>
-			</label>
-			<div class="flex flex-wrap gap-2">
-				<Button
-					variant="secondary"
-					type="button"
-					disabled={mode?.kind === "direct"}
-					onclick={() => {
-						phrase = createRoomPhrase();
-					}}>Generate Room phrase</Button
-				>
-				<Button variant="secondary" type="submit" disabled={saving || mode?.kind === "direct"}
-					>Select Room</Button
-				>
-			</div>
-		</form>
 
 		<div class="grid gap-2 border-t border-border pt-4">
-			<h3 class="text-sm font-semibold">3. {copy.allowHeading}</h3>
+			<h3 class="text-sm font-semibold">{copy.roomHeading}</h3>
+			<p class="text-sm" role="status">
+				{settings.roomId ? copy.roomActive : copy.roomNone}
+			</p>
+			<p class="text-sm text-muted-foreground">{copy.roomPrivate}</p>
+			{#if settings.roomId}
+				<p class="text-sm text-muted-foreground">
+					{copy.roomLabel}
+					<code class="break-all">{fingerprint(settings.roomId)}</code>
+				</p>
+			{/if}
+			<form
+				class="grid gap-2"
+				onsubmit={(event) => {
+					event.preventDefault();
+					void saveRoom();
+				}}
+			>
+				<label class="grid gap-1 text-sm">
+					{copy.roomLabel} phrase
+					<textarea
+						class={field}
+						disabled={mode?.kind === "direct"}
+						bind:value={phrase}
+						rows="2"
+						spellcheck="false"
+						autocomplete="off"
+						required
+					></textarea>
+				</label>
+				<div class="flex flex-wrap gap-2">
+					<Button
+						variant="secondary"
+						type="button"
+						disabled={mode?.kind === "direct" || starting || !!pairing}
+						onclick={createRoom}>{copy.roomCreateButton}</Button
+					>
+					{#if generated}
+						<Button variant="secondary" type="button" disabled={saving} onclick={() => void copyPhrase()}
+							>{copy.roomCopyButton}</Button
+						>
+					{/if}
+					<Button
+						variant="secondary"
+						type="submit"
+						disabled={saving || mode?.kind === "direct" || starting || !!pairing}
+						>{copy.roomJoinButton}</Button
+					>
+				</div>
+			</form>
+			{#if generated}
+				<p class="text-sm text-muted-foreground">
+					{copied ? copy.roomCopied : copy.roomKept} {copy.roomWarning}
+				</p>
+			{/if}
+		</div>
+
+		<div class="grid gap-2 border-t border-border pt-4">
+			<h3 class="text-sm font-semibold">{copy.allowHeading}</h3>
 			{#if mode?.kind === "direct"}
 				<p class="text-sm">{copy.directBound}</p>
 				<p class="text-sm" role="status">{syncStatusText}</p>
@@ -550,183 +602,175 @@
 			{/if}
 		</div>
 
-		<h3 class="border-t border-border pt-4 text-sm font-semibold">4. Add a device</h3>
-		<p class="text-sm text-muted-foreground">
-			Create an invitation on one device. On the other, scan the QR code or open the link. Compare
-			fingerprints and confirm on both devices. Use different browser profiles; tabs in one profile
-			share one Device identity. Invitations expire after 5 minutes.
-		</p>
-		{#if !settings.signalingUrl}<p class="text-sm text-muted-foreground">
-				Save a signaling URL before using an invitation.
-			</p>{/if}
-		<div class="flex flex-wrap gap-2">
-			<Button
-				variant="secondary"
-				type="button"
-				disabled={!settings.signalingUrl || starting || !!pairing || cameraOpen}
-				onclick={() => void start()}>Create invitation</Button
-			>
-			<Button
-				variant="secondary"
-				type="button"
-				disabled={!settings.signalingUrl || starting || !!pairing || cameraOpen}
-				onclick={() => {
-					error = "";
-					cameraOpen = true;
-				}}>Scan invitation</Button
-			>
-			{#if starting || pairing}
+		<div class="grid gap-2 border-t border-border pt-4">
+			<h3 class="text-sm font-semibold">{copy.addHeading}</h3>
+			<p class="text-sm text-muted-foreground">{copy.addText}</p>
+			{#if !settings.signalingUrl || !settings.roomId}<p class="text-sm text-muted-foreground">
+					{copy.prerequisites}
+				</p>{/if}
+			<div class="flex flex-wrap gap-2">
 				<Button
 					variant="secondary"
 					type="button"
-					disabled={saving}
+					disabled={!pairingReady() || starting || !!pairing || cameraOpen}
+					onclick={() => void start()}>{copy.inviteButton}</Button
+				>
+				<Button
+					variant="secondary"
+					type="button"
+					disabled={!pairingReady() || starting || !!pairing || cameraOpen}
 					onclick={() => {
-						pairing?.cancel();
-						attempt?.abort();
-					}}>Cancel pairing</Button
+						error = "";
+						cameraOpen = true;
+					}}>{copy.scanButton}</Button
 				>
-			{/if}
-		</div>
-		{#if cameraOpen}
-			<video {@attach scanCamera} class="max-w-full" aria-label="Pairing camera" muted playsinline
-			></video>
-			<div>
-				<Button variant="secondary" type="button" onclick={() => (cameraOpen = false)}
-					>Stop camera</Button
-				>
-			</div>
-		{/if}
-		{#if qr}
-			<img src={qr} width="280" height="280" alt="Pairing QR code" />
-			<label class="grid gap-1 text-sm">
-				Invitation link
-				<input class={field} readonly value={link} />
-			</label>
-			<div>
-				<Button
-					variant="secondary"
-					type="button"
-					onclick={async () => {
-						try {
-							await navigator.clipboard.writeText(link);
-						} catch {
-							error = "Could not copy link. Select and copy it manually.";
-						}
-					}}>Copy link</Button
-				>
-			</div>
-		{/if}
-		<form
-			class="grid gap-2 rounded-md border border-border p-3"
-			onsubmit={(event) => {
-				event.preventDefault();
-				reviewPasted();
-			}}
-		>
-			<h4 class="text-sm font-semibold">Manual approval</h4>
-			<p class="text-sm text-muted-foreground">
-				Manual approval applies only to this device. Approve the other device separately.
-			</p>
-			<label class="grid gap-1 text-sm">
-				This device’s public key
-				<input class={field} readonly value={store.identity.publicKey} />
-			</label>
-			<label class="grid gap-1 text-sm">
-				Paste public key
-				<input class={field} bind:value={pasted} required />
-			</label>
-			<div>
-				<Button variant="secondary" type="submit" disabled={starting || !!pairing || saving}
-					>Review key</Button
-				>
-			</div>
-		</form>
-		{#if candidate}
-			<div class="grid gap-2 rounded-md border border-border p-3">
-				<p>Compare the fingerprint with the public key shown on the other device.</p>
-				<code class="break-all">{fingerprint(candidate)}</code>
-				<label class="grid gap-1 text-sm">
-					Device label
-					<input class={field} bind:value={label} maxlength="80" />
-				</label>
-				<div class="flex gap-2">
-					<Button
-						variant="primary"
-						type="button"
-						disabled={saving}
-						onclick={() => void confirm(candidate)}>Confirm device</Button
-					>
+				{#if starting || pairing}
 					<Button
 						variant="secondary"
 						type="button"
 						disabled={saving}
 						onclick={() => {
-							if (pairing) void pairing.reject().catch(() => {});
-							else review = "";
-						}}>Reject device</Button
+							// Ending the Room exchange also closes it, so only a pending join is aborted.
+							if (!pairing) {
+								attempt?.abort();
+								return;
+							}
+							// A waiting joining device tells the announcing device that it declines.
+							if (joining) void pairing.reject().catch(() => {});
+							else pairing.cancel();
+						}}>{copy.cancelButton}</Button
+					>
+				{/if}
+			</div>
+			{#if cameraOpen}
+				<video {@attach scanCamera} class="max-w-full" aria-label="Pairing camera" muted playsinline
+				></video>
+				<div>
+					<Button variant="secondary" type="button" onclick={() => (cameraOpen = false)}
+						>Stop camera</Button
 					>
 				</div>
-			</div>
-		{/if}
+			{/if}
+			{#if qr}
+				<img src={qr} width="280" height="280" alt="Pairing QR code" />
+				<label class="grid gap-1 text-sm">
+					Invitation link
+					<input class={field} readonly value={link} />
+				</label>
+				<div>
+					<Button
+						variant="secondary"
+						type="button"
+						onclick={async () => {
+							try {
+								await navigator.clipboard.writeText(link);
+							} catch {
+								error = "Could not copy link. Select and copy it manually.";
+							}
+						}}>Copy link</Button
+					>
+				</div>
+			{/if}
+			<form
+				class="grid gap-2 rounded-md border border-border p-3"
+				onsubmit={(event) => {
+					event.preventDefault();
+					reviewPasted();
+				}}
+			>
+				<h4 class="text-sm font-semibold">{copy.manualHeading}</h4>
+				<p class="text-sm text-muted-foreground">{copy.manualText}</p>
+				<label class="grid gap-1 text-sm">
+					{copy.manualKeyLabel}
+					<input class={field} readonly value={store.identity.publicKey} />
+				</label>
+				<label class="grid gap-1 text-sm">
+					{copy.manualPasteLabel}
+					<input class={field} bind:value={pasted} required />
+				</label>
+				<div>
+					<Button variant="secondary" type="submit" disabled={starting || !!pairing || saving}
+						>Review key</Button
+					>
+				</div>
+			</form>
+			{#if candidate}
+				<div class="grid gap-2 rounded-md border border-border p-3">
+					<p>Compare the fingerprint with the public key shown on the other device.</p>
+					<code class="break-all">{fingerprint(candidate)}</code>
+					<label class="grid gap-1 text-sm">
+						Device label
+						<input class={field} bind:value={label} maxlength="80" />
+					</label>
+					<div class="flex gap-2">
+						<Button
+							variant="primary"
+							type="button"
+							disabled={saving}
+							onclick={() => void confirm(candidate)}>Confirm device</Button
+						>
+						<Button
+							variant="secondary"
+							type="button"
+							disabled={saving}
+							onclick={() => {
+								if (pairing) void pairing.reject().catch(() => {});
+								else review = "";
+							}}>Reject device</Button
+						>
+					</div>
+				</div>
+			{/if}
+			{#if status}<p class="text-sm" role="status">{status}</p>{/if}
+		</div>
 
-		<h3 class="border-t border-border pt-4 text-sm font-semibold">5. Sync with an approved device</h3>
-		<p class="text-sm text-muted-foreground">{copy.syncHint}</p>
-		<p class="text-sm text-muted-foreground">
-			Removing approval does not erase copies already on the other device.
-		</p>
-		{#if peers.length}
-			<ul class="grid gap-2">
-				{#each peers as peer (peer.publicKey)}
-					<li class="grid gap-1 rounded-md border border-border p-3">
-						<strong>{labels[peer.publicKey] || "Unnamed device"}</strong>
-						<code class="break-all text-sm">{fingerprint(peer.publicKey)}</code>
-						<p class="text-sm text-muted-foreground">
-							{peer.presence === "recent"
-								? "Seen in Room (unverified)"
-								: peer.presence === "absent"
-									? "Not seen in Room"
-									: "Presence unknown"}
-						</p>
-						{#if peer.attempt}
+		<div class="grid gap-2 border-t border-border pt-4">
+			<h3 class="text-sm font-semibold">{copy.listHeading}</h3>
+			<p class="text-sm text-muted-foreground">{copy.listAutoText}</p>
+			<p class="text-sm text-muted-foreground">{copy.removeText}</p>
+			{#if peers.length}
+				<ul class="grid gap-2">
+					{#each peers as peer (peer.publicKey)}
+						<li class="grid gap-1 rounded-md border border-border p-3">
+							<strong>{labels[peer.publicKey] || "Unnamed device"}</strong>
+							<code class="break-all text-sm">{fingerprint(peer.publicKey)}</code>
 							<p class="text-sm text-muted-foreground">
-								{peer.attempt === "live"
-									? "Connected"
-									: peer.attempt === "opening"
-										? "Opening a connection…"
-										: "Waiting for the other device to connect…"}
+								{peer.presence === "recent"
+									? "Seen in Room (unverified)"
+									: peer.presence === "absent"
+										? "Not seen in Room"
+										: "Presence unknown"}
+								{#if peer.attempt === "live"} · Connected{/if}
 							</p>
-						{/if}
-						<div class="flex flex-wrap gap-2">
-							{#if mode?.kind === "direct"}
-								<Button
-									variant="secondary"
-									type="button"
-									disabled={requesting}
-									onclick={() => void syncNow(peer.publicKey)}>{copy.syncButton}</Button
-								>
+							{#if peer.attempt && peer.attempt !== "live"}
+								<p class="text-sm text-muted-foreground">
+									{peer.attempt === "opening" ? "Connecting…" : "Waiting to connect…"}
+								</p>
 							{/if}
-							<Button
-								variant="danger"
-								type="button"
-								disabled={saving}
-								onclick={() => void remove(peer.publicKey)}>Remove device</Button
-							>
-						</div>
-					</li>
-				{/each}
-			</ul>
-		{:else}
-			<p class="text-sm text-muted-foreground">No approved devices</p>
-		{/if}
-		{#if failedRemoval}
-			<div>
-				<Button
-					variant="danger"
-					type="button"
-					disabled={saving}
-					onclick={() => void remove(failedRemoval)}>Retry removal</Button
-				>
-			</div>
-		{/if}
+							<div class="flex flex-wrap gap-2">
+								<Button
+									variant="danger"
+									type="button"
+									disabled={saving}
+									onclick={() => void remove(peer.publicKey)}>{copy.removeButton}</Button
+								>
+							</div>
+						</li>
+					{/each}
+				</ul>
+			{:else}
+				<p class="text-sm text-muted-foreground">No approved devices</p>
+			{/if}
+			{#if failedRemoval}
+				<div>
+					<Button
+						variant="danger"
+						type="button"
+						disabled={saving}
+						onclick={() => void remove(failedRemoval)}>{copy.retryRemoval}</Button
+					>
+				</div>
+			{/if}
+		</div>
 	{/if}
 </section>

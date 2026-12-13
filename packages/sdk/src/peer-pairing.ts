@@ -8,16 +8,19 @@ const protocol = "of/direct-peer-pairing/v1";
 const encoder = new TextEncoder();
 
 export type PairingInvitation = Readonly<{ roomId: string; id: string; publicKey: string }>;
+/** `review` is reached only on the device that announces itself. */
 export type PairingState =
   | { status: "waiting" }
   | { status: "review"; publicKey: string }
   | { status: "confirming" | "waiting-for-confirmation" }
-  | { status: "confirmed" | "complete" | "rejected" | "canceled" | "expired" | "incomplete" };
+  | { status: "complete" | "rejected" | "canceled" | "expired" | "incomplete" };
 
 type MessageKind = "request" | "accept" | "finish" | "reject";
 type Peer = Pick<PairingInvitation, "id" | "publicKey">;
 type Options = {
   signalingUrl: string;
+  /** The caller's private Room. Pairing rides on it; the SDK never derives it. */
+  roomId: string;
   identity: PeerIdentity;
   approvals: PeerApprovals;
   signal?: AbortSignal;
@@ -40,7 +43,12 @@ export function parsePairingFragment(fragment: string): PairingInvitation | unde
   return { roomId, id, publicKey };
 }
 
-/** A single temporary exchange. Only confirm changes the local ACL. */
+/**
+ * A single temporary exchange inside the caller's private Room. Only the device that
+ * announces itself reviews and approves the other key. The joining device admits the
+ * announced key as soon as the signed accept arrives, because it trusted the invitation
+ * link it opened. Both ACLs still hold the key before any transport opens.
+ */
 export class PeerPairing {
   readonly #room: SignalingRoom;
   readonly #options: Options;
@@ -54,8 +62,7 @@ export class PeerPairing {
   #verifying: boolean = false;
 
   static async invite(options: Options): Promise<PeerPairing> {
-    const id = hex(crypto.getRandomValues(new Uint8Array(32)));
-    const room = await SignalingRoom.join(options.signalingUrl, id, {}, options.signal);
+    const room = await SignalingRoom.join(options.signalingUrl, options.roomId, {}, options.signal);
     return new PeerPairing(room, options);
   }
 
@@ -120,14 +127,13 @@ export class PeerPairing {
 
   async confirm(): Promise<void> {
     const peer = this.#peer;
-    if (!peer || !this.#active() || this.#state.status !== "review") return;
+    if (!peer || !this.#active() || this.#state.status !== "review" || !this.#inviting) return;
     this.#publish({ status: "confirming" });
     try {
       await this.#options.approvals.add(peer.publicKey);
       if (!this.#active()) return;
-      if (this.#inviting) this.#publish({ status: "waiting-for-confirmation" });
-      await this.#send(this.#inviting ? "accept" : "finish", peer);
-      if (!this.#inviting) this.#end("confirmed");
+      this.#publish({ status: "waiting-for-confirmation" });
+      await this.#send("accept", peer);
     } catch {
       this.#end("incomplete");
       throw new Error("Could not complete pairing");
@@ -136,7 +142,10 @@ export class PeerPairing {
 
   async reject(): Promise<void> {
     const peer = this.#peer;
-    if (!peer || !this.#active() || this.#state.status !== "review") return;
+    if (!peer || !this.#active()) return;
+    // The joining device cancels while it waits for the announced approval.
+    const state = this.#state.status;
+    if (state !== "review" && !(state === "waiting" && !this.#inviting)) return;
     this.#publish({ status: "confirming" });
     try {
       await this.#send("reject", peer);
@@ -154,9 +163,7 @@ export class PeerPairing {
     return !this.#ended;
   }
 
-  #end(
-    status: "confirmed" | "complete" | "rejected" | "canceled" | "expired" | "incomplete"
-  ): void {
+  #end(status: "complete" | "rejected" | "canceled" | "expired" | "incomplete"): void {
     if (this.#ended) return;
     this.#ended = true;
     clearTimeout(this.#timer);
@@ -221,6 +228,8 @@ export class PeerPairing {
     if (this.#peer && (this.#peer.id !== from || this.#peer.publicKey !== publicKey)) return;
     if (state.status === "waiting") {
       if (this.#inviting ? kind !== "request" : kind !== "accept" && kind !== "reject") return;
+    } else if (state.status === "review") {
+      if (kind !== "reject") return;
     } else if (state.status === "waiting-for-confirmation") {
       if (kind !== "finish" && kind !== "reject") return;
     } else return;
@@ -236,13 +245,32 @@ export class PeerPairing {
         return;
       if (kind === "finish") this.#end("complete");
       else if (kind === "reject") this.#end("rejected");
-      else {
+      else if (this.#inviting) {
         this.#peer = peer;
         this.#publish({ status: "review", publicKey });
-      }
+      } else this.#admit(peer);
     } finally {
       this.#verifying = false;
       this.#checkPeer();
     }
+  }
+
+  /**
+   * The joining device admits the announced key from the invitation it opened. Its
+   * approval is local and durable; a lost accept leaves it waiting, never approved.
+   */
+  #admit(peer: Peer): void {
+    this.#peer = peer;
+    this.#publish({ status: "confirming" });
+    void (async () => {
+      try {
+        await this.#options.approvals.add(peer.publicKey);
+        if (!this.#active()) return;
+        await this.#send("finish", peer);
+        this.#end("complete");
+      } catch {
+        this.#end("incomplete");
+      }
+    })();
   }
 }

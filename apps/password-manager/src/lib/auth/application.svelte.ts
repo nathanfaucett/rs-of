@@ -3,7 +3,6 @@ import {
   createBrowserApplicationSdk,
   type DirectSyncScope,
   type DirectSyncSession,
-  type DirectSyncStatus,
   getBrowserPeerStore,
   NodeSetupRequiredError,
   type PeerConnection,
@@ -38,11 +37,9 @@ type Direct = {
 };
 
 let direct = $state.raw<Direct | undefined>(undefined);
-const requested = new Map<string, boolean>();
 let deviceStartup: Promise<PeerStore> | undefined;
 let mode = $state.raw<VaultSyncMode | undefined>(undefined);
 let directStatus = $state<Status>("idle");
-let requesting = $state(false);
 let owner: "idle" | "syncing" | "synced" | "error" = "idle";
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
@@ -206,25 +203,10 @@ async function syncDirectSettings() {
     approvals: store.approvals,
     scope,
     onTransport: (transport, peer) => syncDirectVault(transport, peer, scope),
-    onStatus: (next) => {
-      resolveRequests(next);
-      publishDirectStatus();
-    },
+    onStatus: () => publishDirectStatus(),
   });
   direct = { session, store, scope, url: signalingUrl };
   publishDirectStatus();
-}
-
-function resolveRequests(status: DirectSyncStatus) {
-  for (const [key, started] of requested) {
-    const attempt = status.peers.find((peer) => peer.publicKey === key)?.attempt;
-    if (started && !attempt) {
-      requested.delete(key);
-      if (owner === "syncing") owner = "error";
-    } else if (attempt) {
-      requested.set(key, true);
-    }
-  }
 }
 
 function stopDirect() {
@@ -234,7 +216,7 @@ function stopDirect() {
   publishDirectStatus();
 }
 
-/** Reports the outcome of the last completed sync; the session keeps retrying on its own. */
+/** Reports the last exchange outcome; the session keeps one attempt per approved Peer. */
 function publishDirectStatus() {
   const current = direct;
   directStatus = !current
@@ -246,7 +228,8 @@ function publishDirectStatus() {
 
 /** Hands one admitted transport to the validated SQL replica workflow. */
 async function syncDirectVault(transport: PeerConnection, peer: string, scope: DirectSyncScope) {
-  requested.delete(peer);
+  owner = "syncing";
+  publishDirectStatus();
   let database: Database | undefined;
   try {
     database = await openSharedDatabase();
@@ -325,11 +308,7 @@ export const application = {
   get directSession() {
     return direct?.session;
   },
-  get requestingDirectSync() {
-    return requesting;
-  },
   allowDirect,
-  syncDirect,
   restore,
   async signin() {
     await restore();
@@ -400,23 +379,3 @@ async function allowDirect(roomId: string) {
  * Requests a sync now instead of waiting for a wakeup or a presence hint. A joined session
  * already keeps one attempt per approved Peer, so only a session without a Room restarts.
  */
-async function syncDirect(key: string) {
-  const current = direct;
-  if (!current || requesting || current.store.approvals.signal(key).aborted) return;
-  if (current.session.status.state !== "joined") {
-    requesting = true;
-    directStatus = "connecting";
-    try {
-      stopDirect();
-      await syncDirectSettings();
-    } catch {
-      directStatus = "error";
-    } finally {
-      requesting = false;
-    }
-    return;
-  }
-  requested.set(key, false);
-  owner = "syncing";
-  publishDirectStatus();
-}

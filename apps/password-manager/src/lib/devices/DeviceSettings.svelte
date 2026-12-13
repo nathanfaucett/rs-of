@@ -5,22 +5,23 @@
 	const deviceCopy: DeviceSettingsCopy = {
 		...defaultDeviceSettingsCopy,
 		intro:
-			"Direct sync does not need a server account. Use the same Password Manager web address and trusted signaling URL on both devices. Ask whoever runs your signaling service for its URL.",
-		roomWarning: "This is not your vault master password.",
-		allowHeading: "Allow vault sync",
+			"Direct sync needs no account and no server sign-in. Two devices exchange encrypted vault history automatically when both are online in the same private Room. Use the same Password Manager web address and trusted signaling URL on both devices.",
+		roomPrivate:
+			"A Room is one 12-word phrase. Create it here and enter the same phrase on your other device. The phrase never leaves this device. Only the Room ID reaches the signaling service.",
+		roomKept:
+			"Keep this phrase. This device stores only the Room ID and cannot show the phrase again. You need the phrase to add another device.",
+		roomWarning: "This phrase protects your Room. It is not your vault master password.",
+		allowHeading: "Direct vault sync on this device",
 		allowButton: "Allow direct vault sync",
 		allowText:
-			"Allow sync on both devices. This allows approved devices to exchange all encrypted vault history in this browser profile, even while locked. You cannot change the bound Room or switch to server sync in this profile.",
+			"Allow direct vault sync to exchange encrypted vault history with the other approved devices in this Room. This applies to all vaults in this browser profile, even while locked. You cannot change the bound Room or switch to server sync in this profile.",
 		directBound: "Direct vault sync is bound to this Room.",
-		syncButton: "Sync vault",
-		syncHint:
-			"For direct sync, keep Password Manager open on the other device and select Sync vault. To restore to a clean profile, sync before creating a vault. Unlock the restored vault with its existing master password.",
 		syncStatus: {
-			idle: "Ready for a sync request",
-			connecting: "Connecting to device…",
+			idle: "Ready to exchange with your devices",
+			connecting: "Connecting to your Room…",
 			syncing: "Synchronizing encrypted vault history…",
 			synced: "Direct vault sync complete",
-			error: "Direct vault sync did not complete. Try again. Local vaults are still available.",
+			error: "Direct vault sync needs attention. Local vaults are still available.",
 		},
 	};
 </script>
@@ -39,10 +40,8 @@
 	authenticated={application.isAuthenticated}
 	directStatus={application.directStatus}
 	directSession={application.directSession}
-	requesting={application.requestingDirectSync}
 	unifiedOrigin={env["PUBLIC_UNIFIED_ORIGIN"]}
 	copy={deviceCopy}
 	saveSettings={saveDeviceSettings}
 	allowSync={(roomId) => application.allowDirect(roomId)}
-	syncNow={(publicKey) => application.syncDirect(publicKey)}
 />
