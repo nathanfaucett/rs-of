@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [x] Incoming File Entry values are validated for the filesystem schema and invariants, including File Entry identity, Content Revision, kind, mode, and provider identities, before import commits.
 - [x] A malformed incoming snapshot set is rejected atomically with an error identifying the failing path; no part of that invalid set becomes visible.
 - [x] A malformed value already present in a Replica does not make unrelated directory listing, rename, Residency verification, or revision lookup fail; errors identify only the affected path.

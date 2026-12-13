@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [x] Filesystem sync construction requires an explicit operation policy; no default-allow policy or unchecked production constructor remains.
 - [x] The browser filesystem surface exposes only the supported ordered-frame exchange, fetch, and serve methods; the JavaScript-bridge announce, fetch, pump, sync, and unguarded snapshot-export entry points are removed.
 - [x] Filesystem and SQL/KV browser bindings reject an omitted activity/authorization callback instead of treating it as approval; explicit liveness-only callbacks still work.

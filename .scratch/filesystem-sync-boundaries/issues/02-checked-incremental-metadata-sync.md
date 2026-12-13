@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [x] A File System whose metadata exceeds the former 1 MiB single-frame ceiling synchronizes successfully between Replicas, including first contact and late joiners.
 - [x] Reconnect after local changes exchanges incremental history rather than the full metadata set; wire-level tests use bounded frames and bounded batches.
 - [x] Offline edits on both Replicas, deletions, tombstones, and late-joiner restore converge through the same canonical KV reconciliation used by the existing history protocol.

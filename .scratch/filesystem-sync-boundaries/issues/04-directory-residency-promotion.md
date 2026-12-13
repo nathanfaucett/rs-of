@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [x] Promoting a directory with locally missing descendant content fetches each missing current revision and then applies Full Residency to the directory rule.
 - [x] Empty directories and directories whose content is already retained promote successfully without a provider request.
 - [x] A missing provider, denied operation, stale revision, or failed transfer leaves the previous Residency rule unchanged; no partial rule is applied. Digest mismatch detection and its test are tracked in ticket 05.

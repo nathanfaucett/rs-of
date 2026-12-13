@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 Advances [M4](../../docs/goal.md) (filesystem synchronization end-to-end); it supports, but does not by itself complete, the M3 two-Device convergence workflow.
 
 ## Problem Statement
@@ -116,3 +118,7 @@ Validation follows `CONTRIBUTING.md`: focused tests during work, then the curate
 - Supporting analysis with line-level evidence: `.tmp/fs-sync-boundary-review.md` (read-only review; no tests were run for it).
 - Related tracker work: `.scratch/direct-chain-sync/` issues 10 and 12 consume filesystem native and browser direct sync; coordinate the protocol change with them so direct Chain sync lands on the new protocol rather than the deleted gossip path.
 - Documentation duty: update current-support wording to name the new filesystem sync protocol version and any changed qualification; delete documentation made obsolete by removing the gossip path and the unused browser entry points.
+
+## Comments
+
+Implemented on `integration/filesystem-sync-boundaries` through `a1112f09`. The eight issues record focused checks and qualification limits. The final review fixes passed focused filesystem, KV, and Storage native and WebSocket tests, scoped Clippy, and a browser WASM build. Integration formatting and diff whitespace checks passed. Curated Rust and CRAP runs timed out; strict workspace Clippy reported existing lints. The review tip was not rerun in Chromium or on mounted FUSE. No broader qualification is claimed.

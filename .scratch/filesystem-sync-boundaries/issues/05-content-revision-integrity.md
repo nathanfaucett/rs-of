@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [x] File Entry metadata carries a digest for every newly created Content Revision, using one documented algorithm and encoding across native and browser Replicas.
 - [x] Create, full write, offset write, append, truncate, and rename compute or preserve the digest for the exact staged bytes before metadata commit.
 - [x] Fetch and upload publication verify the complete streamed content against the expected digest before making it locally visible or committing staged content.

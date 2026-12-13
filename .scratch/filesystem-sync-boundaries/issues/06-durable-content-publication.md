@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [x] Native publication persists the rename in the containing directory with the same durability care already used for the retirement marker.
 - [x] Reopen after a simulated failure before metadata commit exposes the prior visible revision and removes any orphaned published revision left by the failed operation.
 - [x] Reopen removes abandoned temporary stages without deleting content referenced by any current File Entry.

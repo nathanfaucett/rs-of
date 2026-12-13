@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [x] Renaming a filesystem Resource through the owning catalog/Storage interface advances its catalog revision and propagates the new name to another Replica and to a late joiner.
 - [x] Two concurrent renames resolve to the same winner on every Replica using the total revision order and deterministic tie-break, without requiring wall-clock agreement.
 - [x] A catalog tombstone always dominates live entries, so an older or newer live update cannot resurrect a deleted Resource.
@@ -19,3 +21,7 @@
 **Current evidence:** Public catalog tests cover rename exchange by snapshot import, deterministic concurrent rename resolution, late join, and permanent tombstone precedence. Public filesystem tests cover rejection without subtree changes and synchronization after bottom-up removal. Focused Storage and Linux FUSE checks passed.
 
 **Qualification limits:** Catalog convergence is tested through explicit snapshot exchange, not automatic Storage transport. No new HTTP, browser, WAN, or multi-Device offline qualification.
+
+## Comments
+
+The integration review added automatic native Storage propagation. A real-peer test verifies that a late joiner receives the catalog name, a connected replica receives a rename, and a different owner cannot see the record. Focused filesystem and Storage tests and a Linux FUSE removal test passed during ticket implementation. Workspace `just test` and `just crap` timed out; strict Clippy reported existing warnings.

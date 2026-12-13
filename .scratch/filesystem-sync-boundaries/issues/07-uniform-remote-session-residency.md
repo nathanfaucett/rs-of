@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [x] One Storage decision covers open, read, write, scan, close, snapshot exchange, and content publication instead of gating only open and read.
 - [x] An authorized peer can open and scan directory metadata on Full and Passthrough paths, matching the metadata already available through snapshot exchange.
 - [x] File open, read, and write on a Passthrough path are denied before content transfer or mutation; the local crate still rejects Passthrough writes independently.
