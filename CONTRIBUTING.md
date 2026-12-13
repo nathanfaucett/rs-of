@@ -91,7 +91,7 @@ pnpm frontend:prepare
 pnpm packages:prepare
 ```
 
-Run `pnpm packages:prepare` after a change under `packages/` and before frontend `check`, `test`, or `dev`. Consumers resolve their workspace dependencies from generated output, so a stale `dist/`, `esm/`, or `types/` directory breaks at runtime and type-check time.
+Run `pnpm packages:prepare` after a change under `packages/` and before frontend `check`, `test`, or `dev`. Consumers resolve their workspace dependencies from generated output, so a stale `dist/`, `esm/`, or `types/` directory breaks at runtime and type-check time. The command runs the `build` task of each package with Turborepo: it builds only packages whose inputs changed, builds dependencies first, and restores the rest from a local cache in `.turbo/cache`. It needs `wasm-pack`, because the WASM packages `sql`, `kv`, `file-system`, and `net` are part of the same graph. No remote cache is used.
 
 For an affected package, run its `lint`, `check`, `test`, and `build` scripts through `pnpm --filter <package> run <script>`. Use `lint:fix` only for safe Biome fixes. `pnpm check` covers all TypeScript, Svelte, example, and service type checks. `pnpm lint` checks the full tree with Biome and fails on warnings. Run whole-package checks before completion; changed-file checks do not prove dependent code is safe. Do not suppress broad error classes or use unsafe automatic fixes.
 

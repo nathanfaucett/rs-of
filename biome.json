@@ -91,6 +91,7 @@
       "!**/build",
       "!**/build-extension",
       "!**/.svelte-kit",
+      "!**/.turbo",
       "!**/.tmp",
       "!**/.data",
       "!**/target",

@@ -1,0 +1,19 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.turbo/**",
+        "!.svelte-kit/**",
+        "!dist/**",
+        "!esm/**",
+        "!types/**",
+        "!browser/**",
+        "!**/*.tsbuildinfo",
+        "!pkg/**",
+        "$TURBO_ROOT$/fs/file-system-wasm/**"
+      ]
+    }
+  }
+}

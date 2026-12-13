@@ -90,7 +90,7 @@ pnpm install --frozen-lockfile --ignore-scripts
 pnpm frontend:prepare
 ```
 
-`pnpm frontend:prepare` builds local WASM artifacts and generated clients. It needs `wasm-pack` and the `wasm32-unknown-unknown` Rust target. Use change-appropriate focused checks during development. See [Contributing](CONTRIBUTING.md).
+`pnpm frontend:prepare` builds all workspace package artifacts (WASM and TypeScript outputs). It needs `wasm-pack` and the `wasm32-unknown-unknown` Rust target. Turborepo runs the `build` task for each package under `packages/`, uses the workspace dependency graph, and keeps a local-only cache in `.turbo/cache` (no remote cache). Use change-appropriate focused checks during development. See [Contributing](CONTRIBUTING.md).
 
 Apps and packages import the generated output of their workspace dependencies (`dist/`, `esm/`, `types/`), not the source. `pnpm packages:prepare` rebuilds those TypeScript workspace dependencies. The root `dev` and `build` scripts run it first. Run `pnpm packages:prepare` by hand after you change code under `packages/` and before `pnpm check` or `pnpm test`.
 
