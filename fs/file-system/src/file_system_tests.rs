@@ -2,6 +2,7 @@ use std::{
     env, fs,
     future::poll_fn,
     path::{Path, PathBuf},
+    process::{Command, exit},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -98,6 +99,79 @@ async fn drive<F: Future>(
     })
     .await
     .expect("test-only exchange watchdog")
+}
+
+#[tokio::test]
+async fn reopen_reaps_interrupted_content_publication() {
+    if let Some(root) = env::var_os("OFFS_PUBLICATION_CRASH_ROOT") {
+        let filesystem = FileSystem::open(root, 1_u8).await.expect("child open");
+        filesystem
+            .set_residency("", Residency::Full)
+            .await
+            .expect("full");
+        let step = if env::var_os("OFFS_CRASH_AFTER_RENAME").is_some() {
+            ContentStep::Metadata
+        } else {
+            ContentStep::Sync
+        };
+        *filesystem.content_action.lock().expect("action lock") =
+            Some((step, Box::new(|| exit(42))));
+        filesystem
+            .write("file", b"uncommitted")
+            .await
+            .expect("write");
+        panic!("checkpoint not reached");
+    }
+
+    let root = root();
+    let filesystem = FileSystem::open(&root, 1_u8).await.expect("open");
+    filesystem
+        .set_residency("", Residency::Full)
+        .await
+        .expect("full");
+    filesystem
+        .write("other", b"keep this too")
+        .await
+        .expect("other");
+    let original = filesystem.write("file", b"original").await.expect("write");
+    let content_root = root.join(".data");
+    let retained = files(&content_root);
+    drop(filesystem);
+
+    for after_rename in [false, true] {
+        let mut child = Command::new(env::current_exe().expect("test executable"));
+        child
+            .args([
+                "--exact",
+                "file_system_tests::reopen_reaps_interrupted_content_publication",
+            ])
+            .env("OFFS_PUBLICATION_CRASH_ROOT", &root);
+        if after_rename {
+            child.env("OFFS_CRASH_AFTER_RENAME", "1");
+        }
+        assert_eq!(child.status().expect("child process").code(), Some(42));
+        let abandoned: Vec<_> = files(&content_root)
+            .into_iter()
+            .filter(|path| !retained.contains(path))
+            .collect();
+        assert_eq!(abandoned.len(), 1);
+        assert_eq!(abandoned[0].extension().is_none(), after_rename);
+
+        let reopened = FileSystem::open_existing(&root, 1_u8)
+            .await
+            .expect("reopen");
+        assert_eq!(
+            reopened.revision("file").await.expect("revision"),
+            original.meta.revision
+        );
+        assert_eq!(reopened.read("file").await.expect("old bytes"), b"original");
+        assert_eq!(
+            reopened.read("other").await.expect("other bytes"),
+            b"keep this too"
+        );
+        assert_eq!(files(&content_root), retained);
+    }
+    fs::remove_dir_all(root).expect("cleanup");
 }
 
 #[tokio::test]

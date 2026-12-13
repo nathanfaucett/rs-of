@@ -1,8 +1,35 @@
+use std::collections::BTreeSet;
+
 use bytes::Bytes;
+use ofdb_kv::{Client, Value};
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 use uuid::Uuid;
 
 use crate::Error;
+
+#[derive(serde::Deserialize)]
+struct ContentReference {
+    file_id: Uuid,
+    revision: Uuid,
+}
+
+pub async fn current_revisions(client: &Client) -> Result<BTreeSet<(Uuid, Uuid)>, Error> {
+    let entries = client
+        .scan_all()
+        .await
+        .map_err(|error| Error::Metadata(error.to_string()))?;
+    // Keep recognizable references even if other File Entry fields cannot be decoded.
+    Ok(entries
+        .into_iter()
+        .filter_map(|(_, value)| {
+            let Value::Blob(bytes) = value else {
+                return None;
+            };
+            let reference: ContentReference = serde_json::from_slice(&bytes).ok()?;
+            Some((reference.file_id, reference.revision))
+        })
+        .collect())
+}
 
 /// Object-safe content boundary shared across threads on native targets.
 pub trait ContentObject: ContentStore + MaybeSend + MaybeSync {}

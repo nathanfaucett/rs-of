@@ -36,3 +36,39 @@ test("local file mutations survive offline reopen without a login", async ({ pag
     content: "saved offline",
   });
 });
+
+test("reopen reaps abandoned OPFS content and keeps current revisions", async ({ page }) => {
+  await page.goto("/packages/file-system/README.md");
+  const result = await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const root = "publication-recovery";
+    const fs = await FileSystem.openLocal(root);
+    await fs.write("file", new TextEncoder().encode("old revision"));
+    const stale = (await fs.list(""))[0].meta.revision;
+    await fs.write("file", new TextEncoder().encode("current revision"));
+    const { file_id: id, revision } = (await fs.list(""))[0].meta;
+    fs.close();
+
+    const origin = await navigator.storage.getDirectory();
+    const content = await origin.getDirectoryHandle(root);
+    const directory = await content.getDirectoryHandle(id);
+    const orphan = crypto.randomUUID();
+    await directory.getFileHandle(orphan, { create: true });
+    await directory.getFileHandle(`${orphan}.tmp`, { create: true });
+
+    const reopened = await FileSystem.openLocal(root);
+    try {
+      const bytes = new TextDecoder().decode(await reopened.read("file"));
+      const files = (await Array.fromAsync(directory.keys())).sort();
+      await reopened.setResidency("file", "passthrough");
+      const evicted = !(await Array.fromAsync(content.keys())).includes(id);
+      return { bytes, files, revision, stale, evicted };
+    } finally {
+      reopened.close();
+    }
+  });
+  expect(result.stale).not.toBe(result.revision);
+  expect(result.bytes).toBe("current revision");
+  expect(result.files).toEqual([result.revision]);
+  expect(result.evicted).toBe(true);
+});

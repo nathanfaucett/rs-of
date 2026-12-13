@@ -115,6 +115,9 @@ impl Staged for StagedContent {
         Box::pin(async move {
             fs::rename(&self.temporary, &self.destination)?;
             self.published = true;
+            File::open(self.destination.parent().expect("content has a parent"))?.sync_all()?;
+            // A first publication may also have created the file-id directory.
+            File::open(&self.content_root)?.sync_all()?;
             Ok(())
         })
     }

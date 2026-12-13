@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     Error,
-    content::{ContentStore, StagedObject},
+    content::{ContentStore, StagedObject, current_revisions},
     managed_copy::{ManagedCopy, Storage},
     root::{Root, RootObject},
     staged_content::StagedContent,
@@ -114,6 +114,43 @@ impl NativeContent {
     fn path(&self, file_id: Uuid, revision: Uuid) -> Result<PathBuf, Error> {
         content_path(&self.content_root, file_id, revision)
     }
+}
+
+async fn reap_content(root: &Path, client: &ofdb_kv::Client) -> Result<(), Error> {
+    let retained = current_revisions(client).await?;
+    for directory in fs::read_dir(root)? {
+        let directory = directory?;
+        let Ok(file_id) = Uuid::try_parse(directory.file_name().to_str().unwrap_or_default())
+        else {
+            continue;
+        };
+        if !directory.file_type()?.is_dir() {
+            continue;
+        }
+        let mut empty = true;
+        for entry in fs::read_dir(directory.path())? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_str().unwrap_or_default();
+            let orphan = Uuid::try_parse(name).map_or_else(
+                |_| {
+                    Path::new(name)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+                },
+                |revision| !retained.contains(&(file_id, revision)),
+            );
+            if orphan && entry.file_type()?.is_file() {
+                fs::remove_file(entry.path())?;
+            } else {
+                empty = false;
+            }
+        }
+        if empty {
+            fs::remove_dir(directory.path())?;
+        }
+    }
+    Ok(())
 }
 
 pub fn read_error(error: io::Error) -> Error {
@@ -234,6 +271,10 @@ async fn open_inner(
         let database = Database::open_with_table(metadata, "metadata")
             .map_err(|error| Error::Metadata(error.to_string()))?;
         let client = database.client();
+        reap_content(&content_root, &client).await?;
+        // Persist the .data and metadata.redb entries and the Replica root itself.
+        File::open(&root)?.sync_all()?;
+        File::open(root.parent().expect("root parent"))?.sync_all()?;
         *storage = Some(Storage {
             metadata: database,
             client,

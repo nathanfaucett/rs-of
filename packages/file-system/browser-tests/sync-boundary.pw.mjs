@@ -133,12 +133,25 @@ test("browser fetch verifies the full revision before publishing", async ({ page
       await exchange(transfer, true);
       const rejected = mismatch;
       const retained = await right.hasContent("note");
+      const move = FileSystemFileHandle.prototype.move;
+      FileSystemFileHandle.prototype.move = () => {
+        throw new Error("injected OPFS publication failure");
+      };
+      try {
+        await exchange(transfer);
+      } finally {
+        FileSystemFileHandle.prototype.move = move;
+      }
+      const failedMove = mismatch;
+      const visibleAfterFailedMove = await right.hasContent("note");
       mismatch = "";
       await exchange(transfer);
       const actual = await right.read("note");
       return {
         rejected,
         retained,
+        failedMove,
+        visibleAfterFailedMove,
         retry: mismatch,
         matches:
           actual.length === expected.length && actual.every((byte, i) => byte === expected[i]),
@@ -151,6 +164,8 @@ test("browser fetch verifies the full revision before publishing", async ({ page
   expect(result).toEqual({
     rejected: expect.stringContaining("content digest mismatch"),
     retained: false,
+    failedMove: expect.stringContaining("injected OPFS publication failure"),
+    visibleAfterFailedMove: false,
     retry: "",
     matches: true,
   });

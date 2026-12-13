@@ -24,6 +24,14 @@ Storage opens each native filesystem Replica in its own `databases/<user-subject
 
 Before committing an incoming history batch, `offs` validates each touched path and its reconciled File Entry. Invalid paths, malformed metadata, nil identities or Content Revisions, invalid kinds or modes, and invalid provider IDs for the Replica's peer type reject that batch. Earlier batches stay committed. Direct access to a corrupt persisted entry reports its path. Listings and Replica-wide Residency and revision scans ignore corrupt entries; targeted Residency changes and directory renames fail if they would act on corrupt metadata. Invalid existing entries are not repaired or migrated.
 
+## Content publication and recovery
+
+Native publication syncs staged bytes, renames the stage, then syncs the file-ID directory and its parent before committing metadata. Browser publication closes an OPFS temporary file before moving it to the revision name. It requires OPFS file moves; Chromium is tested. It does not expose an empty final file during a fetch.
+
+On a fresh open, both stores hold the Replica's exclusive lease while removing abandoned stages and published revisions that no current File Entry references. This also removes superseded revisions. Content referenced by current metadata is kept, regardless of Residency. A shared open on an already active Replica does not run cleanup.
+
+Native process-exit tests cover interruption before file sync and after publication but before metadata commit. Browser tests cover unpublished and unreferenced OPFS files on reopen and a failed publication move. These tests do not certify power-loss durability or guarantee recovery from storage corruption. The persisted metadata and wire formats are unchanged by publication and cleanup.
+
 ## Content integrity
 
 File Entry metadata requires `content_digest`: SHA-256 of the complete revision bytes, encoded as a JSON array of 32 unsigned bytes. Directories use `null`. The ordered file-session response carries the same field in Postcard (an option containing 32 raw bytes for a file). The revision ID remains a UUID.

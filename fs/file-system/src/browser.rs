@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     Error,
-    content::{ContentStore, Staged, StagedObject},
+    content::{ContentStore, Staged, StagedObject, current_revisions},
     managed_copy::{ManagedCopy, Storage},
     root::{Root, RootObject},
 };
@@ -28,6 +28,13 @@ extern "C" {
     fn storage_root() -> js_sys::Promise;
     #[wasm_bindgen(js_name = removeTree)]
     async fn remove_tree(dir: &web_sys::FileSystemDirectoryHandle, name: &str);
+    #[wasm_bindgen(js_name = moveRevision)]
+    fn move_revision(file: &web_sys::FileSystemFileHandle, revision: &str) -> js_sys::Promise;
+    #[wasm_bindgen(js_name = reapContent)]
+    fn reap_content(
+        root: &web_sys::FileSystemDirectoryHandle,
+        retained: js_sys::Array,
+    ) -> js_sys::Promise;
     #[wasm_bindgen(js_name = deleteDatabase)]
     fn delete_database(name: &str);
     #[wasm_bindgen(js_name = acquireLock)]
@@ -187,8 +194,8 @@ impl Root for BrowserRoot {
     }
 }
 
-/// Browser content store: complete revisions in the Origin Private File System, written
-/// whole and selected by metadata, never renamed or moved.
+/// Browser content store: complete revisions in the Origin Private File System,
+/// published by moving a closed temporary file.
 struct BrowserContent {
     root: web_sys::FileSystemDirectoryHandle,
 }
@@ -249,6 +256,7 @@ impl ContentStore for BrowserContent {
                 file_id,
                 revision,
                 buffer: Vec::new(),
+                temporary: None,
                 published: false,
                 committed: false,
             }) as Box<dyn StagedObject>)
@@ -258,8 +266,11 @@ impl ContentStore for BrowserContent {
     fn remove(&self, file_id: Uuid) -> BoxFuture<'_, Result<(), Error>> {
         let root = self.root.clone();
         Box::pin(async move {
-            if let Ok(directory) = child_directory(&root, &file_id.to_string(), false).await {
-                remove_tree(&directory, &file_id.to_string()).await;
+            if child_directory(&root, &file_id.to_string(), false)
+                .await
+                .is_ok()
+            {
+                remove_tree(&root, &file_id.to_string()).await;
             }
             Ok(())
         })
@@ -299,32 +310,42 @@ struct BrowserStaged {
     file_id: Uuid,
     revision: Uuid,
     buffer: Vec<u8>,
+    temporary: Option<String>,
     published: bool,
     committed: bool,
 }
 
 impl Drop for BrowserStaged {
     fn drop(&mut self) {
-        if self.published && !self.committed {
-            let root = self.root.clone();
-            let file_id = self.file_id;
-            let revision = self.revision;
-            wasm_bindgen_futures::spawn_local(async move {
-                if let Ok(file) = revision_file(&root, file_id, revision, false).await {
-                    if let Ok(directory) = child_directory(&root, &file_id.to_string(), false).await
-                    {
-                        remove_tree(&directory, &revision.to_string()).await;
-                    }
-                    drop(file);
-                }
-            });
+        if self.committed {
+            return;
         }
+        let name = if self.published {
+            self.revision.to_string()
+        } else if let Some(name) = self.temporary.take() {
+            name
+        } else {
+            return;
+        };
+        let root = self.root.clone();
+        let file_id = self.file_id;
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(directory) = child_directory(&root, &file_id.to_string(), false).await {
+                let _ = JsFuture::from(directory.remove_entry(&name)).await;
+            }
+        });
     }
 }
 
 impl BrowserStaged {
     async fn write_whole(&mut self) -> Result<(), Error> {
-        let file = revision_file(&self.root, self.file_id, self.revision, true).await?;
+        let directory = child_directory(&self.root, &self.file_id.to_string(), true).await?;
+        let temporary = format!("{}.tmp", Uuid::now_v7());
+        self.temporary = Some(temporary.clone());
+        let file: web_sys::FileSystemFileHandle =
+            js_promise(directory.get_file_handle_with_options(&temporary, &file_options(true)))
+                .await?
+                .unchecked_into();
         let stream = js_promise(file.create_writable()).await?;
         let stream = stream.unchecked_into::<web_sys::FileSystemWritableFileStream>();
         let write = stream
@@ -332,6 +353,7 @@ impl BrowserStaged {
             .map_err(storage_error)?;
         js_promise(write).await?;
         js_promise(stream.close()).await?;
+        js_promise(move_revision(&file, &self.revision.to_string())).await?;
         self.published = true;
         Ok(())
     }
@@ -457,6 +479,14 @@ pub(crate) async fn open(root: String) -> Result<Arc<ManagedCopy>, Error> {
             .map_err(metadata_error)?;
         let client = database.client();
         let content_root = child_directory(&origin_root().await?, &root, true).await?;
+        let retained = current_revisions(&client)
+            .await?
+            .into_iter()
+            .map(|(file_id, revision)| {
+                wasm_bindgen::JsValue::from_str(&format!("{file_id}/{revision}"))
+            })
+            .collect();
+        js_promise(reap_content(&content_root, retained)).await?;
         *storage = Some(Storage {
             metadata: database,
             client,
