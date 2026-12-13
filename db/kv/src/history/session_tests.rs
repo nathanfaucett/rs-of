@@ -417,13 +417,19 @@ mod tests {
             dest.commit().await.expect("commit replica");
             let (left_tx, left_rx) = mpsc::unbounded();
             let (right_tx, right_rx) = mpsc::unbounded();
-            let mut initiator = Channel {
-                sender: left_tx,
-                receiver: right_rx,
+            let mut initiator = FailOnSecondBatch {
+                channel: Channel {
+                    sender: left_tx,
+                    receiver: right_rx,
+                },
+                successful_batches_remaining: 0,
             };
-            let mut responder = Channel {
-                sender: right_tx,
-                receiver: left_rx,
+            let mut responder = FailOnSecondBatch {
+                channel: Channel {
+                    sender: right_tx,
+                    receiver: left_rx,
+                },
+                successful_batches_remaining: 0,
             };
             let config = Config {
                 max_frame_bytes: 512,

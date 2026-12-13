@@ -42,7 +42,7 @@ impl Database {
         role: SyncRole,
         config: Config,
         check: Q,
-        apply: (L, Option<&CandidateValidator<'_>>),
+        apply: (L, Option<&dyn CandidateValidator<'_>>),
     ) -> Result<(), Error<T::Error>>
     where
         T: SyncTransport + platform::MaybeSend,

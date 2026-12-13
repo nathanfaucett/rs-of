@@ -770,7 +770,6 @@ async fn read_loop(
             break;
         }
         match message {
-            WireMessage::Hello { .. } => break,
             WireMessage::Catalog(entry) => {
                 inner.catalog.send_replace(Some(entry));
             }
@@ -783,7 +782,7 @@ async fn read_loop(
             WireMessage::MetadataWake if inner.initiator => {
                 inner.metadata_wake.send_replace(());
             }
-            WireMessage::MetadataWake => break,
+            WireMessage::Hello { .. } | WireMessage::MetadataWake => break,
             WireMessage::Response { id, response } => {
                 let sender = inner.pending.lock().await.get(&id).cloned();
                 if let Some(sender) = sender

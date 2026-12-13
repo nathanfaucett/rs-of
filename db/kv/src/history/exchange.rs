@@ -23,12 +23,23 @@ use super::{
 
 /// Validates the touched reconciled values against the live values before the batch.
 /// A touched value of `None` represents deletion.
-pub type CandidateValidator<'a> = dyn Fn(
+pub trait CandidateValidator<'a>:
+    Fn(
         Vec<(String, Option<Value>)>,
         Vec<(String, Value)>,
     ) -> platform::BoxFuture<'a, Result<(), String>>
-    + Sync
-    + 'a;
+    + platform::MaybeSync
+{
+}
+
+impl<'a, F> CandidateValidator<'a> for F where
+    F: Fn(
+            Vec<(String, Option<Value>)>,
+            Vec<(String, Value)>,
+        ) -> platform::BoxFuture<'a, Result<(), String>>
+        + platform::MaybeSync
+{
+}
 
 /// Synchronizes history without a pre-apply check.
 ///
@@ -127,7 +138,7 @@ pub async fn synchronize_selected_validated<B, T, Q, U, L, V, G>(
     role: SyncRole,
     config: Config,
     mut check: Q,
-    (mut lock_apply, validate): (L, Option<&CandidateValidator<'_>>),
+    (mut lock_apply, validate): (L, Option<&dyn CandidateValidator<'_>>),
 ) -> Result<(), Error<T::Error>>
 where
     B: BTree<Vec<u8>, Vec<u8>>,
@@ -511,7 +522,7 @@ async fn receive_direction<B, T, Q, U, L, V, G>(
     config: Config,
     check: &mut Q,
     lock_apply: &mut L,
-    validate: Option<&CandidateValidator<'_>>,
+    validate: Option<&dyn CandidateValidator<'_>>,
 ) -> Result<(), Error<T::Error>>
 where
     B: BTree<Vec<u8>, Vec<u8>>,
@@ -616,7 +627,7 @@ async fn apply_batch<B: BTree<Vec<u8>, Vec<u8>>, Q, U, E>(
     message: &Message,
     recovery: &[KvChanges],
     check: &mut Q,
-    validate: Option<&CandidateValidator<'_>>,
+    validate: Option<&dyn CandidateValidator<'_>>,
 ) -> Result<bool, Error<E>>
 where
     Q: FnMut() -> U,
@@ -713,7 +724,7 @@ async fn validate_candidates<T: BTreeTransaction<Vec<u8>, Vec<u8>>, E>(
     tx: &KvTransaction<T>,
     message: &Message,
     previous: Vec<(String, Value)>,
-    validate: &CandidateValidator<'_>,
+    validate: &dyn CandidateValidator<'_>,
 ) -> Result<(), Error<E>> {
     let ids = match message {
         Message::Snapshots(items) => items.iter().map(|item| &item.key.id).collect::<Vec<_>>(),

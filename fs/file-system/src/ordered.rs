@@ -11,7 +11,7 @@ use core::{
     fmt::{Debug, Display},
 };
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry as Binding};
 
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc};
@@ -213,16 +213,16 @@ where
 {
     type Error = Error;
 
-    async fn send(&mut self, payload: Vec<u8>) -> Result<(), Error> {
+    async fn send(&mut self, frame: Vec<u8>) -> Result<(), Error> {
         self.owner
             .wait(self.control.wait(async {
                 self.control
                     .admit(self.peer.clone(), RemoteOperation::ExportSnapshots)
                     .await?;
-                let mut frame = Vec::with_capacity(payload.len() + 1);
-                frame.push(FILESYSTEM_SYNC_PROTOCOL_VERSION);
-                frame.extend(payload);
-                CheckedFrames(self.frames.clone()).send(frame).await
+                let mut envelope = Vec::with_capacity(frame.len() + 1);
+                envelope.push(FILESYSTEM_SYNC_PROTOCOL_VERSION);
+                envelope.extend(frame);
+                CheckedFrames(self.frames.clone()).send(envelope).await
             }))
             .await??
     }
@@ -305,13 +305,11 @@ where
                     continue;
                 };
                 match bindings.entry((meta.file_id, meta.revision)) {
-                    std::collections::btree_map::Entry::Occupied(binding)
-                        if *binding.get() != Some(digest) =>
-                    {
+                    Binding::Occupied(binding) if *binding.get() != Some(digest) => {
                         return Err(format!("{path}: conflicting Content Revision digest"));
                     }
-                    std::collections::btree_map::Entry::Occupied(_) => {}
-                    std::collections::btree_map::Entry::Vacant(binding) => {
+                    Binding::Occupied(_) => {}
+                    Binding::Vacant(binding) => {
                         access_ref
                             .verify_retained_digest(meta.file_id, meta.revision, digest)
                             .await
@@ -355,6 +353,7 @@ where
             SyncError::Storage(reason) => Error::Metadata(reason),
             _ => Error::InvalidSyncFrame(error.to_string()),
         })?;
+    drop(access);
     frames.check()
 }
 
