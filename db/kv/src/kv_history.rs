@@ -1,3 +1,5 @@
+use core::future::ready;
+
 use super::{Database, Storage};
 use crate::history::{self, Config, Error, KvSnapshot, SyncRole, SyncTransport};
 use btree::BTree;
@@ -24,28 +26,32 @@ impl Database {
         Q: FnMut() -> U + platform::MaybeSend,
         U: Future<Output = Result<(), String>> + platform::MaybeSend,
     {
-        self.exchange_history_validated(transport, role, config, check, None)
+        self.exchange_history_validated(transport, role, config, check, (|| ready(Ok(())), None))
             .await
     }
 
     /// Exchanges history and optionally validates each touched candidate before admission and commit.
+    /// The apply guard is acquired before each incoming transaction and held through commit.
     ///
     /// # Errors
     ///
     /// Returns an error for transport, protocol, candidate validation, pre-apply, or history failure.
-    pub async fn exchange_history_validated<T, Q, U>(
+    pub async fn exchange_history_validated<T, Q, U, L, V, G>(
         &self,
         transport: &mut T,
         role: SyncRole,
         config: Config,
         check: Q,
-        validate: Option<&CandidateValidator<'_>>,
+        apply: (L, Option<&CandidateValidator<'_>>),
     ) -> Result<(), Error<T::Error>>
     where
         T: SyncTransport + platform::MaybeSend,
         T::Error: platform::MaybeSend,
         Q: FnMut() -> U + platform::MaybeSend,
         U: Future<Output = Result<(), String>> + platform::MaybeSend,
+        L: FnMut() -> V + platform::MaybeSend,
+        V: Future<Output = Result<G, T::Error>> + platform::MaybeSend,
+        G: platform::MaybeSend,
     {
         match &self.storage {
             #[cfg(feature = "in-memory")]
@@ -57,7 +63,7 @@ impl Database {
                     role,
                     config,
                     check,
-                    validate,
+                    apply,
                 )
                 .await
             }
@@ -70,7 +76,7 @@ impl Database {
                     role,
                     config,
                     check,
-                    validate,
+                    apply,
                 )
                 .await
             }
@@ -88,7 +94,7 @@ impl Database {
                         role,
                         config,
                         check,
-                        validate,
+                        apply,
                     )
                     .await
                 })

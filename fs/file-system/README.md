@@ -14,6 +14,8 @@ cargo test -p file-system --all-targets
 
 Do not infer remote content availability or multi-Device synchronization from local filesystem operations. Passthrough reads require an authorized available Full provider, and revocation takes effect only when learned.
 
+`FileSessions::set_residency` explicitly materializes a file or directory subtree before setting its Full Residency rule. It fetches each missing current Content Revision through the authorized provider path. A failed transfer or concurrent metadata change leaves the rule unchanged; content fetched earlier can remain for the same revisions. More specific rules still take precedence. Promotion does not enable Passthrough mounts, automatic FUSE materialization, or background whole-Replica downloads.
+
 Storage opens each native filesystem Replica in its own `databases/<user-subject>/<application-id>/<resource-id>.fs/` directory under the Device-configured Replica root. Catalog metadata stays outside that directory. Applications use the filesystem API, not the persistence directory. The parent Replica root is not a filesystem Resource.
 
 `LocalFileHandle` owns a cheap `FileSystem` clone and remains revision-bound. `FileSystem::local_content_len` queries only locally retained revision length through the native or browser content store; it does not fetch remote content or add persisted size metadata. `FileSystem::create_file` atomically creates an empty regular file with the existing default mode in the serialized mutation path. Native and browser stores use the same staged Content Revision durability boundary; no schema or sync-protocol change is required. Native content staging stays inside the owning filesystem Replica. The stage is not a File Entry and is not synchronized separately.

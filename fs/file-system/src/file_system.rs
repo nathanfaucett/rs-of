@@ -439,10 +439,27 @@ where
             .get(path)
     }
     pub async fn set_residency(&self, path: &str, residency: Residency) -> Result<(), Error> {
+        self.set_residency_checked(path, residency, None).await
+    }
+
+    pub(crate) async fn set_residency_checked(
+        &self,
+        path: &str,
+        residency: Residency,
+        expected: Option<&[Entry<PeerId>]>,
+    ) -> Result<(), Error> {
         let _execution = self.owner.execution.lock().await;
         directory(path)?;
         if residency == Residency::Full {
-            self.verify_content(path).await?;
+            let entries = self.residency_entries(path).await?;
+            if expected.is_some_and(|expected| expected != entries) {
+                return Err(Error::StaleRevision);
+            }
+            for entry in entries {
+                if entry.meta.kind == FileKind::File && !self.has_entry_content(&entry).await? {
+                    return Err(Error::ContentUnavailable);
+                }
+            }
         }
         self.residency
             .lock()
@@ -494,10 +511,7 @@ where
         if entry.meta.kind == FileKind::Directory {
             return Err(Error::IsDirectory);
         }
-        let stored = self
-            .content_store()
-            .has(entry.meta.file_id, entry.meta.revision)
-            .await?;
+        let stored = self.has_entry_content(&entry).await?;
         Ok((entry, stored))
     }
 
@@ -861,26 +875,36 @@ where
             .ok_or(Error::PassthroughWrite)
     }
 
-    async fn verify_content(&self, path: &str) -> Result<(), Error> {
-        for (entry_path, meta) in self.scan_metadata().await? {
-            if !within(path, &entry_path) {
-                continue;
-            }
-            let meta = match meta {
-                Ok(meta) => meta,
-                Err(_) if path.is_empty() => continue,
-                Err(error) => return Err(error),
-            };
-            if meta.kind == FileKind::File
-                && !self
-                    .content_store()
-                    .has(meta.file_id, meta.revision)
-                    .await?
-            {
-                return Err(Error::ContentUnavailable);
-            }
+    pub(crate) async fn promotion_entries(&self, path: &str) -> Result<Vec<Entry<PeerId>>, Error> {
+        let _execution = self.owner.execution.lock().await;
+        directory(path)?;
+        let entries = self.residency_entries(path).await?;
+        if !path.is_empty() && !entries.iter().any(|entry| entry.path == path) {
+            return Err(Error::NotFound);
         }
-        Ok(())
+        Ok(entries)
+    }
+
+    async fn residency_entries(&self, path: &str) -> Result<Vec<Entry<PeerId>>, Error> {
+        self.scan_metadata()
+            .await?
+            .into_iter()
+            .filter(|(entry_path, _)| within(path, entry_path))
+            .filter_map(|(path_key, meta)| match meta {
+                Ok(meta) => Some(Ok(Entry {
+                    path: path_key,
+                    meta,
+                })),
+                Err(_) if path.is_empty() => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect()
+    }
+
+    pub(crate) async fn has_entry_content(&self, entry: &Entry<PeerId>) -> Result<bool, Error> {
+        self.content_store()
+            .has(entry.meta.file_id, entry.meta.revision)
+            .await
     }
 
     async fn evict_unreferenced(&self, path: &str) -> Result<(), Error> {

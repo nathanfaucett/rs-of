@@ -96,28 +96,40 @@ where
     Q: FnMut() -> U,
     U: Future<Output = Result<(), String>>,
 {
-    synchronize_selected_validated(store, invalidations, transport, role, config, check, None).await
+    synchronize_selected_validated(
+        store,
+        invalidations,
+        transport,
+        role,
+        config,
+        check,
+        (|| ready(Ok(())), None),
+    )
+    .await
 }
 
-/// Runs the selected checked exchange with optional validation inside the apply transaction.
+/// Runs the selected checked exchange with optional candidate validation.
+/// The apply guard is acquired before each incoming transaction and held through commit.
 ///
 /// # Errors
 ///
 /// Returns an error for transport, protocol, validation, pre-apply, or history failure.
-pub async fn synchronize_selected_validated<B, T, Q, U>(
+pub async fn synchronize_selected_validated<B, T, Q, U, L, V, G>(
     store: &KvStore<B>,
     invalidations: &[KvInvalidation],
     transport: &mut T,
     role: SyncRole,
     config: Config,
     mut check: Q,
-    validate: Option<&CandidateValidator<'_>>,
+    (mut lock_apply, validate): (L, Option<&CandidateValidator<'_>>),
 ) -> Result<(), Error<T::Error>>
 where
     B: BTree<Vec<u8>, Vec<u8>>,
     T: SyncTransport,
     Q: FnMut() -> U,
     U: Future<Output = Result<(), String>>,
+    L: FnMut() -> V,
+    V: Future<Output = Result<G, T::Error>>,
 {
     let local = if invalidations.contains(&KvInvalidation::All) {
         None
@@ -162,14 +174,30 @@ where
     match role {
         SyncRole::Initiator => {
             send_direction(store, transport, keys.as_deref(), config).await?;
-            receive_direction(store, transport, config, &mut check, validate).await?;
+            receive_direction(
+                store,
+                transport,
+                config,
+                &mut check,
+                &mut lock_apply,
+                validate,
+            )
+            .await?;
             send(transport, Message::Finished, config).await?;
             if receive(transport, config).await? != Message::Finished {
                 return Err(Error::UnexpectedMessage);
             }
         }
         SyncRole::Responder => {
-            receive_direction(store, transport, config, &mut check, validate).await?;
+            receive_direction(
+                store,
+                transport,
+                config,
+                &mut check,
+                &mut lock_apply,
+                validate,
+            )
+            .await?;
             send_direction(store, transport, keys.as_deref(), config).await?;
             if receive(transport, config).await? != Message::Finished {
                 return Err(Error::UnexpectedMessage);
@@ -434,11 +462,12 @@ async fn send_direction<B: BTree<Vec<u8>, Vec<u8>>, T: SyncTransport>(
     send(transport, Message::End, config).await
 }
 
-async fn receive_direction<B, T, Q, U>(
+async fn receive_direction<B, T, Q, U, L, V, G>(
     store: &KvStore<B>,
     transport: &mut T,
     config: Config,
     check: &mut Q,
+    lock_apply: &mut L,
     validate: Option<&CandidateValidator<'_>>,
 ) -> Result<(), Error<T::Error>>
 where
@@ -446,6 +475,8 @@ where
     T: SyncTransport,
     Q: FnMut() -> U,
     U: Future<Output = Result<(), String>>,
+    L: FnMut() -> V,
+    V: Future<Output = Result<G, T::Error>>,
 {
     let advertised = receive_inventory(transport, config).await?;
     let keys = advertised
@@ -503,7 +534,12 @@ where
             }
             message = Message::Snapshots(take(&mut snapshots).into_values().collect());
         }
-        let applied = match apply_batch(store, &message, &recovery, check, validate).await {
+        let applied = match async {
+            let _guard = lock_apply().await.map_err(Error::Transport)?;
+            apply_batch(store, &message, &recovery, check, validate).await
+        }
+        .await
+        {
             Ok(applied) => applied,
             Err(error) => {
                 let mut notification = pin!(send(transport, Message::Abort, config));

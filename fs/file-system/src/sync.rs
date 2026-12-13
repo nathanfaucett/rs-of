@@ -14,9 +14,9 @@ use tokio::sync::{broadcast, mpsc::error::TrySendError};
 use ofdb_platform::{MaybeSend, MaybeSync};
 
 use crate::{
-    Error, FileHandle, FileHandleId, FileOperation, FileResponse, FileServiceError,
-    FileSessionService, FileSystem, MAX_FILE_READ_LENGTH, OpenRequest, OperationControl,
-    RemoteOperation, Residency, SessionRequest,
+    Entry, Error, FileHandle, FileHandleId, FileKind, FileOperation, FileResponse,
+    FileServiceError, FileSessionService, FileSystem, MAX_FILE_READ_LENGTH, OpenRequest,
+    OperationControl, RemoteOperation, Residency, SessionRequest,
 };
 
 pub struct FileSessions<'a, PeerId, T>
@@ -107,6 +107,10 @@ where
         if has_content {
             return Ok(());
         }
+        self.fetch_entry(&entry, peer).await
+    }
+
+    async fn fetch_entry(&self, entry: &Entry<PeerId>, peer: Option<PeerId>) -> Result<(), Error> {
         let revision = entry.meta.revision;
         let provider = match peer {
             Some(peer) => peer,
@@ -116,7 +120,7 @@ where
             .wait(self.transport.open(
                 provider.clone(),
                 OpenRequest {
-                    path: path.to_owned(),
+                    path: entry.path.clone(),
                     revision: Some(revision),
                 },
             ))
@@ -158,16 +162,49 @@ where
             .await
     }
 
-    /// Fetches content when needed and changes a path residency rule.
+    /// Materializes missing current content before setting a Full Residency rule.
+    /// For directories, this includes all descendant files.
     ///
     /// # Errors
     ///
     /// Returns an error for fetch, admission, or storage failures.
     pub async fn set_residency(&self, path: &str, residency: Residency) -> Result<(), Error> {
-        if residency == Residency::Full {
-            self.fetch(path).await?;
+        if residency == Residency::Passthrough {
+            return self.file_system.set_residency(path, residency).await;
         }
-        self.file_system.set_residency(path, residency).await
+        let entries = self
+            .wait(async {
+                self.file_system
+                    .access()
+                    .await?
+                    .promotion_entries(path)
+                    .await
+            })
+            .await??;
+        for entry in &entries {
+            if entry.meta.kind == FileKind::File
+                && !self
+                    .wait(async {
+                        self.file_system
+                            .access()
+                            .await?
+                            .has_entry_content(entry)
+                            .await
+                    })
+                    .await??
+            {
+                self.fetch_entry(entry, None).await?;
+            }
+        }
+        // Recheck under the execution lock: transfers must not hold it across network I/O.
+        self.wait(async {
+            self.file_system
+                .access()
+                .await?
+                .set_residency_checked(path, residency, Some(&entries))
+                .await
+        })
+        .await?
     }
 
     /// Runs synchronization until cancellation or channel closure.

@@ -297,7 +297,14 @@ where
                     .and_then(|()| frames.check())
                     .map_err(|error| error.to_string())
             },
-            Some(&validate),
+            (
+                || async {
+                    fs.owner
+                        .wait(control.wait(fs.owner.execution.lock()))
+                        .await?
+                },
+                Some(&validate),
+            ),
         )
         .await
         .map_err(|error| match error {
