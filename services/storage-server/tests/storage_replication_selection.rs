@@ -24,8 +24,13 @@ use axum::{
     routing::{get, post},
 };
 use db::adapters::EmbeddedDatabase;
+use file_system::{FileHandleId, FileOperation, FileResponse, FileServiceError, OpenRequest};
 use futures::{SinkExt, StreamExt};
-use iroh::{Endpoint, SecretKey, address_lookup::MemoryLookup, endpoint::presets};
+use iroh::{
+    Endpoint, EndpointId, SecretKey,
+    address_lookup::MemoryLookup,
+    endpoint::{RecvStream, SendStream, presets},
+};
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
 use management_service::{
     ManagementService,
@@ -59,7 +64,7 @@ use of_model::{
     },
 };
 use ofdb_kv::Value as KvValue;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use storage_server::{
     DeviceClient, IdpClient, RouterState, StorageRuntime, build_shared_http_runtime_with_server,
@@ -80,17 +85,27 @@ const DATABASE_STREAM_KIND: u8 = 1;
 const FILESYSTEM_STREAM_KIND: u8 = 2;
 const FILESYSTEM_PROTOCOL_VERSION: u8 = 4;
 
-#[derive(Serialize)]
-enum ForgedFileSystemHello {
+#[derive(Deserialize, Serialize)]
+enum FileSystemFrame {
     Hello {
         version: u8,
-        resource: ForgedFileSystemResource,
+        resource: FileSystemResource,
         deleted: bool,
     },
+    Metadata(Vec<u8>),
+    Request {
+        id: u64,
+        operation: FileOperation,
+    },
+    Response {
+        id: u64,
+        response: FileResponse<EndpointId>,
+    },
+    MetadataWake,
 }
 
-#[derive(Serialize)]
-struct ForgedFileSystemResource {
+#[derive(Deserialize, Serialize)]
+struct FileSystemResource {
     owner_subject: String,
     application_id: String,
     filesystem_id: String,
@@ -1824,6 +1839,182 @@ async fn storage_runtime_keeps_filesystem_selection_namespace_and_local_residenc
     fs::remove_dir_all(root).expect("remove test state");
 }
 
+async fn send_filesystem_frame(send: &mut SendStream, frame: &FileSystemFrame) {
+    let bytes = postcard::to_allocvec(frame).expect("encode filesystem frame");
+    let len = u32::try_from(bytes.len()).expect("frame length");
+    send.write_all(&len.to_be_bytes())
+        .await
+        .expect("send frame length");
+    send.write_all(&bytes).await.expect("send frame");
+}
+
+async fn receive_filesystem_frame(receive: &mut RecvStream) -> FileSystemFrame {
+    timeout(Duration::from_secs(5), async {
+        let mut len = [0; 4];
+        receive
+            .read_exact(&mut len)
+            .await
+            .expect("receive frame length");
+        let mut bytes = vec![0; u32::from_be_bytes(len) as usize];
+        receive.read_exact(&mut bytes).await.expect("receive frame");
+        postcard::from_bytes(&bytes).expect("decode filesystem frame")
+    })
+    .await
+    .expect("filesystem response deadline")
+}
+
+struct NativeFileSession(SendStream, RecvStream, u64);
+
+impl NativeFileSession {
+    async fn request(&mut self, operation: FileOperation) -> FileResponse<EndpointId> {
+        self.2 += 1;
+        send_filesystem_frame(
+            &mut self.0,
+            &FileSystemFrame::Request {
+                id: self.2,
+                operation,
+            },
+        )
+        .await;
+        self.response().await
+    }
+
+    async fn response(&mut self) -> FileResponse<EndpointId> {
+        loop {
+            match receive_filesystem_frame(&mut self.1).await {
+                FileSystemFrame::Response { id, response } => {
+                    assert_eq!(id, self.2);
+                    return response;
+                }
+                FileSystemFrame::MetadataWake => (),
+                _ => panic!("unexpected filesystem frame"),
+            }
+        }
+    }
+
+    async fn open(&mut self, path: &str) -> (FileHandleId, uuid::Uuid) {
+        match self.request(open_file_operation(path)).await {
+            FileResponse::Opened {
+                handle, revision, ..
+            } => (handle, revision),
+            response => panic!("open {path}: {response:?}"),
+        }
+    }
+
+    async fn scan_notes(&mut self, handle: FileHandleId) {
+        match self
+            .request(FileOperation::Scan {
+                handle,
+                cursor: None,
+                limit: 10,
+            })
+            .await
+        {
+            FileResponse::Page(page) => assert_eq!(page.entries[0].path, "notes/notes.txt"),
+            response => panic!("scan notes: {response:?}"),
+        }
+    }
+}
+
+fn open_file_operation(path: &str) -> FileOperation {
+    FileOperation::Open(OpenRequest {
+        path: path.into(),
+        revision: None,
+    })
+}
+
+async fn check_native_session_residency(
+    connection: &iroh::endpoint::Connection,
+    resource: FileSystemResource,
+    router: &Router,
+) {
+    let residency_uri = format!("/storage/filesystems/{}/residency", resource.filesystem_id);
+    let (mut send, mut receive) = connection.open_bi().await.expect("open filesystem stream");
+    send.write_all(&[FILESYSTEM_STREAM_KIND])
+        .await
+        .expect("send filesystem marker");
+    send_filesystem_frame(
+        &mut send,
+        &FileSystemFrame::Hello {
+            version: FILESYSTEM_PROTOCOL_VERSION,
+            resource,
+            deleted: false,
+        },
+    )
+    .await;
+    assert!(matches!(
+        receive_filesystem_frame(&mut receive).await,
+        FileSystemFrame::Hello { .. }
+    ));
+    let mut session = NativeFileSession(send, receive, 0);
+    let (directory, _) = session.open("notes").await;
+    session.scan_notes(directory.clone()).await;
+    let (temporary, _) = session.open("notes").await;
+    assert_eq!(
+        session
+            .request(FileOperation::Close { handle: temporary })
+            .await,
+        FileResponse::Closed
+    );
+    let (file, revision) = session.open("notes/notes.txt").await;
+    let read = FileOperation::Read {
+        handle: file.clone(),
+        offset: 0,
+        length: 64,
+    };
+    assert_eq!(
+        session.request(read.clone()).await,
+        FileResponse::ReadChunk(bytes::Bytes::from_static(b"metadata-proven-by-offs"))
+    );
+    assert_eq!(session.response().await, FileResponse::ReadEnd);
+    let write = FileOperation::Write {
+        handle: file.clone(),
+        expected_revision: revision,
+        offset: 0,
+        data: bytes::Bytes::from_static(b"new"),
+    };
+    let FileResponse::Written { count: 3, revision } = session.request(write).await else {
+        panic!("Full peer write must succeed");
+    };
+    let (status, body) = request(
+        router,
+        "PUT",
+        &residency_uri,
+        "filesystem-user-one",
+        Some(json!({"mode": "passthrough"})),
+    )
+    .await;
+    assert!(status.is_success(), "demote source Replica: {body}");
+    let denied = FileResponse::Error(FileServiceError::PermissionDenied);
+    assert_eq!(
+        session
+            .request(open_file_operation("notes/notes.txt"))
+            .await,
+        denied
+    );
+    assert_eq!(session.request(read).await, denied);
+    assert_eq!(
+        session
+            .request(FileOperation::Write {
+                handle: file.clone(),
+                expected_revision: revision,
+                offset: 0,
+                data: bytes::Bytes::from_static(b"blocked"),
+            })
+            .await,
+        denied
+    );
+    session.scan_notes(directory.clone()).await;
+    let (new_directory, _) = session.open("notes").await;
+    session.scan_notes(new_directory.clone()).await;
+    for handle in [file, directory, new_directory] {
+        assert_eq!(
+            session.request(FileOperation::Close { handle }).await,
+            FileResponse::Closed
+        );
+    }
+}
+
 #[tokio::test]
 #[allow(
     clippy::too_many_lines,
@@ -2064,6 +2255,55 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
         "file metadata is present, but Full content is not ready on the second Device: {file_entry:?}"
     );
 
+    let selected_connection = endpoint_two
+        .connect(endpoint_one.id(), DATA_ALPN)
+        .await
+        .expect("selected Device connects to source Storage");
+    check_native_session_residency(
+        &selected_connection,
+        FileSystemResource {
+            owner_subject: user_one.to_string(),
+            application_id: application.to_string(),
+            filesystem_id: filesystem_id.clone(),
+        },
+        &router_one,
+    )
+    .await;
+    drop(selected_connection);
+
+    let new_directory = StorageRequest::CreateDir {
+        path: "after-demotion".into(),
+    };
+    assert!(matches!(
+        storage_socket_request(
+            http_two,
+            "filesystem-user-one",
+            &filesystem_id,
+            new_directory
+        )
+        .await,
+        StorageResponse::DirectoryCreated { .. }
+    ));
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let entry = storage_socket_request(
+                http_one,
+                "filesystem-user-one",
+                &filesystem_id,
+                StorageRequest::Entry {
+                    path: "after-demotion".into(),
+                },
+            )
+            .await;
+            if matches!(entry, StorageResponse::Entry { .. }) {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("native metadata still imports after demotion");
+
     select_file_system_resource(
         &router_two,
         "target before current-policy removal",
@@ -2100,23 +2340,19 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
     send.write_all(&[FILESYSTEM_STREAM_KIND])
         .await
         .expect("send filesystem protocol marker");
-    let hello = postcard::to_allocvec(&ForgedFileSystemHello::Hello {
-        version: FILESYSTEM_PROTOCOL_VERSION,
-        resource: ForgedFileSystemResource {
-            owner_subject: user_one.to_string(),
-            application_id: application.to_string(),
-            filesystem_id: filesystem_id.clone(),
+    send_filesystem_frame(
+        &mut send,
+        &FileSystemFrame::Hello {
+            version: FILESYSTEM_PROTOCOL_VERSION,
+            resource: FileSystemResource {
+                owner_subject: user_one.to_string(),
+                application_id: application.to_string(),
+                filesystem_id: filesystem_id.clone(),
+            },
+            deleted: false,
         },
-        deleted: false,
-    })
-    .expect("encode valid filesystem Hello");
-    let hello_length = u32::try_from(hello.len()).expect("test Hello fits the 32-bit prefix");
-    send.write_all(&hello_length.to_be_bytes())
-        .await
-        .expect("send filesystem Hello frame length");
-    send.write_all(&hello)
-        .await
-        .expect("send valid but unselected Resource claim");
+    )
+    .await;
     send.finish().expect("finish forged filesystem Hello");
     let mut acknowledgement = [0; 4];
     let acknowledgement_result = timeout(

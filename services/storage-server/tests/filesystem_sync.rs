@@ -401,6 +401,10 @@ async fn exchange_metadata(fs: &FileSystem<String>, url: &str, peer: &str) {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "upload and restore verify one revision across a Residency change"
+)]
 async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
     let fixture = Fixture::new();
     let id = fixture.ensure_pictures().await;
@@ -411,8 +415,12 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
     let path = "pictures/photo.bin";
     let bytes = b"Offline picture contents".repeat(4096);
     let written = source.write(path, &bytes).await.expect("source write");
-    exchange_metadata(&source, &url, &peer).await;
     let native = fixture.native_replica(&id).await;
+    native
+        .set_residency("", Residency::Passthrough)
+        .await
+        .expect("demote before metadata and upload");
+    exchange_metadata(&source, &url, &peer).await;
     let entry = native.entry(path).await.expect("native metadata");
     assert_eq!(entry.meta.revision, written.meta.revision);
     assert_eq!(
@@ -456,6 +464,16 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
         native.read(path).await.expect("native uploaded content"),
         bytes
     );
+    assert_eq!(
+        native
+            .residency(path)
+            .expect("upload does not change Residency"),
+        Residency::Passthrough
+    );
+    assert!(matches!(
+        native.write(path, b"blocked").await,
+        Err(Error::PassthroughWrite)
+    ));
     drop(source);
 
     let duplicate = ClientFrames::connect(&upload_url).await;
@@ -475,6 +493,23 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
             .await
             .expect("metadata alone is not a backup")
     );
+
+    let denied_download = ClientFrames::connect(&format!("{url}&mode=download&path={path}")).await;
+    assert!(
+        fetch_ordered_file(&clean, path, peer.clone(), denied_download, allow_all())
+            .await
+            .is_err()
+    );
+    assert!(
+        !clean
+            .has_content(path)
+            .await
+            .expect("no denied bytes published")
+    );
+    native
+        .set_residency("", Residency::Full)
+        .await
+        .expect("promote with explicitly uploaded content");
 
     let download = ClientFrames::connect(&format!("{url}&mode=download&path={path}")).await;
     fetch_ordered_file(&clean, path, peer, download.clone(), allow_all())

@@ -94,6 +94,8 @@ mod device_client;
 #[cfg(all(test, feature = "network"))]
 mod execution_test_support;
 #[cfg(feature = "network")]
+mod filesystem_residency;
+#[cfg(feature = "network")]
 mod filesystem_transport;
 mod idp_client;
 #[cfg(all(unix, feature = "independent"))]

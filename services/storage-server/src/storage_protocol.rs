@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use file_system::{
-    FileHandle, FileOperation, FileSessionService, FileSystemId, MAX_FILE_READ_LENGTH, OpenRequest,
-    OperationControl, RemoteOperation, Residency,
+    FileHandle, FileSessionService, FileSystem, FileSystemId, MAX_FILE_READ_LENGTH, OpenRequest,
+    OperationControl,
 };
 use iroh::{
     EndpointId,
@@ -16,6 +16,7 @@ use storage_service::scoped_file_system::ScopedFileSystemRuntime;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    filesystem_residency,
     filesystem_transport::{FILESYSTEM_STREAM_KIND, IrohFileTransport, IrohResourceDescriptor},
     local_replication_authorizer::{LocalReplicationAuthorizer, ReplicaResource},
 };
@@ -137,7 +138,6 @@ impl StorageProtocolHandler {
             .is_tombstoned(&namespace, filesystem_id)
             .await
             .map_err(std::io::Error::other)?;
-        let control = self.operation_control(resource.clone(), connection.clone());
         let handler = self.clone();
         let connection_for_guard = connection.clone();
         let authorize = move |resource| {
@@ -165,15 +165,18 @@ impl StorageProtocolHandler {
             .open_resource(&namespace, filesystem_id)
             .await
             .map_err(std::io::Error::other)?;
-        self.run_sync(file_system, transport, control).await
+        self.run_sync(file_system, transport, resource, connection)
+            .await
     }
 
     async fn run_sync(
         &self,
-        file_system: Arc<file_system::FileSystem<EndpointId>>,
+        file_system: Arc<FileSystem<EndpointId>>,
         transport: IrohFileTransport,
-        control: OperationControl<EndpointId>,
+        resource: IrohResourceDescriptor,
+        connection: Connection,
     ) -> std::io::Result<()> {
+        let control = self.operation_control(resource, connection, Arc::clone(&file_system));
         let run = transport.run_sync(&file_system, control.clone());
         tokio::pin!(run);
         tokio::select! {
@@ -238,8 +241,7 @@ impl StorageProtocolHandler {
                 .open_resource(&namespace, filesystem_id)
                 .await
                 .map_err(std::io::Error::other)?;
-            let control = self.operation_control(resource, connection);
-            self.run_sync(filesystem, transport, control).await
+            self.run_sync(filesystem, transport, resource, connection).await
         }
         .await;
         if let Err(error) = result {
@@ -252,45 +254,18 @@ impl StorageProtocolHandler {
         &self,
         resource: IrohResourceDescriptor,
         connection: Connection,
+        filesystem: Arc<FileSystem<EndpointId>>,
     ) -> OperationControl<EndpointId> {
         let handler = self.clone();
         OperationControl::new(move |peer, operation| {
             let handler = handler.clone();
             let resource = resource.clone();
             let connection = connection.clone();
+            let filesystem = Arc::clone(&filesystem);
             Box::pin(async move {
-                if peer != connection.remote_id()
-                    || !handler.authorize(&resource, &connection).await
-                {
-                    return false;
-                }
-                if let RemoteOperation::Session {
-                    operation: FileOperation::Open(_) | FileOperation::Read { .. },
-                    path,
-                } = operation
-                {
-                    let Some(path) = path else {
-                        return false;
-                    };
-                    let (Ok(app), Ok(id)) = (
-                        resource.application_id.parse(),
-                        FileSystemId::parse(&resource.filesystem_id),
-                    ) else {
-                        return false;
-                    };
-                    let scope = Namespace {
-                        owner_subject: resource.owner_subject.clone(),
-                        application_id: app,
-                    };
-                    let Ok(filesystem) = handler.file_systems.open_resource(&scope, id).await
-                    else {
-                        return false;
-                    };
-                    return filesystem
-                        .residency(&path)
-                        .is_ok_and(|mode| mode == Residency::Full);
-                }
-                true
+                peer == connection.remote_id()
+                    && handler.authorize(&resource, &connection).await
+                    && filesystem_residency::allows(&filesystem, &operation).await
             })
         })
     }

@@ -554,7 +554,7 @@ export interface ResourcesApiInterface {
     upgradeFileSystemSyncRequestOpts(requestParameters: UpgradeFileSystemSyncRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
+     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
      * @param {string} filesystemId Filesystem ID in the verified User/Application namespace
      * @param {string} upgrade websocket
      * @param {string} connection Upgrade
@@ -570,7 +570,7 @@ export interface ResourcesApiInterface {
     upgradeFileSystemSyncRaw(requestParameters: UpgradeFileSystemSyncRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
-     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
+     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
      */
     upgradeFileSystemSync(requestParameters: UpgradeFileSystemSyncRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
@@ -1507,7 +1507,7 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
     }
 
     /**
-     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
+     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
      */
     async upgradeFileSystemSyncRaw(requestParameters: UpgradeFileSystemSyncRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.upgradeFileSystemSyncRequestOpts(requestParameters);
@@ -1517,7 +1517,7 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
     }
 
     /**
-     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
+     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
      */
     async upgradeFileSystemSync(requestParameters: UpgradeFileSystemSyncRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.upgradeFileSystemSyncRaw(requestParameters, initOverrides);

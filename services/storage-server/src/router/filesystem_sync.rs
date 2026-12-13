@@ -22,7 +22,7 @@ use tokio::{
 
 use storage_service::scoped_file_system::ScopedFileSystemRuntime;
 
-use crate::idp_client::IdpClient;
+use crate::{filesystem_residency, idp_client::IdpClient};
 
 use super::{
     resources::{ResourceState, StorageNamespace, namespace},
@@ -53,7 +53,7 @@ pub struct SyncQuery {
 #[utoipa::path(
     get,
     path = "/storage/filesystems/{filesystem_id}/sync",
-    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.",
+    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.",
     params(
         ("filesystem_id" = String, Path, description = "Filesystem ID in the verified User/Application namespace"),
         ("Upgrade" = String, Header, description = "websocket"),
@@ -245,17 +245,20 @@ async fn serve(
     };
     let control = OperationControl::new({
         let access = Arc::clone(&frames.access);
+        let fs = Arc::clone(&fs);
         move |_, operation| {
             let access = Arc::clone(&access);
+            let fs = Arc::clone(&fs);
             Box::pin(async move {
                 matches!(
-                    (mode, operation),
+                    (mode, &operation),
                     (
                         Mode::Metadata,
                         RemoteOperation::ImportSnapshots | RemoteOperation::ExportSnapshots
                     ) | (Mode::Upload, RemoteOperation::PublishContent { .. })
                         | (Mode::Download, RemoteOperation::Session { .. })
                 ) && access.recheck().await.is_ok()
+                    && filesystem_residency::allows(&fs, &operation).await
             })
         }
     });

@@ -10,13 +10,17 @@ The native Storage runtime reacts to trusted policy, catalog, and peer-inventory
 
 - The SQL `Database` stages native and WebSocket history exchange, delivery, and publication beside the opened Replica under the original Device-configured root. Device Replica roots require Unix directory identity. Dedicated SQL synchronization requires Linux and `O_TMPFILE` support on the Replica filesystem. A staging error fails the exchange without a fallback. Browser and in-memory SQL use bounded memory. See [database staging](../../../db/design.md#apply-authorization-and-staging) for native filesystem requirements and cleanup.
 - KV exchanges its own history, including generations and deletions, without SQL staging or an external file spool.
-- Filesystem sessions synchronize metadata. Content retrieval and Residency use separate authorized paths. `offs` stages incoming Content Revisions within the owning filesystem Replica and publishes complete revisions there.
+- Filesystem sessions synchronize metadata. `offs` stages incoming Content Revisions within the owning filesystem Replica and publishes complete revisions there.
 
 Staging is transient work, not a Resource or a second Replica. Storage creates no shared staging directory and does not place Resource content in the Node control store.
 
 Policy invalidation fences both directions. Execution checks protect later reads, sends, receives, and applies on existing connections. See [native replication lifecycle](../../storage-server/REPLICATION.md).
 
 The Device API does not manage Resource Selection. Storage owns SQL, KV, and filesystem Selection and checks the exact User/Application/Resource-kind/Resource-ID tuple plus Management and Device policy. The current Device contract does not define native Resource placement. Management authorization does not grant Resource access, and Device approval does not select a Resource.
+
+### Remote File System session Residency
+
+After the applicable access checks, Storage allows metadata exchange, directory open, and directory scan on Full and Passthrough paths. File open, read, and write require Full Residency. Storage checks each operation, so demotion stops later content operations but does not prevent a peer from closing an admitted handle. The filesystem independently rejects local Passthrough writes. Explicit authorized fetch can publish a verified current Content Revision on a Passthrough Replica without granting remote read or write access to that content or changing Residency. Transport mode restrictions, namespace, Device approval, local-copy, and exact Selection checks are independent of this rule. No wire or persisted format changed.
 
 ### WebSocket File System synchronization
 
