@@ -5,12 +5,9 @@
 	const deviceCopy: DeviceSettingsCopy = {
 		...defaultDeviceSettingsCopy,
 		intro:
-			"Direct sync needs no account and no server sign-in. Two devices exchange encrypted vault history automatically when both are online in the same private Room. Use the same Password Manager web address and trusted signaling URL on both devices.",
-		roomPrivate:
-			"A Room is one 12-word phrase. Create it here and enter the same phrase on your other device. The phrase never leaves this device. Only the Room ID reaches the signaling service.",
-		roomKept:
-			"Keep this phrase. This device stores only the Room ID and cannot show the phrase again. You need the phrase to add another device.",
-		roomWarning: "This phrase protects your Room. It is not your vault master password.",
+			"Sync your own devices with one private sync code. No account and no server sign-in are needed. Encrypted vault history starts to exchange on its own when both devices are online in the same Room.",
+		setupText:
+			"Device sync uses one private 12-word code. Create it here, then give it to your other device. The code never leaves this device. Only the Room ID reaches the signaling service.",
 		allowHeading: "Direct vault sync on this device",
 		allowButton: "Allow direct vault sync",
 		allowText:

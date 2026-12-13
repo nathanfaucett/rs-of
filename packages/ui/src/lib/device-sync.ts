@@ -16,20 +16,21 @@ export type DevicePeer = Readonly<{
 
 export interface DeviceSettingsCopy {
   intro: string;
-  /** Private Room card. */
-  roomHeading: string;
-  roomNone: string;
-  roomActive: string;
-  roomPrivate: string;
-  roomKept: string;
-  roomSelected: string;
-  roomLabel: string;
-  roomCreateButton: string;
-  roomJoinButton: string;
-  roomCopyButton: string;
-  roomCopied: string;
-  roomWarning: string;
-  /** Direct sync consent card. */
+  /** Setup before a Room exists. */
+  setupHeading: string;
+  setupText: string;
+  startButton: string;
+  haveCodeButton: string;
+  haveCodeLabel: string;
+  useCodeButton: string;
+  /** The sync code card. */
+  codeHeading: string;
+  codeText: string;
+  codeCopyButton: string;
+  codeCopied: string;
+  codeKeepText: string;
+  codeWarning: string;
+  /** Direct sync consent and status. */
   allowHeading: string;
   allowButton: string;
   allowText: string;
@@ -53,26 +54,31 @@ export interface DeviceSettingsCopy {
   removeButton: string;
   retryRemoval: string;
   blockedRemoval: string;
+  /** Advanced card. */
+  advancedHeading: string;
+  signalingLabel: string;
+  saveSignalingButton: string;
   syncStatus: Record<DeviceSyncStatus, string>;
 }
 
 export const defaultDeviceSettingsCopy: DeviceSettingsCopy = {
   intro:
-    "Direct sync needs no account and no server sign-in. Two devices exchange data automatically when both are online in the same private Room. Set the same trusted signaling URL on both devices, then give them the same Room.",
-  roomHeading: "Private Room",
-  roomNone: "No private Room on this device yet.",
-  roomActive: "This device is in a private Room.",
-  roomPrivate:
-    "A Room is one 12-word phrase. Create it here and enter the same phrase on your other device. The phrase never leaves this device. Only the Room ID reaches the signaling service.",
-  roomKept:
-    "Keep this phrase. This device stores only the Room ID and cannot show the phrase again. You need the phrase to add another device.",
-  roomSelected: "Private Room set on this device.",
-  roomLabel: "Room",
-  roomCreateButton: "Create private Room",
-  roomJoinButton: "Use this Room",
-  roomCopyButton: "Copy phrase",
-  roomCopied: "Phrase copied.",
-  roomWarning: "This phrase protects your Room. It is not a password for your local data.",
+    "Sync your own devices with one private sync code. No account and no server sign-in are needed. Sync starts on its own when both devices are online.",
+  setupHeading: "Sync your devices",
+  setupText:
+    "Device sync uses one private 12-word code. Create it here, then give it to your other device. The code never leaves this device. Only the Room ID reaches the signaling service.",
+  startButton: "Sync with another device",
+  haveCodeButton: "I have a sync code",
+  haveCodeLabel: "Sync code",
+  useCodeButton: "Use this sync code",
+  codeHeading: "Your sync code",
+  codeText:
+    "Enter these words on your other device, or scan its invitation. Keep the code private. It stays on your devices; only the Room ID reaches the signaling service.",
+  codeCopyButton: "Copy code",
+  codeCopied: "Code copied.",
+  codeKeepText:
+    "Copy this code and keep it. You need the same words to add another device, or to restore this one.",
+  codeWarning: "This code protects your sync Room. It is not a password for your local data.",
   allowHeading: "Direct sync on this device",
   allowButton: "Allow direct sync",
   allowText:
@@ -80,10 +86,10 @@ export const defaultDeviceSettingsCopy: DeviceSettingsCopy = {
   directBound: "Direct sync is bound to this Room.",
   serverUnavailable:
     "Direct sync is unavailable with signed-in server sync. To switch, restore or import your data in a new browser profile.",
-  prerequisites: "Save a signaling URL and select a private Room first.",
+  prerequisites: "Save a signaling URL first.",
   addHeading: "Add a device",
   addText:
-    "Create an invitation on this device, then scan the QR code or open the link on the other device. Only this device approves the new device. Compare fingerprints before you confirm.",
+    "Create an invitation on this device, then scan the QR code or open the link on the other device. Only this device approves the new device. Invitations expire after five minutes.",
   manualHeading: "Add a device with its key",
   manualText: "Manual approval applies to this device only. Approve the other device separately.",
   manualKeyLabel: "This device’s public key",
@@ -99,6 +105,9 @@ export const defaultDeviceSettingsCopy: DeviceSettingsCopy = {
   removeButton: "Remove device",
   retryRemoval: "Retry removal",
   blockedRemoval: "Device is blocked here. Retry removal to save it.",
+  advancedHeading: "Advanced",
+  signalingLabel: "Signaling URL",
+  saveSignalingButton: "Save signaling URL",
   syncStatus: {
     idle: "Waiting to connect with your devices",
     connecting: "Connecting to your Room…",

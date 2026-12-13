@@ -18,6 +18,11 @@ const nonce = () => crypto.randomUUID();
 // Peer, such as the SQL history scope and a File System scope, run in parallel.
 const busy = new WeakMap<AbortSignal, Set<string>>();
 const TTL = 30_000;
+// An opener gives up a request that gets no answer within PROBE_TTL of its last probe or
+// message: the approving device may register its answer path after the request was
+// already delivered, and this Room may hold several connections for the same Device. The
+// request deadline covers the whole exchange after the answer arrives.
+const PROBE_TTL = 2_000;
 const CLOCK_SKEW = 5_000;
 // Share the discovery budget across attempts on one socket. Leave room for setup messages.
 const PROBE_INTERVAL = 80;
@@ -71,7 +76,14 @@ async function connect(
     let pc: RTCPeerConnection | undefined, channel: RTCDataChannel | undefined;
     const local = identity.publicKey;
     const close = () => end.abort();
-    let timer = opening ? setTimeout(close, TTL) : undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Every probe and signed message extends the budget, so a slow Device or a Room with
+    // many connections for one peer does not lose an attempt that is still making progress.
+    const keepOpen = () => {
+      clearTimeout(timer);
+      if (state === "request") timer = setTimeout(close, PROBE_TTL);
+    };
+    keepOpen();
     // Scope and keys are signed locally; neither scope nor history enters the Room payload.
     const transcript = (from: string, to: string, fromId: string, toId: string, body: unknown) =>
       bytes(["of/direct-peer/v1", room.roomId, binding, from, to, fromId, toId, body]);
@@ -214,6 +226,7 @@ async function connect(
           closed.aborted
         )
           return;
+        keepOpen();
         if (type === "connect") {
           const remaining = until - Date.now();
           if (remaining <= -CLOCK_SKEW || remaining > TTL + CLOCK_SKEW || cookie || data) return;
@@ -290,6 +303,7 @@ async function connect(
       nextProbe.set(room, performance.now() + PROBE_INTERVAL);
       retry.delete(target);
       tried.add(target);
+      keepOpen();
       void send(target, "connect").then(discover).catch(close);
     };
     const unwatch = room.watch(discover);

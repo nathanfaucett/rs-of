@@ -42,7 +42,7 @@ export {
   watchApprovedPeers,
   watchPeerPresence,
 } from "./peer-presence.js";
-export { createRoomPhrase, deriveRoomId } from "./peer-room-id.js";
+export { createRoomPhrase, deriveRoomId, normalizeRoomPhrase } from "./peer-room-id.js";
 export {
   BrowserPeerStore,
   getBrowserPeerStore,

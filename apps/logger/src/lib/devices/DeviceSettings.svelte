@@ -5,12 +5,9 @@
 	const deviceCopy: DeviceSettingsCopy = {
 		...defaultDeviceSettingsCopy,
 		intro:
-			"Direct sync needs no account and no server sign-in. Two devices exchange Log records and image files automatically when both are online in the same private Room. Use the same Logger web address and trusted signaling URL on both devices.",
-		roomPrivate:
-			"A Room is one 12-word phrase. Create it here and enter the same phrase on your other device. The phrase never leaves this device. Only the Room ID reaches the signaling service.",
-		roomKept:
-			"Keep this phrase. This device stores only the Room ID and cannot show the phrase again. You need the phrase to add another device.",
-		roomWarning: "This phrase protects your Room. It is not a password for your logs.",
+			"Sync your own devices with one private sync code. No account and no server sign-in are needed. Log records and image files start to exchange on their own when both devices are online in the same Room.",
+		setupText:
+			"Device sync uses one private 12-word code. Create it here, then give it to your other device. The code never leaves this device. Only the Room ID reaches the signaling service.",
 		allowHeading: "Direct Logger sync on this device",
 		allowButton: "Allow direct Logger sync",
 		allowText:

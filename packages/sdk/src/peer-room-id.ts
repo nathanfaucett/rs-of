@@ -6,14 +6,21 @@ export function createRoomPhrase(): string {
   return entropyToMnemonic(crypto.getRandomValues(new Uint8Array(16)), wordlist);
 }
 
-export async function deriveRoomId(phrase: string): Promise<string> {
+/** Trims, lowercases, and collapses a 12-word Room phrase. */
+export function normalizeRoomPhrase(phrase: string): string {
   const words = phrase.trim().toLowerCase().split(/\s+/);
+  if (words.length !== 12 || words.some((word) => word === ""))
+    throw new Error("Invalid Room phrase");
+  return words.join(" ");
+}
+
+export async function deriveRoomId(phrase: string): Promise<string> {
+  const words = normalizeRoomPhrase(phrase);
   const label = new TextEncoder().encode("of/direct-peer-room/v1\0");
   const input = new Uint8Array(label.length + 16);
   try {
-    if (words.length !== 12) throw new Error();
     input.set(label);
-    input.set(mnemonicToEntropy(words.join(" "), wordlist), label.length);
+    input.set(mnemonicToEntropy(words, wordlist), label.length);
   } catch {
     throw new Error("Invalid Room phrase");
   }

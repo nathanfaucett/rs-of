@@ -9,6 +9,7 @@ const key = (page: Page) => page.getByLabel("This device’s public key").inputV
 
 async function settings(page: Page) {
   await page.goto("/settings");
+  await page.getByText("Advanced", { exact: true }).click();
   const input = page.getByLabel("Signaling URL");
   await expect(input).toHaveValue("wss://unified.localhost:1355/signaling/v1/ws");
   await input.fill(server);
@@ -16,18 +17,27 @@ async function settings(page: Page) {
   await expect(page.getByText("Signaling URL saved")).toBeVisible();
 }
 
-/** Creates a private Room, or enters the phrase from the device that created one. */
-async function room(page: Page, phrase?: string) {
-  if (phrase === undefined) {
-    await page.getByRole("button", { name: "Create private Room" }).click();
-    phrase = await page.getByLabel("Room phrase").inputValue();
-    expect(phrase.split(" ")).toHaveLength(12);
-  } else {
-    await page.getByLabel("Room phrase").fill(phrase);
-  }
-  await page.getByRole("button", { name: "Use this Room" }).click();
-  await expect(page.getByText("Private Room set on this device.")).toBeVisible();
-  return phrase;
+/** One click: a new private sync code, direct sync on, and the code on screen. */
+async function start(page: Page) {
+  await page.getByRole("button", { name: "Sync with another device" }).click();
+  // Rewriting the sync scope opens the shared database; a cold browser needs time for it.
+  await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible({
+    timeout: 20_000,
+  });
+  const code = await page.getByLabel("Sync code").inputValue();
+  expect(code.split(" ")).toHaveLength(12);
+  return code;
+}
+
+/** Joins the sync code that another device created. Direct sync switches on too. */
+async function useCode(page: Page, code: string) {
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "I have a sync code" }).click();
+  await page.getByLabel("Sync code").fill(code);
+  await page.getByRole("button", { name: "Use this sync code" }).click();
+  await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible({
+    timeout: 20_000,
+  });
 }
 
 async function invite(page: Page) {
@@ -62,9 +72,21 @@ function observeRooms(page: Page) {
   return sockets;
 }
 
+type RoomSocket = { joined: string; closed: boolean; sent: readonly string[] };
+const pairingKinds = new Set(["request", "accept", "finish", "reject"]);
+
+/** A socket that carried a pairing message, not only WebRTC setup frames. */
+function paired(entry: { sent: readonly string[] }) {
+  return entry.sent.some((kind) => pairingKinds.has(kind));
+}
+
 /** Every pairing message the page sent on any of its Room sockets. */
 function sent(sockets: { sent: readonly string[] }[]) {
-  return sockets.flatMap((entry) => entry.sent);
+  return sockets.flatMap((entry) => entry.sent).filter((kind) => pairingKinds.has(kind));
+}
+
+function pairedSockets(sockets: RoomSocket[]) {
+  return sockets.filter(paired);
 }
 
 async function countPeerConnections(page: Page) {
@@ -99,7 +121,7 @@ const devices = test.extend<{ first: Page; second: Page }>({
 
 test("two tabs in the same browser profile cannot pair as different devices", async ({ page }) => {
   await settings(page);
-  await room(page);
+  await start(page);
   const otherTab = await page.context().newPage();
   await otherTab.goto("/settings");
   expect(await key(otherTab)).toBe(await key(page));
@@ -116,22 +138,24 @@ test("two tabs in the same browser profile cannot pair as different devices", as
 devices(
   "one invitation needs one local approval and survives reopening",
   async ({ first, second }) => {
+    test.setTimeout(60_000);
     const socketsA = observeRooms(first);
     const socketsB = observeRooms(second);
     await settings(first);
     await settings(second);
-    const phrase = await room(first);
-    await room(second, phrase);
+    const code = await start(first);
+    await useCode(second, code);
     const aKey = await key(first);
     const bKey = await key(second);
     expect(aKey).not.toBe(bKey);
     const link = await invite(first);
-    // Pairing rides on the selected private Room, not on a per-invitation Room.
-    const paired = new URL(link).hash.slice("#of-pair-v1=".length).split(".")[0];
-    expect(socketsA.every(({ joined }) => joined === paired)).toBe(true);
-    expect(socketsA.length).toBeGreaterThan(0);
+    // The invitation code carries the sync code, so the pairing Room is one-time.
+    const oneTime = new URL(link).hash.slice("#of-pair-v1=".length).split(".")[0];
+    const words = new URL(link).hash.slice("#of-pair-v1=".length).split(".").at(-1);
+    expect(decodeURIComponent(words ?? "")).toBe(code);
     await request(first, second, link);
-    expect(socketsB.every(({ joined }) => joined === paired)).toBe(true);
+    expect(pairedSockets(socketsA).every(({ joined }) => joined === oneTime)).toBe(true);
+    expect(pairedSockets(socketsB).every(({ joined }) => joined === oneTime)).toBe(true);
     expect(sent(socketsB)).toEqual(["request"]);
     await expect(empty(first)).toBeVisible();
     await expect(empty(second)).toBeVisible();
@@ -143,15 +167,17 @@ devices(
     // The joining device saves its own approval when it verifies the signed accept.
     await expect(second.getByText("Device added on this device", { exact: false })).toBeVisible();
     await expect(first.getByText("Pairing complete")).toBeVisible();
-    await expect
-      .poll(() =>
-        [...socketsA, ...socketsB].filter(({ sent }) => sent.length).every(({ closed }) => closed)
-      )
-      .toBe(true);
+    // One attempt per device, and the whole exchange is the announce, approve, admit flow.
+    expect(pairedSockets(socketsA)).toHaveLength(1);
+    expect(pairedSockets(socketsB)).toHaveLength(1);
     expect(sent(socketsA)).toEqual(["accept"]);
     expect(sent(socketsB)).toEqual(["request", "finish"]);
+    // The user-visible outcome: both approved devices exchange vault history by themselves.
     for (const page of [first, second]) {
-      expect(await page.evaluate(() => Reflect.get(window, "pairingTest").rtc)).toBe(0);
+      await expect(page.getByText("Direct vault sync complete")).toBeVisible({
+        timeout: 20_000,
+      });
+      expect(await page.evaluate(() => Reflect.get(window, "pairingTest").rtc)).toBeGreaterThan(0);
       await page.goto("/");
       await expect(page.getByRole("button", { name: "Create new vault" })).toBeVisible();
       await expect(page.getByText("Existing vaults")).toBeHidden();
@@ -195,8 +221,8 @@ devices(
   async ({ first, second }) => {
     await settings(first);
     await settings(second);
-    const phrase = await room(first);
-    await room(second, phrase);
+    const code = await start(first);
+    await useCode(second, code);
     const rejected = await invite(first);
     await request(first, second, rejected);
     await reject(first).click();
@@ -243,9 +269,10 @@ devices(
   async ({ first, second }) => {
     await settings(first);
     await settings(second);
-    const phrase = await room(first);
-    await room(second, `  ${phrase.toUpperCase()}  `);
+    const code = await start(first);
+    await useCode(second, `  ${code.toUpperCase()}  `);
     await expect(empty(first)).toBeVisible();
+    await first.getByText("Add a device with its key", { exact: true }).click();
     await first.getByLabel("Paste public key").fill(await key(second));
     await first.getByRole("button", { name: "Review key" }).click();
     await expect(empty(first)).toBeVisible();
@@ -269,8 +296,8 @@ devices(
     });
     await settings(first);
     await settings(second);
-    const phrase = await room(first);
-    await room(second, phrase);
+    const code = await start(first);
+    await useCode(second, code);
     await request(first, second, await invite(first));
     await confirm(first).click();
     await expect(first.getByText("Waiting for the other device to accept")).toBeVisible();
@@ -288,13 +315,13 @@ devices(
   async ({ first, second }) => {
     await settings(first);
     await settings(second);
-    const phrase = await room(first);
-    await room(second, phrase);
+    const code = await start(first);
+    await useCode(second, code);
     const link = await invite(first);
-    const [paired, target] = new URL(link).hash.slice("#of-pair-v1=".length).split(".");
+    const [oneTime, target] = new URL(link).hash.slice("#of-pair-v1=".length).split(".");
     const publicKey = await key(second);
     const response = await second.evaluate(
-      async ({ server, room: paired, target, publicKey }) => {
+      async ({ server, room: oneTime, target, publicKey }) => {
         async function send(roomId: string | undefined) {
           const socket = new WebSocket(server);
           try {
@@ -330,9 +357,9 @@ devices(
             socket.close();
           }
         }
-        return [await send("0".repeat(64)), await send(paired)];
+        return [await send("0".repeat(64)), await send(oneTime)];
       },
-      { server, room: paired, target, publicKey }
+      { server, room: oneTime, target, publicKey }
     );
     expect(response).toEqual(["unavailable", "unavailable"]);
     await expect(confirm(first)).toBeHidden();
@@ -406,15 +433,11 @@ devices(
     const roomSockets = [observeRooms(first), observeRooms(second)];
     await settings(first);
     await settings(second);
-    const phrase = await room(first);
-    await room(second, phrase);
+    const code = await start(first);
+    await useCode(second, code);
     await request(first, second, await invite(first));
     await confirm(first).click();
     await expect(first.getByText("Pairing complete")).toBeVisible();
-    for (const page of [first, second]) {
-      await page.getByRole("button", { name: "Allow direct vault sync" }).click();
-      await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
-    }
     await expect
       .poll(() =>
         roomSockets.map(
@@ -455,7 +478,8 @@ devices(
       await page.context().setOffline(false);
       await page.goto("/settings");
       await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
-      await expect(page.getByRole("button", { name: "Use this Room" })).toBeDisabled();
+      // Setup is done: the page shows the code card instead of the setup buttons.
+      await expect(page.getByRole("button", { name: "Sync with another device" })).toBeHidden();
     }
     await expect(first.getByText("Not seen in Room")).toBeVisible();
     // Reconnecting wakes both sessions; no manual request starts the exchange.
@@ -479,12 +503,10 @@ devices(
   "Room consent survives restart and precludes Storage sign-in or Room changes",
   async ({ first }) => {
     await settings(first);
-    await room(first);
-    await first.getByRole("button", { name: "Allow direct vault sync" }).click();
-    await expect(first.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
+    await start(first);
     await first.reload();
     await expect(first.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
-    await expect(first.getByRole("button", { name: "Use this Room" })).toBeDisabled();
+    await expect(first.getByRole("button", { name: "Sync with another device" })).toBeHidden();
     await first.addInitScript(() => {
       const exportKey = SubtleCrypto.prototype.exportKey;
       SubtleCrypto.prototype.exportKey = function (
@@ -534,9 +556,10 @@ devices(
         })
     );
     await settings(first);
-    await room(first);
-    await first.getByRole("button", { name: "Allow direct vault sync" }).click();
+    // One click setup reports the provenance limit instead of switching sync on.
+    await first.getByRole("button", { name: "Sync with another device" }).click();
     await expect(first.getByText(/This vault has unknown sync history/)).toBeVisible();
+    await expect(first.getByRole("button", { name: "Allow direct vault sync" })).toBeVisible();
     await openVault(first, "Retained vault", "retained vault password");
     await first.goto("/");
     await expect(first.getByRole("link", { name: "Sign in to sync" })).toBeVisible();

@@ -6,6 +6,7 @@ const confirm = (page: Page) => page.getByRole("button", { name: "Confirm device
 
 async function saveSignalingUrl(page: Page) {
   await page.goto("/settings");
+  await page.getByText("Advanced", { exact: true }).click();
   const input = page.getByLabel("Signaling URL");
   await expect(input).toHaveValue("wss://unified.localhost:1355/signaling/v1/ws");
   await input.fill(server);
@@ -13,26 +14,28 @@ async function saveSignalingUrl(page: Page) {
   await expect(page.getByText("Signaling URL saved")).toBeVisible();
 }
 
-async function selectRoom(page: Page, phrase?: string) {
+/** One click: a new private sync code, direct sync on, and the code on screen. */
+async function startSync(page: Page) {
   await page.goto("/settings");
-  if (phrase === undefined) {
-    await page.getByRole("button", { name: "Create private Room" }).click();
-    phrase = await page.getByLabel("Room phrase").inputValue();
-    expect(phrase.split(" ")).toHaveLength(12);
-  } else {
-    await page.getByLabel("Room phrase").fill(phrase);
-  }
-  await page.getByRole("button", { name: "Use this Room" }).click();
-  await expect(page.getByText("Private Room set on this device.")).toBeVisible();
-  return phrase;
+  await page.getByRole("button", { name: "Sync with another device" }).click();
+  // Rewriting the sync scope opens the Logger state; a cold browser needs time for it.
+  await expect(page.getByText("Direct Logger sync is bound to this Room.")).toBeVisible({
+    timeout: 20_000,
+  });
+  const code = await page.getByLabel("Sync code").inputValue();
+  expect(code.split(" ")).toHaveLength(12);
+  return code;
 }
 
-async function allowSync(page: Page) {
+/** Joins the sync code that another device created. Direct sync switches on too. */
+async function useCode(page: Page, code: string) {
   await page.goto("/settings");
-  const bound = page.getByText("Direct Logger sync is bound to this Room.");
-  if (await bound.isVisible()) return;
-  await page.getByRole("button", { name: "Allow direct Logger sync" }).click();
-  await expect(bound).toBeVisible();
+  await page.getByRole("button", { name: "I have a sync code" }).click();
+  await page.getByLabel("Sync code").fill(code);
+  await page.getByRole("button", { name: "Use this sync code" }).click();
+  await expect(page.getByText("Direct Logger sync is bound to this Room.")).toBeVisible({
+    timeout: 20_000,
+  });
 }
 
 async function pair(first: Page, second: Page) {
@@ -94,7 +97,7 @@ const devices = test.extend<{ first: Page; second: Page }>({
 
 test("two tabs in the same browser profile cannot pair as different devices", async ({ page }) => {
   await saveSignalingUrl(page);
-  await selectRoom(page);
+  await startSync(page);
   const otherTab = await page.context().newPage();
   await otherTab.goto("/settings");
   const localKey = page.getByLabel("This device’s public key");
@@ -117,11 +120,9 @@ devices(
     test.setTimeout(120_000);
     await saveSignalingUrl(first);
     await saveSignalingUrl(second);
-    const phrase = await selectRoom(first);
-    await selectRoom(second, phrase);
+    const code = await startSync(first);
+    await useCode(second, code);
     await pair(first, second);
-    await allowSync(first);
-    await allowSync(second);
 
     await first.goto("/logs/new");
     await first.getByLabel("Log Name").fill("Shared Log");
@@ -142,11 +143,9 @@ devices(
     test.setTimeout(120_000);
     await saveSignalingUrl(first);
     await saveSignalingUrl(second);
-    const phrase = await selectRoom(first);
-    await selectRoom(second, phrase);
+    const code = await startSync(first);
+    await useCode(second, code);
     await pair(first, second);
-    await allowSync(first);
-    await allowSync(second);
 
     await first.goto("/");
     await first.getByRole("link", { name: "New Log" }).click();

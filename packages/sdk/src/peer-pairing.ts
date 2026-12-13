@@ -1,13 +1,23 @@
 import { type RoomMessage, SignalingRoom } from "@ofsdk/signaling-client";
 import type { PeerApprovals } from "./peer-approvals.js";
 import { hex, isPeerKey, type PeerIdentity, verifyPeerSignature } from "./peer-identity.js";
+import { normalizeRoomPhrase } from "./peer-room-id.js";
 
 const lifetime = 5 * 60_000;
 const prefix = "#of-pair-v1=";
 const protocol = "of/direct-peer-pairing/v1";
 const encoder = new TextEncoder();
 
-export type PairingInvitation = Readonly<{ roomId: string; id: string; publicKey: string }>;
+/**
+ * One invitation in a one-time Room. `phrase` is the announcing device's Room phrase, so the
+ * device that opens the link adopts the same private Room without typing the words.
+ */
+export type PairingInvitation = Readonly<{
+  roomId: string;
+  id: string;
+  publicKey: string;
+  phrase: string;
+}>;
 /** `review` is reached only on the device that announces itself. */
 export type PairingState =
   | { status: "waiting" }
@@ -19,8 +29,8 @@ type MessageKind = "request" | "accept" | "finish" | "reject";
 type Peer = Pick<PairingInvitation, "id" | "publicKey">;
 type Options = {
   signalingUrl: string;
-  /** The caller's private Room. Pairing rides on it; the SDK never derives it. */
-  roomId: string;
+  /** The announcing device's Room phrase, carried to the joining device. */
+  phrase: string;
   identity: PeerIdentity;
   approvals: PeerApprovals;
   signal?: AbortSignal;
@@ -30,24 +40,32 @@ function validId(id: unknown): id is string {
   return typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 }
 
-export function pairingFragment({ roomId, id, publicKey }: PairingInvitation): string {
-  return `${prefix}${roomId}.${id}.${publicKey}`;
+export function pairingFragment({ roomId, id, publicKey, phrase }: PairingInvitation): string {
+  return [prefix + roomId, id, publicKey, encodeURIComponent(normalizeRoomPhrase(phrase))].join(
+    "."
+  );
 }
 
 export function parsePairingFragment(fragment: string): PairingInvitation | undefined {
   if (!fragment.startsWith(prefix)) return undefined;
-  const [roomId, id, publicKey, extra] = fragment.slice(prefix.length).split(".");
-  if (extra !== undefined || !isPeerKey(roomId) || !validId(id) || !isPeerKey(publicKey)) {
+  const [roomId, id, publicKey, words, extra] = fragment.slice(prefix.length).split(".");
+  if (
+    extra !== undefined ||
+    !isPeerKey(roomId) ||
+    !validId(id) ||
+    !isPeerKey(publicKey) ||
+    typeof words !== "string"
+  ) {
     throw new Error("Invalid pairing invitation");
   }
-  return { roomId, id, publicKey };
+  return { roomId, id, publicKey, phrase: normalizeRoomPhrase(decodeURIComponent(words)) };
 }
 
 /**
- * A single temporary exchange inside the caller's private Room. Only the device that
- * announces itself reviews and approves the other key. The joining device admits the
- * announced key as soon as the signed accept arrives, because it trusted the invitation
- * link it opened. Both ACLs still hold the key before any transport opens.
+ * A single temporary exchange in a one-time Room. Only the device that announces itself
+ * reviews and approves the other key. The joining device admits the announced key as soon as
+ * the signed accept arrives, because it trusted the invitation link it opened. Both ACLs
+ * still hold the key before any transport opens.
  */
 export class PeerPairing {
   readonly #room: SignalingRoom;
@@ -62,7 +80,9 @@ export class PeerPairing {
   #verifying: boolean = false;
 
   static async invite(options: Options): Promise<PeerPairing> {
-    const room = await SignalingRoom.join(options.signalingUrl, options.roomId, {}, options.signal);
+    // Pairing rides on a fresh one-time Room, never on the Room the pair will sync in.
+    const id = hex(crypto.getRandomValues(new Uint8Array(32)));
+    const room = await SignalingRoom.join(options.signalingUrl, id, {}, options.signal);
     return new PeerPairing(room, options);
   }
 
@@ -114,6 +134,7 @@ export class PeerPairing {
         roomId: this.#room.roomId,
         id: this.#room.id,
         publicKey: this.#options.identity.publicKey,
+        phrase: this.#options.phrase,
       };
     }
     return undefined;
