@@ -4848,7 +4848,6 @@ name = "ofdb-kv"
 version = "0.1.0"
 dependencies = [
  "automerge",
- "base64 0.22.1",
  "futures",
  "futures-channel",
  "hyper-util",
@@ -4865,7 +4864,6 @@ dependencies = [
  "postcard",
  "redb",
  "serde",
- "serde_json",
  "tempfile",
  "tokio",
  "tokio-stream",
@@ -4892,6 +4890,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ofdb-kv",
+ "ofdb-value",
  "serde_json",
  "tokio",
 ]
@@ -5240,6 +5239,7 @@ version = "0.1.0"
 dependencies = [
  "automerge",
  "autosurgeon",
+ "base64 0.22.1",
  "postcard",
  "redb",
  "serde",

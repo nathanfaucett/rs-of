@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ofdb_kv::{encode_value, parse_value};
 use ofdb_sql::{Client, Database, QueryParams, QueryResult, Transaction};
+use ofdb_value::{encode_value, parse_value};
 use serde_json::Value as Json;
 use wasm_bindgen::JsError;
 use wasm_bindgen::prelude::wasm_bindgen;

@@ -11,10 +11,10 @@ use clap::{ArgGroup, Parser, Subcommand};
 use ofdb_kv::Client;
 #[cfg(any(feature = "in-memory", feature = "redb"))]
 use ofdb_kv::Database;
-use ofdb_kv::parse_value;
-#[cfg(any(feature = "remote", feature = "in-memory", feature = "redb", test))]
-use ofdb_kv::{Value, encode_value};
 use tokio::time::timeout;
+use value::parse_value;
+#[cfg(any(feature = "remote", feature = "in-memory", feature = "redb", test))]
+use value::{Value, encode_value};
 
 #[derive(Debug, Parser)]
 #[command(name = "kv-cli", version, about = "Query an ofdb KV store")]

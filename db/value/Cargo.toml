@@ -25,9 +25,10 @@ wasm = [
 ]
 redb = ["dep:redb", "dep:postcard", "std"]
 automerge = ["dep:automerge", "dep:autosurgeon", "std"]
-serde_json = ["dep:serde_json"]
+serde_json = ["dep:serde_json", "dep:base64"]
 
 [dependencies]
+base64 = { version = "0.22", default-features = false, features = ["alloc"], optional = true }
 uuid = { version = "1.29", default-features = false, features = ["serde"] }
 serde = { version = "1.0", default-features = false, features = [
     "alloc",

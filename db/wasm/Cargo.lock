@@ -679,7 +679,6 @@ name = "ofdb-kv"
 version = "0.1.0"
 dependencies = [
  "automerge",
- "base64",
  "ofdb-btree",
  "ofdb-btree-indexeddb",
  "ofdb-kv-store",
@@ -688,7 +687,6 @@ dependencies = [
  "ofdb-value",
  "postcard",
  "serde",
- "serde_json",
  "uuid",
 ]
 
@@ -846,6 +844,7 @@ version = "0.1.0"
 dependencies = [
  "automerge",
  "autosurgeon",
+ "base64",
  "postcard",
  "serde",
  "serde_json",

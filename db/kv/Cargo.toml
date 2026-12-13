@@ -105,12 +105,10 @@ kv-store = { version = "0.1", path = "../kv-store", package = "ofdb-kv-store", d
 sync = { version = "0.1", path = "../sync", package = "ofdb-sync", default-features = false, features = [
 ], optional = true }
 value = { version = "0.1", path = "../value", package = "ofdb-value", default-features = false, features = [
-    "serde_json",
 ] }
 
 # External dependencies
 automerge = { version = "0.12", default-features = false, optional = true }
-base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 hyper-util = { version = "0.1", default-features = false, features = [
     "tokio",
 ], optional = true }
@@ -121,7 +119,6 @@ serde = { version = "1.0", default-features = false, features = [
     "alloc",
     "derive",
 ], optional = true }
-serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
 tokio = { version = "1.0", default-features = false, features = [
     "time",
 ], optional = true }
@@ -141,6 +138,7 @@ uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Internal test dependencies
+value = { version = "0.1", path = "../value", package = "ofdb-value", default-features = false, features = ["serde_json"] }
 btree-redb = { version = "0.1", path = "../btree-redb", package = "ofdb-btree-redb", default-features = false, features = [
 ] }
 futures = { version = "0.3", default-features = false, features = [

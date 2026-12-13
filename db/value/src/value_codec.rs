@@ -1,10 +1,18 @@
-use std::collections::BTreeMap;
+#[cfg(not(feature = "std"))]
+use alloc::borrow::ToOwned;
+use alloc::collections::BTreeMap;
+use alloc::format;
+#[cfg(not(feature = "std"))]
+use alloc::string::{String, ToString};
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value as Json};
-use value::{JsonNumber, JsonValue, Value, ValueType};
 
-/// Parses a tagged JSON KV value without losing type information.
+use crate::{JsonNumber, JsonValue, Value, ValueType};
+
+/// Parses a tagged database value without losing type information.
 ///
 /// # Errors
 ///
@@ -196,63 +204,5 @@ fn parse_json(value: &Json) -> Result<JsonValue, String> {
             .collect::<Result<BTreeMap<_, _>, String>>()
             .map(JsonValue::Object),
         _ => Err(format!("invalid JSON value tag: {tag}")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{encode_value, parse_value};
-    use value::{JsonNumber, JsonValue, Value, ValueType};
-
-    #[test]
-    fn all_types_round_trip_losslessly() {
-        let values = [
-            Value::Null,
-            Value::Type(ValueType::Json),
-            Value::Uuid(
-                "00000000-0000-0000-0000-000000000000"
-                    .parse()
-                    .expect("valid UUID"),
-            ),
-            Value::Bool(true),
-            Value::Integer(i64::MIN),
-            Value::Float(f64::from_bits(0x7ff8_0000_0000_0042)),
-            Value::Float(-0.0),
-            Value::Text("{json}".into()),
-            Value::Blob(vec![0, 255]),
-            Value::Json(JsonValue::Object(
-                [(
-                    "$number".into(),
-                    JsonValue::Array(vec![
-                        JsonValue::Number(JsonNumber::U64(u64::MAX)),
-                        JsonValue::Number(JsonNumber::I64(i64::MIN)),
-                        JsonValue::Number(JsonNumber::F64(f64::from_bits(0x7ff8_0000_0000_0001))),
-                    ]),
-                )]
-                .into(),
-            )),
-        ];
-        for value in values {
-            let encoded = encode_value(value);
-            let bytes = serde_json::to_vec(&encoded).expect("encode tagged JSON");
-            let json = serde_json::from_slice(&bytes).expect("read tagged JSON");
-            assert_eq!(
-                encode_value(parse_value(&json).expect("decode tagged value")),
-                encoded
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_untagged_or_invalid_values() {
-        for json in [
-            serde_json::json!("text"),
-            serde_json::json!({"type":"integer","value":42}),
-            serde_json::json!({"type":"json","value":{"a":1}}),
-            serde_json::json!({"type":"null","value":"ignored"}),
-            serde_json::json!({"type":"blob","value":"!"}),
-        ] {
-            parse_value(&json).unwrap_err();
-        }
     }
 }

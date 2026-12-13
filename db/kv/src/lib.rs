@@ -65,8 +65,6 @@ mod error_tests;
 pub use kv_server::Server;
 
 pub use value::{JsonNumber, JsonValue, Value, ValueType};
-mod value_codec;
-pub use value_codec::{encode_value, parse_value};
 
 #[cfg(feature = "sync")]
 pub mod history;

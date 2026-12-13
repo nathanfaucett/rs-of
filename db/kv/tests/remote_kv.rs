@@ -211,13 +211,13 @@ async fn remote_client_supports_kv_operations_and_preserves_empty_values() {
             .expect("low-level typed get")
             .expect("typed value exists");
         assert_eq!(
-            ofdb_kv::encode_value(actual),
-            ofdb_kv::encode_value(value.clone())
+            value::encode_value(actual),
+            value::encode_value(value.clone())
         );
     }
     let expected = values
         .into_iter()
-        .map(ofdb_kv::encode_value)
+        .map(value::encode_value)
         .collect::<Vec<_>>();
     for entries in [
         client
@@ -239,7 +239,7 @@ async fn remote_client_supports_kv_operations_and_preserves_empty_values() {
         assert_eq!(
             entries
                 .into_iter()
-                .map(|(_, value)| ofdb_kv::encode_value(value))
+                .map(|(_, value)| value::encode_value(value))
                 .collect::<Vec<_>>(),
             expected
         );

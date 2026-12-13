@@ -121,13 +121,13 @@ async fn remote_client_transaction_commits_and_rolls_back() {
             .expect("get typed remote value")
             .expect("typed value exists");
         assert_eq!(
-            ofdb_kv::encode_value(actual),
-            ofdb_kv::encode_value(value.clone())
+            value::encode_value(actual),
+            value::encode_value(value.clone())
         );
     }
     let expected = values
         .into_iter()
-        .map(ofdb_kv::encode_value)
+        .map(value::encode_value)
         .collect::<Vec<_>>();
     for entries in [
         client.scan("typed:", "typed;").await.expect("typed range"),
@@ -143,7 +143,7 @@ async fn remote_client_transaction_commits_and_rolls_back() {
         assert_eq!(
             entries
                 .into_iter()
-                .map(|(_, value)| ofdb_kv::encode_value(value))
+                .map(|(_, value)| value::encode_value(value))
                 .collect::<Vec<_>>(),
             expected
         );

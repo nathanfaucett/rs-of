@@ -23,6 +23,7 @@ remote = ["ofdb-kv/remote"]
 [dependencies]
 # Internal dependencies
 ofdb-kv = { version = "0.1", package = "ofdb-kv", path = "../kv", default-features = false, features = [] }
+value = { version = "0.1", package = "ofdb-value", path = "../value", default-features = false, features = ["serde_json"] }
 
 # External dependencies
 clap = { version = "4.5", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }

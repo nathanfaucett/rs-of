@@ -28,6 +28,8 @@ Application services must use these facades, not engine- or Redb-specific crates
 
 The SQL and KV models are separate. They share implementation libraries where useful, not one public data interface.
 
+`ofdb-value` owns the lossless tagged JSON codec (`encode_value` and `parse_value`, with the `serde_json` feature). The SQL browser binding and KV CLI use this codec. The SQL CLI shorthand and the KV browser plain JSON interface are separate.
+
 ## Persistence and synchronization
 
 Native builds support in-memory and Redb persistence. Browser builds use IndexedDB through the `wasm` crate and the TypeScript wrappers in `packages/sql` and `packages/kv`.
