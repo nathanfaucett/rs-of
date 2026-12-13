@@ -83,7 +83,7 @@ use tower::ServiceExt;
 
 const DATABASE_STREAM_KIND: u8 = 1;
 const FILESYSTEM_STREAM_KIND: u8 = 2;
-const FILESYSTEM_PROTOCOL_VERSION: u8 = 4;
+const FILESYSTEM_PROTOCOL_VERSION: u8 = 5;
 
 #[derive(Deserialize, Serialize)]
 enum FileSystemFrame {
@@ -102,6 +102,7 @@ enum FileSystemFrame {
         response: FileResponse<EndpointId>,
     },
     MetadataWake,
+    Catalog(file_system::CatalogEntry),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1886,7 +1887,7 @@ impl NativeFileSession {
                     assert_eq!(id, self.2);
                     return response;
                 }
-                FileSystemFrame::MetadataWake => (),
+                FileSystemFrame::MetadataWake | FileSystemFrame::Catalog(_) => (),
                 _ => panic!("unexpected filesystem frame"),
             }
         }
@@ -1928,6 +1929,7 @@ async fn check_native_session_residency(
     resource: FileSystemResource,
     router: &Router,
 ) {
+    let id = file_system::FileSystemId::parse(&resource.filesystem_id).expect("Resource ID");
     let residency_uri = format!("/storage/filesystems/{}/residency", resource.filesystem_id);
     let (mut send, mut receive) = connection.open_bi().await.expect("open filesystem stream");
     send.write_all(&[FILESYSTEM_STREAM_KIND])
@@ -1947,6 +1949,19 @@ async fn check_native_session_residency(
         FileSystemFrame::Hello { .. }
     ));
     let mut session = NativeFileSession(send, receive, 0);
+    send_filesystem_frame(
+        &mut session.0,
+        &FileSystemFrame::Catalog(file_system::CatalogEntry {
+            resource: file_system::FileSystemResource {
+                id,
+                name: Some("renamed filesystem".into()),
+            },
+            deleted: false,
+            revision: 1,
+        }),
+    )
+    .await;
+
     let (directory, _) = session.open("notes").await;
     session.scan_notes(directory.clone()).await;
     let (temporary, _) = session.open("notes").await;
@@ -2013,6 +2028,29 @@ async fn check_native_session_residency(
             FileResponse::Closed
         );
     }
+}
+
+async fn wait_for_filesystem_name(router: &Router, id: &str, name: &str) {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let (status, body) = request(
+                router,
+                "GET",
+                &format!("/storage/filesystems/{id}"),
+                "filesystem-user-one",
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "exact Resource: {body}");
+            assert_eq!(body["id"], id);
+            if body["name"] == name {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("exact owner receives the filesystem name");
 }
 
 #[tokio::test]
@@ -2236,6 +2274,8 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
     .expect("selected filesystem metadata reaches the second Storage runtime");
     assert_eq!(entry.name, "notes");
     assert_eq!(entry.size, 0);
+    wait_for_filesystem_name(&router_two, &filesystem_id, "selected filesystem").await;
+
     let file_entry = storage_socket_request(
         http_two,
         "filesystem-user-one",
@@ -2269,6 +2309,8 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
         &router_one,
     )
     .await;
+    wait_for_filesystem_name(&router_one, &filesystem_id, "renamed filesystem").await;
+    wait_for_filesystem_name(&router_two, &filesystem_id, "renamed filesystem").await;
     drop(selected_connection);
 
     let new_directory = StorageRequest::CreateDir {

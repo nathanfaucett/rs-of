@@ -491,6 +491,57 @@ where
         result
     }
 
+    /// Reads the exact Resource catalog entry for authorized replica exchange.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid namespace or catalog failure.
+    pub async fn catalog_entry<S: StorageNamespace + Sync>(
+        &self,
+        scope: &S,
+        resource_id: FileSystemId,
+    ) -> Result<Option<CatalogEntry>, String> {
+        self.catalog(&storage_namespace_id(scope)?)?
+            .entry(resource_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Merges a live catalog entry for an already registered, selected Resource.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a mismatched identity, unavailable local copy, or catalog failure.
+    pub async fn merge_live_catalog_entry<S: StorageNamespace + Sync>(
+        &self,
+        scope: &S,
+        resource_id: FileSystemId,
+        entry: CatalogEntry,
+    ) -> Result<(), String> {
+        if entry.deleted || entry.resource.id != resource_id {
+            return Err("unexpected filesystem catalog entry".into());
+        }
+        let _resources = self.resources.lock().await;
+        self.require_local_copy(scope, resource_id)?;
+        let catalog = self.catalog(&storage_namespace_id(scope)?)?;
+        let current = catalog
+            .entry(resource_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        if current.is_some_and(|current| {
+            !current.deleted
+                && (entry.revision, &entry.resource.name)
+                    > (current.revision, &current.resource.name)
+        }) {
+            catalog
+                .import_snapshot(&[entry])
+                .await
+                .map_err(|error| error.to_string())?;
+            self.changes.send_replace(());
+        }
+        Ok(())
+    }
+
     /// Registers a selected filesystem Resource without reviving a Tombstone.
     ///
     /// # Errors

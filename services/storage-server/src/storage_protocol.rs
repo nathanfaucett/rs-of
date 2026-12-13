@@ -176,14 +176,70 @@ impl StorageProtocolHandler {
         resource: IrohResourceDescriptor,
         connection: Connection,
     ) -> std::io::Result<()> {
-        let control = self.operation_control(resource, connection, Arc::clone(&file_system));
-        let run = transport.run_sync(&file_system, control.clone());
+        let control = self.operation_control(
+            resource.clone(),
+            connection.clone(),
+            Arc::clone(&file_system),
+        );
+        let catalog = self.run_catalog(&transport, &resource, &connection);
+        let run = transport.clone().run_sync(&file_system, control.clone());
         tokio::pin!(run);
         tokio::select! {
             result = &mut run => result.map_err(std::io::Error::other),
+            result = catalog => {
+                transport.close();
+                control.cancel();
+                let _ = run.await;
+                result
+            },
             () = self.cancellation_token.cancelled() => {
                 control.cancel();
                 run.await.map_err(std::io::Error::other)
+            }
+        }
+    }
+
+    async fn run_catalog(
+        &self,
+        transport: &IrohFileTransport,
+        resource: &IrohResourceDescriptor,
+        connection: &Connection,
+    ) -> std::io::Result<()> {
+        let scope = Namespace {
+            owner_subject: resource.owner_subject.clone(),
+            application_id: resource
+                .application_id
+                .parse()
+                .map_err(std::io::Error::other)?,
+        };
+        let id = FileSystemId::parse(&resource.filesystem_id).map_err(std::io::Error::other)?;
+        let mut changes = self.file_systems.catalog_changes();
+        let mut updates = transport.catalog_updates();
+        let mut sent = None;
+        loop {
+            let entry = self
+                .file_systems
+                .catalog_entry(&scope, id)
+                .await
+                .map_err(std::io::Error::other)?;
+            if entry != sent
+                && let Some(entry) = entry.filter(|entry| !entry.deleted)
+            {
+                self.require_authorized(resource, connection).await?;
+                transport.send_catalog(entry.clone()).await?;
+                sent = Some(entry);
+            }
+            let incoming = updates.borrow_and_update().clone();
+            if let Some(entry) = incoming {
+                self.require_authorized(resource, connection).await?;
+                self.file_systems
+                    .merge_live_catalog_entry(&scope, id, entry)
+                    .await
+                    .map_err(std::io::Error::other)?;
+            }
+            tokio::select! {
+                result = changes.changed() => result.map_err(std::io::Error::other)?,
+                result = updates.changed() => result.map_err(std::io::Error::other)?,
             }
         }
     }

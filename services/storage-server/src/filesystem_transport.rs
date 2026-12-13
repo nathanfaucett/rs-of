@@ -28,14 +28,14 @@ use tokio::{
 };
 
 use file_system::{
-    FileFuture, FileHandle, FileHandleId, FileOperation, FileResponse, FileServiceError,
-    FileSessionService, MAX_FILE_READ_LENGTH, MAX_FILESYSTEM_SYNC_FRAME_SIZE, OpenRequest,
-    OrderedFrames, ScanPage, SessionRequest,
+    CatalogEntry, FileFuture, FileHandle, FileHandleId, FileOperation, FileResponse,
+    FileServiceError, FileSessionService, MAX_FILE_READ_LENGTH, MAX_FILESYSTEM_SYNC_FRAME_SIZE,
+    OpenRequest, OrderedFrames, ScanPage, SessionRequest,
 };
 
 pub const FILESYSTEM_STREAM_KIND: u8 = 2;
 
-const IROH_FILE_PROTOCOL_VERSION: u8 = 4;
+const IROH_FILE_PROTOCOL_VERSION: u8 = 5;
 const METADATA_ENVELOPE_BYTES: usize = 4;
 
 const MAX_PENDING_RESPONSES: usize = 1;
@@ -67,6 +67,7 @@ enum WireMessage<P> {
         response: FileResponse<P>,
     },
     MetadataWake,
+    Catalog(CatalogEntry),
 }
 
 type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
@@ -77,6 +78,7 @@ struct Inner {
     outgoing: StdMutex<Option<mpsc::Sender<Vec<u8>>>>,
     metadata: TokioMutex<mpsc::Receiver<Vec<u8>>>,
     metadata_wake: watch::Sender<()>,
+    catalog: watch::Sender<Option<CatalogEntry>>,
     initiator: bool,
     sessions: StdMutex<Option<broadcast::Sender<SessionRequest<EndpointId>>>>,
     sessions_ready: watch::Sender<bool>,
@@ -224,6 +226,15 @@ impl IrohFileTransport {
                 result
             }
         }
+    }
+
+    pub(crate) fn catalog_updates(&self) -> watch::Receiver<Option<CatalogEntry>> {
+        self.inner.catalog.subscribe()
+    }
+
+    pub(crate) async fn send_catalog(&self, entry: CatalogEntry) -> Result<(), Error> {
+        self.enqueue(WireMessage::<EndpointId>::Catalog(entry))
+            .await
     }
 
     pub fn close(&self) {
@@ -421,6 +432,7 @@ impl IrohFileTransport {
             outgoing: StdMutex::new(Some(outgoing)),
             metadata: TokioMutex::new(metadata),
             metadata_wake: watch::channel(()).0,
+            catalog: watch::channel(None).0,
             initiator: expect_hello.is_some(),
             sessions: StdMutex::new(Some(sessions)),
             sessions_ready: watch::channel(false).0,
@@ -759,6 +771,9 @@ async fn read_loop(
         }
         match message {
             WireMessage::Hello { .. } => break,
+            WireMessage::Catalog(entry) => {
+                inner.catalog.send_replace(Some(entry));
+            }
             WireMessage::Metadata(frame) => {
                 tokio::select! {
                     () = closed(&inner) => break,

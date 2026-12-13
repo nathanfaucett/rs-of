@@ -242,6 +242,20 @@ impl FileSystemCatalog {
             .collect())
     }
 
+    /// Reads one catalog record, including a deletion tombstone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for storage or decoding failure.
+    pub async fn entry(&self, id: FileSystemId) -> Result<Option<CatalogEntry>, Error> {
+        self.client
+            .get(&id.key())
+            .await
+            .map_err(metadata_error)?
+            .map(decode_value)
+            .transpose()
+    }
+
     /// Renames a live Resource without changing its identity.
     ///
     /// # Errors
