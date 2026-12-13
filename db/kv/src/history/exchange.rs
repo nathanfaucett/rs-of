@@ -9,13 +9,20 @@ use core::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-use btree::{BTree, BTreeResult};
-use kv_store::{ChangeApply, KvInvalidation, KvStore, NativeChange, decode_document_id};
+use btree::{BTree, BTreeResult, BTreeTransaction};
+use kv_store::{
+    ChangeApply, KvInvalidation, KvStore, KvTransaction, NativeChange, decode_document_id,
+};
+
+use value::Value;
 
 use super::{
     Config, Error, KvChange, KvChanges, KvInventory, KvSnapshot, Message, SyncRole, SyncTransport,
     decode_frame, encode_frame, protocol::VERSION,
 };
+
+/// Validates a logical key and its reconciled value (`None` for deletion).
+pub type CandidateValidator<'a> = dyn Fn(&str, Option<Value>) -> Result<(), String> + Sync + 'a;
 
 /// Synchronizes history without a pre-apply check.
 ///
@@ -81,7 +88,30 @@ pub async fn synchronize_selected_checked<B, T, Q, U>(
     transport: &mut T,
     role: SyncRole,
     config: Config,
+    check: Q,
+) -> Result<(), Error<T::Error>>
+where
+    B: BTree<Vec<u8>, Vec<u8>>,
+    T: SyncTransport,
+    Q: FnMut() -> U,
+    U: Future<Output = Result<(), String>>,
+{
+    synchronize_selected_validated(store, invalidations, transport, role, config, check, None).await
+}
+
+/// Runs the selected checked exchange with optional validation inside the apply transaction.
+///
+/// # Errors
+///
+/// Returns an error for transport, protocol, validation, pre-apply, or history failure.
+pub async fn synchronize_selected_validated<B, T, Q, U>(
+    store: &KvStore<B>,
+    invalidations: &[KvInvalidation],
+    transport: &mut T,
+    role: SyncRole,
+    config: Config,
     mut check: Q,
+    validate: Option<&CandidateValidator<'_>>,
 ) -> Result<(), Error<T::Error>>
 where
     B: BTree<Vec<u8>, Vec<u8>>,
@@ -132,14 +162,14 @@ where
     match role {
         SyncRole::Initiator => {
             send_direction(store, transport, keys.as_deref(), config).await?;
-            receive_direction(store, transport, config, &mut check).await?;
+            receive_direction(store, transport, config, &mut check, validate).await?;
             send(transport, Message::Finished, config).await?;
             if receive(transport, config).await? != Message::Finished {
                 return Err(Error::UnexpectedMessage);
             }
         }
         SyncRole::Responder => {
-            receive_direction(store, transport, config, &mut check).await?;
+            receive_direction(store, transport, config, &mut check, validate).await?;
             send_direction(store, transport, keys.as_deref(), config).await?;
             if receive(transport, config).await? != Message::Finished {
                 return Err(Error::UnexpectedMessage);
@@ -409,6 +439,7 @@ async fn receive_direction<B, T, Q, U>(
     transport: &mut T,
     config: Config,
     check: &mut Q,
+    validate: Option<&CandidateValidator<'_>>,
 ) -> Result<(), Error<T::Error>>
 where
     B: BTree<Vec<u8>, Vec<u8>>,
@@ -472,7 +503,7 @@ where
             }
             message = Message::Snapshots(take(&mut snapshots).into_values().collect());
         }
-        let applied = match apply_batch(store, &message, &recovery, check).await {
+        let applied = match apply_batch(store, &message, &recovery, check, validate).await {
             Ok(applied) => applied,
             Err(error) => {
                 let mut notification = pin!(send(transport, Message::Abort, config));
@@ -506,6 +537,7 @@ async fn apply_batch<B: BTree<Vec<u8>, Vec<u8>>, Q, U, E>(
     message: &Message,
     recovery: &[KvChanges],
     check: &mut Q,
+    validate: Option<&CandidateValidator<'_>>,
 ) -> Result<bool, Error<E>>
 where
     Q: FnMut() -> U,
@@ -564,6 +596,12 @@ where
     .await;
     match result {
         Ok(true) => {
+            if let Some(validate) = validate
+                && let Err(error) = validate_candidates(&tx, message, validate).await
+            {
+                tx.rollback().await.map_err(storage_error)?;
+                return Err(error);
+            }
             if let Err(reason) = check().await {
                 tx.rollback().await.map_err(storage_error)?;
                 return Err(Error::PreApply(reason));
@@ -581,6 +619,24 @@ where
         }
     }
 }
+async fn validate_candidates<T: BTreeTransaction<Vec<u8>, Vec<u8>>, E>(
+    tx: &KvTransaction<T>,
+    message: &Message,
+    validate: &CandidateValidator<'_>,
+) -> Result<(), Error<E>> {
+    let ids = match message {
+        Message::Snapshots(items) => items.iter().map(|item| &item.key.id).collect::<Vec<_>>(),
+        Message::Changes(items) => items.iter().map(|item| &item.id).collect(),
+        _ => unreachable!("only data batches reach validation"),
+    };
+    for id in ids {
+        let (key, _) = decode_document_id(id).map_err(storage_error)?;
+        let value = tx.candidate(&key).await.map_err(storage_error)?;
+        validate(&key, value).map_err(Error::Storage)?;
+    }
+    Ok(())
+}
+
 async fn send<T: SyncTransport>(
     transport: &mut T,
     message: Message,

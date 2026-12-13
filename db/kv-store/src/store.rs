@@ -162,6 +162,19 @@ where
         Ok(state.value)
     }
 
+    /// Returns the resulting live value without applying expiry, for owner validation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for storage or document decoding failure.
+    pub async fn candidate(&self, key: &str) -> BTreeResult<Option<Value>> {
+        let Some((_, document)) = self.latest(key).await? else {
+            return Ok(None);
+        };
+        let state = read_document(&document)?;
+        Ok(if state.tombstone { None } else { state.value })
+    }
+
     /// Scans a key range for visible values.
     ///
     /// # Errors

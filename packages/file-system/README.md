@@ -16,7 +16,7 @@ revision, residency, and lifecycle operations. The package also exports the
 ```ts
 import { FileSystem } from "@ofsdk/file-system";
 
-const fileSystem = await FileSystem.open("example");
+const fileSystem = await FileSystem.openLocal("example");
 await fileSystem.createDir("/documents");
 await fileSystem.write(
   "/documents/hello.txt",
@@ -30,9 +30,11 @@ fileSystem.close();
 
 ## Browser peer synchronization
 
-Open the selected local file system with a stable, distinct `{ peerId }` for each
-peer. Use the same ID when this peer is addressed by the remote file system. For
-an approved SDK connection, use its endpoint public key. The app chooses the
+Use `FileSystem.open(root, { peerId })` with a stable, distinct Ed25519 public
+key in lowercase hex. Use the same ID when the remote File System addresses
+this peer. For an approved SDK connection, use its endpoint public key.
+`FileSystem.openLocal(root)` does not permit synchronization. Use a separate
+root for local-only data; placeholder provider IDs are not valid for sync. The app chooses the
 local root, peer, and connection scopes. A `PeerConnection` satisfies
 `FileSystemFrameTransport`; its required `canApply` check also guards local publication. An omitted callback rejects before transport use. Supply `() => true` only for an explicit liveness-only decision.
 

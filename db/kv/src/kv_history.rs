@@ -1,7 +1,9 @@
 use super::{Database, Storage};
 use crate::history::{self, Config, Error, KvSnapshot, SyncRole, SyncTransport};
 use btree::BTree;
-use kv_store::KvStore;
+use kv_store::{KvInvalidation, KvStore};
+
+use crate::history::CandidateValidator;
 
 impl Database {
     /// Exchanges native history with a checked transport.
@@ -22,14 +24,55 @@ impl Database {
         Q: FnMut() -> U + platform::MaybeSend,
         U: Future<Output = Result<(), String>> + platform::MaybeSend,
     {
+        self.exchange_history_validated(transport, role, config, check, None)
+            .await
+    }
+
+    /// Exchanges history and optionally validates each touched candidate before admission and commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for transport, protocol, candidate validation, pre-apply, or history failure.
+    pub async fn exchange_history_validated<T, Q, U>(
+        &self,
+        transport: &mut T,
+        role: SyncRole,
+        config: Config,
+        check: Q,
+        validate: Option<&CandidateValidator<'_>>,
+    ) -> Result<(), Error<T::Error>>
+    where
+        T: SyncTransport + platform::MaybeSend,
+        T::Error: platform::MaybeSend,
+        Q: FnMut() -> U + platform::MaybeSend,
+        U: Future<Output = Result<(), String>> + platform::MaybeSend,
+    {
         match &self.storage {
             #[cfg(feature = "in-memory")]
             Storage::Memory(store) => {
-                history::synchronize_checked(store, transport, role, config, check).await
+                history::synchronize_selected_validated(
+                    store,
+                    &[KvInvalidation::All],
+                    transport,
+                    role,
+                    config,
+                    check,
+                    validate,
+                )
+                .await
             }
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             Storage::IndexedDb(store) => {
-                history::synchronize_checked(store, transport, role, config, check).await
+                history::synchronize_selected_validated(
+                    store,
+                    &[KvInvalidation::All],
+                    transport,
+                    role,
+                    config,
+                    check,
+                    validate,
+                )
+                .await
             }
             #[cfg(feature = "redb")]
             Storage::Redb(resource) => resource
@@ -38,7 +81,16 @@ impl Database {
                         .read()
                         .await
                         .map_err(|error| Error::PreApply(error.to_string()))?;
-                    history::synchronize_checked(&*store, transport, role, config, check).await
+                    history::synchronize_selected_validated(
+                        &*store,
+                        &[KvInvalidation::All],
+                        transport,
+                        role,
+                        config,
+                        check,
+                        validate,
+                    )
+                    .await
                 })
                 .await
                 .map_err(|error| Error::PreApply(error.to_string()))?,

@@ -12,7 +12,8 @@ export type { FileSystemFrameTransport };
 interface WasmModule {
   default(): Promise<void>;
   FileSystemHandle: {
-    open(root: string, nodeId?: string): Promise<WasmFileSystemHandle>;
+    open(root: string, nodeId: string): Promise<WasmFileSystemHandle>;
+    open_local(root: string): Promise<WasmFileSystemHandle>;
   };
 }
 
@@ -56,7 +57,11 @@ interface WasmFileSystemHandle {
   delete(path: string): Promise<void>;
   rename(from: string, to: string): Promise<void>;
   revision(path: string): Promise<string>;
-  exchange_metadata(peer: string, frames: FileSystemFrameTransport, initiator: boolean): Promise<void>;
+  exchange_metadata(
+    peer: string,
+    frames: FileSystemFrameTransport,
+    initiator: boolean
+  ): Promise<void>;
   fetch_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
   fetch_file_from(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
   serve_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
@@ -100,13 +105,23 @@ export class FileSystem {
    * outgoing page; retry that case for a few seconds before failing. Any other
    * error, or a genuinely held lock, fails immediately.
    */
-  static open(root = "default", options?: { peerId: string }): Promise<FileSystem> {
-    const pending = openPromises.get(root);
+  static open(root: string, { peerId }: { peerId: string }): Promise<FileSystem> {
+    if (typeof peerId !== "string") throw new TypeError("peer ID is required");
+    return FileSystem.openOnce(root, peerId);
+  }
+
+  static openLocal(root = "default"): Promise<FileSystem> {
+    return FileSystem.openOnce(root);
+  }
+
+  private static openOnce(root: string, peerId?: string): Promise<FileSystem> {
+    const key = JSON.stringify([root, peerId]);
+    const pending = openPromises.get(key);
     if (pending) return pending;
-    const promise = FileSystem.openRoot(root, options?.peerId);
-    openPromises.set(root, promise);
+    const promise = FileSystem.openRoot(root, peerId);
+    openPromises.set(key, promise);
     return promise.finally(() => {
-      openPromises.delete(root);
+      openPromises.delete(key);
     });
   }
 
@@ -115,7 +130,9 @@ export class FileSystem {
     const maxAttempts = 20;
     for (let attempt = 1; ; attempt++) {
       try {
-        const handle = await FileSystemHandle.open(root, peerId);
+        const handle = await (peerId === undefined
+          ? FileSystemHandle.open_local(root)
+          : FileSystemHandle.open(root, peerId));
         await handle.set_residency("", "full");
         return new FileSystem(handle, root);
       } catch (error) {

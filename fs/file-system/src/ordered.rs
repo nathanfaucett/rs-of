@@ -6,7 +6,10 @@
     )
 )]
 
-use core::fmt::{Debug, Display};
+use core::{
+    convert::identity,
+    fmt::{Debug, Display},
+};
 
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc};
@@ -17,7 +20,8 @@ use ofdb_platform::{MaybeSend, MaybeSync};
 use crate::{
     Entry, Error, FileFuture, FileHandle, FileHandleId, FileMeta, FileOperation, FileResponse,
     FileServiceError, FileSessionService, FileSystem, OpenRequest, OperationControl,
-    RemoteOperation, ScanPage, SessionRequest, managed_copy::ManagedCopy,
+    RemoteOperation, ScanPage, SessionRequest, file_system::parse_metadata,
+    managed_copy::ManagedCopy, path::file,
 };
 
 // Leave room for the response fields within the ordered transport's frame limit.
@@ -271,16 +275,30 @@ where
         frames: frames.clone(),
         control: &control,
     };
+    let valid_provider = fs.valid_provider;
+    let validate = |path: &str, candidate| {
+        file(path).map_err(|error| format!("{path}: {error}"))?;
+        if let Some(value) = candidate {
+            parse_metadata(path, value, valid_provider).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    };
     access
         .database()
-        .exchange_history(&mut transport, role, config, || async {
-            fs.owner
-                .wait(control.admit(peer.clone(), RemoteOperation::ImportSnapshots))
-                .await
-                .and_then(core::convert::identity)
-                .and_then(|()| frames.check())
-                .map_err(|error| error.to_string())
-        })
+        .exchange_history_validated(
+            &mut transport,
+            role,
+            config,
+            || async {
+                fs.owner
+                    .wait(control.admit(peer.clone(), RemoteOperation::ImportSnapshots))
+                    .await
+                    .and_then(identity)
+                    .and_then(|()| frames.check())
+                    .map_err(|error| error.to_string())
+            },
+            Some(&validate),
+        )
         .await
         .map_err(|error| match error {
             SyncError::Transport(error) => error,

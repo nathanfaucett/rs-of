@@ -38,12 +38,15 @@ pub struct Entry<PeerId = Uuid> {
     pub meta: FileMeta<PeerId>,
 }
 
+type ScannedMetadata<PeerId> = Vec<(String, Result<FileMeta<PeerId>, Error>)>;
+
 pub struct FileSystem<PeerId = Uuid>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + 'static,
 {
     pub(crate) owner: Arc<ManagedCopy>,
     node_id: PeerId,
+    pub(crate) valid_provider: Option<fn(&PeerId) -> bool>,
     residency: Arc<Mutex<ResidencyRules>>,
     pub(crate) changes: broadcast::Sender<()>,
     #[cfg(test)]
@@ -71,6 +74,7 @@ where
         Self {
             owner: Arc::clone(&self.owner),
             node_id: self.node_id.clone(),
+            valid_provider: self.valid_provider,
             residency: Arc::clone(&self.residency),
             changes: self.changes.clone(),
             #[cfg(test)]
@@ -149,6 +153,7 @@ where
         Self {
             owner,
             node_id,
+            valid_provider: None,
             residency: Arc::new(Mutex::new(ResidencyRules::default())),
             changes,
             #[cfg(test)]
@@ -740,7 +745,7 @@ where
             format!("{path}/")
         };
         let mut entries = self
-            .all_metadata()
+            .scan_metadata()
             .await?
             .into_iter()
             .filter(|(entry_path, _)| {
@@ -748,6 +753,7 @@ where
                     .strip_prefix(&prefix)
                     .is_some_and(|rest| !rest.contains('/'))
             })
+            .filter_map(|(path, meta)| meta.ok().map(|meta| (path, meta)))
             .map(|(path, meta)| Entry { path, meta })
             .collect::<Vec<_>>();
         entries.sort_by(|left, right| left.path.cmp(&right.path));
@@ -792,8 +798,9 @@ where
         let mut moves = vec![(from.to_owned(), to.to_owned(), entry.meta)];
         if moves[0].2.kind == FileKind::Directory {
             let prefix = format!("{from}/");
-            for (path, meta) in self.all_metadata().await? {
+            for (path, meta) in self.scan_metadata().await? {
                 if path.starts_with(&prefix) {
+                    let meta = meta?;
                     moves.push((path.clone(), format!("{to}{}", &path[from.len()..]), meta));
                 }
             }
@@ -855,9 +862,16 @@ where
     }
 
     async fn verify_content(&self, path: &str) -> Result<(), Error> {
-        for (entry_path, meta) in self.all_metadata().await? {
-            if within(path, &entry_path)
-                && meta.kind == FileKind::File
+        for (entry_path, meta) in self.scan_metadata().await? {
+            if !within(path, &entry_path) {
+                continue;
+            }
+            let meta = match meta {
+                Ok(meta) => meta,
+                Err(_) if path.is_empty() => continue,
+                Err(error) => return Err(error),
+            };
+            if meta.kind == FileKind::File
                 && !self
                     .content_store()
                     .has(meta.file_id, meta.revision)
@@ -870,7 +884,16 @@ where
     }
 
     async fn evict_unreferenced(&self, path: &str) -> Result<(), Error> {
-        let entries = self.all_metadata().await?;
+        let entries = self
+            .scan_metadata()
+            .await?
+            .into_iter()
+            .filter_map(|(entry_path, meta)| match meta {
+                Ok(meta) => Some(Ok((entry_path, meta))),
+                Err(error) if !path.is_empty() && within(path, &entry_path) => Some(Err(error)),
+                Err(_) => None,
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         for (entry_path, meta) in &entries {
             if within(path, entry_path) && meta.kind == FileKind::File {
                 let file_id = meta.file_id;
@@ -1040,11 +1063,9 @@ where
     }
 
     async fn has_revision(&self, file_id: Uuid, revision: Uuid) -> Result<bool, Error> {
-        Ok(self
-            .all_metadata()
-            .await?
-            .into_iter()
-            .any(|(_, meta)| meta.revision == revision && meta.file_id == file_id))
+        Ok(self.scan_metadata().await?.into_iter().any(|(_, meta)| {
+            meta.is_ok_and(|meta| meta.revision == revision && meta.file_id == file_id)
+        }))
     }
 
     pub(crate) async fn get(&self, path: &str) -> Result<Option<FileMeta<PeerId>>, Error> {
@@ -1052,22 +1073,22 @@ where
             .get(path)
             .await
             .map_err(metadata_error)?
-            .map(|value| serde_json::from_value(decode_metadata(value)?).map_err(metadata_error))
+            .map(|value| parse_metadata(path, value, self.valid_provider))
             .transpose()
     }
 
-    async fn all_metadata(&self) -> Result<Vec<(String, FileMeta<PeerId>)>, Error> {
-        self.metadata()
+    async fn scan_metadata(&self) -> Result<ScannedMetadata<PeerId>, Error> {
+        Ok(self
+            .metadata()
             .scan_all()
             .await
             .map_err(metadata_error)?
             .into_iter()
             .map(|(path, value)| {
-                serde_json::from_value(decode_metadata(value)?)
-                    .map(|meta| (path, meta))
-                    .map_err(metadata_error)
+                let meta = parse_metadata(&path, value, self.valid_provider);
+                (path, meta)
             })
-            .collect()
+            .collect())
     }
 
     async fn put(&self, path: &str, meta: FileMeta<PeerId>) -> Result<(), Error> {
@@ -1095,11 +1116,42 @@ where
         .map_err(metadata_error)
 }
 
-fn decode_metadata(value: Value) -> Result<serde_json::Value, Error> {
+fn decode_metadata<T: DeserializeOwned>(value: Value) -> Result<T, Error> {
     match value {
         Value::Blob(bytes) => serde_json::from_slice(&bytes).map_err(metadata_error),
         _ => Err(metadata_error("metadata value is not Blob JSON")),
     }
+}
+
+/// Decodes and checks a File Entry using the Replica peer type.
+///
+/// # Errors
+///
+/// Returns a path-specific metadata error for an invalid entry.
+pub fn parse_metadata<PeerId: Ord + DeserializeOwned>(
+    path: &str,
+    value: Value,
+    valid_provider: Option<fn(&PeerId) -> bool>,
+) -> Result<FileMeta<PeerId>, Error> {
+    let parse = || {
+        file(path)?;
+        let meta: FileMeta<PeerId> = decode_metadata(value)?;
+        if meta.file_id.is_nil() || meta.revision.is_nil() {
+            return Err(metadata_error(
+                "missing File Entry identity or Content Revision",
+            ));
+        }
+        if meta.mode & !0o7777 != 0 {
+            return Err(metadata_error("invalid mode"));
+        }
+        if meta.providers.is_empty()
+            || valid_provider.is_some_and(|valid| !meta.providers.iter().all(valid))
+        {
+            return Err(metadata_error("invalid provider identity"));
+        }
+        Ok(meta)
+    };
+    parse().map_err(|error| metadata_error(format_args!("{path}: {error}")))
 }
 
 fn metadata_error(error: impl Display) -> Error {
@@ -1116,10 +1168,14 @@ mod tests {
         let expected = serde_json::to_value(&meta).expect("metadata JSON");
         let encoded = metadata_value(&meta).expect("encode metadata");
         assert!(matches!(encoded, Value::Blob(_)));
-        assert_eq!(decode_metadata(encoded).expect("decode blob"), expected);
+        assert_eq!(
+            decode_metadata::<serde_json::Value>(encoded).expect("decode blob"),
+            expected
+        );
 
         let alternate = Value::Json(ofdb_kv::JsonValue::from(expected));
-        let error = decode_metadata(alternate).expect_err("alternate JSON must be rejected");
+        let error = decode_metadata::<serde_json::Value>(alternate)
+            .expect_err("alternate JSON must be rejected");
         assert!(matches!(error, Error::Metadata(_)));
     }
 }

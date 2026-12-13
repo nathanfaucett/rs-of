@@ -16,8 +16,8 @@ use axum::{
     http::{Request, StatusCode},
 };
 use file_system::{
-    Error, FileSystem, OperationControl, OrderedFrames, Residency, exchange_ordered_metadata,
-    fetch_ordered_file, serve_ordered_file,
+    Error, FileSystem, FileSystemId, OperationControl, OrderedFrames, Residency,
+    exchange_ordered_metadata, fetch_ordered_file, serve_ordered_file,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use iroh::{EndpointId, SecretKey};
@@ -34,9 +34,10 @@ use of_model::{
     id::Id,
     idp::contract::introspection_response::IntrospectionResponse,
 };
+use ofdb_kv::{SyncConfig, SyncRole};
 use serde_json::Value;
 use storage_server::{IdpClient, IdpIntrospectionError, RouterState, resource_router};
-use storage_service::scoped_file_system::ScopedFileSystemRuntime;
+use storage_service::{StorageNamespace, scoped_file_system::ScopedFileSystemRuntime};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::Mutex,
@@ -49,11 +50,25 @@ use tokio_tungstenite::{
 };
 use tower::ServiceExt;
 
+struct Owner(Id);
+
+impl StorageNamespace for Owner {
+    fn user_sub(&self) -> &'static str {
+        "owner"
+    }
+
+    fn application_id(&self) -> Id {
+        self.0
+    }
+}
+
 struct Fixture {
     router: Router,
     root: PathBuf,
     endpoint: EndpointId,
     owner_allowed: Arc<AtomicBool>,
+    file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
+    application: Id,
 }
 
 impl Fixture {
@@ -146,13 +161,26 @@ impl Fixture {
         });
         let state =
             RouterState::new("https://storage.example", endpoint.to_string()).with_idp_client(idp);
-        let router = resource_router(state, None, Some(Arc::new(file_systems)));
+        let file_systems = Arc::new(file_systems);
+        let router = resource_router(state, None, Some(Arc::clone(&file_systems)));
         Self {
             router,
             root,
             endpoint,
             owner_allowed,
+            file_systems,
+            application,
         }
+    }
+
+    async fn native_replica(&self, id: &str) -> Arc<FileSystem<EndpointId>> {
+        self.file_systems
+            .open_resource(
+                &Owner(self.application),
+                FileSystemId::parse(id).expect("resource ID"),
+            )
+            .await
+            .expect("open native Replica")
     }
 
     async fn ensure_pictures(&self) -> String {
@@ -353,8 +381,15 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
     let source = full_replica(fixture.root.join("source")).await;
     let path = "pictures/photo.bin";
     let bytes = b"Offline picture contents".repeat(4096);
-    source.write(path, &bytes).await.expect("source write");
+    let written = source.write(path, &bytes).await.expect("source write");
     exchange_metadata(&source, &url, &peer).await;
+    let native = fixture.native_replica(&id).await;
+    let entry = native.entry(path).await.expect("native metadata");
+    assert_eq!(entry.meta.revision, written.meta.revision);
+    assert_eq!(
+        native.list("pictures").await.expect("native listing"),
+        [entry]
+    );
 
     let upload_url = format!("{url}&mode=upload&path={path}");
     let upload = ClientFrames::connect(&upload_url).await;
@@ -367,6 +402,10 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
             .await
             .expect("server upload acknowledgement"),
         [0]
+    );
+    assert_eq!(
+        native.read(path).await.expect("native uploaded content"),
+        bytes
     );
     drop(source);
 
@@ -433,5 +472,50 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
             .expect("denial deadline"),
         None | Some(Err(_))
     ));
+    server.abort();
+}
+
+#[tokio::test]
+async fn storage_rejects_metadata_with_invalid_provider_identity() {
+    let fixture = Fixture::new();
+    let id = fixture.ensure_pictures().await;
+    let native = fixture.native_replica(&id).await;
+    let (base, server) = fixture.websocket_server().await;
+    let url = format!("{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata");
+    for (index, invalid) in ["local", "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="]
+        .into_iter()
+        .enumerate()
+    {
+        let source = FileSystem::open(
+            fixture.root.join(format!("invalid-{index}")),
+            invalid.to_owned(),
+        )
+        .await
+        .expect("source");
+        source
+            .set_residency("", Residency::Full)
+            .await
+            .expect("full");
+        source
+            .write("bad", b"bad provider")
+            .await
+            .expect("author invalid fixture");
+        let frames = ClientFrames::connect(&url).await;
+        let result = timeout(
+            Duration::from_secs(10),
+            Box::pin(exchange_ordered_metadata(
+                &source,
+                fixture.endpoint.to_string(),
+                frames,
+                allow_all(),
+                SyncRole::Initiator,
+                SyncConfig::default(),
+            )),
+        )
+        .await
+        .expect("server rejects promptly");
+        assert!(result.is_err());
+        assert!(matches!(native.entry("bad").await, Err(Error::NotFound)));
+    }
     server.abort();
 }

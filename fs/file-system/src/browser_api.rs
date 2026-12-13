@@ -64,19 +64,43 @@ impl FileSystemHandle {
             .cloned()
             .ok_or_else(|| JsError::new("filesystem is closed").into())
     }
+
+    async fn open_root(
+        root: String,
+        node_id: String,
+        valid_provider: Option<fn(&String) -> bool>,
+    ) -> Result<Self, JsValue> {
+        let mut file_system = FileSystem::open_browser(root, node_id)
+            .await
+            .map_err(error_value)?;
+        file_system.valid_provider = valid_provider;
+        Ok(Self {
+            inner: RefCell::new(Some(file_system)),
+        })
+    }
+
+    fn sync_handle(&self) -> Result<FileSystem<String>, JsValue> {
+        let fs = self.borrowed()?;
+        if fs.valid_provider.is_none() {
+            return Err(JsError::new("local-only filesystem cannot synchronize").into());
+        }
+        Ok(fs)
+    }
 }
 
 #[wasm_bindgen]
 impl FileSystemHandle {
-    /// Opens a browser File System rooted at `root` for one peer.
-    pub async fn open(root: String, node_id: Option<String>) -> Result<FileSystemHandle, JsValue> {
-        let node_id = node_id.unwrap_or_else(|| "local".to_owned());
-        let file_system = FileSystem::open_browser(root, node_id)
-            .await
-            .map_err(error_value)?;
-        Ok(Self {
-            inner: RefCell::new(Some(file_system)),
-        })
+    /// Opens a synchronizing browser File System with a lowercase hex Ed25519 public key.
+    pub async fn open(root: String, node_id: String) -> Result<FileSystemHandle, JsValue> {
+        if !valid_peer(&node_id) {
+            return Err(JsError::new("peer ID must be a lowercase hex Ed25519 public key").into());
+        }
+        Self::open_root(root, node_id, Some(valid_peer)).await
+    }
+
+    /// Opens a browser File System that cannot synchronize.
+    pub async fn open_local(root: String) -> Result<FileSystemHandle, JsValue> {
+        Self::open_root(root, "local".to_owned(), None).await
     }
 
     pub async fn residency(&self, path: String) -> Result<String, JsValue> {
@@ -286,7 +310,7 @@ impl FileSystemHandle {
             ofdb_kv::SyncRole::Responder
         };
         exchange_ordered_metadata(
-            &self.borrowed()?,
+            &self.sync_handle()?,
             peer,
             frames,
             control,
@@ -313,7 +337,7 @@ impl FileSystemHandle {
         frames: FrameTransport,
     ) -> Result<(), JsValue> {
         let control = frames.control();
-        fetch_ordered_file_from_provider(&self.borrowed()?, &path, peer, frames, control)
+        fetch_ordered_file_from_provider(&self.sync_handle()?, &path, peer, frames, control)
             .await
             .map_err(error_value)
     }
@@ -334,7 +358,7 @@ impl FileSystemHandle {
         frames: FrameTransport,
     ) -> Result<(), JsValue> {
         let control = frames.control();
-        fetch_ordered_file(&self.borrowed()?, &path, peer, frames, control)
+        fetch_ordered_file(&self.sync_handle()?, &path, peer, frames, control)
             .await
             .map_err(error_value)
     }
@@ -355,7 +379,7 @@ impl FileSystemHandle {
         frames: FrameTransport,
     ) -> Result<(), JsValue> {
         let control = frames.control();
-        serve_ordered_file(&self.borrowed()?, &path, peer, frames, control)
+        serve_ordered_file(&self.sync_handle()?, &path, peer, frames, control)
             .await
             .map_err(error_value)
     }
@@ -364,6 +388,15 @@ impl FileSystemHandle {
     pub fn close(&self) {
         self.inner.borrow_mut().take();
     }
+}
+
+#[allow(
+    clippy::ptr_arg,
+    reason = "provider validator takes the stored peer type"
+)]
+fn valid_peer(peer: &String) -> bool {
+    peer.parse::<iroh_base::PublicKey>()
+        .is_ok_and(|key| key.to_string() == *peer && !key.as_verifying_key().is_weak())
 }
 
 fn parse_uuid(value: &str) -> Result<Uuid, JsValue> {

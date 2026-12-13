@@ -5,7 +5,7 @@ test("local file mutations survive offline reopen without a login", async ({ pag
   await page.goto("/packages/file-system/README.md");
   await page.evaluate(async () => {
     const { FileSystem } = await import("/packages/file-system/esm/index.js");
-    window.openFiles = () => FileSystem.open("offline-crud");
+    window.openFiles = () => FileSystem.openLocal("offline-crud");
     (await window.openFiles()).close();
   });
   await context.setOffline(true);

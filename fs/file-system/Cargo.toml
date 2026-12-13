@@ -17,6 +17,7 @@ name = "file_system"
 [features]
 default = []
 browser = [
+    "dep:iroh-base",
     "dep:js-sys",
     "dep:serde-wasm-bindgen",
     "dep:wasm-bindgen",
@@ -78,6 +79,7 @@ uuid = { version = "1.29", default-features = false, features = [
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 # Browser capabilities
+iroh-base = { version = "1.4", default-features = false, features = ["key"], optional = true }
 js-sys = { version = "0.3", default-features = false, features = [
     "std",
 ], optional = true }

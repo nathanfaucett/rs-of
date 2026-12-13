@@ -7,3 +7,5 @@ pub use protocol::{
 };
 #[cfg(test)]
 mod session_tests;
+
+pub use exchange::{CandidateValidator, synchronize_selected_validated};

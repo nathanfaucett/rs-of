@@ -1965,6 +1965,7 @@ dependencies = [
  "futures",
  "futures-core",
  "futures-util",
+ "iroh-base",
  "js-sys",
  "ofdb-kv",
  "ofdb-platform",

@@ -3,6 +3,7 @@ mod common;
 use common::allow_all;
 use std::{
     env, fmt, fs,
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -10,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use ofdb_kv::{Database, SyncConfig, SyncRole, Value};
 use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
 use tokio::{
     sync::{Mutex, mpsc},
@@ -327,10 +329,7 @@ async fn exchange_bounded(
     target: &FileSystem<String>,
     target_control: OperationControl<String>,
 ) -> Result<(usize, usize), Error> {
-    use ofdb_kv::{
-        SyncRole,
-        history::{Message, decode_frame},
-    };
+    use ofdb_kv::history::{Message, decode_frame};
 
     let (left, right) = MemoryFrames::pair();
     let left_sent = left.sent.clone();
@@ -563,4 +562,190 @@ async fn metadata_export_policy_and_cancellation_fence_outbound_frames() {
     assert!(matches!(right.receive().await, Err(Error::Offline)));
     drop(source);
     fs::remove_dir_all(root).expect("remove test replica");
+}
+
+async fn corrupt_metadata(root: &Path, path: &str) {
+    let db = Database::open_with_table(root.join("metadata.redb"), "metadata")
+        .expect("open fixture metadata");
+    db.client()
+        .set(path, Value::Blob(b"{}".to_vec()), None)
+        .await
+        .expect("seed malformed metadata");
+}
+
+#[tokio::test]
+async fn malformed_snapshot_rolls_back_the_batch() {
+    let root = env::temp_dir().join(format!("offs-invalid-{}", Uuid::now_v7()));
+    let source_root = root.join("source");
+    let source = FileSystem::open(&source_root, SOURCE.to_owned())
+        .await
+        .expect("source");
+    source
+        .set_residency("", Residency::Full)
+        .await
+        .expect("full");
+    source.write("a-valid", b"valid").await.expect("write");
+    drop(source);
+    corrupt_metadata(&source_root, "z-invalid").await;
+    let source = FileSystem::open(&source_root, SOURCE.to_owned())
+        .await
+        .expect("reopen");
+    let native = FileSystem::open(root.join("native"), NATIVE.to_owned())
+        .await
+        .expect("native");
+    assert_invalid_exchange(&source, &native).await;
+    assert!(matches!(
+        native.entry("a-valid").await,
+        Err(Error::NotFound)
+    ));
+    drop((source, native));
+    fs::remove_dir_all(root).expect("remove fixture");
+}
+
+async fn assert_invalid_exchange(source: &FileSystem<String>, native: &FileSystem<String>) {
+    let (left, right) = MemoryFrames::pair();
+    let sender = Box::pin(exchange_ordered_metadata(
+        source,
+        NATIVE.to_owned(),
+        left,
+        allow_all(),
+        SyncRole::Initiator,
+        SyncConfig::default(),
+    ));
+    let receiver = Box::pin(exchange_ordered_metadata(
+        native,
+        SOURCE.to_owned(),
+        right,
+        allow_all(),
+        SyncRole::Responder,
+        SyncConfig::default(),
+    ));
+    let (_, result) = timeout(Duration::from_secs(10), async {
+        tokio::join!(sender, receiver)
+    })
+    .await
+    .expect("exchange completes");
+    assert!(matches!(result, Err(Error::Metadata(reason)) if reason.contains("z-invalid")));
+}
+
+#[tokio::test]
+async fn malformed_delta_rolls_back_the_batch() {
+    let root = env::temp_dir().join(format!("offs-invalid-delta-{}", Uuid::now_v7()));
+    let source_root = root.join("source");
+    let source = FileSystem::open(&source_root, SOURCE.to_owned())
+        .await
+        .expect("source");
+    let native = FileSystem::open(root.join("native"), NATIVE.to_owned())
+        .await
+        .expect("native");
+    source
+        .set_residency("", Residency::Full)
+        .await
+        .expect("full");
+    source.write("a-valid", b"old").await.expect("write");
+    source.write("z-invalid", b"old").await.expect("write");
+    let (left, right) = MemoryFrames::pair();
+    tokio::try_join!(
+        Box::pin(exchange_ordered_metadata(
+            &source,
+            NATIVE.to_owned(),
+            left,
+            allow_all(),
+            SyncRole::Initiator,
+            SyncConfig::default()
+        )),
+        Box::pin(exchange_ordered_metadata(
+            &native,
+            SOURCE.to_owned(),
+            right,
+            allow_all(),
+            SyncRole::Responder,
+            SyncConfig::default()
+        )),
+    )
+    .expect("establish shared history");
+    let previous = native
+        .revision("a-valid")
+        .await
+        .expect("initial valid revision");
+    let invalid_previous = native
+        .revision("z-invalid")
+        .await
+        .expect("initial second revision");
+    source.write("a-valid", b"new").await.expect("update");
+    assert_ne!(
+        source.revision("a-valid").await.expect("new revision"),
+        previous
+    );
+    drop(source);
+    corrupt_metadata(&source_root, "z-invalid").await;
+    let source = FileSystem::open(&source_root, SOURCE.to_owned())
+        .await
+        .expect("reopen");
+    assert_invalid_exchange(&source, &native).await;
+    assert_eq!(
+        native.revision("a-valid").await.expect("valid revision"),
+        previous
+    );
+    assert_eq!(
+        native.revision("z-invalid").await.expect("second revision"),
+        invalid_previous
+    );
+    drop((source, native));
+    fs::remove_dir_all(root).expect("remove fixture");
+}
+
+#[tokio::test]
+async fn persisted_bad_metadata_does_not_block_unrelated_paths() {
+    let root = env::temp_dir().join(format!("offs-persisted-invalid-{}", Uuid::now_v7()));
+    let source = FileSystem::open(&root, SOURCE.to_owned())
+        .await
+        .expect("source");
+    source
+        .set_residency("", Residency::Full)
+        .await
+        .expect("full");
+    source.write("good/file", b"retained").await.expect("write");
+    drop(source);
+    corrupt_metadata(&root, "z-invalid").await;
+    let source = FileSystem::open(&root, SOURCE.to_owned())
+        .await
+        .expect("reopen");
+    assert!(
+        matches!(source.entry("z-invalid").await, Err(Error::Metadata(reason)) if reason.contains("z-invalid"))
+    );
+    assert!(
+        matches!(source.set_residency("z-invalid", Residency::Full).await,
+        Err(Error::Metadata(reason)) if reason.contains("z-invalid"))
+    );
+    source
+        .set_residency("", Residency::Full)
+        .await
+        .expect("reopen Full Replica");
+    let entries = source.list("").await.expect("list root");
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect::<Vec<_>>(),
+        ["good"]
+    );
+    source
+        .set_residency("good", Residency::Full)
+        .await
+        .expect("verify scope");
+    source
+        .rename("good", "renamed")
+        .await
+        .expect("rename directory");
+    assert_eq!(
+        source.read("renamed/file").await.expect("read"),
+        b"retained"
+    );
+    source
+        .revision("renamed/file")
+        .await
+        .expect("find revision");
+    drop(source);
+    fs::remove_dir_all(root).expect("remove fixture");
 }
