@@ -12,8 +12,7 @@ use std::{
 
 use file_system::{Error, FileSystem, OperationControl, Residency};
 use file_system::{
-    FileOperation, FileResponse, FileServiceError, FileSessionService, IncomingMessage,
-    OpenRequest, SessionRequest, SyncMessage, Transport,
+    FileOperation, FileResponse, FileServiceError, FileSessionService, OpenRequest, SessionRequest,
 };
 use tokio::sync::{Notify, broadcast, mpsc};
 use uuid::Uuid;
@@ -41,23 +40,11 @@ impl Exchange {
     }
 }
 
-impl Transport<u8> for Exchange {
+impl FileSessionService<u8> for Exchange {
     type Error = MemoryTransportError;
     fn peers(&self) -> Vec<u8> {
         self.inner.peers()
     }
-    async fn send(&self, peer: u8, message: SyncMessage<u8>) -> Result<(), Self::Error> {
-        self.inner.send(peer, message).await
-    }
-    async fn broadcast(&self, message: SyncMessage<u8>) -> Result<(), Self::Error> {
-        self.inner.broadcast(message).await
-    }
-    fn subscribe(&self) -> broadcast::Receiver<IncomingMessage<u8>> {
-        self.inner.subscribe()
-    }
-}
-
-impl FileSessionService<u8> for Exchange {
     type Handle = <MemoryTransport<u8> as FileSessionService<u8>>::Handle;
     async fn open(&self, peer: u8, request: OpenRequest) -> Result<Self::Handle, Self::Error> {
         self.inner.open(peer, request).await
@@ -74,7 +61,7 @@ impl FileSessionService<u8> for Exchange {
 )]
 async fn generic_session_codecs_preserve_open_read_write_scan_and_close_semantics() {
     async fn request(
-        sync: &mut file_system::MetadataSync<'_, u8, Exchange>,
+        sync: &mut file_system::FileSessions<'_, u8, Exchange>,
         exchange: &Exchange,
         operation: FileOperation,
     ) -> Vec<FileResponse<u8>> {
@@ -108,7 +95,7 @@ async fn generic_session_codecs_preserve_open_read_write_scan_and_close_semantic
         .await
         .expect("initial write");
     let exchange = Exchange::new();
-    let mut sync = files.metadata_sync(exchange.clone(), allow_all());
+    let mut sync = files.file_sessions(exchange.clone(), allow_all());
     let opened = request(
         &mut sync,
         &exchange,
@@ -273,170 +260,6 @@ async fn generic_session_codecs_preserve_open_read_write_scan_and_close_semantic
 }
 
 #[tokio::test]
-async fn generic_metadata_codec_preserves_live_snapshots_and_tombstones() {
-    let source_root = env::temp_dir().join(format!("offs-codec-{}", Uuid::now_v7()));
-    let target_root = env::temp_dir().join(format!("offs-codec-{}", Uuid::now_v7()));
-    let source = FileSystem::open(&source_root, 1_u8)
-        .await
-        .expect("source opens");
-    let target = FileSystem::open(&target_root, 2_u8)
-        .await
-        .expect("target opens");
-    source
-        .set_residency("", Residency::Full)
-        .await
-        .expect("source full");
-    let live = source.write("live", b"content").await.expect("live file");
-    source
-        .write("deleted", b"old")
-        .await
-        .expect("file before deletion");
-    source.delete("deleted").await.expect("tombstone");
-    let network = MemoryNetwork::new(32);
-    let source_transport = network.transport(1);
-    let target_transport = network.transport(2);
-    let mut capture = target_transport.subscribe();
-    source
-        .metadata_sync(source_transport.clone(), allow_all())
-        .announce()
-        .await
-        .expect("export snapshots");
-    let message = loop {
-        let (_, message) = capture.recv().await.expect("metadata message");
-        if matches!(message, SyncMessage::SnapshotDelta { .. }) {
-            break message;
-        }
-    };
-    let SyncMessage::SnapshotDelta { snapshots } = &message else {
-        panic!("snapshot delta expected")
-    };
-    assert_eq!(snapshots.len(), 2);
-    let frame = file_system::encode_sync_message(&message).expect("encode generic snapshot codec");
-    assert_eq!(frame[0], file_system::FILESYSTEM_SYNC_PROTOCOL_VERSION);
-    let decoded =
-        file_system::decode_sync_message::<u8>(&frame).expect("decode generic snapshot codec");
-    assert_eq!(decoded, message);
-    let mut receiver = target.metadata_sync(target_transport, allow_all());
-    source_transport
-        .send(2, decoded)
-        .await
-        .expect("queue decoded snapshot set");
-    receiver.pump().await.expect("import decoded snapshot set");
-    assert_eq!(target.entry("live").await.expect("live metadata"), live);
-    assert!(matches!(
-        target.entry("deleted").await,
-        Err(Error::NotFound)
-    ));
-    fs::remove_dir_all(source_root).expect("source cleanup");
-    fs::remove_dir_all(target_root).expect("target cleanup");
-}
-
-#[tokio::test]
-async fn queued_snapshots_recheck_local_decision_before_import() {
-    let left_root = env::temp_dir().join(format!("offs-admission-{}", Uuid::now_v7()));
-    let right_root = env::temp_dir().join(format!("offs-admission-{}", Uuid::now_v7()));
-    let left = FileSystem::open(&left_root, 1_u8)
-        .await
-        .expect("source opens");
-    let right = FileSystem::open(&right_root, 2_u8)
-        .await
-        .expect("target opens");
-    left.set_residency("", Residency::Full)
-        .await
-        .expect("source is full");
-    left.write("kept", b"valid").await.expect("source writes");
-    let network = MemoryNetwork::new(32);
-    let source = left.metadata_sync(network.transport(1), allow_all());
-    let allowed = Arc::new(AtomicBool::new(true));
-    let decision = Arc::clone(&allowed);
-    let control = OperationControl::new(move |_, _| {
-        let decision = Arc::clone(&decision);
-        Box::pin(async move { decision.load(Ordering::SeqCst) })
-    });
-    let mut target = right.metadata_sync(network.transport(2), control);
-    source.announce().await.expect("snapshots queue");
-    allowed.store(false, Ordering::SeqCst);
-    target.pump().await.expect("denied messages are discarded");
-    assert!(matches!(right.entry("kept").await, Err(Error::NotFound)));
-    allowed.store(true, Ordering::SeqCst);
-    source.announce().await.expect("retry queues");
-    target.pump().await.expect("retry imports");
-    assert_eq!(
-        right.entry("kept").await.expect("entry imported").path,
-        "kept"
-    );
-    left.delete("kept").await.expect("tombstone created");
-    source.announce().await.expect("tombstone queues");
-    allowed.store(false, Ordering::SeqCst);
-    target.pump().await.expect("tombstone denied");
-    right.entry("kept").await.unwrap();
-    allowed.store(true, Ordering::SeqCst);
-    source.announce().await.expect("tombstone retry");
-    target.pump().await.expect("tombstone admitted");
-    assert!(matches!(right.entry("kept").await, Err(Error::NotFound)));
-    fs::remove_dir_all(left_root).expect("source cleanup");
-    fs::remove_dir_all(right_root).expect("target cleanup");
-}
-
-#[tokio::test]
-async fn invalid_snapshot_set_rolls_back_and_retains_prior_imports_and_tombstones() {
-    let left_root = env::temp_dir().join(format!("offs-admission-{}", Uuid::now_v7()));
-    let right_root = env::temp_dir().join(format!("offs-admission-{}", Uuid::now_v7()));
-    let left = FileSystem::open(&left_root, 1_u8)
-        .await
-        .expect("source opens");
-    let right = FileSystem::open(&right_root, 2_u8)
-        .await
-        .expect("target opens");
-    left.set_residency("", Residency::Full)
-        .await
-        .expect("source full");
-    left.write("kept", b"committed")
-        .await
-        .expect("source writes");
-    left.write("deleted", b"old").await.expect("source writes");
-    let network = MemoryNetwork::new(32);
-    let source_transport = network.transport(1);
-    let target_transport = network.transport(2);
-    let source = left.metadata_sync(source_transport.clone(), allow_all());
-    let mut target = right.metadata_sync(target_transport.clone(), allow_all());
-    source.announce().await.expect("first set queues");
-    target.pump().await.expect("first set commits");
-    left.delete("deleted").await.expect("source tombstone");
-    left.write("later", b"uncommitted")
-        .await
-        .expect("later source writes");
-    let mut capture = target_transport.subscribe();
-    source.announce().await.expect("capture next set");
-    // Discard the valid queued set before constructing a separate receiver.
-    drop(target);
-    target = right.metadata_sync(target_transport, allow_all());
-    let snapshots = loop {
-        let (_, message) = capture.recv().await.expect("captured message");
-        if let SyncMessage::SnapshotDelta { mut snapshots } = message {
-            let mut invalid = snapshots.first().expect("nonempty export").clone();
-            invalid.payload = vec![0xff];
-            snapshots.push(invalid);
-            break snapshots;
-        }
-    };
-    source_transport
-        .send(2, SyncMessage::SnapshotDelta { snapshots })
-        .await
-        .expect("invalid set queues");
-    assert!(matches!(target.pump().await, Err(Error::Metadata(_))));
-    right.entry("kept").await.unwrap();
-    right.entry("deleted").await.unwrap();
-    assert!(matches!(right.entry("later").await, Err(Error::NotFound)));
-    source.announce().await.expect("valid retry");
-    target.pump().await.expect("valid set commits");
-    assert!(matches!(right.entry("deleted").await, Err(Error::NotFound)));
-    right.entry("later").await.unwrap();
-    fs::remove_dir_all(left_root).expect("source cleanup");
-    fs::remove_dir_all(right_root).expect("target cleanup");
-}
-
-#[tokio::test]
 async fn established_handle_rechecks_every_queued_operation() {
     let root = env::temp_dir().join(format!("offs-admission-{}", Uuid::now_v7()));
     let files = FileSystem::open(&root, 1_u8)
@@ -457,7 +280,7 @@ async fn established_handle_rechecks_every_queued_operation() {
         Box::pin(async move { decision.load(Ordering::SeqCst) })
     });
     let exchange = Exchange::new();
-    let mut sync = files.metadata_sync(exchange.clone(), control);
+    let mut sync = files.file_sessions(exchange.clone(), control);
     let mut response = exchange.queue(FileOperation::Open(OpenRequest {
         path: "file".into(),
         revision: Some(entry.meta.revision),
@@ -565,7 +388,7 @@ async fn cancellation_drops_pending_policy_and_prevents_queued_mutation() {
         })
     });
     let exchange = Exchange::new();
-    let mut sync = files.metadata_sync(exchange.clone(), control.clone());
+    let mut sync = files.file_sessions(exchange.clone(), control.clone());
     let mut response = exchange.queue(FileOperation::Open(OpenRequest {
         path: "file".into(),
         revision: None,
@@ -625,7 +448,7 @@ async fn admitted_write_survives_cancellation_during_response_backpressure() {
         })
     });
     let exchange = Exchange::new();
-    let mut sync = files.metadata_sync(exchange.clone(), control.clone());
+    let mut sync = files.file_sessions(exchange.clone(), control.clone());
     let mut opened = exchange.queue(FileOperation::Open(OpenRequest {
         path: "file".into(),
         revision: None,
@@ -706,7 +529,7 @@ async fn cancellation_wins_when_policy_completes_in_the_same_poll() {
     });
     *holder.lock().expect("control lock") = Some(control.clone());
     let exchange = Exchange::new();
-    let mut sync = files.metadata_sync(exchange.clone(), control);
+    let mut sync = files.file_sessions(exchange.clone(), control);
     let mut response = exchange.queue(FileOperation::Open(OpenRequest {
         path: "missing".into(),
         revision: None,

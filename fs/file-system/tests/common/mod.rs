@@ -2,13 +2,16 @@
 
 mod memory_transport;
 
-pub use memory_transport::{MemoryNetwork, MemoryTransport, MemoryTransportError};
+use file_system as file_system_crate;
+
+pub use memory_transport::{
+    MemoryNetwork, MemoryTransport, MemoryTransportError, exchange_metadata,
+};
 
 use file_system::OperationControl;
 pub use file_system::{
     FileFuture, FileHandle, FileHandleId, FileOperation, FileResponse, FileServiceError,
-    FileSessionService, IncomingMessage, OpenRequest, ScanPage, SessionRequest, SyncMessage,
-    Transport,
+    FileSessionService, OpenRequest, ScanPage, SessionRequest,
 };
 
 pub fn allow_all<PeerId>() -> OperationControl<PeerId> {

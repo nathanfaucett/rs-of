@@ -174,8 +174,7 @@ impl StorageProtocolHandler {
         transport: IrohFileTransport,
         control: OperationControl<EndpointId>,
     ) -> std::io::Result<()> {
-        let sync = file_system.metadata_sync(transport, control.clone());
-        let run = sync.run();
+        let run = transport.run_sync(&file_system, control.clone());
         tokio::pin!(run);
         tokio::select! {
             result = &mut run => result.map_err(std::io::Error::other),

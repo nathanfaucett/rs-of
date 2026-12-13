@@ -148,7 +148,7 @@ async fn unmount_does_not_retain_the_callers_pending_synchronization() {
     let task_control = control.clone();
     let synchronization = spawn(async move {
         sync_file_system
-            .metadata_sync(transport, task_control)
+            .file_sessions(transport, task_control)
             .run()
             .await
     });

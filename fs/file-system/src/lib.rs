@@ -12,11 +12,12 @@ mod native;
 
 mod managed_copy;
 #[cfg(test)]
+extern crate self as file_system_crate;
+#[cfg(test)]
 #[path = "../tests/common/memory_transport.rs"]
 mod memory_transport;
 mod operation;
 mod path;
-mod protocol;
 mod residency;
 pub mod resource;
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,6 +38,7 @@ mod browser_sync;
 
 pub use error::Error;
 pub use file_meta::{FileEntryMeta, FileKind, FileMeta};
+pub use ofdb_kv::{SyncConfig, SyncRole};
 
 pub use file_service::{
     DEFAULT_SCAN_LIMIT, FileFuture, FileHandle, FileHandleId, FileOperation, FileResponse,
@@ -49,17 +51,12 @@ pub(crate) use memory_transport::{MemoryNetwork, MemoryTransport, MemoryTranspor
 #[cfg(test)]
 pub(crate) use operation::allow_all;
 pub use operation::{OperationControl, RemoteOperation};
-pub use protocol::{
-    FILESYSTEM_SYNC_PROTOCOL_VERSION, MAX_FILESYSTEM_SYNC_FRAME_SIZE, decode_sync_message,
-    encode_sync_message,
-};
 pub use residency::Residency;
 pub use resource::{CatalogEntry, FileSystemCatalog, FileSystemId, FileSystemResource};
 pub use stream::ReadStream;
+pub use sync::FileSessions;
 pub use sync::ordered::{
-    OrderedFrames, exchange_ordered_metadata, fetch_ordered_file, serve_ordered_file,
+    FILESYSTEM_SYNC_PROTOCOL_VERSION, MAX_FILESYSTEM_SYNC_FRAME_SIZE, OrderedFrames,
+    exchange_ordered_metadata, fetch_ordered_file, serve_ordered_file,
 };
-pub use sync::{MetadataSync, SyncMessage};
-pub use transport::{
-    FileSessionService, IncomingMessage, SessionRequest, SessionResponse, Transport,
-};
+pub use transport::{FileSessionService, SessionRequest, SessionResponse};

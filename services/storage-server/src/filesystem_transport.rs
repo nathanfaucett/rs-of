@@ -29,13 +29,14 @@ use tokio::{
 
 use file_system::{
     FileFuture, FileHandle, FileHandleId, FileOperation, FileResponse, FileServiceError,
-    FileSessionService, IncomingMessage, MAX_FILE_READ_LENGTH, MAX_FILESYSTEM_SYNC_FRAME_SIZE,
-    OpenRequest, ScanPage, SessionRequest, SyncMessage, Transport,
+    FileSessionService, MAX_FILE_READ_LENGTH, MAX_FILESYSTEM_SYNC_FRAME_SIZE, OpenRequest,
+    OrderedFrames, ScanPage, SessionRequest,
 };
 
 pub const FILESYSTEM_STREAM_KIND: u8 = 2;
 
-const IROH_FILE_PROTOCOL_VERSION: u8 = 2;
+const IROH_FILE_PROTOCOL_VERSION: u8 = 3;
+const METADATA_ENVELOPE_BYTES: usize = 4;
 
 const MAX_PENDING_RESPONSES: usize = 1;
 
@@ -56,7 +57,7 @@ enum WireMessage<P> {
         resource: IrohResourceDescriptor,
         deleted: bool,
     },
-    Metadata(SyncMessage<P>),
+    Metadata(Vec<u8>),
     Request {
         id: u64,
         operation: FileOperation,
@@ -65,6 +66,7 @@ enum WireMessage<P> {
         id: u64,
         response: FileResponse<P>,
     },
+    MetadataWake,
 }
 
 type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
@@ -73,7 +75,9 @@ struct Inner {
     peer: EndpointId,
     authorize_frame: Option<FrameAuthorizer>,
     outgoing: StdMutex<Option<mpsc::Sender<Vec<u8>>>>,
-    metadata: StdMutex<Option<broadcast::Sender<IncomingMessage<EndpointId>>>>,
+    metadata: TokioMutex<mpsc::Receiver<Vec<u8>>>,
+    metadata_wake: watch::Sender<()>,
+    initiator: bool,
     sessions: StdMutex<Option<broadcast::Sender<SessionRequest<EndpointId>>>>,
     sessions_ready: watch::Sender<bool>,
     pending: TokioMutex<BTreeMap<u64, mpsc::Sender<FileResponse<EndpointId>>>>,
@@ -104,7 +108,124 @@ impl Drop for IrohFileTransport {
     }
 }
 
+async fn closed(inner: &Inner) {
+    let _ = inner.shutdown.subscribe().wait_for(|closed| *closed).await;
+}
+
+impl OrderedFrames for IrohFileTransport {
+    async fn send(&self, frame: Vec<u8>) -> Result<(), file_system::Error> {
+        self.enqueue(WireMessage::<EndpointId>::Metadata(frame))
+            .await
+            .map_err(file_system::Error::Io)
+    }
+
+    async fn receive(&self) -> Result<Vec<u8>, file_system::Error> {
+        tokio::select! {
+            biased;
+            () = closed(&self.inner) => Err(file_system::Error::Offline),
+            frame = async { self.inner.metadata.lock().await.recv().await } => frame.ok_or(file_system::Error::Offline),
+        }
+    }
+
+    fn check(&self) -> Result<(), file_system::Error> {
+        if *self.inner.shutdown.borrow() {
+            Err(file_system::Error::Offline)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 impl IrohFileTransport {
+    pub async fn run_sync(
+        self,
+        fs: &file_system::FileSystem<EndpointId>,
+        control: file_system::OperationControl<EndpointId>,
+    ) -> Result<(), file_system::Error> {
+        let sessions = fs.file_sessions(self.clone(), control.clone()).run();
+        let metadata = self.run_metadata(fs, &control);
+        tokio::pin!(sessions, metadata);
+        let result = tokio::select! {
+            result = &mut metadata => {
+                control.cancel();
+                let _ = sessions.await;
+                result
+            },
+            result = &mut sessions => {
+                control.cancel();
+                let _ = metadata.await;
+                result
+            }
+        };
+        if self.check().is_err() {
+            return Ok(());
+        }
+        result
+    }
+
+    async fn run_metadata(
+        &self,
+        fs: &file_system::FileSystem<EndpointId>,
+        control: &file_system::OperationControl<EndpointId>,
+    ) -> Result<(), file_system::Error> {
+        use ofdb_kv::SyncRole;
+        let mut changes = fs.subscribe_metadata_changes();
+        let mut wake = self.inner.metadata_wake.subscribe();
+        let mut config = crate::sync_limits::kv_sync_config();
+        config.max_frame_bytes -= METADATA_ENVELOPE_BYTES;
+        let role = if self.inner.initiator {
+            SyncRole::Initiator
+        } else {
+            SyncRole::Responder
+        };
+        let mut responder_changes = fs.subscribe_metadata_changes();
+        let notify = async {
+            if self.inner.initiator {
+                core::future::pending::<()>().await;
+            }
+            loop {
+                if matches!(
+                    responder_changes.recv().await,
+                    Err(broadcast::error::RecvError::Closed)
+                ) {
+                    return Err(file_system::Error::Offline);
+                }
+                self.enqueue(WireMessage::<EndpointId>::MetadataWake)
+                    .await?;
+            }
+        };
+        let rounds = async {
+            loop {
+                file_system::exchange_ordered_metadata(
+                    fs,
+                    self.inner.peer,
+                    self.clone(),
+                    control.clone(),
+                    role,
+                    config,
+                )
+                .await?;
+                if self.inner.initiator {
+                    tokio::select! {
+                        () = control.cancelled() => return Err(file_system::Error::Cancelled),
+                        () = closed(&self.inner) => return Err(file_system::Error::Offline),
+                        _ = changes.recv() => {},
+                        _ = wake.changed() => {},
+                    }
+                }
+            }
+        };
+        tokio::pin!(rounds, notify);
+        tokio::select! {
+            result = &mut rounds => result,
+            result = &mut notify => {
+                control.cancel();
+                let _ = rounds.await;
+                result
+            }
+        }
+    }
+
     pub fn close(&self) {
         close_stream(&self.inner);
     }
@@ -291,14 +412,16 @@ impl IrohFileTransport {
         authorize_frame: Option<FrameAuthorizer>,
     ) -> Self {
         let (outgoing, outgoing_rx) = mpsc::channel::<Vec<u8>>(64);
-        let (metadata, _) = broadcast::channel(64);
+        let (metadata_tx, metadata) = mpsc::channel(1);
         let (sessions, _) = broadcast::channel(64);
         let (shutdown, _) = watch::channel(false);
         let inner = Arc::new(Inner {
             peer,
             authorize_frame,
             outgoing: StdMutex::new(Some(outgoing)),
-            metadata: StdMutex::new(Some(metadata)),
+            metadata: TokioMutex::new(metadata),
+            metadata_wake: watch::channel(()).0,
+            initiator: expect_hello.is_some(),
             sessions: StdMutex::new(Some(sessions)),
             sessions_ready: watch::channel(false).0,
             pending: TokioMutex::new(BTreeMap::new()),
@@ -314,6 +437,7 @@ impl IrohFileTransport {
             Arc::clone(&inner),
             recv,
             expect_hello,
+            metadata_tx,
             inner.shutdown.subscribe(),
         ));
         Self { inner }
@@ -403,28 +527,13 @@ impl IrohFileTransport {
     }
 }
 
-impl Transport<EndpointId> for IrohFileTransport {
+impl FileSessionService<EndpointId> for IrohFileTransport {
     type Error = Error;
 
     fn peers(&self) -> Vec<EndpointId> {
         vec![self.inner.peer]
     }
 
-    async fn send(&self, peer: EndpointId, message: SyncMessage<EndpointId>) -> Result<(), Error> {
-        self.check_peer(peer)?;
-        self.enqueue(WireMessage::Metadata(message)).await
-    }
-
-    async fn broadcast(&self, message: SyncMessage<EndpointId>) -> Result<(), Error> {
-        self.enqueue(WireMessage::Metadata(message)).await
-    }
-
-    fn subscribe(&self) -> broadcast::Receiver<IncomingMessage<EndpointId>> {
-        subscribe(&self.inner.metadata)
-    }
-}
-
-impl FileSessionService<EndpointId> for IrohFileTransport {
     type Handle = IrohFileHandle;
 
     async fn open(&self, peer: EndpointId, request: OpenRequest) -> Result<Self::Handle, Error> {
@@ -588,18 +697,26 @@ async fn write_loop(
     mut outgoing: mpsc::Receiver<Vec<u8>>,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let stopped = send.stopped();
+    tokio::pin!(stopped);
     loop {
         let frame = tokio::select! {
+            _ = &mut stopped => break,
             _ = shutdown.changed() => break,
             frame = outgoing.recv() => match frame {
                 Some(frame) => frame,
                 None => break,
             },
         };
-        if authorize_frame(&inner).await.is_err() {
+        let authorization = tokio::select! {
+            _ = &mut stopped => break,
+            result = authorize_frame(&inner) => result,
+        };
+        if authorization.is_err() {
             break;
         }
         let result = tokio::select! {
+            _ = &mut stopped => break,
             _ = shutdown.changed() => break,
             result = write_frame(&mut send, &frame) => result,
         };
@@ -616,6 +733,7 @@ async fn read_loop(
     inner: Arc<Inner>,
     mut recv: RecvStream,
     expect_hello: Option<IrohResourceDescriptor>,
+    metadata: mpsc::Sender<Vec<u8>>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     if let Some(expected) = expect_hello
@@ -641,18 +759,16 @@ async fn read_loop(
         }
         match message {
             WireMessage::Hello { .. } => break,
-            WireMessage::Metadata(message) => {
-                let sender = inner
-                    .metadata
-                    .lock()
-                    .expect("Iroh metadata lock poisoned")
-                    .as_ref()
-                    .cloned();
-                let Some(sender) = sender else {
-                    break;
-                };
-                let _ = sender.send((inner.peer, message));
+            WireMessage::Metadata(frame) => {
+                tokio::select! {
+                    () = closed(&inner) => break,
+                    result = metadata.send(frame) => if result.is_err() { break; },
+                }
             }
+            WireMessage::MetadataWake if inner.initiator => {
+                inner.metadata_wake.send_replace(());
+            }
+            WireMessage::MetadataWake => break,
             WireMessage::Response { id, response } => {
                 let sender = inner.pending.lock().await.get(&id).cloned();
                 if let Some(sender) = sender
@@ -716,11 +832,6 @@ fn close_stream(inner: &Inner) {
         .outgoing
         .lock()
         .expect("Iroh outgoing lock poisoned")
-        .take();
-    inner
-        .metadata
-        .lock()
-        .expect("Iroh metadata lock poisoned")
         .take();
     inner
         .sessions
@@ -914,7 +1025,9 @@ mod authorization_tests {
                 peer,
                 authorize_frame: None,
                 outgoing: std::sync::Mutex::new(Some(outgoing)),
-                metadata: std::sync::Mutex::new(Some(broadcast::channel(1).0)),
+                metadata: TokioMutex::new(mpsc::channel(1).1),
+                metadata_wake: watch::channel(()).0,
+                initiator: false,
                 sessions: std::sync::Mutex::new(Some(broadcast::channel(1).0)),
                 sessions_ready: watch::channel(false).0,
                 pending: TokioMutex::new(BTreeMap::new()),
@@ -993,7 +1106,6 @@ mod authorization_tests {
     #[tokio::test]
     async fn denied_policy_cannot_send_filesystem_response() {
         let (outgoing, mut received) = mpsc::channel(1);
-        let (metadata, _) = broadcast::channel(1);
         let (sessions, _) = broadcast::channel(1);
         let authorize: FrameAuthorizer = Arc::new(|| Box::pin(async { false }));
         let peer = iroh::EndpointId::from_bytes(&[0; 32]).expect("valid fixed endpoint ID");
@@ -1001,7 +1113,9 @@ mod authorization_tests {
             peer,
             authorize_frame: Some(authorize),
             outgoing: std::sync::Mutex::new(Some(outgoing)),
-            metadata: std::sync::Mutex::new(Some(metadata)),
+            metadata: TokioMutex::new(mpsc::channel(1).1),
+            metadata_wake: watch::channel(()).0,
+            initiator: false,
             sessions: std::sync::Mutex::new(Some(sessions)),
             sessions_ready: watch::channel(false).0,
             pending: TokioMutex::new(BTreeMap::new()),
@@ -1021,7 +1135,6 @@ mod authorization_tests {
     #[tokio::test]
     async fn closing_transport_cancels_policy_wait_between_read_response_chunks() {
         let (outgoing, mut received) = mpsc::channel(2);
-        let (metadata, _) = broadcast::channel(1);
         let (sessions, _) = broadcast::channel(1);
         let (second_check_tx, second_check_rx) = oneshot::channel();
         let second_check_tx = Arc::new(std::sync::Mutex::new(Some(second_check_tx)));
@@ -1049,7 +1162,9 @@ mod authorization_tests {
             peer,
             authorize_frame: Some(authorize),
             outgoing: std::sync::Mutex::new(Some(outgoing)),
-            metadata: std::sync::Mutex::new(Some(metadata)),
+            metadata: TokioMutex::new(mpsc::channel(1).1),
+            metadata_wake: watch::channel(()).0,
+            initiator: false,
             sessions: std::sync::Mutex::new(Some(sessions)),
             sessions_ready: watch::channel(false).0,
             pending: TokioMutex::new(BTreeMap::new()),

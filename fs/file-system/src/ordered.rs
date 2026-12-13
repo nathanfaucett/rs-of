@@ -16,9 +16,8 @@ use ofdb_platform::{MaybeSend, MaybeSync};
 
 use crate::{
     Entry, Error, FileFuture, FileHandle, FileHandleId, FileMeta, FileOperation, FileResponse,
-    FileServiceError, FileSessionService, FileSystem, IncomingMessage,
-    MAX_FILESYSTEM_SYNC_FRAME_SIZE, OpenRequest, OperationControl, RemoteOperation, ScanPage,
-    SessionRequest, SyncMessage, Transport, encode_sync_message, managed_copy::ManagedCopy,
+    FileServiceError, FileSessionService, FileSystem, OpenRequest, OperationControl,
+    RemoteOperation, ScanPage, SessionRequest, managed_copy::ManagedCopy,
 };
 
 // Leave room for the response fields within the ordered transport's frame limit.
@@ -92,39 +91,16 @@ impl<PeerId, F> OrderedPeer<PeerId, F> {
     }
 }
 
-impl<PeerId, F> Transport<PeerId> for OrderedPeer<PeerId, F>
-where
-    PeerId: Clone + Eq + Serialize + MaybeSend + MaybeSync,
-    F: OrderedFrames,
-{
-    type Error = Error;
-
-    fn peers(&self) -> Vec<PeerId> {
-        vec![self.peer.clone()]
-    }
-
-    async fn send(&self, peer: PeerId, message: SyncMessage<PeerId>) -> Result<(), Error> {
-        if peer != self.peer {
-            return Err(Error::NoReachableProvider);
-        }
-        self.broadcast(message).await
-    }
-
-    async fn broadcast(&self, message: SyncMessage<PeerId>) -> Result<(), Error> {
-        self.frames.send(encode_sync_message(&message)?).await
-    }
-
-    fn subscribe(&self) -> broadcast::Receiver<IncomingMessage<PeerId>> {
-        // Each ordered operation drives its own ordered receive loop.
-        broadcast::channel(1).1
-    }
-}
-
 impl<PeerId, F> FileSessionService<PeerId> for OrderedPeer<PeerId, F>
 where
     PeerId: Clone + Eq + Serialize + MaybeSend + MaybeSync,
     F: OrderedFrames,
 {
+    type Error = Error;
+    fn peers(&self) -> Vec<PeerId> {
+        vec![self.peer.clone()]
+    }
+
     type Handle = ReadHandle<F>;
 
     async fn open(&self, peer: PeerId, request: OpenRequest) -> Result<Self::Handle, Error> {
@@ -214,7 +190,8 @@ const fn check_frame_size(frame: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-const ORDERED_METADATA_VERSION: u8 = 2;
+pub const FILESYSTEM_SYNC_PROTOCOL_VERSION: u8 = 2;
+pub const MAX_FILESYSTEM_SYNC_FRAME_SIZE: usize = 1024 * 1024;
 
 struct MetadataFrames<'a, PeerId, F> {
     owner: &'a ManagedCopy,
@@ -237,7 +214,7 @@ where
                     .admit(self.peer.clone(), RemoteOperation::ExportSnapshots)
                     .await?;
                 let mut frame = Vec::with_capacity(payload.len() + 1);
-                frame.push(ORDERED_METADATA_VERSION);
+                frame.push(FILESYSTEM_SYNC_PROTOCOL_VERSION);
                 frame.extend(payload);
                 CheckedFrames(self.frames.clone()).send(frame).await
             }))
@@ -254,7 +231,7 @@ where
             .await???;
         let mut frame = frame;
         match frame.first() {
-            Some(&ORDERED_METADATA_VERSION) => {
+            Some(&FILESYSTEM_SYNC_PROTOCOL_VERSION) => {
                 frame.remove(0);
                 Ok(frame)
             }
@@ -334,7 +311,7 @@ where
     F: OrderedFrames,
 {
     frames.check()?;
-    fs.metadata_sync(OrderedPeer::new(peer.clone(), frames), control)
+    fs.file_sessions(OrderedPeer::new(peer.clone(), frames), control)
         .fetch_revision(path, Some(peer))
         .await
 }
@@ -348,7 +325,7 @@ pub async fn fetch_ordered_file_from_provider(
     control: OperationControl<String>,
 ) -> Result<(), Error> {
     frames.check()?;
-    fs.metadata_sync(OrderedPeer::new(peer, frames), control)
+    fs.file_sessions(OrderedPeer::new(peer, frames), control)
         .fetch(path)
         .await
 }
@@ -379,7 +356,7 @@ where
 {
     let transport = OrderedPeer::new(peer.clone(), frames);
     let frames = &transport.frames;
-    let mut sync = fs.metadata_sync(transport.clone(), control);
+    let mut sync = fs.file_sessions(transport.clone(), control);
     let mut opened = false;
     loop {
         let operation: FileOperation = sync.wait(frames.receive_value()).await??;

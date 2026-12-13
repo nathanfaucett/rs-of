@@ -16,8 +16,8 @@ use std::{
 
 use bytes::Bytes;
 use file_system::{
-    Error, FileFuture, FileHandle, FileSessionService, FileSystem, IncomingMessage, OpenRequest,
-    OperationControl, Residency, ScanPage, SessionRequest, SyncMessage, Transport,
+    Error, FileFuture, FileHandle, FileSessionService, FileSystem, OpenRequest, OperationControl,
+    Residency, ScanPage, SessionRequest,
 };
 use tokio::sync::{Notify, broadcast};
 use uuid::Uuid;
@@ -79,28 +79,11 @@ impl FileHandle<u8> for Handle {
         Box::pin(async { Ok(()) })
     }
 }
-impl Transport<u8> for Exchange {
+impl FileSessionService<u8> for Exchange {
     type Error = Error;
     fn peers(&self) -> Vec<u8> {
         self.inner.peers()
     }
-    async fn send(&self, peer: u8, message: SyncMessage<u8>) -> Result<(), Error> {
-        self.inner
-            .send(peer, message)
-            .await
-            .map_err(|_error| Error::Offline)
-    }
-    async fn broadcast(&self, message: SyncMessage<u8>) -> Result<(), Error> {
-        self.inner
-            .broadcast(message)
-            .await
-            .map_err(|_error| Error::Offline)
-    }
-    fn subscribe(&self) -> broadcast::Receiver<IncomingMessage<u8>> {
-        self.inner.subscribe()
-    }
-}
-impl FileSessionService<u8> for Exchange {
     type Handle = Handle;
     fn open(&self, _: u8, _: OpenRequest) -> impl Future<Output = Result<Handle, Error>> + Send {
         ready(Ok(Handle {
@@ -117,7 +100,6 @@ struct Fixture {
     target_root: PathBuf,
     source: FileSystem<u8>,
     target: FileSystem<u8>,
-    source_transport: MemoryTransport<u8>,
     exchange: Exchange,
 }
 impl Fixture {
@@ -143,7 +125,7 @@ impl Fixture {
             .await
             .expect("source write");
         let network = MemoryNetwork::new(32);
-        let source_transport = network.transport(1);
+        let _provider = network.transport(1);
         let exchange = Exchange {
             inner: network.transport(2),
             chunks: Arc::new(Mutex::new(chunks.into())),
@@ -154,17 +136,11 @@ impl Fixture {
             target_root,
             source,
             target,
-            source_transport,
             exchange,
         }
     }
-    async fn metadata(&self, sync: &mut file_system::MetadataSync<'_, u8, Exchange>) {
-        self.source
-            .metadata_sync(self.source_transport.clone(), allow_all())
-            .announce()
-            .await
-            .expect("metadata queues");
-        sync.pump().await.expect("metadata imports");
+    async fn metadata(&self) {
+        common::exchange_metadata(&self.source, 1, &self.target, 2).await;
     }
     fn temporary_files(&self) -> Vec<PathBuf> {
         fn walk(path: &Path, output: &mut Vec<PathBuf>) {
@@ -207,10 +183,10 @@ async fn cancelling_a_polled_multichunk_fetch_cleans_staging_and_retries() {
     ])
     .await;
     let control = allow_all();
-    let mut sync = fixture
+    let sync = fixture
         .target
-        .metadata_sync(fixture.exchange.clone(), control.clone());
-    fixture.metadata(&mut sync).await;
+        .file_sessions(fixture.exchange.clone(), control.clone());
+    fixture.metadata().await;
     let mut fetch = Box::pin(sync.fetch("file"));
     poll_until_staged(&mut fetch).await;
     let stages = fixture.temporary_files();
@@ -228,7 +204,7 @@ async fn cancelling_a_polled_multichunk_fetch_cleans_staging_and_retries() {
         vec![Chunk::Bytes(Bytes::from_static(b"complete")), Chunk::End].into();
     let retry = fixture
         .target
-        .metadata_sync(fixture.exchange.clone(), allow_all());
+        .file_sessions(fixture.exchange.clone(), allow_all());
     retry.fetch("file").await.expect("retry completes");
     assert_eq!(
         fixture.target.read("file").await.expect("complete visible"),
@@ -249,10 +225,10 @@ async fn dropping_a_polled_fetch_and_stream_errors_remove_only_abandoned_staging
             },
         ])
         .await;
-        let mut sync = fixture
+        let sync = fixture
             .target
-            .metadata_sync(fixture.exchange.clone(), allow_all());
-        fixture.metadata(&mut sync).await;
+            .file_sessions(fixture.exchange.clone(), allow_all());
+        fixture.metadata().await;
         fixture
             .target
             .write("retained", b"earlier complete file")
@@ -291,10 +267,10 @@ async fn revision_change_during_staging_cannot_replace_newer_valid_content() {
         Chunk::Wait(Arc::clone(&release)),
     ])
     .await;
-    let mut sync = fixture
+    let sync = fixture
         .target
-        .metadata_sync(fixture.exchange.clone(), allow_all());
-    fixture.metadata(&mut sync).await;
+        .file_sessions(fixture.exchange.clone(), allow_all());
+    fixture.metadata().await;
     let mut fetch = Box::pin(sync.fetch("file"));
     poll_until_staged(&mut fetch).await;
     let newer = fixture
@@ -337,10 +313,10 @@ async fn complete_staging_still_requires_a_new_publication_decision() {
         let policy = Arc::clone(&policy);
         Box::pin(async move { policy.load(Ordering::SeqCst) })
     });
-    let mut sync = fixture
+    let sync = fixture
         .target
-        .metadata_sync(fixture.exchange.clone(), control);
-    fixture.metadata(&mut sync).await;
+        .file_sessions(fixture.exchange.clone(), control);
+    fixture.metadata().await;
     let mut fetch = Box::pin(sync.fetch("file"));
     poll_until_staged(&mut fetch).await;
     allowed.store(false, Ordering::SeqCst);
@@ -360,10 +336,10 @@ async fn imported_new_revision_needs_new_content_and_keeps_earlier_complete_byte
         Chunk::End,
     ])
     .await;
-    let mut sync = fixture
+    let sync = fixture
         .target
-        .metadata_sync(fixture.exchange.clone(), allow_all());
-    fixture.metadata(&mut sync).await;
+        .file_sessions(fixture.exchange.clone(), allow_all());
+    fixture.metadata().await;
     sync.fetch("file").await.expect("first complete fetch");
     let previous = fixture
         .target
@@ -375,7 +351,7 @@ async fn imported_new_revision_needs_new_content_and_keeps_earlier_complete_byte
         .write("file", b"replacement")
         .await
         .expect("new source revision");
-    fixture.metadata(&mut sync).await;
+    fixture.metadata().await;
     assert!(matches!(
         fixture.target.read("file").await,
         Err(Error::ContentUnavailable)

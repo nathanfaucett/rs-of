@@ -3,53 +3,42 @@ pub mod ordered;
 
 use std::{
     collections::BTreeMap,
-    fmt::{self, Debug, Display},
+    fmt::{self, Debug},
     io,
 };
 
 use futures_util::{StreamExt as _, stream::try_unfold};
-use ofdb_kv::KvSnapshot;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc::error::TrySendError};
 
 use ofdb_platform::{MaybeSend, MaybeSync};
 
 use crate::{
     Error, FileHandle, FileHandleId, FileOperation, FileResponse, FileServiceError,
-    FileSessionService, FileSystem, IncomingMessage, MAX_FILE_READ_LENGTH, OpenRequest,
-    OperationControl, RemoteOperation, Residency, SessionRequest,
+    FileSessionService, FileSystem, MAX_FILE_READ_LENGTH, OpenRequest, OperationControl,
+    RemoteOperation, Residency, SessionRequest,
 };
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum SyncMessage<PeerId> {
-    SnapshotRequest { peer: PeerId },
-    SnapshotDelta { snapshots: Vec<KvSnapshot> },
-}
-
-pub struct MetadataSync<'a, PeerId, T>
+pub struct FileSessions<'a, PeerId, T>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
     T: FileSessionService<PeerId> + MaybeSync + Clone + MaybeSend + 'static,
 {
     file_system: &'a FileSystem<PeerId>,
     transport: T,
-    incoming: broadcast::Receiver<IncomingMessage<PeerId>>,
     sessions: broadcast::Receiver<SessionRequest<PeerId>>,
-    changes: broadcast::Receiver<()>,
     handles: BTreeMap<(PeerId, FileHandleId), crate::LocalFileHandle<PeerId>>,
-    last_snapshots: Vec<KvSnapshot>,
     control: OperationControl<PeerId>,
 }
 
-impl<PeerId, T> fmt::Debug for MetadataSync<'_, PeerId, T>
+impl<PeerId, T> fmt::Debug for FileSessions<'_, PeerId, T>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
     T: FileSessionService<PeerId> + MaybeSync + Clone + MaybeSend + 'static,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MetadataSync")
+        f.debug_struct("FileSessions")
             .field("handles", &self.handles.len())
-            .field("last_snapshots", &self.last_snapshots.len())
             .finish_non_exhaustive()
     }
 }
@@ -58,47 +47,32 @@ impl<PeerId> FileSystem<PeerId>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
 {
-    /// Creates a sync executor with a caller-supplied operation policy.
-    pub fn metadata_sync<T>(
+    /// Creates a file session executor with a caller-supplied operation policy.
+    pub fn file_sessions<T>(
         &self,
         transport: T,
         control: OperationControl<PeerId>,
-    ) -> MetadataSync<'_, PeerId, T>
+    ) -> FileSessions<'_, PeerId, T>
     where
         T: FileSessionService<PeerId> + MaybeSync + Clone + MaybeSend + 'static,
     {
-        let incoming = transport.subscribe();
         let sessions = transport.subscribe_file_sessions();
-        MetadataSync {
+        FileSessions {
             file_system: self,
             transport,
-            incoming,
             sessions,
-            changes: self.changes.subscribe(),
             handles: BTreeMap::new(),
-            last_snapshots: Vec::new(),
             control,
         }
     }
 
-    /// Synchronizes metadata and file sessions with all transport peers.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for cancellation, storage, admission, or transport failures.
-    pub async fn sync_peer<T>(
-        &self,
-        transport: T,
-        control: OperationControl<PeerId>,
-    ) -> Result<(), Error>
-    where
-        T: FileSessionService<PeerId> + MaybeSync + Clone + MaybeSend + 'static,
-    {
-        self.metadata_sync(transport, control).run().await
+    /// Subscribes to local metadata changes. A lagged subscriber must reconcile again.
+    pub fn subscribe_metadata_changes(&self) -> broadcast::Receiver<()> {
+        self.changes.subscribe()
     }
 }
 
-impl<PeerId, T> MetadataSync<'_, PeerId, T>
+impl<PeerId, T> FileSessions<'_, PeerId, T>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
     T: FileSessionService<PeerId> + MaybeSync + Clone + MaybeSend + 'static,
@@ -115,30 +89,6 @@ where
             .owner
             .wait(self.control.admit(peer, operation))
             .await?
-    }
-
-    /// Announces the current metadata snapshot to all peers.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for snapshot export, admission, or transport failures.
-    pub async fn announce(&self) -> Result<(), Error> {
-        let snapshots = self.export_snapshots().await?;
-        for peer in self.transport.peers() {
-            self.send_metadata(
-                peer.clone(),
-                SyncMessage::SnapshotRequest { peer: peer.clone() },
-            )
-            .await?;
-            self.send_metadata(
-                peer,
-                SyncMessage::SnapshotDelta {
-                    snapshots: snapshots.clone(),
-                },
-            )
-            .await?;
-        }
-        Ok(())
     }
 
     /// Fetches one file revision from a reachable provider when absent locally.
@@ -226,25 +176,14 @@ where
     ///
     /// Returns an error for cancellation, retirement, storage, admission, or transport failures.
     pub async fn run(mut self) -> Result<(), Error> {
-        self.announce().await?;
-        self.last_snapshots = self.export_snapshots().await?;
         loop {
             tokio::select! {
                 biased;
                 () = self.control.cancelled() => return Err(Error::Cancelled),
                 () = self.file_system.owner.retired() => return Err(Error::PermissionDenied),
-                result = self.changes.recv() => match result {
-                    Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => self.publish_changes().await?,
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
-                },
-                result = self.incoming.recv() => match result {
-                    Ok((peer, message)) => self.receive(peer, message).await?,
-                    Err(broadcast::error::RecvError::Lagged(_)) => self.announce().await?,
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
-                },
                 result = self.sessions.recv() => match result {
                     Ok((peer, operation, response)) => self.receive_session(peer, operation, response).await?,
-                    Err(broadcast::error::RecvError::Lagged(_)) => self.announce().await?,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {},
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 },
             }
@@ -261,7 +200,6 @@ where
         if self.control.is_cancelled() || self.file_system.owner.check().is_err() {
             self.handles.clear();
             while self.sessions.try_recv().is_ok() {}
-            while self.incoming.try_recv().is_ok() {}
         }
         result
     }
@@ -270,71 +208,13 @@ where
         if self.control.is_cancelled() || self.file_system.owner.check().is_err() {
             self.handles.clear();
             while self.sessions.try_recv().is_ok() {}
-            while self.incoming.try_recv().is_ok() {}
             self.file_system.owner.check()?;
             return Err(Error::Cancelled);
-        }
-        while self.changes.try_recv().is_ok() {}
-        self.publish_changes().await?;
-        loop {
-            match self.incoming.try_recv() {
-                Ok((peer, message)) => self.receive(peer, message).await?,
-                Err(broadcast::error::TryRecvError::Lagged(_)) => {
-                    self.announce().await?;
-                }
-                Err(
-                    broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed,
-                ) => break,
-            }
         }
         while let Ok((peer, operation, response)) = self.sessions.try_recv() {
             self.receive_session(peer, operation, response).await?;
         }
         Ok(())
-    }
-
-    async fn export_snapshots(&self) -> Result<Vec<KvSnapshot>, Error> {
-        self.file_system
-            .access()
-            .await?
-            .database()
-            .export_snapshots()
-            .await
-            .map_err(metadata_error)
-    }
-
-    async fn publish_changes(&mut self) -> Result<(), Error> {
-        let snapshots = self.export_snapshots().await?;
-        if snapshots != self.last_snapshots {
-            for peer in self.transport.peers() {
-                self.send_metadata(
-                    peer,
-                    SyncMessage::SnapshotDelta {
-                        snapshots: snapshots.clone(),
-                    },
-                )
-                .await?;
-            }
-            self.last_snapshots = snapshots;
-        }
-        Ok(())
-    }
-
-    async fn send_metadata(&self, peer: PeerId, message: SyncMessage<PeerId>) -> Result<(), Error> {
-        match self
-            .admit(peer.clone(), RemoteOperation::ExportSnapshots)
-            .await
-        {
-            Ok(()) => {}
-            Err(Error::PermissionDenied) => {
-                self.file_system.owner.check()?;
-                return Ok(());
-            }
-            Err(error) => return Err(error),
-        }
-        self.wait(self.transport.send(peer, message))
-            .await?
-            .map_err(transport_error)
     }
 
     fn provider(&self, meta: &crate::FileMeta<PeerId>) -> Result<PeerId, Error> {
@@ -347,45 +227,6 @@ where
             .find(|provider| peers.contains(provider))
             .cloned()
             .ok_or(Error::NoReachableProvider)
-    }
-
-    async fn receive(&mut self, peer: PeerId, message: SyncMessage<PeerId>) -> Result<(), Error> {
-        match message {
-            SyncMessage::SnapshotRequest { .. } => {
-                let snapshots = self.export_snapshots().await?;
-                self.send_metadata(peer, SyncMessage::SnapshotDelta { snapshots })
-                    .await
-            }
-            SyncMessage::SnapshotDelta { snapshots } => {
-                self.receive_snapshots(peer, snapshots, false).await
-            }
-        }
-    }
-
-    async fn receive_snapshots(
-        &mut self,
-        peer: PeerId,
-        snapshots: Vec<KvSnapshot>,
-        deny_is_error: bool,
-    ) -> Result<(), Error> {
-        let _execution = self.wait(self.file_system.owner.execution.lock()).await?;
-        let access = self.file_system.access().await?;
-        match self.admit(peer, RemoteOperation::ImportSnapshots).await {
-            Err(Error::PermissionDenied) if !deny_is_error => return Ok(()),
-            result => result?,
-        }
-        access
-            .database()
-            .import_snapshots(snapshots)
-            .await
-            .map_err(metadata_error)?;
-        self.last_snapshots = access
-            .database()
-            .export_snapshots()
-            .await
-            .map_err(metadata_error)?;
-        drop(access);
-        Ok(())
     }
 
     #[allow(
@@ -525,14 +366,6 @@ where
     }
 }
 
-fn metadata_error(error: impl Display) -> Error {
-    Error::Metadata(error.to_string())
-}
-
-fn transport_error(error: impl Display) -> Error {
-    Error::Metadata(format!("transport error: {error}"))
-}
-
 const fn service_error(error: &Error) -> FileServiceError {
     match error {
         Error::NotFound => FileServiceError::NotFound,
@@ -560,7 +393,7 @@ mod tests {
     use crate::{MemoryNetwork, allow_all};
 
     async fn request(
-        sync: &mut MetadataSync<'_, u8, crate::MemoryTransport<u8>>,
+        sync: &mut FileSessions<'_, u8, crate::MemoryTransport<u8>>,
         peer: u8,
         operation: FileOperation,
     ) -> Vec<FileResponse<u8>> {
@@ -589,7 +422,7 @@ mod tests {
             .write("file.txt", b"ok")
             .await
             .expect("file should be written");
-        let mut sync = file_system.metadata_sync(MemoryNetwork::new(16).transport(1), allow_all());
+        let mut sync = file_system.file_sessions(MemoryNetwork::new(16).transport(1), allow_all());
         let opened = request(
             &mut sync,
             2,
@@ -658,7 +491,7 @@ mod tests {
             .await
             .expect("directory should be created");
         let network = MemoryNetwork::new(16);
-        let mut sync = file_system.metadata_sync(network.transport(1), allow_all());
+        let mut sync = file_system.file_sessions(network.transport(1), allow_all());
 
         for path in ["file.txt", "dir"] {
             let opened = request(

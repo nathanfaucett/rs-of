@@ -6,6 +6,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[cfg(test)]
+use super::file_system_crate as file_system;
 use bytes::Bytes;
 use tokio::sync::{broadcast, mpsc};
 
@@ -13,11 +15,10 @@ use ofdb_platform::{MaybeSend, MaybeSync};
 
 use super::{
     FileHandle, FileHandleId, FileOperation, FileResponse, FileServiceError, FileSessionService,
-    IncomingMessage, OpenRequest, ScanPage, SessionRequest, SyncMessage, Transport,
+    OpenRequest, ScanPage, SessionRequest,
 };
 
 struct MemoryPeer<PeerId> {
-    metadata: broadcast::Sender<IncomingMessage<PeerId>>,
     sessions: broadcast::Sender<SessionRequest<PeerId>>,
 }
 
@@ -66,13 +67,12 @@ impl<PeerId: Clone + Ord> MemoryNetwork<PeerId> {
     /// Panics if the network lock is poisoned.
     #[must_use]
     pub fn transport(&self, peer: PeerId) -> MemoryTransport<PeerId> {
-        let metadata = broadcast::channel(self.state.capacity).0;
         let sessions = broadcast::channel(self.state.capacity).0;
         self.state
             .peers
             .lock()
             .expect("memory network lock poisoned")
-            .insert(peer.clone(), MemoryPeer { metadata, sessions });
+            .insert(peer.clone(), MemoryPeer { sessions });
         MemoryTransport {
             peer,
             network: self.clone(),
@@ -117,7 +117,7 @@ impl<PeerId: Clone> Clone for MemoryTransport<PeerId> {
     }
 }
 
-impl<PeerId> Transport<PeerId> for MemoryTransport<PeerId>
+impl<PeerId> FileSessionService<PeerId> for MemoryTransport<PeerId>
 where
     PeerId: Clone + Ord + MaybeSend + MaybeSync + 'static,
 {
@@ -133,37 +133,6 @@ where
             .cloned()
             .collect()
     }
-    fn send(
-        &self,
-        peer: PeerId,
-        message: SyncMessage<PeerId>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend {
-        ready(self.send_sync(&peer, message))
-    }
-    fn broadcast(
-        &self,
-        message: SyncMessage<PeerId>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend {
-        self.broadcast_sync(&message);
-        ready(Ok(()))
-    }
-    fn subscribe(&self) -> broadcast::Receiver<IncomingMessage<PeerId>> {
-        self.network
-            .state
-            .peers
-            .lock()
-            .expect("memory network lock poisoned")
-            .get(&self.peer)
-            .expect("memory transport is not registered")
-            .metadata
-            .subscribe()
-    }
-}
-
-impl<PeerId> FileSessionService<PeerId> for MemoryTransport<PeerId>
-where
-    PeerId: Clone + Ord + MaybeSend + MaybeSync + 'static,
-{
     type Handle = MemoryFileHandle<PeerId>;
     fn open(
         &self,
@@ -193,40 +162,6 @@ impl<PeerId> MemoryTransport<PeerId>
 where
     PeerId: Clone + Ord + MaybeSend + MaybeSync + 'static,
 {
-    fn send_sync(
-        &self,
-        peer: &PeerId,
-        message: SyncMessage<PeerId>,
-    ) -> Result<(), MemoryTransportError> {
-        let sender = self
-            .network
-            .state
-            .peers
-            .lock()
-            .expect("memory network lock poisoned")
-            .get(peer)
-            .map(|p| p.metadata.clone())
-            .ok_or(MemoryTransportError::UnknownPeer)?;
-        let _ = sender.send((self.peer.clone(), message));
-        Ok(())
-    }
-
-    fn broadcast_sync(&self, message: &SyncMessage<PeerId>) {
-        let senders = self
-            .network
-            .state
-            .peers
-            .lock()
-            .expect("memory network lock poisoned")
-            .iter()
-            .filter(|(p, _)| *p != &self.peer)
-            .map(|(_, p)| p.metadata.clone())
-            .collect::<Vec<_>>();
-        for sender in senders {
-            let _ = sender.send((self.peer.clone(), message.clone()));
-        }
-    }
-
     fn open_sync(
         &self,
         peer: PeerId,
@@ -445,4 +380,66 @@ where
             }
         })
     }
+}
+
+#[derive(Clone)]
+struct MetadataFrames {
+    send: mpsc::Sender<Vec<u8>>,
+    recv: Arc<tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>>,
+}
+impl file_system::OrderedFrames for MetadataFrames {
+    async fn send(&self, frame: Vec<u8>) -> Result<(), file_system::Error> {
+        self.send
+            .send(frame)
+            .await
+            .map_err(|_| file_system::Error::Offline)
+    }
+    async fn receive(&self) -> Result<Vec<u8>, file_system::Error> {
+        self.recv
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or(file_system::Error::Offline)
+    }
+    fn check(&self) -> Result<(), file_system::Error> {
+        Ok(())
+    }
+}
+
+pub async fn exchange_metadata(
+    left: &file_system::FileSystem<u8>,
+    left_id: u8,
+    right: &file_system::FileSystem<u8>,
+    right_id: u8,
+) {
+    let (out, input) = mpsc::channel(1);
+    let (back, output) = mpsc::channel(1);
+    let a = MetadataFrames {
+        send: out,
+        recv: Arc::new(tokio::sync::Mutex::new(output)),
+    };
+    let b = MetadataFrames {
+        send: back,
+        recv: Arc::new(tokio::sync::Mutex::new(input)),
+    };
+    tokio::try_join!(
+        file_system::exchange_ordered_metadata(
+            left,
+            right_id,
+            a,
+            super::allow_all(),
+            file_system::SyncRole::Initiator,
+            Default::default()
+        ),
+        file_system::exchange_ordered_metadata(
+            right,
+            left_id,
+            b,
+            super::allow_all(),
+            file_system::SyncRole::Responder,
+            Default::default()
+        ),
+    )
+    .expect("metadata exchange");
 }

@@ -388,7 +388,7 @@ async fn retirement_cancels_pending_sync_admission_and_invalidates_live_sessions
             Box::pin(async { true })
         }
     });
-    let mut server = filesystem.metadata_sync(network.transport(1), control);
+    let mut server = filesystem.file_sessions(network.transport(1), control);
     let mut handle = transport
         .open(
             1,
@@ -428,10 +428,6 @@ async fn retirement_cancels_pending_sync_admission_and_invalidates_live_sessions
         ))
     ));
     assert!(matches!(
-        server.announce().await,
-        Err(Error::PermissionDenied)
-    ));
-    assert!(matches!(
         server.fetch("file").await,
         Err(Error::PermissionDenied)
     ));
@@ -468,7 +464,7 @@ async fn retirement_wakes_idle_sync_run_and_preserves_target_tombstone() {
     let network = common::MemoryNetwork::new(32);
     let mut run = Box::pin(
         filesystem
-            .metadata_sync(network.transport(1), allow_all())
+            .file_sessions(network.transport(1), allow_all())
             .run(),
     );
     assert!(
@@ -525,10 +521,9 @@ async fn retirement_cancels_unpublished_content_stage_without_touching_provider(
         .await
         .expect("provider content");
     let network = common::MemoryNetwork::new(32);
-    let server = source.metadata_sync(network.transport(1), allow_all());
-    let mut client = target.metadata_sync(network.transport(2), allow_all());
-    server.announce().await.expect("announce provider metadata");
-    client.pump().await.expect("import metadata only");
+    let _server = source.file_sessions(network.transport(1), allow_all());
+    let client = target.file_sessions(network.transport(2), allow_all());
+    common::exchange_metadata(&source, 1, &target, 2).await;
     let mut fetch = Box::pin(client.fetch("file"));
     assert!(
         fetch
@@ -567,7 +562,6 @@ async fn retirement_cancels_unpublished_content_stage_without_touching_provider(
         b"provider content"
     );
     drop(client);
-    drop(server);
     drop(target);
     drop(source);
     drop(catalog);
