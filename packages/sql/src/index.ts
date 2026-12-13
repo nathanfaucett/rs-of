@@ -3,7 +3,7 @@ export type {
   SqlReplicaIntent,
   SqlReplicaPeer,
   SqlReplicaSession,
-} from "../pkg/ofdb_wasm.js";
+} from "../pkg/ofdb_sql_wasm.js";
 export { Client } from "./client.js";
 export { Database, type HistoryRecord } from "./database.js";
 export type { DirectReplicaConnection, DirectReplicaOptions } from "./direct-replica.js";

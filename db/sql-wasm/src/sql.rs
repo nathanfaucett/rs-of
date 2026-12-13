@@ -8,7 +8,13 @@ use wasm_bindgen::JsError;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::prelude::*;
 
-use crate::value::{parse_json, write_json};
+fn parse_json(text: &str) -> Result<serde_json::Value, JsError> {
+    serde_json::from_str(text).map_err(|e| JsError::new(&e.to_string()))
+}
+
+fn write_json(value: &serde_json::Value) -> Result<String, JsError> {
+    serde_json::to_string(value).map_err(|e| JsError::new(&e.to_string()))
+}
 
 #[wasm_bindgen]
 pub struct SqlDatabase {

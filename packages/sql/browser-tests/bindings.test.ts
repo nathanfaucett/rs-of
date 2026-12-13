@@ -51,6 +51,14 @@ test("SQL exposes history and commits without direct-peer push APIs", async ({ p
   });
 });
 
+test("raw SQL module exposes SQL and no KV bindings", async ({ page }) => {
+  const exports = await page.evaluate(() => Object.keys(window.sqlWasm));
+  expect(exports).toEqual(
+    expect.arrayContaining(["SqlDatabase", "SqlClient", "SqlTransaction", "JsSqlSyncTransport"])
+  );
+  expect(exports.filter((name) => /kv|subscription|changeevent/i.test(name))).toEqual([]);
+});
+
 test("lossless tagged values preserve text, UUID, ciphertext and integer limits", async ({
   page,
 }) => {

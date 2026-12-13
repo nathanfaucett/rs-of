@@ -10,6 +10,17 @@ import {
   type RowParser,
 } from "@ofsdk/sql";
 
+import type { SqlReplicaPeer, SqlSyncTransport } from "@ofsdk/sql/pkg";
+
+// @ts-expect-error The raw SQL declaration does not export the KV transport interface.
+export type UnsupportedKvTransport = import("@ofsdk/sql/pkg").KvSyncTransport;
+
+type RawSql = typeof import("@ofsdk/sql/pkg");
+export type SqlTransports = SqlReplicaPeer | SqlSyncTransport;
+export type NoKvConstructors = Assert<
+  Equal<Extract<keyof RawSql, `Kv${string}` | "JsChangeEvent">, never>
+>;
+
 export async function contract(): Promise<Result[]> {
   const db = await Database.open("consumer");
   const client = db.client();
@@ -106,7 +117,7 @@ export async function rejectedTypes(): Promise<void> {
     // @ts-expect-error A parser cannot sometimes return a promise.
     await handle.execute("SELECT id FROM items", sometimesAsync);
     // @ts-expect-error Widened RowParser<unknown> cannot accept async callbacks.
-    await handle.execute("SELECT id FROM items", async (row: import("../src/index.js").Row) => row);
+    await handle.execute("SELECT id FROM items", async (row: Row) => row);
     // @ts-expect-error Widened RowParser<object> cannot accept async callbacks.
     await handle.execute("SELECT id FROM items", async () => ({}));
     // @ts-expect-error Widened RowParser<void> cannot accept async callbacks.

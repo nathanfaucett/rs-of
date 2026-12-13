@@ -66,7 +66,7 @@ if (entry !== "@ofsdk/sql" && entry !== "@ofsdk/sql/browser") {
 const html = await readFile("browser-tests/index.html", "utf8");
 await writeFile(
   "artifacts/consumer/index.html",
-  html.replace("../browser/index.js", entry).replace("../pkg/ofdb_wasm.js", "@ofsdk/sql/pkg")
+  html.replace("../browser/index.js", entry).replace("../pkg/ofdb_sql_wasm.js", "@ofsdk/sql/pkg")
 );
 await writeFile(
   "artifacts/consumer/worker.js",

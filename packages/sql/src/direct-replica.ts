@@ -1,4 +1,4 @@
-import { JsSqlSyncTransport, SqlHistoryRole, type SqlPublication } from "../pkg/ofdb_wasm.js";
+import { JsSqlSyncTransport, SqlHistoryRole, type SqlPublication } from "../pkg/ofdb_sql_wasm.js";
 import type { Database, HistoryRecord } from "./database.js";
 
 export interface DirectReplicaConnection {

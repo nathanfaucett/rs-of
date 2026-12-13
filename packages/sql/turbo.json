@@ -2,7 +2,28 @@
   "extends": ["//"],
   "tasks": {
     "build": {
-      "inputs": ["$TURBO_EXTENDS$", "$TURBO_ROOT$/db/wasm/**", "$TURBO_ROOT$/db/kv-wasm/src/**"]
+      "inputs": [
+        "$TURBO_EXTENDS$",
+        "$TURBO_ROOT$/db/sql-wasm/**",
+        "!$TURBO_ROOT$/db/sql-wasm/target/**",
+        "$TURBO_ROOT$/db/sql/**",
+        "$TURBO_ROOT$/db/sql-schema/**",
+        "$TURBO_ROOT$/db/sql-query/**",
+        "$TURBO_ROOT$/db/sql-engine/**",
+        "$TURBO_ROOT$/db/sql-engine-automerge/**",
+        "$TURBO_ROOT$/db/sql-engine-indexeddb/**",
+        "$TURBO_ROOT$/db/sql-history/**",
+        "$TURBO_ROOT$/db/sql-sync/**",
+        "$TURBO_ROOT$/db/sql-translator/**",
+        "$TURBO_ROOT$/db/btree/**",
+        "$TURBO_ROOT$/db/btree-automerge/**",
+        "$TURBO_ROOT$/db/btree-indexeddb/**",
+        "$TURBO_ROOT$/db/platform/**",
+        "$TURBO_ROOT$/db/sync/**",
+        "$TURBO_ROOT$/db/value/**",
+        "$TURBO_ROOT$/Cargo.toml",
+        "$TURBO_ROOT$/rust-toolchain.toml"
+      ]
     }
   }
 }

@@ -444,20 +444,20 @@ pnpm --filter @ofsdk/sql test
 pnpm --filter @ofsdk/sql run test:package
 ```
 
-`build` uses a release build, a fixed 16 MiB stack, the lockfile, and no wasm-opt
+`build` compiles `db/sql-wasm` independently of KV. It uses a release build, a fixed 16 MiB stack, the lockfile, and no wasm-opt
 step. An existing `CARGO_TARGET_DIR` can be used to share build dependencies.
 `BROWSER_PATH` can select an existing Chromium executable. Each browser test is
 bounded to 30 seconds. `test:package` packs the tarball, writes `artifacts/SHA256SUMS`, installs
 it offline into an isolated consumer, checks installed declarations, builds with
 Vite, then repeats the real-browser suite. Installed declaration checks cover
-both package entry points. To repeat the packed browser suite with the prebuilt
+the root, browser, and SQL-only raw entry points. To repeat the packed browser suite with the prebuilt
 entry point, use `SQL_TEST_ENTRY=@ofsdk/sql/browser pnpm --filter @ofsdk/sql run test:package`.
 The pack command uses an explicit output name for the documented tarball.
 It replaces only its generated
 `artifacts/consumer/` directory.
 
 Output: `packages/sql/artifacts/ofdb-sql-0.1.0.tgz`. The raw binary is
-`packages/sql/pkg/ofdb_wasm_bg.wasm`. The browser suite also covers SQL history v7 synchronization between IndexedDB Databases. Application-level remote synchronization is not covered by this package suite. This qualification does not include the KV JS wrapper, a different browser engine, continuous delivery, or multi-Device convergence.
+`packages/sql/pkg/ofdb_sql_wasm_bg.wasm`. The browser suite also covers SQL history v7 synchronization between IndexedDB Databases. Application-level remote synchronization is not covered by this package suite. This qualification does not include other browser engines, continuous delivery, or multi-Device convergence.
 
 `Database.syncReplica(peer, options)` runs one authorized browser exchange through the Rust SQL facade. The peer adapter supplies named lookup, ordered byte frames, pinned revisions, and exact publication receipts. The caller supplies wakeups, an active-session fence, and any application history policy and validator. SQL stages restore and independent histories privately and checks the local revision before publication. If a merge receipt is lost, it retains only the publication tuple in local SQL metadata. A later call resolves the exact operation before pulling current history; it does not replay the candidate.
 

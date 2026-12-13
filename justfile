@@ -91,9 +91,8 @@ build-wasm:
     pnpm --filter @ofsdk/net run build:wasm
 
 test-wasm:
-    wasm-pack test --headless --chrome packages/sql/pkg packages/net/pkg packages/file-system/pkg
-    wasm-pack test --headless --chrome db/wasm
-    pnpm --filter @ofsdk/kv run test
+    pnpm --filter @ofsdk/sql --filter @ofsdk/kv run test
+    wasm-pack test --headless --chrome net/iroh-chain-wasm
 
 npm-lint:
     pnpm lint

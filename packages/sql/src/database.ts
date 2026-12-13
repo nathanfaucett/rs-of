@@ -3,7 +3,7 @@ import {
   SqlHistoryResult,
   SqlHistoryRole,
   type SqlReplicaPeer,
-} from "../pkg/ofdb_wasm.js";
+} from "../pkg/ofdb_sql_wasm.js";
 import { Client } from "./client.js";
 import {
   type DirectReplicaConnection,
