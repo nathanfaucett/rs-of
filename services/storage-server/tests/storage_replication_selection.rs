@@ -277,6 +277,10 @@ fn test_idp_client(
             "filesystem-user-one".to_owned(),
             introspection(user_one, application, "storage:filesystems", true),
         ),
+        (
+            "filesystem-user-two".to_owned(),
+            introspection(user_two, application, "storage:filesystems", true),
+        ),
     ]);
     IdpClient::local(move |token| {
         let identity = identities
@@ -2311,6 +2315,19 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
     .await;
     wait_for_filesystem_name(&router_one, &filesystem_id, "renamed filesystem").await;
     wait_for_filesystem_name(&router_two, &filesystem_id, "renamed filesystem").await;
+    let (status, _) = request(
+        &router_two,
+        "GET",
+        &format!("/storage/filesystems/{filesystem_id}"),
+        "filesystem-user-two",
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a different owner cannot see the catalog record"
+    );
     drop(selected_connection);
 
     let new_directory = StorageRequest::CreateDir {

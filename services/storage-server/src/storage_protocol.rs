@@ -215,6 +215,7 @@ impl StorageProtocolHandler {
         let id = FileSystemId::parse(&resource.filesystem_id).map_err(std::io::Error::other)?;
         let mut changes = self.file_systems.catalog_changes();
         let mut updates = transport.catalog_updates();
+        updates.mark_changed();
         let mut sent = None;
         loop {
             let entry = self
@@ -229,17 +230,17 @@ impl StorageProtocolHandler {
                 transport.send_catalog(entry.clone()).await?;
                 sent = Some(entry);
             }
-            let incoming = updates.borrow_and_update().clone();
-            if let Some(entry) = incoming {
-                self.require_authorized(resource, connection).await?;
-                self.file_systems
-                    .merge_live_catalog_entry(&scope, id, entry)
-                    .await
-                    .map_err(std::io::Error::other)?;
-            }
             tokio::select! {
                 result = changes.changed() => result.map_err(std::io::Error::other)?,
-                result = updates.changed() => result.map_err(std::io::Error::other)?,
+                result = updates.changed() => {
+                    result.map_err(std::io::Error::other)?;
+                    let incoming = updates.borrow_and_update().clone();
+                    if let Some(entry) = incoming {
+                        self.require_authorized(resource, connection).await?;
+                        self.file_systems.merge_live_catalog_entry(&scope, id, entry).await
+                            .map_err(std::io::Error::other)?;
+                    }
+                }
             }
         }
     }
