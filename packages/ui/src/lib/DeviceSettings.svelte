@@ -273,11 +273,16 @@
 		const local = store;
 		if (!local || starting || pairing || !settings.signalingUrl) return;
 		cameraOpen = false;
-		starting = true;
 		error = "";
 		status = "";
 		label = "";
 		review = "";
+		if (invitation?.publicKey === local.identity.publicKey) {
+			error =
+				"This invitation is from the same browser profile. Use a different browser profile or device.";
+			return;
+		}
+		starting = true;
 		const controller = new AbortController();
 		attempt = controller;
 		try {
@@ -548,7 +553,8 @@
 		<h3 class="border-t border-border pt-4 text-sm font-semibold">4. Add a device</h3>
 		<p class="text-sm text-muted-foreground">
 			Create an invitation on one device. On the other, scan the QR code or open the link. Compare
-			fingerprints and confirm on both devices. Invitations expire after 5 minutes.
+			fingerprints and confirm on both devices. Use different browser profiles; tabs in one profile
+			share one Device identity. Invitations expire after 5 minutes.
 		</p>
 		{#if !settings.signalingUrl}<p class="text-sm text-muted-foreground">
 				Save a signaling URL before using an invitation.

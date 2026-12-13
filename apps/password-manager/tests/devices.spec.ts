@@ -78,6 +78,21 @@ const devices = test.extend<{ first: Page; second: Page }>({
   },
 });
 
+test("two tabs in the same browser profile cannot pair as different devices", async ({ page }) => {
+  await settings(page);
+  const otherTab = await page.context().newPage();
+  await otherTab.goto("/settings");
+  expect(await key(otherTab)).toBe(await key(page));
+  await otherTab.goto(await invite(page));
+  await expect(
+    otherTab.getByText(
+      "This invitation is from the same browser profile. Use a different browser profile or device."
+    )
+  ).toBeVisible();
+  await expect(empty(page)).toBeVisible();
+  await expect(empty(otherTab)).toBeVisible();
+});
+
 devices(
   "one invitation requires two local confirmations and survives reopening",
   async ({ first, second }) => {

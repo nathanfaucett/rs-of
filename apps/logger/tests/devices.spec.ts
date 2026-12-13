@@ -89,6 +89,24 @@ const devices = test.extend<{ first: Page; second: Page }>({
   },
 });
 
+test("two tabs in the same browser profile cannot pair as different devices", async ({ page }) => {
+  await saveSignalingUrl(page);
+  const otherTab = await page.context().newPage();
+  await otherTab.goto("/settings");
+  const localKey = page.getByLabel("This device’s public key");
+  await expect(otherTab.getByLabel("This device’s public key")).toHaveValue(
+    await localKey.inputValue()
+  );
+  await page.getByRole("button", { name: "Create invitation" }).click();
+  await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
+  await otherTab.goto(await page.getByLabel("Invitation link").inputValue());
+  await expect(
+    otherTab.getByText(
+      "This invitation is from the same browser profile. Use a different browser profile or device."
+    )
+  ).toBeVisible();
+});
+
 devices(
   "direct Logger sync shares a Log and its records between approved devices",
   async ({ first, second }) => {

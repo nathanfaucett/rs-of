@@ -12,7 +12,7 @@ Run `pnpm frontend:prepare` from the repository root, then `pnpm --filter @ofsdk
 
 ## Device settings
 
-Open **Settings → Devices**. No account or unlocked Log is required. The signaling URL defaults to the Unified server path. Set the same trusted [signaling URL](../../services/signaling-server/README.md) on both devices. Use the same Logger web address on both devices.
+Open **Settings → Devices**. No account or unlocked Log is required. The signaling URL defaults to the Unified server path. Set and save the same trusted [signaling URL](../../services/signaling-server/README.md) on both devices. Use the same Logger web address on both devices. Use a different browser profile or browser for the second Device. Tabs in one browser profile share one Device identity and cannot pair with each other.
 
 - On the first device, **Create invitation**. On the second device, scan the QR code in Settings or open the link. Compare the displayed fingerprint against the other device's public key. Confirm on the first device, then confirm on the second. Invitations expire after five minutes. Create a new invitation after a disconnect. If only one device confirmed, its approval stays until removed.
 - To approve a device on this browser only, paste its public key, review the fingerprint, and confirm. Labels and approvals stay local. You can remove an offline device. If a removal cannot be saved, the current tab blocks that key and asks you to retry. Reopen other tabs to pick up saved changes.
