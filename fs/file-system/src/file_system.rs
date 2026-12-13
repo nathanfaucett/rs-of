@@ -368,11 +368,11 @@ where
         self.access().await?.scan(path, cursor, limit).await
     }
 
-    /// Deletes a path.
+    /// Deletes a file or an empty directory.
     ///
     /// # Errors
     ///
-    /// Returns an error for a missing path, residency restriction, or storage failure.
+    /// Returns an error if access, Residency, or metadata checks fail, or if the directory is not empty.
     pub async fn delete(&self, path: &str) -> Result<(), Error> {
         self.access().await?.delete(path).await
     }
@@ -790,7 +790,17 @@ where
     pub async fn delete(&self, path: &str) -> Result<(), Error> {
         let _execution = self.owner.execution.lock().await;
         self.require_full(path)?;
-        let _ = self.entry(path).await?;
+        let entry = self.entry(path).await?;
+        if entry.meta.kind == FileKind::Directory
+            && !self
+                .metadata()
+                .scan_prefix(&format!("{path}/"))
+                .await
+                .map_err(metadata_error)?
+                .is_empty()
+        {
+            return Err(Error::DirectoryNotEmpty);
+        }
         self.metadata().delete(path).await.map_err(metadata_error)?;
         let _ = self.changes.send(());
         Ok(())

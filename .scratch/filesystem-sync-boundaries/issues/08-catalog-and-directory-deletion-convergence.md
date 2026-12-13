@@ -6,14 +6,16 @@
 
 **Status:** ready-for-agent
 
-- [ ] Renaming a filesystem Resource through the owning catalog/Storage interface advances its catalog revision and propagates the new name to another Replica and to a late joiner.
-- [ ] Two concurrent renames resolve to the same winner on every Replica using the total revision order and deterministic tie-break, without requiring wall-clock agreement.
-- [ ] A catalog tombstone always dominates live entries, so an older or newer live update cannot resurrect a deleted Resource.
-- [ ] Existing names and identities remain stable when no rename occurs; catalog merge does not create duplicate Resources.
-- [ ] Deleting a non-empty directory returns an explicit error and leaves the directory and every descendant File Entry unchanged.
-- [ ] Deleting an empty directory creates the usual synchronized tombstone; deleting a regular file is unchanged, and removing a tree still requires explicit per-entry deletion.
-- [ ] The FUSE adapter continues to refuse non-empty directory removal through the same public behavior, with no separate recursive-delete mechanism added.
-- [ ] The unreleased catalog schema change and deletion contract are documented without migrations or compatibility shims.
-- [ ] Focused catalog convergence, late-joiner, tombstone, directory deletion, and affected Storage/FUSE tests are run, with limits recorded.
+- [x] Renaming a filesystem Resource through the owning catalog/Storage interface advances its catalog revision and propagates the new name to another Replica and to a late joiner.
+- [x] Two concurrent renames resolve to the same winner on every Replica using the total revision order and deterministic tie-break, without requiring wall-clock agreement.
+- [x] A catalog tombstone always dominates live entries, so an older or newer live update cannot resurrect a deleted Resource.
+- [x] Existing names and identities remain stable when no rename occurs; catalog merge does not create duplicate Resources.
+- [x] Deleting a non-empty directory returns an explicit error and leaves the directory and every descendant File Entry unchanged.
+- [x] Deleting an empty directory creates the usual synchronized tombstone; deleting a regular file is unchanged, and removing a tree still requires explicit per-entry deletion.
+- [x] The FUSE adapter continues to refuse non-empty directory removal through the same public behavior, with no separate recursive-delete mechanism added.
+- [x] The unreleased catalog schema change and deletion contract are documented without migrations or compatibility shims.
+- [x] Focused catalog convergence, late-joiner, tombstone, directory deletion, and affected Storage/FUSE tests are run, with limits recorded.
 
-**Current evidence:** Current catalog import retains the existing live entry and ignores every incoming live entry, so names cannot converge even though tombstones correctly win. Filesystem deletion removes only the exact path key and does not check children, which can leave orphaned descendants; the FUSE adapter separately refuses non-empty directory removal.
+**Current evidence:** Public catalog tests cover rename exchange by snapshot import, deterministic concurrent rename resolution, late join, and permanent tombstone precedence. Public filesystem tests cover rejection without subtree changes and synchronization after bottom-up removal. Focused Storage and Linux FUSE checks passed.
+
+**Qualification limits:** Catalog convergence is tested through explicit snapshot exchange, not automatic Storage transport. No new HTTP, browser, WAN, or multi-Device offline qualification.

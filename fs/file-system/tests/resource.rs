@@ -1,6 +1,6 @@
 use std::{env, fs, path::PathBuf};
 
-use file_system::{CatalogEntry, Error, FileSystemCatalog, FileSystemId};
+use file_system::{CatalogEntry, Error, FileSystemCatalog, FileSystemId, FileSystemResource};
 use uuid::Uuid;
 
 fn root() -> PathBuf {
@@ -110,18 +110,26 @@ async fn imported_tombstone_wins_over_a_live_catalog_entry() {
     let tombstone = CatalogEntry {
         resource: resource.clone(),
         deleted: true,
+        revision: 1,
     };
     catalog
         .import_snapshot(&[tombstone])
         .await
         .expect("import tombstone");
-    catalog
-        .import_snapshot(&[CatalogEntry {
-            resource: resource.clone(),
-            deleted: false,
-        }])
-        .await
-        .expect("import stale live record");
+    for revision in [0, 2] {
+        catalog
+            .import_snapshot(&[CatalogEntry {
+                resource: resource.clone(),
+                deleted: false,
+                revision,
+            }])
+            .await
+            .expect("import live record");
+    }
+    assert!(matches!(
+        catalog.rename(resource.id, None).await,
+        Err(Error::NotFound)
+    ));
     assert_eq!(
         catalog.list().await.expect("list resources"),
         [] as [file_system::FileSystemResource; 0]
@@ -193,4 +201,80 @@ async fn filesystem_id_is_uuid_v7_backed_and_parsed_ids_are_checked() {
     );
     FileSystemId::parse("not-an-id").unwrap_err();
     FileSystemId::parse(&Uuid::nil().to_string()).unwrap_err();
+}
+
+#[tokio::test]
+async fn catalog_renames_converge_for_replicas_and_late_joiners() {
+    let root = root();
+    let left = FileSystemCatalog::open(root.join("left")).expect("open left");
+    let right = FileSystemCatalog::open(root.join("right")).expect("open right");
+    let resource = left
+        .create(Some("original".into()))
+        .await
+        .expect("create resource");
+    let id = resource.id;
+    let original = left.snapshot().await.expect("original snapshot");
+    right
+        .import_snapshot(&[CatalogEntry {
+            resource: FileSystemResource { id, name: None },
+            deleted: false,
+            revision: 0,
+        }])
+        .await
+        .expect("register unnamed projection");
+    right
+        .import_snapshot(&original)
+        .await
+        .expect("initial import");
+    assert_eq!(right.list().await.expect("initial replica"), [resource]);
+
+    left.rename(id, Some("zeta".into()))
+        .await
+        .expect("left rename");
+    let renamed = left.snapshot().await.expect("renamed snapshot");
+    assert!(renamed[0].revision > original[0].revision);
+    right
+        .import_snapshot(&renamed)
+        .await
+        .expect("import rename");
+    assert_eq!(right.snapshot().await.expect("replicated rename"), renamed);
+
+    left.rename(id, Some("alpha".into()))
+        .await
+        .expect("concurrent left rename");
+    right
+        .rename(id, Some("beta".into()))
+        .await
+        .expect("concurrent right rename");
+    let left_update = left.snapshot().await.expect("left snapshot");
+    let right_update = right.snapshot().await.expect("right snapshot");
+    assert_eq!(left_update[0].revision, right_update[0].revision);
+    left.import_snapshot(&right_update)
+        .await
+        .expect("merge right update");
+    right
+        .import_snapshot(&left_update)
+        .await
+        .expect("merge left update");
+    left.import_snapshot(&renamed)
+        .await
+        .expect("replay older revision");
+    assert_eq!(left.snapshot().await.expect("left winner"), right_update);
+    assert_eq!(right.snapshot().await.expect("right winner"), right_update);
+
+    let late = FileSystemCatalog::open(root.join("late")).expect("open late joiner");
+    late.import_snapshot(&right_update)
+        .await
+        .expect("import winning snapshot");
+    late.import_snapshot(&original)
+        .await
+        .expect("replay creation");
+    assert_eq!(
+        late.list().await.expect("late joiner resources"),
+        [FileSystemResource {
+            id,
+            name: Some("beta".into())
+        }]
+    );
+    fs::remove_dir_all(root).expect("remove test root");
 }

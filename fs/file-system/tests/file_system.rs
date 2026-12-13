@@ -963,3 +963,54 @@ async fn rejects_unsupported_metadata_schema() {
         .unwrap_err();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn directory_deletion_requires_explicit_bottom_up_removal() {
+    let source_root = root();
+    let replica_root = root();
+    let source = FileSystem::open(&source_root, 1_u8)
+        .await
+        .expect("open source");
+    let replica = FileSystem::open(&replica_root, 2_u8)
+        .await
+        .expect("open replica");
+    full(&source).await;
+    source
+        .write("tree/branch/leaf", b"content")
+        .await
+        .expect("create tree");
+    Box::pin(exchange_metadata(&source, 1, &replica, 2)).await;
+
+    let paths = ["tree", "tree/branch", "tree/branch/leaf"];
+    let mut entries = Vec::new();
+    for path in paths {
+        entries.push(source.entry(path).await.expect("entry before deletion"));
+    }
+    assert!(matches!(
+        source.delete("tree").await,
+        Err(Error::DirectoryNotEmpty)
+    ));
+    for (path, entry) in paths.into_iter().zip(entries) {
+        assert_eq!(source.entry(path).await.expect("unchanged entry"), entry);
+    }
+    assert_eq!(
+        source
+            .read("tree/branch/leaf")
+            .await
+            .expect("unchanged bytes"),
+        b"content".as_slice()
+    );
+
+    for path in paths.into_iter().rev() {
+        source
+            .delete(path)
+            .await
+            .expect("delete file or empty directory");
+    }
+    Box::pin(exchange_metadata(&source, 1, &replica, 2)).await;
+    for path in paths {
+        assert!(matches!(replica.entry(path).await, Err(Error::NotFound)));
+    }
+    fs::remove_dir_all(source_root).expect("remove source root");
+    fs::remove_dir_all(replica_root).expect("remove replica root");
+}

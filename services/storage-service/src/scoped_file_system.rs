@@ -251,6 +251,7 @@ where
             .import_snapshot(&[CatalogEntry {
                 resource: resource.clone(),
                 deleted: false,
+                revision: 0,
             }])
             .await
             .map_err(|error| error.to_string())?;
@@ -535,6 +536,7 @@ where
                     name: None,
                 },
                 deleted: false,
+                revision: 0,
             }])
             .await
             .map_err(|error| error.to_string())?;

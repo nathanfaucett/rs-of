@@ -75,6 +75,8 @@ pub struct FileSystemResource {
 pub struct CatalogEntry {
     pub resource: FileSystemResource,
     pub deleted: bool,
+    /// Logical rename counter; equal counters are ordered by name on import.
+    pub revision: u64,
 }
 
 pub struct FileSystemCatalog {
@@ -172,6 +174,7 @@ impl FileSystemCatalog {
                 Value::Blob(encode(&CatalogEntry {
                     resource: resource.clone(),
                     deleted: false,
+                    revision: 0,
                 })?),
                 None,
             )
@@ -237,6 +240,38 @@ impl FileSystemCatalog {
             .filter(|entry| !entry.deleted)
             .map(|entry| entry.resource)
             .collect())
+    }
+
+    /// Renames a live Resource without changing its identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Resource is missing or deleted, the revision is exhausted,
+    /// or the transaction fails.
+    pub async fn rename(&self, id: FileSystemId, name: Option<String>) -> Result<(), Error> {
+        let key = id.key();
+        let mut transaction = self.client.transaction().await.map_err(metadata_error)?;
+        let mut entry = transaction
+            .get(&key)
+            .await
+            .map_err(metadata_error)?
+            .map(decode_value)
+            .transpose()?
+            .filter(|entry| !entry.deleted)
+            .ok_or(Error::NotFound)?;
+        if entry.resource.name == name {
+            return Ok(());
+        }
+        entry.revision = entry
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| metadata_error("catalog revision exhausted"))?;
+        entry.resource.name = name;
+        transaction
+            .set(&key, Value::Blob(encode(&entry)?), None)
+            .await
+            .map_err(metadata_error)?;
+        transaction.commit().await.map_err(metadata_error)
     }
 
     /// Marks a filesystem resource as deleted.
@@ -419,11 +454,14 @@ impl FileSystemCatalog {
         self.import_snapshot(&[CatalogEntry {
             resource,
             deleted: true,
+            revision: 0,
         }])
         .await
     }
 
-    /// Merges catalog entries without resurrecting deleted resources.
+    /// Merges catalog entries without resurrecting deleted Resources.
+    ///
+    /// Live entries are ordered by revision, then by name (`None` before any name).
     ///
     /// # Errors
     ///
@@ -444,13 +482,16 @@ impl FileSystemCatalog {
                 .map_err(metadata_error)?
                 .map(decode_value)
                 .transpose()?;
-            let merged = match existing {
-                Some(current) if current.deleted => current,
-                Some(_) if !incoming.deleted => continue,
-                _ => incoming.clone(),
-            };
+            if existing.is_some_and(|current| {
+                current.deleted
+                    || (!incoming.deleted
+                        && (current.revision, &current.resource.name)
+                            >= (incoming.revision, &incoming.resource.name))
+            }) {
+                continue;
+            }
             transaction
-                .set(&key, Value::Blob(encode(&merged)?), None)
+                .set(&key, Value::Blob(encode(incoming)?), None)
                 .await
                 .map_err(metadata_error)?;
         }

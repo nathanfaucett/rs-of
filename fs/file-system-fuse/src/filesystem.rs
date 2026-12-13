@@ -545,16 +545,6 @@ where
         if entry.meta.kind != FileKind::Directory {
             return Err(Errno::from(libc::ENOTDIR));
         }
-        if !self
-            .state
-            .file_system
-            .list(&path)
-            .await
-            .map_err(errno)?
-            .is_empty()
-        {
-            return Err(Errno::from(libc::ENOTEMPTY));
-        }
         self.state.file_system.delete(&path).await.map_err(errno)
     }
 
@@ -833,6 +823,7 @@ fn errno(error: Error) -> Errno {
         Error::NotFound => libc::ENOENT,
         Error::NotDirectory | Error::TypeConflict => libc::ENOTDIR,
         Error::IsDirectory => libc::EISDIR,
+        Error::DirectoryNotEmpty => libc::ENOTEMPTY,
         Error::AlreadyExists => libc::EEXIST,
         Error::StaleRevision => libc::ESTALE,
         Error::PassthroughWrite => libc::EROFS,
