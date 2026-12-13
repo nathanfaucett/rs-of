@@ -37,7 +37,8 @@ local root, peer, and connection scopes. A `PeerConnection` satisfies
 `FileSystemFrameTransport`; its required `canApply` check also guards local publication. An omitted callback rejects before transport use. Supply `() => true` only for an explicit liveness-only decision.
 
 1. Open a dedicated metadata connection. Call `exchangeMetadata(remotePeerId,
-connection)` on both ends. After both finish, close the connection. An entry
+connection, role)` with `"initiator"` on one end and `"responder"` on the
+   other. After both finish, close the connection. An entry
    can now exist even when `read(path)` fails because the bytes are not local.
 2. Open a separate file-session connection with a distinct scope. On the
    provider, call `serveFile(path, remotePeerId, connection)` for the approved
@@ -48,10 +49,11 @@ connection)` on both ends. After both finish, close the connection. An entry
 The app owns connection lifetime. Close the connection after the pull, on failure,
 or if the content is already local and the pull needs no file session. Use a new
 connection for another pull. The file session permits reads of one selected path;
-it does not permit remote writes. The browser adapter uses the existing metadata
-snapshot and file operation/response types. It does not change on-disk formats,
-Storage or Iroh protocols, or qualify Full Residency, FUSE, or browser-to-native
-sync.
+it does not permit remote writes. Ordered metadata protocol v2 uses checked KV
+history v3 with bounded batches. Reconnect compares inventories and sends only
+missing history. It rejects metadata protocol v1. File-session frames and local
+formats are unchanged. Metadata completion does not qualify Full Residency or
+FUSE.
 
 ## Build and checks
 

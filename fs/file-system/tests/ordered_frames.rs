@@ -1,7 +1,14 @@
 mod common;
 
 use common::allow_all;
-use std::{env, fmt, fs, sync::Arc, time::Duration};
+use std::{
+    env, fmt, fs,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
 use tokio::{
@@ -45,6 +52,7 @@ impl Serialize for NativePeer {
 struct MemoryFrames {
     outgoing: mpsc::Sender<Vec<u8>>,
     incoming: Arc<Mutex<mpsc::Receiver<Vec<u8>>>>,
+    sent: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl MemoryFrames {
@@ -55,10 +63,12 @@ impl MemoryFrames {
             Self {
                 outgoing: right,
                 incoming: Arc::new(Mutex::new(to_left)),
+                sent: Arc::default(),
             },
             Self {
                 outgoing: left,
                 incoming: Arc::new(Mutex::new(to_right)),
+                sent: Arc::default(),
             },
         )
     }
@@ -66,6 +76,7 @@ impl MemoryFrames {
 
 impl OrderedFrames for MemoryFrames {
     async fn send(&self, frame: Vec<u8>) -> Result<(), Error> {
+        self.sent.lock().await.push(frame.clone());
         self.outgoing
             .send(frame)
             .await
@@ -302,4 +313,191 @@ async fn rejects_v1_metadata_gossip() {
     );
     drop(target);
     fs::remove_dir_all(root).expect("remove test replica");
+}
+
+const TEST_CONFIG: ofdb_kv::SyncConfig = ofdb_kv::SyncConfig {
+    max_frame_bytes: 32 * 1024,
+    max_snapshots_per_batch: 3,
+    max_inventory_bytes: 16 * 1024 * 1024,
+    max_inventory_entries: 1000,
+};
+
+async fn exchange_bounded(
+    source: &FileSystem<String>,
+    target: &FileSystem<String>,
+    target_control: OperationControl<String>,
+) -> Result<(usize, usize), Error> {
+    use ofdb_kv::{
+        SyncRole,
+        history::{Message, decode_frame},
+    };
+
+    let (left, right) = MemoryFrames::pair();
+    let left_sent = left.sent.clone();
+    let right_sent = right.sent.clone();
+    timeout(Duration::from_secs(60), async {
+        tokio::try_join!(
+            exchange_ordered_metadata(
+                source,
+                CLEAN.to_owned(),
+                left,
+                allow_all(),
+                SyncRole::Initiator,
+                TEST_CONFIG
+            ),
+            exchange_ordered_metadata(
+                target,
+                SOURCE.to_owned(),
+                right,
+                target_control,
+                SyncRole::Responder,
+                TEST_CONFIG
+            ),
+        )
+    })
+    .await
+    .expect("metadata exchange deadline")?;
+    let mut bytes = 0;
+    let mut data = 0;
+    for transcript in [left_sent, right_sent] {
+        for frame in transcript.lock().await.iter() {
+            assert!(frame.len() <= TEST_CONFIG.max_frame_bytes);
+            let count = match decode_frame::<Error>(&frame[1..], TEST_CONFIG)
+                .expect("canonical KV frame")
+            {
+                Message::Inventory(items) => {
+                    assert!(items.len() <= TEST_CONFIG.max_snapshots_per_batch);
+                    continue;
+                }
+                Message::Changes(items) => items.len(),
+                Message::Snapshots(items) => items.len(),
+                _ => continue,
+            };
+            assert!(count <= TEST_CONFIG.max_snapshots_per_batch);
+            bytes += frame.len();
+            data += count;
+        }
+    }
+    Ok((bytes, data))
+}
+
+#[tokio::test]
+async fn large_history_restores_and_reconnect_sends_only_changed_documents() {
+    let root = env::temp_dir().join(format!("offs-ordered-{}", Uuid::now_v7()));
+    let source = FileSystem::open(root.join("source"), SOURCE.to_owned())
+        .await
+        .expect("source opens");
+    let target = FileSystem::open(root.join("target"), CLEAN.to_owned())
+        .await
+        .expect("target opens");
+    source
+        .set_residency("", Residency::Full)
+        .await
+        .expect("Full source");
+    target
+        .set_residency("", Residency::Full)
+        .await
+        .expect("Full target");
+    for i in 0..160 {
+        let path = format!("{i:03}{}", "a".repeat(8192));
+        source
+            .create_dir(&path)
+            .await
+            .expect("create large metadata entry");
+    }
+    let removed = format!("000{}", "a".repeat(8192));
+    let (bytes, count) = exchange_bounded(&source, &target, allow_all())
+        .await
+        .expect("first contact");
+    assert!(bytes > 1024 * 1024);
+    assert_eq!(count, 160);
+    assert_eq!(
+        target.list("").await.expect("list first restore").len(),
+        160
+    );
+    source.delete(&removed).await.expect("offline deletion");
+    source
+        .create_dir("left")
+        .await
+        .expect("offline source edit");
+    target
+        .create_dir("right")
+        .await
+        .expect("offline target edit");
+    let (_, count) = exchange_bounded(&source, &target, allow_all())
+        .await
+        .expect("reconnect");
+    assert_eq!(count, 3);
+    assert_eq!(
+        exchange_bounded(&source, &target, allow_all())
+            .await
+            .expect("no-op reconnect"),
+        (0, 0)
+    );
+    let late = FileSystem::open(root.join("late"), CLEAN.to_owned())
+        .await
+        .expect("late joiner opens");
+    exchange_bounded(&target, &late, allow_all())
+        .await
+        .expect("late joiner restores");
+    for replica in [&source, &target, &late] {
+        assert!(matches!(
+            replica.entry(&removed).await,
+            Err(Error::NotFound)
+        ));
+        assert_eq!(
+            replica
+                .list("")
+                .await
+                .expect("list converged replica")
+                .len(),
+            161
+        );
+        replica.entry("left").await.expect("source edit visible");
+        replica.entry("right").await.expect("target edit visible");
+    }
+    drop((source, target, late));
+    fs::remove_dir_all(root).expect("remove test replicas");
+}
+
+#[tokio::test]
+async fn denying_a_later_batch_keeps_only_admitted_commits() {
+    let root = env::temp_dir().join(format!("offs-ordered-{}", Uuid::now_v7()));
+    let source = FileSystem::open(root.join("source"), SOURCE.to_owned())
+        .await
+        .expect("source opens");
+    let target = FileSystem::open(root.join("target"), CLEAN.to_owned())
+        .await
+        .expect("target opens");
+    source
+        .set_residency("", Residency::Full)
+        .await
+        .expect("Full source");
+    for path in ["a", "b", "c", "d"] {
+        source
+            .create_dir(path)
+            .await
+            .expect("create metadata entry");
+    }
+    let imports = Arc::new(AtomicUsize::new(0));
+    let control = OperationControl::new(move |_, operation| {
+        let allow = !matches!(operation, RemoteOperation::ImportSnapshots)
+            || imports.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move { allow })
+    });
+    assert!(matches!(
+        exchange_bounded(&source, &target, control).await,
+        Err(Error::PermissionDenied)
+    ));
+    assert_eq!(target.list("").await.expect("list admitted batch").len(), 3);
+    assert_eq!(
+        exchange_bounded(&source, &target, allow_all())
+            .await
+            .expect("retry")
+            .1,
+        1
+    );
+    assert_eq!(target.list("").await.expect("list all entries").len(), 4);
+    drop((source, target));
+    fs::remove_dir_all(root).expect("remove test replicas");
 }

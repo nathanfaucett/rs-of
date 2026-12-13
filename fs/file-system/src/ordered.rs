@@ -18,7 +18,7 @@ use crate::{
     Entry, Error, FileFuture, FileHandle, FileHandleId, FileMeta, FileOperation, FileResponse,
     FileServiceError, FileSessionService, FileSystem, IncomingMessage,
     MAX_FILESYSTEM_SYNC_FRAME_SIZE, OpenRequest, OperationControl, RemoteOperation, ScanPage,
-    SessionRequest, SyncMessage, Transport, encode_sync_message,
+    SessionRequest, SyncMessage, Transport, encode_sync_message, managed_copy::ManagedCopy,
 };
 
 // Leave room for the response fields within the ordered transport's frame limit.
@@ -217,7 +217,7 @@ const fn check_frame_size(frame: &[u8]) -> Result<(), Error> {
 const ORDERED_METADATA_VERSION: u8 = 2;
 
 struct MetadataFrames<'a, PeerId, F> {
-    owner: &'a crate::managed_copy::ManagedCopy,
+    owner: &'a ManagedCopy,
     peer: PeerId,
     frames: F,
     control: &'a OperationControl<PeerId>,
@@ -252,9 +252,13 @@ where
                     .wait(CheckedFrames(self.frames.clone()).receive()),
             )
             .await???;
-        match frame.split_first() {
-            Some((&ORDERED_METADATA_VERSION, payload)) => Ok(payload.to_vec()),
-            Some((&version, _)) => Err(Error::UnsupportedSyncProtocolVersion(version)),
+        let mut frame = frame;
+        match frame.first() {
+            Some(&ORDERED_METADATA_VERSION) => {
+                frame.remove(0);
+                Ok(frame)
+            }
+            Some(&version) => Err(Error::UnsupportedSyncProtocolVersion(version)),
             None => Err(invalid_frame()),
         }
     }
@@ -304,7 +308,9 @@ where
         .map_err(|error| match error {
             SyncError::Transport(error) => error,
             SyncError::FrameTooLarge => Error::SyncFrameTooLarge,
+            SyncError::PreApply(_) if control.is_cancelled() => Error::Cancelled,
             SyncError::PreApply(_) => Error::PermissionDenied,
+            SyncError::Storage(reason) => Error::Metadata(reason),
             _ => Error::InvalidSyncFrame(error.to_string()),
         })?;
     frames.check()

@@ -347,7 +347,7 @@ impl DatabaseProtocolHandler {
                         transport: &mut transport,
                     },
                     role,
-                    kv_sync_config(),
+                    crate::sync_limits::kv_sync_config(),
                     || check_apply(authorize.clone(), self.cancellation_token.clone()),
                 )
                 .await
@@ -516,10 +516,3 @@ impl StorageNamespace for Namespace {
 #[cfg(test)]
 #[path = "database_protocol_tests.rs"]
 mod tests;
-
-pub fn kv_sync_config() -> ofdb_kv::SyncConfig {
-    ofdb_kv::SyncConfig {
-        max_frame_bytes: 1024 * 1024,
-        ..Default::default()
-    }
-}

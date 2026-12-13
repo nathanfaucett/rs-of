@@ -270,7 +270,7 @@ async fn serve(
                 frames.clone(),
                 control.clone(),
                 ofdb_kv::SyncRole::Responder,
-                crate::database_protocol::kv_sync_config(),
+                crate::sync_limits::kv_sync_config(),
             )),
             (Mode::Upload, Some(path)) => Box::pin(fetch_ordered_file(
                 &fs,
