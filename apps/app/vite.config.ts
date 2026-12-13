@@ -29,7 +29,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
       const defaults = {
         PUBLIC_URL: PORTLESS_URL,
         PUBLIC_IDP_BASE_URL: idp,
-        ...(mode === "seeded"
+        ...(mode === "fixture"
           ? {
               PUBLIC_OIDC_CLIENT_ID: "01a22309-c40d-7a69-be00-aafa0eda997c",
               PUBLIC_REQUIRE_SEEDED_FIXTURE_HEADER: "1",

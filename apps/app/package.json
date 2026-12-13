@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "portless run --name of vite dev",
-    "dev:seeded": "portless run --name of vite dev --mode seeded",
+    "dev:fixture": "portless run --name of vite dev --mode fixture",
     "build": "vite build",
     "desktop:dev": "portless of-desktop vite dev",
     "desktop": "tauri dev",

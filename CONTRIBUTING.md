@@ -88,7 +88,10 @@ pnpm lint
 pnpm test
 pnpm test:browser
 pnpm frontend:prepare
+pnpm packages:prepare
 ```
+
+Run `pnpm packages:prepare` after a change under `packages/` and before frontend `check`, `test`, or `dev`. Consumers resolve their workspace dependencies from generated output, so a stale `dist/`, `esm/`, or `types/` directory breaks at runtime and type-check time.
 
 For an affected package, run its `lint`, `check`, `test`, and `build` scripts through `pnpm --filter <package> run <script>`. Use `lint:fix` only for safe Biome fixes. `pnpm check` covers all TypeScript, Svelte, example, and service type checks. `pnpm lint` checks the full tree with Biome and fails on warnings. Run whole-package checks before completion; changed-file checks do not prove dependent code is safe. Do not suppress broad error classes or use unsafe automatic fixes.
 

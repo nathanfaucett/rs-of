@@ -79,6 +79,8 @@ pnpm --filter @ofsdk/ui run test    # Unit tests
 pnpm --filter @ofsdk/ui run build   # Build + package (svelte-package + publint)
 ```
 
+Apps import the built `dist/` output, not `src/`. Run `pnpm packages:prepare` from the repository root (or use any root `dev`/`build` script) after you change `src/`, so consumers see the new exports.
+
 ## Related
 
 - [@ofsdk/svelte-headless](../svelte-headless) — Headless state utilities (offline, theme, storage, etc.)

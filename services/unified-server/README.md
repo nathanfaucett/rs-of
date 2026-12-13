@@ -27,7 +27,7 @@ Replicas use `databases/<user-subject>/<application-id>/<resource-id>` under tha
 
 ## Explicit seeded fixture
 
-Run `just unified-seeded` and `pnpm --filter @ofsdk/app run dev:seeded` to use the Management Application with the seeded fixture through Portless. Password Manager test launchers provide their own fixed OAuth Client settings. The fixture's default data root is `.tmp/unified-seeded`. The direct command `cargo run --locked -p unified-server --features test-fixtures -- seeded` serves loopback HTTP. The `seeded` command is not included in default builds. Its seeded `admin@local.test` / `password` login is for tests only. Do not expose it to an untrusted network.
+Run `just unified-seeded` and `pnpm --filter @ofsdk/app run dev:fixture` to use the Management Application with the seeded fixture through Portless. Password Manager test launchers provide their own fixed OAuth Client settings. The fixture's default data root is `.tmp/unified-seeded`. The direct command `cargo run --locked -p unified-server --features test-fixtures -- seeded` serves loopback HTTP. The `seeded` command is not included in default builds. Its seeded `admin@local.test` / `password` login is for tests only. Do not expose it to an untrusted network.
 
 ## Local composition qualification
 
