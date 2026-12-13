@@ -432,3 +432,37 @@ async fn denied_fetch_does_not_open_the_remote_file() {
     assert_eq!(*fixture.exchange.opened.lock().expect("open counter"), 0);
     assert!(matches!(result, Err(Error::PermissionDenied)));
 }
+
+#[tokio::test]
+async fn fetch_rechecks_admission_before_continuing_transfer() {
+    let fixture = Fixture::new(vec![
+        Chunk::Bytes(Bytes::from_static(b"complete")),
+        Chunk::End,
+    ])
+    .await;
+    fixture.metadata().await;
+    let chunks = fixture.exchange.chunks.clone();
+    let sessions = fixture.target.file_sessions(
+        fixture.exchange.clone(),
+        OperationControl::new(move |_, _| {
+            let allowed = chunks.lock().expect("pending reads").len() == 2;
+            Box::pin(async move { allowed })
+        }),
+    );
+    assert!(matches!(
+        sessions.fetch("file").await,
+        Err(Error::PermissionDenied)
+    ));
+    assert_eq!(
+        fixture.exchange.chunks.lock().expect("pending reads").len(),
+        1
+    );
+    assert!(
+        !fixture
+            .target
+            .has_content("file")
+            .await
+            .expect("content state")
+    );
+    assert!(fixture.temporary_files().is_empty());
+}
