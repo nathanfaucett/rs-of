@@ -176,23 +176,23 @@ const walks: TemplateDefinition = {
   },
 };
 
-const kidCounts: TemplateDefinition = {
-  id: "kid-counts",
-  name: "Kid Counts",
-  description: "Count kids with an integer and optional note.",
+const kickCounts: TemplateDefinition = {
+  id: "kick-counts",
+  name: "Kick Counts",
+  description: "Count your baby's kicks at night during pregnancy.",
   build(now, timeZone) {
     return {
       log: {
-        name: "Kid Counts",
+        name: "Kick Counts",
         timeZone,
         history: { grouping: "day", firstWeekday: 1 } satisfies LogHistoryDefaults,
-        schedule: dailySchedule(["19:00"]),
+        schedule: dailySchedule(["21:00"]),
         createdAt: now,
         updatedAt: now,
       },
       fields: [
         numberField(
-          "Count",
+          "Kicks",
           0,
           {
             kind: "number",
@@ -200,11 +200,11 @@ const kidCounts: TemplateDefinition = {
               mode: "integer",
               min: 0,
               step: 1,
-              unit: { kind: "fixed", unit: { id: "kids", label: "kids", symbol: "kids" } },
+              unit: { kind: "fixed", unit: { id: "kicks", label: "kicks", symbol: "kicks" } },
             },
           },
           true,
-          "Whole number of kids."
+          "Whole number of kicks."
         ),
         textField("Notes", "shortText", false, 1),
       ],
@@ -238,7 +238,7 @@ export const templates: readonly TemplateDefinition[] = [
   diary,
   meals,
   walks,
-  kidCounts,
+  kickCounts,
   bowelMovements,
 ];
 

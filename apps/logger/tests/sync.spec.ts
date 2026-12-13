@@ -986,8 +986,8 @@ test("Logger synchronizes number units and choice history with independent offli
       await field
         .getByRole("combobox", { name: "Unit kind" })
         .selectOption({ label: "One fixed unit" });
-      await field.getByLabel("Fixed unit label").fill("kids");
-      await field.getByLabel("Fixed unit symbol").fill("kids");
+      await field.getByLabel("Fixed unit label").fill("kicks");
+      await field.getByLabel("Fixed unit symbol").fill("kicks");
       await field.getByLabel("Default amount").fill("1");
     });
 
@@ -1124,7 +1124,7 @@ test("Logger synchronizes number units and choice history with independent offli
     );
     await openSyncFieldsLog(restored.page);
     await expect(restored.page.getByText(markers.first, { exact: true })).toBeVisible();
-    await expect(restored.page.getByText("1 kids", { exact: true })).toBeVisible();
+    await expect(restored.page.getByText("1 kicks", { exact: true })).toBeVisible();
     await expect(restored.page.getByText("2.50 mi", { exact: true })).toBeVisible();
     await expect(restored.page.getByText("Calm", { exact: true })).toBeVisible();
     await expect(restored.page.getByText("Walk, Read", { exact: true })).toBeVisible();

@@ -17,7 +17,7 @@ describe("built-in templates", () => {
     expect(templates.map((template) => template.id).sort()).toEqual([
       "bowel-movements",
       "diary",
-      "kid-counts",
+      "kick-counts",
       "meals",
       "walks",
     ]);
@@ -51,9 +51,10 @@ describe("built-in templates", () => {
     expect(log.schedule?.times).toEqual(["08:00", "12:30", "18:30"]);
   });
 
-  it("kid counts uses a required integer with a fixed kids unit", () => {
-    const { fields } = instantiateTemplate(mustGetTemplate("kid-counts"), now);
-    const count = fields.find((field) => field.label === "Count");
+  it("kick counts uses a required integer with a fixed kicks unit", () => {
+    const { log, fields } = instantiateTemplate(mustGetTemplate("kick-counts"), now);
+    expect(log.schedule?.times).toEqual(["21:00"]);
+    const count = fields.find((field) => field.label === "Kicks");
     expect(count?.kind).toBe("number");
     expect(count?.required).toBe(true);
     if (count?.config.kind === "number") {

@@ -6,6 +6,7 @@
     import IdCard from "@lucide/svelte/icons/id-card";
     import Settings from "@lucide/svelte/icons/settings";
     import { getTheme } from "@ofsdk/svelte-headless";
+    import { Notifications } from "@ofsdk/ui";
     import { isTauri } from "@tauri-apps/api/core";
     import { onMount } from "svelte";
     import { resolve } from "$app/paths";
@@ -13,8 +14,8 @@
     import type { RouteId } from "$app/types";
     import favicon from "$lib/assets/favicon.svg";
 
-    import Notifications from "$lib/common/components/Notifications.svelte";
     import { createdClients } from "$lib/common/state/createdClients.svelte";
+    import { notifications } from "$lib/common/state/notifications.svelte";
     import { handleDeepLink } from "$lib/common/util/handleDeepLink";
     import type { LayoutProps } from "./$types";
 
@@ -149,4 +150,4 @@
     {@render children()}
 {/if}
 
-<Notifications />
+<Notifications {notifications} />

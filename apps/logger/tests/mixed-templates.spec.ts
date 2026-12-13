@@ -199,35 +199,35 @@ test("Walks preserves selectable units and does not convert amounts when edited 
   await expect(page.getByText("No Entries Yet", { exact: true })).toBeVisible();
 });
 
-test("Kid Counts validates whole kids and keeps history when a field is replaced offline", async ({
+test("Kick Counts validates whole kicks and keeps history when a field is replaced offline", async ({
   page,
 }) => {
   await page.getByRole("link", { name: "New Log" }).click();
-  await page.getByRole("button", { name: /^Kid Counts/ }).click();
-  await newEntry(page, "2026-06-08T19:00");
-  const count = page.getByLabel("Count", { exact: true });
+  await page.getByRole("button", { name: /^Kick Counts/ }).click();
+  await newEntry(page, "2026-06-08T21:00");
+  const count = page.getByLabel("Kicks", { exact: true });
   const save = page.getByRole("button", { name: "Save Entry" });
-  await expect(page.getByText("kids", { exact: true })).toBeVisible();
+  await expect(page.getByText("kicks", { exact: true })).toBeVisible();
   await count.fill("2.5");
   await save.click();
   await expect(page.getByText("This field only accepts whole numbers.")).toBeVisible();
   await count.fill("3");
-  await page.getByLabel("Notes", { exact: true }).fill("At the park");
+  await page.getByLabel("Notes", { exact: true }).fill("Before bed");
   await save.click();
-  await expect(page.getByText("3 kids", { exact: true })).toBeVisible();
+  await expect(page.getByText("3 kicks", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Edit", exact: true }).click();
   await expect(count).toHaveValue("3");
   await count.fill("4");
   await page.getByRole("button", { name: "Save Changes" }).click();
-  await expect(page.getByText("4 kids", { exact: true })).toBeVisible();
+  await expect(page.getByText("4 kicks", { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "Log Settings" }).click();
   await expect(page.getByRole("checkbox", { name: "Reminder schedule enabled" })).not.toBeChecked();
-  await page.getByLabel("Log Name").fill("Park counts");
+  await page.getByLabel("Log Name").fill("Night kicks");
   await page.getByRole("button", { name: "Save Settings" }).click();
   await expect(page.getByText("Settings saved.")).toBeVisible();
   await page
-    .getByRole("group", { name: /^Count\b/ })
+    .getByRole("group", { name: /^Kicks\b/ })
     .getByRole("button", { name: "Archive (keeps history)" })
     .click();
   await page
@@ -241,18 +241,18 @@ test("Kid Counts validates whole kids and keeps history when a field is replaced
   await page.getByRole("button", { name: "Save Fields" }).click();
   await expect(page.getByText("Fields saved.")).toBeVisible();
   await page.getByRole("link", { name: "Back to History" }).click();
-  await expect(page.getByText("Count (archived)", { exact: true })).toBeVisible();
-  await expect(page.getByText("4 kids", { exact: true })).toBeVisible();
+  await expect(page.getByText("Kicks (archived)", { exact: true })).toBeVisible();
+  await expect(page.getByText("4 kicks", { exact: true })).toBeVisible();
 
-  await newEntry(page, "2026-06-09T19:00");
+  await newEntry(page, "2026-06-09T21:00");
   await page.getByRole("combobox", { name: "Group size" }).selectOption({ label: "Small group" });
   await expect(count).toHaveCount(0);
   await save.click();
   await expect(page.getByText("Small group", { exact: true })).toBeVisible();
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
-  await expect(page.getByRole("heading", { name: "Park counts", exact: true })).toBeVisible();
-  await expect(page.getByText("4 kids", { exact: true })).toBeVisible();
-  await expect(page.getByText("At the park", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Night kicks", exact: true })).toBeVisible();
+  await expect(page.getByText("4 kicks", { exact: true })).toBeVisible();
+  await expect(page.getByText("Before bed", { exact: true })).toBeVisible();
   await expect(page.getByText("Small group", { exact: true })).toBeVisible();
   const oldDay = historyGroup(page, "Mon, Jun 8, 2026");
   await oldDay.getByRole("button", { name: "Delete", exact: true }).click();
@@ -262,12 +262,12 @@ test("Kid Counts validates whole kids and keeps history when a field is replaced
 
   await page.getByRole("link", { name: "All Logs" }).click();
   await page.getByRole("link", { name: "New Log" }).click();
-  await page.getByRole("button", { name: /^Kid Counts/ }).click();
-  await expect(page.getByRole("heading", { name: "Kid Counts", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /^Kick Counts/ }).click();
+  await expect(page.getByRole("heading", { name: "Kick Counts", exact: true })).toBeVisible();
   await expect(page.getByText("No Entries Yet", { exact: true })).toBeVisible();
-  await newEntry(page, "2026-06-09T20:00");
+  await newEntry(page, "2026-06-09T21:00");
   await expect(count).toBeVisible();
-  await expect(page.getByText("kids", { exact: true })).toBeVisible();
+  await expect(page.getByText("kicks", { exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Group size" })).toHaveCount(0);
 });
 

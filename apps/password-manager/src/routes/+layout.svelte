@@ -2,12 +2,13 @@
 import "@ofsdk/ui/theme.css";
 
 import { getTheme } from "@ofsdk/svelte-headless";
+import { Notifications } from "@ofsdk/ui";
 import { onMount } from "svelte";
 import { resolve } from "$app/paths";
 import favicon from "$lib/assets/favicon.svg";
 import { application } from "$lib/auth/application.svelte";
-import Notifications from "$lib/shared/components/Notifications.svelte";
 import OfflineStatus from "$lib/shared/offline/OfflineStatus.svelte";
+import { notifications } from "$lib/shared/state/notifications.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { LayoutProps } from "./$types";
 
@@ -44,7 +45,7 @@ $effect(() => {
 <OfflineStatus />
 {@render children()}
 
-<Notifications />
+<Notifications {notifications} />
 
 <style>
     :global(:root) {

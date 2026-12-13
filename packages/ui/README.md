@@ -7,6 +7,7 @@ Shared UI components, design tokens, and base styles for the @ofsdk applications
 Presentational (styled markup over the shared tokens):
 
 - **Alert** — Info, success, warning, danger tones with appropriate ARIA roles
+- **Notification** / **Notifications** — Toast notifications; `Notifications` renders a fixed top-center stack from any store shaped like `createNotifications()` from `@ofsdk/svelte-headless`
 - **Card** — Titled content sections with default, subtle, and danger tones
 - **Page** — Page container with wide (72rem) and narrow (34rem) width variants
 - **PageHeader** — Page title, optional description, and action area
@@ -41,6 +42,7 @@ import {
   Alert,
   Button,
   Card,
+  Notifications,
   Checkbox,
   Dialog,
   Field,

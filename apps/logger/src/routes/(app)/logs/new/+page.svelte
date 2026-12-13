@@ -1,11 +1,11 @@
 <script lang="ts">
 import ArrowLeft from "@lucide/svelte/icons/arrow-left";
+import Baby from "@lucide/svelte/icons/baby";
 import BookOpen from "@lucide/svelte/icons/book-open";
 import ClipboardList from "@lucide/svelte/icons/clipboard-list";
 import FilePlus2 from "@lucide/svelte/icons/file-plus-2";
 import Footprints from "@lucide/svelte/icons/footprints";
 import Plus from "@lucide/svelte/icons/plus";
-import Users from "@lucide/svelte/icons/users";
 import Utensils from "@lucide/svelte/icons/utensils";
 import { Alert, Button, Card, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 import { goto } from "$app/navigation";
@@ -81,7 +81,7 @@ async function createBlank() {
             {#if template.id === "diary"}<BookOpen class="size-5" aria-hidden="true" />
             {:else if template.id === "meals"}<Utensils class="size-5" aria-hidden="true" />
             {:else if template.id === "walks"}<Footprints class="size-5" aria-hidden="true" />
-            {:else if template.id === "kid-counts"}<Users class="size-5" aria-hidden="true" />
+            {:else if template.id === "kick-counts"}<Baby class="size-5" aria-hidden="true" />
             {:else}<ClipboardList class="size-5" aria-hidden="true" />{/if}
           </span>
           <span class="text-base font-semibold">{template.name}</span>
