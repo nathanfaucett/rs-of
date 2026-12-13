@@ -239,6 +239,11 @@ jobs:
       - name: Run package browser suites
         run: SIGNALING_SERVER_BIN=${{ github.workspace }}/target/debug/signaling-server pnpm test:browser
 
+      - name: Qualify packed SQL entry points
+        run: |
+          pnpm --filter @ofsdk/sql run test:package
+          SQL_TEST_ENTRY=@ofsdk/sql/browser pnpm --filter @ofsdk/sql run test:package
+
   openapi:
     name: OpenAPI contracts and SDKs
     needs: ci-image

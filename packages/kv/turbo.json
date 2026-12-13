@@ -14,6 +14,7 @@
         "$TURBO_ROOT$/db/platform/**",
         "$TURBO_ROOT$/db/sync/**",
         "$TURBO_ROOT$/db/value/**",
+        "$TURBO_ROOT$/.cargo/config.toml",
         "$TURBO_ROOT$/Cargo.toml",
         "$TURBO_ROOT$/rust-toolchain.toml"
       ]
