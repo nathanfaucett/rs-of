@@ -1,3 +1,6 @@
+mod common;
+
+use common::{MemoryNetwork, MemoryTransport, allow_all};
 use std::{env, fmt::Debug, fs, io::ErrorKind, path::PathBuf, sync::Arc};
 
 use serde::de::DeserializeOwned;
@@ -5,8 +8,7 @@ use tokio::task::yield_now;
 
 use bytes::Bytes;
 use file_system::{
-    Error, FileHandle, FileKind, FileSessionService, FileSystem, MemoryNetwork, OpenRequest,
-    Residency,
+    Error, FileHandle, FileKind, FileSessionService, FileSystem, OpenRequest, Residency,
 };
 use redb::ReadableDatabase;
 
@@ -27,8 +29,8 @@ where
 }
 
 async fn synchronize(
-    left: &mut file_system::MetadataSync<'_, u8, file_system::MemoryTransport<u8>>,
-    right: &mut file_system::MetadataSync<'_, u8, file_system::MemoryTransport<u8>>,
+    left: &mut file_system::MetadataSync<'_, u8, MemoryTransport<u8>>,
+    right: &mut file_system::MetadataSync<'_, u8, MemoryTransport<u8>>,
 ) {
     left.announce().await.unwrap();
     right.announce().await.unwrap();
@@ -120,7 +122,7 @@ async fn passthrough_fetch_reports_no_peers() {
         .set_residency("notes.txt", Residency::Passthrough)
         .await
         .unwrap();
-    let sync = file_system.metadata_sync(MemoryNetwork::new(1).transport(7));
+    let sync = file_system.metadata_sync(MemoryNetwork::new(1).transport(7), allow_all());
 
     assert!(matches!(sync.fetch("notes.txt").await, Err(Error::NoPeers)));
     fs::remove_dir_all(root).unwrap();
@@ -138,8 +140,8 @@ async fn passthrough_fetch_materializes_before_full_residency() {
     let left_transport = network.transport(1);
     let right_transport = network.transport(2);
     let right_sender = right_transport.clone();
-    let mut left_sync = left.metadata_sync(left_transport);
-    let mut right_sync = right.metadata_sync(right_transport);
+    let mut left_sync = left.metadata_sync(left_transport, allow_all());
+    let mut right_sync = right.metadata_sync(right_transport, allow_all());
 
     right_sync.announce().await.unwrap();
     left_sync.pump().await.unwrap();
@@ -188,8 +190,8 @@ async fn metadata_sync_converges_tombstones_and_late_joiners() {
 
     left.write("conflict.txt", b"left").await.unwrap();
     right.write("conflict.txt", b"right").await.unwrap();
-    let mut left_sync = left.metadata_sync(left_transport);
-    let mut right_sync = right.metadata_sync(right_transport);
+    let mut left_sync = left.metadata_sync(left_transport, allow_all());
+    let mut right_sync = right.metadata_sync(right_transport, allow_all());
     synchronize(&mut left_sync, &mut right_sync).await;
 
     let left_entry = left.entry("conflict.txt").await.unwrap();
@@ -205,7 +207,7 @@ async fn metadata_sync_converges_tombstones_and_late_joiners() {
 
     let late = FileSystem::open(&late_root, 3_u8).await.unwrap();
     let late_transport = network.transport(3);
-    let mut late_sync = late.metadata_sync(late_transport);
+    let mut late_sync = late.metadata_sync(late_transport, allow_all());
     late_sync.announce().await.unwrap();
     for _ in 0..3 {
         left_sync.pump().await.unwrap();
@@ -245,8 +247,8 @@ async fn syncs_content_and_rejects_stale_responses() {
     .await
     .unwrap();
     let stale_revision = left.revision("file.txt").await.unwrap();
-    let mut left_sync = left.metadata_sync(left_transport);
-    let mut right_sync = right.metadata_sync(right_transport);
+    let mut left_sync = left.metadata_sync(left_transport, allow_all());
+    let mut right_sync = right.metadata_sync(right_transport, allow_all());
     synchronize(&mut left_sync, &mut right_sync).await;
     let mut handle = right_sender
         .open(
@@ -322,8 +324,8 @@ async fn full_peer_serves_content_to_passthrough_peer() {
 
     let left_transport = network.transport(1);
     let right_transport = network.transport(2);
-    let mut left_sync = left.metadata_sync(left_transport);
-    let mut right_sync = right.metadata_sync(right_transport.clone());
+    let mut left_sync = left.metadata_sync(left_transport, allow_all());
+    let mut right_sync = right.metadata_sync(right_transport.clone(), allow_all());
     synchronize(&mut left_sync, &mut right_sync).await;
     right
         .set_residency("", Residency::Passthrough)
@@ -371,8 +373,8 @@ async fn cancelled_remote_read_can_be_retried() {
 
     let left_transport = network.transport(1);
     let right_transport = network.transport(2);
-    let mut left_sync = left.metadata_sync(left_transport);
-    let mut right_sync = right.metadata_sync(right_transport.clone());
+    let mut left_sync = left.metadata_sync(left_transport, allow_all());
+    let mut right_sync = right.metadata_sync(right_transport.clone(), allow_all());
     synchronize(&mut left_sync, &mut right_sync).await;
     right
         .set_residency("", Residency::Passthrough)
@@ -413,8 +415,8 @@ async fn reports_unavailable_requested_content() {
     let left_transport = network.transport(1);
     let right_transport = network.transport(2);
     let right_sender = right_transport.clone();
-    let mut left_sync = left.metadata_sync(left_transport);
-    let _right_sync = right.metadata_sync(right_transport);
+    let mut left_sync = left.metadata_sync(left_transport, allow_all());
+    let _right_sync = right.metadata_sync(right_transport, allow_all());
 
     let missing = right_sender
         .open(
@@ -919,8 +921,8 @@ async fn reconnect_exchange_recovers_missed_updates_and_deletes() {
     left.write("keep.txt", b"initial").await.unwrap();
     left.write("remove.txt", b"removed").await.unwrap();
 
-    let mut left_sync = left.metadata_sync(network.transport(1));
-    let mut right_sync = right.metadata_sync(network.transport(2));
+    let mut left_sync = left.metadata_sync(network.transport(1), allow_all());
+    let mut right_sync = right.metadata_sync(network.transport(2), allow_all());
     synchronize(&mut left_sync, &mut right_sync).await;
 
     left.write("keep.txt", b"updated").await.unwrap();
@@ -1006,12 +1008,12 @@ async fn sync_peer_continuously_converges_metadata() {
     let left_task = {
         let left = Arc::clone(&left);
         let transport = network.transport(1);
-        tokio::spawn(async move { left.sync_peer(transport).await })
+        tokio::spawn(async move { left.sync_peer(transport, allow_all()).await })
     };
     let right_task = {
         let right = Arc::clone(&right);
         let transport = network.transport(2);
-        tokio::spawn(async move { right.sync_peer(transport).await })
+        tokio::spawn(async move { right.sync_peer(transport, allow_all()).await })
     };
 
     left.write("notes.txt", b"content").await.unwrap();

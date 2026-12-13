@@ -1,0 +1,110 @@
+// biome-ignore lint/correctness/noUndeclaredDependencies: Playwright is declared at the workspace root.
+import { expect, test } from "@playwright/test";
+
+test("browser sync exposes only ordered methods and requires canApply", async ({ page }) => {
+  await page.goto("/packages/file-system/README.md");
+  const result = await page.evaluate(async () => {
+    const wasm = await import("/packages/file-system/pkg/file_system_wasm.js");
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const surface = [
+      "announce",
+      "fetch",
+      "pump",
+      "sync",
+      "export_snapshots",
+      "exchange_metadata",
+      "fetch_file",
+      "fetch_file_from",
+      "serve_file",
+    ].map((name) => [name, typeof wasm.FileSystemHandle.prototype[name]]);
+    const files = await FileSystem.open("missing-callback", { peerId: "left" });
+    let calls = 0;
+    let omitted = "";
+    try {
+      await files.exchangeMetadata("right", {
+        async send() {
+          calls++;
+        },
+        async receive() {
+          calls++;
+          return new Uint8Array();
+        },
+      });
+    } catch (error) {
+      omitted = String(error);
+    } finally {
+      files.close();
+    }
+    return {
+      surface,
+      wrapperExport: typeof FileSystem.prototype.exportSnapshots,
+      omitted,
+      calls,
+    };
+  });
+  expect(result.surface).toEqual([
+    ["announce", "undefined"],
+    ["fetch", "undefined"],
+    ["pump", "undefined"],
+    ["sync", "undefined"],
+    ["export_snapshots", "undefined"],
+    ["exchange_metadata", "function"],
+    ["fetch_file", "function"],
+    ["fetch_file_from", "function"],
+    ["serve_file", "function"],
+  ]);
+  expect(result.wrapperExport).toBe("undefined");
+  expect(result.omitted).not.toBe("");
+  expect(result.calls).toBe(0);
+});
+
+test("explicit liveness callbacks permit ordered metadata exchange", async ({ page }) => {
+  await page.goto("/packages/file-system/README.md");
+  const result = await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const left = await FileSystem.open("explicit-left", { peerId: "left" });
+    const right = await FileSystem.open("explicit-right", { peerId: "right" });
+    await left.write("note", new TextEncoder().encode("admitted"));
+    const { port1, port2 } = new MessageChannel();
+    function frames(port) {
+      const queue = [];
+      let pending;
+      port.onmessage = ({ data }) => {
+        if (pending) {
+          const resolve = pending;
+          pending = undefined;
+          resolve(data);
+        } else {
+          queue.push(data);
+        }
+      };
+      return {
+        canApply: () => true,
+        async send(frame) {
+          port.postMessage(frame);
+        },
+        async receive() {
+          return (
+            queue.shift() ??
+            new Promise((resolve) => {
+              pending = resolve;
+            })
+          );
+        },
+      };
+    }
+    try {
+      await Promise.all([
+        left.exchangeMetadata("right", frames(port1)),
+        right.exchangeMetadata("left", frames(port2)),
+      ]);
+      return (await right.entry("note")).path;
+    } finally {
+      port1.close();
+      port2.close();
+      left.close();
+      right.close();
+    }
+  });
+  expect(result).toBe("note");
+});

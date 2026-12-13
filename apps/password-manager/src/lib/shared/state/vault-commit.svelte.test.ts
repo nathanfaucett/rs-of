@@ -76,8 +76,16 @@ async function synchronizeHistory(left: Database, right: Database) {
   if (!leftTransport || !rightTransport) throw new Error("Transport pair is required");
   try {
     await Promise.all([
-      left.synchronizeHistory(new JsSqlSyncTransport(leftTransport), SqlHistoryRole.Initiator),
-      right.synchronizeHistory(new JsSqlSyncTransport(rightTransport), SqlHistoryRole.Responder),
+      left.synchronizeHistory(
+        new JsSqlSyncTransport(leftTransport),
+        SqlHistoryRole.Initiator,
+        () => true
+      ),
+      right.synchronizeHistory(
+        new JsSqlSyncTransport(rightTransport),
+        SqlHistoryRole.Responder,
+        () => true
+      ),
     ]);
   } finally {
     leftTransport.cancel();

@@ -1,3 +1,6 @@
+mod common;
+
+use common::{MemoryNetwork, MemoryTransport, allow_all};
 use std::{
     collections::VecDeque,
     env, fs,
@@ -13,9 +16,8 @@ use std::{
 
 use bytes::Bytes;
 use file_system::{
-    Error, FileFuture, FileHandle, FileSessionService, FileSystem, IncomingMessage, MemoryNetwork,
-    MemoryTransport, OpenRequest, OperationControl, Residency, ScanPage, SessionRequest,
-    SyncMessage, Transport,
+    Error, FileFuture, FileHandle, FileSessionService, FileSystem, IncomingMessage, OpenRequest,
+    OperationControl, Residency, ScanPage, SessionRequest, SyncMessage, Transport,
 };
 use tokio::sync::{Notify, broadcast};
 use uuid::Uuid;
@@ -158,7 +160,7 @@ impl Fixture {
     }
     async fn metadata(&self, sync: &mut file_system::MetadataSync<'_, u8, Exchange>) {
         self.source
-            .metadata_sync(self.source_transport.clone())
+            .metadata_sync(self.source_transport.clone(), allow_all())
             .announce()
             .await
             .expect("metadata queues");
@@ -204,11 +206,10 @@ async fn cancelling_a_polled_multichunk_fetch_cleans_staging_and_retries() {
         Chunk::Pending,
     ])
     .await;
-    let control = OperationControl::default();
+    let control = allow_all();
     let mut sync = fixture
         .target
-        .metadata_sync(fixture.exchange.clone())
-        .with_operation_control(control.clone());
+        .metadata_sync(fixture.exchange.clone(), control.clone());
     fixture.metadata(&mut sync).await;
     let mut fetch = Box::pin(sync.fetch("file"));
     poll_until_staged(&mut fetch).await;
@@ -225,7 +226,9 @@ async fn cancelling_a_polled_multichunk_fetch_cleans_staging_and_retries() {
     assert_eq!(*fixture.exchange.dropped.lock().expect("handle counter"), 1);
     *fixture.exchange.chunks.lock().expect("retry script") =
         vec![Chunk::Bytes(Bytes::from_static(b"complete")), Chunk::End].into();
-    let retry = fixture.target.metadata_sync(fixture.exchange.clone());
+    let retry = fixture
+        .target
+        .metadata_sync(fixture.exchange.clone(), allow_all());
     retry.fetch("file").await.expect("retry completes");
     assert_eq!(
         fixture.target.read("file").await.expect("complete visible"),
@@ -246,7 +249,9 @@ async fn dropping_a_polled_fetch_and_stream_errors_remove_only_abandoned_staging
             },
         ])
         .await;
-        let mut sync = fixture.target.metadata_sync(fixture.exchange.clone());
+        let mut sync = fixture
+            .target
+            .metadata_sync(fixture.exchange.clone(), allow_all());
         fixture.metadata(&mut sync).await;
         fixture
             .target
@@ -286,7 +291,9 @@ async fn revision_change_during_staging_cannot_replace_newer_valid_content() {
         Chunk::Wait(Arc::clone(&release)),
     ])
     .await;
-    let mut sync = fixture.target.metadata_sync(fixture.exchange.clone());
+    let mut sync = fixture
+        .target
+        .metadata_sync(fixture.exchange.clone(), allow_all());
     fixture.metadata(&mut sync).await;
     let mut fetch = Box::pin(sync.fetch("file"));
     poll_until_staged(&mut fetch).await;
@@ -332,8 +339,7 @@ async fn complete_staging_still_requires_a_new_publication_decision() {
     });
     let mut sync = fixture
         .target
-        .metadata_sync(fixture.exchange.clone())
-        .with_operation_control(control);
+        .metadata_sync(fixture.exchange.clone(), control);
     fixture.metadata(&mut sync).await;
     let mut fetch = Box::pin(sync.fetch("file"));
     poll_until_staged(&mut fetch).await;
@@ -354,7 +360,9 @@ async fn imported_new_revision_needs_new_content_and_keeps_earlier_complete_byte
         Chunk::End,
     ])
     .await;
-    let mut sync = fixture.target.metadata_sync(fixture.exchange.clone());
+    let mut sync = fixture
+        .target
+        .metadata_sync(fixture.exchange.clone(), allow_all());
     fixture.metadata(&mut sync).await;
     sync.fetch("file").await.expect("first complete fetch");
     let previous = fixture

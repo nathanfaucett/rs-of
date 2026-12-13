@@ -1,3 +1,6 @@
+mod common;
+
+use common::{MemoryNetwork, MemoryTransport, MemoryTransportError, allow_all};
 use std::{
     env, fs,
     future::pending,
@@ -7,10 +10,10 @@ use std::{
     },
 };
 
-use file_system::{Error, FileSystem, MemoryNetwork, OperationControl, Residency};
+use file_system::{Error, FileSystem, OperationControl, Residency};
 use file_system::{
     FileOperation, FileResponse, FileServiceError, FileSessionService, IncomingMessage,
-    MemoryTransport, OpenRequest, SessionRequest, SyncMessage, Transport,
+    OpenRequest, SessionRequest, SyncMessage, Transport,
 };
 use tokio::sync::{Notify, broadcast, mpsc};
 use uuid::Uuid;
@@ -39,7 +42,7 @@ impl Exchange {
 }
 
 impl Transport<u8> for Exchange {
-    type Error = file_system::MemoryTransportError;
+    type Error = MemoryTransportError;
     fn peers(&self) -> Vec<u8> {
         self.inner.peers()
     }
@@ -105,7 +108,7 @@ async fn generic_session_codecs_preserve_open_read_write_scan_and_close_semantic
         .await
         .expect("initial write");
     let exchange = Exchange::new();
-    let mut sync = files.metadata_sync(exchange.clone());
+    let mut sync = files.metadata_sync(exchange.clone(), allow_all());
     let opened = request(
         &mut sync,
         &exchange,
@@ -294,7 +297,7 @@ async fn generic_metadata_codec_preserves_live_snapshots_and_tombstones() {
     let target_transport = network.transport(2);
     let mut capture = target_transport.subscribe();
     source
-        .metadata_sync(source_transport.clone())
+        .metadata_sync(source_transport.clone(), allow_all())
         .announce()
         .await
         .expect("export snapshots");
@@ -313,7 +316,7 @@ async fn generic_metadata_codec_preserves_live_snapshots_and_tombstones() {
     let decoded =
         file_system::decode_sync_message::<u8>(&frame).expect("decode generic snapshot codec");
     assert_eq!(decoded, message);
-    let mut receiver = target.metadata_sync(target_transport);
+    let mut receiver = target.metadata_sync(target_transport, allow_all());
     source_transport
         .send(2, decoded)
         .await
@@ -343,16 +346,14 @@ async fn queued_snapshots_recheck_local_decision_before_import() {
         .expect("source is full");
     left.write("kept", b"valid").await.expect("source writes");
     let network = MemoryNetwork::new(32);
-    let source = left.metadata_sync(network.transport(1));
+    let source = left.metadata_sync(network.transport(1), allow_all());
     let allowed = Arc::new(AtomicBool::new(true));
     let decision = Arc::clone(&allowed);
     let control = OperationControl::new(move |_, _| {
         let decision = Arc::clone(&decision);
         Box::pin(async move { decision.load(Ordering::SeqCst) })
     });
-    let mut target = right
-        .metadata_sync(network.transport(2))
-        .with_operation_control(control);
+    let mut target = right.metadata_sync(network.transport(2), control);
     source.announce().await.expect("snapshots queue");
     allowed.store(false, Ordering::SeqCst);
     target.pump().await.expect("denied messages are discarded");
@@ -397,8 +398,8 @@ async fn invalid_snapshot_set_rolls_back_and_retains_prior_imports_and_tombstone
     let network = MemoryNetwork::new(32);
     let source_transport = network.transport(1);
     let target_transport = network.transport(2);
-    let source = left.metadata_sync(source_transport.clone());
-    let mut target = right.metadata_sync(target_transport.clone());
+    let source = left.metadata_sync(source_transport.clone(), allow_all());
+    let mut target = right.metadata_sync(target_transport.clone(), allow_all());
     source.announce().await.expect("first set queues");
     target.pump().await.expect("first set commits");
     left.delete("deleted").await.expect("source tombstone");
@@ -409,7 +410,7 @@ async fn invalid_snapshot_set_rolls_back_and_retains_prior_imports_and_tombstone
     source.announce().await.expect("capture next set");
     // Discard the valid queued set before constructing a separate receiver.
     drop(target);
-    target = right.metadata_sync(target_transport);
+    target = right.metadata_sync(target_transport, allow_all());
     let snapshots = loop {
         let (_, message) = capture.recv().await.expect("captured message");
         if let SyncMessage::SnapshotDelta { mut snapshots } = message {
@@ -456,9 +457,7 @@ async fn established_handle_rechecks_every_queued_operation() {
         Box::pin(async move { decision.load(Ordering::SeqCst) })
     });
     let exchange = Exchange::new();
-    let mut sync = files
-        .metadata_sync(exchange.clone())
-        .with_operation_control(control);
+    let mut sync = files.metadata_sync(exchange.clone(), control);
     let mut response = exchange.queue(FileOperation::Open(OpenRequest {
         path: "file".into(),
         revision: Some(entry.meta.revision),
@@ -566,9 +565,7 @@ async fn cancellation_drops_pending_policy_and_prevents_queued_mutation() {
         })
     });
     let exchange = Exchange::new();
-    let mut sync = files
-        .metadata_sync(exchange.clone())
-        .with_operation_control(control.clone());
+    let mut sync = files.metadata_sync(exchange.clone(), control.clone());
     let mut response = exchange.queue(FileOperation::Open(OpenRequest {
         path: "file".into(),
         revision: None,
@@ -628,9 +625,7 @@ async fn admitted_write_survives_cancellation_during_response_backpressure() {
         })
     });
     let exchange = Exchange::new();
-    let mut sync = files
-        .metadata_sync(exchange.clone())
-        .with_operation_control(control.clone());
+    let mut sync = files.metadata_sync(exchange.clone(), control.clone());
     let mut opened = exchange.queue(FileOperation::Open(OpenRequest {
         path: "file".into(),
         revision: None,
@@ -711,9 +706,7 @@ async fn cancellation_wins_when_policy_completes_in_the_same_poll() {
     });
     *holder.lock().expect("control lock") = Some(control.clone());
     let exchange = Exchange::new();
-    let mut sync = files
-        .metadata_sync(exchange.clone())
-        .with_operation_control(control);
+    let mut sync = files.metadata_sync(exchange.clone(), control);
     let mut response = exchange.queue(FileOperation::Open(OpenRequest {
         path: "missing".into(),
         revision: None,

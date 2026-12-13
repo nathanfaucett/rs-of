@@ -36,6 +36,11 @@ tokio = { version = "1.52", default-features = false, features = ["sync"] }
 serde = { version = "1.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+# Shared in-memory test transport
+bytes = { version = "1.11", default-features = false, features = ["std"] }
+ofdb-platform = { path = "../../db/platform", default-features = false }
+
+# Async
 tokio = { version = "1.52", default-features = false, features = [
     "macros",
     "rt-multi-thread",

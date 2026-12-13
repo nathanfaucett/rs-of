@@ -1,3 +1,6 @@
+mod common;
+
+use common::{MemoryNetwork, MemoryTransportError, allow_all};
 use std::{
     env, fs,
     future::pending,
@@ -352,9 +355,7 @@ async fn created_copy_cleanup_failure_retries_after_native_reopen_without_catalo
 
 #[tokio::test]
 async fn retirement_cancels_pending_sync_admission_and_invalidates_live_sessions() {
-    use file_system::{
-        FileOperation, FileSessionService, MemoryNetwork, OperationControl, RemoteOperation,
-    };
+    use file_system::{FileOperation, FileSessionService, OperationControl, RemoteOperation};
     use std::{
         future::Future,
         task::{Context, Poll, Waker},
@@ -387,9 +388,7 @@ async fn retirement_cancels_pending_sync_admission_and_invalidates_live_sessions
             Box::pin(async { true })
         }
     });
-    let mut server = filesystem
-        .metadata_sync(network.transport(1))
-        .with_operation_control(control);
+    let mut server = filesystem.metadata_sync(network.transport(1), control);
     let mut handle = transport
         .open(
             1,
@@ -424,7 +423,7 @@ async fn retirement_cancels_pending_sync_admission_and_invalidates_live_sessions
         .expect("unadmitted request responds with denial");
     assert!(matches!(
         write.await,
-        Err(file_system::MemoryTransportError::Service(
+        Err(MemoryTransportError::Service(
             file_system::FileServiceError::PermissionDenied
         ))
     ));
@@ -444,7 +443,7 @@ async fn retirement_cancels_pending_sync_admission_and_invalidates_live_sessions
     assert!(matches!(server.pump().await, Err(Error::PermissionDenied)));
     assert!(matches!(
         read.await,
-        Err(file_system::MemoryTransportError::SessionClosed)
+        Err(MemoryTransportError::SessionClosed)
     ));
     drop(server);
     drop(filesystem);
@@ -466,8 +465,12 @@ async fn retirement_wakes_idle_sync_run_and_preserves_target_tombstone() {
         .open_filesystem(resource.id, 1_u8)
         .await
         .expect("native filesystem");
-    let network = file_system::MemoryNetwork::new(32);
-    let mut run = Box::pin(filesystem.metadata_sync(network.transport(1)).run());
+    let network = common::MemoryNetwork::new(32);
+    let mut run = Box::pin(
+        filesystem
+            .metadata_sync(network.transport(1), allow_all())
+            .run(),
+    );
     assert!(
         run.as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
@@ -521,9 +524,9 @@ async fn retirement_cancels_unpublished_content_stage_without_touching_provider(
         .write("file", b"provider content")
         .await
         .expect("provider content");
-    let network = file_system::MemoryNetwork::new(32);
-    let server = source.metadata_sync(network.transport(1));
-    let mut client = target.metadata_sync(network.transport(2));
+    let network = common::MemoryNetwork::new(32);
+    let server = source.metadata_sync(network.transport(1), allow_all());
+    let mut client = target.metadata_sync(network.transport(2), allow_all());
     server.announce().await.expect("announce provider metadata");
     client.pump().await.expect("import metadata only");
     let mut fetch = Box::pin(client.fetch("file"));

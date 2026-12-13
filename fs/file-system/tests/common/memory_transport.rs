@@ -11,7 +11,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use ofdb_platform::{MaybeSend, MaybeSync};
 
-use crate::{
+use super::{
     FileHandle, FileHandleId, FileOperation, FileResponse, FileServiceError, FileSessionService,
     IncomingMessage, OpenRequest, ScanPage, SessionRequest, SyncMessage, Transport,
 };
@@ -345,7 +345,7 @@ where
         &mut self,
         offset: u64,
         length: u32,
-    ) -> crate::FileFuture<'_, Result<Bytes, Self::Error>> {
+    ) -> super::FileFuture<'_, Result<Bytes, Self::Error>> {
         let receiver = match self.transport.start_request(
             &self.peer,
             FileOperation::Read {
@@ -379,7 +379,7 @@ where
         &mut self,
         offset: u64,
         data: Bytes,
-    ) -> crate::FileFuture<'_, Result<u32, Self::Error>> {
+    ) -> super::FileFuture<'_, Result<u32, Self::Error>> {
         Box::pin(async move {
             let response = self
                 .transport
@@ -407,7 +407,7 @@ where
         &mut self,
         cursor: Option<String>,
         limit: u32,
-    ) -> crate::FileFuture<'_, Result<ScanPage<PeerId>, Self::Error>> {
+    ) -> super::FileFuture<'_, Result<ScanPage<PeerId>, Self::Error>> {
         Box::pin(async move {
             let response = self
                 .transport
@@ -427,7 +427,7 @@ where
             }
         })
     }
-    fn close(self: Box<Self>) -> crate::FileFuture<'static, Result<(), Self::Error>> {
+    fn close(self: Box<Self>) -> super::FileFuture<'static, Result<(), Self::Error>> {
         Box::pin(async move {
             let response = self
                 .transport

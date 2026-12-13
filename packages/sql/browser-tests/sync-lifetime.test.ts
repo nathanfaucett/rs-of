@@ -35,7 +35,11 @@ test("close during deferred history receive defers the Rust free", async ({ page
           });
         },
       };
-      const operation = database.synchronizeHistory(new JsSqlSyncTransport(transport));
+      const operation = database.synchronizeHistory(
+        new JsSqlSyncTransport(transport),
+        undefined,
+        () => true
+      );
       const settled = operation.then(
         () => "unexpected success",
         (error: unknown) => String(error)
@@ -86,7 +90,9 @@ test("history rejects an oversized or non-byte receive without exposing payloads
           new JsSqlSyncTransport({
             send: async () => undefined,
             receive: async () => received,
-          })
+          }),
+          undefined,
+          () => true
         );
         errors.push("unexpected success");
       } catch (error) {

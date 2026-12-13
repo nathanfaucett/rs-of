@@ -113,6 +113,9 @@ uuid = { version = "1.29", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+# Compile-time public API checks
+trybuild = { version = "1.0", default-features = false }
+
 # Storage
 redb = { version = "4.3", default-features = false, features = ["std"] }
 

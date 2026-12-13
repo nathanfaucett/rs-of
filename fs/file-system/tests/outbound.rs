@@ -1,3 +1,6 @@
+mod common;
+
+use common::{MemoryNetwork, MemoryTransport, MemoryTransportError, allow_all};
 use std::{
     env, fs,
     future::{pending, poll_fn},
@@ -10,9 +13,8 @@ use std::{
 };
 
 use file_system::{
-    Error, FileSessionService, FileSystem, IncomingMessage, MemoryNetwork, MemoryTransport,
-    MemoryTransportError, OpenRequest, OperationControl, RemoteOperation, Residency,
-    SessionRequest, SyncMessage, Transport,
+    Error, FileSessionService, FileSystem, IncomingMessage, OpenRequest, OperationControl,
+    RemoteOperation, Residency, SessionRequest, SyncMessage, Transport,
 };
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -56,7 +58,7 @@ async fn initial_and_changed_snapshots_are_authorized_per_destination() {
                 || (peer == 3 && policy.load(Ordering::SeqCst))
         })
     });
-    let mut sync = files.metadata_sync(source).with_operation_control(control);
+    let mut sync = files.metadata_sync(source, control);
     sync.announce().await.expect("initial exchange");
     assert!(
         take_messages(&mut denied_messages).is_empty(),
@@ -213,10 +215,8 @@ async fn cancellation_releases_polled_pending_outbound_sends() {
         };
         let peer = network.transport(2);
         let _messages = peer.subscribe();
-        let control = OperationControl::default();
-        let mut sync = files
-            .metadata_sync(exchange.clone())
-            .with_operation_control(control.clone());
+        let control = allow_all();
+        let mut sync = files.metadata_sync(exchange.clone(), control.clone());
         sync.pump().await.expect("baseline publication completes");
         match path {
             OutboundPath::AnnounceRequest | OutboundPath::RunStartup => {
@@ -328,10 +328,8 @@ async fn retirement_releases_polled_pending_outbound_sends() {
         };
         let peer = network.transport(2);
         let _messages = peer.subscribe();
-        let control = OperationControl::default();
-        let mut sync = files
-            .metadata_sync(exchange.clone())
-            .with_operation_control(control.clone());
+        let control = allow_all();
+        let mut sync = files.metadata_sync(exchange.clone(), control.clone());
         sync.pump().await.expect("baseline publication completes");
         match path {
             OutboundPath::AnnounceRequest | OutboundPath::RunStartup => {
@@ -415,9 +413,7 @@ async fn retirement_denies_pending_outbound_policy_instead_of_reporting_success(
     let peer = network.transport(2);
     let mut messages = peer.subscribe();
     let control = OperationControl::new(|_, _| Box::pin(pending()));
-    let sync = files
-        .metadata_sync(transport)
-        .with_operation_control(control);
+    let sync = files.metadata_sync(transport, control);
     let mut pending = Box::pin(sync.announce());
     let mut context = std::task::Context::from_waker(Waker::noop());
     assert!(pending.as_mut().poll(&mut context).is_pending());

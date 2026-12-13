@@ -429,7 +429,7 @@ async fn validate_stage(validate: &Function, database: &Database) -> Result<(), 
 }
 
 fn check_direct(active: &Function) -> Result<(), String> {
-    crate::sync::check_active(Some(active))
+    crate::sync::check_active(active)
         .then_some(())
         .ok_or_else(|| "SQL replica session ended".into())
 }

@@ -1,3 +1,6 @@
+mod common;
+
+use common::allow_all;
 use std::{env, fmt, fs, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
@@ -86,13 +89,8 @@ impl OrderedFrames for MemoryFrames {
 async fn upload(source: &FileSystem<String>, native: &FileSystem<NativePeer>, revision: Uuid) {
     let (left, right) = MemoryFrames::pair();
     tokio::try_join!(
-        exchange_ordered_metadata(source, NATIVE.to_owned(), left, OperationControl::default()),
-        exchange_ordered_metadata(
-            native,
-            NativePeer(SOURCE.to_owned()),
-            right,
-            OperationControl::default()
-        ),
+        exchange_ordered_metadata(source, NATIVE.to_owned(), left, allow_all()),
+        exchange_ordered_metadata(native, NativePeer(SOURCE.to_owned()), right, allow_all()),
     )
     .expect("upload metadata");
     assert_eq!(
@@ -102,19 +100,13 @@ async fn upload(source: &FileSystem<String>, native: &FileSystem<NativePeer>, re
     assert!(!native.has_content(PATH).await.expect("metadata only"));
     let (left, right) = MemoryFrames::pair();
     tokio::try_join!(
-        serve_ordered_file(
-            source,
-            PATH,
-            NATIVE.to_owned(),
-            left,
-            OperationControl::default()
-        ),
+        serve_ordered_file(source, PATH, NATIVE.to_owned(), left, allow_all()),
         fetch_ordered_file(
             native,
             PATH,
             NativePeer(SOURCE.to_owned()),
             right,
-            OperationControl::default()
+            allow_all()
         ),
     )
     .expect("upload bytes");
@@ -156,18 +148,8 @@ async fn uploads_and_restores_exact_revision_without_the_source() {
             .expect("clean replica opens");
         let (left, right) = MemoryFrames::pair();
         tokio::try_join!(
-            exchange_ordered_metadata(
-                &native,
-                NativePeer(CLEAN.to_owned()),
-                left,
-                OperationControl::default()
-            ),
-            exchange_ordered_metadata(
-                &clean,
-                NATIVE.to_owned(),
-                right,
-                OperationControl::default()
-            ),
+            exchange_ordered_metadata(&native, NativePeer(CLEAN.to_owned()), left, allow_all()),
+            exchange_ordered_metadata(&clean, NATIVE.to_owned(), right, allow_all()),
         )
         .expect("restore metadata");
         let restored = clean.entry(PATH).await.expect("restored entry");
@@ -182,15 +164,9 @@ async fn uploads_and_restores_exact_revision_without_the_source() {
                 PATH,
                 NativePeer(CLEAN.to_owned()),
                 left,
-                OperationControl::default()
+                allow_all()
             ),
-            fetch_ordered_file(
-                &clean,
-                PATH,
-                NATIVE.to_owned(),
-                right,
-                OperationControl::default()
-            ),
+            fetch_ordered_file(&clean, PATH, NATIVE.to_owned(), right, allow_all()),
         )
         .expect("restore from exact connection, not the source provider");
         assert!(clean.has_content(PATH).await.expect("restored content"));
@@ -225,13 +201,8 @@ async fn denied_publication_does_not_retain_transferred_content() {
     let (left, right) = MemoryFrames::pair();
     timeout(Duration::from_secs(10), async {
         tokio::try_join!(
-            exchange_ordered_metadata(&source, CLEAN.to_owned(), left, OperationControl::default()),
-            exchange_ordered_metadata(
-                &target,
-                SOURCE.to_owned(),
-                right,
-                OperationControl::default()
-            ),
+            exchange_ordered_metadata(&source, CLEAN.to_owned(), left, allow_all()),
+            exchange_ordered_metadata(&target, SOURCE.to_owned(), right, allow_all()),
         )
         .expect("exchange metadata");
         let control = OperationControl::new(move |peer, operation| {
@@ -247,13 +218,7 @@ async fn denied_publication_does_not_retain_transferred_content() {
         });
         let (left, right) = MemoryFrames::pair();
         let (served, fetched) = tokio::join!(
-            serve_ordered_file(
-                &source,
-                PATH,
-                CLEAN.to_owned(),
-                left,
-                OperationControl::default()
-            ),
+            serve_ordered_file(&source, PATH, CLEAN.to_owned(), left, allow_all()),
             fetch_ordered_file(&target, PATH, SOURCE.to_owned(), right, control),
         );
         served.expect("source serves and closes the session");

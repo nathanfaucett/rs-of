@@ -176,7 +176,8 @@ async function syncImageReference([listener, opener], source, path) {
         window.client = db.client();
         await db.replaceInitialRestoreTag(
           undefined,
-          new TextEncoder().encode("attachment-reference")
+          new TextEncoder().encode("attachment-reference"),
+          () => true
         );
         await client.executeRaw("CREATE TABLE image_refs (path TEXT PRIMARY KEY)");
         if (path)

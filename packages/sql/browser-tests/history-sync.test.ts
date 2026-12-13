@@ -76,8 +76,16 @@ test("public history v7 synchronizes both IndexedDB peers without duplicating ro
     const sync = async () => {
       const [aTransport, bTransport] = transportPair();
       await Promise.all([
-        a.synchronizeHistory(new JsSqlSyncTransport(aTransport), SqlHistoryRole.Initiator),
-        b.synchronizeHistory(new JsSqlSyncTransport(bTransport), SqlHistoryRole.Responder),
+        a.synchronizeHistory(
+          new JsSqlSyncTransport(aTransport),
+          SqlHistoryRole.Initiator,
+          () => true
+        ),
+        b.synchronizeHistory(
+          new JsSqlSyncTransport(bTransport),
+          SqlHistoryRole.Responder,
+          () => true
+        ),
       ]);
     };
 
@@ -86,15 +94,19 @@ test("public history v7 synchronizes both IndexedDB peers without duplicating ro
       await bClient.executeRaw("CREATE TABLE entries (id INTEGER PRIMARY KEY, value TEXT)");
       await aClient.executeRaw("INSERT INTO entries VALUES (1, 'from-a')");
       await bClient.executeRaw("INSERT INTO entries VALUES (2, 'from-b')");
-      const savedTag = await a.replaceInitialRestoreTag(undefined, Uint8Array.of(3, 4));
-      const replacedExisting = await a.replaceInitialRestoreTag(undefined, Uint8Array.of(5));
+      const savedTag = await a.replaceInitialRestoreTag(undefined, Uint8Array.of(3, 4), () => true);
+      const replacedExisting = await a.replaceInitialRestoreTag(
+        undefined,
+        Uint8Array.of(5),
+        () => true
+      );
       const cancelledAttempts = [];
       await bClient.executeRaw("CREATE TABLE remote_only (id INTEGER PRIMARY KEY)");
       for (const boundary of ["done", "commit"]) {
         const cancelled = new AbortController();
         const [pull, serve] = transportPair();
         const serving = b
-          .synchronizeHistory(new JsSqlSyncTransport(serve), SqlHistoryRole.Responder)
+          .synchronizeHistory(new JsSqlSyncTransport(serve), SqlHistoryRole.Responder, () => true)
           .catch(() => {});
         let error: string | undefined;
         try {
@@ -267,9 +279,14 @@ test("restore refuses retained history from another IndexedDB handle during exch
             },
           }),
           new AbortController().signal,
-          Uint8Array.of(1)
+          Uint8Array.of(1),
+          () => true
         ),
-        source.synchronizeHistory(new JsSqlSyncTransport(serve), SqlHistoryRole.Responder),
+        source.synchronizeHistory(
+          new JsSqlSyncTransport(serve),
+          SqlHistoryRole.Responder,
+          () => true
+        ),
       ]);
       const tables = await writer.execute("SELECT name FROM tables", (row) => row.name);
       const localRows = await writer.execute("SELECT id, name FROM local_items", (row) => ({
@@ -315,16 +332,18 @@ for (const competing of ["vault write", "destination", "detach"]) {
       try {
         await writer.executeRaw("CREATE TABLE vaults (id INTEGER PRIMARY KEY)");
         const expected = competing === "detach" ? Uint8Array.of(1) : undefined;
-        if (expected) await other.replaceInitialRestoreTag(undefined, expected);
+        if (expected) await other.replaceInitialRestoreTag(undefined, expected, () => true);
         const hold = window.faults.holdNextCompletion("readonly");
-        const pending = db.replaceInitialRestoreTag(expected, Uint8Array.of(2)).then(
-          (saved) => saved,
-          (error: unknown) => String(error)
-        );
+        const pending = db
+          .replaceInitialRestoreTag(expected, Uint8Array.of(2), () => true)
+          .then(
+            (saved) => saved,
+            (error: unknown) => String(error)
+          );
         try {
           await hold.completed;
           if (competing === "vault write") await writer.executeRaw("INSERT INTO vaults VALUES (1)");
-          else await other.replaceInitialRestoreTag(expected, Uint8Array.of(3));
+          else await other.replaceInitialRestoreTag(expected, Uint8Array.of(3), () => true);
         } finally {
           hold.release();
         }
@@ -374,9 +393,13 @@ test("local publication checks the candidate, source revision and tag before ato
       const first = await local.stageHistory(other, records);
       try {
         const firstRevision = await first.historyRevision();
-        const wrongCandidate = await error(local.publishLocalHistory(first, stale, stale, tag));
+        const wrongCandidate = await error(
+          local.publishLocalHistory(first, stale, stale, tag, () => true)
+        );
         await writer.executeRaw("INSERT INTO items VALUES ('later', 'other tab ciphertext')");
-        const staleError = await error(local.publishLocalHistory(first, stale, firstRevision, tag));
+        const staleError = await error(
+          local.publishLocalHistory(first, stale, firstRevision, tag, () => true)
+        );
         const expected = await local.historyRevision();
         const stage = await local.stageHistory(other, records);
         try {
@@ -385,9 +408,9 @@ test("local publication checks the candidate, source revision and tag before ato
             local.publishLocalHistory(stage, expected, candidate, tag, () => false)
           );
           const tagBefore = (await local.initialRestoreTag()) ?? null;
-          await local.publishLocalHistory(stage, expected, candidate, tag);
+          await local.publishLocalHistory(stage, expected, candidate, tag, () => true);
           const competing = await error(
-            local.publishLocalHistory(stage, candidate, candidate, Uint8Array.of(4))
+            local.publishLocalHistory(stage, candidate, candidate, Uint8Array.of(4), () => true)
           );
           const reopened = await Database.open("merge-local");
           const read = reopened.client();

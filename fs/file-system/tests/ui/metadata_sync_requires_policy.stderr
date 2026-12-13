@@ -1,0 +1,15 @@
+error[E0061]: this method takes 2 arguments but 1 argument was supplied
+ --> tests/ui/metadata_sync_requires_policy.rs:7:19
+  |
+7 |     let _ = files.metadata_sync(transport);
+  |                   ^^^^^^^^^^^^^----------- argument #2 of type `OperationControl<u8>` is missing
+  |
+note: method defined here
+ --> src/sync.rs
+  |
+  |     pub fn metadata_sync<T>(
+  |            ^^^^^^^^^^^^^
+help: provide the argument
+  |
+7 |     let _ = files.metadata_sync(transport, /* OperationControl<u8> */);
+  |                                          ++++++++++++++++++++++++++++

@@ -32,9 +32,9 @@ impl KvDatabase {
         &self,
         transport: &crate::kv_sync::KvSyncTransport,
         role: crate::kv_sync::KvSyncRole,
-        can_sync: Option<js_sys::Function>,
+        can_sync: js_sys::Function,
     ) -> Result<(), JsError> {
-        crate::kv_sync::exchange_history(&self.database, transport, role, can_sync.as_ref()).await
+        crate::kv_sync::exchange_history(&self.database, transport, role, &can_sync).await
     }
 
     /// Observe committed changes for caller-owned synchronization.

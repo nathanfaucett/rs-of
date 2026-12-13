@@ -1,3 +1,7 @@
+#[path = "../../file-system/tests/common/mod.rs"]
+mod common;
+
+use common::MemoryNetwork;
 use std::{
     env, fs,
     os::unix::fs::FileExt,
@@ -6,9 +10,7 @@ use std::{
     time::Duration,
 };
 
-use file_system::{
-    Error, FileSystem, FileSystemCatalog, MemoryNetwork, OperationControl, Residency,
-};
+use file_system::{Error, FileSystem, FileSystemCatalog, OperationControl, Residency};
 use file_system_fuse::mount;
 use tokio::{
     task::{spawn, yield_now},
@@ -146,8 +148,7 @@ async fn unmount_does_not_retain_the_callers_pending_synchronization() {
     let task_control = control.clone();
     let synchronization = spawn(async move {
         sync_file_system
-            .metadata_sync(transport)
-            .with_operation_control(task_control)
+            .metadata_sync(transport, task_control)
             .run()
             .await
     });

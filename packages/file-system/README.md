@@ -34,7 +34,7 @@ Open the selected local file system with a stable, distinct `{ peerId }` for eac
 peer. Use the same ID when this peer is addressed by the remote file system. For
 an approved SDK connection, use its endpoint public key. The app chooses the
 local root, peer, and connection scopes. A `PeerConnection` satisfies
-`FileSystemFrameTransport`; its `canApply` check also guards local publication.
+`FileSystemFrameTransport`; its required `canApply` check also guards local publication. An omitted callback rejects before transport use. Supply `() => true` only for an explicit liveness-only decision.
 
 1. Open a dedicated metadata connection. Call `exchangeMetadata(remotePeerId,
 connection)` on both ends. After both finish, close the connection. An entry

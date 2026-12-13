@@ -37,7 +37,7 @@ Unix epoch milliseconds.
 
 ## Browser synchronization
 
-Call `database.synchronizeHistory(transport, role, canSync?)` once on each peer over
+Call `database.synchronizeHistory(transport, role, canSync)` once on each peer over
 an ordered, bidirectional connection. One peer uses `KvSyncRole.Initiator` and the
 other uses `KvSyncRole.Responder`. A `KvSyncTransport` sends and receives one opaque
 `Uint8Array` frame per call. Rust runs the same KV history protocol as native peers.
@@ -45,7 +45,7 @@ It reconciles offline edits and deletions and applies complete incoming batches
 atomically.
 
 The caller supplies the transport, authorizes the peer, and schedules each session.
-A synchronous `canSync` callback can stop sends and later applies. Close failed or
+The required synchronous `canSync` callback can stop sends and later applies. Omission rejects before transport use. Use `() => true` only for an explicit liveness-only decision. Close failed or
 cancelled transports to release any pending receive; committed batches are not rolled
 back. `sync_changes()` observes local durable commits, including incoming history.
 It does not notify for remote-only writes or start another session. The Storage SQL

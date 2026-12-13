@@ -29,7 +29,7 @@ pub enum KvSyncRole {
     Responder,
 }
 
-fn require_active(can_sync: Option<&js_sys::Function>) -> Result<(), String> {
+fn require_active(can_sync: &js_sys::Function) -> Result<(), String> {
     check_active(can_sync)
         .then_some(())
         .ok_or_else(|| "KV synchronization cancelled".into())
@@ -37,7 +37,7 @@ fn require_active(can_sync: Option<&js_sys::Function>) -> Result<(), String> {
 
 struct Channel<'a> {
     transport: &'a KvSyncTransport,
-    can_sync: Option<&'a js_sys::Function>,
+    can_sync: &'a js_sys::Function,
     max_bytes: usize,
 }
 
@@ -61,7 +61,7 @@ pub async fn exchange_history(
     database: &Database,
     transport: &KvSyncTransport,
     role: KvSyncRole,
-    can_sync: Option<&js_sys::Function>,
+    can_sync: &js_sys::Function,
 ) -> Result<(), JsError> {
     let config = SyncConfig::default();
     let mut channel = Channel {

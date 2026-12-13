@@ -27,7 +27,9 @@ test("SQL errors retain a WASM object's message and cause without logging payloa
             throw { message: "representative-transport-error" };
           },
           receive: async () => new Uint8Array(),
-        })
+        }),
+        undefined,
+        () => true
       );
       return { unexpectedSuccess: true };
     } catch (error) {

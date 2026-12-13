@@ -81,14 +81,14 @@ impl SqlDatabase {
         &self,
         transport: &mut crate::sync::JsSqlSyncTransport,
         role: crate::sql_history::SqlHistoryRole,
-        can_apply: Option<js_sys::Function>,
+        can_apply: js_sys::Function,
     ) -> Result<crate::sql_history::SqlHistoryResult, crate::sql_history::JsSqlHistoryError> {
         self.database
             .exchange_resource_history_memory_checked(
                 transport,
                 &ofdb_sql::history::SessionConfig::default(),
                 role.into(),
-                || check_history_apply(can_apply.as_ref()),
+                || check_history_apply(&can_apply),
             )
             .await
             .map_err(crate::sql_history::JsSqlHistoryError::from)
@@ -174,7 +174,7 @@ impl SqlDatabase {
         expected: Vec<u8>,
         candidate: Vec<u8>,
         tag: Option<Vec<u8>>,
-        can_apply: Option<js_sys::Function>,
+        can_apply: js_sys::Function,
     ) -> Result<(), JsError> {
         let invalid_revision = |_| JsError::new("Expected a 32-byte history revision");
         self.database
@@ -183,7 +183,7 @@ impl SqlDatabase {
                 expected.try_into().map_err(invalid_revision)?,
                 candidate.try_into().map_err(invalid_revision)?,
                 tag,
-                || check_history_apply(can_apply.as_ref()),
+                || check_history_apply(&can_apply),
             )
             .await
             .map_err(|error| JsError::new(&error.to_string()))
@@ -207,12 +207,12 @@ impl SqlDatabase {
         &self,
         expected: Option<Vec<u8>>,
         tag: Vec<u8>,
-        can_apply: Option<js_sys::Function>,
+        can_apply: js_sys::Function,
     ) -> Result<bool, JsError> {
         Ok(self
             .database
             .replace_initial_restore_tag_checked(expected, tag, || {
-                check_history_apply(can_apply.as_ref())
+                check_history_apply(&can_apply)
             })
             .await?)
     }
@@ -224,7 +224,7 @@ impl SqlDatabase {
         transport: &mut crate::sync::JsSqlSyncTransport,
         signal: js_sys::Object,
         tag: Vec<u8>,
-        can_apply: Option<js_sys::Function>,
+        can_apply: js_sys::Function,
     ) -> Result<(), crate::sql_history::JsSqlHistoryError> {
         self.database
             .restore_resource_history_memory(
@@ -233,7 +233,7 @@ impl SqlDatabase {
                 tag,
                 || match js_sys::Reflect::get(&signal, &JsValue::from_str("aborted")) {
                     Ok(value) if value.as_bool() == Some(false) => {
-                        check_history_apply(can_apply.as_ref())
+                        check_history_apply(&can_apply)
                     }
                     _ => Err("restore cancelled".into()),
                 },
@@ -244,7 +244,7 @@ impl SqlDatabase {
 }
 
 #[cfg(feature = "sync")]
-fn check_history_apply(can_apply: Option<&js_sys::Function>) -> Result<(), String> {
+fn check_history_apply(can_apply: &js_sys::Function) -> Result<(), String> {
     if !crate::sync::check_active(can_apply) {
         return Err("local history apply cancelled".into());
     }

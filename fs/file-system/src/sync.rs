@@ -58,7 +58,12 @@ impl<PeerId> FileSystem<PeerId>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
 {
-    pub fn metadata_sync<T>(&self, transport: T) -> MetadataSync<'_, PeerId, T>
+    /// Creates a sync executor with a caller-supplied operation policy.
+    pub fn metadata_sync<T>(
+        &self,
+        transport: T,
+        control: OperationControl<PeerId>,
+    ) -> MetadataSync<'_, PeerId, T>
     where
         T: FileSessionService<PeerId> + MaybeSync + Clone + MaybeSend + 'static,
     {
@@ -72,7 +77,7 @@ where
             changes: self.changes.subscribe(),
             handles: BTreeMap::new(),
             last_snapshots: Vec::new(),
-            control: OperationControl::default(),
+            control,
         }
     }
 
@@ -81,11 +86,15 @@ where
     /// # Errors
     ///
     /// Returns an error for cancellation, storage, admission, or transport failures.
-    pub async fn sync_peer<T>(&self, transport: T) -> Result<(), Error>
+    pub async fn sync_peer<T>(
+        &self,
+        transport: T,
+        control: OperationControl<PeerId>,
+    ) -> Result<(), Error>
     where
         T: FileSessionService<PeerId> + MaybeSync + Clone + MaybeSend + 'static,
     {
-        self.metadata_sync(transport).run().await
+        self.metadata_sync(transport, control).run().await
     }
 }
 
@@ -106,12 +115,6 @@ where
             .owner
             .wait(self.control.admit(peer, operation))
             .await?
-    }
-
-    #[must_use]
-    pub fn with_operation_control(mut self, control: OperationControl<PeerId>) -> Self {
-        self.control = control;
-        self
     }
 
     /// Announces the current metadata snapshot to all peers.
@@ -554,7 +557,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::MemoryNetwork;
+    use crate::{MemoryNetwork, allow_all};
 
     async fn request(
         sync: &mut MetadataSync<'_, u8, crate::MemoryTransport<u8>>,
@@ -586,7 +589,7 @@ mod tests {
             .write("file.txt", b"ok")
             .await
             .expect("file should be written");
-        let mut sync = file_system.metadata_sync(MemoryNetwork::new(16).transport(1));
+        let mut sync = file_system.metadata_sync(MemoryNetwork::new(16).transport(1), allow_all());
         let opened = request(
             &mut sync,
             2,
@@ -655,7 +658,7 @@ mod tests {
             .await
             .expect("directory should be created");
         let network = MemoryNetwork::new(16);
-        let mut sync = file_system.metadata_sync(network.transport(1));
+        let mut sync = file_system.metadata_sync(network.transport(1), allow_all());
 
         for path in ["file.txt", "dir"] {
             let opened = request(

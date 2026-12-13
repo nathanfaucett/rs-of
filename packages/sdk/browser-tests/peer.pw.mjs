@@ -39,7 +39,11 @@ const test = base.extend({
               window.api = await import("/packages/sdk/esm/peer-transport.js");
               window.db = await sql.Database.open("bound");
               window.client = db.client();
-              await db.replaceInitialRestoreTag(undefined, new TextEncoder().encode("demo"));
+              await db.replaceInitialRestoreTag(
+                undefined,
+                new TextEncoder().encode("demo"),
+                () => true
+              );
               await client.executeRaw("CREATE TABLE entries (id INTEGER PRIMARY KEY)");
               await client.executeRaw(`INSERT INTO entries VALUES (${i + 1})`);
               return publicKey;

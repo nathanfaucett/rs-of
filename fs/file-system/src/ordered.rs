@@ -230,9 +230,7 @@ where
 {
     frames.check()?;
     let transport = OrderedPeer::new(peer.clone(), frames);
-    let mut sync = fs
-        .metadata_sync(transport.clone())
-        .with_operation_control(control);
+    let mut sync = fs.metadata_sync(transport.clone(), control);
     let snapshots = sync.wait(sync.export_snapshots()).await??;
     sync.admit(peer.clone(), RemoteOperation::ExportSnapshots)
         .await?;
@@ -266,8 +264,7 @@ where
     F: OrderedFrames,
 {
     frames.check()?;
-    fs.metadata_sync(OrderedPeer::new(peer.clone(), frames))
-        .with_operation_control(control)
+    fs.metadata_sync(OrderedPeer::new(peer.clone(), frames), control)
         .fetch_revision(path, Some(peer))
         .await
 }
@@ -281,8 +278,7 @@ pub async fn fetch_ordered_file_from_provider(
     control: OperationControl<String>,
 ) -> Result<(), Error> {
     frames.check()?;
-    fs.metadata_sync(OrderedPeer::new(peer, frames))
-        .with_operation_control(control)
+    fs.metadata_sync(OrderedPeer::new(peer, frames), control)
         .fetch(path)
         .await
 }
@@ -313,9 +309,7 @@ where
 {
     let transport = OrderedPeer::new(peer.clone(), frames);
     let frames = &transport.frames;
-    let mut sync = fs
-        .metadata_sync(transport.clone())
-        .with_operation_control(control);
+    let mut sync = fs.metadata_sync(transport.clone(), control);
     let mut opened = false;
     loop {
         let operation: FileOperation = sync.wait(frames.receive_value()).await??;

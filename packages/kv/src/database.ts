@@ -37,9 +37,12 @@ export class Database {
   async synchronizeHistory(
     transport: KvSyncTransport,
     role: KvSyncRole,
-    canSync?: () => boolean
+    canSync: () => boolean
   ): Promise<void> {
     try {
+      if (typeof canSync !== "function") {
+        throw new KvError("internal", "canSync callback is required");
+      }
       await this.wasm.synchronize_history(transport, role, canSync);
     } catch (error) {
       throw wrapError(error, KvError);

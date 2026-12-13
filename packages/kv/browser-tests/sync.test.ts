@@ -45,8 +45,8 @@ test("exchanges offline writes and deletions between IndexedDB replicas", async 
       const { port1, port2 } = new MessageChannel();
       try {
         await Promise.all([
-          left.synchronizeHistory(transport(port1), KvSyncRole.Initiator),
-          right.synchronizeHistory(transport(port2), KvSyncRole.Responder),
+          left.synchronizeHistory(transport(port1), KvSyncRole.Initiator, () => true),
+          right.synchronizeHistory(transport(port2), KvSyncRole.Responder, () => true),
         ]);
       } finally {
         port1.close();
@@ -122,22 +122,29 @@ test("cancellation prevents transport use and oversized frames are rejected", as
     };
     async function failure(canSync?: () => boolean) {
       try {
-        await database.synchronizeHistory(transport, KvSyncRole.Responder, canSync);
+        await Reflect.apply(database.synchronizeHistory, database, [
+          transport,
+          KvSyncRole.Responder,
+          canSync,
+        ]);
         return "unexpected success";
       } catch (error) {
         return String(error);
       }
     }
+    const omitted = await failure();
     const cancelled = await failure(() => false);
     const callsWhileCancelled = calls;
-    const oversized = await failure();
+    const oversized = await failure(() => true);
     return {
+      omitted,
       cancelled,
       callsWhileCancelled,
       oversized,
       rows: await database.client().scanAll(),
     };
   }, entry);
+  expect(result.omitted).toContain("canSync callback is required");
   expect(result.cancelled).toContain("KV synchronization cancelled");
   expect(result.callsWhileCancelled).toBe(0);
   expect(result.oversized).toContain("KV history frame exceeds");

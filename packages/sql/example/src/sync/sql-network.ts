@@ -248,8 +248,8 @@ export class SqlPeerNetwork {
 
     try {
       await Promise.all([
-        a.db.synchronizeHistory(new JsSqlSyncTransport(tA), SqlHistoryRole.Initiator),
-        b.db.synchronizeHistory(new JsSqlSyncTransport(tB), SqlHistoryRole.Responder),
+        a.db.synchronizeHistory(new JsSqlSyncTransport(tA), SqlHistoryRole.Initiator, () => true),
+        b.db.synchronizeHistory(new JsSqlSyncTransport(tB), SqlHistoryRole.Responder, () => true),
       ]);
       const now = new Date().toLocaleTimeString();
       a.lastSync = `Synced at ${now}`;

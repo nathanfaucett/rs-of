@@ -8,11 +8,17 @@ use std::{
 };
 
 use bytes::Bytes;
-use file_system::{FileHandle, FileSessionService, FileSystem, OpenRequest, Residency};
+use file_system::{
+    FileHandle, FileSessionService, FileSystem, OpenRequest, OperationControl, Residency,
+};
 use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets};
 use uuid::Uuid;
 
 use super::{FILESYSTEM_STREAM_KIND, IrohFileTransport, IrohResourceDescriptor};
+
+fn allow_all<PeerId>() -> OperationControl<PeerId> {
+    OperationControl::new(|_, _| Box::pin(async { true }))
+}
 
 fn root() -> std::path::PathBuf {
     env::temp_dir().join(format!("file-system-iroh-{}", Uuid::now_v7()))
@@ -401,11 +407,15 @@ async fn cancelled_sync_closes_its_peer_stream_and_releases_local_filesystem() {
 
         let initiator_sync = {
             let filesystem = Arc::clone(&initiator_fs);
-            tokio::spawn(async move { filesystem.sync_peer(initiator_transport).await })
+            tokio::spawn(
+                async move { filesystem.sync_peer(initiator_transport, allow_all()).await },
+            )
         };
         let responder_sync = {
             let filesystem = Arc::clone(&responder_fs);
-            tokio::spawn(async move { filesystem.sync_peer(responder_transport).await })
+            tokio::spawn(
+                async move { filesystem.sync_peer(responder_transport, allow_all()).await },
+            )
         };
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
@@ -540,13 +550,13 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
 
         let left_sync = {
             let left = Arc::clone(&left);
-            tokio::spawn(async move { left.sync_peer(left_transport).await })
+            tokio::spawn(async move { left.sync_peer(left_transport, allow_all()).await })
         };
 
         let right_sync = {
             let right = Arc::clone(&right);
             let sync_transport = right_transport.clone();
-            tokio::spawn(async move { right.sync_peer(sync_transport).await })
+            tokio::spawn(async move { right.sync_peer(sync_transport, allow_all()).await })
         };
 
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -655,11 +665,11 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
         let retry_client = retry_right.clone();
         let left_retry = {
             let left = Arc::clone(&left);
-            tokio::spawn(async move { left.sync_peer(retry_left).await })
+            tokio::spawn(async move { left.sync_peer(retry_left, allow_all()).await })
         };
         let right_retry = {
             let right = Arc::clone(&right);
-            tokio::spawn(async move { right.sync_peer(retry_right).await })
+            tokio::spawn(async move { right.sync_peer(retry_right, allow_all()).await })
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             while right.entry("offline.txt").await.is_err() {
@@ -811,11 +821,15 @@ async fn shutdown_during_live_multichunk_file_read_closes_stream() {
         let client_transport = responder_transport.clone();
         let initiator_sync = {
             let filesystem = Arc::clone(&initiator_fs);
-            tokio::spawn(async move { filesystem.sync_peer(initiator_transport).await })
+            tokio::spawn(
+                async move { filesystem.sync_peer(initiator_transport, allow_all()).await },
+            )
         };
         let responder_sync = {
             let filesystem = Arc::clone(&responder_fs);
-            tokio::spawn(async move { filesystem.sync_peer(responder_transport).await })
+            tokio::spawn(
+                async move { filesystem.sync_peer(responder_transport, allow_all()).await },
+            )
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {

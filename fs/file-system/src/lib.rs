@@ -11,6 +11,8 @@ mod file_system_tests;
 mod native;
 
 mod managed_copy;
+#[cfg(test)]
+#[path = "../tests/common/memory_transport.rs"]
 mod memory_transport;
 mod operation;
 mod path;
@@ -42,7 +44,10 @@ pub use file_service::{
 };
 pub use file_system::{Entry, FileSystem};
 
-pub use memory_transport::{MemoryNetwork, MemoryTransport, MemoryTransportError};
+#[cfg(test)]
+pub(crate) use memory_transport::{MemoryNetwork, MemoryTransport, MemoryTransportError};
+#[cfg(test)]
+pub(crate) use operation::allow_all;
 pub use operation::{OperationControl, RemoteOperation};
 pub use protocol::{
     FILESYSTEM_SYNC_PROTOCOL_VERSION, MAX_FILESYSTEM_SYNC_FRAME_SIZE, decode_sync_message,

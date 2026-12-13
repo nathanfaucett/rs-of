@@ -6,6 +6,8 @@ The crate owns stable file identities, content revisions, deletion tombstones, a
 
 Use the crate's Rustdoc and public integration tests as the API reference. `packages/file-system` contains the browser wrapper.
 
+Every `metadata_sync` and `sync_peer` construction requires an explicit `OperationControl`; there is no default operation policy. In-memory transport is shared test support, not a production export. Browser synchronization uses ordered-frame methods and a required `canApply` callback.
+
 ```bash
 cargo test -p file-system --all-targets
 ```

@@ -109,8 +109,7 @@ impl<PeerId> OperationControl<PeerId> {
     }
 }
 
-impl<PeerId> Default for OperationControl<PeerId> {
-    fn default() -> Self {
-        Self::new(|_, _| Box::pin(async { true }))
-    }
+#[cfg(test)]
+pub(crate) fn allow_all<PeerId>() -> OperationControl<PeerId> {
+    OperationControl::new(|_, _| Box::pin(async { true }))
 }

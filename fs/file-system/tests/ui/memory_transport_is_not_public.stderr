@@ -1,0 +1,15 @@
+error[E0432]: unresolved import `file_system::MemoryNetwork`
+ --> tests/ui/memory_transport_is_not_public.rs:1:5
+  |
+1 | use file_system::MemoryNetwork;
+  |     ^^^^^^^^^^^^^-------------
+  |                  |
+  |                  no `MemoryNetwork` in the root
+  |
+note: found an item that was configured out
+ --> src/lib.rs
+  |
+  | #[cfg(test)]
+  |       ---- the item is gated here
+  | pub(crate) use memory_transport::{MemoryNetwork, MemoryTransport, MemoryTransportError};
+  |                                   ^^^^^^^^^^^^^

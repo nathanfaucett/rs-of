@@ -19,6 +19,13 @@ import { loadWasm } from "./wasm.js";
 
 const databaseSlug = /^[A-Za-z0-9](?:[A-Za-z0-9._~-]*[A-Za-z0-9])?$/;
 
+function requireActivity(canApply: () => boolean): () => boolean {
+  if (typeof canApply !== "function") {
+    throw new SqlError("internal", "canApply callback is required");
+  }
+  return canApply;
+}
+
 function assertDatabaseName(name: string): void {
   if (typeof name === "string" && databaseSlug.test(name)) return;
   throw new TypeError("Database name must be a non-empty URI-safe ASCII slug.");
@@ -206,16 +213,17 @@ export class Database {
   /**
    * Exchange SQL history v7 over caller-supplied byte frames.
    * Transports must bound reads and queued frames before buffering.
-   * A supplied synchronous `canApply` must return true before each local batch
+   * The required synchronous `canApply` must return true before each local batch
    * and its commit. A commit already issued to IndexedDB can finish.
    */
   async synchronizeHistory(
     transport: JsSqlSyncTransport,
     role: SqlHistoryRole = SqlHistoryRole.Initiator,
-    canApply?: () => boolean
+    canApply: () => boolean
   ): Promise<SqlHistoryResult> {
     try {
-      return await this.handle.run((wasm) => wasm.synchronize_history(transport, role, canApply));
+      const activity = requireActivity(canApply);
+      return await this.handle.run((wasm) => wasm.synchronize_history(transport, role, activity));
     } catch (error) {
       throw wrapError(error, SqlError);
     }
@@ -265,13 +273,14 @@ export class Database {
     staged: Database,
     expected: Uint8Array,
     candidate: Uint8Array,
-    tag?: Uint8Array,
-    canApply?: () => boolean
+    tag: Uint8Array | undefined,
+    canApply: () => boolean
   ): Promise<void> {
     try {
+      const activity = requireActivity(canApply);
       return await this.handle.run((wasm) =>
         staged.handle.run((stage) =>
-          wasm.publish_local_history(stage, expected, candidate, tag, canApply)
+          wasm.publish_local_history(stage, expected, candidate, tag, activity)
         )
       );
     } catch (error) {
@@ -296,15 +305,16 @@ export class Database {
     }
   }
 
-  /** Replace a matching local-only tag. `canApply`, if supplied, must allow the commit. */
+  /** Replace a matching local-only tag. The required `canApply` must allow the commit. */
   async replaceInitialRestoreTag(
     expected: Uint8Array | undefined,
     tag: Uint8Array,
-    canApply?: () => boolean
+    canApply: () => boolean
   ): Promise<boolean> {
     try {
+      const activity = requireActivity(canApply);
       return await this.handle.run((wasm) =>
-        wasm.replace_initial_restore_tag(expected, tag, canApply)
+        wasm.replace_initial_restore_tag(expected, tag, activity)
       );
     } catch (error) {
       throw wrapError(error, SqlError);
@@ -316,11 +326,12 @@ export class Database {
     transport: JsSqlSyncTransport,
     signal: AbortSignal,
     tag: Uint8Array,
-    canApply?: () => boolean
+    canApply: () => boolean
   ): Promise<void> {
     try {
+      const activity = requireActivity(canApply);
       return await this.handle.run((wasm) =>
-        wasm.restore_history(transport, signal, tag, canApply)
+        wasm.restore_history(transport, signal, tag, activity)
       );
     } catch (error) {
       throw wrapError(error, SqlError);

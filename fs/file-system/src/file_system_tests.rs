@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     Entry, Error, FileHandle, FileSessionService, FileSystem, MemoryNetwork, MemoryTransport,
-    MetadataSync, OpenRequest, OperationControl, Residency,
+    MetadataSync, OpenRequest, OperationControl, Residency, allow_all,
     content::{ContentObject, ContentStore, StagedObject},
     staged_content::ContentStep,
 };
@@ -350,10 +350,8 @@ async fn admitted_session_write_finishes_when_cancelled_at_native_publication() 
         .expect("initial content");
     let network = MemoryNetwork::new(32);
     let transport = network.transport(2);
-    let control = OperationControl::default();
-    let mut server = filesystem
-        .metadata_sync(network.transport(1))
-        .with_operation_control(control.clone());
+    let control = allow_all();
+    let mut server = filesystem.metadata_sync(network.transport(1), control.clone());
     let mut handle = transport
         .open(
             1,
@@ -427,7 +425,7 @@ async fn revision_bound_session_reads_do_not_read_the_file_prefix() {
 
     let network = MemoryNetwork::new(32);
     let transport = network.transport(2);
-    let mut server = filesystem.metadata_sync(network.transport(1));
+    let mut server = filesystem.metadata_sync(network.transport(1), allow_all());
     let mut handle = transport
         .open(
             1,
@@ -473,7 +471,7 @@ async fn revision_bound_session_reads_reject_provider_changes_between_reads() {
         .expect("initial content");
     let network = MemoryNetwork::new(32);
     let transport = network.transport(2);
-    let mut server = filesystem.metadata_sync(network.transport(1));
+    let mut server = filesystem.metadata_sync(network.transport(1), allow_all());
     let mut handle = transport
         .open(
             1,
@@ -527,9 +525,7 @@ async fn cancellation_while_queued_for_execution_never_reaches_policy_or_mutatio
     });
     let network = MemoryNetwork::new(32);
     let transport = network.transport(2);
-    let mut server = filesystem
-        .metadata_sync(network.transport(1))
-        .with_operation_control(control.clone());
+    let mut server = filesystem.metadata_sync(network.transport(1), control.clone());
     let mut handle = transport
         .open(
             1,
@@ -624,8 +620,8 @@ async fn fetch_write_sync_and_publish_faults_keep_metadata_and_earlier_files() {
             .await
             .expect("source content");
         let network = MemoryNetwork::new(32);
-        let mut server = source.metadata_sync(network.transport(1));
-        let mut client = target.metadata_sync(network.transport(2));
+        let mut server = source.metadata_sync(network.transport(1), allow_all());
+        let mut client = target.metadata_sync(network.transport(2), allow_all());
         server.announce().await.expect("announce");
         client.pump().await.expect("import");
         target
@@ -784,7 +780,7 @@ async fn retirement_allows_admitted_session_write_to_finish_and_revokes_cloned_o
         .expect("initial content");
     let network = MemoryNetwork::new(32);
     let transport = network.transport(2);
-    let mut server = cloned.metadata_sync(network.transport(1));
+    let mut server = cloned.metadata_sync(network.transport(1), allow_all());
     let mut handle = transport
         .open(
             1,

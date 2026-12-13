@@ -59,6 +59,70 @@ test("raw SQL module exposes SQL and no KV bindings", async ({ page }) => {
   expect(exports.filter((name) => /kv|subscription|changeevent/i.test(name))).toEqual([]);
 });
 
+test("SQL history requires an explicit activity callback", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { Database, JsSqlSyncTransport, SqlHistoryRole } = window.sql;
+    const left = await Database.open("required-callback-left");
+    const right = await Database.open("required-callback-right");
+
+    function transport(port: MessagePort) {
+      const queue: Uint8Array[] = [];
+      let pending: ((frame: Uint8Array) => void) | undefined;
+      port.onmessage = ({ data }) => {
+        if (pending) {
+          const resolve = pending;
+          pending = undefined;
+          resolve(data);
+        } else {
+          queue.push(data);
+        }
+      };
+      return new JsSqlSyncTransport({
+        async send(frame: Uint8Array) {
+          port.postMessage(frame);
+        },
+        async receive() {
+          return (
+            queue.shift() ??
+            new Promise<Uint8Array>((resolve) => {
+              pending = resolve;
+            })
+          );
+        },
+      });
+    }
+
+    async function exchange(explicit: boolean) {
+      const { port1, port2 } = new MessageChannel();
+      try {
+        const calls = [
+          [left, transport(port1), SqlHistoryRole.Initiator],
+          [right, transport(port2), SqlHistoryRole.Responder],
+        ].map(([database, connection, role]) =>
+          Reflect.apply(database.synchronizeHistory, database, [
+            connection,
+            role,
+            explicit ? () => true : undefined,
+          ])
+        );
+        return (await Promise.allSettled(calls)).map(({ status }) => status);
+      } finally {
+        port1.close();
+        port2.close();
+      }
+    }
+
+    try {
+      return { omitted: await exchange(false), explicit: await exchange(true) };
+    } finally {
+      left.close();
+      right.close();
+    }
+  });
+  expect(result.omitted).toEqual(["rejected", "rejected"]);
+  expect(result.explicit).toEqual(["fulfilled", "fulfilled"]);
+});
+
 test("lossless tagged values preserve text, UUID, ciphertext and integer limits", async ({
   page,
 }) => {

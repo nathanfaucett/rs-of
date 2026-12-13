@@ -308,6 +308,10 @@ impl OrderedFrames for ClientFrames {
     }
 }
 
+fn allow_all() -> OperationControl<String> {
+    OperationControl::new(|_, _| Box::pin(async { true }))
+}
+
 async fn full_replica(root: PathBuf) -> FileSystem<String> {
     let fs = FileSystem::open(root, SecretKey::generate().public().to_string())
         .await
@@ -320,14 +324,9 @@ async fn full_replica(root: PathBuf) -> FileSystem<String> {
 
 async fn exchange_metadata(fs: &FileSystem<String>, url: &str, peer: &str) {
     let frames = ClientFrames::connect(&format!("{url}&mode=metadata")).await;
-    exchange_ordered_metadata(
-        fs,
-        peer.to_owned(),
-        frames.clone(),
-        OperationControl::default(),
-    )
-    .await
-    .expect("metadata exchange");
+    exchange_ordered_metadata(fs, peer.to_owned(), frames.clone(), allow_all())
+        .await
+        .expect("metadata exchange");
     assert_eq!(
         frames
             .receive()
@@ -352,15 +351,9 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
 
     let upload_url = format!("{url}&mode=upload&path={path}");
     let upload = ClientFrames::connect(&upload_url).await;
-    serve_ordered_file(
-        &source,
-        path,
-        peer.clone(),
-        upload.clone(),
-        OperationControl::default(),
-    )
-    .await
-    .expect("serve source revision");
+    serve_ordered_file(&source, path, peer.clone(), upload.clone(), allow_all())
+        .await
+        .expect("serve source revision");
     assert_eq!(
         upload
             .receive()
@@ -389,15 +382,9 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
     );
 
     let download = ClientFrames::connect(&format!("{url}&mode=download&path={path}")).await;
-    fetch_ordered_file(
-        &clean,
-        path,
-        peer,
-        download.clone(),
-        OperationControl::default(),
-    )
-    .await
-    .expect("publish downloaded revision");
+    fetch_ordered_file(&clean, path, peer, download.clone(), allow_all())
+        .await
+        .expect("publish downloaded revision");
     assert_eq!(clean.read(path).await.expect("restored file"), bytes);
     assert!(
         timeout(Duration::from_millis(50), download.next_message())

@@ -1,0 +1,16 @@
+error[E0599]: no associated function or constant named `default` found for struct `OperationControl<PeerId>` in the current scope
+ --> tests/ui/operation_control_has_no_default.rs:4:37
+  |
+4 |     let _ = OperationControl::<u8>::default();
+  |                                     ^^^^^^^ associated function or constant not found in `OperationControl<u8>`
+  |
+note: if you're trying to build a new `OperationControl<u8>`, consider using `OperationControl::<PeerId>::new` which returns `OperationControl<_>`
+ --> src/operation.rs
+  |
+  | /     pub fn new(
+  | |         decision: impl Fn(PeerId, RemoteOperation) -> FileFuture<'static, bool>
+  | |         + MaybeSend
+  | |         + MaybeSync
+  | |         + 'static,
+  | |     ) -> Self {
+  | |_____________^

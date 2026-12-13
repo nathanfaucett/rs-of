@@ -1,32 +1,22 @@
 //! WebAssembly surface for the File System.
 //!
-//! Every operation is asynchronous and returns a promise. A JavaScript-supplied bridge
-//! object satisfies the Transport and File Session Service contracts, so a browser peer
-//! reconciles with native peers over whatever transport the application chooses.
+//! Every operation is asynchronous and returns a promise. Synchronization uses dedicated
+//! ordered-frame transports with an explicit activity callback.
 
 use std::cell::RefCell;
 
 use serde::Serialize;
-use tokio::sync::mpsc;
 use uuid::Uuid;
 use wasm_bindgen::prelude::*;
 
 use crate::browser_sync::FrameTransport;
 use crate::{
-    Entry, Error, FileEntryMeta, FileHandle, FileHandleId, FileOperation, FileResponse,
-    FileSessionService, FileSystem, IncomingMessage, OpenRequest, Residency, ScanPage,
-    SessionRequest, SyncMessage, Transport, exchange_ordered_metadata, fetch_ordered_file,
-    serve_ordered_file, sync::ordered::fetch_ordered_file_from_provider,
+    Entry, Error, FileEntryMeta, FileSystem, Residency, ScanPage, exchange_ordered_metadata,
+    fetch_ordered_file, serve_ordered_file, sync::ordered::fetch_ordered_file_from_provider,
 };
 impl From<Error> for JsValue {
     fn from(error: Error) -> JsValue {
         JsError::new(&error.to_string()).into()
-    }
-}
-
-impl From<JsValue> for Error {
-    fn from(value: JsValue) -> Self {
-        Error::Metadata(format!("browser bridge error: {value:?}"))
     }
 }
 
@@ -38,40 +28,8 @@ fn json_error(context: &str, error: impl std::fmt::Display) -> JsValue {
     JsError::new(&format!("{context}: {error}")).into()
 }
 
-fn json_value(value: &impl Serialize) -> Result<JsValue, JsValue> {
-    serde_json::to_string(value)
-        .map(|json| JsValue::from_str(&json))
-        .map_err(|error| json_error("serialization failed", error))
-}
-
 fn js_value(value: &impl Serialize) -> Result<JsValue, JsValue> {
     serde_wasm_bindgen::to_value(value).map_err(|error| json_error("serialization failed", error))
-}
-
-/// JavaScript bridge for metadata exchange and file sessions.
-///
-/// The bridge object contract:
-/// - `peers()` returns an array of peer identifiers.
-/// - `send(peer, message)` and `broadcast(message)` exchange JSON metadata snapshots.
-/// - `subscribe(handler)` delivers inbound metadata as `handler(peer, message)`.
-/// - `openSession(peer, request)` resolves to a session object whose
-///   `request(operation)` resolves to an array of JSON file responses.
-/// - `subscribeSessions(handler)` delivers inbound session operations as
-///   `handler(peer, operation, respond)`.
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(method, js_name = peers)]
-    fn peers(this: &JsBridge) -> js_sys::Array;
-    #[wasm_bindgen(method, js_name = send)]
-    fn send(this: &JsBridge, peer: &str, message: JsValue) -> js_sys::Promise;
-    #[wasm_bindgen(method, js_name = broadcast)]
-    fn broadcast(this: &JsBridge, message: JsValue) -> js_sys::Promise;
-    #[wasm_bindgen(method, js_name = subscribe)]
-    fn subscribe(this: &JsBridge, handler: &js_sys::Function);
-    #[wasm_bindgen(method, js_name = openSession)]
-    fn open_session(this: &JsBridge, peer: &str, request: JsValue) -> js_sys::Promise;
-    #[wasm_bindgen(method, js_name = subscribeSessions)]
-    fn subscribe_sessions(this: &JsBridge, handler: &js_sys::Function);
 }
 
 /// Peer identifier type for the browser surface.
@@ -89,288 +47,6 @@ pub struct WasmEntry {
 pub struct WasmScanPage {
     pub entries: Vec<WasmEntry>,
     pub next: Option<String>,
-}
-
-/// A Transport and File Session Service backed by a JavaScript bridge object.
-#[derive(Clone)]
-pub struct JsTransport {
-    inner: JsValue,
-    metadata: tokio::sync::broadcast::Sender<IncomingMessage<PeerId>>,
-    sessions: tokio::sync::broadcast::Sender<SessionRequest<PeerId>>,
-}
-
-impl JsTransport {
-    pub fn new(bridge: JsValue) -> Self {
-        Self {
-            inner: bridge,
-            metadata: tokio::sync::broadcast::channel(256).0,
-            sessions: tokio::sync::broadcast::channel(256).0,
-        }
-    }
-
-    fn bridge(&self) -> &JsBridge {
-        self.inner.unchecked_ref()
-    }
-}
-
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(typescript_type = "FileTransport")]
-    pub type JsBridge;
-}
-
-impl Transport<PeerId> for JsTransport {
-    type Error = Error;
-
-    fn peers(&self) -> Vec<PeerId> {
-        self.bridge()
-            .peers()
-            .iter()
-            .filter_map(|peer| peer.as_string())
-            .collect()
-    }
-
-    async fn send(&self, peer: PeerId, message: SyncMessage<PeerId>) -> Result<(), Error> {
-        let payload = json_value(&message)?;
-        self.bridge()
-            .send(&peer, payload)
-            .await
-            .map_err(|_| Error::Offline)
-            .and(Ok(()))
-    }
-
-    async fn broadcast(&self, message: SyncMessage<PeerId>) -> Result<(), Error> {
-        let payload = json_value(&message)?;
-        self.bridge()
-            .broadcast(payload)
-            .await
-            .map_err(|_| Error::Offline)
-            .and(Ok(()))
-    }
-
-    fn subscribe(&self) -> tokio::sync::broadcast::Receiver<IncomingMessage<PeerId>> {
-        let sender = self.metadata.clone();
-        let receiver = sender.subscribe();
-        let handler =
-            Closure::<dyn Fn(JsValue, JsValue)>::new(move |peer: JsValue, message: JsValue| {
-                let Some(peer) = peer.as_string() else {
-                    return;
-                };
-                let Some(message) = message
-                    .as_string()
-                    .and_then(|json| serde_json::from_str(&json).ok())
-                else {
-                    return;
-                };
-                let _ = sender.send((peer, message));
-            });
-        self.bridge().subscribe(handler.as_ref().unchecked_ref());
-        handler.forget();
-        receiver
-    }
-}
-
-impl FileSessionService<PeerId> for JsTransport {
-    type Handle = JsSessionHandle;
-
-    async fn open(&self, peer: PeerId, request: OpenRequest) -> Result<Self::Handle, Error> {
-        let request = json_value(&request)?;
-        let session = self
-            .bridge()
-            .open_session(&peer, request)
-            .await
-            .map_err(|_| Error::Offline)?;
-        Ok(JsSessionHandle {
-            session,
-            revision: Uuid::now_v7(),
-        })
-    }
-
-    fn subscribe_file_sessions(&self) -> tokio::sync::broadcast::Receiver<SessionRequest<PeerId>> {
-        let sender = self.sessions.clone();
-        let receiver = sender.subscribe();
-        let handler = Closure::<dyn Fn(JsValue, JsValue, js_sys::Function)>::new(
-            move |peer: JsValue, operation: JsValue, respond: js_sys::Function| {
-                let Some(peer) = peer.as_string() else {
-                    return;
-                };
-                let Some(operation) = operation
-                    .as_string()
-                    .and_then(|json| serde_json::from_str::<FileOperation>(&json).ok())
-                else {
-                    return;
-                };
-                let (response, mut receiver) = mpsc::channel::<FileResponse<PeerId>>(32);
-                let _ = sender.send((peer, operation, response));
-                wasm_bindgen_futures::spawn_local(async move {
-                    while let Some(value) = receiver.recv().await {
-                        let Ok(payload) = json_value(&value) else {
-                            return;
-                        };
-                        if respond.call1(&JsValue::NULL, &payload).is_err() {
-                            return;
-                        }
-                    }
-                });
-            },
-        );
-        self.bridge()
-            .subscribe_sessions(handler.as_ref().unchecked_ref());
-        handler.forget();
-        receiver
-    }
-}
-
-/// A File Session handle served by the JavaScript bridge.
-pub struct JsSessionHandle {
-    session: JsValue,
-    revision: Uuid,
-}
-
-impl JsSessionHandle {
-    async fn request(
-        &mut self,
-        operation: FileOperation,
-    ) -> Result<Vec<FileResponse<PeerId>>, Error> {
-        let operation = json_value(&operation)?;
-        let session = self.session.clone();
-        let responses = js_sys::Function::from(session)
-            .call1(&JsValue::NULL, &operation)
-            .map_err(|_| Error::Offline)?
-            .unchecked_into::<js_sys::Promise>()
-            .await
-            .map_err(|_| Error::Offline)?;
-        serde_json::from_str::<Vec<FileResponse<PeerId>>>(
-            responses.as_string().ok_or(Error::Offline)?.as_str(),
-        )
-        .map_err(|error| Error::InvalidSyncFrame(error.to_string()))
-    }
-
-    async fn collect(
-        &mut self,
-        operation: FileOperation,
-    ) -> Result<Vec<FileResponse<PeerId>>, Error> {
-        let responses = self.request(operation).await?;
-        let mut collected = Vec::new();
-        for response in responses {
-            let terminal = matches!(
-                response,
-                FileResponse::ReadEnd
-                    | FileResponse::Opened { .. }
-                    | FileResponse::Written { .. }
-                    | FileResponse::Page(_)
-                    | FileResponse::Closed
-                    | FileResponse::Error(_)
-            );
-            collected.push(response);
-            if terminal {
-                break;
-            }
-        }
-        Ok(collected)
-    }
-}
-
-impl FileHandle<PeerId> for JsSessionHandle {
-    type Error = Error;
-
-    fn read<'a>(
-        &'a mut self,
-        offset: u64,
-        length: u32,
-    ) -> crate::FileFuture<'a, Result<bytes::Bytes, Error>> {
-        Box::pin(async move {
-            for response in self
-                .collect(FileOperation::Read {
-                    handle: FileHandleId(Uuid::nil()),
-                    offset,
-                    length,
-                })
-                .await?
-            {
-                match response {
-                    FileResponse::ReadChunk(bytes) => return Ok(bytes),
-                    FileResponse::Error(error) => return Err(error_message(error)),
-                    _ => {}
-                }
-            }
-            Err(Error::Offline)
-        })
-    }
-
-    fn write<'a>(
-        &'a mut self,
-        offset: u64,
-        data: bytes::Bytes,
-    ) -> crate::FileFuture<'a, Result<u32, Error>> {
-        Box::pin(async move {
-            for response in self
-                .collect(FileOperation::Write {
-                    handle: FileHandleId(Uuid::nil()),
-                    expected_revision: self.revision,
-                    offset,
-                    data,
-                })
-                .await?
-            {
-                match response {
-                    FileResponse::Written { count, revision } => {
-                        self.revision = revision;
-                        return Ok(count);
-                    }
-                    FileResponse::Error(error) => return Err(error_message(error)),
-                    _ => {}
-                }
-            }
-            Err(Error::Offline)
-        })
-    }
-
-    fn scan<'a>(
-        &'a mut self,
-        cursor: Option<String>,
-        limit: u32,
-    ) -> crate::FileFuture<'a, Result<ScanPage<PeerId>, Error>> {
-        Box::pin(async move {
-            for response in self
-                .collect(FileOperation::Scan {
-                    handle: FileHandleId(Uuid::nil()),
-                    cursor,
-                    limit,
-                })
-                .await?
-            {
-                match response {
-                    FileResponse::Page(page) => return Ok(page),
-                    FileResponse::Error(error) => return Err(error_message(error)),
-                    _ => {}
-                }
-            }
-            Err(Error::Offline)
-        })
-    }
-
-    fn close(mut self: Box<Self>) -> crate::FileFuture<'static, Result<(), Error>> {
-        Box::pin(async move {
-            for response in self
-                .collect(FileOperation::Close {
-                    handle: FileHandleId(Uuid::nil()),
-                })
-                .await?
-            {
-                match response {
-                    FileResponse::Closed => return Ok(()),
-                    FileResponse::Error(error) => return Err(error_message(error)),
-                    _ => {}
-                }
-            }
-            Err(Error::Offline)
-        })
-    }
-}
-
-fn error_message(error: crate::FileServiceError) -> Error {
-    Error::Metadata(format!("file service error: {error:?}"))
 }
 
 /// An open File System in the browser.
@@ -588,58 +264,6 @@ impl FileSystemHandle {
             .map_err(error_value)
     }
 
-    /// Exports the metadata snapshot of this filesystem as JSON.
-    pub async fn export_snapshots(&self) -> Result<JsValue, JsValue> {
-        let file_system = self.borrowed()?;
-        let access = file_system.access().await.map_err(error_value)?;
-        let snapshots = access
-            .database()
-            .export_snapshots()
-            .await
-            .map_err(metadata_error)?;
-        js_value(&snapshots)
-    }
-
-    /// Announces metadata to every peer over the JavaScript bridge.
-    pub async fn announce(&self, bridge: JsBridge) -> Result<(), JsValue> {
-        let file_system = self.borrowed()?;
-        file_system
-            .metadata_sync(JsTransport::new(bridge.into()))
-            .announce()
-            .await
-            .map_err(error_value)
-    }
-
-    /// Fetches one file's content from its providers over the JavaScript bridge.
-    pub async fn fetch(&self, bridge: JsBridge, path: String) -> Result<(), JsValue> {
-        let file_system = self.borrowed()?;
-        file_system
-            .metadata_sync(JsTransport::new(bridge.into()))
-            .fetch(&path)
-            .await
-            .map_err(error_value)
-    }
-
-    /// Runs one pass of the metadata sync loop over the JavaScript bridge.
-    pub async fn pump(&self, bridge: JsBridge) -> Result<(), JsValue> {
-        let file_system = self.borrowed()?;
-        file_system
-            .metadata_sync(JsTransport::new(bridge.into()))
-            .pump()
-            .await
-            .map_err(error_value)
-    }
-
-    /// Reconciles with peers until the filesystem is retired or the bridge closes.
-    pub async fn sync(&self, bridge: JsBridge) -> Result<(), JsValue> {
-        let file_system = self.borrowed()?;
-        file_system
-            .metadata_sync(JsTransport::new(bridge.into()))
-            .run()
-            .await
-            .map_err(error_value)
-    }
-
     /// Exchanges metadata with one peer on a dedicated ordered connection.
     ///
     /// # Errors
@@ -731,8 +355,4 @@ impl FileSystemHandle {
 
 fn parse_uuid(value: &str) -> Result<Uuid, JsValue> {
     Uuid::parse_str(value).map_err(|error| json_error("invalid revision", error))
-}
-
-fn metadata_error(error: ofdb_kv::Error) -> Error {
-    Error::Metadata(error.to_string())
 }
