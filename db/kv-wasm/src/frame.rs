@@ -10,14 +10,12 @@ fn js_error_message(value: &JsValue) -> String {
     })
 }
 
-pub fn check_active(check: Option<&js_sys::Function>) -> bool {
-    check.is_none_or(|check| {
-        check
-            .call0(&JsValue::UNDEFINED)
-            .ok()
-            .and_then(|value| value.as_bool())
-            == Some(true)
-    })
+pub fn check_active(check: &js_sys::Function) -> bool {
+    check
+        .call0(&JsValue::UNDEFINED)
+        .ok()
+        .and_then(|value| value.as_bool())
+        == Some(true)
 }
 
 pub async fn send_bytes(transport: &JsValue, bytes: &[u8]) -> Result<(), String> {
