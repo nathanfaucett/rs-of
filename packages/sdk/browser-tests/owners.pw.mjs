@@ -168,7 +168,7 @@ test("filesystem exchanges metadata, then fetches and reads file content separat
   await source.evaluate((content) => fs.write("sample", Uint8Array.from(content)), content);
   await connect(pages, scope("filesystem", "filesystem-metadata"));
   await Promise.all(
-    pages.map((page) => page.evaluate(() => fs.exchangeMetadata(options.peer, connection)))
+    pages.map((page) => page.evaluate(() => fs.exchangeMetadata(options.peer, connection, connection.role)))
   );
   expect(await target.evaluate(() => fs.entry("sample"))).toMatchObject({ path: "sample" });
   await expect(target.evaluate(() => fs.read("sample"))).rejects.toThrow();

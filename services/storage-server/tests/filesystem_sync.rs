@@ -16,8 +16,8 @@ use axum::{
     http::{Request, StatusCode},
 };
 use file_system::{
-    Error, FileSystem, OperationControl, OrderedFrames, Residency, SyncMessage,
-    encode_sync_message, exchange_ordered_metadata, fetch_ordered_file, serve_ordered_file,
+    Error, FileSystem, OperationControl, OrderedFrames, Residency, exchange_ordered_metadata,
+    fetch_ordered_file, serve_ordered_file,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use iroh::{EndpointId, SecretKey};
@@ -324,9 +324,16 @@ async fn full_replica(root: PathBuf) -> FileSystem<String> {
 
 async fn exchange_metadata(fs: &FileSystem<String>, url: &str, peer: &str) {
     let frames = ClientFrames::connect(&format!("{url}&mode=metadata")).await;
-    exchange_ordered_metadata(fs, peer.to_owned(), frames.clone(), allow_all())
-        .await
-        .expect("metadata exchange");
+    exchange_ordered_metadata(
+        fs,
+        peer.to_owned(),
+        frames.clone(),
+        allow_all(),
+        ofdb_kv::SyncRole::Initiator,
+        Default::default(),
+    )
+    .await
+    .expect("metadata exchange");
     assert_eq!(
         frames
             .receive()
@@ -412,18 +419,12 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
         "{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata"
     ))
     .await;
-    client
-        .receive()
-        .await
-        .expect("server's initial metadata frame");
+    // Filesystem v2 wrapping a KV v3 Hello, followed by a broad Selection.
+    client.send(vec![2, 0, 3]).await.expect("send hello");
+    assert_eq!(client.receive().await.expect("server hello"), [2, 0, 3]);
     fixture.owner_allowed.store(false, Ordering::SeqCst);
     client
-        .send(
-            encode_sync_message(&SyncMessage::<String>::SnapshotDelta {
-                snapshots: Vec::new(),
-            })
-            .expect("valid metadata frame"),
-        )
+        .send(vec![2, 1, 0])
         .await
         .expect("send after revocation");
     assert!(matches!(

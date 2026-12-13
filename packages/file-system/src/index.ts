@@ -56,7 +56,7 @@ interface WasmFileSystemHandle {
   delete(path: string): Promise<void>;
   rename(from: string, to: string): Promise<void>;
   revision(path: string): Promise<string>;
-  exchange_metadata(peer: string, frames: FileSystemFrameTransport): Promise<void>;
+  exchange_metadata(peer: string, frames: FileSystemFrameTransport, initiator: boolean): Promise<void>;
   fetch_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
   fetch_file_from(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
   serve_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
@@ -194,8 +194,12 @@ export class FileSystem {
   }
 
   /** Exchanges metadata only. Both peers call this on the same ordered connection. */
-  exchangeMetadata(peer: string, frames: FileSystemFrameTransport): Promise<void> {
-    return this.handle.exchange_metadata(peer, frames);
+  exchangeMetadata(
+    peer: string,
+    frames: FileSystemFrameTransport,
+    role: "initiator" | "responder"
+  ): Promise<void> {
+    return this.handle.exchange_metadata(peer, frames, role === "initiator");
   }
 
   /** Pulls the current revision from a peer on a separate file-session connection. */

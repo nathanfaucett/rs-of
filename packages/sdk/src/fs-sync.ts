@@ -73,6 +73,7 @@ export interface WatchFileSystemSyncOptions {
 }
 
 const METADATA_PROTOCOL = "of/filesystem/metadata";
+const METADATA_SCOPE_VERSION = 2;
 const FILE_SESSION_PROTOCOL = "of/filesystem/file-session";
 /** Application-level close coordination; outside the File System protocols. */
 const DONE_MARKER = new Uint8Array([0]);
@@ -89,8 +90,7 @@ const ROUND_RETRIES = 20;
 
 /**
  * Attaches an open offline-first FileSystem to approved peers through the
- * generic frame transport. Each round exchanges metadata (the KV snapshot
- * protocol) on a dedicated connection, then pulls missing file content through
+ * generic frame transport. Each round exchanges checked KV history on a dedicated connection, then pulls missing file content through
  * read-only file sessions on per-path connections. Local content is never
  * deleted on detach, cancellation, or failure; missing content stays pending
  * and is retried on the next round.
@@ -146,7 +146,7 @@ export function watchFileSystemSync(
       protocol: METADATA_PROTOCOL,
       kind: SCOPE_KIND,
       store,
-      version: SCOPE_VERSION,
+      version: METADATA_SCOPE_VERSION,
     };
     const fileScope = (path: string): FileSystemSyncScope => ({
       protocol: FILE_SESSION_PROTOCOL,
@@ -156,8 +156,8 @@ export function watchFileSystemSync(
     });
     const metadata = await peer.connect(remote, metadataScope, round);
     try {
-      await fileSystem.exchangeMetadata(remote, metadata as FileSystemFrameTransport);
-      // Closing immediately would abort the peer's snapshot import through
+      await fileSystem.exchangeMetadata(remote, metadata as FileSystemFrameTransport, metadata.role);
+      // Closing immediately would abort the peer's metadata exchange through
       // the transport's canApply gate. Both sides exchange a done marker
       // after their local exchange finished before either side closes.
       await metadata.send(DONE_MARKER);

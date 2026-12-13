@@ -29,7 +29,7 @@ test("browser sync exposes only ordered methods and requires canApply", async ({
           calls++;
           return new Uint8Array();
         },
-      });
+      }, "initiator");
     } catch (error) {
       omitted = String(error);
     } finally {
@@ -95,8 +95,8 @@ test("explicit liveness callbacks permit ordered metadata exchange", async ({ pa
     }
     try {
       await Promise.all([
-        left.exchangeMetadata("right", frames(port1)),
-        right.exchangeMetadata("left", frames(port2)),
+        left.exchangeMetadata("right", frames(port1), "initiator"),
+        right.exchangeMetadata("left", frames(port2), "responder"),
       ]);
       return (await right.entry("note")).path;
     } finally {

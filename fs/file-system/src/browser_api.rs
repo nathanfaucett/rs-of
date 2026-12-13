@@ -277,11 +277,24 @@ impl FileSystemHandle {
         &self,
         peer: String,
         frames: FrameTransport,
+        initiator: bool,
     ) -> Result<(), JsValue> {
         let control = frames.control();
-        exchange_ordered_metadata(&self.borrowed()?, peer, frames, control)
-            .await
-            .map_err(error_value)
+        let role = if initiator {
+            ofdb_kv::SyncRole::Initiator
+        } else {
+            ofdb_kv::SyncRole::Responder
+        };
+        exchange_ordered_metadata(
+            &self.borrowed()?,
+            peer,
+            frames,
+            control,
+            role,
+            Default::default(),
+        )
+        .await
+        .map_err(error_value)
     }
 
     /// Pulls one file revision from a listed provider over a separate ordered file session.

@@ -59,7 +59,7 @@ export function watchStorageFileSystem(
       }
     }
     await session({ mode: "metadata" }, async (frames) => {
-      await fileSystem.exchangeMetadata(peer, frames);
+      await fileSystem.exchangeMetadata(peer, frames, "initiator");
       await receipt(frames);
     });
 

@@ -11,13 +11,14 @@ use core::fmt::{Debug, Display};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc};
 
+use ofdb_kv::{SyncConfig, SyncError, SyncRole, SyncTransport};
 use ofdb_platform::{MaybeSend, MaybeSync};
 
 use crate::{
     Entry, Error, FileFuture, FileHandle, FileHandleId, FileMeta, FileOperation, FileResponse,
     FileServiceError, FileSessionService, FileSystem, IncomingMessage,
     MAX_FILESYSTEM_SYNC_FRAME_SIZE, OpenRequest, OperationControl, RemoteOperation, ScanPage,
-    SessionRequest, SyncMessage, Transport, decode_sync_message, encode_sync_message,
+    SessionRequest, SyncMessage, Transport, encode_sync_message,
 };
 
 // Leave room for the response fields within the ordered transport's frame limit.
@@ -213,37 +214,100 @@ const fn check_frame_size(frame: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Exchanges the existing KV snapshot delta with the peer on this connection.
+const ORDERED_METADATA_VERSION: u8 = 2;
+
+struct MetadataFrames<'a, PeerId, F> {
+    owner: &'a crate::managed_copy::ManagedCopy,
+    peer: PeerId,
+    frames: F,
+    control: &'a OperationControl<PeerId>,
+}
+
+impl<PeerId, F> SyncTransport for MetadataFrames<'_, PeerId, F>
+where
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
+    F: OrderedFrames,
+{
+    type Error = Error;
+
+    async fn send(&mut self, payload: Vec<u8>) -> Result<(), Error> {
+        self.owner
+            .wait(self.control.wait(async {
+                self.control
+                    .admit(self.peer.clone(), RemoteOperation::ExportSnapshots)
+                    .await?;
+                let mut frame = Vec::with_capacity(payload.len() + 1);
+                frame.push(ORDERED_METADATA_VERSION);
+                frame.extend(payload);
+                CheckedFrames(self.frames.clone()).send(frame).await
+            }))
+            .await??
+    }
+
+    async fn receive(&mut self) -> Result<Vec<u8>, Error> {
+        let frame = self
+            .owner
+            .wait(
+                self.control
+                    .wait(CheckedFrames(self.frames.clone()).receive()),
+            )
+            .await???;
+        match frame.split_first() {
+            Some((&ORDERED_METADATA_VERSION, payload)) => Ok(payload.to_vec()),
+            Some((&version, _)) => Err(Error::UnsupportedSyncProtocolVersion(version)),
+            None => Err(invalid_frame()),
+        }
+    }
+}
+
+/// Exchanges metadata through the checked KV history protocol on a dedicated connection.
+/// The frame limit includes the filesystem version byte. Discard the connection on failure.
 ///
 /// # Errors
 ///
-/// Returns an error for denied operations, cancellation, invalid frames, or transport or storage failures.
+/// Returns an error for denied operations, cancellation, incompatible frames, or storage failure.
 pub async fn exchange_ordered_metadata<PeerId, F>(
     fs: &FileSystem<PeerId>,
     peer: PeerId,
     frames: F,
     control: OperationControl<PeerId>,
+    role: SyncRole,
+    mut config: SyncConfig,
 ) -> Result<(), Error>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
     F: OrderedFrames,
 {
     frames.check()?;
-    let transport = OrderedPeer::new(peer.clone(), frames);
-    let mut sync = fs.metadata_sync(transport.clone(), control);
-    let snapshots = sync.wait(sync.export_snapshots()).await??;
-    sync.admit(peer.clone(), RemoteOperation::ExportSnapshots)
-        .await?;
-    sync.wait(transport.broadcast(SyncMessage::SnapshotDelta { snapshots }))
-        .await??;
-    let frame = sync.wait(transport.frames.receive()).await??;
-    let SyncMessage::SnapshotDelta { snapshots } = decode_sync_message::<String>(&frame)? else {
-        return Err(Error::InvalidSyncFrame(
-            "expected a metadata snapshot".into(),
-        ));
+    config.max_frame_bytes = config
+        .max_frame_bytes
+        .min(MAX_FILESYSTEM_SYNC_FRAME_SIZE)
+        .saturating_sub(1);
+    let access = fs.owner.wait(control.wait(fs.access())).await???;
+    let mut transport = MetadataFrames {
+        owner: &fs.owner,
+        peer: peer.clone(),
+        frames: frames.clone(),
+        control: &control,
     };
-    sync.receive_snapshots(peer, snapshots, true).await?;
-    transport.frames.0.check()
+    access
+        .database()
+        .exchange_history(&mut transport, role, config, || async {
+            fs.owner
+                .wait(control.admit(peer.clone(), RemoteOperation::ImportSnapshots))
+                .await
+                .and_then(core::convert::identity)
+                .and_then(|()| frames.check())
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| match error {
+            SyncError::Transport(error) => error,
+            SyncError::FrameTooLarge => Error::SyncFrameTooLarge,
+            SyncError::PreApply(_) => Error::PermissionDenied,
+            _ => Error::InvalidSyncFrame(error.to_string()),
+        })?;
+    frames.check()
 }
 
 /// Fetches the current revision from this exact authorized connection if it is not stored locally.

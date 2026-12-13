@@ -89,8 +89,22 @@ impl OrderedFrames for MemoryFrames {
 async fn upload(source: &FileSystem<String>, native: &FileSystem<NativePeer>, revision: Uuid) {
     let (left, right) = MemoryFrames::pair();
     tokio::try_join!(
-        exchange_ordered_metadata(source, NATIVE.to_owned(), left, allow_all()),
-        exchange_ordered_metadata(native, NativePeer(SOURCE.to_owned()), right, allow_all()),
+        exchange_ordered_metadata(
+            source,
+            NATIVE.to_owned(),
+            left,
+            allow_all(),
+            ofdb_kv::SyncRole::Initiator,
+            Default::default()
+        ),
+        exchange_ordered_metadata(
+            native,
+            NativePeer(SOURCE.to_owned()),
+            right,
+            allow_all(),
+            ofdb_kv::SyncRole::Responder,
+            Default::default()
+        ),
     )
     .expect("upload metadata");
     assert_eq!(
@@ -148,8 +162,22 @@ async fn uploads_and_restores_exact_revision_without_the_source() {
             .expect("clean replica opens");
         let (left, right) = MemoryFrames::pair();
         tokio::try_join!(
-            exchange_ordered_metadata(&native, NativePeer(CLEAN.to_owned()), left, allow_all()),
-            exchange_ordered_metadata(&clean, NATIVE.to_owned(), right, allow_all()),
+            exchange_ordered_metadata(
+                &native,
+                NativePeer(CLEAN.to_owned()),
+                left,
+                allow_all(),
+                ofdb_kv::SyncRole::Initiator,
+                Default::default()
+            ),
+            exchange_ordered_metadata(
+                &clean,
+                NATIVE.to_owned(),
+                right,
+                allow_all(),
+                ofdb_kv::SyncRole::Responder,
+                Default::default()
+            ),
         )
         .expect("restore metadata");
         let restored = clean.entry(PATH).await.expect("restored entry");
@@ -201,8 +229,22 @@ async fn denied_publication_does_not_retain_transferred_content() {
     let (left, right) = MemoryFrames::pair();
     timeout(Duration::from_secs(10), async {
         tokio::try_join!(
-            exchange_ordered_metadata(&source, CLEAN.to_owned(), left, allow_all()),
-            exchange_ordered_metadata(&target, SOURCE.to_owned(), right, allow_all()),
+            exchange_ordered_metadata(
+                &source,
+                CLEAN.to_owned(),
+                left,
+                allow_all(),
+                ofdb_kv::SyncRole::Initiator,
+                Default::default()
+            ),
+            exchange_ordered_metadata(
+                &target,
+                SOURCE.to_owned(),
+                right,
+                allow_all(),
+                ofdb_kv::SyncRole::Responder,
+                Default::default()
+            ),
         )
         .expect("exchange metadata");
         let control = OperationControl::new(move |peer, operation| {
@@ -234,4 +276,30 @@ async fn denied_publication_does_not_retain_transferred_content() {
     .expect("ordered sessions finish");
     drop((source, target));
     fs::remove_dir_all(root).expect("remove test replicas");
+}
+
+#[tokio::test]
+async fn rejects_v1_metadata_gossip() {
+    let root = env::temp_dir().join(format!("offs-ordered-{}", Uuid::now_v7()));
+    let target = FileSystem::open(&root, CLEAN.to_owned())
+        .await
+        .expect("target opens");
+    let (legacy, current) = MemoryFrames::pair();
+    // Version 1, SnapshotDelta, zero snapshots.
+    legacy.send(vec![1, 1, 0]).await.expect("send legacy frame");
+    let result = exchange_ordered_metadata(
+        &target,
+        SOURCE.to_owned(),
+        current,
+        allow_all(),
+        ofdb_kv::SyncRole::Responder,
+        Default::default(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(Error::UnsupportedSyncProtocolVersion(1))),
+        "{result:?}"
+    );
+    drop(target);
+    fs::remove_dir_all(root).expect("remove test replica");
 }
