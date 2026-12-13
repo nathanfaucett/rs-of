@@ -1,0 +1,64 @@
+import { execFileSync } from "node:child_process";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+
+const consumer = "artifacts/consumer";
+const run = (command, args, cwd = ".") =>
+  execFileSync(command, args, { cwd, stdio: "inherit", timeout: 60_000 });
+await rm(consumer, { recursive: true, force: true });
+await mkdir(consumer, { recursive: true });
+run("pnpm", ["pack", "--out", "artifacts/kv.tgz"]);
+await writeFile(`${consumer}/package.json`, JSON.stringify({ private: true, type: "module" }));
+run(
+  "npm",
+  [
+    "install",
+    "../kv.tgz",
+    "--offline",
+    "--ignore-scripts",
+    "--no-package-lock",
+    "--no-audit",
+    "--no-fund",
+  ],
+  consumer
+);
+const installed = JSON.parse(
+  await readFile(`${consumer}/node_modules/@ofsdk/kv/package.json`, "utf8")
+);
+for (const [name, entry] of [
+  ["esm", "."],
+  ["browser", "./browser"],
+]) {
+  const module = installed.exports[entry].default.slice(2);
+  await writeFile(
+    `${consumer}/${name}.js`,
+    `export * from "./node_modules/@ofsdk/kv/${module}";\n`
+  );
+}
+await writeFile(
+  `${consumer}/check.ts`,
+  `
+import { Database, KvSyncRole, type KvSyncTransport } from "@ofsdk/kv";
+import { Database as BrowserDatabase } from "@ofsdk/kv/browser";
+declare const transport: KvSyncTransport;
+for (const Entry of [Database, BrowserDatabase]) {
+  const database = await Entry.open("consumer");
+  await database.client().set("key", { values: [1, true, null] });
+  await database.synchronizeHistory(transport, KvSyncRole.Initiator);
+}
+`
+);
+run("pnpm", [
+  "exec",
+  "tsc",
+  "--noEmit",
+  "--strict",
+  "--target",
+  "ES2022",
+  "--module",
+  "ESNext",
+  "--moduleResolution",
+  "bundler",
+  "--lib",
+  "ES2022,DOM,ESNext.Disposable",
+  `${consumer}/check.ts`,
+]);

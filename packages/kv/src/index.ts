@@ -1,4 +1,4 @@
-export { KvSyncRole, type KvSyncTransport } from "../pkg/ofdb_wasm.js";
+export { KvSyncRole, type KvSyncTransport } from "../pkg/ofdb_kv_wasm.js";
 export type { Entry } from "./client.js";
 export { Client } from "./client.js";
 export {

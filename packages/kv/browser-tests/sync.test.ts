@@ -8,7 +8,7 @@ test.beforeEach(async ({ page }) => {
 test("exchanges offline writes and deletions between IndexedDB replicas", async ({
   page,
 }, testInfo) => {
-  const entry = `/${testInfo.project.name}/index.js`;
+  const entry = testInfo.project.metadata.entry as string;
   const result = await page.evaluate(async (entry) => {
     const { Database, KvSyncRole } = (await import(entry)) as typeof import("../src/index.js");
     const left = await Database.open("left");
@@ -56,16 +56,33 @@ test("exchanges offline writes and deletions between IndexedDB replicas", async 
 
     await a.set("left-only", "one");
     await b.set("right-only", "two");
+    let failed: string | undefined;
+    try {
+      await left.synchronizeHistory(
+        {
+          async send() {
+            throw new Error("connection closed");
+          },
+          async receive() {
+            throw new Error("connection closed");
+          },
+        },
+        KvSyncRole.Initiator
+      );
+    } catch (error) {
+      failed = String(error);
+    }
     await exchange();
     const initial = [await b.get("left-only"), await a.get("right-only")];
 
     await a.delete("left-only");
     await b.set("right-only", "edited");
     await exchange();
-    return initial;
+    return { failed, initial };
   }, entry);
 
-  expect(result).toEqual(["one", "two"]);
+  expect(result.failed).toContain("connection closed");
+  expect(result.initial).toEqual(["one", "two"]);
   await page.reload();
   const persisted = await page.evaluate(async (entry) => {
     const { Database } = (await import(entry)) as typeof import("../src/index.js");
@@ -89,7 +106,7 @@ test("exchanges offline writes and deletions between IndexedDB replicas", async 
 test("cancellation prevents transport use and oversized frames are rejected", async ({
   page,
 }, testInfo) => {
-  const entry = `/${testInfo.project.name}/index.js`;
+  const entry = testInfo.project.metadata.entry as string;
   const result = await page.evaluate(async (entry) => {
     const { Database, KvSyncRole } = (await import(entry)) as typeof import("../src/index.js");
     const database = await Database.open("checked");

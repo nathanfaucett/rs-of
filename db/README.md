@@ -23,7 +23,7 @@ Application services must use these facades, not engine- or Redb-specific crates
 | KV implementation | `kv-store` |
 | B-tree persistence | `btree`, `btree-redb`, `btree-automerge`, `btree-indexeddb` |
 | Remote query protocols | `sql-client`, `sql-server`, `sql-proto`, `sql-protocol`, `kv-client`, `kv-server`, `kv-proto` |
-| Browser bindings | `wasm` |
+| Browser bindings | `kv-wasm` (KV), `wasm` (SQL package) |
 | Test support | `sql-test`, `test-fixtures` |
 
 The SQL and KV models are separate. They share implementation libraries where useful, not one public data interface.
@@ -32,7 +32,7 @@ The SQL and KV models are separate. They share implementation libraries where us
 
 ## Persistence and synchronization
 
-Native builds support in-memory and Redb persistence. Browser builds use IndexedDB through the `wasm` crate and the TypeScript wrappers in `packages/sql` and `packages/kv`.
+Native builds support in-memory and Redb persistence. Browser builds use IndexedDB. `packages/kv` builds the KV-only `kv-wasm` crate independently. `packages/sql` still builds the combined `wasm` crate.
 
 Synchronization uses caller-supplied transport and authorization hooks. `ofdb` owns history validation, staging, atomic apply, batching, and cleanup. Callers own identity, Device/Resource authorization, peer discovery, transport, and remote delivery. Local commit notifications are not durable remote replay.
 

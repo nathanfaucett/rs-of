@@ -22,16 +22,20 @@
       "types": "./types/index.d.ts",
       "default": "./esm/index.js"
     },
+    "./browser": {
+      "types": "./types/index.d.ts",
+      "default": "./browser/index.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
     "build:esm": "tsc",
     "build:browser": "rolldown -c",
     "build": "pnpm run build:wasm && pnpm run clean && pnpm run build:esm && pnpm run build:browser",
-    "build:wasm": "cd ../../db/wasm && wasm-pack build --target web --out-dir ../../packages/kv/pkg --features sync --locked",
+    "build:wasm": "shx rm -rf pkg && cd ../../db/kv-wasm && wasm-pack build --target web --out-dir ../../packages/kv/pkg --features sync --locked && rm -f ../../packages/kv/pkg/.gitignore",
     "clean": "shx rm -rf esm types browser tsconfig.tsbuildinfo",
     "check": "pnpm run build:wasm && tsc --noEmit",
-    "pretest": "pnpm run build",
+    "pretest": "pnpm run build && node browser-tests/package.mjs",
     "test": "playwright test",
     "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",

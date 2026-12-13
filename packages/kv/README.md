@@ -1,8 +1,11 @@
 # @ofsdk/kv
 
 Private workspace TypeScript wrapper for browser key-value storage over
-IndexedDB. The WASM module is built from `db/wasm`. This package is not published
-to npm.
+IndexedDB. The KV-only WASM module is built from `db/kv-wasm`. No SQL artifact is
+required. This package is not published to npm.
+
+The package root uses the ESM build. `@ofsdk/kv/browser` uses the browser bundle.
+Both load the same package-local `ofdb_kv_wasm` module.
 
 ## Main exports
 
@@ -68,7 +71,9 @@ pnpm --filter @ofsdk/kv test
 ```
 
 `build` generates the WASM module and the TypeScript and browser outputs.
-The Chromium tests run the built package against real IndexedDB and `MessageChannel`.
+The Chromium tests use real IndexedDB and `MessageChannel` for both entry points,
+from the workspace build and an offline tarball install. The packed check also
+type-checks both entry points against the installed declarations.
 
 ## Related
 

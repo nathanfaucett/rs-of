@@ -103,7 +103,7 @@ members = [
     "net/iroh-chain",
     "net/iroh-chain-wasm",
 ]
-exclude = ["db/wasm"]
+exclude = ["db/kv-wasm", "db/wasm"]
 
 
 [workspace.dependencies]

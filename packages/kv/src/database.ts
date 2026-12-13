@@ -3,7 +3,7 @@ import type {
   KvChangeSubscription,
   KvSyncRole,
   KvSyncTransport,
-} from "../pkg/ofdb_wasm.js";
+} from "../pkg/ofdb_kv_wasm.js";
 import { Client } from "./client.js";
 import { KvError, wrapError } from "./error.js";
 import type { WasmKvDatabase } from "./wasm.js";

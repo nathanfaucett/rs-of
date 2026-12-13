@@ -6,7 +6,7 @@ use ofdb_kv::{Database, SyncConfig, SyncRole, SyncTransport};
 use ofdb_sync::ChangeSubscription;
 use wasm_bindgen::prelude::*;
 
-use crate::sync::{check_active, receive_bytes, send_bytes};
+use crate::frame::{check_active, receive_bytes, send_bytes};
 
 #[wasm_bindgen(typescript_custom_section)]
 const KV_TRANSPORT: &str = r#"

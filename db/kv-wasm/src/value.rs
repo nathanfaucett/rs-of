@@ -4,15 +4,15 @@ use serde_json::Value as Json;
 use std::collections::BTreeMap;
 use wasm_bindgen::JsError;
 
-pub(crate) fn parse_json(text: &str) -> Result<Json, JsError> {
+pub fn parse_json(text: &str) -> Result<Json, JsError> {
     serde_json::from_str(text).map_err(|e| JsError::new(&e.to_string()))
 }
 
-pub(crate) fn write_json(value: &Json) -> Result<String, JsError> {
+pub fn write_json(value: &Json) -> Result<String, JsError> {
     serde_json::to_string(value).map_err(|e| JsError::new(&e.to_string()))
 }
 
-pub(crate) fn value_to_json(value: &Value) -> Json {
+pub fn value_to_json(value: &Value) -> Json {
     match value {
         Value::Null => Json::Null,
         Value::Bool(b) => Json::Bool(*b),
@@ -53,7 +53,7 @@ fn json_number_to_json(n: &ofdb_value::JsonNumber) -> Json {
     }
 }
 
-pub(crate) fn value_from_json(value: &Json) -> Value {
+pub fn value_from_json(value: &Json) -> Value {
     match value {
         Json::Null => Value::Null,
         Json::Bool(b) => Value::Bool(*b),

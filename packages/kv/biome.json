@@ -11,6 +11,8 @@
       "package.json",
       "tsconfig.json",
       "rolldown.config.mjs",
+      "!artifacts",
+      "!test-results",
       "!example/dist",
       "!example/playwright-report",
       "!example/test-results"

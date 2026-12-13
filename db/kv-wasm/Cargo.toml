@@ -1,0 +1,48 @@
+[package]
+name = "ofdb-kv-wasm"
+version = "0.1.0"
+edition = "2024"
+authors = ["nathanfaucett@gmail.com"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/aicacia/rs-oauth"
+description = "Browser (WASM) TypeScript-facing API for ofdb KV"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+name = "ofdb_kv_wasm"
+
+[features]
+default = ["indexeddb"]
+indexeddb = ["ofdb-kv/indexeddb"]
+sync = ["ofdb-kv/wasm", "indexeddb"]
+
+[dependencies]
+# Internal
+platform = { version = "0.1", path = "../platform", package = "ofdb-platform", default-features = false, features = [
+    "time",
+] }
+ofdb-kv = { version = "0.1", path = "../kv", package = "ofdb-kv", default-features = false }
+ofdb-value = { version = "0.1", path = "../value", package = "ofdb-value", default-features = false, features = [
+    "serde_json",
+] }
+ofdb-btree = { version = "0.1", path = "../btree", package = "ofdb-btree", default-features = false, features = [
+    "std",
+] }
+ofdb-sync = { version = "0.1", path = "../sync", package = "ofdb-sync", default-features = false, features = [
+    "std",
+] }
+
+# WASM
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+console_error_panic_hook = { version = "0.1", default-features = false }
+js-sys = { version = "0.3", default-features = false }
+serde_json = { version = "1.0", default-features = false, features = ["std"] }
+wasm-bindgen = { version = "0.2", default-features = false }
+wasm-bindgen-futures = { version = "0.4", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+[workspace]
+
+[profile.release]
+panic = "unwind"

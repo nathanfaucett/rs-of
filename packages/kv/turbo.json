@@ -2,8 +2,21 @@
   "extends": ["//"],
   "tasks": {
     "build": {
-      "dependsOn": ["$TURBO_EXTENDS$", "@ofsdk/file-system#build"],
-      "inputs": ["$TURBO_EXTENDS$", "$TURBO_ROOT$/db/wasm/**"]
+      "inputs": [
+        "$TURBO_EXTENDS$",
+        "$TURBO_ROOT$/db/kv-wasm/**",
+        "!$TURBO_ROOT$/db/kv-wasm/target/**",
+        "$TURBO_ROOT$/db/kv/**",
+        "$TURBO_ROOT$/db/kv-store/**",
+        "$TURBO_ROOT$/db/btree/**",
+        "$TURBO_ROOT$/db/btree-automerge/**",
+        "$TURBO_ROOT$/db/btree-indexeddb/**",
+        "$TURBO_ROOT$/db/platform/**",
+        "$TURBO_ROOT$/db/sync/**",
+        "$TURBO_ROOT$/db/value/**",
+        "$TURBO_ROOT$/Cargo.toml",
+        "$TURBO_ROOT$/rust-toolchain.toml"
+      ]
     }
   }
 }
