@@ -6,7 +6,7 @@
     "test": "CI=1 pnpm -r --workspace-concurrency=2 run test",
     "test:browser": "CI=1 pnpm --filter @ofsdk/sql --filter @ofsdk/kv --filter @ofsdk/sdk --workspace-concurrency=2 run test",
     "check": "pnpm -r run check",
-    "frontend:prepare": "pnpm --filter @ofsdk/sql --filter @ofsdk/file-system run build && pnpm --filter @ofsdk/native-fetch --filter @ofsdk/idp-client --filter @ofsdk/management-client --filter @ofsdk/device-client --filter @ofsdk/storage-client --filter @ofsdk/oidc-client --filter @ofsdk/storage-sync-client --filter @ofsdk/signaling-client run build:esm && pnpm --filter @ofsdk/sdk run build && pnpm --filter @ofsdk/svelte-headless --filter @ofsdk/ui run package && pnpm --filter @ofsdk/app --filter @ofsdk/password-manager --filter @ofsdk/logger run prepare",
+    "frontend:prepare": "pnpm --filter @ofsdk/sql --filter @ofsdk/file-system --workspace-concurrency=1 run build && pnpm --filter @ofsdk/native-fetch --filter @ofsdk/idp-client --filter @ofsdk/management-client --filter @ofsdk/device-client --filter @ofsdk/storage-client --filter @ofsdk/oidc-client --filter @ofsdk/storage-sync-client --filter @ofsdk/signaling-client run build:esm && pnpm --filter @ofsdk/sdk run build && pnpm --filter @ofsdk/svelte-headless --filter @ofsdk/ui run package && pnpm --filter @ofsdk/app --filter @ofsdk/password-manager --filter @ofsdk/logger run prepare",
     "coverage": "pnpm -r run coverage",
     "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",
