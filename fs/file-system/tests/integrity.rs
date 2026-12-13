@@ -37,6 +37,7 @@ struct Exchange {
     inner: MemoryTransport<u8>,
     chunks: Arc<Mutex<VecDeque<Chunk>>>,
     dropped: Arc<Mutex<usize>>,
+    opened: Arc<Mutex<usize>>,
 }
 
 struct Handle {
@@ -87,6 +88,7 @@ impl FileSessionService<u8> for Exchange {
     }
     type Handle = Handle;
     fn open(&self, _: u8, _: OpenRequest) -> impl Future<Output = Result<Handle, Error>> + Send {
+        *self.opened.lock().expect("open counter") += 1;
         ready(Ok(Handle {
             exchange: self.clone(),
         }))
@@ -131,6 +133,7 @@ impl Fixture {
             inner: network.transport(2),
             chunks: Arc::new(Mutex::new(chunks.into())),
             dropped: Arc::new(Mutex::new(0)),
+            opened: Arc::new(Mutex::new(0)),
         };
         Self {
             source_root,
@@ -415,4 +418,17 @@ async fn empty_file_fetch_publishes_on_clean_end_of_stream() {
             .expect("empty revision retained")
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn denied_fetch_does_not_open_the_remote_file() {
+    let fixture = Fixture::new(vec![Chunk::End]).await;
+    fixture.metadata().await;
+    let sessions = fixture.target.file_sessions(
+        fixture.exchange.clone(),
+        OperationControl::new(|_, _| Box::pin(async { false })),
+    );
+    let result = sessions.fetch("file").await;
+    assert_eq!(*fixture.exchange.opened.lock().expect("open counter"), 0);
+    assert!(matches!(result, Err(Error::PermissionDenied)));
 }

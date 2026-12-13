@@ -116,6 +116,11 @@ where
             Some(peer) => peer,
             None => self.provider(&entry.meta)?,
         };
+        let admission = RemoteOperation::PublishContent {
+            file_id: entry.meta.file_id,
+            revision,
+        };
+        self.admit(provider.clone(), admission.clone()).await?;
         let handle = self
             .wait(self.transport.open(
                 provider.clone(),
@@ -126,11 +131,15 @@ where
             ))
             .await?
             .map_err(|_error| Error::Offline)?;
-        let content = try_unfold((handle, 0_u64), |(mut handle, offset)| async move {
+        let provider_ref = &provider;
+        let admission = &admission;
+        let content = try_unfold((handle, 0_u64), move |(mut handle, offset)| async move {
+            self.admit(provider_ref.clone(), admission.clone()).await?;
             let bytes = handle
                 .read(offset, MAX_FILE_READ_LENGTH)
                 .await
                 .map_err(|_error| Error::Offline)?;
+            self.admit(provider_ref.clone(), admission.clone()).await?;
             if bytes.is_empty() {
                 Box::new(handle)
                     .close()
@@ -152,7 +161,7 @@ where
         #[cfg(target_arch = "wasm32")]
         let content = content.boxed_local();
         self.file_system
-            .store_content(entry, content, &self.control, provider)
+            .store_content(entry, content, &self.control, provider.clone())
             .await
     }
 

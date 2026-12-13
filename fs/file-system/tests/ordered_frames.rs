@@ -298,11 +298,12 @@ async fn denied_publication_does_not_retain_transferred_content() {
             })
         });
         let (left, right) = MemoryFrames::pair();
-        let (served, fetched) = tokio::join!(
-            serve_ordered_file(&source, PATH, CLEAN.to_owned(), left, allow_all()),
-            fetch_ordered_file(&target, PATH, SOURCE.to_owned(), right, control),
-        );
-        served.expect("source serves and closes the session");
+        let fetched = tokio::select! {
+            served = serve_ordered_file(&source, PATH, CLEAN.to_owned(), left, allow_all()) => {
+                panic!("denied fetch started a session: {served:?}");
+            }
+            fetched = fetch_ordered_file(&target, PATH, SOURCE.to_owned(), right, control) => fetched,
+        };
         assert!(matches!(fetched, Err(Error::PermissionDenied)));
         assert!(
             !target
