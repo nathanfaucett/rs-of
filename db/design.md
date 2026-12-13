@@ -105,3 +105,5 @@ Dedicated retirement requires Unix file identity and exclusive control of the Re
 KV exchanges generations and values through its own history protocol. It does not use SQL stages or replicate live database files.
 
 Shared SQL sync staging permits at most 128 live stages and pending cleanups per process. One worker removes tables when a stage cannot acquire writer admission immediately; dropping a stage does not wait for an authorizing writer.
+
+KV history v4 can split one document inventory across frames. Reconnect still sends change hashes for the selected histories, even when there are no changes to apply. Frame and cumulative inventory limits still apply.

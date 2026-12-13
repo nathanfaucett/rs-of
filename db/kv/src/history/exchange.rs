@@ -259,6 +259,35 @@ async fn send_inventory<T: SyncTransport>(
 ) -> Result<(), Error<T::Error>> {
     let mut remaining = items;
     while !remaining.is_empty() {
+        let first = &remaining[0];
+        if !batch_fits(encoded_size(first)?, 1, config)? {
+            let overhead = encoded_size(&KvInventory {
+                id: first.id.clone(),
+                hashes: Vec::new(),
+            })?;
+            let mut count = config.max_frame_bytes.saturating_sub(overhead) / 32;
+            while count > 0
+                && !batch_fits(overhead - 1 + encoded_size(&count)? + count * 32, 1, config)?
+            {
+                count -= 1;
+            }
+            if count == 0 || first.hashes.is_empty() {
+                return Err(Error::FrameTooLarge);
+            }
+            for hashes in first.hashes.chunks(count) {
+                send(
+                    transport,
+                    Message::Inventory(vec![KvInventory {
+                        id: first.id.clone(),
+                        hashes: hashes.to_vec(),
+                    }]),
+                    config,
+                )
+                .await?;
+            }
+            remaining = &remaining[1..];
+            continue;
+        }
         let count = batch_len(remaining, config)?;
         send(
             transport,
@@ -302,7 +331,7 @@ async fn receive_inventory<T: SyncTransport>(
     transport: &mut T,
     config: Config,
 ) -> Result<Vec<KvInventory>, Error<T::Error>> {
-    let mut items = Vec::new();
+    let mut items: Vec<KvInventory> = Vec::new();
     let mut ids = BTreeSet::new();
     let mut bytes = 0usize;
     loop {
@@ -310,17 +339,25 @@ async fn receive_inventory<T: SyncTransport>(
         match decode_frame(&frame, config)? {
             Message::Inventory(batch) => {
                 bytes = bytes.saturating_add(frame.len());
-                if bytes > config.max_inventory_bytes
-                    || items.len().saturating_add(batch.len()) > config.max_inventory_entries
-                {
+                if bytes > config.max_inventory_bytes {
                     return Err(Error::FrameTooLarge);
                 }
-                for item in &batch {
-                    if !ids.insert(item.id.clone()) {
-                        return Err(Error::InvalidFrame);
+                for item in batch {
+                    if let Some(last) = items.last_mut().filter(|last| last.id == item.id) {
+                        if item.hashes.is_empty() || last.hashes.is_empty() {
+                            return Err(Error::InvalidFrame);
+                        }
+                        last.hashes.extend(item.hashes);
+                    } else {
+                        if items.len() == config.max_inventory_entries {
+                            return Err(Error::FrameTooLarge);
+                        }
+                        if !ids.insert(item.id.clone()) {
+                            return Err(Error::InvalidFrame);
+                        }
+                        items.push(item);
                     }
                 }
-                items.extend(batch);
             }
             Message::End => return Ok(items),
             _ => return Err(Error::UnexpectedMessage),

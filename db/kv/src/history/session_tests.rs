@@ -395,6 +395,66 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_splits_one_documents_inventory() {
+        block_on(async {
+            let left = KvStore::new(InMemoryBTree::new(), test_timestamp_provider);
+            let right = KvStore::new(InMemoryBTree::new(), test_timestamp_provider);
+            let mut tx = left.transaction().await.expect("open transaction");
+            for i in 0..64 {
+                Box::pin(tx.set("key", Value::Blob(vec![i]), None))
+                    .await
+                    .expect("write history");
+            }
+            let snapshot = Box::pin(tx.export_snapshot("key"))
+                .await
+                .expect("export")
+                .expect("key");
+            tx.commit().await.expect("commit history");
+            let mut dest = right.transaction().await.expect("open replica");
+            Box::pin(dest.import_snapshot(snapshot))
+                .await
+                .expect("seed replica");
+            dest.commit().await.expect("commit replica");
+            let (left_tx, left_rx) = mpsc::unbounded();
+            let (right_tx, right_rx) = mpsc::unbounded();
+            let mut initiator = Channel {
+                sender: left_tx,
+                receiver: right_rx,
+            };
+            let mut responder = Channel {
+                sender: right_tx,
+                receiver: left_rx,
+            };
+            let config = Config {
+                max_frame_bytes: 512,
+                max_inventory_entries: 1,
+                ..Config::default()
+            };
+            let (a, b) = join!(
+                async {
+                    let result = Box::pin(synchronize(
+                        &left,
+                        &mut initiator,
+                        SyncRole::Initiator,
+                        config,
+                    ))
+                    .await;
+                    drop(initiator);
+                    result
+                },
+                Box::pin(synchronize(
+                    &right,
+                    &mut responder,
+                    SyncRole::Responder,
+                    config
+                )),
+            );
+            a.expect("bounded sender inventory");
+            b.expect("bounded receiver inventory");
+        });
+    }
+
+    #[test]
     fn empty_peers_complete_a_session() {
         block_on(async {
             let left = KvStore::new(InMemoryBTree::new(), test_timestamp_provider);

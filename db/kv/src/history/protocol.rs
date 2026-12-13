@@ -10,10 +10,11 @@ pub struct KvSnapshot {
     pub key: DocumentChangeKey,
     pub payload: Vec<u8>,
 }
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KvInventory {
+    /// Consecutive records for one ID are fragments of its inventory.
     pub id: Vec<u8>,
     pub hashes: Vec<[u8; 32]>,
 }
