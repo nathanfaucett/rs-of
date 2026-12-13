@@ -261,6 +261,9 @@ jobs:
 
       - *install-frontend-dependencies
 
+      - name: Build workspace packages
+        run: pnpm packages:prepare
+
       - name: Verify canonical contracts and generated SDKs
         run: |
           pnpm openapi:export
