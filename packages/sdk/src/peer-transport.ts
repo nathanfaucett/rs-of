@@ -14,7 +14,9 @@ export interface PeerTransportOptions {
 }
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const nonce = () => crypto.randomUUID();
-const busy = new WeakSet<AbortSignal>();
+// One ordered connection per approved Peer per scope. Different scopes for the same
+// Peer, such as the SQL history scope and a File System scope, run in parallel.
+const busy = new WeakMap<AbortSignal, Set<string>>();
 const TTL = 30_000;
 const CLOCK_SKEW = 5_000;
 // Share the discovery budget across attempts on one socket. Leave room for setup messages.
@@ -54,8 +56,11 @@ async function connect(
   )
     throw new Error("Invalid Peer scope");
   const binding = [protocol, kind, store, version];
-  if (room.closed.aborted || busy.has(acl)) throw new Error("Peer transport unavailable");
-  busy.add(acl);
+  const exclusive = binding.join("\u0000");
+  const taken = busy.get(acl);
+  if (room.closed.aborted || taken?.has(exclusive)) throw new Error("Peer transport unavailable");
+  if (taken) taken.add(exclusive);
+  else busy.set(acl, new Set([exclusive]));
   return new Promise((resolve, reject) => {
     let request: string = nonce(),
       expires = Date.now() + TTL,
@@ -299,7 +304,8 @@ async function connect(
       "abort",
       () => {
         cleanup();
-        busy.delete(acl);
+        const taken = busy.get(acl);
+        if (taken?.delete(exclusive) && taken.size === 0) busy.delete(acl);
         channel?.close();
         pc?.close();
         reject(new Error("Peer transport closed"));

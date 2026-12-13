@@ -17,8 +17,8 @@ export interface FileSystemSyncScope {
 }
 
 /**
- * App-supplied approved-peer connections. One ordered connection per peer at a
- * time; the SDK peer transport enforces that per peer.
+ * App-supplied approved-peer connections. One ordered connection per peer per
+ * scope; the SDK peer transport enforces that per peer and scope.
  */
 export interface FileSystemPeer {
   /** Approved remote peer ids to synchronize with. */
@@ -80,6 +80,12 @@ const SCOPE_KIND = "filesystem";
 const SCOPE_VERSION = 1;
 /** Bound one file-session attempt; a peer that never serves leaves content pending. */
 const FILE_SESSION_TIMEOUT_MS = 60_000;
+/**
+ * Both peers must open the same scope to meet. A round that fails alone retries
+ * for a bounded time, so a wake on one device still converges with the other.
+ */
+const ROUND_DELAY_MS = 2_000;
+const ROUND_RETRIES = 20;
 
 /**
  * Attaches an open offline-first FileSystem to approved peers through the
@@ -199,6 +205,7 @@ export function watchFileSystemSync(
   }
 
   async function drain() {
+    let retries = 0;
     try {
       while (pending && active()) {
         pending = false;
@@ -230,6 +237,7 @@ export function watchFileSystemSync(
           } else if (!pending) {
             report({ status: "synced" });
           }
+          retries = 0;
         } catch (cause) {
           report({
             status: "error",
@@ -238,6 +246,21 @@ export function watchFileSystemSync(
                 ? cause
                 : new Error("File System synchronization failed", { cause }),
           });
+          if (!active() || retries >= ROUND_RETRIES) continue;
+          retries += 1;
+          await new Promise<void>((done) => {
+            const timer = setTimeout(done, ROUND_DELAY_MS);
+            (timer as { unref?: () => void }).unref?.();
+            signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                done();
+              },
+              { once: true }
+            );
+          });
+          if (active()) pending = true;
         }
       }
     } finally {

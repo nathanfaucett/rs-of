@@ -112,7 +112,7 @@ Call `sync()` after local file writes. The SDK also wakes on browser reconnect, 
 
 ## Direct-peer File System sync
 
-`watchFileSystemSync(fileSystem, peer, options)` attaches an open [`@ofsdk/file-system`](../file-system/README.md) handle to approved peers over the generic frame transport. KV exchanges file metadata. Read-only File System sessions transfer file bytes separately. `fileSystemPeer({ room, identity, approvals })` builds the peer from approved direct-peer connections. Both ends must use the same `store`. Call `sync()` after local writes. The watcher also wakes when the browser comes online or returns to the page. Detach does not delete local files.
+`watchFileSystemSync(fileSystem, peer, options)` attaches an open [`@ofsdk/file-system`](../file-system/README.md) handle to approved peers over the generic frame transport. KV exchanges file metadata. Read-only File System sessions transfer file bytes separately. `fileSystemPeer({ room, identity, approvals })` builds the peer from approved direct-peer connections. Both ends must use the same `store`. Call `sync()` after local writes. The watcher also wakes when the browser comes online or returns to the page. Each peer must open the same scope to meet, so a round that fails alone retries for a bounded time. Detach does not delete local files.
 
 The direct-peer adapter is experimental. Two-profile Chromium loopback covers an encoded photo corpus larger than 100 MiB. More than two peers and recovery after loss of confirmation state are not qualified. This path is separate from signed-in Storage restore.
 

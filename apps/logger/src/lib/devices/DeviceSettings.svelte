@@ -14,7 +14,7 @@
 		directBound: "Direct Logger sync is bound to this Room.",
 		syncButton: "Sync Logger",
 		syncHint:
-			"For direct sync, keep Logger open on the other device and select Sync Logger. Records and image files report status separately.",
+			"For direct sync, keep Logger open on the other device and select Sync Logger. Records and image files exchange on their own connections.",
 		syncStatus: {
 			idle: "Ready for a sync request",
 			connecting: "Connecting to device…",
@@ -26,11 +26,19 @@
 </script>
 
 <script lang="ts">
-	import { DeviceSettings } from "@ofsdk/ui";
+	import { DeviceSettings, type DeviceSyncStatus } from "@ofsdk/ui";
 	import { resolve } from "$app/paths";
 	import { env } from "$env/dynamic/public";
 	import { application } from "$lib/auth/application.svelte";
 	import { saveDeviceSettings } from "./sync-binding";
+
+const imageStatusText: Record<DeviceSyncStatus, string> = {
+	idle: "Image files: Local only",
+	connecting: "Image files: Connecting…",
+	syncing: "Image files: Synchronizing…",
+	synced: "Image files: Synchronized",
+	error: "Image files: Sync needs attention",
+};
 </script>
 
 <DeviceSettings
@@ -38,6 +46,10 @@
 	mode={application.syncMode}
 	authenticated={application.isAuthenticated}
 	directStatus={application.directStatus}
+	directSession={application.directSession}
+	extraStatus={application.syncMode?.kind === "direct"
+		? { text: imageStatusText[application.directImageStatus] }
+		: undefined}
 	requesting={application.requestingDirectSync}
 	unifiedOrigin={env["PUBLIC_UNIFIED_ORIGIN"]}
 	copy={deviceCopy}

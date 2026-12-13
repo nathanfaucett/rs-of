@@ -70,6 +70,11 @@ async function pair(first: Page, second: Page) {
   await expect(first.getByText("Pairing complete")).toBeVisible();
 }
 
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64"
+);
+
 const devices = test.extend<{ first: Page; second: Page }>({
   first: async ({ page }, use) => {
     await use(page);
@@ -107,5 +112,47 @@ devices(
     await expect(second.getByRole("link", { name: "Shared Log", exact: true })).toBeVisible({
       timeout: 40_000,
     });
+  }
+);
+
+devices(
+  "direct Logger sync delivers image content to an approved device",
+  async ({ first, second }) => {
+    test.setTimeout(120_000);
+    await saveSignalingUrl(first);
+    await saveSignalingUrl(second);
+    const phrase = await selectRoom(first);
+    await selectRoom(second, phrase);
+    await pair(first, second);
+    await allowSync(first);
+    await allowSync(second);
+
+    await first.goto("/");
+    await first.getByRole("link", { name: "New Log" }).click();
+    await first.getByRole("button", { name: "Meals" }).click();
+    await expect(first.getByRole("heading", { name: "Meals", exact: true })).toBeVisible();
+    await first.getByRole("link", { name: "Add Entry" }).click();
+    await first.getByLabel("Date & Time").fill("2026-06-15T12:30");
+    await first.locator('[data-testid="image-file-input"]').setInputFiles({
+      name: "meal.png",
+      mimeType: "image/png",
+      buffer: png,
+    });
+    await expect(first.getByRole("img", { name: "New attachment preview" })).toBeVisible();
+    await first.getByLabel("Image caption").fill("Shared meal photo");
+    await first.getByRole("button", { name: "Save Entry" }).click();
+    await expect(first.getByRole("img", { name: "Shared meal photo" })).toBeVisible();
+
+    await second.goto("/settings");
+    await second.getByRole("button", { name: "Sync Logger" }).click();
+    await second.goto("/");
+    await expect(second.getByRole("link", { name: /Meals/ }).first()).toBeVisible({
+      timeout: 40_000,
+    });
+    await second.getByRole("link", { name: /Meals/ }).first().click();
+    await expect(second.getByRole("img", { name: "Shared meal photo" })).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(second.getByText("Image content pending or unavailable")).toHaveCount(0);
   }
 );

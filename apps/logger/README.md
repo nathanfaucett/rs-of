@@ -22,7 +22,7 @@ The application SDK peer store keeps a nonextractable Ed25519 device identity in
 
 ### Direct Logger sync
 
-On both devices, select the same Room and approve the other device. Select **Allow Logger sync** to bind the local Logger database and attachment File System to that Room. Room selection and device approval alone do not share data. This choice applies to all Logs and image files in this profile. It persists after restart and does not permit a Room change or attach signed-in Storage. A database already set to Storage cannot switch to direct sync. There is no fallback or automatic transfer between modes. Records and image files report status separately.
+On both devices, select the same Room and approve the other device. Select **Allow Logger sync** to bind the local Logger database and attachment File System to that Room. Room selection and device approval alone do not share data. This choice applies to all Logs and image files in this profile. It persists after restart and does not permit a Room change or attach signed-in Storage. A database already set to Storage cannot switch to direct sync. There is no fallback or automatic transfer between modes. Records and image files report their own status on their own connections. A Logger database with retained history can still bind to a Room. Password Manager refuses this for a database without known local provenance, because it has an encrypted backup and import path. Logger has neither, so its provenance rule stays open.
 
 Select **Sync Logger** next to an approved device. Keep Logger open on the other device. To restore on a clean profile, approve both devices and allow direct sync in the same Room before you create Logs. You can also use the QR code and invitation link for pairing.
 
@@ -33,7 +33,7 @@ cargo build --locked -p signaling-server
 pnpm --filter @ofsdk/logger test:devices
 ```
 
-This test serves the production build and signaling on loopback. It uses two isolated Chromium profiles to check QR pairing, Room consent, and Log record synchronization. It does not qualify image-file direct sync, native, or WAN workflows.
+This test serves the production build and signaling on loopback. It uses two isolated Chromium profiles to check QR pairing, Room consent, Log record synchronization, and image content delivery. It does not qualify native, WAN, or signed-in Storage workflows.
 
 - Logger keeps records in the local `logger` SQL database and image bytes in the local `logger-attachments` File System. Sign-out does not erase either. Clearing browser site data can remove local data.
 - Sign in to a configured Node to synchronize SQL records and image files through Storage. Records and images report status separately. Direct device sync is separate from signed-in Storage; one browser profile cannot use both at the same time. If a record arrives before its image, Logger shows a pending or unavailable message and retries the read after image sync. Use `pnpm --filter @ofsdk/logger test:sync` to exercise the signed-in workflows in Chromium.

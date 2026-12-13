@@ -40,6 +40,7 @@ type Direct = {
   scope: DirectSyncScope;
   url: string;
   images: { watcher: FileSystemWatcher; stop: AbortController };
+  unwatchStore: () => void;
 };
 
 let direct = $state.raw<Direct | undefined>(undefined);
@@ -189,7 +190,7 @@ async function syncDirectSettings() {
     stopDirect();
     return;
   }
-  await loggerState.start();
+  const records = await loggerState.start();
   const store = await deviceRuntime();
   const { roomId, signalingUrl } = store.settings;
   if (roomId !== bound.roomId || !signalingUrl) {
@@ -238,6 +239,8 @@ async function syncDirectSettings() {
     scope,
     url: signalingUrl,
     images: { watcher: images, stop: imagesStop },
+    // New records reference new content paths, so wake the content exchange too.
+    unwatchStore: records.onChange(() => images.sync()),
   };
   publishDirectStatus();
 }
@@ -258,6 +261,7 @@ function stopDirect() {
   const current = direct;
   current?.session.stop();
   if (current) {
+    current.unwatchStore();
     current.images.stop.abort();
     void current.images.watcher.close().catch(() => {});
   }
@@ -358,6 +362,9 @@ export const application = {
   },
   get directStatus() {
     return directStatus;
+  },
+  get directSession() {
+    return direct?.session;
   },
   get directImageStatus() {
     return directImageStatus;

@@ -348,10 +348,8 @@ devices(
     await first.getByLabel("Confirm password").fill(password);
     await first.getByRole("button", { name: "Create vault", exact: true }).click();
     await addNote(first, "Original note");
-    await first
-      .getByRole("navigation", { name: "Main navigation" })
-      .getByRole("button", { name: "Lock vault" })
-      .click();
+    // The lock control lives in the navigation sidebar, outside the route navigation.
+    await first.getByRole("button", { name: "Lock vault", exact: true }).click();
     await expect(first.getByRole("button", { name: /^Encrypted vault ID: / })).toBeVisible();
     const roomSockets = [observeRooms(first), observeRooms(second)];
     await settings(first);

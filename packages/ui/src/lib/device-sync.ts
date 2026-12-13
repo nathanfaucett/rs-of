@@ -1,10 +1,18 @@
-import type { PeerStoreSettings } from "@ofsdk/sdk";
+import type { DirectSyncSession, PeerStoreSettings } from "@ofsdk/sdk";
 
 export type DeviceSyncMode =
   | Readonly<{ kind: "storage" }>
   | Readonly<{ kind: "direct"; roomId: string }>;
 
 export type DeviceSyncStatus = "idle" | "connecting" | "syncing" | "synced" | "error";
+
+/** One approved device in the list, with its unverified discovery hints. */
+export type DevicePeer = Readonly<{
+  publicKey: string;
+  presence: "recent" | "absent" | "unknown";
+  /** Live direct-session connection state, when a session runs. */
+  attempt?: "opening" | "listening" | "live";
+}>;
 
 export interface DeviceSettingsCopy {
   intro: string;
@@ -53,6 +61,10 @@ export interface DeviceSettingsProps {
   mode?: DeviceSyncMode;
   authenticated: boolean;
   directStatus: DeviceSyncStatus;
+  /** Live direct session, when one runs. Supplies Room presence for each device. */
+  directSession?: DirectSyncSession;
+  /** Optional second resource status, reported beside the record status. */
+  extraStatus?: Readonly<{ text: string }>;
   requesting: boolean;
   unifiedOrigin?: string;
   copy?: DeviceSettingsCopy;

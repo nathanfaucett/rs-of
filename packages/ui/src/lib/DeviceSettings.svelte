@@ -8,8 +8,8 @@
 
 <script lang="ts">
 	import {
-		type ApprovedPeer,
 		createRoomPhrase,
+		type DirectSyncSession,
 		deriveRoomId,
 		getBrowserPeerStore,
 		type PairingInvitation,
@@ -25,6 +25,7 @@
 	import QRCode from "qrcode";
 	import { onMount } from "svelte";
 	import {
+		type DevicePeer,
 		type DeviceSyncStatus,
 		defaultDeviceSettingsCopy,
 		unifiedSignalingUrl,
@@ -36,6 +37,8 @@
 		mode,
 		authenticated,
 		directStatus,
+		directSession,
+		extraStatus,
 		requesting,
 		unifiedOrigin,
 		copy = defaultDeviceSettingsCopy,
@@ -61,7 +64,7 @@
 	let review = $state("");
 	let failedRemoval = $state("");
 	let labels = $state<Record<string, string>>({});
-	let peers = $state.raw<readonly ApprovedPeer[]>([]);
+	let peers = $state.raw<readonly DevicePeer[]>([]);
 	let error = $state("");
 	let status = $state("");
 	let pairingState = $state.raw<PairingState>();
@@ -122,20 +125,24 @@
 	$effect(() => {
 		const local = store;
 		const selected = settings;
+		const session = directSession;
 		// Switch from preview presence to the session's Room after consent.
 		if (!local || (mode?.kind === "direct" && mode.roomId !== selected.roomId)) return;
-		return observePresence(local);
+		return observePresence(local, session);
 	});
 
-	function observePresence(local: PeerStore) {
-		const publish = (entries: readonly ApprovedPeer[]) => {
+	function observePresence(local: PeerStore, session: DirectSyncSession | undefined) {
+		const publish = (entries: readonly DevicePeer[]) => {
 			peers = entries;
 			labels = Object.fromEntries(
 				entries.map(({ publicKey }) => [publicKey, deviceLabel(publicKey)])
 			);
 		};
+		// A joined session reports the same approved devices with live Room presence.
 		if (mode?.kind === "direct") {
-			return watchApprovedPeers(local.approvals, undefined, publish);
+			return session
+				? session.watch((status) => publish(status.peers))
+				: watchApprovedPeers(local.approvals, undefined, publish);
 		}
 		if (!settings.roomId || !settings.signalingUrl)
 			return watchApprovedPeers(local.approvals, undefined, publish);
@@ -519,6 +526,7 @@
 			{#if mode?.kind === "direct"}
 				<p class="text-sm">{copy.directBound}</p>
 				<p class="text-sm" role="status">{syncStatusText}</p>
+				{#if extraStatus}<p class="text-sm" role="status">{extraStatus.text}</p>{/if}
 			{:else if mode?.kind === "storage" || authenticated}
 				<p class="text-sm">{copy.serverUnavailable}</p>
 			{:else}
@@ -673,6 +681,15 @@
 									? "Not seen in Room"
 									: "Presence unknown"}
 						</p>
+						{#if peer.attempt}
+							<p class="text-sm text-muted-foreground">
+								{peer.attempt === "live"
+									? "Connected"
+									: peer.attempt === "opening"
+										? "Opening a connection…"
+										: "Waiting for the other device to connect…"}
+							</p>
+						{/if}
 						<div class="flex flex-wrap gap-2">
 							{#if mode?.kind === "direct"}
 								<Button

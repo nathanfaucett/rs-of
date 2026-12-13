@@ -38,6 +38,7 @@
 	mode={application.syncMode}
 	authenticated={application.isAuthenticated}
 	directStatus={application.directStatus}
+	directSession={application.directSession}
 	requesting={application.requestingDirectSync}
 	unifiedOrigin={env["PUBLIC_UNIFIED_ORIGIN"]}
 	copy={deviceCopy}
