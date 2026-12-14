@@ -163,17 +163,28 @@ pub struct KvTransaction {
     tx: Option<InnerKvTransaction>,
 }
 
+impl KvTransaction {
+    fn active_tx(&mut self) -> Result<&mut InnerKvTransaction, JsError> {
+        self.tx.as_mut().ok_or_else(transaction_closed)
+    }
+}
+
+fn transaction_closed() -> JsError {
+    JsError::new("transaction is closed")
+}
+
 #[wasm_bindgen]
 impl KvTransaction {
     pub async fn get(&mut self, key: String) -> Result<Option<String>, JsError> {
-        let value = self.tx.as_mut().unwrap().get(&key).await?;
+        let value = self.active_tx()?.get(&key).await?;
         Ok(value.map(|v| write_json(&value_to_json(&v)).unwrap_or_default()))
     }
 
     pub async fn set(&mut self, key: String, value: String) -> Result<(), JsError> {
+        let tx = self.active_tx()?;
         let json_val: Json = parse_json(&value)?;
         let kv_value = crate::value::value_from_json(&json_val);
-        self.tx.as_mut().unwrap().set(&key, kv_value, None).await?;
+        tx.set(&key, kv_value, None).await?;
         Ok(())
     }
 
@@ -183,23 +194,20 @@ impl KvTransaction {
         value: String,
         expiry_ms: u64,
     ) -> Result<(), JsError> {
+        let tx = self.active_tx()?;
         let json_val: Json = parse_json(&value)?;
         let kv_value = crate::value::value_from_json(&json_val);
-        self.tx
-            .as_mut()
-            .unwrap()
-            .set(&key, kv_value, Some(expiry_ms as i64))
-            .await?;
+        tx.set(&key, kv_value, Some(expiry_ms as i64)).await?;
         Ok(())
     }
 
     pub async fn delete(&mut self, key: String) -> Result<(), JsError> {
-        self.tx.as_mut().unwrap().delete(&key).await?;
+        self.active_tx()?.delete(&key).await?;
         Ok(())
     }
 
     pub async fn scan(&mut self, start: String, end: String) -> Result<String, JsError> {
-        let results = self.tx.as_mut().unwrap().scan(&start, &end).await?;
+        let results = self.active_tx()?.scan(&start, &end).await?;
         let json_results: Vec<Json> = results
             .iter()
             .map(|(k, v)| {
@@ -217,7 +225,7 @@ impl KvTransaction {
     }
 
     pub async fn scan_prefix(&mut self, prefix: String) -> Result<String, JsError> {
-        let results = self.tx.as_mut().unwrap().scan_prefix(&prefix).await?;
+        let results = self.active_tx()?.scan_prefix(&prefix).await?;
         let json_results: Vec<Json> = results
             .iter()
             .map(|(k, v)| {
@@ -235,7 +243,7 @@ impl KvTransaction {
     }
 
     pub async fn scan_all(&mut self) -> Result<String, JsError> {
-        let results = self.tx.as_mut().unwrap().scan_all().await?;
+        let results = self.active_tx()?.scan_all().await?;
         let json_results: Vec<Json> = results
             .iter()
             .map(|(k, v)| {
@@ -253,16 +261,20 @@ impl KvTransaction {
     }
 
     pub async fn commit(&mut self) -> Result<(), JsError> {
-        if let Some(tx) = self.tx.take() {
-            tx.commit().await?;
-        }
+        self.tx
+            .take()
+            .ok_or_else(transaction_closed)?
+            .commit()
+            .await?;
         Ok(())
     }
 
     pub async fn rollback(&mut self) -> Result<(), JsError> {
-        if let Some(tx) = self.tx.take() {
-            tx.rollback().await?;
-        }
+        self.tx
+            .take()
+            .ok_or_else(transaction_closed)?
+            .rollback()
+            .await?;
         Ok(())
     }
 }

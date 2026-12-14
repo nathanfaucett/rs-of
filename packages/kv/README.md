@@ -33,7 +33,8 @@ await transaction.commit();
 ```
 
 Values must be JSON-serializable. `set` accepts an optional expiry timestamp in
-Unix epoch milliseconds.
+Unix epoch milliseconds. After `commit()` or `rollback()`, all operations on that
+transaction reject with a `KvError`.
 
 ## Browser synchronization
 

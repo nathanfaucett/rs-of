@@ -43,7 +43,7 @@ declare const transport: KvSyncTransport;
 for (const Entry of [Database, BrowserDatabase]) {
   const database = await Entry.open("consumer");
   await database.client().set("key", { values: [1, true, null] });
-  await database.synchronizeHistory(transport, KvSyncRole.Initiator);
+  await database.synchronizeHistory(transport, KvSyncRole.Initiator, () => true);
 }
 `
 );

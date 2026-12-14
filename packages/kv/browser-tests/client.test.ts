@@ -45,3 +45,43 @@ test("clients preserve JSON, deadlines, expiry, scans and explicit transactions"
     wrappedError: true,
   });
 });
+
+for (const finish of ["commit", "rollback"] as const) {
+  test(`every transaction operation rejects after ${finish}`, async ({ page }, testInfo) => {
+    await page.goto("/package.json");
+    const entry = testInfo.project.metadata.entry as string;
+    await page.evaluate(
+      async ({ entry, finish }) => {
+        const { Database, Error: KvError } = (await import(
+          entry
+        )) as typeof import("../src/index.js");
+        const database = await Database.open("closed-transaction");
+        const transaction = await database.client().transaction();
+        await transaction.set("key", "staged");
+        await transaction[finish]();
+
+        const operations = {
+          commit: () => transaction.commit(),
+          rollback: () => transaction.rollback(),
+          get: () => transaction.get("key"),
+          set: () => transaction.set("key", "value"),
+          setWithExpiry: () => transaction.set("key", "value", Date.now() + 60_000),
+          delete: () => transaction.delete("key"),
+          scan: () => transaction.scan("a", "z"),
+          scanPrefix: () => transaction.scanPrefix("k"),
+          scanAll: () => transaction.scanAll(),
+        };
+        for (const [name, run] of Object.entries(operations)) {
+          try {
+            await run();
+          } catch (error) {
+            if (error instanceof KvError && error.message === "transaction is closed") continue;
+            throw new globalThis.Error(`${name} returned the wrong error`, { cause: error });
+          }
+          throw new globalThis.Error(`${name} did not reject`);
+        }
+      },
+      { entry, finish }
+    );
+  });
+}

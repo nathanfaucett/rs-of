@@ -67,7 +67,8 @@ test("exchanges offline writes and deletions between IndexedDB replicas", async 
             throw new Error("connection closed");
           },
         },
-        KvSyncRole.Initiator
+        KvSyncRole.Initiator,
+        () => true
       );
     } catch (error) {
       failed = String(error);
