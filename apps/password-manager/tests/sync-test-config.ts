@@ -21,6 +21,6 @@ export function appOrigin(name: string): string {
 }
 
 export const nodeOrigin = appOrigin("unified");
-export const managementOrigin = appOrigin("of");
+export const managementOrigin = appOrigin("management");
 export const passwordManagerOrigin = appOrigin("password-manager");
 export const dataRoot = resolve(repositoryRoot, ".tmp/password-manager-real-sync");

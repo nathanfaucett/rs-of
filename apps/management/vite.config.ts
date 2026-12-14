@@ -13,7 +13,9 @@ function parseInteger(value: string | undefined, defaultValue: number): number {
 }
 
 export default defineConfig(({ command, mode, isPreview }) => {
-  const portless = PORTLESS_URL?.match(/^https:\/\/((?:[a-z0-9-]+\.)*)of\.localhost(:[0-9]+)?$/);
+  const portless = PORTLESS_URL?.match(
+    /^https:\/\/((?:[a-z0-9-]+\.)*)management\.localhost(:[0-9]+)?$/
+  );
   if (command === "serve" && !isPreview && portless && PORTLESS_URL) {
     const env: Record<string, string | undefined> = loadEnv(
       mode,
@@ -67,8 +69,8 @@ export default defineConfig(({ command, mode, isPreview }) => {
           enabled: true,
         },
         manifest: {
-          name: "of",
-          short_name: "of",
+          name: "Management",
+          short_name: "Management",
           description: "Identity and access management",
           theme_color: "#f5f6f8",
           background_color: "#f5f6f8",

@@ -253,7 +253,7 @@ async function syncDirectVault(transport: PeerConnection, peer: string, scope: D
 
 function showAuthError(cause: unknown, fallback: string) {
   if (cause instanceof NodeSetupRequiredError) {
-    const { PUBLIC_NODE_SETUP_URL = "https://of.localhost:1355/setup" } = env;
+    const { PUBLIC_NODE_SETUP_URL = "https://management.localhost:1355/setup" } = env;
     setupUrl = PUBLIC_NODE_SETUP_URL;
     error = "Finish Node setup before signing in to sync. You can still use local vaults.";
   } else {

@@ -91,7 +91,7 @@
 
 <svelte:head>
     {#if title && !page.error}
-        <title>{title} — of</title>
+        <title>{title} — Management</title>
     {/if}
     <link rel="icon" href={favicon} />
     <link

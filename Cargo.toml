@@ -65,7 +65,7 @@ members = [
     "services/signaling-server",
     "services/signaling-service",
     "services/tauri-plugin-fetch-api",
-    # "apps/app/src-tauri",  # Tauri app with independent setup - build separately
+    # "apps/management/src-tauri",  # Tauri app with independent setup - build separately
     "db/btree",
     "db/btree-automerge",
     "db/btree-indexeddb",

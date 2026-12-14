@@ -122,7 +122,7 @@ pub async fn run() -> io::Result<()> {
             if env::var("PUBLIC_BASE_URL").is_ok_and(|url| url != public_origin) {
                 return Err(io::Error::other("setup public URL must match PORTLESS_URL"));
             }
-            let origin = origin.map_or_else(|| portless_app(&public_origin, "of"), Ok)?;
+            let origin = origin.map_or_else(|| portless_app(&public_origin, "management"), Ok)?;
             let app_origins = if app_origins.is_empty() {
                 vec![portless_app(&public_origin, "password-manager")?]
             } else {
@@ -174,7 +174,7 @@ async fn run_seeded(
             .and_then(|base| portless_app(base, app).ok())
             .unwrap_or_else(|| format!("https://{app}.localhost:1355"))
     };
-    let origin = origin.unwrap_or_else(|| fixture_origin("of"));
+    let origin = origin.unwrap_or_else(|| fixture_origin("management"));
     let app_origins = if app_origins.is_empty() {
         vec![fixture_origin("password-manager")]
     } else {

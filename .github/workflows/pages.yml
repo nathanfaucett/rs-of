@@ -108,10 +108,10 @@ jobs:
           VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}
         run: pnpm --filter @ofsdk/ui run build:site
 
-      - name: Build app
+      - name: Build management UI
         env:
-          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/app
-        run: pnpm --filter @ofsdk/app build
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/management
+        run: pnpm --filter @ofsdk/management build
 
       - name: Build password manager
         env:

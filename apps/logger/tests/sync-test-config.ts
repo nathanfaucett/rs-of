@@ -52,6 +52,6 @@ export function appOrigin(name: string): string {
 }
 
 export const nodeOrigin = appOrigin("unified");
-export const managementOrigin = appOrigin("of");
+export const managementOrigin = appOrigin("management");
 export const loggerOrigin = appOrigin("logger");
 export const dataRoot = resolve(repositoryRoot, ".tmp/logger-real-sync");
