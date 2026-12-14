@@ -14,7 +14,7 @@ Presentational (styled markup over the shared tokens):
 
 Composite (application workflows with one shared implementation):
 
-- **DeviceSettings** — Direct device setup: a Room you create or join with a 12-word code, the Room ID, icon statuses with short titles, signaling URL, invitation pairing where only the announcing device approves, manual key approval, device labels, Room presence, and automatic connection state. Direct device sync is never disabled by sign-in state. Apps provide the Room binding, sync status, and direct session. There is no sync button: the application session exchanges data on its own. `unifiedSignalingUrl()` supplies the default Unified endpoint. `extraStatus` reports a second resource, such as image files, beside the record status.
+- **DeviceSettings** — Direct device setup: a Room you create or join with a 12-word code, the Room ID, icon statuses with short titles, signaling URL, invitation pairing where only the announcing device approves, manual key approval, device labels, Room presence, and automatic connection state. Direct device sync is never disabled by sign-in state. Apps provide the Room binding, sync status, and direct session. There is no sync button: the application session exchanges data on its own. `unifiedSignalingUrl()` supplies the default Unified endpoint. `deviceSettingsCopy` holds the one copy every app shows, so the device-to-device setup reads the same everywhere. `extraStatus` reports a second resource, such as image files, beside the record status.
 
 Interactive (built on [@ui-sdk/svelte](https://www.npmjs.com/package/@ui-sdk/svelte) primitives, so keyboard, focus, and ARIA behavior come from the SDK):
 

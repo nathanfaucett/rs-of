@@ -19,6 +19,17 @@ function roomPeer(value: unknown): RoomPeer | undefined {
   return undefined;
 }
 
+const SYNC_ROOM_ID = /^[0-9a-f]{64}$/;
+const PAIRING_ROOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * A Room ID is either a private sync Room key or a one-time pairing UUID. Only the
+ * pairing UUID is short, because a pairing Room holds nothing but public keys.
+ */
+export function isRoomId(value: unknown): value is string {
+  return typeof value === "string" && (SYNC_ROOM_ID.test(value) || PAIRING_ROOM_ID.test(value));
+}
+
 export function parseSignalingUrl(value: string): URL {
   try {
     const url = new URL(value.trim());
@@ -55,7 +66,7 @@ export class SignalingRoom {
     metadata: Metadata = {},
     signal?: AbortSignal
   ): Promise<SignalingRoom> {
-    if (!/^[0-9a-f]{64}$/.test(roomId)) throw new Error("Invalid Room ID");
+    if (!isRoomId(roomId)) throw new Error("Invalid Room ID");
     if (signal?.aborted) throw new Error("Room join canceled");
     const join = JSON.stringify({ type: "join", room: roomId, metadata });
     if (encoder.encode(join).length > MAX_SEND_BYTES) throw new Error("Room metadata is too large");

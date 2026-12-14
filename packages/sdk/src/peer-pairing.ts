@@ -1,4 +1,4 @@
-import { type RoomMessage, SignalingRoom } from "@ofsdk/signaling-client";
+import { isRoomId, type RoomMessage, SignalingRoom } from "@ofsdk/signaling-client";
 import type { PeerApprovals } from "./peer-approvals.js";
 import { hex, isPeerKey, type PeerIdentity, verifyPeerSignature } from "./peer-identity.js";
 import { normalizeRoomPhrase } from "./peer-room-id.js";
@@ -51,7 +51,7 @@ export function parsePairingFragment(fragment: string): PairingInvitation | unde
   const [roomId, id, publicKey, words, extra] = fragment.slice(prefix.length).split(".");
   if (
     extra !== undefined ||
-    !isPeerKey(roomId) ||
+    !isRoomId(roomId) ||
     !validId(id) ||
     !isPeerKey(publicKey) ||
     typeof words !== "string"
@@ -80,8 +80,8 @@ export class PeerPairing {
   #verifying: boolean = false;
 
   static async invite(options: Options): Promise<PeerPairing> {
-    // Pairing rides on a fresh one-time Room, never on the Room the pair will sync in.
-    const id = hex(crypto.getRandomValues(new Uint8Array(32)));
+    // Pairing rides on a fresh one-time UUID Room, never on the Room the pair will sync in.
+    const id = crypto.randomUUID();
     const room = await SignalingRoom.join(options.signalingUrl, id, {}, options.signal);
     return new PeerPairing(room, options);
   }

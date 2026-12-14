@@ -25,7 +25,7 @@ export type {
   DeviceSyncMode,
   DeviceSyncStatus,
 } from "./device-sync";
-export { defaultDeviceSettingsCopy, unifiedSignalingUrl } from "./device-sync";
+export { deviceSettingsCopy, unifiedSignalingUrl } from "./device-sync";
 export {
   dialogBackdropVariants,
   dialogContentVariants,

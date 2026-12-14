@@ -152,6 +152,23 @@ impl ErrorCode {
     }
 }
 
+/// A Room ID is a 64-character lowercase hex sync Room key or a one-time pairing UUID.
+fn is_room_id(room: &str) -> bool {
+    let hex_only = |value: &str| {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    let mut parts = room.split('-');
+    let uuid = [8, 4, 4, 4, 12].into_iter().all(|len| {
+        parts
+            .next()
+            .is_some_and(|part| part.len() == len && hex_only(part))
+    }) && parts.next().is_none();
+    uuid || (room.len() == 64 && hex_only(room))
+}
+
 impl RoomService {
     #[must_use]
     pub fn new(limits: RoomLimits) -> Self {
@@ -172,11 +189,7 @@ impl RoomService {
             return Err(ErrorCode::InvalidJoin);
         }
         let join = serde_json::from_str::<Join>(text).map_err(|_parse| ErrorCode::InvalidJoin)?;
-        if join.room.len() != 64
-            || !join
-                .room
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        if !is_room_id(&join.room)
             || !join.metadata.get().starts_with('{')
             || join.metadata.get().len() > self.limits.metadata
         {
@@ -313,5 +326,26 @@ impl RoomPeer<'_> {
 impl Drop for RoomPeer<'_> {
     fn drop(&mut self) {
         self.service.leave(&self.room, &self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_room_id;
+
+    #[test]
+    fn accepts_a_sync_room_key_and_a_pairing_uuid() {
+        assert!(is_room_id(&"ab".repeat(32)));
+        assert!(is_room_id("3f1d9c4e-7a2b-4e58-9c11-2d6f0a8b47e5"));
+    }
+
+    #[test]
+    fn rejects_any_other_room_id() {
+        assert!(!is_room_id(""));
+        assert!(!is_room_id("not-a-room"));
+        assert!(!is_room_id(&"AB".repeat(32)));
+        assert!(!is_room_id(&"ab".repeat(33)));
+        assert!(!is_room_id("3f1d9c4e7a2b4e589c112d6f0a8b47e5"));
+        assert!(!is_room_id("3f1d9c4e-7a2b-4e58-9c11-2d6f0a8b47e5-"));
     }
 }

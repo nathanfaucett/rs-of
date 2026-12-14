@@ -19,7 +19,7 @@ async function startSync(page: Page) {
   await page.goto("/settings");
   await page.getByRole("button", { name: "Create a new room" }).click();
   // Rewriting the sync scope opens the Logger state; a cold browser needs time for it.
-  await expect(page.getByText("Direct Logger sync is bound to this Room.")).toBeVisible({
+  await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible({
     timeout: 20_000,
   });
   const code = await page.getByLabel("Sync code").inputValue();
@@ -33,7 +33,7 @@ async function useCode(page: Page, code: string) {
   await page.getByRole("button", { name: "I have a sync code" }).click();
   await page.getByLabel("Sync code").fill(code);
   await page.getByRole("button", { name: "Join this room" }).click();
-  await expect(page.getByText("Direct Logger sync is bound to this Room.")).toBeVisible({
+  await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible({
     timeout: 20_000,
   });
 }

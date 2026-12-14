@@ -18,6 +18,7 @@ use tokio_tungstenite::{
 
 const ROOM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const PAIRING: &str = "3f1d9c4e-7a2b-4e58-9c11-2d6f0a8b47e5";
 const WAIT: Duration = Duration::from_secs(5);
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -123,6 +124,30 @@ async fn join(socket: &mut Socket, room: &str, metadata: Value) -> Value {
     )
     .await;
     receive(socket).await
+}
+
+#[tokio::test]
+async fn one_time_pairing_uuid_room_joins_and_bad_room_ids_are_rejected() {
+    let server = Server::start(&[]);
+    let mut pairer = server.connect().await;
+    let roster = join(&mut pairer, PAIRING, json!({"label":"pairing"})).await;
+    assert_eq!(roster["peers"], json!([]));
+    let mut other = server.connect().await;
+    let roster = join(&mut other, PAIRING, json!({"label":"joined"})).await;
+    assert_eq!(roster["peers"].as_array().expect("roster").len(), 1);
+
+    let mut bad = server.connect().await;
+    assert_eq!(
+        join(&mut bad, "not-a-room", json!({})).await,
+        json!({"type":"error","code":"invalid_join"})
+    );
+    disconnected(&mut bad).await;
+    let mut upper = server.connect().await;
+    assert_eq!(
+        join(&mut upper, &ROOM.to_uppercase(), json!({})).await,
+        json!({"type":"error","code":"invalid_join"})
+    );
+    disconnected(&mut upper).await;
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@
 		DeviceSettingsCopy,
 		DeviceSettingsProps,
 	} from "./device-sync";
-	export { defaultDeviceSettingsCopy, unifiedSignalingUrl } from "./device-sync";
+	export { deviceSettingsCopy, unifiedSignalingUrl } from "./device-sync";
 	export type { DeviceSettingsProps as Props };
 </script>
 
@@ -36,10 +36,11 @@
 	import {
 		type DevicePeer,
 		type DeviceSyncStatus,
-		defaultDeviceSettingsCopy,
+		deviceSettingsCopy,
 		unifiedSignalingUrl,
 	} from "./device-sync";
-	import { Alert, Button } from "./index";
+	import { Button } from "./index";
+	import type { NotificationTone } from "./Notification.svelte";
 
 	let {
 		settingsPath,
@@ -49,15 +50,19 @@
 		directSession,
 		extraStatus,
 		unifiedOrigin,
-		copy = defaultDeviceSettingsCopy,
+		copy = deviceSettingsCopy,
 		saveSettings,
 		allowSync,
+		startNewChain,
+		notify,
 	}: DeviceSettingsProps = $props();
 
 	type PeerStore = Awaited<ReturnType<typeof getBrowserPeerStore>>;
 	const deviceLabelPrefix = "ofsdk:device-label:";
 	/** The Room phrase stays on this device. The ID alone goes to signaling. */
 	const phrasePrefix = "ofsdk:room-phrase:";
+	/** A local name for the Room this profile syncs in. The Room ID stays internal. */
+	const roomNamePrefix = "ofsdk:room-name:";
 
 	let store = $state<PeerStore>();
 	let settings = $state<{ roomId: string; signalingUrl: string }>({
@@ -69,6 +74,8 @@
 	let created = $state("");
 	let copied = $state(false);
 	let entering = $state(false);
+	let newChain = $state(false);
+	let roomName = $state("");
 	let link = $state("");
 	let qr = $state("");
 	let label = $state("");
@@ -77,8 +84,6 @@
 	let failedRemoval = $state("");
 	let labels = $state<Record<string, string>>({});
 	let peers = $state.raw<readonly DevicePeer[]>([]);
-	let error = $state("");
-	let status = $state("");
 	let pairingState = $state.raw<PairingState>();
 	let pairing = $state<PeerPairing>();
 	let starting = $state(false);
@@ -95,6 +100,9 @@
 	const defaultSignalingUrl = $derived(unifiedSignalingUrl(unifiedOrigin));
 	const lifetime = new AbortController();
 	const field = "w-full rounded-md border border-border bg-background p-2 font-mono";
+	/** Temporary messages go to the app's top-level popup, never to inline card text. */
+	const fail = (message: string) => notify?.(message, "error");
+	const note = (message: string, tone: NotificationTone = "info") => notify?.(message, tone);
 
 	function receiveLink() {
 		const current = new URL(location.href);
@@ -103,9 +111,9 @@
 			try {
 				invitePending = readInvitation(current.href, settingsUrl());
 				if (store && settings.signalingUrl) void acceptPending();
-				else status = "Save the signaling URL used by the inviting device to continue.";
+				else note("Save the signaling URL used by the inviting device to continue.", "warning");
 			} catch {
-				error = "Invalid pairing invitation";
+	fail(""Invalid pairing invitation"");
 			}
 		}
 	}
@@ -128,7 +136,9 @@
 			url = loaded.settings.signalingUrl || defaultSignalingUrl;
 			unwatchSettings = loaded.watchSettings((next) => {
 				settings = next;
+				roomName = savedRoomName(next.roomId);
 			});
+			roomName = savedRoomName(loaded.settings.roomId);
 			const kept = savedPhrase(loaded.settings.roomId);
 			if (kept) {
 				phrase = kept;
@@ -136,9 +146,9 @@
 			}
 			if (invitePending && url) await acceptPending();
 			else if (invitePending)
-				status = "Save the signaling URL used by the inviting device to continue.";
+	note(""Save the signaling URL used by the inviting device to continue."", "warning");
 		} catch {
-			error = "Could not load local device settings";
+			fail("Could not load local device settings");
 		}
 	}
 
@@ -218,6 +228,43 @@
 		if (roomId && value) localStorage.setItem(`${phrasePrefix}${roomId}`, value);
 	}
 
+	function savedRoomName(roomId: string): string {
+		return roomId ? (localStorage.getItem(roomNamePrefix + roomId) ?? "") : "";
+	}
+
+	/** Stores the local Room name. The Room ID never leaves this profile. */
+	async function saveRoomName(): Promise<void> {
+		if (!settings.roomId) return;
+		try {
+			const value = roomName.trim();
+			if (value) localStorage.setItem(roomNamePrefix + settings.roomId, value);
+			else localStorage.removeItem(roomNamePrefix + settings.roomId);
+			note(copy.roomNameSaved, "success");
+		} catch {
+	fail(""Could not save the Room name on this device."");
+		}
+	}
+
+	/** Leaves the bound Room and starts a new sync chain, then shows the new code. */
+	async function newSyncChain(): Promise<void> {
+		if (saving || starting) return;
+		saving = true;
+	fail("""");
+	note("""");
+		try {
+			const words = await startNewChain();
+			phrase = words;
+			created = words;
+			roomName = "";
+			if (store) keepPhrase(store.settings.roomId, words);
+			newChain = false;
+		} catch (cause) {
+			fail(cause instanceof Error ? cause.message : "Could not start a new sync chain");
+		} finally {
+			saving = false;
+		}
+	}
+
 	function setDeviceLabel(key: string, value: string): void {
 		const storageKey = `${deviceLabelPrefix}${key}`;
 		if (value.trim()) localStorage.setItem(storageKey, value.trim());
@@ -229,7 +276,7 @@
 		const local = store;
 		if (!local || saving) return;
 		saving = true;
-		error = "";
+	fail("""");
 		try {
 			phrase = createRoomPhrase();
 			created = phrase;
@@ -237,7 +284,7 @@
 			await claimRoom(local, await deriveRoomId(phrase));
 		} catch (cause) {
 			created = "";
-			error = cause instanceof Error ? cause.message : "Could not start device sync";
+			fail(cause instanceof Error ? cause.message : "Could not start device sync");
 		} finally {
 			saving = false;
 		}
@@ -247,14 +294,14 @@
 		const local = store;
 		if (!local || saving) return;
 		saving = true;
-		error = "";
+	fail("""");
 		try {
 			created = phrase;
 			copied = false;
 			await claimRoom(local, await deriveRoomId(phrase));
 		} catch (cause) {
 			created = "";
-			error = cause instanceof Error ? cause.message : "Could not use this sync code";
+			fail(cause instanceof Error ? cause.message : "Could not use this sync code");
 		} finally {
 			saving = false;
 		}
@@ -270,11 +317,11 @@
 	async function allowDirect() {
 		if (saving) return;
 		saving = true;
-		error = "";
+	fail("""");
 		try {
 			await allowSync(settings.roomId);
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : "Could not save sync consent";
+			fail(cause instanceof Error ? cause.message : "Could not save sync consent");
 		} finally {
 			saving = false;
 		}
@@ -285,7 +332,7 @@
 			await navigator.clipboard.writeText(phrase);
 			copied = true;
 		} catch {
-			error = "Could not copy the code. Select it and copy it manually.";
+	fail(""Could not copy the code. Select it and copy it manually."");
 		}
 	}
 
@@ -293,18 +340,20 @@
 		const local = store;
 		if (!local || saving) return;
 		saving = true;
-		error = "";
+	fail("""");
 		try {
 			const server = signalingUrl(url);
 			await saveSettings({ ...local.settings, signalingUrl: server });
 			url = server;
-			status = "Signaling URL saved";
+	note(""Signaling URL saved"", "success");
 			await acceptPending();
 		} catch (cause) {
-			error = reason(
-				cause,
-				["Enter a secure signaling URL ending in /v1/ws or /signaling/v1/ws"],
-				"Could not save signaling URL"
+			fail(
+				reason(
+					cause,
+					["Enter a secure signaling URL ending in /v1/ws or /signaling/v1/ws"],
+					"Could not save signaling URL"
+				)
 			);
 		} finally {
 			saving = false;
@@ -331,17 +380,17 @@
 		const local = store;
 		if (!local) return;
 		if (!settings.signalingUrl) {
-			status = "Save the signaling URL used by the inviting device to continue.";
+	note(""Save the signaling URL used by the inviting device to continue."", "warning");
 			return;
 		}
 		const adopted = await deriveRoomId(pending.phrase).catch(() => undefined);
 		if (adopted === undefined) {
-			error = "This invitation carries an invalid sync code.";
+	fail(""This invitation carries an invalid sync code."");
 			return;
 		}
 		if (settings.roomId !== adopted) {
 			if (settings.roomId) {
-				error = "This invitation belongs to a different sync code.";
+	fail(""This invitation belongs to a different sync code."");
 				return;
 			}
 			try {
@@ -352,10 +401,11 @@
 				keepPhrase(adopted, pending.phrase);
 				await allowSync(adopted);
 			} catch (cause) {
-				error =
-					cause instanceof Error
-						? cause.message
-						: "Could not use the sync code from this invitation";
+					fail(
+						cause instanceof Error
+							? cause.message
+							: "Could not use the sync code from this invitation"
+						);
 				return;
 			}
 		}
@@ -366,12 +416,12 @@
 		const local = store;
 		if (!local || starting || pairing) return;
 		if (!pairReady) {
-			error = copy.prerequisites;
+	fail(copy.prerequisites);
 			return;
 		}
 		cameraOpen = false;
-		error = "";
-		status = "";
+	fail("""");
+	note("""");
 		label = "";
 		review = "";
 		joining = invitation !== undefined;
@@ -401,41 +451,42 @@
 				pairingState = state;
 				switch (state.status) {
 					case "waiting":
-						status = joining
-							? "Waiting for the other device to approve"
-							: "Waiting for a pairing request";
+							note(
+								joining ? "Waiting for the other device to approve" : "Waiting for a pairing request"
+							);
 						return;
 					case "review":
 						link = "";
 						qr = "";
-						status = "";
+	note("""");
 						return;
 					case "confirming":
-						status = joining
-							? "Approving the device on this device"
-							: "Saving the new device";
+							note(joining ? "Approving the device on this device" : "Saving the new device");
 						return;
 					case "waiting-for-confirmation":
-						status = "Waiting for the other device to accept";
+	note(""Waiting for the other device to accept"", "info");
 						return;
 					case "complete":
-						status = joining
-							? settings.roomId
-								? "Device added on this device"
-								: "Device added. Enter the same sync code on this device to start syncing."
-							: "Pairing complete";
+							note(
+								joining
+									? settings.roomId
+										? "Device added on this device"
+										: "Device added. Enter the same sync code on this device to start syncing."
+									: "Pairing complete",
+								"success"
+							);
 						break;
 					case "expired":
-						status = "Invitation expired. Create a new invitation.";
+	note(""Invitation expired. Create a new invitation."", "warning");
 						break;
 					case "incomplete":
-						status = "Pairing incomplete. Create a new invitation.";
+	note(""Pairing incomplete. Create a new invitation."", "error");
 						break;
 					case "canceled":
-						status = "Pairing canceled";
+	note(""Pairing canceled"", "info");
 						break;
 					case "rejected":
-						status = "Pairing rejected";
+	note(""Pairing rejected"", "warning");
 						break;
 				}
 				pairing = undefined;
@@ -458,7 +509,7 @@
 			pairing?.cancel();
 			pairing = undefined;
 			if (!controller.signal.aborted)
-				error = invitation ? "Invitation is no longer available" : "Could not create invitation";
+				fail(invitation ? "Invitation is no longer available" : "Could not create invitation");
 		} finally {
 			starting = false;
 		}
@@ -469,7 +520,7 @@
 			void start(readInvitation(value, settingsUrl()));
 		} catch {
 			cameraOpen = false;
-			error = "Invalid pairing link for this app";
+	fail(""Invalid pairing link for this app"");
 		}
 	}
 
@@ -486,7 +537,7 @@
 		void reader.start().catch(() => {
 			if (!active) return;
 			cameraOpen = false;
-			error = "Camera unavailable. Open the invitation link instead.";
+	fail(""Camera unavailable. Open the invitation link instead."");
 		});
 		return () => {
 			active = false;
@@ -497,10 +548,10 @@
 	function reviewPasted() {
 		const key = pasted.trim().toLowerCase();
 		if (!/^[0-9a-f]{64}$/.test(key) || key === store?.identity.publicKey) {
-			error = "Enter a different device’s 64-character public key";
+	fail(""Enter a different device’s 64-character public key"");
 			return;
 		}
-		error = "";
+	fail("""");
 		label = "";
 		review = key;
 	}
@@ -510,21 +561,21 @@
 		if (!local || saving) return;
 		const session = pairing;
 		saving = true;
-		error = "";
+	fail("""");
 		try {
 			if (session) await session.confirm();
 			else {
 				await local.approvals.add(key);
 				review = "";
 				pasted = "";
-				status = "Device approved on this device only";
+	note(""Device approved on this device only"", "success");
 			}
 			if (label.trim() && !local.approvals.signal(key).aborted) {
 				setDeviceLabel(key, label);
 				labels = { ...labels, [key]: deviceLabel(key) };
 			}
 		} catch {
-			error = "Could not complete approval. Check the approved list before you retry.";
+	fail(""Could not complete approval. Check the approved list before you retry."");
 		} finally {
 			saving = false;
 		}
@@ -534,20 +585,20 @@
 		const local = store;
 		if (!local || saving) return;
 		saving = true;
-		error = "";
+	fail("""");
 		try {
 			await local.removeApproval(key);
 			failedRemoval = "";
 		} catch {
 			failedRemoval = key;
-			error = copy.blockedRemoval;
+	fail(copy.blockedRemoval);
 		} finally {
 			saving = false;
 		}
 		try {
 			if (!failedRemoval) setDeviceLabel(key, "");
 		} catch {
-			error = "Device removed, but its local label could not be cleared.";
+	fail(""Device removed, but its local label could not be cleared."");
 		}
 	}
 
@@ -580,12 +631,12 @@
 <section class="grid gap-4" aria-label="Devices">
 	<h2 class="text-lg font-semibold">Devices</h2>
 	<p class="text-sm text-muted-foreground">{copy.intro}</p>
-	{#if error}<Alert tone="danger">{error}</Alert>{/if}
-	{#if status}<p class="text-sm" role="status">{status}</p>{/if}
 	{#if store}
 		{#if settings.roomId}
 			<div class="grid gap-2 border-t border-border pt-4">
-				<h3 class="text-sm font-semibold">{copy.roomHeading}</h3>
+				<h3 class="text-sm font-semibold">
+					{roomName.trim() || copy.roomHeading}
+				</h3>
 				{#if consent}
 					<p class="text-sm">{copy.directBound}</p>
 					<div class="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -604,10 +655,56 @@
 					</div>
 				{/if}
 				<p class="text-sm text-muted-foreground">{copy.codeText}</p>
-				<label class="grid gap-1 text-sm">
-					{copy.roomIdLabel}
-					<input class={field} readonly value={fingerprint(settings.roomId)} />
-				</label>
+				<form
+					class="grid gap-2"
+					onsubmit={(event) => {
+						event.preventDefault();
+						void saveRoomName();
+					}}
+				>
+					<label class="grid gap-1 text-sm">
+						{copy.roomNameLabel}
+						<input
+							class="w-full rounded-md border border-border bg-background p-2"
+							bind:value={roomName}
+							maxlength="80"
+							placeholder={copy.roomNamePlaceholder}
+							autocomplete="off"
+							spellcheck="false"
+						/>
+					</label>
+					<div class="flex flex-wrap items-center gap-2">
+						<Button variant="secondary" type="submit" disabled={saving}
+							>{copy.roomNameSave}</Button
+						>
+					</div>
+				</form>
+				<div class="grid gap-2 border-t border-border pt-4">
+					{#if newChain}
+						<p class="text-sm text-muted-foreground">{copy.newChainText}</p>
+						<div class="flex flex-wrap gap-2">
+							<Button variant="primary" type="button" disabled={saving} onclick={() => void newSyncChain()}
+								>{copy.newChainConfirm}</Button
+							>
+							<Button
+								variant="secondary"
+								type="button"
+								disabled={saving}
+								onclick={() => (newChain = false)}>Cancel</Button
+							>
+						</div>
+					{:else}
+						<Button
+							variant="secondary"
+							type="button"
+							disabled={saving}
+							onclick={() => {
+	fail("""");
+								newChain = true;
+							}}>{copy.newChainButton}</Button
+						>
+					{/if}
+				</div>
 				{#if generated}
 					<label class="grid gap-1 text-sm">
 						{copy.joinLabel}
@@ -648,7 +745,7 @@
 						type="button"
 						disabled={!pairReady || starting || !!pairing || cameraOpen}
 						onclick={() => {
-							error = "";
+	fail("""");
 							cameraOpen = true;
 						}}>{copy.scanButton}</Button
 					>
@@ -693,7 +790,7 @@
 								try {
 									await navigator.clipboard.writeText(link);
 								} catch {
-									error = "Could not copy link. Select and copy it manually.";
+	fail(""Could not copy link. Select and copy it manually."");
 								}
 							}}>Copy link</Button
 						>
