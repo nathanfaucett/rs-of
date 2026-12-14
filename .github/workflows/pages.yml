@@ -106,7 +106,7 @@ jobs:
       - name: Build pages index
         env:
           VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}
-        run: pnpm --filter @ofsdk/ui run build:site
+        run: pnpm --filter @ofsdk/pages build
 
       - name: Build app
         env:

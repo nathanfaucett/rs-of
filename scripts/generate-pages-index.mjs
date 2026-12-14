@@ -3,8 +3,8 @@
 // Each app owns a `pages.json` manifest describing its published name,
 // summary, web build, and downloads. This script copies each web build into
 // the output directory, packages declared download sources into zip files,
-// writes `apps.json`, and copies the design-system index build from
-// `packages/ui/build`. Nothing about the published app list is hard-coded here.
+// writes `apps.json`, and copies the Pages index build from `apps/pages/build`.
+// Nothing about the published app list is hard-coded here.
 //
 // Usage: node scripts/generate-pages-index.mjs [outDir]
 //   outDir defaults to .pages in the repository root.
@@ -38,7 +38,7 @@ for (let index = 0; index < args.length; index += 1) {
   positional.push(args[index]);
 }
 const outDir = path.resolve(root, positional[0] ?? ".pages");
-const uiSite = path.join(root, "packages", "ui", "build");
+const pagesIndex = path.join(root, "apps", "pages", "build");
 
 const appsRoot = path.join(root, "apps");
 const apps = readdirSync(appsRoot, { withFileTypes: true })
@@ -195,8 +195,8 @@ function collect() {
   return { apps: published };
 }
 
-if (!existsSync(uiSite))
-  fail("packages/ui/build does not exist; build @ofsdk/ui before assembling");
+if (!existsSync(pagesIndex))
+  fail("apps/pages/build does not exist; build @ofsdk/pages before assembling");
 
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
@@ -204,7 +204,7 @@ mkdirSync(path.join(outDir, "downloads"), { recursive: true });
 
 const data = collect();
 writeFileSync(path.join(outDir, "apps.json"), `${JSON.stringify(data, null, 2)}\n`);
-cpSync(uiSite, outDir, { recursive: true });
+cpSync(pagesIndex, outDir, { recursive: true });
 writeFileSync(path.join(outDir, ".nojekyll"), "");
 
 console.log(`Pages site generated in ${outDir}`);
