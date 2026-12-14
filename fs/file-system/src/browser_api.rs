@@ -35,6 +35,28 @@ fn js_value(value: &impl Serialize) -> Result<JsValue, JsValue> {
 /// Peer identifier type for the browser surface.
 pub type PeerId = String;
 
+#[wasm_bindgen(typescript_custom_section)]
+const FILE_SYSTEM_TYPES: &str = r#"
+export type Residency = "full" | "passthrough";
+
+export interface FileMeta {
+  file_id: string;
+  revision: string;
+  kind: "File" | "Directory";
+  mode: number;
+}
+
+export interface Entry {
+  path: string;
+  meta: FileMeta;
+}
+
+export interface ScanPage {
+  entries: Entry[];
+  next?: string;
+}
+"#;
+
 /// Public entry for WASM serialization (excludes sync fields).
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WasmEntry {
@@ -103,6 +125,7 @@ impl FileSystemHandle {
         Self::open_root(root, "local".to_owned(), None).await
     }
 
+    #[wasm_bindgen(unchecked_return_type = "Residency")]
     pub async fn residency(&self, path: String) -> Result<String, JsValue> {
         let file_system = self.borrowed()?;
         Ok(match file_system.residency(&path).map_err(error_value)? {
@@ -111,7 +134,11 @@ impl FileSystemHandle {
         })
     }
 
-    pub async fn set_residency(&self, path: String, residency: String) -> Result<(), JsValue> {
+    pub async fn set_residency(
+        &self,
+        path: String,
+        #[wasm_bindgen(unchecked_param_type = "Residency")] residency: String,
+    ) -> Result<(), JsValue> {
         let residency = match residency.as_str() {
             "full" => Residency::Full,
             "passthrough" => Residency::Passthrough,
@@ -124,6 +151,7 @@ impl FileSystemHandle {
             .map_err(error_value)
     }
 
+    #[wasm_bindgen(unchecked_return_type = "Entry")]
     pub async fn entry(&self, path: String) -> Result<JsValue, JsValue> {
         let file_system = self.borrowed()?;
         let entry: Entry<PeerId> = file_system.entry(&path).await.map_err(error_value)?;
@@ -144,6 +172,7 @@ impl FileSystemHandle {
         file_system.read(&path).await.map_err(error_value)
     }
 
+    #[wasm_bindgen(unchecked_return_type = "Entry")]
     pub async fn create_file(&self, path: String) -> Result<JsValue, JsValue> {
         let file_system = self.borrowed()?;
         let entry = file_system.create_file(&path).await.map_err(error_value)?;
@@ -159,6 +188,7 @@ impl FileSystemHandle {
         js_value(&wasm_entry)
     }
 
+    #[wasm_bindgen(unchecked_return_type = "Entry")]
     pub async fn write(&self, path: String, data: Vec<u8>) -> Result<JsValue, JsValue> {
         let file_system = self.borrowed()?;
         let entry = file_system.write(&path, &data).await.map_err(error_value)?;
@@ -214,6 +244,7 @@ impl FileSystemHandle {
         file_system.append(&path, &data).await.map_err(error_value)
     }
 
+    #[wasm_bindgen(unchecked_return_type = "Entry")]
     pub async fn create_dir(&self, path: String) -> Result<JsValue, JsValue> {
         let file_system = self.borrowed()?;
         let entry = file_system.create_dir(&path).await.map_err(error_value)?;
@@ -229,6 +260,7 @@ impl FileSystemHandle {
         js_value(&wasm_entry)
     }
 
+    #[wasm_bindgen(unchecked_return_type = "Entry[]")]
     pub async fn list(&self, path: String) -> Result<JsValue, JsValue> {
         let file_system = self.borrowed()?;
         let entries: Vec<Entry<PeerId>> = file_system.list(&path).await.map_err(error_value)?;
@@ -247,6 +279,7 @@ impl FileSystemHandle {
         js_value(&wasm_entries)
     }
 
+    #[wasm_bindgen(unchecked_return_type = "ScanPage")]
     pub async fn scan(
         &self,
         path: String,

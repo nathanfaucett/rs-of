@@ -5,77 +5,28 @@
  * in the browser, using OPFS for content and IndexedDB for metadata.
  */
 
-import type { FileSystemFrameTransport } from "../pkg/file_system_wasm.js";
+import type {
+  Entry,
+  FileSystemFrameTransport,
+  FileSystemHandle,
+  Residency,
+  ScanPage,
+} from "../pkg/file_system_wasm.js";
 
-export type { FileSystemFrameTransport };
+export type {
+  Entry,
+  FileMeta,
+  FileSystemFrameTransport,
+  Residency,
+  ScanPage,
+} from "../pkg/file_system_wasm.js";
 
-interface WasmModule {
-  default(): Promise<void>;
-  FileSystemHandle: {
-    open(root: string, nodeId: string): Promise<WasmFileSystemHandle>;
-    open_local(root: string): Promise<WasmFileSystemHandle>;
-  };
-}
+let wasmModule: Promise<typeof import("../pkg/file_system_wasm.js")> | undefined;
 
-export type Residency = "full" | "passthrough";
-
-export interface FileMeta {
-  file_id: string;
-  revision: string;
-  kind: "File" | "Directory";
-  mode: number;
-}
-
-export interface Entry {
-  path: string;
-  meta: FileMeta;
-}
-
-export interface ScanPage {
-  entries: Entry[];
-  next?: string;
-}
-
-interface WasmFileSystemHandle {
-  residency(path: string): Promise<Residency>;
-  set_residency(path: string, residency: Residency): Promise<void>;
-  entry(path: string): Promise<Entry>;
-  read(path: string): Promise<Uint8Array>;
-  has_content(path: string): Promise<boolean>;
-  local_content_len(path: string): Promise<bigint>;
-  create_file(path: string): Promise<Entry>;
-  write(path: string, data: Uint8Array): Promise<Entry>;
-  write_at(
-    path: string,
-    expectedRevision: string,
-    offset: bigint,
-    data: Uint8Array
-  ): Promise<number>;
-  truncate(path: string, expectedRevision: string, length: bigint): Promise<string>;
-  append(path: string, data: Uint8Array): Promise<void>;
-  create_dir(path: string): Promise<Entry>;
-  list(path: string): Promise<Entry[]>;
-  scan(path: string, cursor?: string, limit?: number): Promise<ScanPage>;
-  delete(path: string): Promise<void>;
-  rename(from: string, to: string): Promise<void>;
-  revision(path: string): Promise<string>;
-  exchange_metadata(
-    peer: string,
-    frames: FileSystemFrameTransport,
-    initiator: boolean
-  ): Promise<void>;
-  fetch_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
-  fetch_file_from(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
-  serve_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
-  close(): void;
-}
-
-let wasmModule: Promise<WasmModule> | undefined;
-
-async function loadWasm(): Promise<WasmModule> {
+async function loadWasm(): Promise<typeof import("../pkg/file_system_wasm.js")> {
   wasmModule ??= import("../pkg/file_system_wasm.js").then(async (module) => {
     await module.default();
-    return module as unknown as WasmModule;
+    return module;
   });
   return wasmModule;
 }
@@ -89,9 +40,9 @@ const openPromises = new Map<string, Promise<FileSystem>>();
 
 /** High-level file system backed by browser OPFS + IndexedDB. */
 export class FileSystem {
-  private readonly handle: WasmFileSystemHandle;
+  private readonly handle: FileSystemHandle;
   readonly #storageName: string;
-  private constructor(handle: WasmFileSystemHandle, root: string) {
+  private constructor(handle: FileSystemHandle, root: string) {
     this.handle = handle;
     this.#storageName = root;
   }
@@ -210,7 +161,7 @@ export class FileSystem {
   }
 
   async scan(path: string, cursor?: string, limit?: number): Promise<ScanPage> {
-    return this.handle.scan(path, cursor, limit);
+    return this.handle.scan(path, cursor, limit ?? 0);
   }
 
   async delete(path: string): Promise<void> {

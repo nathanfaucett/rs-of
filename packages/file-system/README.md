@@ -8,8 +8,9 @@ for content and IndexedDB for metadata. The WASM module is built from
 
 `FileSystem` opens a named file system and provides file, directory, scan,
 revision, residency, and lifecycle operations. The package also exports the
-`Entry`, `FileMeta`, `Residency`, and `ScanPage` types from
-[`src/index.ts`](src/index.ts).
+`Entry`, `FileMeta`, `Residency`, and `ScanPage` types from the generated
+WASM declarations. If you omit the limit in `scan`, the File System uses its
+default page size of 256 entries.
 
 ## Usage
 
