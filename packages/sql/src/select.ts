@@ -1,14 +1,14 @@
 import { SqlError } from "./error.js";
 import type { Result } from "./result.js";
-import type { DbValue } from "./value.js";
+import type { SqlValue } from "./value.js";
 
 /** Exact projected column names and lossless tagged cells. Missing columns stay absent. */
-export type Row = Readonly<Record<string, DbValue>> & {
-  [k: string]: DbValue | undefined;
+export type Row = Readonly<Record<string, SqlValue>> & {
+  [k: string]: SqlValue | undefined;
 };
 
 /** Internal row builder type for constructing rows with null prototype. */
-type RowBuilder = Record<string, DbValue>;
+type RowBuilder = Record<string, SqlValue>;
 
 /** A synchronous parser; the returned value determines the selected element type. */
 export type RowParser<T> = (

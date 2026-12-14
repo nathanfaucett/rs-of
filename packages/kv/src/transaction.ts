@@ -1,6 +1,6 @@
 import type { Entry } from "./client.js";
 import { KvError, wrapError } from "./error.js";
-import type { DbValue } from "./value.js";
+import type { KvValue } from "./value.js";
 import type { WasmKvTransaction } from "./wasm.js";
 
 /** KV transaction — holds operations until commit or rollback. */
@@ -11,7 +11,7 @@ export class Transaction {
     this.wasm = wasm;
   }
 
-  async get<T extends DbValue = DbValue>(key: string): Promise<T | undefined> {
+  async get<T extends KvValue = KvValue>(key: string): Promise<T | undefined> {
     try {
       const raw = await this.wasm.get(key);
       return (raw === undefined ? undefined : JSON.parse(raw)) as T | undefined;
@@ -20,7 +20,7 @@ export class Transaction {
     }
   }
 
-  async set(key: string, value: DbValue, expiresAt?: number): Promise<void> {
+  async set(key: string, value: KvValue, expiresAt?: number): Promise<void> {
     try {
       const encoded = JSON.stringify(value);
       if (expiresAt === undefined) await this.wasm.set(key, encoded);
