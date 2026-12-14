@@ -149,3 +149,26 @@ test("truncate rejects invalid requests without changing the current revision", 
     bytes: [2, 3],
   });
 });
+
+test("close lets a pending write finish before releasing a root", async ({ page }) => {
+  await page.goto("/packages/file-system/README.md");
+  const result = await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const fs = await FileSystem.openLocal("close-pending");
+    const pending = fs.write("file", Uint8Array.of(42));
+    fs.close();
+    fs.close();
+    const rejected = await fs.read("file").then(
+      () => false,
+      () => true
+    );
+    await pending;
+    const reopened = await FileSystem.openLocal("close-pending");
+    try {
+      return { rejected, bytes: Array.from(await reopened.read("file")) };
+    } finally {
+      reopened.close();
+    }
+  });
+  expect(result).toEqual({ rejected: true, bytes: [42] });
+});

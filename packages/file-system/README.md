@@ -1,5 +1,7 @@
 # @ofsdk/file-system
 
+See the [browser persistence handle conventions](../README.md#browser-persistence-handles).
+
 Private workspace TypeScript wrapper for the browser file system. It uses OPFS
 for content and IndexedDB for metadata. The WASM module is built from
 `fs/file-system-wasm`. This package is not published to npm.

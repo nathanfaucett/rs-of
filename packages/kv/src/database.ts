@@ -6,15 +6,21 @@ import type {
 } from "../pkg/ofdb_kv_wasm.js";
 import { Client } from "./client.js";
 import { KvError, wrapError } from "./error.js";
+import { Handle } from "./handle.js";
 import type { WasmKvDatabase } from "./wasm.js";
 import { loadWasm } from "./wasm.js";
 
 /** Embedded KV database handle. Opens the store and creates query handles. */
 export class Database {
-  private readonly wasm: WasmKvDatabase;
+  private readonly handle: Handle<WasmKvDatabase>;
 
   private constructor(wasm: WasmKvDatabase) {
-    this.wasm = wasm;
+    this.handle = new Handle(wasm);
+  }
+
+  /** Close this handle after pending calls settle. */
+  close(): void {
+    this.handle.close();
   }
 
   /** Open a persistent KV database backed by IndexedDB. */
@@ -30,7 +36,7 @@ export class Database {
 
   /** Create a query handle sharing this database's storage. */
   client(): Client {
-    return new Client(this.wasm.client());
+    return new Client(this.handle.get().client());
   }
 
   /** Exchange KV history with one authorized peer. The caller owns the connection. */
@@ -43,16 +49,16 @@ export class Database {
       if (typeof canSync !== "function") {
         throw new KvError("internal", "canSync callback is required");
       }
-      await this.wasm.synchronize_history(transport, role, canSync);
+      await this.handle.run((wasm) => wasm.synchronize_history(transport, role, canSync));
     } catch (error) {
       throw wrapError(error, KvError);
     }
   }
 
   /** Observe committed changes for caller-owned synchronization. */
-  sync_changes(): KvChangeSubscription {
+  syncChanges(): KvChangeSubscription {
     try {
-      return this.wasm.sync_changes();
+      return this.handle.get().sync_changes();
     } catch (error) {
       throw wrapError(error, KvError);
     }
