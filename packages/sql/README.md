@@ -25,6 +25,7 @@ a build: retain its checksum. No database format migration is provided.
 
 ```ts
 Database.open(name: string): Promise<Database>
+Database.inMemory(): Promise<Database>
 database.client(): Client
 database.isSchemaInitialized(sql: string): Promise<boolean>
 database.withSchemaTransaction<T>(sql: string, action: (transaction: Transaction) => Promise<T>): Promise<T>
@@ -32,18 +33,16 @@ database.close(): void
 
 database.synchronizeHistory(transport: JsSqlSyncTransport, role: SqlHistoryRole | undefined, canApply: () => boolean): Promise<SqlHistoryResult>
 
-client.execute(sql: string, params?: QueryParams): Promise<Result[]>
-client.executeSql(sql: string, params?: QueryParams): Promise<Result[]>
-client.select<T>(sql: string, parser: RowParser<T>, params?: QueryParams): Promise<T[]>
+client.execute<T>(sql: string, parser: RowParser<T>, params?: QueryParams): Promise<T[]>
+client.executeRaw(sql: string, params?: QueryParams): Promise<Result[]>
 client.transaction(): Promise<Transaction>
 client.migrate(migrations: readonly Migration[]): Promise<MigrationResult>
 client.clone(): Client
 client.withDeadline(milliseconds: bigint): Client
 client.close(): void
 
-transaction.execute(sql: string, params?: QueryParams): Promise<Result[]>
-transaction.executeSql(sql: string, params?: QueryParams): Promise<Result[]>
-transaction.select<T>(sql: string, parser: RowParser<T>, params?: QueryParams): Promise<T[]>
+transaction.execute<T>(sql: string, parser: RowParser<T>, params?: QueryParams): Promise<T[]>
+transaction.executeRaw(sql: string, params?: QueryParams): Promise<Result[]>
 transaction.commit(): Promise<void>
 transaction.rollback(): Promise<void>
 transaction.close(): void
@@ -71,7 +70,8 @@ transaction does not overwrite a restore or another local commit.
 for checking a candidate against application rules. It does not write either
 source, bind a Resource, or authorize publication. Close it after inspection.
 
-`executeSql` is an alias. Use `$1` positional or `:name` named parameters.
+Use `executeRaw(sql, params?)` for raw results, SQL batches, and commands that
+do not return rows. Use `$1` positional or `:name` named parameters.
 Deadline milliseconds must be a positive `bigint` within `u64`; `1000n` means one
 second. No default deadline or automatic retry is applied. The wrapper imports
 the generated WASM declarations directly, including `with_deadline(bigint)` and
@@ -80,17 +80,17 @@ the generated WASM declarations directly, including `with_deadline(bigint)` and
 ```ts
 import { Database } from "@ofsdk/sql";
 
-const database = await Database.open("vault");
+const database = await Database.inMemory();
 const client = database.client();
 try {
-  await client.execute(
+  await client.executeRaw(
     "CREATE TABLE entries (id INTEGER PRIMARY KEY, text TEXT)",
   );
-  await client.execute("INSERT INTO entries VALUES ($1, $2)", [
+  await client.executeRaw("INSERT INTO entries VALUES ($1, $2)", [
     { type: "integer", value: "9223372036854775807" },
     { type: "text", value: "YWJj" },
   ]);
-  const results = await client.execute("SELECT id,text FROM entries");
+  const results = await client.executeRaw("SELECT id,text FROM entries");
   // results[0].rows[0] has the same two tagged values, not JS numbers or guessed blobs.
 } finally {
   client.close();
@@ -115,67 +115,51 @@ Opening and synchronizing an existing IndexedDB database does not delete data, c
 
 ## Typed reads
 
-`Client.select(sql, parser, params?)` and `Transaction.select(sql, parser, params?)`
-use their handle's existing `execute` method and return an array inferred
-from the parser return type. Supply a synchronous parser; async parsing is not
-supported. Import `Row`, `RowParser`, and `SelectError` from either `@ofsdk/sql`
+`Client.execute(sql, parser, params?)` and `Transaction.execute(sql, parser, params?)`
+parse a single statement result. Use them with `SELECT` or a write with
+`RETURNING`. The parser must be synchronous. Its return type determines the
+array element type. Import `Row`, `RowParser`, and `ExecuteError` from either `@ofsdk/sql`
 or `@ofsdk/sql/browser`. `Database` has no query methods.
 
 The parser receives all projected columns keyed by their exact, case-sensitive
 result names. Projection order does not change field meaning. Names such as
 `__proto__`, `constructor`, and `prototype` remain own data properties, not
-prototype changes. Names are those returned by raw `execute`; `select` does not
+prototype changes. Names are those returned by `executeRaw`; `execute` does not
 add SQL alias support to the engine. Cells retain their `DbValue` tags. Missing
 columns stay absent; SQL NULL stays `{ type: "null" }`. No values are unwrapped,
 converted, or replaced with defaults.
 
 The parser owns required fields, extra fields, nullability, renaming, conversions,
-and domain checks. For example, an application can check a migration count:
+and domain checks. For example, an application can read a count without
+converting it through a JavaScript number:
 
 ```ts
-import type { Row } from "@ofsdk/sql";
+import { Database } from "@ofsdk/sql";
 
-const counts = await client.select(
-  "SELECT COUNT(*) FROM entries",
-  (row: Row) => {
+const database = await Database.inMemory();
+const client = database.client();
+try {
+  await client.executeRaw("CREATE TABLE entries (id INTEGER PRIMARY KEY)");
+  await client.executeRaw("INSERT INTO entries VALUES (1)");
+  const counts = await client.execute("SELECT COUNT(*) FROM entries", (row) => {
     const cells = Object.values(row);
     if (cells.length !== 1 || cells[0]?.type !== "integer") {
       throw new TypeError("expected one tagged count");
     }
     return { count: BigInt(cells[0].value) };
-  },
-);
-// Inferred: { count: bigint }[]. No conversion through a JS number.
+  });
+  console.log(counts); // [{ count: 1n }]
+} finally {
+  client.close();
+  database.close();
+}
 ```
 
-Use an existing application schema library without an adapter. This Zod example
-validates tagged encrypted records and renames application fields. Zod is supplied
-by the application; this package has no runtime npm dependencies.
-
-```ts
-import { z } from "zod";
-
-const encryptedRecord = z
-  .object({
-    id: z.object({ type: z.literal("uuid"), value: z.string().uuid() }),
-    cipher: z.object({ type: z.literal("blob"), value: z.string() }),
-  })
-  .transform(({ id, cipher }) => ({
-    recordId: id.value,
-    ciphertext: cipher.value,
-  }));
-
-const records = await client.select(
-  "SELECT cipher,id FROM records WHERE id = :id",
-  (row) => encryptedRecord.parse(row),
-  { id: { type: "uuid", value: recordId } },
-);
-// Inferred: { recordId: string; ciphertext: string }[].
-```
-
-Valibot works the same way: pass `(row) => v.parse(yourSchema, row)`. Use a
-synchronous schema. Integers remain i64 decimal strings, floats remain exact bit
-strings, blobs remain base64, and JSON retains nested lossless tags until the
+To use an application schema library, pass a synchronous parser such as
+`(row) => schema.parse(row)` for Zod or `(row) => v.parse(schema, row)` for
+Valibot. The application supplies the library. Integers remain i64 decimal
+strings, floats remain exact bit strings, blobs remain base64, and JSON retains
+nested lossless tags until the
 parser explicitly converts them. Text and UUID stay distinct.
 
 Rows are parsed in result order. Zero rows return `[]` without calling the
@@ -183,7 +167,7 @@ parser, so schema-required fields are **not checked** against column metadata
 for an empty result. The first parser failure rejects the entire call; no partial
 array is returned and no automatic retry occurs.
 
-`SelectError` extends `SqlError` (`kind: "query"`). Its `reason` is:
+`ExecuteError` extends `SqlError` (`kind: "query"`). Its `reason` is:
 
 - `"result-count"`: execution returned zero or multiple statement results.
 - `"duplicate-column"`: exact duplicate column names, even with zero rows.
@@ -195,56 +179,63 @@ messages contain no SQL, column names, or cell contents. **Parser causes can
 contain sensitive data. Do not log them automatically.** Existing execution and
 transport-validation errors are unchanged and occur before application parsing.
 
-Result-count checks and parsing happen **after execution**. `select` is not a
+Result-count checks and parsing happen **after execution**. `execute` is not a
 read-only guard or a pre-execution batch guard. A rejected batch or parser does
-not undo completed writes. Use raw `execute` / `executeSql` for batches and
+not undo completed writes. Use `executeRaw` for batches and
 lossless data transfer. Neither method commits, rolls back, or closes a caller's
 transaction.
 
 ### Typed reads in a transaction
 
-Transactions use the same parser, parameters, tagged cells, and `SelectError`
+Transactions use the same parser, parameters, tagged cells, and `ExecuteError`
 contract as clients. They can read their own pending writes. Each execution uses
 the inherited client deadline and the existing one-operation-at-a-time rule.
 Parsing runs after that Query Operation; it does not extend the execution deadline.
 
 ```ts
-import { SelectError } from "@ofsdk/sql";
-import type { Row } from "@ofsdk/sql";
+import { Database, ExecuteError } from "@ofsdk/sql";
 
-const transaction = await client.transaction();
+const database = await Database.inMemory();
+const client = database.client();
 try {
-  await transaction.execute("INSERT INTO entries VALUES ($1, $2)", [
-    { type: "integer", value: "1" },
-    { type: "text", value: "encrypted-data" },
-  ]);
-  const entries = await transaction.select(
-    "SELECT id,text FROM entries WHERE id = :id",
-    (row: Row) => {
-      if (row["id"]?.type !== "integer" || row["text"]?.type !== "text") {
-        throw new TypeError("invalid entry");
-      }
-      return {
-        recordId: BigInt(row["id"].value),
-        ciphertext: row["text"].value,
-      };
-    },
-    { id: { type: "integer", value: "1" } },
-  );
-  // Inferred: { recordId: bigint; ciphertext: string }[].
-  console.log(entries.length);
-  await transaction.commit();
-} catch (error) {
-  if (error instanceof SelectError) {
-    // Parsing/mapping did not consume the transaction or discard its writes.
-    // This application chooses explicit rollback instead of continuing.
-    await transaction.rollback();
+  await client.executeRaw("CREATE TABLE entries (id INTEGER PRIMARY KEY, text TEXT)");
+  const transaction = await client.transaction();
+  try {
+    await transaction.executeRaw("INSERT INTO entries VALUES ($1, $2)", [
+      { type: "integer", value: "1" },
+      { type: "text", value: "YWJj" },
+    ]);
+    const entries = await transaction.execute(
+      "SELECT id,text FROM entries WHERE id = :id",
+      (row) => {
+        if (row["id"]?.type !== "integer" || row["text"]?.type !== "text") {
+          throw new TypeError("invalid entry");
+        }
+        return {
+          recordId: BigInt(row["id"].value),
+          ciphertext: row["text"].value,
+        };
+      },
+      { id: { type: "integer", value: "1" } },
+    );
+    // Inferred: { recordId: bigint; ciphertext: string }[].
+    console.log(entries.length);
+    await transaction.commit();
+  } catch (error) {
+    if (error instanceof ExecuteError) {
+      // Parsing/mapping did not consume the transaction or discard its writes.
+      // This application chooses explicit rollback instead of continuing.
+      await transaction.rollback();
+    }
+    throw error;
+  } finally {
+    // Also discards pending work if execution failed before commit.
+    // A failed commit has an uncertain outcome; close does not prove rollback.
+    transaction.close();
   }
-  throw error;
 } finally {
-  // Also discards pending work if execution failed before commit.
-  // A failed commit has an uncertain outcome; close does not prove rollback.
-  transaction.close();
+  client.close();
+  database.close();
 }
 ```
 
@@ -253,7 +244,7 @@ statement remain pending. The caller can continue, commit, roll back, or close.
 A result-count failure also leaves the transaction open, but the whole batch has
 already executed. It is not safe to assume no writes occurred or to retry it
 automatically. `commit()` and `rollback()` consume the transaction; later
-`select` calls reject as closed. Closing during execution does not cancel that
+`execute` calls reject as closed. Closing during execution does not cancel that
 execution; it releases the handle after the in-flight call settles.
 
 ## Explicit application migrations
@@ -263,7 +254,9 @@ The Wasm adapter calls the same Rust runner as embedded and remote Rust clients;
 TypeScript has no separate execution or history implementation.
 
 ```ts
-const result = await client.migrate([
+import { Database, MigrationError } from "@ofsdk/sql";
+
+const migrations = [
   {
     version: 1,
     description: "create entries",
@@ -274,10 +267,25 @@ const result = await client.migrate([
     description: "add label",
     sql: "ALTER TABLE entries ADD COLUMN label TEXT DEFAULT 'untitled'",
   },
-]);
-// { currentVersion: 2, appliedVersions: [1, 2] } on a fresh database.
-// An already-current call returns { currentVersion: 2, appliedVersions: [] }.
+];
+
+const database = await Database.inMemory();
+const client = database.client();
+try {
+  const result = await client.migrate(migrations);
+  console.log(result); // { currentVersion: 2, appliedVersions: [1, 2] }
+} catch (error) {
+  if (!(error instanceof MigrationError)) throw error;
+  console.error(error.version, error.phase, error.queryKind, error.outcome);
+  throw error;
+} finally {
+  client.close();
+  database.close();
+}
 ```
+
+An already-current call returns `{ currentVersion: 2, appliedVersions: [] }`
+for this list.
 
 `Migration` has a `version` number (unique `u32`, strictly increasing across the
 list), a nonempty `description` label, and a nonempty `sql`
@@ -310,20 +318,7 @@ Concurrent calls use existing backend transactions. A competing call sees
 completed history or receives a conflict/error; there are no migration locks,
 automatic retries, or SQL replay. IndexedDB rejects stale write revisions.
 `MigrationError.queryKind` preserves the Rust query category. Use its fields,
-not message matching:
-
-```ts
-try {
-  const result = await client.migrate(migrations);
-  console.log(result.currentVersion, result.appliedVersions);
-} catch (error) {
-  if (!(error instanceof MigrationError)) throw error;
-  console.error(error.version, error.phase, error.queryKind, error.outcome);
-  // Let the application decide when to invoke migration again.
-}
-```
-
-Import `MigrationError` from `@ofsdk/sql`. A failure returns no partial result;
+not message matching. A failure returns no partial result;
 earlier versions can still be committed. When the application is ready, call
 `client.migrate(migrations)` again with the full unchanged list. The new decision
 transaction reads committed history and skips completed transformations, even if
