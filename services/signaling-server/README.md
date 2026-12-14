@@ -31,10 +31,10 @@ A Room ID is a discovery address, not authorization. Anyone who knows it can joi
 Use UTF-8 JSON objects in WebSocket text messages. The path `/v1/ws` selects the version; no subprotocol is required. The first text message must be a join:
 
 ```json
-{"type":"join","room":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","metadata":{"label":"Laptop"}}
+{"type":"join","room":"3f1d9c4e-7a2b-4e58-9c11-2d6f0a8b47e5","metadata":{"label":"Laptop"}}
 ```
 
-The Room ID is 64 lowercase hexadecimal characters. Derive it on the client; do not send the phrase. Metadata must be a JSON object and is not a verified identity. A socket joins only one Room. The server sends these presence events:
+The Room ID is either 64 lowercase hexadecimal characters or a one-time pairing UUID. Derive it on the client; do not send the phrase. Metadata must be a JSON object and is not a verified identity. A socket joins only one Room. The server sends these presence events:
 
 | Event | Fields |
 | --- | --- |

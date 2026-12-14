@@ -1,8 +1,10 @@
 import {
   type ApplicationSdk,
   createBrowserApplicationSdk,
+  createRoomPhrase,
   type DirectSyncScope,
   type DirectSyncSession,
+  deriveRoomId,
   getBrowserPeerStore,
   NodeSetupRequiredError,
   type PeerConnection,
@@ -13,6 +15,7 @@ import { env } from "$env/dynamic/public";
 import {
   claimVaultSyncMode,
   readVaultSyncMode,
+  releaseVaultSyncMode,
   type VaultSyncMode,
 } from "$lib/devices/vault-binding";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
@@ -306,6 +309,7 @@ export const application = {
     return direct?.session;
   },
   allowDirect,
+  startNewChain,
   restore,
   async signin() {
     await restore();
@@ -371,6 +375,27 @@ async function detachStorage() {
   } finally {
     if (pendingRelease === previous) pendingRelease = undefined;
   }
+}
+
+/**
+ * Leaves the bound Room and starts a new sync chain. The durable Room claim is released
+ * first, so this vault database binds to the new Room instead of the old one.
+ */
+async function startNewChain(): Promise<string> {
+  await deviceRuntime();
+  // A Room replaces Storage exchange for this profile's data; direct sync is never disabled.
+  await detachStorage();
+  await releaseVaultSyncMode();
+  const store = await deviceRuntime();
+  const phrase = createRoomPhrase();
+  const roomId = await deriveRoomId(phrase);
+  await store.saveSettings({ ...store.settings, roomId });
+  mode = await claimVaultSyncMode({ kind: "direct", roomId });
+  if (mode.kind !== "direct" || mode.roomId !== roomId) {
+    throw new Error("This vault database already uses another sync scope.");
+  }
+  await syncDirectSettings();
+  return phrase;
 }
 
 async function allowDirect(roomId: string) {

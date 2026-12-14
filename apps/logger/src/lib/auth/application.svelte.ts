@@ -1,8 +1,10 @@
 import {
   type ApplicationSdk,
   createBrowserApplicationSdk,
+  createRoomPhrase,
   type DirectSyncScope,
   type DirectSyncSession,
+  deriveRoomId,
   fileSystemPeer,
   getBrowserPeerStore,
   NodeSetupRequiredError,
@@ -16,6 +18,7 @@ import {
   claimLoggerSyncMode,
   type LoggerSyncMode,
   readLoggerSyncMode,
+  releaseLoggerSyncMode,
 } from "$lib/devices/sync-binding";
 import { loggerState } from "$lib/state/logger.svelte";
 import { getAttachmentsFileSystem } from "$lib/store/attachments";
@@ -351,6 +354,7 @@ export const application = {
     return directImageStatus;
   },
   allowDirect,
+  startNewChain,
   restore,
   async signin() {
     await restore();
@@ -400,6 +404,26 @@ async function detachStorage() {
   } catch {
     console.error("Could not detach Logger server synchronization", previous);
   }
+}
+
+/**
+ * Leaves the bound Room and starts a new sync chain. The durable Room claim is released
+ * first, so this installation data binds to the new Room instead of the old one.
+ */
+async function startNewChain(): Promise<string> {
+  await deviceRuntime();
+  await detachStorage();
+  await releaseLoggerSyncMode();
+  const store = await deviceRuntime();
+  const phrase = createRoomPhrase();
+  const roomId = await deriveRoomId(phrase);
+  await store.saveSettings({ ...store.settings, roomId });
+  mode = await claimLoggerSyncMode({ kind: "direct", roomId });
+  if (mode.kind !== "direct" || mode.roomId !== roomId) {
+    throw new Error("This Logger installation already uses another sync scope.");
+  }
+  await syncDirectSettings();
+  return phrase;
 }
 
 async function allowDirect(roomId: string) {

@@ -9,8 +9,8 @@ const key = (page: Page) => page.getByLabel("This device’s public key").inputV
 
 async function settings(page: Page) {
   await page.goto("/settings");
-  await page.getByText("Advanced", { exact: true }).click();
   const input = page.getByLabel("Signaling URL");
+  await expect(input).toBeVisible();
   await expect(input).toHaveValue("wss://unified.localhost:1355/signaling/v1/ws");
   await input.fill(server);
   await page.getByRole("button", { name: "Save signaling URL" }).click();
@@ -21,7 +21,7 @@ async function settings(page: Page) {
 async function start(page: Page) {
   await page.getByRole("button", { name: "Create a new room" }).click();
   // Rewriting the sync scope opens the shared database; a cold browser needs time for it.
-  await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible({
+  await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible({
     timeout: 20_000,
   });
   const code = await page.getByLabel("Sync code").inputValue();
@@ -35,7 +35,7 @@ async function useCode(page: Page, code: string) {
   await page.getByRole("button", { name: "I have a sync code" }).click();
   await page.getByLabel("Sync code").fill(code);
   await page.getByRole("button", { name: "Join this room" }).click();
-  await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible({
+  await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible({
     timeout: 20_000,
   });
 }
@@ -119,6 +119,38 @@ const devices = test.extend<{ first: Page; second: Page }>({
   },
 });
 
+test("Devices shows the signaling URL first and reports invalid URLs in a popup", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  const devices = page.getByRole("region", { name: "Devices" });
+  const input = devices.locator("form").first().getByLabel("Signaling URL");
+  await expect(input).toBeVisible();
+  await expect(devices.getByRole("button", { name: "Create a new room" })).toBeDisabled();
+  await expect(devices.getByRole("button", { name: "I have a sync code" })).toBeDisabled();
+  await input.fill("https://example.com/v1/ws");
+  await devices.getByRole("button", { name: "Save signaling URL" }).click();
+  const message = /Enter a secure signaling URL/;
+  await expect(page.getByRole("alert").filter({ hasText: message })).toBeVisible();
+  await expect(devices.getByText(message)).toHaveCount(0);
+});
+
+test("the sync code survives reload and a new sync chain replaces it", async ({ page }) => {
+  await settings(page);
+  const oldCode = await start(page);
+  await page.reload();
+  await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible();
+  await page.getByRole("button", { name: "Start a new sync chain" }).click();
+  await page.getByRole("button", { name: "Start the new sync chain" }).click();
+  const code = page.getByLabel("Sync code");
+  await expect(code).not.toHaveValue(oldCode);
+  await expect(code).not.toHaveValue("");
+  const newCode = await code.inputValue();
+  await page.reload();
+  await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible();
+  await expect(code).toHaveValue(newCode);
+});
+
 test("two tabs in the same browser profile cannot pair as different devices", async ({ page }) => {
   await settings(page);
   await start(page);
@@ -134,6 +166,26 @@ test("two tabs in the same browser profile cannot pair as different devices", as
   await expect(empty(page)).toBeVisible();
   await expect(empty(otherTab)).toBeVisible();
 });
+
+devices(
+  "an invitation waits until the joining device saves a signaling URL",
+  async ({ first, second }) => {
+    await settings(first);
+    await start(first);
+    const link = await invite(first);
+    expect(new URL(link).hash).toMatch(/^#of-pair-v1=[0-9a-f-]{36}\./);
+    await second.goto(link);
+    await expect(
+      second.getByText("Save the signaling URL used by the inviting device to continue.")
+    ).toBeVisible();
+    await expect(confirm(first)).toBeHidden();
+    await second.getByLabel("Signaling URL").fill(server);
+    await second.getByRole("button", { name: "Save signaling URL" }).click();
+    await expect(confirm(first)).toBeVisible();
+    await confirm(first).click();
+    await expect(second.getByText("Device added on this device")).toBeVisible();
+  }
+);
 
 devices(
   "one invitation needs one local approval and survives reopening",
@@ -174,7 +226,7 @@ devices(
     expect(sent(socketsB)).toEqual(["request", "finish"]);
     // The user-visible outcome: both approved devices exchange vault history by themselves.
     for (const page of [first, second]) {
-      await expect(page.getByText("Direct vault sync complete")).toBeVisible({
+      await expect(page.getByText("Direct sync complete")).toBeVisible({
         timeout: 20_000,
       });
       expect(await page.evaluate(() => Reflect.get(window, "pairingTest").rtc)).toBeGreaterThan(0);
@@ -209,7 +261,7 @@ devices(
     await expect(empty(localTab)).toBeVisible();
     await expect(first.getByText(/Device is blocked here/i)).toBeVisible();
     await first.getByRole("button", { name: "Retry removal" }).click();
-    await expect(first.getByText(/Device is blocked here/i)).toBeHidden();
+    await expect(first.getByRole("button", { name: "Retry removal" })).toBeHidden();
     await localTab.close();
     await first.reload();
     await expect(empty(first)).toBeVisible();
@@ -227,6 +279,12 @@ devices(
     await request(first, second, rejected);
     await reject(first).click();
     await expect(second.getByText("Pairing rejected")).toBeVisible();
+    await first
+      .getByRole("status")
+      .filter({ hasText: "Pairing rejected" })
+      .getByRole("button", { name: "Dismiss notification" })
+      .click();
+    await expect(first.getByText("Pairing rejected")).toBeHidden();
     await expect(empty(first)).toBeVisible();
     await expect(empty(second)).toBeVisible();
 
@@ -446,8 +504,8 @@ devices(
       )
       .toEqual([1, 1]);
     // No sync button: both devices exchange history while they share the Room.
-    await expect(second.getByText("Direct vault sync complete")).toBeVisible({ timeout: 40_000 });
-    await expect(first.getByText("Direct vault sync complete")).toBeVisible();
+    await expect(second.getByText("Direct sync complete")).toBeVisible({ timeout: 40_000 });
+    await expect(first.getByText("Direct sync complete")).toBeVisible();
     await openVault(second, "Direct vault", password);
     await second.getByRole("button", { name: "Original note", exact: true }).click();
     await second.getByRole("button", { name: "Show Notes" }).click();
@@ -477,14 +535,14 @@ devices(
     for (const page of [first, second]) {
       await page.context().setOffline(false);
       await page.goto("/settings");
-      await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
+      await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible();
       // Setup is done: the page shows the code card instead of the setup buttons.
       await expect(page.getByRole("button", { name: "Create a new room" })).toBeHidden();
     }
     await expect(first.getByText("Not seen in Room")).toBeVisible();
     // Reconnecting wakes both sessions; no manual request starts the exchange.
-    await expect(first.getByText("Direct vault sync complete")).toBeVisible({ timeout: 40_000 });
-    await expect(second.getByText("Direct vault sync complete")).toBeVisible();
+    await expect(first.getByText("Direct sync complete")).toBeVisible({ timeout: 40_000 });
+    await expect(second.getByText("Direct sync complete")).toBeVisible();
     for (const page of [first, second]) {
       await openVault(page, "Direct vault", password);
       await expect(
@@ -505,7 +563,7 @@ devices(
     await settings(first);
     await start(first);
     await first.reload();
-    await expect(first.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
+    await expect(first.getByText("Direct sync is bound to this Room.")).toBeVisible();
     await expect(first.getByRole("button", { name: "Create a new room" })).toBeHidden();
     await first.addInitScript(() => {
       const exportKey = SubtleCrypto.prototype.exportKey;
@@ -559,7 +617,7 @@ devices(
     // One click setup reports the provenance limit instead of switching sync on.
     await first.getByRole("button", { name: "Create a new room" }).click();
     await expect(first.getByText(/This vault has unknown sync history/)).toBeVisible();
-    await expect(first.getByRole("button", { name: "Allow direct vault sync" })).toBeVisible();
+    await expect(first.getByRole("button", { name: "Allow direct sync" })).toBeVisible();
     await openVault(first, "Retained vault", "retained vault password");
     await first.goto("/");
     await expect(first.getByRole("link", { name: "Sign in to sync" })).toBeVisible();

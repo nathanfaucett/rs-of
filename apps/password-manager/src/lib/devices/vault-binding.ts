@@ -104,6 +104,18 @@ export async function claimVaultSyncMode(mode: VaultSyncMode): Promise<VaultSync
   return Object.freeze(selected);
 }
 
+/**
+ * Releases the bound Room. Only an explicit new sync chain calls this, because the next
+ * Room binds to this vault database and the old approved devices no longer do.
+ */
+export async function releaseVaultSyncMode(): Promise<void> {
+  const db = await openDatabase();
+  const tx = db.transaction(objectStore, "readwrite");
+  const done = committed(tx);
+  tx.objectStore(objectStore).delete("vaultSyncMode");
+  await done;
+}
+
 /** Saves device settings. A Room that direct vault sync already uses cannot change. */
 export async function saveDeviceSettings(settings: PeerStoreSettings): Promise<void> {
   const bound = await readVaultSyncMode();
