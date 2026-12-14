@@ -160,6 +160,7 @@ impl KvChangeSubscription {
 #[wasm_bindgen]
 impl KvChangeSubscription {
     /// Returns the next committed event currently available, or `null` when none is ready.
+    #[wasm_bindgen(js_name = nextEvent)]
     pub async fn next_event(&mut self) -> Option<JsChangeEvent> {
         if let Ok(mut cached) = self.cached_event.lock()
             && let Some(event) = cached.take()
@@ -176,6 +177,7 @@ impl KvChangeSubscription {
     }
 
     /// Waits for a committed event and caches it for `next_event`.
+    #[wasm_bindgen(js_name = waitForChanges)]
     pub async fn wait_for_changes(&mut self) -> bool {
         match next_change(&mut self.inner).await {
             Some(event) => {

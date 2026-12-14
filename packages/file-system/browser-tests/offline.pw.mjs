@@ -166,3 +166,23 @@ test("file operations expose validation and rejection categories", async ({ page
   });
   expect(kinds).toEqual(["validation", "rejected"]);
 });
+
+test("close lets a pending write finish before releasing a root", async ({ page }) => {
+  await page.goto("/packages/file-system/README.md");
+  const result = await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const fs = await FileSystem.openLocal("close-pending");
+    const pending = fs.write("file", Uint8Array.of(42));
+    fs.close();
+    fs.close();
+    const closedKind = await fs.read("file").catch((error) => error.kind);
+    await pending;
+    const reopened = await FileSystem.openLocal("close-pending");
+    try {
+      return { closedKind, bytes: Array.from(await reopened.read("file")) };
+    } finally {
+      reopened.close();
+    }
+  });
+  expect(result).toEqual({ closedKind: "rejected", bytes: [42] });
+});

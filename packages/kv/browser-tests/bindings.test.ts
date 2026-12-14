@@ -24,53 +24,53 @@ test("generated module exports KV bindings without SQL", async ({ page }, testIn
 
 test("KV committed changes exclude rejected writes", async ({ page }, testInfo) => {
   const result = await page.evaluate(async (entry) => {
-    const wasm = (await import(entry)) as typeof import("../pkg/ofdb_kv_wasm.js");
-    await wasm.default();
-    const database = await wasm.KvDatabase.open("kv-commits");
+    const { Database } = (await import(entry)) as typeof import("../src/index.js");
+    const database = await Database.open("kv-commits");
     const client = database.client();
-    const staleDatabase = await wasm.KvDatabase.open("kv-commits");
+    const staleDatabase = await Database.open("kv-commits");
     const staleClient = staleDatabase.client();
-    const subscription = staleDatabase.sync_changes();
+    const subscription = staleDatabase.syncChanges();
     try {
-      await client.set("flag", JSON.stringify("initial"));
+      await client.set("flag", "initial");
       const staleTransaction = await staleClient.transaction();
-      await staleTransaction.set("flag", JSON.stringify("rejected"));
-      await client.set("flag", JSON.stringify("durable"));
-      let commitRejected = false;
-      try {
-        await staleTransaction.commit();
-      } catch {
-        commitRejected = true;
-      }
-
-      const noRejectedEvent = (await subscription.next_event()) === undefined;
-      await staleClient.set("flag", JSON.stringify("accepted"));
-      const acceptedEvent = await subscription.next_event();
+      await staleTransaction.set("flag", "rejected");
+      await client.set("flag", "durable");
+      const commitRejected = await staleTransaction.commit().then(
+        () => false,
+        () => true
+      );
+      const noRejectedEvent = (await subscription.nextEvent()) === undefined;
+      await staleClient.set("flag", "accepted");
+      const acceptedEvent = await subscription.nextEvent();
       const acceptedValue = await staleClient.get("flag");
-      await staleClient.set("flag", JSON.stringify("latest"));
-      const laterEvent = await subscription.next_event();
+      await staleClient.set("flag", "latest");
+      const laterEvent = await subscription.nextEvent();
       const laterValue = await staleClient.get("flag");
+      const acceptedBytes = Array.from(acceptedEvent?.blob ?? []);
+      const laterBytes = Array.from(laterEvent?.blob ?? []);
+      acceptedEvent?.free();
+      laterEvent?.free();
       return {
         commitRejected,
         noRejectedEvent,
         acceptedValue,
         laterValue,
-        acceptedBytes: Array.from(acceptedEvent?.blob ?? []),
-        laterBytes: Array.from(laterEvent?.blob ?? []),
+        acceptedBytes,
+        laterBytes,
       };
     } finally {
       subscription.free();
-      staleClient.free();
-      client.free();
-      staleDatabase.free();
-      database.free();
+      staleClient.close();
+      client.close();
+      staleDatabase.close();
+      database.close();
     }
-  }, `${testInfo.project.metadata.root}/pkg/ofdb_kv_wasm.js`);
+  }, testInfo.project.metadata.entry as string);
 
   expect(result.noRejectedEvent).toBe(true);
   expect(result.commitRejected).toBe(true);
-  expect(result.acceptedValue).toBe(JSON.stringify("accepted"));
-  expect(result.laterValue).toBe(JSON.stringify("latest"));
+  expect(result.acceptedValue).toBe("accepted");
+  expect(result.laterValue).toBe("latest");
   expect(result.laterBytes).not.toEqual(result.acceptedBytes);
   expect(result.acceptedBytes.length).toBeGreaterThan(0);
   expect(result.laterBytes.length).toBeGreaterThan(0);

@@ -1,5 +1,7 @@
 # @ofsdk/kv
 
+See the [browser persistence handle conventions](../README.md#browser-persistence-handles).
+
 Private workspace TypeScript wrapper for browser key-value storage over
 IndexedDB. The KV-only WASM module is built from `db/kv-wasm`. No SQL artifact is
 required. This package is not published to npm.
@@ -48,8 +50,10 @@ atomically.
 The caller supplies the transport, authorizes the peer, and schedules each session.
 The required synchronous `canSync` callback can stop sends and later applies. Omission rejects before transport use. Use `() => true` only for an explicit liveness-only decision. Close failed or
 cancelled transports to release any pending receive; committed batches are not rolled
-back. `sync_changes()` observes local durable commits, including incoming history.
-It does not notify for remote-only writes or start another session. The Storage SQL
+back. `syncChanges()` observes local durable commits, including incoming history.
+Read each event with `nextEvent()` or wait for one with `waitForChanges()`.
+Free the generated subscription when no subscription call is pending, and free
+each event after reading it. It does not notify for remote-only writes or start another session. The Storage SQL
 WebSocket is not a KV transport.
 
 An approved SDK `PeerConnection` already satisfies `KvSyncTransport`. Map its

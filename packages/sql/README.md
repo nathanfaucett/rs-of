@@ -1,5 +1,7 @@
 # @ofsdk/sql
 
+See the [browser persistence handle conventions](../README.md#browser-persistence-handles).
+
 Local SQL over IndexedDB. The package includes generated JavaScript, declarations,
 WASM, and the IndexedDB adapter. It has no runtime npm dependencies, server,
 identity provider, native module, or Node import. No worker or sync task starts

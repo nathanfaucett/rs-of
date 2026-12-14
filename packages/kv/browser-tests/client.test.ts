@@ -9,7 +9,7 @@ test("clients preserve JSON, deadlines, expiry, scans and explicit transactions"
     const { Database, Error: KvError } = (await import(entry)) as typeof import("../src/index.js");
     const database = await Database.open("client");
     const client = database.client();
-    const clone = client.clone().withDeadline(5_000);
+    const clone = client.clone().withDeadline(5_000n);
     await client.set("settings:a", { list: [null, true, 1.5, "YWJj"] });
     await client.set("settings:expired", "old", Date.now() - 60_000);
     const transaction = await clone.transaction();
@@ -85,3 +85,36 @@ for (const finish of ["commit", "rollback"] as const) {
     );
   });
 }
+
+test("closing KV handles lets pending calls finish and discards staged changes", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/package.json");
+  const entry = testInfo.project.metadata.entry as string;
+  const result = await page.evaluate(async (entry) => {
+    const { Database } = (await import(entry)) as typeof import("../src/index.js");
+    const database = await Database.open("close-handles");
+    const client = database.client();
+    const sibling = client.withDeadline(5_000n);
+    database.close();
+    database.close();
+    const pending = client.set("committed", true);
+    client.close();
+    client.close();
+    const closed = await client.get("committed").then(
+      () => false,
+      () => true
+    );
+    await pending;
+    const tx = await sibling.transaction();
+    const staged = tx.set("uncommitted", true);
+    tx.close();
+    tx.close();
+    await staged;
+    const committed = await sibling.get("committed");
+    const discarded = (await sibling.get("uncommitted")) === undefined;
+    sibling.close();
+    return { closed, committed, discarded };
+  }, entry);
+  expect(result).toEqual({ closed: true, committed: true, discarded: true });
+});
