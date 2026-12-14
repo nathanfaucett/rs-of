@@ -7,6 +7,7 @@
 	import { resolve } from "$app/paths";
 	import { env } from "$env/dynamic/public";
 	import { application } from "$lib/auth/application.svelte";
+	import { notifications } from "$lib/shared/state/notifications.svelte";
 	import { saveDeviceSettings } from "./vault-binding";
 </script>
 
@@ -20,5 +21,6 @@
 	copy={deviceSettingsCopy}
 	saveSettings={saveDeviceSettings}
 	allowSync={(roomId) => application.allowDirect(roomId)}
+	notify={(message, tone) => notifications.add(message, tone)}
 	startNewChain={() => application.startNewChain()}
 />

@@ -24,10 +24,6 @@ export interface DeviceSettingsCopy {
   intro: string;
   /** The Room identity: its name, create or join one with a sync code, or start a new chain. */
   roomHeading: string;
-  roomNameLabel: string;
-  roomNamePlaceholder: string;
-  roomNameSave: string;
-  roomNameSaved: string;
   roomNewText: string;
   roomSwitchText: string;
   createButton: string;
@@ -77,10 +73,6 @@ export const deviceSettingsCopy: DeviceSettingsCopy = {
   intro:
     "Sync your own devices in one private Room. No account and no server sign-in are needed. Direct sync starts on its own when both devices are online in the same Room.",
   roomHeading: "Your room",
-  roomNameLabel: "Room name",
-  roomNamePlaceholder: "Name this Room, for example Home",
-  roomNameSave: "Save Room name",
-  roomNameSaved: "Room name saved",
   roomNewText:
     "Create a new Room for your devices, or join a Room with the 12-word code from one of your devices.",
   roomSwitchText:
@@ -152,7 +144,7 @@ export interface DeviceSettingsProps {
   /** Leaves the bound Room and starts a new sync chain, and returns its 12-word code. */
   startNewChain(): Promise<string>;
   /** Reports a temporary message through the app's top-level popup system. */
-  notify?: (message: string, tone: NotificationTone) => void;
+  notify: (message: string, tone: NotificationTone) => void;
 }
 
 /** Default signaling endpoint for a Unified Node origin. */

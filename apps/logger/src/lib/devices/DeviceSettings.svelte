@@ -7,6 +7,7 @@
 	import { resolve } from "$app/paths";
 	import { env } from "$env/dynamic/public";
 	import { application } from "$lib/auth/application.svelte";
+	import { notifications } from "$lib/state/notifications.svelte";
 	import { saveDeviceSettings } from "./sync-binding";
 
 const imageStatusText: Record<DeviceSyncStatus, string> = {
@@ -31,5 +32,6 @@ const imageStatusText: Record<DeviceSyncStatus, string> = {
 	copy={deviceSettingsCopy}
 	saveSettings={saveDeviceSettings}
 	allowSync={(roomId) => application.allowDirect(roomId)}
+	notify={(message, tone) => notifications.add(message, tone)}
 	startNewChain={() => application.startNewChain()}
 />

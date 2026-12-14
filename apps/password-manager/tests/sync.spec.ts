@@ -478,7 +478,9 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
       (snapshot) => snapshot.secrets.length >= 2,
       "Storage did not expose the uploaded vault"
     );
-    await expect(page.getByRole("status")).toHaveText("Sync status: Synced", { timeout: 30_000 });
+    await expect(page.getByText("Cloud backup: Backed up", { exact: true }).first()).toBeVisible({
+      timeout: 30_000,
+    });
 
     expect(firstUpload.vaults.map((row) => text(row, "name"))).toEqual([vaultName]);
     const privateMarkers = [...markers, masterPassword, loginName, noteName];
@@ -500,7 +502,7 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
       (snapshot) => changedSecretCiphertext(firstUpload, snapshot),
       "The later Password Manager edit did not change remote ciphertext"
     );
-    await expect(page.getByRole("status")).toHaveText("Sync status: Synced");
+    await expect(page.getByText("Cloud backup: Backed up", { exact: true }).first()).toBeVisible();
     expect(onlineEdit.resourceId).toBe(firstUpload.resourceId);
     assertEncryptedSnapshot(onlineEdit, privateMarkers);
 

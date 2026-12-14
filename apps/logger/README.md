@@ -19,7 +19,7 @@ Open **Settings → Devices**. No account or unlocked Log is required. Use the s
 - Sync status is a small icon with a short title, one for records and one for image files.
 - To approve a device on this browser only, open **Add a device with its key**, paste its public key, review the fingerprint, and confirm. Labels and approvals stay local. You can remove an offline device. If a removal cannot be saved, the current tab blocks that key and asks you to retry. Reopen other tabs to pick up saved changes.
 - The device list shows a fingerprint per approved device with its Room presence and connection state. Presence is an unverified hint, not a connection or an approval. Approved devices exchange records and image files on their own; there is no sync button.
-- The signaling URL lives under **Advanced**. It defaults to the Unified server path; set and save the same trusted value on both devices only when you run your own [signaling service](../../services/signaling-server/README.md).
+- Save the same trusted **Signaling URL** at the top of **Devices** on both devices before you set up sync. The suggested URL points to the Unified server. You can also use your own [signaling service](../../services/signaling-server/README.md).
 
 The application SDK peer store keeps a nonextractable Ed25519 device identity in origin-local IndexedDB, and each application keeps its sync code words locally. Clearing browser site data removes the device identity, approvals, and sync code. Pairing does not create a Log, add an Installation Device, or attach a store.
 

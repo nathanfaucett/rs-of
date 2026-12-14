@@ -72,6 +72,8 @@ export type { PageHeaderProps } from "./PageHeader.svelte";
 export { default as PageHeader } from "./PageHeader.svelte";
 export type { SelectProps } from "./Select.svelte";
 export { default as Select } from "./Select.svelte";
+export type { SyncChannelStatus, SyncStatusProps } from "./SyncStatus.svelte";
+export { default as SyncStatus } from "./SyncStatus.svelte";
 export type { TextareaProps } from "./Textarea.svelte";
 export { default as Textarea } from "./Textarea.svelte";
 export { cn } from "./util/cn";

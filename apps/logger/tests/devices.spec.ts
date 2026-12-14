@@ -6,8 +6,8 @@ const confirm = (page: Page) => page.getByRole("button", { name: "Confirm device
 
 async function saveSignalingUrl(page: Page) {
   await page.goto("/settings");
-  await page.getByText("Advanced", { exact: true }).click();
   const input = page.getByLabel("Signaling URL");
+  await expect(input).toBeVisible();
   await expect(input).toHaveValue("wss://unified.localhost:1355/signaling/v1/ws");
   await input.fill(server);
   await page.getByRole("button", { name: "Save signaling URL" }).click();
@@ -93,6 +93,39 @@ const devices = test.extend<{ first: Page; second: Page }>({
       await context.close();
     }
   },
+});
+
+test("Devices shows the signaling URL first and reports invalid URLs in a popup", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  const devices = page.getByRole("region", { name: "Devices" });
+  const input = devices.locator("form").first().getByLabel("Signaling URL");
+  await expect(input).toBeVisible();
+  await expect(devices.getByRole("button", { name: "Create a new room" })).toBeDisabled();
+  await expect(devices.getByRole("button", { name: "I have a sync code" })).toBeDisabled();
+  await input.fill("https://example.com/v1/ws");
+  await devices.getByRole("button", { name: "Save signaling URL" }).click();
+  const message = /Enter a secure signaling URL/;
+  await expect(page.getByRole("alert").filter({ hasText: message })).toBeVisible();
+  await expect(devices.getByText(message)).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Local Data" })).toHaveCount(0);
+});
+
+test("the sync code survives reload and a new sync chain replaces it", async ({ page }) => {
+  await saveSignalingUrl(page);
+  const oldCode = await startSync(page);
+  await page.reload();
+  await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible();
+  await page.getByRole("button", { name: "Start a new sync chain" }).click();
+  await page.getByRole("button", { name: "Start the new sync chain" }).click();
+  const code = page.getByLabel("Sync code");
+  await expect(code).not.toHaveValue(oldCode);
+  await expect(code).not.toHaveValue("");
+  const newCode = await code.inputValue();
+  await page.reload();
+  await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible();
+  await expect(code).toHaveValue(newCode);
 });
 
 test("two tabs in the same browser profile cannot pair as different devices", async ({ page }) => {

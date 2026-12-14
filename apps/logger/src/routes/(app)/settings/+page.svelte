@@ -100,11 +100,5 @@ async function toggleReminders() {
         </div>
       </div>
     </Card>
-
-    <Card title="Local Data" description="Your logs and images are stored in this browser and remain available offline.">
-      <p class="text-sm leading-6 text-muted-foreground">
-        Signing out does not erase local data. Clearing this site’s browser data can remove logs and images, so synchronize important records first.
-      </p>
-    </Card>
   </div>
 </Page>
