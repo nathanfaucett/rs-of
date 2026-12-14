@@ -39,7 +39,7 @@ test("concurrent migration rejects a stale IndexedDB snapshot without partial wr
             typed: true,
             version: error.version,
             phase: error.phase,
-            queryKind: error.queryKind,
+            kind: error.kind,
             outcome: error.outcome,
           };
         }
@@ -75,7 +75,7 @@ test("concurrent migration rejects a stale IndexedDB snapshot without partial wr
     typed: true,
     version: 2,
     phase: "Commit",
-    queryKind: "Storage",
+    kind: "storage",
     outcome: "unknown",
   });
   expect(result.rows[0].rows).toEqual([[{ type: "integer", value: "11" }]]);
@@ -123,7 +123,7 @@ for (const mode of ["throw", "abort"]) {
               typed: true,
               version: error.version,
               phase: error.phase,
-              queryKind: error.queryKind,
+              kind: error.kind,
               outcome: error.outcome,
               message: String(error),
             };
@@ -145,7 +145,7 @@ for (const mode of ["throw", "abort"]) {
       typed: true,
       version: 2,
       phase: "Commit",
-      queryKind: "Storage",
+      kind: "storage",
       outcome: "unknown",
     });
     expect(result.failure?.message).not.toContain("UPDATE");
@@ -200,10 +200,9 @@ for (const stage of ["readonly", "readwrite"]) {
             if (!(error instanceof MigrationError)) throw error;
             return {
               typed: true,
-              kind: error.kind,
               version: error.version,
               phase: error.phase,
-              queryKind: error.queryKind,
+              kind: error.kind,
               outcome: error.outcome,
             };
           }
@@ -234,10 +233,9 @@ for (const stage of ["readonly", "readwrite"]) {
     }, stage);
     expect(result.failure).toEqual({
       typed: true,
-      kind: "timeout",
       version: stage === "readwrite" ? 2 : undefined,
       phase: stage === "readwrite" ? "Commit" : "Begin",
-      queryKind: "Timeout",
+      kind: "timeout",
       outcome: stage === "readwrite" ? "unknown" : undefined,
     });
     expect(result.before[0].rows).toEqual([

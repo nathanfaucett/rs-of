@@ -59,7 +59,7 @@ test("invalid inputs and statement-free tails reject before any migration commit
               typed: true,
               version: error.version,
               phase: error.phase,
-              kind: error.queryKind,
+              kind: error.kind,
               message: [String(error), String(error.cause), JSON.stringify(error)].join(" "),
               outcome: error.outcome,
             };
@@ -80,7 +80,7 @@ test("invalid inputs and statement-free tails reject before any migration commit
     expect(result.failure).toMatchObject({
       typed: true,
       phase: "Plan",
-      kind: "Validation",
+      kind: "validation",
       outcome: undefined,
     });
     expect(result.failure?.message).not.toContain("private-value");
@@ -138,7 +138,7 @@ test("post-execution history failures identify the active version and roll back"
                 typed: true,
                 phase: error.phase,
                 version: error.version,
-                kind: error.queryKind,
+                kind: error.kind,
                 outcome: error.outcome,
                 message: [String(error), String(error.cause), JSON.stringify(error)].join(" "),
               };
@@ -165,7 +165,7 @@ test("post-execution history failures identify the active version and roll back"
       outcome: undefined,
     });
     expect(["Record", "Execute"]).toContain(result.failure.phase);
-    expect(["Validation", "Rejected"]).toContain(result.failure.kind);
+    expect(["validation", "rejected"]).toContain(result.failure.kind);
     expect(result.failure?.message).not.toContain("private-value");
     expect(result.failure?.message).not.toContain("UPDATE");
     expect(result.failure?.message).not.toContain("ALTER");
@@ -213,7 +213,7 @@ test("exact SQL, complete history and metadata are validated without repair", as
           return {
             typed: true,
             phase: error.phase,
-            kind: error.queryKind,
+            kind: error.kind,
             version: error.version,
             message: String(error),
             outcome: error.outcome,
@@ -304,7 +304,7 @@ test("exact SQL, complete history and metadata are validated without repair", as
     expect(result.failure).toMatchObject({
       typed: true,
       phase: "History",
-      kind: "Validation",
+      kind: "validation",
       version: result.version,
       outcome: undefined,
     });

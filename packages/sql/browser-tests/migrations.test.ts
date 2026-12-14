@@ -104,7 +104,7 @@ test("a failed batch rolls back schema, data and history and stops later work", 
               typed: true,
               version: error.version,
               phase: error.phase,
-              queryKind: error.queryKind,
+              kind: error.kind,
               outcome: error.outcome,
               message: String(error),
             };
@@ -129,7 +129,7 @@ test("a failed batch rolls back schema, data and history and stops later work", 
     typed: true,
     version: 2,
     phase: "Execute",
-    queryKind: "Rejected",
+    kind: "rejected",
     outcome: undefined,
   });
   expect(result.failure?.message).not.toContain("private-value");

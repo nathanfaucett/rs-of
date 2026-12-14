@@ -1,4 +1,4 @@
-import { Database, type DbValue, type HistoryRecord } from "@ofsdk/sql";
+import { Database, type HistoryRecord, type SqlValue } from "@ofsdk/sql";
 import * as v from "valibot";
 import { fromBase64, parseAccountKeyEnvelope, validateAccountKeyEnvelope } from "./crypto";
 
@@ -61,7 +61,7 @@ export const vaultHistoryRecords: HistoryRecord[] = [
   },
 ];
 
-export function parseText(row: Record<string, DbValue>, key: string): string {
+export function parseText(row: Record<string, SqlValue>, key: string): string {
   const cell = row[key];
   if (!cell || (cell.type !== "text" && cell.type !== "uuid")) {
     throw new Error(`Expected text/uuid for ${key}, got ${cell?.type}`);
@@ -69,7 +69,7 @@ export function parseText(row: Record<string, DbValue>, key: string): string {
   return cell.value;
 }
 
-export function parseOptionalText(row: Record<string, DbValue>, key: string): string | null {
+export function parseOptionalText(row: Record<string, SqlValue>, key: string): string | null {
   const cell = row[key];
   if (!cell || cell.type === "null") return null;
   if (cell.type !== "text" && cell.type !== "uuid") {
@@ -94,7 +94,7 @@ export const VaultRowSchema = v.strictObject({
 
 export type VaultRow = v.InferOutput<typeof VaultRowSchema>;
 
-export function parseVaultRow(row: Record<string, DbValue>): VaultRow {
+export function parseVaultRow(row: Record<string, SqlValue>): VaultRow {
   return v.parse(VaultRowSchema, {
     id: parseText(row, "id"),
     name: parseText(row, "name"),
@@ -115,21 +115,21 @@ function encryptedRowParsers(timestamp: v.GenericSchema<string>) {
   };
   const itemSchema = v.strictObject({ id: v.string(), ...shared, createdAt: timestamp });
   const lockSettingsSchema = v.strictObject(shared);
-  const readEncrypted = (row: Record<string, DbValue>) => ({
+  const readEncrypted = (row: Record<string, SqlValue>) => ({
     vaultId: parseText(row, "vault_id"),
     ciphertext: parseText(row, "ciphertext"),
     nonce: parseText(row, "nonce"),
     updatedAt: parseText(row, "updated_at"),
   });
   return {
-    parseItemRow(row: Record<string, DbValue>) {
+    parseItemRow(row: Record<string, SqlValue>) {
       return v.parse(itemSchema, {
         id: parseText(row, "id"),
         ...readEncrypted(row),
         createdAt: parseText(row, "created_at"),
       });
     },
-    parseLockSettingsRow(row: Record<string, DbValue>) {
+    parseLockSettingsRow(row: Record<string, SqlValue>) {
       return v.parse(lockSettingsSchema, readEncrypted(row));
     },
   };

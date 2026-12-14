@@ -17,6 +17,10 @@ export class LoopbackTransport {
     return [a, b];
   }
 
+  canApply(): boolean {
+    return !this.closed;
+  }
+
   async send(frame: Uint8Array): Promise<void> {
     if (this.closed) throw new Error("transport closed");
     const target = this.peer;

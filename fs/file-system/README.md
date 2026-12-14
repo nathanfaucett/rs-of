@@ -6,6 +6,18 @@ The crate owns stable file identities, content revisions, deletion tombstones, a
 
 Use the crate's Rustdoc and public integration tests as the API reference. `packages/file-system` contains the browser wrapper.
 
+## Quickstart
+
+Run the [local example](examples/local.rs) from the repository root.
+It opens a temporary native File System, sets Full Residency to permit writes,
+creates a directory and file, writes and reads content, then drops the handle.
+
+```bash
+cargo run -p file-system --example local
+```
+
+## Synchronization and development
+
 `file_sessions` and `exchange_ordered_metadata` require an explicit `OperationControl`; there is no default operation policy. In-memory transport is shared test support, not a production export. Browser synchronization uses ordered-frame methods and a required `canApply` callback.
 
 ```bash

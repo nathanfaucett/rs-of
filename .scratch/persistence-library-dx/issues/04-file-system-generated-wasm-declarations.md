@@ -6,6 +6,12 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [ ] The hand-written WASM module/handle interfaces are deleted; the wrapper imports generated declarations.
 - [ ] Any signature mismatches revealed by the generated types are resolved at the binding or wrapper, with public behavior documented.
 - [ ] File System package type check, lint, and Chromium browser tests pass.
+
+## Comments
+
+Generated types were checked by the File System build and type check; the Chromium suite passed.

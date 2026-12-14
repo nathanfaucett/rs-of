@@ -1,12 +1,7 @@
-import {
-  JsSqlSyncTransport,
-  type Client as SqlClient,
-  Database as SqlDatabase,
-  SqlHistoryRole,
-} from "@ofsdk/sql";
+import { type Client as SqlClient, Database as SqlDatabase } from "@ofsdk/sql";
 import { LoopbackTransport } from "./transport.js";
 
-// Helper to convert a string to DbValue (text type)
+// Helper to convert a string to SqlValue (text type)
 function textValue(value: string): { type: "text"; value: string } {
   return { type: "text", value };
 }
@@ -248,8 +243,8 @@ export class SqlPeerNetwork {
 
     try {
       await Promise.all([
-        a.db.synchronizeHistory(new JsSqlSyncTransport(tA), SqlHistoryRole.Initiator, () => true),
-        b.db.synchronizeHistory(new JsSqlSyncTransport(tB), SqlHistoryRole.Responder, () => true),
+        a.db.synchronizeHistory(tA, "initiator"),
+        b.db.synchronizeHistory(tB, "responder"),
       ]);
       const now = new Date().toLocaleTimeString();
       a.lastSync = `Synced at ${now}`;

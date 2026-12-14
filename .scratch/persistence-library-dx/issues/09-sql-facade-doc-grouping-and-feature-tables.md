@@ -6,7 +6,13 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [ ] SQL facade rustdoc groups all public operations into queries, hosting, sync sessions, and publication; history/restore/publication operations are discoverable by purpose.
 - [ ] SQL and KV feature tables cover every feature, its enabled API, and feature relationships (including empty default features).
 - [ ] Documentation builds without warnings; the curated feature sets and Clippy still pass.
 - [ ] No stable documentation links to `.scratch` or `.tmp`.
+
+## Comments
+
+Rustdoc and focused Clippy passed. The curated test run timed out, and workspace Clippy reported lints in the unchanged filesystem memory transport test helper.

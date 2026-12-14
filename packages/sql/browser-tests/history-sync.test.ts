@@ -9,7 +9,7 @@ test("public history v7 synchronizes both IndexedDB peers without duplicating ro
   page,
 }) => {
   const result = await page.evaluate(async () => {
-    const { Database, JsSqlSyncTransport, SqlHistoryRole } = window.sql;
+    const { Database } = window.sql;
 
     function transportPair() {
       interface TransportEndpoint {
@@ -29,6 +29,7 @@ test("public history v7 synchronizes both IndexedDB peers without duplicating ro
       first.peer = second;
       second.peer = first;
       return endpoints.map((endpoint) => ({
+        canApply: () => !endpoint.closed,
         send(data: Uint8Array) {
           const peer = endpoint.peer;
           if (!peer) return Promise.reject(new Error("transport peer is not connected"));
@@ -76,16 +77,8 @@ test("public history v7 synchronizes both IndexedDB peers without duplicating ro
     const sync = async () => {
       const [aTransport, bTransport] = transportPair();
       await Promise.all([
-        a.synchronizeHistory(
-          new JsSqlSyncTransport(aTransport),
-          SqlHistoryRole.Initiator,
-          () => true
-        ),
-        b.synchronizeHistory(
-          new JsSqlSyncTransport(bTransport),
-          SqlHistoryRole.Responder,
-          () => true
-        ),
+        a.synchronizeHistory(aTransport, "initiator"),
+        b.synchronizeHistory(bTransport, "responder"),
       ]);
     };
 
@@ -105,28 +98,30 @@ test("public history v7 synchronizes both IndexedDB peers without duplicating ro
       for (const boundary of ["done", "commit"]) {
         const cancelled = new AbortController();
         const [pull, serve] = transportPair();
-        const serving = b
-          .synchronizeHistory(new JsSqlSyncTransport(serve), SqlHistoryRole.Responder, () => true)
-          .catch(() => {});
+        const serving = b.synchronizeHistory(serve, "responder").catch(() => {});
         let error: string | undefined;
         try {
+          let receivedDone = false;
           await a.synchronizeHistory(
-            new JsSqlSyncTransport({
+            {
               ...pull,
+              canApply() {
+                if (cancelled.signal.aborted) return false;
+                // Admit preparation of the first batch, but forbid its commit.
+                if (boundary === "commit" && receivedDone) cancelled.abort();
+                return true;
+              },
               async receive() {
                 const bytes = await pull.receive();
                 // Return the already-received SQL v7 Done even though the fence closed.
-                if (boundary === "done" && bytes.length === 1 && bytes[0] === 8) cancelled.abort();
+                if (bytes.length === 1 && bytes[0] === 8) {
+                  receivedDone = true;
+                  if (boundary === "done") cancelled.abort();
+                }
                 return bytes;
               },
-            }),
-            SqlHistoryRole.Initiator,
-            () => {
-              if (cancelled.signal.aborted) return false;
-              // Admit preparation of the first batch, but forbid its commit.
-              if (boundary === "commit") cancelled.abort();
-              return true;
-            }
+            },
+            "initiator"
           );
         } catch (cause) {
           error = String(cause);
@@ -226,7 +221,7 @@ test("restore refuses retained history from another IndexedDB handle during exch
   page,
 }) => {
   const result = await page.evaluate(async () => {
-    const { Database, JsSqlSyncTransport, SqlHistoryRole } = window.sql;
+    const { Database } = window.sql;
     const source = await Database.open("restore-source");
     const destination = await Database.open("restore-destination");
     const otherHandle = await Database.open("restore-destination");
@@ -244,6 +239,7 @@ test("restore refuses retained history from another IndexedDB handle during exch
         } else queued.push(data);
       };
       return {
+        canApply: () => true,
         async send(bytes: Uint8Array) {
           port.postMessage(bytes);
         },
@@ -264,7 +260,7 @@ test("restore refuses retained history from another IndexedDB handle during exch
       await sourceClient.executeRaw("CREATE TABLE remote_items (id INTEGER PRIMARY KEY)");
       const [restored] = await Promise.allSettled([
         destination.restoreHistory(
-          new JsSqlSyncTransport({
+          {
             ...pull,
             async send(bytes: Uint8Array) {
               if (first) {
@@ -277,16 +273,11 @@ test("restore refuses retained history from another IndexedDB handle during exch
               }
               await pull.send(bytes);
             },
-          }),
+          },
           new AbortController().signal,
-          Uint8Array.of(1),
-          () => true
+          Uint8Array.of(1)
         ),
-        source.synchronizeHistory(
-          new JsSqlSyncTransport(serve),
-          SqlHistoryRole.Responder,
-          () => true
-        ),
+        source.synchronizeHistory(serve, "responder"),
       ]);
       const tables = await writer.execute("SELECT name FROM tables", (row) => row.name);
       const localRows = await writer.execute("SELECT id, name FROM local_items", (row) => ({

@@ -15,18 +15,29 @@ export interface SqlSyncTransport {
 #[wasm_bindgen]
 pub struct JsSqlHistoryTransportError {
     message: String,
+    kind: &'static str,
 }
 
 #[wasm_bindgen]
 impl JsSqlHistoryTransportError {
     #[wasm_bindgen(constructor)]
     pub fn new(message: String) -> Self {
-        Self { message }
+        Self::classified("transport", message)
     }
 
     #[wasm_bindgen(getter)]
     pub fn message(&self) -> String {
         self.message.clone()
+    }
+}
+
+impl JsSqlHistoryTransportError {
+    pub fn classified(kind: &'static str, message: String) -> Self {
+        Self { message, kind }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        self.kind
     }
 }
 

@@ -2,11 +2,11 @@ use core::{future::ready, time::Duration};
 
 use futures_util::{FutureExt, StreamExt};
 use ofdb_btree::ChangeEvent;
-use ofdb_kv::{Database, SyncConfig, SyncRole, SyncTransport};
+use ofdb_kv::{Database, SyncConfig, SyncError, SyncRole, SyncTransport};
 use ofdb_sync::ChangeSubscription;
 use wasm_bindgen::prelude::*;
 
-use crate::frame::{check_active, receive_bytes, send_bytes};
+use crate::frame::{FrameError, check_active, receive_bytes, send_bytes};
 
 #[wasm_bindgen(typescript_custom_section)]
 const KV_TRANSPORT: &str = r#"
@@ -29,30 +29,32 @@ pub enum KvSyncRole {
     Responder,
 }
 
-fn require_active(can_sync: &js_sys::Function) -> Result<(), String> {
-    check_active(can_sync)
+fn require_active(can_apply: &js_sys::Function) -> Result<(), String> {
+    check_active(can_apply)
         .then_some(())
         .ok_or_else(|| "KV synchronization cancelled".into())
 }
 
 struct Channel<'a> {
     transport: &'a KvSyncTransport,
-    can_sync: &'a js_sys::Function,
+    can_apply: &'a js_sys::Function,
     max_bytes: usize,
 }
 
 impl SyncTransport for Channel<'_> {
-    type Error = String;
+    type Error = FrameError;
 
     async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
-        require_active(self.can_sync)?;
-        send_bytes(self.transport.as_ref(), &frame).await
+        require_active(self.can_apply)?;
+        send_bytes(self.transport.as_ref(), &frame)
+            .await
+            .map_err(Into::into)
     }
 
     async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
-        require_active(self.can_sync)?;
+        require_active(self.can_apply)?;
         let frame = receive_bytes(self.transport.as_ref(), "KV", self.max_bytes).await?;
-        require_active(self.can_sync)?;
+        require_active(self.can_apply)?;
         Ok(frame)
     }
 }
@@ -61,12 +63,12 @@ pub async fn exchange_history(
     database: &Database,
     transport: &KvSyncTransport,
     role: KvSyncRole,
-    can_sync: &js_sys::Function,
-) -> Result<(), JsError> {
+    can_apply: &js_sys::Function,
+) -> Result<(), JsValue> {
     let config = SyncConfig::default();
     let mut channel = Channel {
         transport,
-        can_sync,
+        can_apply,
         max_bytes: config.max_frame_bytes,
     };
     let role = match role {
@@ -75,22 +77,38 @@ pub async fn exchange_history(
     };
     database
         .exchange_history(&mut channel, role, config, || {
-            ready(require_active(can_sync))
+            ready(require_active(can_apply))
         })
         .await
-        .map_err(|error| JsError::new(&error.to_string()))
+        .map_err(|error| {
+            let kind = match &error {
+                SyncError::PreApply(_) => "rejected",
+                SyncError::Transport(error) => error.kind,
+                SyncError::Codec(_) | SyncError::InvalidFrame | SyncError::UnexpectedMessage => {
+                    "protocol"
+                }
+                SyncError::FrameTooLarge => "limit-exceeded",
+                SyncError::UnsupportedVersion(_) => "unsupported",
+                SyncError::Storage(_) => "storage",
+            };
+            crate::error::js_error(kind, &error.to_string())
+        })
 }
 
-async fn next_change(subscription: &mut ChangeSubscription) -> Option<ChangeEvent> {
+async fn next_change(
+    subscription: &mut ChangeSubscription,
+    active: &js_sys::Function,
+) -> Option<ChangeEvent> {
     let mut stream = subscription.events();
     let next = stream.next();
     futures_util::pin_mut!(next);
-    loop {
+    while check_active(active) {
         match next.as_mut().now_or_never() {
             Some(event) => return event,
             None => platform::sleep(Duration::ZERO).await,
         }
     }
+    None
 }
 
 /// A committed change event with its incremental Automerge blob.
@@ -148,6 +166,7 @@ impl KvChangeSubscription {
 #[wasm_bindgen]
 impl KvChangeSubscription {
     /// Returns the next committed event currently available, or `null` when none is ready.
+    #[wasm_bindgen(js_name = nextEvent)]
     pub async fn next_event(&mut self) -> Option<JsChangeEvent> {
         if let Ok(mut cached) = self.cached_event.lock()
             && let Some(event) = cached.take()
@@ -164,8 +183,19 @@ impl KvChangeSubscription {
     }
 
     /// Waits for a committed event and caches it for `next_event`.
-    pub async fn wait_for_changes(&mut self) -> bool {
-        match next_change(&mut self.inner).await {
+    #[wasm_bindgen(js_name = waitForChanges)]
+    pub async fn wait_for_changes(&mut self, active: js_sys::Function) -> bool {
+        if !check_active(&active) {
+            return false;
+        }
+        if self
+            .cached_event
+            .lock()
+            .is_ok_and(|cached| cached.is_some())
+        {
+            return true;
+        }
+        match next_change(&mut self.inner, &active).await {
             Some(event) => {
                 if let Ok(mut cached) = self.cached_event.lock() {
                     *cached = Some(JsChangeEvent::from(event));

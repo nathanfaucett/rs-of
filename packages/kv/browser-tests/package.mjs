@@ -37,13 +37,15 @@ for (const [name, entry] of [
 await writeFile(
   `${consumer}/check.ts`,
   `
-import { Database, KvSyncRole, type KvSyncTransport } from "@ofsdk/kv";
-import { Database as BrowserDatabase } from "@ofsdk/kv/browser";
-declare const transport: KvSyncTransport;
+import { Database, type KvValue, type SyncRole, type SyncTransport } from "@ofsdk/kv";
+import { Database as BrowserDatabase, type KvValue as BrowserKvValue } from "@ofsdk/kv/browser";
+declare const transport: SyncTransport;
+const role: SyncRole = "initiator";
+const value: KvValue & BrowserKvValue = { values: [1, true, null] };
 for (const Entry of [Database, BrowserDatabase]) {
   const database = await Entry.open("consumer");
-  await database.client().set("key", { values: [1, true, null] });
-  await database.synchronizeHistory(transport, KvSyncRole.Initiator);
+  await database.client().set("key", value);
+  await database.synchronizeHistory(transport, role);
 }
 `
 );

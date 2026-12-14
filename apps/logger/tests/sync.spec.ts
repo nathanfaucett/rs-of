@@ -463,7 +463,8 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     await page.waitForLoadState("networkidle").catch(() => {});
     return (
       (await page
-        .getByText(/^Sync status:/)
+        .getByRole("status")
+        .filter({ hasText: /^Sync status:/ })
         .first()
         .textContent()
         .catch(() => "unavailable")) ?? "unavailable"
@@ -485,7 +486,9 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
         entryTexts(snapshot).some((values) => values.includes(markers[0])),
       "Storage did not expose the uploaded Logger database"
     );
-    await expect(page.getByText(/^Sync status: Synced$/)).toBeVisible({ timeout: 30_000 });
+    await expect(
+      page.getByRole("status").filter({ hasText: /^Sync status:\s*Synced$/ })
+    ).toBeVisible({ timeout: 30_000 });
     expect(text(firstUpload.logs[0] ?? {}, "name")).toBe("Diary");
 
     const firstPersistence = await persistenceFiles(dataRoot);
@@ -517,10 +520,13 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     await page.goto(`${loggerOrigin}/settings`);
     await page.waitForLoadState("networkidle");
     try {
-      await expect(page.getByText(/^Sync status: Synced$/)).toBeVisible({ timeout: 60_000 });
+      await expect(
+        page.getByRole("status").filter({ hasText: /^Sync status:\s*Synced$/ })
+      ).toBeVisible({ timeout: 60_000 });
     } catch (cause) {
       const status = await page
-        .getByText(/^Sync status:/)
+        .getByRole("status")
+        .filter({ hasText: /^Sync status:/ })
         .first()
         .textContent()
         .catch(() => "unavailable");
@@ -721,7 +727,9 @@ test("Logger restores a photo after the source browser closes and merges offline
     await signInFromLogger(page, adminName, adminPassword);
     await expect.poll(() => identity.subjectToken).toBeTruthy();
     const client = storageClient(page.context(), identity);
-    await expect(page.getByText("Image sync: Synced", { exact: true })).toBeVisible({
+    await expect(
+      page.getByRole("status").filter({ hasText: /^Image sync:\s*Synced$/ })
+    ).toBeVisible({
       timeout: 60_000,
     });
     await waitForRemote(
@@ -800,7 +808,9 @@ test("Logger restores a photo after the source browser closes and merges offline
     for (const [index, profile] of [photoProfile, other].entries()) {
       await profile.context.setOffline(false);
       await profile.page.goto(`${loggerOrigin}/settings`);
-      await expect(profile.page.getByText("Image sync: Synced", { exact: true })).toBeVisible({
+      await expect(
+        profile.page.getByRole("status").filter({ hasText: /^Image sync:\s*Synced$/ })
+      ).toBeVisible({
         timeout: 60_000,
       });
       await waitForRemote(
@@ -1177,7 +1187,9 @@ test("Logger synchronizes number units and choice history with independent offli
       "Storage did not expose the configured number and choice Entries"
     );
     expect(uploaded.fields.some((field) => text(field, "label") === "Mood")).toBe(true);
-    await expect(page.getByText(/^Sync status: Synced$/)).toBeVisible({ timeout: 120_000 });
+    await expect(
+      page.getByRole("status").filter({ hasText: /^Sync status:\s*Synced$/ })
+    ).toBeVisible({ timeout: 120_000 });
 
     const restored = await createSignedInProfile(
       browser,

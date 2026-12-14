@@ -6,8 +6,14 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [ ] A per-environment File System operation matrix is documented, with reasons for each native-only operation.
 - [ ] Browser truncate and local content length are exposed where OPFS permits, or explicitly documented as unsupported with the environment reason.
 - [ ] New browser tests cover the added operations through the public wrapper, including stale-revision and wrong-kind failure behavior.
 - [ ] Existing File System Chromium tests (local mutations, offline reopen, sync digest behavior) still pass.
 - [ ] Qualification recorded: browser coverage remains Chromium-only; the matrix extends no support claims.
+
+## Comments
+
+File System Chromium passed (9 tests after integration of sync interop). Browser coverage is Chromium-only.

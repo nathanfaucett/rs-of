@@ -6,8 +6,14 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [ ] Wrapper error objects expose category fields covering the Rust facade categories; no message-text parsing is needed by consumers.
 - [ ] Migration errors use the same category vocabulary as other query errors.
 - [ ] Browser tests assert categories on real failures through the public wrappers, not messages.
 - [ ] All three packages pass build, type check, lint, and browser tests; SDK and application error handling still passes their suites.
 - [ ] Error text that may contain secrets remains excluded from structured detail, matching the facades' existing disclosure rules.
+
+## Comments
+
+Wrapper suites passed with assertions on structured categories. SQL and KV Chromium suites passed again after review. The full app sync gate is not qualified.

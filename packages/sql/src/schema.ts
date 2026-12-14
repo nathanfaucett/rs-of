@@ -1,7 +1,7 @@
 import type { Client } from "./client.js";
-import type { DbValue } from "./value.js";
+import type { SqlValue } from "./value.js";
 
-async function catalogRows(client: Client, sql: string): Promise<DbValue[][]> {
+async function catalogRows(client: Client, sql: string): Promise<SqlValue[][]> {
   for (const result of await client.executeRaw(sql)) return result.rows;
   return [];
 }
@@ -20,7 +20,7 @@ async function schemaCatalog(client: Client) {
     client,
     "SELECT DISTINCT index_id, position, column FROM index_fields ORDER BY index_id, position"
   );
-  const indexGroups = new Map<string, DbValue[][]>();
+  const indexGroups = new Map<string, SqlValue[][]>();
   for (const row of indexFields) {
     const key = JSON.stringify(row[0]);
     const group = indexGroups.get(key) ?? [];

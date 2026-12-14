@@ -208,6 +208,7 @@ test("transaction execute preserves busy, closed, consumed and in-flight close b
             () => false,
             (error) =>
               error instanceof SqlError &&
+              error.kind === "rejected" &&
               !(error instanceof ExecuteError) &&
               /busy/.test(error.message)
           )
@@ -223,6 +224,7 @@ test("transaction execute preserves busy, closed, consumed and in-flight close b
         } catch (error) {
           errors.push(
             error instanceof SqlError &&
+              error.kind === "rejected" &&
               !(error instanceof ExecuteError) &&
               /closed/.test(error.message)
           );
@@ -233,7 +235,9 @@ test("transaction execute preserves busy, closed, consumed and in-flight close b
       try {
         await tx.execute("SELECT id FROM items", parse);
       } catch (error) {
-        errors.push(error instanceof SqlError && /closed/.test(error.message));
+        errors.push(
+          error instanceof SqlError && error.kind === "rejected" && /closed/.test(error.message)
+        );
       }
       return {
         rows,

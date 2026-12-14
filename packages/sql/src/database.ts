@@ -1,6 +1,6 @@
 import {
   JsSqlSyncTransport,
-  SqlHistoryResult,
+  type SqlHistoryResult,
   SqlHistoryRole,
   type SqlReplicaPeer,
 } from "../pkg/ofdb_sql_wasm.js";
@@ -13,6 +13,7 @@ import {
 import { SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
 import { matchesSchema } from "./schema.js";
+import type { SyncRole, SyncTransport } from "./sync.js";
 import type { Transaction } from "./transaction.js";
 import type { WasmSqlDatabase } from "./wasm.js";
 import { loadWasm } from "./wasm.js";
@@ -106,7 +107,10 @@ export class Database {
   async isSchemaInitialized(sql: string): Promise<boolean> {
     if (await this.initialRestoreIsEligible()) return false;
     if (!(await this.matchesSchema(sql))) {
-      throw new SqlError("query", "Database has retained history with an unsupported schema.");
+      throw new SqlError(
+        "unsupported",
+        "Database has retained history with an unsupported schema."
+      );
     }
     return true;
   }
@@ -217,16 +221,16 @@ export class Database {
    * and its commit. A commit already issued to IndexedDB can finish.
    */
   async synchronizeHistory(
-    transport: JsSqlSyncTransport,
-    role: SqlHistoryRole = SqlHistoryRole.Initiator,
-    canApply: () => boolean
+    transport: SyncTransport,
+    role: SyncRole = "initiator"
   ): Promise<SqlHistoryResult> {
-    try {
-      const activity = requireActivity(canApply);
-      return await this.handle.run((wasm) => wasm.synchronize_history(transport, role, activity));
-    } catch (error) {
-      throw wrapError(error, SqlError);
+    if (role !== "initiator" && role !== "responder") {
+      throw new SqlError("rejected", "Invalid sync role");
     }
+    const wasmRole = role === "initiator" ? SqlHistoryRole.Initiator : SqlHistoryRole.Responder;
+    return this.withSyncTransport(transport, (wasm, frames, canApply) =>
+      wasm.synchronize_history(frames, wasmRole, canApply)
+    );
   }
 
   /** Reconcile two snapshots in a disposable in-memory database. Does not write either source. */
@@ -323,16 +327,35 @@ export class Database {
 
   /** Receive into a transient stage and publish only into a pristine database. */
   async restoreHistory(
-    transport: JsSqlSyncTransport,
+    transport: SyncTransport,
     signal: AbortSignal,
-    tag: Uint8Array,
-    canApply: () => boolean
+    tag: Uint8Array
   ): Promise<void> {
+    return this.withSyncTransport(transport, (wasm, frames, canApply) =>
+      wasm.restore_history(frames, signal, tag, canApply)
+    );
+  }
+
+  private async withSyncTransport<T>(
+    transport: SyncTransport,
+    operation: (
+      wasm: WasmSqlDatabase,
+      frames: JsSqlSyncTransport,
+      canApply: () => boolean
+    ) => Promise<T>
+  ): Promise<T> {
     try {
-      const activity = requireActivity(canApply);
-      return await this.handle.run((wasm) =>
-        wasm.restore_history(transport, signal, tag, activity)
-      );
+      requireActivity(transport.canApply);
+      const canApply = () => transport.canApply();
+      if (canApply() !== true) throw new SqlError("rejected", "local history apply cancelled");
+      return await this.handle.run(async (wasm) => {
+        const frames = new JsSqlSyncTransport(transport);
+        try {
+          return await operation(wasm, frames, canApply);
+        } finally {
+          frames.free();
+        }
+      });
     } catch (error) {
       throw wrapError(error, SqlError);
     }
@@ -350,5 +373,3 @@ function historyPolicy(records: readonly HistoryRecord[]): string {
     ])
   );
 }
-
-export { JsSqlSyncTransport, SqlHistoryResult, SqlHistoryRole };

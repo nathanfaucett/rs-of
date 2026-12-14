@@ -1,4 +1,4 @@
-import { Database, type DbValue, type HistoryRecord, type Row } from "@ofsdk/sql";
+import { Database, type HistoryRecord, type Row, type SqlValue } from "@ofsdk/sql";
 import { type Attachment, attachmentsDir, validateAttachment } from "$lib/domain/attachment";
 import { type Entry, isValidOccurredAt } from "$lib/domain/entry";
 import { type Field, fieldKinds, validateFieldDefinition } from "$lib/domain/fields";
@@ -116,7 +116,7 @@ function parseJson(text: string, what: string): unknown {
   }
 }
 
-function cellOf(row: Row, key: string): DbValue | undefined {
+function cellOf(row: Row, key: string): SqlValue | undefined {
   return row[key];
 }
 
@@ -214,7 +214,7 @@ export function decodeAttachment(row: Row): Attachment {
   };
 }
 
-function cellType(cell: DbValue | undefined): string {
+function cellType(cell: SqlValue | undefined): string {
   return cell === undefined ? "missing" : cell.type;
 }
 

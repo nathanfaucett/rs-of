@@ -6,8 +6,14 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [ ] The level map names each level's responsibilities and caller-owned concerns, including remote-wakeup and subscription limits.
 - [ ] One recipe shows the same exchange at Rust facade, TypeScript wrapper, and SDK level using the unified interop.
 - [ ] The application bootstrap recipe documents schema initialization, validation, commit subscription, and sync attachment without introducing a new abstraction.
 - [ ] Recipes match the current public API and the reference applications' actual behavior; current-behavior and target-design statements stay separate.
 - [ ] No stable documentation links to `.scratch` or `.tmp`.
+
+## Comments
+
+Local links and anchors passed. The recipes were checked against current APIs, but not run as standalone examples.

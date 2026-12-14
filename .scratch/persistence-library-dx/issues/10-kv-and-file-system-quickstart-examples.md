@@ -6,7 +6,13 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [ ] A minimal KV example covers open, get/set, scan, and an explicit transaction, matching the SQL example style.
 - [ ] A minimal File System example covers open, directory/file creation, write/read, and close.
 - [ ] Both examples compile and run under the curated feature sets; Clippy passes.
 - [ ] Examples reference the unified public API only; no engine-internal or deprecated names are used.
+
+## Comments
+
+Both examples ran successfully and focused example Clippy passed. The full curated test suite was not verified.

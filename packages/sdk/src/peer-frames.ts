@@ -1,13 +1,12 @@
+import type { SyncRole, SyncTransport } from "@ofsdk/file-system";
+
 /** One ordered frame per owner send. Chunk size stays below the WebRTC minimum message limit. */
 const CHUNK = 16_384 - 4;
 const MAX_FRAME = 1_048_576;
 const MAX_QUEUE = 2 * MAX_FRAME;
-export interface PeerConnection {
-  readonly role: "initiator" | "responder";
+export interface PeerConnection extends SyncTransport {
+  readonly role: SyncRole;
   readonly closed: AbortSignal;
-  canApply(): boolean;
-  send(frame: Uint8Array): Promise<void>;
-  receive(): Promise<Uint8Array>;
   close(): void;
 }
 export function frameConnection(

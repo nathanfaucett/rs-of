@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod error;
+
 #[cfg(feature = "sync")]
 mod frame;
 mod sql;

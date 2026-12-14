@@ -40,11 +40,13 @@ fn parse_plan(text: &str) -> Result<Vec<Migration>, MigrationError> {
 }
 
 fn to_js(error: MigrationError) -> JsValue {
-    let value: JsValue = js_sys::Error::new(&error.to_string()).into();
+    let value = crate::error::js_error(
+        crate::error::query_kind(error.source.kind),
+        &error.to_string(),
+    );
     let details = json!({
         "version": error.version,
         "phase": format!("{:?}", error.phase),
-        "queryKind": format!("{:?}", error.source.kind),
         "outcome": if error.commit_outcome_unknown() { Some("unknown") } else { None },
     });
     let _ = js_sys::Reflect::set(

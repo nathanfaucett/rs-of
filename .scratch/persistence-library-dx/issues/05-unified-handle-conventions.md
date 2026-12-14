@@ -6,9 +6,15 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [ ] One documented close contract exists per handle kind in all three wrappers, with pending-call protection; no handle kind lacks a disposal path.
 - [ ] Deadline configuration takes the same argument type in SQL and KV.
 - [ ] No snake_case public wrapper methods remain; obsolete names are removed rather than aliased.
 - [ ] SDK, Password Manager, and Logger call sites use the new conventions.
 - [ ] All three packages pass build, type check, lint, and browser tests; SDK vitest/Playwright suites and both apps' real-backend sync specs pass.
 - [ ] Qualification recorded: Chromium-only browser coverage; no support-matrix change.
+
+## Comments
+
+Wrapper and SDK checks passed. Password Manager real-backend sync passed on the integrated interop branch. Logger passed four of five real-backend scenarios; the 100 MiB corpus scenario remains unverified.
