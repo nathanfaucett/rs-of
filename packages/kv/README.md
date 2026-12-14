@@ -36,7 +36,8 @@ await transaction.commit();
 
 `KvValue` is plain JSON, not a tagged SQL cell. `set` accepts an optional expiry timestamp in
 Unix epoch milliseconds. After `commit()` or `rollback()`, all operations on that
-transaction reject with a `KvError`.
+transaction fail with `kind: "rejected"`. An overlapping transaction operation
+also fails with `kind: "rejected"`.
 
 ## Browser synchronization
 
@@ -52,8 +53,9 @@ The required synchronous `transport.canApply()` guard can stop sends and later a
 cancelled transports to release any pending receive; committed batches are not rolled
 back. `syncChanges()` observes local durable commits, including incoming history.
 Read each event with `nextEvent()` or wait for one with `waitForChanges()`.
-Free the generated subscription when no subscription call is pending, and free
-each event after reading it. It does not notify for remote-only writes or start another session. The Storage SQL
+Call `close()` to release the subscription. A pending `waitForChanges()` returns
+`false` when closed. Free each event after reading it. The subscription does not
+notify for remote-only writes or start another session. The Storage SQL
 WebSocket is not a KV transport.
 
 An approved SDK `PeerConnection` already satisfies `SyncTransport`. Pass it as
@@ -87,5 +89,6 @@ type-checks both entry points against the installed declarations.
 
 ## Error handling
 
-Use the error `kind` field to distinguish failures such as `validation`,
+Import `Error` from `@ofsdk/kv` (alias it as `KvError` to avoid shadowing the
+global `Error`). Use the error `kind` field to distinguish failures such as `validation`,
 `rejected`, `unsupported`, `limit-exceeded`, and `storage`. Do not parse messages.

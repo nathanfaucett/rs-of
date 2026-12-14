@@ -78,8 +78,8 @@ test("history rejects an oversized or non-byte receive without exposing payloads
   page,
 }) => {
   const result = await page.evaluate(async () => {
-    const { Database } = window.sql;
-    const errors: string[] = [];
+    const { Database, SqlError } = window.sql;
+    const errors = [];
     for (const received of [new Uint8Array(1024 * 1024 + 1).fill(65), { payload: "not bytes" }]) {
       const database = await Database.open("oversized-history-frame");
       try {
@@ -90,9 +90,11 @@ test("history rejects an oversized or non-byte receive without exposing payloads
             receive: async () => received,
           },
         ]);
-        errors.push("unexpected success");
+        errors.push(null);
       } catch (error) {
-        errors.push(error.message);
+        errors.push(
+          error instanceof SqlError ? { kind: error.kind, message: error.message } : null
+        );
       } finally {
         database.close();
       }
@@ -101,8 +103,14 @@ test("history rejects an oversized or non-byte receive without exposing payloads
   });
 
   expect(result).toEqual([
-    "transport error: received SQL history frame exceeds 1048576 bytes",
-    "transport error: received SQL history frame must be a Uint8Array",
+    {
+      kind: "limit-exceeded",
+      message: "transport error: received SQL history frame exceeds 1048576 bytes",
+    },
+    {
+      kind: "protocol",
+      message: "transport error: received SQL history frame must be a Uint8Array",
+    },
   ]);
 });
 

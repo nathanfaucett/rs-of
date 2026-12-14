@@ -118,11 +118,15 @@ impl SyncTransport for Channel {
         let value = JsFuture::from(promise)
             .await
             .map_err(|cause| self.transport_error(cause))?;
-        let bytes: Uint8Array = value
-            .dyn_into()
-            .map_err(|_| JsSqlHistoryTransportError::new("Expected a SQL history frame".into()))?;
+        let bytes: Uint8Array = value.dyn_into().map_err(|_| {
+            JsSqlHistoryTransportError::classified(
+                "protocol",
+                "Expected a SQL history frame".into(),
+            )
+        })?;
         if bytes.length() as usize > MAX_MESSAGE_BYTES {
-            return Err(JsSqlHistoryTransportError::new(
+            return Err(JsSqlHistoryTransportError::classified(
+                "limit-exceeded",
                 "SQL history frame exceeds its limit".into(),
             ));
         }
@@ -221,7 +225,10 @@ async fn exchange(
             .failure
             .take()
             .or_else(|| (!failure.is_undefined()).then_some(failure))
-            .unwrap_or_else(|| crate::sql_history::history_error(error)));
+            .unwrap_or_else(|| {
+                let error = crate::sql_history::JsSqlHistoryError::from(error);
+                crate::error::js_error(&error.kind(), &error.message())
+            }));
     }
     let receipt = JsFuture::from(channel.session.receipt()?).await?;
     check(peer).map_err(session_ended)?;

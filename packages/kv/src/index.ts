@@ -1,10 +1,8 @@
+export type { JsChangeEvent } from "../pkg/ofdb_kv_wasm.js";
+export type { KvChangeSubscription } from "./change-subscription.js";
 export type { Entry } from "./client.js";
 export { Client } from "./client.js";
-export {
-  Database,
-  type JsChangeEvent,
-  type KvChangeSubscription,
-} from "./database.js";
+export { Database } from "./database.js";
 export type { DbErrorKind } from "./error.js";
 export { DbError, KvError as Error } from "./error.js";
 export type { SyncRole, SyncTransport } from "./sync.js";

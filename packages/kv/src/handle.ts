@@ -22,7 +22,7 @@ export class Handle<T extends { free(): void }> {
   async run<R>(operation: (value: T) => Promise<R>, exclusive = false): Promise<R> {
     const value = this.get();
     if (exclusive && this.pending !== 0) {
-      throw new KvError("rejected", "transaction is busy");
+      throw new KvError("rejected", "KV handle is busy");
     }
     this.pending++;
     try {

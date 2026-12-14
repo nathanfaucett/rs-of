@@ -32,10 +32,11 @@ let result = database
     .await?;
 ```
 
-**TypeScript wrapper.** Pass the same kind of byte-frame channel as a `SyncTransport`: `send`, `receive`, and a synchronous `canApply` admission check. Bound frames and queues before buffering. Use `"responder"` on the other end. Close the caller-owned channel when the round ends.
+**TypeScript wrapper.** Pass the same kind of byte-frame channel as a `SyncTransport`: `send`, `receive`, and a synchronous `canApply` admission check. Bound frames and queues before buffering. Use `"responder"` on the other end. Free the returned `SqlHistoryResult` after use. Close the caller-owned channel when the round ends.
 
 ```ts
 const result = await database.synchronizeHistory(transport, "initiator");
+result.free();
 ```
 
 **SDK direct transport.** Let the SDK supply that transport and its admission guard. Register `acceptPeerTransport(options)` on the responder before the initiator calls `openPeerTransport(options)`. Each side supplies its local identity and approvals, the expected remote peer, and the same scope. After the connection opens, use its negotiated role. This still runs the wrapper's history exchange, not a Storage session.
@@ -45,7 +46,8 @@ import { openPeerTransport } from "@ofsdk/sdk";
 
 const connection = await openPeerTransport(options);
 try {
-  await database.synchronizeHistory(connection, connection.role);
+  const result = await database.synchronizeHistory(connection, connection.role);
+  result.free();
 } finally {
   connection.close();
 }

@@ -110,16 +110,17 @@ test("cancellation prevents transport use and oversized frames are rejected", as
 }, testInfo) => {
   const entry = testInfo.project.metadata.entry as string;
   const result = await page.evaluate(async (entry) => {
-    const { Database } = (await import(entry)) as typeof import("../src/index.js");
+    const { Database, Error: KvError } = (await import(entry)) as typeof import("../src/index.js");
     const database = await Database.open("checked");
     let calls = 0;
+    let frame: unknown = new Uint8Array(8 * 1024 * 1024 + 1);
     const transport = {
       async send() {
         calls++;
       },
       async receive() {
         calls++;
-        return new Uint8Array(8 * 1024 * 1024 + 1);
+        return frame;
       },
     };
     async function failure(canApply?: () => boolean) {
@@ -128,16 +129,19 @@ test("cancellation prevents transport use and oversized frames are rejected", as
           { ...transport, canApply },
           "responder",
         ]);
-        return "unexpected success";
+        return { message: "unexpected success", kind: null };
       } catch (error) {
-        return String(error);
+        return { message: String(error), kind: error instanceof KvError ? error.kind : null };
       }
     }
     const omitted = await failure();
     const cancelled = await failure(() => false);
     const callsWhileCancelled = calls;
     const oversized = await failure(() => true);
+    frame = new Uint16Array(1);
+    const malformed = await failure(() => true);
     return {
+      malformed,
       omitted,
       cancelled,
       callsWhileCancelled,
@@ -145,9 +149,11 @@ test("cancellation prevents transport use and oversized frames are rejected", as
       rows: await database.client().scanAll(),
     };
   }, entry);
-  expect(result.omitted).toContain("canApply callback is required");
-  expect(result.cancelled).toContain("KV synchronization cancelled");
+  expect(result.omitted.message).toContain("canApply callback is required");
+  expect(result.cancelled.message).toContain("KV synchronization cancelled");
   expect(result.callsWhileCancelled).toBe(0);
-  expect(result.oversized).toContain("KV history frame exceeds");
+  expect(result.oversized.message).toContain("KV history frame exceeds");
+  expect(result.oversized.kind).toBe("limit-exceeded");
+  expect(result.malformed.kind).toBe("protocol");
   expect(result.rows).toEqual([]);
 });

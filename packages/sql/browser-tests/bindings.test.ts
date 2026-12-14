@@ -216,7 +216,7 @@ test("handles close deterministically, retain independent clients, and discard p
 
 test("invalid values and deadlines are rejected without a partial write", async ({ page }) => {
   const result = await page.evaluate(async () => {
-    const { Database } = window.sql;
+    const { Database, SqlError } = window.sql;
     const db = await Database.open("invalid");
     const client = db.client();
     await client.executeRaw("CREATE TABLE items (id INTEGER PRIMARY KEY)");
@@ -257,8 +257,8 @@ test("invalid values and deadlines are rejected without a partial write", async 
     for (const value of [1, 0n, -1n, 18446744073709551616n]) {
       try {
         client.withDeadline(value);
-      } catch {
-        deadlines++;
+      } catch (error) {
+        if (error instanceof SqlError && error.kind === "validation") deadlines++;
       }
     }
     const rows = await client.executeRaw("SELECT id FROM items");

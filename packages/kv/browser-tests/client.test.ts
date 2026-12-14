@@ -118,3 +118,37 @@ test("closing KV handles lets pending calls finish and discards staged changes",
   }, entry);
   expect(result).toEqual({ closed: true, committed: true, discarded: true });
 });
+
+test("KV wrapper classifies invalid deadlines and busy or consumed transactions", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/package.json");
+  const result = await page.evaluate(async (entry) => {
+    const { Database, Error: KvError } = (await import(entry)) as typeof import("../src/index.js");
+    const db = await Database.open("error-kinds");
+    const client = db.client();
+    const tx = await client.transaction();
+    async function kind(operation: () => unknown) {
+      try {
+        await operation();
+        return null;
+      } catch (error) {
+        return error instanceof KvError ? error.kind : String(error);
+      }
+    }
+    try {
+      const deadline = await kind(() => client.withDeadline(0n));
+      const pending = tx.set("flag", true);
+      const busy = await kind(() => tx.commit());
+      await pending;
+      await tx.commit();
+      const consumed = await kind(() => tx.get("flag"));
+      return { deadline, busy, consumed };
+    } finally {
+      tx.close();
+      client.close();
+      db.close();
+    }
+  }, testInfo.project.metadata.entry as string);
+  expect(result).toEqual({ deadline: "validation", busy: "rejected", consumed: "rejected" });
+});

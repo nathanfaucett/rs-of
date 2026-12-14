@@ -59,7 +59,7 @@ test("KV committed changes exclude rejected writes", async ({ page }, testInfo) 
         laterBytes,
       };
     } finally {
-      subscription.free();
+      subscription.close();
       staleClient.close();
       client.close();
       staleDatabase.close();
@@ -74,4 +74,49 @@ test("KV committed changes exclude rejected writes", async ({ page }, testInfo) 
   expect(result.laterBytes).not.toEqual(result.acceptedBytes);
   expect(result.acceptedBytes.length).toBeGreaterThan(0);
   expect(result.laterBytes.length).toBeGreaterThan(0);
+});
+
+test("closing an idle subscription settles its wait without a commit", async ({
+  page,
+}, testInfo) => {
+  const result = await page.evaluate(async (entry) => {
+    const { Database, Error: KvError } = (await import(entry)) as typeof import("../src/index.js");
+    const db = await Database.open("idle-subscription");
+    const client = db.client();
+    const subscription = db.syncChanges();
+    try {
+      const wait = subscription.waitForChanges();
+      const busy = await subscription
+        .nextEvent()
+        .catch((error) => (error instanceof KvError ? error.kind : String(error)));
+      subscription.close();
+      subscription.close();
+      const cancelled = await wait;
+      const closed = await subscription
+        .nextEvent()
+        .catch((error) => (error instanceof KvError ? error.kind : String(error)));
+      const next = db.syncChanges();
+      try {
+        const wake = next.waitForChanges();
+        await client.set("flag", true);
+        const woke = await wake;
+        const event = await next.nextEvent();
+        const gotEvent = event !== undefined;
+        event?.free();
+        return { busy, cancelled, closed, woke, gotEvent };
+      } finally {
+        next.close();
+      }
+    } finally {
+      client.close();
+      db.close();
+    }
+  }, testInfo.project.metadata.entry as string);
+  expect(result).toEqual({
+    busy: "rejected",
+    cancelled: false,
+    closed: "rejected",
+    woke: true,
+    gotEvent: true,
+  });
 });

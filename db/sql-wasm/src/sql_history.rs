@@ -15,7 +15,7 @@ impl SyncTransport for JsSqlSyncTransport {
     async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
         receive_bytes(self.js_value(), "SQL", MAX_MESSAGE_BYTES)
             .await
-            .map_err(JsSqlHistoryTransportError::new)
+            .map_err(|error| JsSqlHistoryTransportError::classified(error.kind, error.to_string()))
     }
 }
 
@@ -94,7 +94,11 @@ impl JsSqlHistoryError {
 
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
-        history_kind(&self.inner).into()
+        match &self.inner {
+            SyncError::Transport(error) => error.kind(),
+            error => history_kind(error),
+        }
+        .into()
     }
 
     #[wasm_bindgen(getter)]

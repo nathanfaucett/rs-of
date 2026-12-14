@@ -1,4 +1,5 @@
-import { type JsChangeEvent, type KvChangeSubscription, KvSyncRole } from "../pkg/ofdb_kv_wasm.js";
+import { KvSyncRole } from "../pkg/ofdb_kv_wasm.js";
+import { KvChangeSubscription } from "./change-subscription.js";
 import { Client } from "./client.js";
 import { KvError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
@@ -56,11 +57,9 @@ export class Database {
   /** Observe committed changes for caller-owned synchronization. */
   syncChanges(): KvChangeSubscription {
     try {
-      return this.handle.get().sync_changes();
+      return new KvChangeSubscription(this.handle.get().sync_changes());
     } catch (error) {
       throw wrapError(error, KvError);
     }
   }
 }
-
-export type { JsChangeEvent, KvChangeSubscription };
