@@ -5,6 +5,9 @@
  * the same pending attachments; the store writes their bytes to the File System
  * only when the Entry is saved.
  */
+import Camera from "@lucide/svelte/icons/camera";
+import ImagePlus from "@lucide/svelte/icons/image-plus";
+import Trash2 from "@lucide/svelte/icons/trash-2";
 import { Button, Input } from "@ofsdk/ui";
 import type { Attachment, Field } from "$lib/domain";
 import { maxAttachmentsPerField, maxImageBytes } from "$lib/domain";
@@ -117,11 +120,11 @@ function setCaption(id: string, caption: string) {
     {disabled}
   />
   <div class="flex flex-wrap items-center gap-2">
-    <Button variant="secondary" size="sm" type="button" {disabled} onclick={() => cameraInput?.click()}>
-      Take photo
+    <Button variant="secondary" size="icon" type="button" title="Take photo" aria-label="Take photo" {disabled} onclick={() => cameraInput?.click()}>
+      <Camera class="size-4" aria-hidden="true" />
     </Button>
-    <Button variant="secondary" size="sm" type="button" {disabled} onclick={() => fileInput?.click()}>
-      Add image
+    <Button variant="secondary" size="icon" type="button" title="Add image" aria-label="Add image" {disabled} onclick={() => fileInput?.click()}>
+      <ImagePlus class="size-4" aria-hidden="true" />
     </Button>
     <span class="text-xs text-muted-foreground">
       {attachmentIds.length} of {config.maxCount} image{config.maxCount === 1 ? "" : "s"} · at most {maxAttachmentsPerField} per Entry, {maxImageBytes / (1024 * 1024)} MiB each
@@ -160,8 +163,8 @@ function setCaption(id: string, caption: string) {
               {attachment.mediaType} · {(attachment.sizeBytes / 1024).toFixed(0)} KiB · {attachment.width}×{attachment.height}
             </p>
           </div>
-          <Button variant="ghost" size="sm" type="button" {disabled} onclick={() => remove(id)} aria-label="Remove image">
-            Remove
+          <Button variant="ghost" size="icon" class="self-start" type="button" title="Remove image" aria-label="Remove image" {disabled} onclick={() => remove(id)}>
+            <Trash2 class="size-4" aria-hidden="true" />
           </Button>
         </li>
       {/if}

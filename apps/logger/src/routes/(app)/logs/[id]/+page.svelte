@@ -1,8 +1,13 @@
 <script lang="ts">
 import CalendarPlus from "@lucide/svelte/icons/calendar-plus";
+import Check from "@lucide/svelte/icons/check";
 import ChevronRight from "@lucide/svelte/icons/chevron-right";
+import MessageSquare from "@lucide/svelte/icons/message-square";
+import Pencil from "@lucide/svelte/icons/pencil";
 import Plus from "@lucide/svelte/icons/plus";
 import Settings from "@lucide/svelte/icons/settings";
+import Trash2 from "@lucide/svelte/icons/trash-2";
+import X from "@lucide/svelte/icons/x";
 import { Alert, Button, buttonVariants, Card, FormField, Input, Page, PageHeader, Select, Textarea } from "@ofsdk/ui";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
@@ -58,6 +63,12 @@ function onGroupingChange(event: Event) {
 let confirmingDelete = $state<string | undefined>(undefined);
 let confirmingSummaryDelete = $state<string | undefined>(undefined);
 let actionError = $state("");
+/** Item ids whose long text is open; a grouped item keeps its text behind one note icon. */
+let openText = $state<string[]>([]);
+
+function toggleText(id: string) {
+  openText = openText.includes(id) ? openText.filter((entry) => entry !== id) : [...openText, id];
+}
 
 async function deleteEntry(entryId: string) {
   if (!controller) return;
@@ -131,6 +142,18 @@ const effectiveGrouping = $derived(
 );
 /** Day grouping presents one card per day; other groupings keep a card per Entry. */
 const dayGrouped = $derived(effectiveGrouping === "day");
+/** Every grouping keeps a card per Entry; only "No grouping" lists one chronological list. */
+const grouped = $derived(effectiveGrouping !== "none");
+const fields = $derived(controller?.fields ?? []);
+
+/** Free text is the only value a grouped item collapses; images and choices stay visible. */
+function isTextValue(value: EntryValue | undefined): boolean {
+  return value?.kind === "shortText" || value?.kind === "multilineText";
+}
+
+function hasTextField(entry: Entry): boolean {
+  return fields.some((field) => isTextValue(entry.values[field.id]));
+}
 
 function renderValue(field: FieldDef | undefined, value: EntryValue | undefined): string {
   if (!value) return "";
@@ -207,9 +230,8 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
             </Select>
           {/snippet}
         </FormField>
-        <Button variant="secondary" size="md" type="button" disabled={showSummaryForm} onclick={() => openSummaryForm()}>
+        <Button variant="secondary" size="icon" type="button" disabled={showSummaryForm} aria-label="Add Summary" title="Add Summary" onclick={() => openSummaryForm()}>
           <Plus class="size-4" aria-hidden="true" />
-          Add Summary
         </Button>
       </div>
 
@@ -237,36 +259,70 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
         <Card title="New Summary" description="Add a note to this point in your history.">{@render summaryForm()}</Card>
       {/if}
 
-      {#snippet entryBody(entry: Entry)}
+      {#snippet notesToggle(id: string, disabled = false)}
+        {@const textOpen = openText.includes(id)}
+        <Button
+          variant="ghost"
+          size="icon"
+          type="button"
+          {disabled}
+          aria-label={textOpen ? "Hide notes" : "Show notes"}
+          title={textOpen ? "Hide notes" : "Show notes"}
+          aria-expanded={textOpen}
+          onclick={() => toggleText(id)}
+        >
+          <MessageSquare class="size-4" aria-hidden="true" />
+        </Button>
+      {/snippet}
+
+      {#snippet entryBody(entry: Entry, compact: boolean)}
+        {@const textOpen = openText.includes(entry.id)}
+        {@const hasText = hasTextField(entry)}
         <div class="flex flex-col gap-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <time class="text-xs font-medium text-muted-foreground" datetime={entry.occurredAt}>{formatInstant(log.timeZone, entry.occurredAt)}</time>
             <div class="flex flex-wrap items-center gap-1">
+              {#if compact && hasText}
+                {@render notesToggle(entry.id)}
+              {/if}
               {#if confirmingDelete === entry.id}
                 <span class="mr-1 text-xs text-muted-foreground">Delete this entry?</span>
-                <Button variant="danger" size="sm" type="button" onclick={() => void deleteEntry(entry.id)}>Confirm Delete</Button>
-                <Button variant="ghost" size="sm" type="button" onclick={() => { confirmingDelete = undefined; }}>Cancel</Button>
+                <Button variant="danger" size="icon" type="button" aria-label="Confirm Delete" title="Confirm Delete" onclick={() => void deleteEntry(entry.id)}>
+                  <Check class="size-4" aria-hidden="true" />
+                </Button>
+                <Button variant="ghost" size="icon" type="button" aria-label="Cancel" title="Cancel" onclick={() => { confirmingDelete = undefined; }}>
+                  <X class="size-4" aria-hidden="true" />
+                </Button>
               {:else}
-                <a class={buttonVariants({ variant: "ghost", size: "sm" })} href={resolve(`/logs/${log.id}/entries/${entry.id}/edit`)}>Edit</a>
-                <Button variant="ghost" size="sm" class="text-destructive" type="button" onclick={() => { confirmingDelete = entry.id; confirmingSummaryDelete = undefined; }}>Delete</Button>
+                <a
+                  class={buttonVariants({ variant: "ghost", size: "icon" })}
+                  href={resolve(`/logs/${log.id}/entries/${entry.id}/edit`)}
+                  aria-label="Edit"
+                  title="Edit"
+                >
+                  <Pencil class="size-4" aria-hidden="true" />
+                </a>
+                <Button variant="ghost" size="icon" class="text-destructive" type="button" aria-label="Delete" title="Delete" onclick={() => { confirmingDelete = entry.id; confirmingSummaryDelete = undefined; }}>
+                  <Trash2 class="size-4" aria-hidden="true" />
+                </Button>
               {/if}
             </div>
           </div>
           <dl class="flex flex-col gap-4">
-            {#each controller?.fields ?? [] as field (field.id)}
+            {#each fields as field (field.id)}
               {@const value = entry.values[field.id]}
-              {#if value !== undefined}
+              {#if value !== undefined && (!compact || !isTextValue(value) || textOpen)}
                 <div>
                   <dt class="text-xs font-medium text-muted-foreground">{field.label}{field.archived ? " (archived)" : ""}</dt>
                   <dd class="mt-1">
                     {#if value.kind === "image"}
-                      <ul class="flex flex-wrap gap-3">
+                      <ul class="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
                         {#each value.attachmentIds as attachmentId (attachmentId)}
                           {@const attachment = controller?.attachmentsById.get(attachmentId)}
                           {#if attachment}
                             <li>
-                              <AttachmentImage {attachment} {readAttachment} />
-                              {#if attachment.caption}<p class="mt-1 text-xs text-muted-foreground">{attachment.caption}</p>{/if}
+                              <AttachmentImage {attachment} {readAttachment} layout="grid" />
+                              {#if attachment.caption}<p class="mt-1 truncate text-xs text-muted-foreground">{attachment.caption}</p>{/if}
                             </li>
                           {/if}
                         {/each}
@@ -282,46 +338,58 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
         </div>
       {/snippet}
 
-      {#snippet summaryBody(summary: Summary)}
+      {#snippet summaryBody(summary: Summary, compact: boolean)}
+        {@const textOpen = openText.includes(summary.id)}
         <div class="flex flex-col gap-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="text-xs font-medium text-muted-foreground">Summary · {formatInstant(log.timeZone, summary.occurredAt)}</p>
             <div class="flex flex-wrap items-center gap-1">
+              {#if compact}
+                {@render notesToggle(summary.id, showSummaryForm)}
+              {/if}
               {#if confirmingSummaryDelete === summary.id}
                 <span class="mr-1 text-xs text-muted-foreground">Delete this summary?</span>
-                <Button variant="danger" size="sm" type="button" disabled={showSummaryForm} onclick={() => void deleteSummary(summary.id)}>Confirm Delete</Button>
-                <Button variant="ghost" size="sm" type="button" disabled={showSummaryForm} onclick={() => { confirmingSummaryDelete = undefined; }}>Cancel</Button>
+                <Button variant="danger" size="icon" type="button" disabled={showSummaryForm} aria-label="Confirm Delete" title="Confirm Delete" onclick={() => void deleteSummary(summary.id)}>
+                  <Check class="size-4" aria-hidden="true" />
+                </Button>
+                <Button variant="ghost" size="icon" type="button" disabled={showSummaryForm} aria-label="Cancel" title="Cancel" onclick={() => { confirmingSummaryDelete = undefined; }}>
+                  <X class="size-4" aria-hidden="true" />
+                </Button>
               {:else}
-                <Button variant="ghost" size="sm" type="button" disabled={showSummaryForm} onclick={() => openSummaryForm(summary)}>Edit Summary</Button>
-                <Button variant="ghost" size="sm" class="text-destructive" type="button" disabled={showSummaryForm} onclick={() => { confirmingSummaryDelete = summary.id; confirmingDelete = undefined; }}>Delete</Button>
+                <Button variant="ghost" size="icon" type="button" disabled={showSummaryForm} aria-label="Edit Summary" title="Edit Summary" onclick={() => openSummaryForm(summary)}>
+                  <Pencil class="size-4" aria-hidden="true" />
+                </Button>
+                <Button variant="ghost" size="icon" class="text-destructive" type="button" disabled={showSummaryForm} aria-label="Delete" title="Delete" onclick={() => { confirmingSummaryDelete = summary.id; confirmingDelete = undefined; }}>
+                  <Trash2 class="size-4" aria-hidden="true" />
+                </Button>
               {/if}
             </div>
           </div>
           {#if showSummaryForm && editingSummary?.id === summary.id}
             {@render summaryForm()}
-          {:else}
+          {:else if !compact || textOpen}
             <p class="whitespace-pre-wrap break-words text-sm leading-6">{summary.text}</p>
           {/if}
         </div>
       {/snippet}
 
-      {#snippet historyItem(item: HistoryItem)}
+      {#snippet historyItem(item: HistoryItem, compact: boolean)}
         {#if item.kind === "entry"}
           {@const entry = controller?.entriesById.get(item.id)}
           {#if entry}
             {#if dayGrouped}
-              <article class="border-t border-border pt-4 first:border-t-0 first:pt-0">{@render entryBody(entry)}</article>
+              <article class="border-t border-border pt-4 first:border-t-0 first:pt-0">{@render entryBody(entry, compact)}</article>
             {:else}
-              <Card>{@render entryBody(entry)}</Card>
+              <Card>{@render entryBody(entry, compact)}</Card>
             {/if}
           {/if}
         {:else}
           {@const summary = controller?.summariesById.get(item.id)}
           {#if summary}
             {#if dayGrouped}
-              <article class="border-t border-border pt-4 first:border-t-0 first:pt-0">{@render summaryBody(summary)}</article>
+              <article class="border-t border-border pt-4 first:border-t-0 first:pt-0">{@render summaryBody(summary, compact)}</article>
             {:else}
-              <Card>{@render summaryBody(summary)}</Card>
+              <Card>{@render summaryBody(summary, compact)}</Card>
             {/if}
           {/if}
         {/if}
@@ -342,11 +410,12 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
       {:else}
         <div class="flex flex-col gap-6">
           {#each controller.groups as group (group.key)}
+            {@const compact = grouped && group.items.length > 1}
             {#if dayGrouped}
               <Card title={group.label}>
                 <div class="flex flex-col">
                   {#each group.items as item (item.id)}
-                    {@render historyItem(item)}
+                    {@render historyItem(item, compact)}
                   {/each}
                 </div>
               </Card>
@@ -355,7 +424,7 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
                 <h2 class="mb-3 text-sm font-semibold text-foreground">{group.label}</h2>
                 <div class="flex flex-col gap-3">
                   {#each group.items as item (item.id)}
-                    {@render historyItem(item)}
+                    {@render historyItem(item, compact)}
                   {/each}
                 </div>
               </section>
