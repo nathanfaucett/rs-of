@@ -13,7 +13,7 @@ A Resource belongs to one `(User subject, Application)` namespace. A Device is a
 ## How the parts fit
 
 ```text
-apps/app
+apps/management
   SvelteKit UI ---- OIDC and generated HTTPS clients ----┐
   Tauri native host -- local HTTPS and sync commands ----+--> services
                                                               |
@@ -35,7 +35,7 @@ apps/app
                                                          peer Nodes
 ```
 
-### Application: `apps/app`
+### Application: `apps/management`
 
 The SvelteKit frontend uses OIDC and generated IdP, Management, Device, and Storage clients for setup, sign-in, administration, Resource discovery, and Selection. The Tauri host composes the native services, serves verified local HTTPS, and exposes lifecycle, protected setup/trust-consent, reset, and maintenance controls. Native replication is driven by the Storage runtime, not by Tauri synchronization commands.
 

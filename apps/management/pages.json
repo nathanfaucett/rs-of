@@ -1,9 +1,9 @@
 {
-  "title": "of",
+  "title": "Management",
   "summary": "Local-first identity, management, and storage administration.",
   "web": {
     "build": "build",
-    "path": "app"
+    "path": "management"
   },
   "downloads": [
     {

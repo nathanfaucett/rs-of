@@ -28,7 +28,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
     const unified = env["PUBLIC_UNIFIED_ORIGIN"] ?? `https://${prefix}unified.localhost${suffix}`;
     const defaults = {
       PUBLIC_UNIFIED_ORIGIN: unified,
-      PUBLIC_NODE_SETUP_URL: `https://${prefix}of.localhost${suffix}/setup`,
+      PUBLIC_NODE_SETUP_URL: `https://${prefix}management.localhost${suffix}/setup`,
     };
     for (const [key, value] of Object.entries(defaults)) {
       process.env[key] ??= env[key] ?? value;

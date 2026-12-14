@@ -103,7 +103,7 @@ idp config="config/idp/config.yaml" *args:
     npx portless run --name idp cargo run -p idp-server --features cli --bin idp-server -- --config "{{ config }}" {{ args }}
 
 management config="config/management/config.yaml" *args:
-    npx portless run --name management cargo run -p management-server --features cli --bin management-server -- --config "{{ config }}" {{ args }}
+    npx portless run --name management-api cargo run -p management-server --features cli --bin management-server -- --config "{{ config }}" {{ args }}
 
 device config="config/device/config.yaml" *args:
     npx portless run --name device cargo run -p device-server --features cli --bin device-server -- --config "{{ config }}" {{ args }}

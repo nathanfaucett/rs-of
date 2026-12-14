@@ -35,8 +35,8 @@ export default defineConfig({
       env: portlessEnv,
     },
     {
-      command: `exec ${repositoryRoot}/node_modules/.bin/portless run --name of --app-port ${managementPort} ./node_modules/.bin/vite dev --host 127.0.0.1`,
-      cwd: `${repositoryRoot}/apps/app`,
+      command: `exec ${repositoryRoot}/node_modules/.bin/portless run --name management --app-port ${managementPort} ./node_modules/.bin/vite dev --host 127.0.0.1`,
+      cwd: `${repositoryRoot}/apps/management`,
       url: `http://127.0.0.1:${managementPort}/signin`,
       timeout: 180_000,
       reuseExistingServer: false,

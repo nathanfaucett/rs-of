@@ -107,7 +107,7 @@ async fn portless_server_restarts_with_retained_state() {
         .await
         .expect("signaling join deadline");
         for origin in [
-            "https://of.localhost:1355",
+            "https://management.localhost:1355",
             "https://password-manager.localhost:1355",
         ] {
             let response = client

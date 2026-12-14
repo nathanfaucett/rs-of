@@ -245,7 +245,7 @@ impl Drop for NativeHost {
 pub fn native_origin() -> HeaderValue {
     #[cfg(dev)]
     {
-        HeaderValue::from_static("https://idp-desktop.localhost:1355")
+        HeaderValue::from_static("https://management-desktop.localhost:1355")
     }
     #[cfg(all(not(dev), target_os = "windows"))]
     {

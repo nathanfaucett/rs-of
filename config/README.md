@@ -6,12 +6,12 @@ The samples describe current server entry points. They do not mean the accepted 
 
 ## Independent server samples
 
-| Command           | Default configuration           | Portless public base                | Direct-run listener | Data directory    |
-| ----------------- | ------------------------------- | ----------------------------------- | ------------------- | ----------------- |
-| `just idp`        | `config/idp/config.yaml`        | `https://idp.localhost:1355`        | `127.0.0.1:3000`    | `data/idp`        |
-| `just management` | `config/management/config.yaml` | `https://management.localhost:1355` | `127.0.0.1:3001`    | `data/management` |
-| `just device`     | `config/device/config.yaml`     | `https://device.localhost:1355`     | `127.0.0.1:3003`    | `data/device`     |
-| `just storage`    | `config/storage/config.yaml`    | `https://storage.localhost:1355`    | `127.0.0.1:3002`    | `data/storage`    |
+| Command           | Default configuration           | Portless public base                    | Direct-run listener | Data directory    |
+| ----------------- | ------------------------------- | --------------------------------------- | ------------------- | ----------------- |
+| `just idp`        | `config/idp/config.yaml`        | `https://idp.localhost:1355`            | `127.0.0.1:3000`    | `data/idp`        |
+| `just management` | `config/management/config.yaml` | `https://management-api.localhost:1355` | `127.0.0.1:3001`    | `data/management` |
+| `just device`     | `config/device/config.yaml`     | `https://device.localhost:1355`         | `127.0.0.1:3003`    | `data/device`     |
+| `just storage`    | `config/storage/config.yaml`    | `https://storage.localhost:1355`        | `127.0.0.1:3002`    | `data/storage`    |
 
 These recipes run each server through `portless`. Portless terminates HTTPS, assigns a dynamic loopback port through `PORT`, and publishes the public base through `PORTLESS_URL`. The server overrides `server.port` and `api_public_uri` from those environment variables, so the YAML values are fallbacks for direct `cargo run` without portless. Supply the portless public base URLs to browser or native clients. Independent setup and service operations are defined by the files under `openapi/`.
 
