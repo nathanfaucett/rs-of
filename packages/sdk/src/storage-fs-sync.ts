@@ -1,4 +1,4 @@
-import type { FileSystem, FileSystemFrameTransport } from "@ofsdk/file-system";
+import type { FileSystem, SyncTransport } from "@ofsdk/file-system";
 import type { FileSystemSyncTarget, StorageClient } from "@ofsdk/storage-client";
 import type { FileSystemSyncStatus } from "./fs-sync.js";
 
@@ -13,7 +13,7 @@ const events = ["online", "focus", "pageshow"];
 const done = Uint8Array.of(0);
 const isDone = (frame: Uint8Array) => frame.length === 1 && frame[0] === 0;
 
-async function receipt(frames: FileSystemFrameTransport) {
+async function receipt(frames: SyncTransport) {
   if (!isDone(await frames.receive())) throw new Error("Invalid Storage File System sync receipt");
 }
 
@@ -43,7 +43,7 @@ export function watchStorageFileSystem(
     const peer = `storage:${id}`;
     async function session(
       target: FileSystemSyncTarget,
-      exchange: (frames: FileSystemFrameTransport) => Promise<void>
+      exchange: (frames: SyncTransport) => Promise<void>
     ) {
       requireActive();
       const connection = await client.openFileSystemSync(id, target, attempt());

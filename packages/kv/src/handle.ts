@@ -14,7 +14,7 @@ export class Handle<T extends { free(): void }> {
 
   get(): T {
     if (this.closed || !this.value) {
-      throw new KvError("internal", this.closedMessage);
+      throw new KvError("rejected", this.closedMessage);
     }
     return this.value;
   }
@@ -22,7 +22,7 @@ export class Handle<T extends { free(): void }> {
   async run<R>(operation: (value: T) => Promise<R>, exclusive = false): Promise<R> {
     const value = this.get();
     if (exclusive && this.pending !== 0) {
-      throw new KvError("internal", "transaction is busy");
+      throw new KvError("rejected", "transaction is busy");
     }
     this.pending++;
     try {

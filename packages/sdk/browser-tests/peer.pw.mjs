@@ -172,17 +172,7 @@ test("isolated peers attach selected SQL owners; removal fences the old session"
   const [a, b] = pages;
   await attempt(pages);
   await Promise.all(pages.map((p) => p.evaluate(() => result)));
-  await Promise.all(
-    pages.map((p) =>
-      p.evaluate(() =>
-        db.synchronizeHistory(
-          new sql.JsSqlSyncTransport(conn),
-          conn.role === "initiator" ? sql.SqlHistoryRole.Initiator : sql.SqlHistoryRole.Responder,
-          conn.canApply
-        )
-      )
-    )
-  );
+  await Promise.all(pages.map((p) => p.evaluate(() => db.synchronizeHistory(conn, conn.role))));
   await Promise.all(
     pages.map((p, i) =>
       p.evaluate(async (id) => {
@@ -217,11 +207,7 @@ test("isolated peers attach selected SQL owners; removal fences the old session"
   for (const rows of await Promise.all(
     pages.map((p) =>
       p.evaluate(async () => {
-        await db.synchronizeHistory(
-          new sql.JsSqlSyncTransport(conn),
-          conn.role === "initiator" ? sql.SqlHistoryRole.Initiator : sql.SqlHistoryRole.Responder,
-          conn.canApply
-        );
+        await db.synchronizeHistory(conn, conn.role);
         return (await client.executeRaw("SELECT id FROM entries ORDER BY id"))[0].rows.map(
           (row) => row[0].value
         );
@@ -369,13 +355,7 @@ test("SQL rejects a received batch after removal and re-add before apply", async
   await attempt(peers);
   await Promise.all(peers.map((p) => p.evaluate(() => result)));
   await b.evaluate(() => {
-    window.serving = db
-      .synchronizeHistory(
-        new sql.JsSqlSyncTransport(conn),
-        sql.SqlHistoryRole.Responder,
-        conn.canApply
-      )
-      .catch(() => {});
+    window.serving = db.synchronizeHistory(conn, conn.role).catch(() => {});
   });
   expect(
     await a.evaluate(async () => {
@@ -392,16 +372,10 @@ test("SQL rejects a received batch after removal and re-add before apply", async
           return frame;
         },
       };
-      const failed = await db
-        .synchronizeHistory(
-          new sql.JsSqlSyncTransport(frames),
-          sql.SqlHistoryRole.Initiator,
-          conn.canApply
-        )
-        .then(
-          () => false,
-          () => true
-        );
+      const failed = await db.synchronizeHistory(frames, conn.role).then(
+        () => false,
+        () => true
+      );
       const rows = (await client.executeRaw("SELECT id FROM entries"))[0].rows;
       return [removed, failed, rows.length, Number(rows[0][0].value)];
     })

@@ -91,10 +91,9 @@ test("KV retains offline updates and tombstones across restart and repeat exchan
     Promise.all(
       pages.map((page) =>
         page.evaluate(async () => {
-          const { Database, KvSyncRole } = await import("/packages/kv/esm/index.js");
+          const { Database } = await import("/packages/kv/esm/index.js");
           window.db = await Database.open("selected");
           window.client = db.client();
-          window.roles = KvSyncRole;
         })
       )
     );
@@ -103,11 +102,7 @@ test("KV retains offline updates and tombstones across restart and repeat exchan
     await Promise.all(
       pages.map((page) =>
         page.evaluate(async () => {
-          await db.synchronizeHistory(
-            connection,
-            connection.role === "initiator" ? roles.Initiator : roles.Responder,
-            connection.canApply
-          );
+          await db.synchronizeHistory(connection, connection.role);
         })
       )
     );
@@ -168,7 +163,9 @@ test("filesystem exchanges metadata, then fetches and reads file content separat
   await source.evaluate((content) => fs.write("sample", Uint8Array.from(content)), content);
   await connect(pages, scope("filesystem", "filesystem-metadata"));
   await Promise.all(
-    pages.map((page) => page.evaluate(() => fs.exchangeMetadata(options.peer, connection, connection.role)))
+    pages.map((page) =>
+      page.evaluate(() => fs.exchangeMetadata(options.peer, connection, connection.role))
+    )
   );
   expect(await target.evaluate(() => fs.entry("sample"))).toMatchObject({ path: "sample" });
   await expect(target.evaluate(() => fs.read("sample"))).rejects.toThrow();

@@ -16,7 +16,7 @@ test("close during deferred history receive defers the Rust free", async ({ page
         freeCalls++;
         return originalFree.call(this);
       };
-      const { Database, JsSqlSyncTransport } = window.sql;
+      const { Database } = window.sql;
       const database = await Database.open("close-during-history");
       let started!: () => void;
       const receiveStarted = new Promise<void>((resolve) => {
@@ -26,6 +26,7 @@ test("close during deferred history receive defers the Rust free", async ({ page
       let closed: boolean = false;
       let closeFailure: Error | undefined;
       const transport = {
+        canApply: () => !closed,
         send: async () => undefined,
         receive: () => {
           started();
@@ -35,11 +36,7 @@ test("close during deferred history receive defers the Rust free", async ({ page
           });
         },
       };
-      const operation = database.synchronizeHistory(
-        new JsSqlSyncTransport(transport),
-        undefined,
-        () => true
-      );
+      const operation = database.synchronizeHistory(transport);
       const settled = operation.then(
         () => "unexpected success",
         (error: unknown) => String(error)
@@ -81,19 +78,18 @@ test("history rejects an oversized or non-byte receive without exposing payloads
   page,
 }) => {
   const result = await page.evaluate(async () => {
-    const { Database, JsSqlSyncTransport } = window.sql;
+    const { Database } = window.sql;
     const errors: string[] = [];
     for (const received of [new Uint8Array(1024 * 1024 + 1).fill(65), { payload: "not bytes" }]) {
       const database = await Database.open("oversized-history-frame");
       try {
-        await database.synchronizeHistory(
-          new JsSqlSyncTransport({
+        await Reflect.apply(database.synchronizeHistory, database, [
+          {
+            canApply: () => true,
             send: async () => undefined,
             receive: async () => received,
-          }),
-          undefined,
-          () => true
-        );
+          },
+        ]);
         errors.push("unexpected success");
       } catch (error) {
         errors.push(error.message);
@@ -108,4 +104,41 @@ test("history rejects an oversized or non-byte receive without exposing payloads
     "transport error: received SQL history frame exceeds 1048576 bytes",
     "transport error: received SQL history frame must be a Uint8Array",
   ]);
+});
+
+test("history requires admission before touching ordered frames", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { Database } = window.sql;
+    const database = await Database.open("history-admission");
+    let calls = 0;
+    const frames = {
+      async send() {
+        calls++;
+      },
+      async receive() {
+        calls++;
+        return new Uint8Array();
+      },
+    };
+    const outcomes = [];
+    try {
+      for (const transport of [frames, { ...frames, canApply: () => false }]) {
+        outcomes.push(
+          await Reflect.apply(database.synchronizeHistory, database, [transport, "initiator"]).then(
+            () => "accepted",
+            (error: Error) => error.message
+          )
+        );
+      }
+    } finally {
+      database.close();
+    }
+    return { outcomes, calls };
+  });
+
+  expect(result.outcomes).toEqual([
+    "canApply callback is required",
+    "local history apply cancelled",
+  ]);
+  expect(result.calls).toBe(0);
 });

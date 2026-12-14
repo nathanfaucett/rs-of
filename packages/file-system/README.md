@@ -39,11 +39,11 @@ this peer. For an approved SDK connection, use its endpoint public key.
 `FileSystem.openLocal(root)` does not permit synchronization. Use a separate
 root for local-only data; placeholder provider IDs are not valid for sync. The app chooses the
 local root, peer, and connection scopes. A `PeerConnection` satisfies
-`FileSystemFrameTransport`; its required `canApply` check also guards local publication. An omitted callback rejects before transport use. Supply `() => true` only for an explicit liveness-only decision.
+`SyncTransport`; its required `canApply` check also guards local publication. An omitted callback rejects before transport use. Supply `() => true` only for an explicit liveness-only decision.
 
 1. Open a dedicated metadata connection. Call `exchangeMetadata(remotePeerId,
-connection, role)` with `"initiator"` on one end and `"responder"` on the
-   other. After both finish, close the connection. An entry
+   connection, connection.role)` with an approved SDK connection. For a custom
+   transport, pass `"initiator"` on one end and `"responder"` on the other. After both finish, close the connection. An entry
    can now exist even when `read(path)` fails because the bytes are not local.
 2. Open a separate file-session connection with a distinct scope. On the
    provider, call `serveFile(path, remotePeerId, connection)` for the approved

@@ -7,10 +7,10 @@
 
 import type {
   Entry,
-  FileSystemFrameTransport,
   FileSystemHandle,
   Residency,
   ScanPage,
+  FileSystemFrameTransport as SyncTransport,
 } from "../pkg/file_system_wasm.js";
 
 export type {
@@ -18,10 +18,12 @@ export type {
   FileMeta,
   FileSystemError,
   FileSystemErrorKind,
-  FileSystemFrameTransport,
+  FileSystemFrameTransport as SyncTransport,
   Residency,
   ScanPage,
 } from "../pkg/file_system_wasm.js";
+
+export type SyncRole = "initiator" | "responder";
 
 let wasmModule: Promise<typeof import("../pkg/file_system_wasm.js")> | undefined;
 
@@ -190,26 +192,27 @@ export class FileSystem {
   }
 
   /** Exchanges metadata only. Both peers call this on the same ordered connection. */
-  exchangeMetadata(
-    peer: string,
-    frames: FileSystemFrameTransport,
-    role: "initiator" | "responder"
-  ): Promise<void> {
-    return this.run((handle) => handle.exchange_metadata(peer, frames, role === "initiator"));
+  exchangeMetadata(peer: string, frames: SyncTransport, role: SyncRole): Promise<void> {
+    return this.run((handle) => {
+      if (role !== "initiator" && role !== "responder") {
+        throw Object.assign(new Error("Invalid sync role"), { kind: "rejected" });
+      }
+      return handle.exchange_metadata(peer, frames, role === "initiator");
+    });
   }
 
   /** Pulls the current revision from a peer on a separate file-session connection. */
-  fetchFile(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
+  fetchFile(path: string, peer: string, frames: SyncTransport): Promise<void> {
     return this.run((handle) => handle.fetch_file(path, peer, frames));
   }
 
   /** Pulls the current revision from this exact connection, even if the peer is not listed as a provider. */
-  fetchFileFrom(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
+  fetchFileFrom(path: string, peer: string, frames: SyncTransport): Promise<void> {
     return this.run((handle) => handle.fetch_file_from(path, peer, frames));
   }
 
   /** Serves one read-only file session for the selected path. */
-  serveFile(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
+  serveFile(path: string, peer: string, frames: SyncTransport): Promise<void> {
     return this.run((handle) => handle.serve_file(path, peer, frames));
   }
 

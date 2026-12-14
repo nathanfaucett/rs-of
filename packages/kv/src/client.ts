@@ -96,7 +96,7 @@ export class Client {
   /** Return a clone of this client with a request deadline in milliseconds. */
   withDeadline(ms: bigint): Client {
     if (typeof ms !== "bigint" || ms <= 0n || ms > 18446744073709551615n) {
-      throw new KvError("query", "deadline must be a positive u64 bigint in milliseconds");
+      throw new KvError("validation", "deadline must be a positive u64 bigint in milliseconds");
     }
     return new Client(this.handle.get().with_deadline(ms));
   }

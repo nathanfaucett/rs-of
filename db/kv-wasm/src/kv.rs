@@ -36,9 +36,9 @@ impl KvDatabase {
         &self,
         transport: &crate::kv_sync::KvSyncTransport,
         role: crate::kv_sync::KvSyncRole,
-        can_sync: js_sys::Function,
+        can_apply: js_sys::Function,
     ) -> Result<(), JsValue> {
-        crate::kv_sync::exchange_history(&self.database, transport, role, &can_sync).await
+        crate::kv_sync::exchange_history(&self.database, transport, role, &can_apply).await
     }
 
     /// Observe committed changes for caller-owned synchronization.

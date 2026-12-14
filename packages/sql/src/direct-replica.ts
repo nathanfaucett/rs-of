@@ -1,12 +1,10 @@
-import { JsSqlSyncTransport, SqlHistoryRole, type SqlPublication } from "../pkg/ofdb_sql_wasm.js";
+import type { SqlPublication } from "../pkg/ofdb_sql_wasm.js";
 import type { Database, HistoryRecord } from "./database.js";
+import type { SyncRole, SyncTransport } from "./sync.js";
 
-export interface DirectReplicaConnection {
-  readonly role: "initiator" | "responder";
+export interface DirectReplicaConnection extends SyncTransport {
+  readonly role: SyncRole;
   readonly closed: AbortSignal;
-  canApply(): boolean;
-  send(frame: Uint8Array): Promise<void>;
-  receive(): Promise<Uint8Array>;
   close(): void;
 }
 
@@ -145,12 +143,7 @@ export async function directReplica(
         const stage = op === "pull" ? await dest.pin() : await dest.empty();
         try {
           const pinned = op === "pull" ? await stage.historyRevision() : undefined;
-          const transport = new JsSqlSyncTransport({ send, receive });
-          try {
-            (await stage.synchronizeHistory(transport, SqlHistoryRole.Responder, active)).free();
-          } finally {
-            transport.free();
-          }
+          (await stage.synchronizeHistory({ send, receive, canApply: active }, "responder")).free();
           if (pinned) {
             await control("ok", [...pinned]);
             continue;
