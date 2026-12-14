@@ -6,7 +6,7 @@ import {
 } from "@ofsdk/sql";
 import { LoopbackTransport } from "./transport.js";
 
-// Helper to convert a string to DbValue (text type)
+// Helper to convert a string to SqlValue (text type)
 function textValue(value: string): { type: "text"; value: string } {
   return { type: "text", value };
 }

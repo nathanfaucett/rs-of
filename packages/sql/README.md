@@ -47,9 +47,9 @@ transaction.commit(): Promise<void>
 transaction.rollback(): Promise<void>
 transaction.close(): void
 
-type QueryParams = DbValue[] | { [name: string]: DbValue }
-interface Result { columns: string[]; rows: DbValue[][] }
-type Row = Readonly<Record<string, DbValue>>
+type QueryParams = SqlValue[] | { [name: string]: SqlValue }
+interface Result { columns: string[]; rows: SqlValue[][] }
+type Row = Readonly<Record<string, SqlValue>>
 // RowParser<T> accepts Row and returns a synchronous T, not a PromiseLike.
 ```
 
@@ -125,7 +125,7 @@ The parser receives all projected columns keyed by their exact, case-sensitive
 result names. Projection order does not change field meaning. Names such as
 `__proto__`, `constructor`, and `prototype` remain own data properties, not
 prototype changes. Names are those returned by `executeRaw`; `execute` does not
-add SQL alias support to the engine. Cells retain their `DbValue` tags. Missing
+add SQL alias support to the engine. Cells retain their `SqlValue` tags. Missing
 columns stay absent; SQL NULL stays `{ type: "null" }`. No values are unwrapped,
 converted, or replaced with defaults.
 

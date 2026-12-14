@@ -1,12 +1,12 @@
 import { KvError, wrapError } from "./error.js";
 import { Transaction } from "./transaction.js";
-import type { DbValue } from "./value.js";
+import type { KvValue } from "./value.js";
 import type { WasmKvClient } from "./wasm.js";
 
 /** One KV entry returned by scan operations. */
 export interface Entry {
   key: string;
-  value: DbValue;
+  value: KvValue;
 }
 
 /** KV query handle — the only API for KV reads and writes. */
@@ -18,7 +18,7 @@ export class Client {
   }
 
   /** Read a committed value, or undefined when the key is missing. */
-  async get<T extends DbValue = DbValue>(key: string): Promise<T | undefined> {
+  async get<T extends KvValue = KvValue>(key: string): Promise<T | undefined> {
     try {
       const raw = await this.wasm.get(key);
       return (raw === undefined ? undefined : JSON.parse(raw)) as T | undefined;
@@ -28,7 +28,7 @@ export class Client {
   }
 
   /** Commit a value, optionally with an expiry timestamp (Unix epoch millis). */
-  async set(key: string, value: DbValue, expiresAt?: number): Promise<void> {
+  async set(key: string, value: KvValue, expiresAt?: number): Promise<void> {
     try {
       const encoded = JSON.stringify(value);
       if (expiresAt === undefined) await this.wasm.set(key, encoded);

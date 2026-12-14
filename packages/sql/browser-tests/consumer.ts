@@ -1,13 +1,13 @@
 import {
   CommitError,
   Database,
-  type DbValue,
   ExecuteError,
   type ExecuteErrorReason,
   type QueryParams,
   type Result,
   type Row,
   type RowParser,
+  type SqlValue,
 } from "@ofsdk/sql";
 
 import type { SqlReplicaPeer, SqlSyncTransport } from "@ofsdk/sql/pkg";
@@ -26,7 +26,7 @@ export async function contract(): Promise<Result[]> {
   const client = db.client();
   const clone = client.clone();
   const timed = clone.withDeadline(1000n);
-  const value: DbValue = { type: "integer", value: "9223372036854775807" };
+  const value: SqlValue = { type: "integer", value: "9223372036854775807" };
   const params: QueryParams = { id: value };
   const migration = await timed.migrate([
     {

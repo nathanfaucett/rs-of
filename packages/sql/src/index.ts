@@ -20,7 +20,7 @@ export type { QueryParams, Result } from "./result.js";
 export type { ExecuteErrorReason, Row, RowParser } from "./select.js";
 export { ExecuteError } from "./select.js";
 export { Transaction } from "./transaction.js";
-export type { DbValue, JsonValue, ValueType } from "./value.js";
+export type { JsonValue, SqlValue, ValueType } from "./value.js";
 
 // Sync exports - import to ensure they're included in bundle
 import { JsSqlSyncTransport, SqlHistoryResult, SqlHistoryRole } from "./database.js";

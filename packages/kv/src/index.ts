@@ -9,4 +9,4 @@ export {
 export type { DbErrorKind } from "./error.js";
 export { DbError, KvError as Error } from "./error.js";
 export { Transaction } from "./transaction.js";
-export type { DbValue } from "./value.js";
+export type { KvValue } from "./value.js";

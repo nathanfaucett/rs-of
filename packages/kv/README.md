@@ -32,7 +32,7 @@ await transaction.set("language", "en");
 await transaction.commit();
 ```
 
-Values must be JSON-serializable. `set` accepts an optional expiry timestamp in
+`KvValue` is plain JSON, not a tagged SQL cell. `set` accepts an optional expiry timestamp in
 Unix epoch milliseconds. After `commit()` or `rollback()`, all operations on that
 transaction reject with a `KvError`.
 
