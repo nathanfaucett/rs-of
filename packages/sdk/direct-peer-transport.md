@@ -7,17 +7,13 @@ Both calls return a `Promise<PeerConnection>`. The connection exposes ordered `s
 ```ts
 const connection = await acceptPeerTransport(options);
 try {
-  await database.synchronizeHistory(
-    new JsSqlSyncTransport(connection),
-    SqlHistoryRole.Responder,
-    connection.canApply,
-  );
+  await database.synchronizeHistory(connection, connection.role);
 } finally {
   connection.close();
 }
 ```
 
-If both apps call `openPeerTransport`, use `connection.role` (`"initiator"` or `"responder"`) to choose the owner role. Pass the guard to the owner for checks before local publication. A commit already issued can finish. Do not use this SQL history example for unbound vault restore or validated replica publication. Other owners can consume the frames without importing SQL.
+`connection.role` also works when both apps call `openPeerTransport`. KV uses the same call as SQL. For File System metadata, use `fileSystem.exchangeMetadata(peerId, connection, connection.role)`. Each owner checks `connection.canApply()` before using the transport and before local publication. A commit already issued can finish. Do not use this SQL history example for unbound vault restore or validated replica publication. Other owners can consume the frames without importing SQL.
 
 Use one attempt at a time per approved peer and scope. Different scopes for the same peer, such as a SQL history scope and a File System scope, open in parallel; a second attempt for the same scope fails immediately. Cancel a pending or active attempt with the caller's signal. Approval removal closes that generation, including pending reads; re-adding the peer requires a fresh attempt. Failures do not retry. An idle responder waits until canceled. An opener closes a connect request that no device answers within two seconds: the approving device may register its answer path after the request was delivered, and the session keeps one attempt per approved Peer for another probe. After the answer, the request keeps a 30-second deadline and requires comparable peer clocks. Established channels do not need the signaling service. An owner frame can contain up to 1 MiB; each endpoint bounds queued bytes (2 MiB), and the receiver allows at most 128 unread frames. Overflow closes the connection instead of silently dropping frames.
 

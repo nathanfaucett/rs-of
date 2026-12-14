@@ -211,8 +211,9 @@ async function setUpInstallation(page: Page, username: string, password: string)
   if (!setupCode) throw new Error("The fresh Node did not write its protected setup code");
 
   await page.goto(`${managementOrigin}/setup`);
-  await page.locator('input[type="password"][autocomplete="off"]').fill(setupCode);
-  await page.getByRole("button", { name: "Start a new Installation" }).click();
+  await page.getByText("Start a new Installation", { exact: true }).click();
+  await page.getByLabel("Node setup code").fill(setupCode);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page).toHaveURL(`${managementOrigin}/setup/installation`);
   await page.locator('input[autocomplete="username"]').fill(username);
   await page.locator('input[autocomplete="new-password"]').fill(password);
@@ -266,6 +267,7 @@ async function createVaultAndRecords(
 }
 
 async function signInFromPasswordManager(page: Page, usernameValue: string, passwordValue: string) {
+  if (new URL(page.url()).pathname !== "/") await page.goto(passwordManagerOrigin);
   await page.getByRole("link", { name: "Sign in to sync" }).click();
   await page.waitForURL(`${passwordManagerOrigin}/login`, { timeout: 30_000 });
   const loginUrl = page.url();

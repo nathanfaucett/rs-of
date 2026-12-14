@@ -18,7 +18,7 @@ export type ValueType =
   | "Json"
   | "Blob";
 
-export type DbValue =
+export type SqlValue =
   | { type: "null" }
   | { type: "bool"; value: boolean }
   | { type: "integer" | "float" | "text" | "blob" | "uuid"; value: string }

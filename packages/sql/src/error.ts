@@ -1,4 +1,30 @@
-export type DbErrorKind = "timeout" | "query" | "connect" | "transport" | "internal";
+const categories = {
+  validation: true,
+  rejected: true,
+  unsupported: true,
+  "limit-exceeded": true,
+  storage: true,
+  timeout: true,
+  connect: true,
+  transport: true,
+  protocol: true,
+  internal: true,
+} as const;
+
+export type DbErrorKind = keyof typeof categories | "query";
+
+export function errorKind(error: unknown): DbErrorKind {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "kind" in error &&
+    typeof error.kind === "string" &&
+    Object.hasOwn(categories, error.kind)
+  ) {
+    return error.kind as DbErrorKind;
+  }
+  return "internal";
+}
 
 /** Base error for all @ofsdk/sql operations. */
 export class DbError extends globalThis.Error {
@@ -24,7 +50,7 @@ export class CommitError extends SqlError {
   readonly outcome = "unknown";
 
   constructor(cause: unknown) {
-    super("internal", "SQL commit failed; durable outcome is unknown", {
+    super(errorKind(cause), "SQL commit failed; durable outcome is unknown", {
       cause,
     });
     this.name = "CommitError";
@@ -43,5 +69,5 @@ export function wrapError(error: unknown, fallback: typeof SqlError = SqlError):
           typeof error.message === "string"
         ? error.message
         : String(error);
-  return new fallback("internal", message, { cause: error });
+  return new fallback(errorKind(error), message, { cause: error });
 }

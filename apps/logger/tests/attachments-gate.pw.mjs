@@ -209,13 +209,7 @@ async function syncImageReference([listener, opener], source, path) {
     [listener, opener].map((page) =>
       page.evaluate(async () => {
         const connection = await sqlSession;
-        await db.synchronizeHistory(
-          new sql.JsSqlSyncTransport(connection),
-          connection.role === "initiator"
-            ? sql.SqlHistoryRole.Initiator
-            : sql.SqlHistoryRole.Responder,
-          connection.canApply
-        );
+        await db.synchronizeHistory(connection, connection.role);
       })
     )
   );

@@ -4,6 +4,12 @@
  * offers archiving and replacement instead of changing the kind. Removed
  * fields are archived so historical Entry values stay readable.
  */
+import Archive from "@lucide/svelte/icons/archive";
+import ArchiveRestore from "@lucide/svelte/icons/archive-restore";
+import ChevronDown from "@lucide/svelte/icons/chevron-down";
+import ChevronUp from "@lucide/svelte/icons/chevron-up";
+import Plus from "@lucide/svelte/icons/plus";
+import Trash2 from "@lucide/svelte/icons/trash-2";
 import { Alert, Button, Checkbox, FormField, Input, Select, Textarea } from "@ofsdk/ui";
 import { untrack } from "svelte";
 import {
@@ -194,7 +200,9 @@ async function save() {
         <option value={kind}>{kindLabels[kind]}</option>
       {/each}
     </Select>
-    <Button variant="secondary" size="sm" type="button" disabled={busy} onclick={addField}>Add Field</Button>
+    <Button variant="secondary" size="icon" type="button" title="Add Field" aria-label="Add Field" disabled={busy} onclick={addField}>
+      <Plus class="size-4" aria-hidden="true" />
+    </Button>
   </div>
 
   {#each draft as field, index (field.id)}
@@ -228,12 +236,20 @@ async function save() {
           Required
         </label>
         {#if field.archived}
-          <Button variant="ghost" size="sm" type="button" onclick={() => restoreField(field.id)}>Unarchive</Button>
+          <Button variant="ghost" size="icon" type="button" title="Unarchive" aria-label="Unarchive" onclick={() => restoreField(field.id)}>
+            <ArchiveRestore class="size-4" aria-hidden="true" />
+          </Button>
         {:else}
-          <Button variant="ghost" size="sm" type="button" onclick={() => archiveField(field.id)}>Archive (keeps history)</Button>
+          <Button variant="ghost" size="icon" type="button" title="Archive (keeps history)" aria-label="Archive (keeps history)" onclick={() => archiveField(field.id)}>
+            <Archive class="size-4" aria-hidden="true" />
+          </Button>
         {/if}
-        <Button variant="ghost" size="sm" type="button" onclick={() => move(field.id, -1)}>Move Up</Button>
-        <Button variant="ghost" size="sm" type="button" onclick={() => move(field.id, 1)}>Move Down</Button>
+        <Button variant="ghost" size="icon" type="button" title="Move Up" aria-label="Move Up" onclick={() => move(field.id, -1)}>
+          <ChevronUp class="size-4" aria-hidden="true" />
+        </Button>
+        <Button variant="ghost" size="icon" type="button" title="Move Down" aria-label="Move Down" onclick={() => move(field.id, 1)}>
+          <ChevronDown class="size-4" aria-hidden="true" />
+        </Button>
       </div>
 
       {#if field.config.kind === "shortText" || field.config.kind === "multilineText"}
@@ -313,10 +329,12 @@ async function save() {
                       onCheckedChange={(checked) => { if (checked === true) updateConfig(field.id, { kind: "number", number: { ...number, unit: { ...selectable, defaultUnitId: unit.id } } }); }} />
                     Default
                   </label>
-                  <Button variant="ghost" size="sm" type="button" onclick={() => removeUnit(field, unit.id)}>Remove</Button>
+                  <Button variant="ghost" size="icon" type="button" title="Remove unit" aria-label="Remove unit" onclick={() => removeUnit(field, unit.id)}>
+                    <Trash2 class="size-4" aria-hidden="true" />
+                  </Button>
                 </div>
               {/each}
-              <div><Button variant="secondary" size="sm" type="button" onclick={() => addUnit(field)}>Add unit</Button></div>
+              <div><Button variant="secondary" size="icon" type="button" title="Add unit" aria-label="Add unit" onclick={() => addUnit(field)}><Plus class="size-4" aria-hidden="true" /></Button></div>
             </div>
             <p class="text-xs text-muted-foreground">Units never convert: changing the unit does not change the amount.</p>
           {/if}
@@ -366,10 +384,12 @@ async function save() {
                 <Checkbox id="option-archived-{option.id}" checked={option.archived} onCheckedChange={(checked) => updateOption(field, option.id, { archived: checked === true })} />
                 Archived
               </label>
-              <Button variant="ghost" size="sm" type="button" onclick={() => removeOption(field, option.id)}>Remove</Button>
+              <Button variant="ghost" size="icon" type="button" title="Remove option" aria-label="Remove option" onclick={() => removeOption(field, option.id)}>
+                <Trash2 class="size-4" aria-hidden="true" />
+              </Button>
             </div>
           {/each}
-          <div><Button variant="secondary" size="sm" type="button" onclick={() => addOption(field)}>Add option</Button></div>
+          <div><Button variant="secondary" size="icon" type="button" title="Add option" aria-label="Add option" onclick={() => addOption(field)}><Plus class="size-4" aria-hidden="true" /></Button></div>
           <p class="text-xs text-muted-foreground">Archived options stay readable in historical Entries but cannot be selected.</p>
         </div>
       {:else if field.kind === "image"}

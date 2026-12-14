@@ -1,20 +1,23 @@
-import type {
-  JsChangeEvent,
-  KvChangeSubscription,
-  KvSyncRole,
-  KvSyncTransport,
-} from "../pkg/ofdb_kv_wasm.js";
+import { KvSyncRole } from "../pkg/ofdb_kv_wasm.js";
+import { KvChangeSubscription } from "./change-subscription.js";
 import { Client } from "./client.js";
 import { KvError, wrapError } from "./error.js";
+import { Handle } from "./handle.js";
+import type { SyncRole, SyncTransport } from "./sync.js";
 import type { WasmKvDatabase } from "./wasm.js";
 import { loadWasm } from "./wasm.js";
 
 /** Embedded KV database handle. Opens the store and creates query handles. */
 export class Database {
-  private readonly wasm: WasmKvDatabase;
+  private readonly handle: Handle<WasmKvDatabase>;
 
   private constructor(wasm: WasmKvDatabase) {
-    this.wasm = wasm;
+    this.handle = new Handle(wasm);
+  }
+
+  /** Close this handle after pending calls settle. */
+  close(): void {
+    this.handle.close();
   }
 
   /** Open a persistent KV database backed by IndexedDB. */
@@ -30,33 +33,33 @@ export class Database {
 
   /** Create a query handle sharing this database's storage. */
   client(): Client {
-    return new Client(this.wasm.client());
+    return new Client(this.handle.get().client());
   }
 
   /** Exchange KV history with one authorized peer. The caller owns the connection. */
-  async synchronizeHistory(
-    transport: KvSyncTransport,
-    role: KvSyncRole,
-    canSync: () => boolean
-  ): Promise<void> {
+  async synchronizeHistory(transport: SyncTransport, role: SyncRole): Promise<void> {
     try {
-      if (typeof canSync !== "function") {
-        throw new KvError("internal", "canSync callback is required");
+      if (typeof transport.canApply !== "function") {
+        throw new KvError("internal", "canApply callback is required");
       }
-      await this.wasm.synchronize_history(transport, role, canSync);
+      if (role !== "initiator" && role !== "responder") {
+        throw new KvError("rejected", "Invalid sync role");
+      }
+      const wasmRole = role === "initiator" ? KvSyncRole.Initiator : KvSyncRole.Responder;
+      await this.handle.run((wasm) =>
+        wasm.synchronize_history(transport, wasmRole, () => transport.canApply())
+      );
     } catch (error) {
       throw wrapError(error, KvError);
     }
   }
 
   /** Observe committed changes for caller-owned synchronization. */
-  sync_changes(): KvChangeSubscription {
+  syncChanges(): KvChangeSubscription {
     try {
-      return this.wasm.sync_changes();
+      return new KvChangeSubscription(this.handle.get().sync_changes());
     } catch (error) {
       throw wrapError(error, KvError);
     }
   }
 }
-
-export type { JsChangeEvent, KvChangeSubscription };

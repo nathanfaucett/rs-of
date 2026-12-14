@@ -16,8 +16,48 @@ use crate::{
 };
 impl From<Error> for JsValue {
     fn from(error: Error) -> JsValue {
-        JsError::new(&error.to_string()).into()
+        let kind = match &error {
+            Error::InvalidPath
+            | Error::InvalidResourceId
+            | Error::InvalidChunkSize
+            | Error::InvalidScanCursor => "validation",
+            Error::NotFound
+            | Error::NotDirectory
+            | Error::IsDirectory
+            | Error::DirectoryNotEmpty
+            | Error::TypeConflict
+            | Error::AlreadyExists
+            | Error::StaleRevision
+            | Error::PermissionDenied
+            | Error::Cancelled => "rejected",
+            Error::PassthroughWrite | Error::UnsupportedSyncProtocolVersion(_) => "unsupported",
+            Error::InvalidReadLength | Error::InvalidScanLimit | Error::SyncFrameTooLarge => {
+                "limit-exceeded"
+            }
+            Error::Offline | Error::NoPeers | Error::NoReachableProvider => "connect",
+            Error::InvalidSyncFrame(_) => "protocol",
+            Error::ContentUnavailable
+            | Error::ContentIntegrity
+            | Error::Io(_)
+            | Error::Metadata(_) => "storage",
+        };
+        let value = js_error(kind, &error.to_string());
+        if matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock) {
+            set_error_property(&value, "code", "root-locked");
+        }
+        value
     }
+}
+
+fn set_error_property(error: &JsValue, key: &str, value: &str) {
+    js_sys::Reflect::set(error, &JsValue::from_str(key), &JsValue::from_str(value))
+        .expect("a new error accepts structured properties");
+}
+
+fn js_error(kind: &str, message: &str) -> JsValue {
+    let error = js_sys::Error::new(message).into();
+    set_error_property(&error, "kind", kind);
+    error
 }
 
 fn error_value(error: Error) -> JsValue {
@@ -25,7 +65,7 @@ fn error_value(error: Error) -> JsValue {
 }
 
 fn json_error(context: &str, error: impl std::fmt::Display) -> JsValue {
-    JsError::new(&format!("{context}: {error}")).into()
+    js_error("internal", &format!("{context}: {error}"))
 }
 
 fn js_value(value: &impl Serialize) -> Result<JsValue, JsValue> {
@@ -34,6 +74,36 @@ fn js_value(value: &impl Serialize) -> Result<JsValue, JsValue> {
 
 /// Peer identifier type for the browser surface.
 pub type PeerId = String;
+
+#[wasm_bindgen(typescript_custom_section)]
+const FILE_SYSTEM_TYPES: &str = r#"
+export type FileSystemErrorKind = "validation" | "rejected" | "unsupported" | "limit-exceeded"
+  | "storage" | "timeout" | "connect" | "transport" | "protocol" | "internal";
+
+export interface FileSystemError extends Error {
+  readonly kind: FileSystemErrorKind;
+  readonly code?: "root-locked";
+}
+
+export type Residency = "full" | "passthrough";
+
+export interface FileMeta {
+  file_id: string;
+  revision: string;
+  kind: "File" | "Directory";
+  mode: number;
+}
+
+export interface Entry {
+  path: string;
+  meta: FileMeta;
+}
+
+export interface ScanPage {
+  entries: Entry[];
+  next?: string;
+}
+"#;
 
 /// Public entry for WASM serialization (excludes sync fields).
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -62,7 +132,7 @@ impl FileSystemHandle {
             .borrow()
             .as_ref()
             .cloned()
-            .ok_or_else(|| JsError::new("filesystem is closed").into())
+            .ok_or_else(|| js_error("rejected", "filesystem is closed"))
     }
 
     async fn open_root(
@@ -82,7 +152,10 @@ impl FileSystemHandle {
     fn sync_handle(&self) -> Result<FileSystem<String>, JsValue> {
         let fs = self.borrowed()?;
         if fs.valid_provider.is_none() {
-            return Err(JsError::new("local-only filesystem cannot synchronize").into());
+            return Err(js_error(
+                "unsupported",
+                "local-only filesystem cannot synchronize",
+            ));
         }
         Ok(fs)
     }
@@ -93,7 +166,10 @@ impl FileSystemHandle {
     /// Opens a synchronizing browser File System with a lowercase hex Ed25519 public key.
     pub async fn open(root: String, node_id: String) -> Result<FileSystemHandle, JsValue> {
         if !valid_peer(&node_id) {
-            return Err(JsError::new("peer ID must be a lowercase hex Ed25519 public key").into());
+            return Err(js_error(
+                "validation",
+                "peer ID must be a lowercase hex Ed25519 public key",
+            ));
         }
         Self::open_root(root, node_id, Some(valid_peer)).await
     }
@@ -103,6 +179,7 @@ impl FileSystemHandle {
         Self::open_root(root, "local".to_owned(), None).await
     }
 
+    #[wasm_bindgen(unchecked_return_type = "Residency")]
     pub async fn residency(&self, path: String) -> Result<String, JsValue> {
         let file_system = self.borrowed()?;
         Ok(match file_system.residency(&path).map_err(error_value)? {
@@ -111,11 +188,15 @@ impl FileSystemHandle {
         })
     }
 
-    pub async fn set_residency(&self, path: String, residency: String) -> Result<(), JsValue> {
+    pub async fn set_residency(
+        &self,
+        path: String,
+        #[wasm_bindgen(unchecked_param_type = "Residency")] residency: String,
+    ) -> Result<(), JsValue> {
         let residency = match residency.as_str() {
             "full" => Residency::Full,
             "passthrough" => Residency::Passthrough,
-            other => return Err(JsError::new(&format!("unknown residency {other}")).into()),
+            _ => return Err(js_error("validation", "unknown residency")),
         };
         let file_system = self.borrowed()?;
         file_system
@@ -124,6 +205,7 @@ impl FileSystemHandle {
             .map_err(error_value)
     }
 
+    #[wasm_bindgen(unchecked_return_type = "Entry")]
     pub async fn entry(&self, path: String) -> Result<JsValue, JsValue> {
         let file_system = self.borrowed()?;
         let entry: Entry<PeerId> = file_system.entry(&path).await.map_err(error_value)?;
@@ -144,6 +226,7 @@ impl FileSystemHandle {
         file_system.read(&path).await.map_err(error_value)
     }
 
+    #[wasm_bindgen(unchecked_return_type = "Entry")]
     pub async fn create_file(&self, path: String) -> Result<JsValue, JsValue> {
         let file_system = self.borrowed()?;
         let entry = file_system.create_file(&path).await.map_err(error_value)?;
@@ -159,6 +242,7 @@ impl FileSystemHandle {
         js_value(&wasm_entry)
     }
 
+    #[wasm_bindgen(unchecked_return_type = "Entry")]
     pub async fn write(&self, path: String, data: Vec<u8>) -> Result<JsValue, JsValue> {
         let file_system = self.borrowed()?;
         let entry = file_system.write(&path, &data).await.map_err(error_value)?;
@@ -189,11 +273,32 @@ impl FileSystemHandle {
             .map_err(error_value)
     }
 
+    /// Resizes a Full-resident file at its current revision and returns the new revision.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid or stale revisions, non-files, and files that cannot be resized locally.
+    pub async fn truncate(
+        &self,
+        path: String,
+        expected_revision: String,
+        length: u64,
+    ) -> Result<String, JsValue> {
+        let expected_revision = parse_uuid(&expected_revision)?;
+        let revision = self
+            .borrowed()?
+            .truncate(&path, expected_revision, length)
+            .await
+            .map_err(error_value)?;
+        Ok(revision.to_string())
+    }
+
     pub async fn append(&self, path: String, data: Vec<u8>) -> Result<(), JsValue> {
         let file_system = self.borrowed()?;
         file_system.append(&path, &data).await.map_err(error_value)
     }
 
+    #[wasm_bindgen(unchecked_return_type = "Entry")]
     pub async fn create_dir(&self, path: String) -> Result<JsValue, JsValue> {
         let file_system = self.borrowed()?;
         let entry = file_system.create_dir(&path).await.map_err(error_value)?;
@@ -209,6 +314,7 @@ impl FileSystemHandle {
         js_value(&wasm_entry)
     }
 
+    #[wasm_bindgen(unchecked_return_type = "Entry[]")]
     pub async fn list(&self, path: String) -> Result<JsValue, JsValue> {
         let file_system = self.borrowed()?;
         let entries: Vec<Entry<PeerId>> = file_system.list(&path).await.map_err(error_value)?;
@@ -227,6 +333,7 @@ impl FileSystemHandle {
         js_value(&wasm_entries)
     }
 
+    #[wasm_bindgen(unchecked_return_type = "ScanPage")]
     pub async fn scan(
         &self,
         path: String,
@@ -275,6 +382,18 @@ impl FileSystemHandle {
     pub async fn has_content(&self, path: String) -> Result<bool, JsValue> {
         self.borrowed()?
             .has_content(&path)
+            .await
+            .map_err(error_value)
+    }
+
+    /// Returns the byte length of the current local revision without fetching content.
+    ///
+    /// # Errors
+    ///
+    /// Rejects closed handles, non-files, and missing or inaccessible local content.
+    pub async fn local_content_len(&self, path: String) -> Result<u64, JsValue> {
+        self.borrowed()?
+            .local_content_len(&path)
             .await
             .map_err(error_value)
     }
@@ -400,5 +519,5 @@ fn valid_peer(peer: &String) -> bool {
 }
 
 fn parse_uuid(value: &str) -> Result<Uuid, JsValue> {
-    Uuid::parse_str(value).map_err(|error| json_error("invalid revision", error))
+    Uuid::parse_str(value).map_err(|_error| js_error("validation", "invalid revision"))
 }

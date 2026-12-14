@@ -1,6 +1,8 @@
 # Logger
 
-Logger is an offline-first personal log for Diary, Meals, Walks, Kick Counts, and Bowel Movements. Create a Log without signing in, then add timestamped Entries, images, and Summaries. History can group records by day, week, or month without changing them.
+Logger is an offline-first personal log for Diary, Meals, Walks, Kick Counts, and Bowel Movements. Create a Log without signing in, then add timestamped Entries, images, and Summaries. History can group records by day, week, or month without changing them; day grouping shows one card per day with that day’s Entries, images, and Summaries. In every grouping the images of one Entry form a grid. When several Entries share a card, each long note sits behind a note icon that opens it. Row actions such as **Edit**, **Delete**, **Remove**, **Add image**, and **Take photo** are icon buttons with tooltips.
+
+An image field offers **Take photo** and **Add image**. Take photo asks the device camera for one picture and hints at the rear camera where the browser supports it. Both paths use the same resize, compression, offline storage, and synchronization.
 
 Run `pnpm frontend:prepare` from the repository root, then `pnpm --filter @ofsdk/logger dev`. Open the URL that Portless prints. Use `pnpm --filter @ofsdk/logger test:offline` to check the production build and offline workflows in Chromium.
 

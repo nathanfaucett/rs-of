@@ -91,3 +91,5 @@ No implementation or runtime qualification was performed during the review. Curr
 ## Comments
 
 - The three-ticket breakdown was approved. All tickets are independent and can start immediately.
+
+- All three tickets are implemented on the `logger-meals-photo-history` integration branch: `apps/logger/src/routes/(app)/logs/[id]/+page.svelte` renders one card per day-grouped day, `apps/logger/src/lib/domain/templates.ts` sets the new Meals photo default to one, and `apps/logger/src/lib/ui/ImageInput.svelte` adds the camera input and the Take photo action. The production-build offline Playwright workflow passes in Chromium. Native mobile camera launch, rear-camera behavior, cancellation, offline capture, and reopen still need one manual check on a physical Device; the browser automation does not claim it.

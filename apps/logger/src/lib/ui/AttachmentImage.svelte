@@ -9,15 +9,22 @@ type ReadAttachment = (
 let {
   attachment,
   readAttachment,
+  layout = "inline",
   class: className = "",
 }: {
   attachment: Attachment;
   readAttachment: ReadAttachment;
+  /** `inline` keeps the stored image size; `grid` fills one square tile of an image grid. */
+  layout?: "inline" | "grid";
   class?: string;
 } = $props();
 
 let url = $state<string | undefined>(undefined);
 let unavailable = $state(false);
+
+const tileClass = $derived(
+  layout === "grid" ? "aspect-square w-full object-cover" : "max-h-48 max-w-full object-contain"
+);
 
 $effect(() => {
   void application.imageRevision;
@@ -38,9 +45,14 @@ $effect(() => {
 </script>
 
 {#if url}
-  <img src={url} alt={attachment.caption ?? "Attachment"} class="max-h-48 rounded border border-border object-contain {className}" />
+  <img src={url} alt={attachment.caption ?? "Attachment"} class="rounded border border-border {tileClass} {className}" />
 {:else if unavailable}
-  <p class="rounded border border-border bg-muted px-2 py-1 text-xs text-muted-foreground" role="status">
+  <p
+    class="rounded border border-border bg-muted text-xs text-muted-foreground {layout === 'grid'
+      ? 'flex aspect-square w-full items-center justify-center px-2 text-center'
+      : 'px-2 py-1'} {className}"
+    role="status"
+  >
     Image content pending or unavailable
   </p>
 {/if}

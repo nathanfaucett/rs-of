@@ -34,11 +34,40 @@ pub async fn send_bytes(transport: &JsValue, bytes: &[u8]) -> Result<(), String>
     Ok(())
 }
 
+pub struct FrameError {
+    pub kind: &'static str,
+    message: String,
+}
+
+impl FrameError {
+    pub fn new(kind: &'static str, message: String) -> Self {
+        Self { kind, message }
+    }
+}
+
+impl From<String> for FrameError {
+    fn from(message: String) -> Self {
+        Self::new("transport", message)
+    }
+}
+
+impl From<&str> for FrameError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl core::fmt::Display for FrameError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 pub async fn receive_bytes(
     transport: &JsValue,
     protocol: &str,
     max_bytes: usize,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, FrameError> {
     let receive = js_sys::Reflect::get(transport, &"receive".into())
         .map_err(|_| "transport has no receive method")?;
     let receive: js_sys::Function = receive
@@ -53,12 +82,16 @@ pub async fn receive_bytes(
     let result = JsFuture::from(promise)
         .await
         .map_err(|error| format!("receive failed: {error:?}"))?;
-    let array: js_sys::Uint8Array = result
-        .dyn_into()
-        .map_err(|_| format!("received {protocol} history frame must be a Uint8Array"))?;
+    let array: js_sys::Uint8Array = result.dyn_into().map_err(|_| {
+        FrameError::new(
+            "protocol",
+            format!("received {protocol} history frame must be a Uint8Array"),
+        )
+    })?;
     if array.length() as usize > max_bytes {
-        return Err(format!(
-            "received {protocol} history frame exceeds {max_bytes} bytes"
+        return Err(FrameError::new(
+            "limit-exceeded",
+            format!("received {protocol} history frame exceeds {max_bytes} bytes"),
         ));
     }
     Ok(array.to_vec())

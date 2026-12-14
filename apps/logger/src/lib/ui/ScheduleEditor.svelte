@@ -4,6 +4,8 @@
  * the next-occurrence calculation live in the domain module; this component
  * only edits the configuration.
  */
+import Plus from "@lucide/svelte/icons/plus";
+import Trash2 from "@lucide/svelte/icons/trash-2";
 import { Alert, Button, Checkbox, FormField, Input, Select } from "@ofsdk/ui";
 import { untrack } from "svelte";
 import {
@@ -120,10 +122,16 @@ async function save() {
             <div class="flex items-center gap-2">
               <Input type="time" value={time} disabled={busy} aria-label={`Reminder time ${index + 1}`}
                 oninput={(event) => { times = times.map((entry, i) => (i === index ? event.currentTarget.value : entry)); }} />
-              <Button variant="ghost" size="sm" type="button" disabled={busy} onclick={() => { times = times.filter((_, i) => i !== index); }}>Remove</Button>
+              <Button variant="ghost" size="icon" type="button" title="Remove time" aria-label="Remove time" disabled={busy} onclick={() => { times = times.filter((_, i) => i !== index); }}>
+                <Trash2 class="size-4" aria-hidden="true" />
+              </Button>
             </div>
           {/each}
-          <div><Button variant="secondary" size="sm" type="button" disabled={busy} onclick={addTime}>Add Time</Button></div>
+          <div>
+            <Button variant="secondary" size="icon" type="button" title="Add Time" aria-label="Add Time" disabled={busy} onclick={addTime}>
+              <Plus class="size-4" aria-hidden="true" />
+            </Button>
+          </div>
         </div>
       {/snippet}
     </FormField>

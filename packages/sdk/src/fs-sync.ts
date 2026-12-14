@@ -1,4 +1,4 @@
-import type { FileSystem, FileSystemFrameTransport } from "@ofsdk/file-system";
+import type { FileSystem } from "@ofsdk/file-system";
 import type { SignalingRoom } from "@ofsdk/signaling-client";
 import type { PeerApprovals } from "./peer-approvals.js";
 import type { PeerConnection } from "./peer-frames.js";
@@ -156,7 +156,7 @@ export function watchFileSystemSync(
     });
     const metadata = await peer.connect(remote, metadataScope, round);
     try {
-      await fileSystem.exchangeMetadata(remote, metadata as FileSystemFrameTransport, metadata.role);
+      await fileSystem.exchangeMetadata(remote, metadata, metadata.role);
       // Closing immediately would abort the peer's metadata exchange through
       // the transport's canApply gate. Both sides exchange a done marker
       // after their local exchange finished before either side closes.
@@ -184,13 +184,13 @@ export function watchFileSystemSync(
           // revision sends done without opening; serve then fails locally,
           // which is not a miss (the fetcher reports its own misses).
           try {
-            await fileSystem.serveFile(path, remote, connection as FileSystemFrameTransport);
+            await fileSystem.serveFile(path, remote, connection);
             await connection.receive();
           } catch {
             // Peer did not need this content, or the session failed locally.
           }
         } else {
-          await fileSystem.fetchFile(path, remote, connection as FileSystemFrameTransport);
+          await fileSystem.fetchFile(path, remote, connection);
           await connection.send(DONE_MARKER);
         }
         confirmed.set(path, revision);

@@ -5,75 +5,32 @@
  * in the browser, using OPFS for content and IndexedDB for metadata.
  */
 
-import type { FileSystemFrameTransport } from "../pkg/file_system_wasm.js";
+import type {
+  Entry,
+  FileSystemHandle,
+  Residency,
+  ScanPage,
+  FileSystemFrameTransport as SyncTransport,
+} from "../pkg/file_system_wasm.js";
 
-export type { FileSystemFrameTransport };
+export type {
+  Entry,
+  FileMeta,
+  FileSystemError,
+  FileSystemErrorKind,
+  FileSystemFrameTransport as SyncTransport,
+  Residency,
+  ScanPage,
+} from "../pkg/file_system_wasm.js";
 
-interface WasmModule {
-  default(): Promise<void>;
-  FileSystemHandle: {
-    open(root: string, nodeId: string): Promise<WasmFileSystemHandle>;
-    open_local(root: string): Promise<WasmFileSystemHandle>;
-  };
-}
+export type SyncRole = "initiator" | "responder";
 
-export type Residency = "full" | "passthrough";
+let wasmModule: Promise<typeof import("../pkg/file_system_wasm.js")> | undefined;
 
-export interface FileMeta {
-  file_id: string;
-  revision: string;
-  kind: "File" | "Directory";
-  mode: number;
-}
-
-export interface Entry {
-  path: string;
-  meta: FileMeta;
-}
-
-export interface ScanPage {
-  entries: Entry[];
-  next?: string;
-}
-
-interface WasmFileSystemHandle {
-  residency(path: string): Promise<Residency>;
-  set_residency(path: string, residency: Residency): Promise<void>;
-  entry(path: string): Promise<Entry>;
-  read(path: string): Promise<Uint8Array>;
-  has_content(path: string): Promise<boolean>;
-  create_file(path: string): Promise<Entry>;
-  write(path: string, data: Uint8Array): Promise<Entry>;
-  write_at(
-    path: string,
-    expectedRevision: string,
-    offset: bigint,
-    data: Uint8Array
-  ): Promise<number>;
-  append(path: string, data: Uint8Array): Promise<void>;
-  create_dir(path: string): Promise<Entry>;
-  list(path: string): Promise<Entry[]>;
-  scan(path: string, cursor?: string, limit?: number): Promise<ScanPage>;
-  delete(path: string): Promise<void>;
-  rename(from: string, to: string): Promise<void>;
-  revision(path: string): Promise<string>;
-  exchange_metadata(
-    peer: string,
-    frames: FileSystemFrameTransport,
-    initiator: boolean
-  ): Promise<void>;
-  fetch_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
-  fetch_file_from(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
-  serve_file(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void>;
-  close(): void;
-}
-
-let wasmModule: Promise<WasmModule> | undefined;
-
-async function loadWasm(): Promise<WasmModule> {
+async function loadWasm(): Promise<typeof import("../pkg/file_system_wasm.js")> {
   wasmModule ??= import("../pkg/file_system_wasm.js").then(async (module) => {
     await module.default();
-    return module as unknown as WasmModule;
+    return module;
   });
   return wasmModule;
 }
@@ -87,9 +44,11 @@ const openPromises = new Map<string, Promise<FileSystem>>();
 
 /** High-level file system backed by browser OPFS + IndexedDB. */
 export class FileSystem {
-  private readonly handle: WasmFileSystemHandle;
+  private handle: FileSystemHandle | undefined;
+  private closed: boolean = false;
+  private pending = 0;
   readonly #storageName: string;
-  private constructor(handle: WasmFileSystemHandle, root: string) {
+  private constructor(handle: FileSystemHandle, root: string) {
     this.handle = handle;
     this.#storageName = root;
   }
@@ -106,7 +65,10 @@ export class FileSystem {
    * error, or a genuinely held lock, fails immediately.
    */
   static open(root: string, { peerId }: { peerId: string }): Promise<FileSystem> {
-    if (typeof peerId !== "string") throw new TypeError("peer ID is required");
+    if (typeof peerId !== "string")
+      throw Object.assign(new TypeError("peer ID is required"), {
+        kind: "validation",
+      });
     return FileSystem.openOnce(root, peerId);
   }
 
@@ -133,11 +95,15 @@ export class FileSystem {
         const handle = await (peerId === undefined
           ? FileSystemHandle.open_local(root)
           : FileSystemHandle.open(root, peerId));
-        await handle.set_residency("", "full");
-        return new FileSystem(handle, root);
+        try {
+          await handle.set_residency("", "full");
+          return new FileSystem(handle, root);
+        } catch (error) {
+          handle.free();
+          throw error;
+        }
       } catch (error) {
-        const lockHeld =
-          error instanceof Error && error.message.includes("owned by another context");
+        const lockHeld = error instanceof Error && "code" in error && error.code === "root-locked";
         if (!lockHeld || attempt >= maxAttempts) throw error;
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
@@ -145,32 +111,37 @@ export class FileSystem {
   }
 
   async residency(path: string): Promise<Residency> {
-    return this.handle.residency(path);
+    return this.run((handle) => handle.residency(path));
   }
 
   async setResidency(path: string, residency: Residency): Promise<void> {
-    await this.handle.set_residency(path, residency);
+    await this.run((handle) => handle.set_residency(path, residency));
   }
 
   async entry(path: string): Promise<Entry> {
-    return this.handle.entry(path);
+    return this.run((handle) => handle.entry(path));
   }
 
   async read(path: string): Promise<Uint8Array> {
-    return this.handle.read(path);
+    return this.run((handle) => handle.read(path));
   }
 
   /** Checks for the current revision without reading its bytes. */
   hasContent(path: string): Promise<boolean> {
-    return this.handle.has_content(path);
+    return this.run((handle) => handle.has_content(path));
+  }
+
+  /** Returns the byte length of the current local revision. Does not fetch missing content. */
+  localContentLen(path: string): Promise<bigint> {
+    return this.run((handle) => handle.local_content_len(path));
   }
 
   async createFile(path: string): Promise<Entry> {
-    return this.handle.create_file(path);
+    return this.run((handle) => handle.create_file(path));
   }
 
   async write(path: string, data: Uint8Array): Promise<Entry> {
-    return this.handle.write(path, data);
+    return this.run((handle) => handle.write(path, data));
   }
 
   async writeAt(
@@ -179,62 +150,97 @@ export class FileSystem {
     offset: bigint,
     data: Uint8Array
   ): Promise<number> {
-    return this.handle.write_at(path, expectedRevision, offset, data);
+    return this.run((handle) => handle.write_at(path, expectedRevision, offset, data));
+  }
+
+  /** Resizes a Full-resident file at its current revision and returns the new revision. */
+  async truncate(path: string, expectedRevision: string, length: bigint): Promise<string> {
+    if (BigInt.asUintN(64, length) !== length) {
+      throw Object.assign(new RangeError("length must fit in an unsigned 64-bit integer"), {
+        kind: "limit-exceeded",
+      });
+    }
+    return this.run((handle) => handle.truncate(path, expectedRevision, length));
   }
 
   async append(path: string, data: Uint8Array): Promise<void> {
-    await this.handle.append(path, data);
+    await this.run((handle) => handle.append(path, data));
   }
 
   async createDir(path: string): Promise<Entry> {
-    return this.handle.create_dir(path);
+    return this.run((handle) => handle.create_dir(path));
   }
 
   async list(path: string): Promise<Entry[]> {
-    return this.handle.list(path);
+    return this.run((handle) => handle.list(path));
   }
 
   async scan(path: string, cursor?: string, limit?: number): Promise<ScanPage> {
-    return this.handle.scan(path, cursor, limit);
+    return this.run((handle) => handle.scan(path, cursor, limit ?? 0));
   }
 
   async delete(path: string): Promise<void> {
-    await this.handle.delete(path);
+    await this.run((handle) => handle.delete(path));
   }
 
   async rename(from: string, to: string): Promise<void> {
-    await this.handle.rename(from, to);
+    await this.run((handle) => handle.rename(from, to));
   }
 
   async revision(path: string): Promise<string> {
-    return this.handle.revision(path);
+    return this.run((handle) => handle.revision(path));
   }
 
   /** Exchanges metadata only. Both peers call this on the same ordered connection. */
-  exchangeMetadata(
-    peer: string,
-    frames: FileSystemFrameTransport,
-    role: "initiator" | "responder"
-  ): Promise<void> {
-    return this.handle.exchange_metadata(peer, frames, role === "initiator");
+  exchangeMetadata(peer: string, frames: SyncTransport, role: SyncRole): Promise<void> {
+    return this.run((handle) => {
+      if (role !== "initiator" && role !== "responder") {
+        throw Object.assign(new Error("Invalid sync role"), { kind: "rejected" });
+      }
+      return handle.exchange_metadata(peer, frames, role === "initiator");
+    });
   }
 
   /** Pulls the current revision from a peer on a separate file-session connection. */
-  fetchFile(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
-    return this.handle.fetch_file(path, peer, frames);
+  fetchFile(path: string, peer: string, frames: SyncTransport): Promise<void> {
+    return this.run((handle) => handle.fetch_file(path, peer, frames));
   }
 
   /** Pulls the current revision from this exact connection, even if the peer is not listed as a provider. */
-  fetchFileFrom(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
-    return this.handle.fetch_file_from(path, peer, frames);
+  fetchFileFrom(path: string, peer: string, frames: SyncTransport): Promise<void> {
+    return this.run((handle) => handle.fetch_file_from(path, peer, frames));
   }
 
   /** Serves one read-only file session for the selected path. */
-  serveFile(path: string, peer: string, frames: FileSystemFrameTransport): Promise<void> {
-    return this.handle.serve_file(path, peer, frames);
+  serveFile(path: string, peer: string, frames: SyncTransport): Promise<void> {
+    return this.run((handle) => handle.serve_file(path, peer, frames));
   }
 
+  /** Reject new operations and release the root after pending calls settle. */
   close(): void {
-    this.handle.close();
+    this.closed = true;
+    if (this.pending === 0) this.release();
+  }
+
+  private async run<T>(operation: (handle: FileSystemHandle) => Promise<T>): Promise<T> {
+    const handle = this.handle;
+    if (this.closed || !handle) {
+      throw Object.assign(new Error("filesystem is closed"), {
+        kind: "rejected",
+      });
+    }
+    this.pending++;
+    try {
+      return await operation(handle);
+    } finally {
+      this.pending--;
+      if (this.closed && this.pending === 0) this.release();
+    }
+  }
+
+  private release(): void {
+    const handle = this.handle;
+    this.handle = undefined;
+    handle?.free();
   }
 }

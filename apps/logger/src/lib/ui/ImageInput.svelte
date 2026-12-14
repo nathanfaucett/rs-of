@@ -1,9 +1,13 @@
 <script lang="ts">
 /**
- * Image field input: pick files (bounded web-friendly import), caption them,
- * preview, and remove them. New images become pending attachments; the store
- * writes their bytes to the File System only when the Entry is saved.
+ * Image field input: take a photo with the device camera or pick files (bounded
+ * web-friendly import), caption them, preview, and remove them. Both paths share
+ * the same pending attachments; the store writes their bytes to the File System
+ * only when the Entry is saved.
  */
+import Camera from "@lucide/svelte/icons/camera";
+import ImagePlus from "@lucide/svelte/icons/image-plus";
+import Trash2 from "@lucide/svelte/icons/trash-2";
 import { Button, Input } from "@ofsdk/ui";
 import type { Attachment, Field } from "$lib/domain";
 import { maxAttachmentsPerField, maxImageBytes } from "$lib/domain";
@@ -40,15 +44,23 @@ const config = $derived(
   field.config.kind === "image" ? field.config.image : { minCount: 0, maxCount: maxAttachmentsPerField }
 );
 let fileInput = $state<HTMLInputElement | undefined>(undefined);
+let cameraInput = $state<HTMLInputElement | undefined>(undefined);
 let error = $state("");
 let previews = $state<Map<string, string>>(new Map());
 
-async function addFiles(files: FileList | null) {
+function limitMessage(): string {
+  const count = config.maxCount;
+  return `At most ${count} image${count === 1 ? "" : "s"} per Entry (application limit ${maxAttachmentsPerField}, ${maxImageBytes / (1024 * 1024)} MiB each).`;
+}
+
+async function addFiles(files: FileList | null, input: HTMLInputElement | undefined) {
   if (!files || disabled) return;
   error = "";
+  // Track capacity locally: the parent list only settles again after re-render.
+  let attached = [...attachmentIds];
   for (const file of Array.from(files)) {
-    if (attachmentIds.length >= config.maxCount) {
-      error = `At most ${config.maxCount} images per Entry (application limit ${maxAttachmentsPerField}, ${maxImageBytes / (1024 * 1024)} MiB each).`;
+    if (attached.length >= config.maxCount) {
+      error = limitMessage();
       break;
     }
     try {
@@ -58,12 +70,13 @@ async function addFiles(files: FileList | null) {
         URL.createObjectURL(new Blob([prepared.bytes.buffer as ArrayBuffer], { type: prepared.attachment.mediaType }))
       );
       pending = [...pending, prepared];
-      onAttachmentIdsChange([...attachmentIds, prepared.attachment.id]);
+      attached = [...attached, prepared.attachment.id];
+      onAttachmentIdsChange(attached);
     } catch (cause) {
       error = cause instanceof Error ? cause.message : "Could not import this image.";
     }
   }
-  if (fileInput) fileInput.value = "";
+  if (input) input.value = "";
 }
 
 function remove(id: string) {
@@ -92,15 +105,29 @@ function setCaption(id: string, caption: string) {
     multiple
     class="hidden"
     data-testid="image-file-input"
-    onchange={(event) => void addFiles(event.currentTarget.files)}
+    onchange={(event) => void addFiles(event.currentTarget.files, event.currentTarget)}
     {disabled}
   />
-  <div>
-    <Button variant="secondary" size="sm" type="button" {disabled} onclick={() => fileInput?.click()}>
-      Add image
+  <!-- Camera capture: one image per action, rear camera where the device offers it. -->
+  <input
+    bind:this={cameraInput}
+    type="file"
+    accept="image/*"
+    capture="environment"
+    class="hidden"
+    data-testid="image-camera-input"
+    onchange={(event) => void addFiles(event.currentTarget.files, event.currentTarget)}
+    {disabled}
+  />
+  <div class="flex flex-wrap items-center gap-2">
+    <Button variant="secondary" size="icon" type="button" title="Take photo" aria-label="Take photo" {disabled} onclick={() => cameraInput?.click()}>
+      <Camera class="size-4" aria-hidden="true" />
     </Button>
-    <span class="ml-2 text-xs text-muted-foreground">
-      {attachmentIds.length}/{config.maxCount} images · at most {maxAttachmentsPerField} per Entry, {maxImageBytes / (1024 * 1024)} MiB each
+    <Button variant="secondary" size="icon" type="button" title="Add image" aria-label="Add image" {disabled} onclick={() => fileInput?.click()}>
+      <ImagePlus class="size-4" aria-hidden="true" />
+    </Button>
+    <span class="text-xs text-muted-foreground">
+      {attachmentIds.length} of {config.maxCount} image{config.maxCount === 1 ? "" : "s"} · at most {maxAttachmentsPerField} per Entry, {maxImageBytes / (1024 * 1024)} MiB each
     </span>
   </div>
   {#if error}<p class="text-xs text-red-500" role="alert">{error}</p>{/if}
@@ -136,8 +163,8 @@ function setCaption(id: string, caption: string) {
               {attachment.mediaType} · {(attachment.sizeBytes / 1024).toFixed(0)} KiB · {attachment.width}×{attachment.height}
             </p>
           </div>
-          <Button variant="ghost" size="sm" type="button" {disabled} onclick={() => remove(id)} aria-label="Remove image">
-            Remove
+          <Button variant="ghost" size="icon" class="self-start" type="button" title="Remove image" aria-label="Remove image" {disabled} onclick={() => remove(id)}>
+            <Trash2 class="size-4" aria-hidden="true" />
           </Button>
         </li>
       {/if}

@@ -1,4 +1,4 @@
-import type { DbValue } from "../src/index.js";
+import type { SqlValue } from "../src/index.js";
 import { expect, test } from "./test.js";
 
 test("IndexedDB retains generated UUID primary keys and rejects supplied ones", async ({
@@ -12,7 +12,7 @@ test("IndexedDB retains generated UUID primary keys and rejects supplied ones", 
       .sql;
     const uuid5 = "018f0f8e-7b6d-5c4a-8f12-123456789abc";
     const uuid7 = "018f0f8e-7b6d-7c4a-8f12-123456789abc";
-    const uuid = (value: string): DbValue => ({ type: "uuid", value });
+    const uuid = (value: string): SqlValue => ({ type: "uuid", value });
     const db = await Database.open("row-identities");
     const client = db.client();
     const errors = [];

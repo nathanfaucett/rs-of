@@ -1,4 +1,4 @@
-import type { FileSystem, FileSystemFrameTransport } from "@ofsdk/file-system";
+import type { FileSystem, SyncTransport } from "@ofsdk/file-system";
 import type { Database } from "@ofsdk/sql";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApplicationSdk } from "./index.js";
@@ -719,7 +719,7 @@ it("attaches the exact File System root, then waits for the Storage metadata rec
   sockets();
   const sdk = new ApplicationSdk(options());
   await sdk.handleSigninCallback(await callback(sdk));
-  const exchangeMetadata = vi.fn(async (_peer: string, frames: FileSystemFrameTransport) => {
+  const exchangeMetadata = vi.fn(async (_peer: string, frames: SyncTransport) => {
     await frames.send(Uint8Array.of(1, 9));
     expect(await frames.receive()).toEqual(Uint8Array.of(1, 8));
     // The server can close after its receipt, while the local owner's commit is pending.
@@ -776,22 +776,18 @@ it("uploads or restores every file using the existing binary sessions and durabl
   const sdk = new ApplicationSdk(options());
   await sdk.handleSigninCallback(await callback(sdk));
   const file = (path: string, kind = "File") => ({ path, meta: { kind } });
-  const serveFile = vi.fn(
-    async (_path: string, _peer: string, frames: FileSystemFrameTransport) => {
-      expect(await frames.receive()).toEqual(Uint8Array.of(0, 42));
-      await frames.send(Uint8Array.of(7));
-    }
-  );
+  const serveFile = vi.fn(async (_path: string, _peer: string, frames: SyncTransport) => {
+    expect(await frames.receive()).toEqual(Uint8Array.of(0, 42));
+    await frames.send(Uint8Array.of(7));
+  });
   let commitDownload: (() => void) | undefined;
-  const fetchFileFrom = vi.fn(
-    async (_path: string, _peer: string, frames: FileSystemFrameTransport) => {
-      await frames.send(Uint8Array.of(0, 8));
-      expect(await frames.receive()).toEqual(Uint8Array.of(8));
-      await new Promise<void>((resolve) => {
-        commitDownload = resolve;
-      });
-    }
-  );
+  const fetchFileFrom = vi.fn(async (_path: string, _peer: string, frames: SyncTransport) => {
+    await frames.send(Uint8Array.of(0, 8));
+    expect(await frames.receive()).toEqual(Uint8Array.of(8));
+    await new Promise<void>((resolve) => {
+      commitDownload = resolve;
+    });
+  });
   const fileSystem = {
     storageName: "Diary images",
     exchangeMetadata: async () => {},
@@ -849,7 +845,7 @@ it.each(["detach", "replacement", "sign-out"])(
   async (end) => {
     sockets();
     const sdk = new ApplicationSdk(options());
-    const exchangeMetadata = vi.fn(async (_peer: string, frames: FileSystemFrameTransport) => {
+    const exchangeMetadata = vi.fn(async (_peer: string, frames: SyncTransport) => {
       await frames.receive();
     });
     const close = vi.fn();

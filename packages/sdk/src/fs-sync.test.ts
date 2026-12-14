@@ -1,4 +1,4 @@
-import type { FileSystem, FileSystemFrameTransport } from "@ofsdk/file-system";
+import type { FileSystem, SyncTransport } from "@ofsdk/file-system";
 import { describe, expect, it } from "vitest";
 import { type FileSystemPeer, type FileSystemSyncStatus, watchFileSystemSync } from "./fs-sync.js";
 import type { PeerConnection } from "./peer-frames.js";
@@ -38,7 +38,7 @@ class FakeFileSystem {
     return file.revision;
   }
 
-  async exchangeMetadata(_peer: string, frames: FileSystemFrameTransport): Promise<void> {
+  async exchangeMetadata(_peer: string, frames: SyncTransport): Promise<void> {
     const mine = [...this.files.entries()].map(([path, file]) => [path, file.revision]);
     await frames.send(encode({ kind: "meta", files: mine }));
     const message = decode(await frames.receive());
@@ -48,7 +48,7 @@ class FakeFileSystem {
     }
   }
 
-  async fetchFile(path: string, _peer: string, frames: FileSystemFrameTransport): Promise<void> {
+  async fetchFile(path: string, _peer: string, frames: SyncTransport): Promise<void> {
     if (this.files.get(path)?.content) return;
     await frames.send(encode({ kind: "fetch", path }));
     const message = decode(await frames.receive());
@@ -59,7 +59,7 @@ class FakeFileSystem {
     });
   }
 
-  async serveFile(path: string, _peer: string, frames: FileSystemFrameTransport): Promise<void> {
+  async serveFile(path: string, _peer: string, frames: SyncTransport): Promise<void> {
     const request = decode(await frames.receive());
     if (request.kind !== "fetch" || request.path !== path) throw new Error("path mismatch");
     const content = this.files.get(path)?.content;

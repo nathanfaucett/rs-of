@@ -1,5 +1,7 @@
 # @ofsdk/kv
 
+See the [browser persistence handle conventions](../README.md#browser-persistence-handles).
+
 Private workspace TypeScript wrapper for browser key-value storage over
 IndexedDB. The KV-only WASM module is built from `db/kv-wasm`. No SQL artifact is
 required. This package is not published to npm.
@@ -32,28 +34,33 @@ await transaction.set("language", "en");
 await transaction.commit();
 ```
 
-Values must be JSON-serializable. `set` accepts an optional expiry timestamp in
-Unix epoch milliseconds.
+`KvValue` is plain JSON, not a tagged SQL cell. `set` accepts an optional expiry timestamp in
+Unix epoch milliseconds. After `commit()` or `rollback()`, all operations on that
+transaction fail with `kind: "rejected"`. An overlapping transaction operation
+also fails with `kind: "rejected"`.
 
 ## Browser synchronization
 
-Call `database.synchronizeHistory(transport, role, canSync)` once on each peer over
-an ordered, bidirectional connection. One peer uses `KvSyncRole.Initiator` and the
-other uses `KvSyncRole.Responder`. A `KvSyncTransport` sends and receives one opaque
+Call `database.synchronizeHistory(transport, role)` once on each peer over
+an ordered, bidirectional connection. One peer uses `"initiator"` and the
+other uses `"responder"`. A `SyncTransport` sends and receives one opaque
 `Uint8Array` frame per call. Rust runs the same KV history protocol as native peers.
 It reconciles offline edits and deletions and applies complete incoming batches
 atomically.
 
 The caller supplies the transport, authorizes the peer, and schedules each session.
-The required synchronous `canSync` callback can stop sends and later applies. Omission rejects before transport use. Use `() => true` only for an explicit liveness-only decision. Close failed or
+The required synchronous `transport.canApply()` guard can stop sends and later applies. Omission rejects before transport use. Use `() => true` only for an explicit liveness-only decision. Close failed or
 cancelled transports to release any pending receive; committed batches are not rolled
-back. `sync_changes()` observes local durable commits, including incoming history.
-It does not notify for remote-only writes or start another session. The Storage SQL
+back. `syncChanges()` observes local durable commits, including incoming history.
+Read each event with `nextEvent()` or wait for one with `waitForChanges()`.
+Call `close()` to release the subscription. A pending `waitForChanges()` returns
+`false` when closed. Free each event after reading it. The subscription does not
+notify for remote-only writes or start another session. The Storage SQL
 WebSocket is not a KV transport.
 
-An approved SDK `PeerConnection` already satisfies `KvSyncTransport`. Map its
-`role` to `KvSyncRole.Initiator` or `KvSyncRole.Responder` and pass its
-`canApply` callback as `canSync`. The app selects the database and the connection
+An approved SDK `PeerConnection` already satisfies `SyncTransport`. Pass it as
+`database.synchronizeHistory(connection, connection.role)`. The app selects the
+database and the connection
 scope. Close the connection after the exchange. Use a new connection to reconcile
 after offline writes or a restart; no change subscription is required.
 
@@ -79,3 +86,9 @@ type-checks both entry points against the installed declarations.
 
 - [Rust KV crate](../../db/kv/README.md)
 - [Package index](../README.md)
+
+## Error handling
+
+Import `Error` from `@ofsdk/kv` (alias it as `KvError` to avoid shadowing the
+global `Error`). Use the error `kind` field to distinguish failures such as `validation`,
+`rejected`, `unsupported`, `limit-exceeded`, and `storage`. Do not parse messages.

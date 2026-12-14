@@ -1,5 +1,5 @@
 // @vitest-environment playwright
-import { Database, JsSqlSyncTransport, SqlHistoryRole } from "@ofsdk/sql";
+import { Database } from "@ofsdk/sql";
 import { afterEach, expect, it, vi } from "vitest";
 import { goto } from "$app/navigation";
 import { unlockEncryptedVault } from "$lib/vault/encrypted-vault";
@@ -43,6 +43,7 @@ function transportPair() {
   first.peer = second;
   second.peer = first;
   return endpoints.map((endpoint) => ({
+    canApply: () => !endpoint.closed,
     send(data: Uint8Array) {
       const peer = endpoint.peer;
       if (!peer) return Promise.reject(new Error("Transport peer is not connected"));
@@ -76,16 +77,8 @@ async function synchronizeHistory(left: Database, right: Database) {
   if (!leftTransport || !rightTransport) throw new Error("Transport pair is required");
   try {
     await Promise.all([
-      left.synchronizeHistory(
-        new JsSqlSyncTransport(leftTransport),
-        SqlHistoryRole.Initiator,
-        () => true
-      ),
-      right.synchronizeHistory(
-        new JsSqlSyncTransport(rightTransport),
-        SqlHistoryRole.Responder,
-        () => true
-      ),
+      left.synchronizeHistory(leftTransport, "initiator"),
+      right.synchronizeHistory(rightTransport, "responder"),
     ]);
   } finally {
     leftTransport.cancel();
@@ -133,8 +126,9 @@ it("keeps the newest vault-list result when commit refreshes overlap", async () 
 
 it("refreshes the vault list after a commit in the current runtime", async () => {
   await vaultStateModule.init();
-  const vault = await createVault(password, "Incoming vault");
-  const identity = { id: vault.id, label: "Encrypted vault", status: "ready" as const };
+  const label = "Incoming vault";
+  const vault = await createVault(password, label);
+  const identity = { id: vault.id, label, status: "ready" as const };
   await vault.close();
 
   await expect

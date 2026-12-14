@@ -118,11 +118,15 @@ impl SyncTransport for Channel {
         let value = JsFuture::from(promise)
             .await
             .map_err(|cause| self.transport_error(cause))?;
-        let bytes: Uint8Array = value
-            .dyn_into()
-            .map_err(|_| JsSqlHistoryTransportError::new("Expected a SQL history frame".into()))?;
+        let bytes: Uint8Array = value.dyn_into().map_err(|_| {
+            JsSqlHistoryTransportError::classified(
+                "protocol",
+                "Expected a SQL history frame".into(),
+            )
+        })?;
         if bytes.length() as usize > MAX_MESSAGE_BYTES {
-            return Err(JsSqlHistoryTransportError::new(
+            return Err(JsSqlHistoryTransportError::classified(
+                "limit-exceeded",
                 "SQL history frame exceeds its limit".into(),
             ));
         }
@@ -130,8 +134,12 @@ impl SyncTransport for Channel {
     }
 }
 
-fn js_error(error: impl std::fmt::Display) -> JsError {
-    JsError::new(&error.to_string())
+fn encoding_error(error: serde_json::Error) -> JsValue {
+    crate::error::js_error("internal", &error.to_string())
+}
+
+fn session_ended(message: String) -> JsValue {
+    crate::error::js_error("rejected", &message)
 }
 
 fn check(peer: &ReplicaPeer) -> Result<(), String> {
@@ -166,11 +174,11 @@ async fn save_journal(
     previous: Option<Vec<u8>>,
     journal: &Journal,
 ) -> Result<Vec<u8>, JsValue> {
-    let bytes = serde_json::to_vec(journal).map_err(js_error)?;
+    let bytes = serde_json::to_vec(journal).map_err(encoding_error)?;
     if !database
         .replace_initial_restore_tag_checked(previous, bytes.clone(), || check(peer))
         .await
-        .map_err(js_error)?
+        .map_err(crate::error::facade_error)?
     {
         return Err(JsError::new("Another SQL sync changed the publication journal").into());
     }
@@ -185,7 +193,7 @@ async fn exchange(
     publication: JsValue,
     send_fence: Option<(Database, u64)>,
 ) -> Result<JsValue, JsValue> {
-    check(peer).map_err(js_error)?;
+    check(peer).map_err(session_ended)?;
     let session: Session = JsFuture::from(peer.open(id, intent, &publication)?)
         .await?
         .unchecked_into();
@@ -217,10 +225,13 @@ async fn exchange(
             .failure
             .take()
             .or_else(|| (!failure.is_undefined()).then_some(failure))
-            .unwrap_or_else(|| js_error(error).into()));
+            .unwrap_or_else(|| {
+                let error = crate::sql_history::JsSqlHistoryError::from(error);
+                crate::error::js_error(&error.kind(), &error.message())
+            }));
     }
     let receipt = JsFuture::from(channel.session.receipt()?).await?;
-    check(peer).map_err(js_error)?;
+    check(peer).map_err(session_ended)?;
     let failure = channel.session.failure();
     if !failure.is_undefined() {
         return Err(failure);
@@ -230,15 +241,15 @@ async fn exchange(
 
 #[wasm_bindgen]
 impl SqlDatabase {
-    pub async fn pin_replica_history(&self) -> Result<SqlDatabase, JsError> {
+    pub async fn pin_replica_history(&self) -> Result<SqlDatabase, JsValue> {
         Ok(SqlDatabase::from_database(
             self.database()
                 .pin_history()
                 .await
-                .map_err(js_error)?
+                .map_err(crate::error::facade_error)?
                 .into_memory_database()
                 .await
-                .map_err(js_error)?,
+                .map_err(crate::error::facade_error)?,
         ))
     }
     pub async fn publish_replica_stage(
@@ -246,30 +257,31 @@ impl SqlDatabase {
         staged: &SqlDatabase,
         tuple: Option<String>,
         active: &Function,
-    ) -> Result<(), JsError> {
+    ) -> Result<(), JsValue> {
         self.database()
             .publish_replica_stage(
                 staged.database(),
                 tuple
                     .map(|json| serde_json::from_str(&json))
                     .transpose()
-                    .map_err(js_error)?,
+                    .map_err(encoding_error)?,
                 || check_direct(active),
             )
             .await
-            .map_err(js_error)
+            .map_err(crate::sql_history::history_error)
     }
     pub async fn resolve_replica_publication(
         &self,
         tuple: String,
         active: &Function,
-    ) -> Result<bool, JsError> {
+    ) -> Result<bool, JsValue> {
         self.database()
-            .resolve_replica_publication(serde_json::from_str(&tuple).map_err(js_error)?, || {
-                check_direct(active)
-            })
+            .resolve_replica_publication(
+                serde_json::from_str(&tuple).map_err(encoding_error)?,
+                || check_direct(active),
+            )
             .await
-            .map_err(js_error)
+            .map_err(crate::sql_history::history_error)
     }
     /// Reconcile one authorized replica; the caller schedules wakeups and supplies transport.
     pub async fn sync_replica(
@@ -282,13 +294,16 @@ impl SqlDatabase {
         validate: &Function,
     ) -> Result<Option<String>, JsValue> {
         let database = self.database();
-        check(peer).map_err(js_error)?;
-        let mut previous = database.initial_restore_tag().await.map_err(js_error)?;
+        check(peer).map_err(session_ended)?;
+        let mut previous = database
+            .initial_restore_tag()
+            .await
+            .map_err(crate::error::facade_error)?;
         let mut journal: Journal = previous
             .as_deref()
             .map(serde_json::from_slice)
             .transpose()
-            .map_err(js_error)?
+            .map_err(encoding_error)?
             .unwrap_or_default();
         let pending = journal.get(&scope);
         if pending.is_none()
@@ -300,9 +315,9 @@ impl SqlDatabase {
         let pristine = database
             .initial_restore_is_eligible()
             .await
-            .map_err(js_error)?;
+            .map_err(crate::error::facade_error)?;
         let id = JsFuture::from(peer.locate(!pristine && pending.is_none())?).await?;
-        check(peer).map_err(js_error)?;
+        check(peer).map_err(session_ended)?;
         let Some(id) = id.as_string() else {
             if pending.is_some() {
                 return Err(
@@ -330,9 +345,12 @@ impl SqlDatabase {
         } else {
             database.history_revision().await
         }
-        .map_err(js_error)?;
+        .map_err(crate::error::facade_error)?;
         let pinned = exchange(&snapshot, peer, &id, "pull", JsValue::UNDEFINED, None).await?;
-        let remote = snapshot.history_revision().await.map_err(js_error)?;
+        let remote = snapshot
+            .history_revision()
+            .await
+            .map_err(crate::error::facade_error)?;
         if pinned
             .dyn_into::<Uint8Array>()
             .map_err(|_| JsError::new("Missing SQL snapshot revision"))?
@@ -344,7 +362,7 @@ impl SqlDatabase {
         if snapshot
             .initial_restore_is_eligible()
             .await
-            .map_err(js_error)?
+            .map_err(crate::error::facade_error)?
         {
             if pristine {
                 return Ok(None);
@@ -352,15 +370,20 @@ impl SqlDatabase {
             let upload = database
                 .pin_history()
                 .await
-                .map_err(js_error)?
+                .map_err(crate::error::facade_error)?
                 .into_memory_database()
                 .await
-                .map_err(js_error)?;
+                .map_err(crate::error::facade_error)?;
             exchange(&upload, peer, &id, "upload", JsValue::UNDEFINED, None).await?;
             return Ok(Some(id));
         }
         validate_stage(validate, &snapshot).await?;
-        if snapshot.history_revision().await.map_err(js_error)? != remote {
+        if snapshot
+            .history_revision()
+            .await
+            .map_err(crate::error::facade_error)?
+            != remote
+        {
             return Err(JsError::new("Validation changed the SQL snapshot").into());
         }
         if local == remote {
@@ -372,14 +395,25 @@ impl SqlDatabase {
             let snapshot = SqlDatabase::from_database(snapshot);
             let staged = self.stage_history(&snapshot, policy).await?;
             let staged = staged.database().clone();
-            let revision = staged.history_revision().await.map_err(js_error)?;
+            let revision = staged
+                .history_revision()
+                .await
+                .map_err(crate::error::facade_error)?;
             validate_stage(validate, &staged).await?;
-            if staged.history_revision().await.map_err(js_error)? != revision {
+            if staged
+                .history_revision()
+                .await
+                .map_err(crate::error::facade_error)?
+                != revision
+            {
                 return Err(JsError::new("Validation changed the staged SQL candidate").into());
             }
             staged
         };
-        let revision = candidate.history_revision().await.map_err(js_error)?;
+        let revision = candidate
+            .history_revision()
+            .await
+            .map_err(crate::error::facade_error)?;
         if revision != remote {
             let record = (
                 id.clone(),
@@ -394,8 +428,13 @@ impl SqlDatabase {
             let commit = database
                 .inspect_commit_revision(|revision| revision)
                 .await
-                .map_err(js_error)?;
-            if database.history_revision().await.map_err(js_error)? != local {
+                .map_err(crate::error::facade_error)?;
+            if database
+                .history_revision()
+                .await
+                .map_err(crate::error::facade_error)?
+                != local
+            {
                 return Err(JsError::new("Local history changed before publication").into());
             }
             exchange(
@@ -411,7 +450,7 @@ impl SqlDatabase {
         database
             .publish_local_history(&candidate, local, revision, None, || check(peer))
             .await
-            .map_err(js_error)?;
+            .map_err(crate::sql_history::history_error)?;
         if journal.remove(&scope).is_some() {
             save_journal(database, peer, previous, &journal).await?;
         }

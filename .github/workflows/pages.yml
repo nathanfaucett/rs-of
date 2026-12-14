@@ -92,7 +92,7 @@ jobs:
             ${{ runner.os }}-trixie-pnpm-
 
       - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile
 
       - name: Build frontend dependencies
         run: pnpm frontend:prepare

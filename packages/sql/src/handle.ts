@@ -12,7 +12,7 @@ export class Handle<T extends { free(): void }> {
 
   get(): T {
     if (this.closed || !this.value) {
-      throw new SqlError("query", "SQL handle is closed");
+      throw new SqlError("rejected", "SQL handle is closed");
     }
     return this.value;
   }
@@ -20,7 +20,7 @@ export class Handle<T extends { free(): void }> {
   async run<R>(operation: (value: T) => Promise<R>, exclusive = false): Promise<R> {
     const value = this.get();
     if (exclusive && this.pending !== 0) {
-      throw new SqlError("query", "SQL transaction is busy");
+      throw new SqlError("rejected", "SQL transaction is busy");
     }
     this.pending++;
     try {
@@ -34,7 +34,7 @@ export class Handle<T extends { free(): void }> {
   take(): T {
     const value = this.get();
     if (this.pending !== 0) {
-      throw new SqlError("query", "SQL transaction is busy");
+      throw new SqlError("rejected", "SQL transaction is busy");
     }
     this.closed = true;
     this.value = undefined;

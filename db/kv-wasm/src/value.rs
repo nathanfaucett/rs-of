@@ -2,14 +2,16 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ofdb_value::{JsonValue, Value};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
-use wasm_bindgen::JsError;
+use wasm_bindgen::JsValue;
 
-pub fn parse_json(text: &str) -> Result<Json, JsError> {
-    serde_json::from_str(text).map_err(|e| JsError::new(&e.to_string()))
+use crate::error::js_error;
+
+pub fn parse_json(text: &str) -> Result<Json, JsValue> {
+    serde_json::from_str(text).map_err(|e| js_error("validation", &e.to_string()))
 }
 
-pub fn write_json(value: &Json) -> Result<String, JsError> {
-    serde_json::to_string(value).map_err(|e| JsError::new(&e.to_string()))
+pub fn write_json(value: &Json) -> Result<String, JsValue> {
+    serde_json::to_string(value).map_err(|e| js_error("internal", &e.to_string()))
 }
 
 pub fn value_to_json(value: &Value) -> Json {

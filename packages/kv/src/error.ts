@@ -1,4 +1,30 @@
-export type DbErrorKind = "timeout" | "query" | "connect" | "transport" | "internal";
+const categories = {
+  validation: true,
+  rejected: true,
+  unsupported: true,
+  "limit-exceeded": true,
+  storage: true,
+  timeout: true,
+  connect: true,
+  transport: true,
+  protocol: true,
+  internal: true,
+} as const;
+
+export type DbErrorKind = keyof typeof categories;
+
+function errorKind(error: unknown): DbErrorKind {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "kind" in error &&
+    typeof error.kind === "string" &&
+    Object.hasOwn(categories, error.kind)
+  ) {
+    return error.kind as DbErrorKind;
+  }
+  return "internal";
+}
 
 /** Base error for all @ofsdk/kv operations. */
 export class DbError extends globalThis.Error {
@@ -23,5 +49,5 @@ export class KvError extends DbError {
 export function wrapError(error: unknown, fallback: typeof KvError): DbError {
   if (error instanceof DbError) return error;
   const message = error instanceof globalThis.Error ? error.message : String(error);
-  return new fallback("internal", message, { cause: error });
+  return new fallback(errorKind(error), message, { cause: error });
 }

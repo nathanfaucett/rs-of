@@ -161,6 +161,10 @@ tokio = { version = "1.0", default-features = false, features = [
     "time",
 ] }
 
+[[example]]
+name = "in_memory"
+required-features = ["in-memory"]
+
 [[test]]
 name = "embedded_client"
 required-features = ["in-memory"]

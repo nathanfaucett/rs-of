@@ -1,2 +1,2 @@
 /** Any JSON-serializable value the database can store or return. */
-export type DbValue = string | number | boolean | null | DbValue[] | { [key: string]: DbValue };
+export type KvValue = string | number | boolean | null | KvValue[] | { [key: string]: KvValue };

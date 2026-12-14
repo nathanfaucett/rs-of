@@ -1,5 +1,7 @@
 # @ofsdk/file-system
 
+See the [browser persistence handle conventions](../README.md#browser-persistence-handles).
+
 Private workspace TypeScript wrapper for the browser file system. It uses OPFS
 for content and IndexedDB for metadata. The WASM module is built from
 `fs/file-system-wasm`. This package is not published to npm.
@@ -8,8 +10,9 @@ for content and IndexedDB for metadata. The WASM module is built from
 
 `FileSystem` opens a named file system and provides file, directory, scan,
 revision, residency, and lifecycle operations. The package also exports the
-`Entry`, `FileMeta`, `Residency`, and `ScanPage` types from
-[`src/index.ts`](src/index.ts).
+`Entry`, `FileMeta`, `Residency`, and `ScanPage` types from the generated
+WASM declarations. If you omit the limit in `scan`, the File System uses its
+default page size of 256 entries.
 
 ## Usage
 
@@ -36,11 +39,11 @@ this peer. For an approved SDK connection, use its endpoint public key.
 `FileSystem.openLocal(root)` does not permit synchronization. Use a separate
 root for local-only data; placeholder provider IDs are not valid for sync. The app chooses the
 local root, peer, and connection scopes. A `PeerConnection` satisfies
-`FileSystemFrameTransport`; its required `canApply` check also guards local publication. An omitted callback rejects before transport use. Supply `() => true` only for an explicit liveness-only decision.
+`SyncTransport`; its required `canApply` check also guards local publication. An omitted callback rejects before transport use. Supply `() => true` only for an explicit liveness-only decision.
 
 1. Open a dedicated metadata connection. Call `exchangeMetadata(remotePeerId,
-connection, role)` with `"initiator"` on one end and `"responder"` on the
-   other. After both finish, close the connection. An entry
+   connection, connection.role)` with an approved SDK connection. For a custom
+   transport, pass `"initiator"` on one end and `"responder"` on the other. After both finish, close the connection. An entry
    can now exist even when `read(path)` fails because the bytes are not local.
 2. Open a separate file-session connection with a distinct scope. On the
    provider, call `serveFile(path, remotePeerId, connection)` for the approved
@@ -71,9 +74,16 @@ pnpm exec playwright test --config packages/file-system/browser-tests/playwright
 ```
 
 `build` builds the WASM module and TypeScript output. The generated `pkg/`,
-`esm/`, and `types/` directories are not tracked. Chromium tests cover local mutations, offline reopen, and digest rejection and retry during sync.
+`esm/`, and `types/` directories are not tracked. Chromium tests cover local mutations (including truncate and local length),
+offline reopen, and digest rejection and retry during sync.
 
 ## Related
 
+- [File System operation matrix](../../fs/README.md#file-system-operations-by-environment)
 - [Rust file system crate](../../fs/file-system/README.md)
 - [Package index](../README.md)
+
+## Error handling
+
+Use the error `kind` field to distinguish failures such as `validation`,
+`rejected`, `unsupported`, `limit-exceeded`, and `storage`. Do not parse messages.

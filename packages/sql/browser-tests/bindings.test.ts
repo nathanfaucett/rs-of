@@ -61,7 +61,7 @@ test("raw SQL module exposes SQL and no KV bindings", async ({ page }) => {
 
 test("SQL history requires an explicit activity callback", async ({ page }) => {
   const result = await page.evaluate(async () => {
-    const { Database, JsSqlSyncTransport, SqlHistoryRole } = window.sql;
+    const { Database } = window.sql;
     const left = await Database.open("required-callback-left");
     const right = await Database.open("required-callback-right");
 
@@ -77,7 +77,7 @@ test("SQL history requires an explicit activity callback", async ({ page }) => {
           queue.push(data);
         }
       };
-      return new JsSqlSyncTransport({
+      return {
         async send(frame: Uint8Array) {
           port.postMessage(frame);
         },
@@ -89,20 +89,19 @@ test("SQL history requires an explicit activity callback", async ({ page }) => {
             })
           );
         },
-      });
+      };
     }
 
     async function exchange(explicit: boolean) {
       const { port1, port2 } = new MessageChannel();
       try {
         const calls = [
-          [left, transport(port1), SqlHistoryRole.Initiator],
-          [right, transport(port2), SqlHistoryRole.Responder],
+          [left, transport(port1), "initiator"],
+          [right, transport(port2), "responder"],
         ].map(([database, connection, role]) =>
           Reflect.apply(database.synchronizeHistory, database, [
-            connection,
+            explicit ? { ...connection, canApply: () => true } : connection,
             role,
-            explicit ? () => true : undefined,
           ])
         );
         return (await Promise.allSettled(calls)).map(({ status }) => status);
@@ -217,7 +216,7 @@ test("handles close deterministically, retain independent clients, and discard p
 
 test("invalid values and deadlines are rejected without a partial write", async ({ page }) => {
   const result = await page.evaluate(async () => {
-    const { Database } = window.sql;
+    const { Database, SqlError } = window.sql;
     const db = await Database.open("invalid");
     const client = db.client();
     await client.executeRaw("CREATE TABLE items (id INTEGER PRIMARY KEY)");
@@ -258,8 +257,8 @@ test("invalid values and deadlines are rejected without a partial write", async 
     for (const value of [1, 0n, -1n, 18446744073709551616n]) {
       try {
         client.withDeadline(value);
-      } catch {
-        deadlines++;
+      } catch (error) {
+        if (error instanceof SqlError && error.kind === "validation") deadlines++;
       }
     }
     const rows = await client.executeRaw("SELECT id FROM items");
@@ -422,4 +421,22 @@ test("typed execute returns empty array for no rows", async ({ page }) => {
     }
   });
   expect(result).toEqual([]);
+});
+
+test("invalid SQL exposes the facade category", async ({ page }) => {
+  const kind = await page.evaluate(async () => {
+    const { Database, SqlError } = window.sql;
+    const db = await Database.open("error-category");
+    const client = db.client();
+    try {
+      await client.executeRaw("NOT VALID SQL");
+    } catch (error) {
+      if (!(error instanceof SqlError)) throw error;
+      return error.kind;
+    } finally {
+      client.close();
+      db.close();
+    }
+  });
+  expect(kind).toBe("validation");
 });

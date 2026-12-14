@@ -9,7 +9,7 @@
  * up the unreferenced side.
  */
 
-import { type Client, Database, type DbValue } from "@ofsdk/sql";
+import { type Client, Database, type SqlValue } from "@ofsdk/sql";
 import { type Attachment, validateAttachment } from "$lib/domain/attachment";
 import {
   type Entry,
@@ -39,9 +39,9 @@ import {
   LOGGER_SCHEMA,
 } from "./schema";
 
-const text = (value: string): DbValue => ({ type: "text", value });
-const int = (value: number): DbValue => ({ type: "integer", value: String(value) });
-const nil = (): DbValue => ({ type: "null" });
+const text = (value: string): SqlValue => ({ type: "text", value });
+const int = (value: number): SqlValue => ({ type: "integer", value: String(value) });
+const nil = (): SqlValue => ({ type: "null" });
 
 /** An Entry being created or edited, before persistence. */
 export interface EntryDraft {
@@ -555,7 +555,7 @@ export class LoggerStore {
 }
 
 async function insertField(
-  tx: { executeRaw(sql: string, params?: DbValue[]): Promise<unknown> },
+  tx: { executeRaw(sql: string, params?: SqlValue[]): Promise<unknown> },
   field: Field
 ): Promise<void> {
   await tx.executeRaw(
@@ -577,7 +577,7 @@ async function insertField(
 }
 
 async function upsertField(
-  tx: { executeRaw(sql: string, params?: DbValue[]): Promise<unknown> },
+  tx: { executeRaw(sql: string, params?: SqlValue[]): Promise<unknown> },
   field: Field
 ): Promise<void> {
   await tx.executeRaw(
@@ -603,7 +603,7 @@ async function upsertField(
 }
 
 async function insertAttachment(
-  tx: { executeRaw(sql: string, params?: DbValue[]): Promise<unknown> },
+  tx: { executeRaw(sql: string, params?: SqlValue[]): Promise<unknown> },
   attachment: Attachment
 ): Promise<void> {
   await tx.executeRaw(

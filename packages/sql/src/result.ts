@@ -1,14 +1,14 @@
-import type { DbValue } from "./value.js";
+import type { SqlValue } from "./value.js";
 import { validateValue } from "./value.js";
 
 /** One SQL statement result: column names plus positional row values. */
 export interface Result {
   columns: string[];
-  rows: DbValue[][];
+  rows: SqlValue[][];
 }
 
 /** Positional or named query parameters. */
-export type QueryParams = DbValue[] | { [name: string]: DbValue };
+export type QueryParams = SqlValue[] | { [name: string]: SqlValue };
 
 export function encodeParams(params: QueryParams | undefined): string | undefined {
   if (params === undefined) return undefined;
