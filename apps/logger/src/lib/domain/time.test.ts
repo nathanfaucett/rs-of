@@ -3,6 +3,9 @@ import {
   addDays,
   dateString,
   daysBetween,
+  formatDayOfInstant,
+  formatInstant,
+  formatTimeOfInstant,
   isValidTimeZone,
   monthDays,
   offsetMinutesAt,
@@ -58,6 +61,24 @@ describe("wallToInstant", () => {
     const wall = wallParts("Europe/Berlin", instant);
     expect(dateString(wall.year, wall.month, wall.day)).toBe("2026-01-15");
     expect(`${wall.hour}:${wall.minute}`).toBe("9:45");
+  });
+});
+
+describe("instant labels", () => {
+  it("formats a full instant, a day, and a time in the Log zone", () => {
+    // 2026-01-15T20:34:00Z is 3:34 PM in New York (EST) and 5:34 AM the next day in Tokyo.
+    expect(formatInstant("America/New_York", "2026-01-15T20:34:00Z")).toBe("Jan 15, 2026, 3:34 PM");
+    expect(formatDayOfInstant("America/New_York", "2026-01-15T20:34:00Z")).toBe(
+      "Thu, Jan 15, 2026"
+    );
+    expect(formatTimeOfInstant("America/New_York", "2026-01-15T20:34:00Z")).toBe("3:34 PM");
+    expect(formatDayOfInstant("Asia/Tokyo", "2026-01-15T20:34:00Z")).toBe("Fri, Jan 16, 2026");
+  });
+
+  it("returns the input when the instant is not parseable", () => {
+    expect(formatInstant("UTC", "not-an-instant")).toBe("not-an-instant");
+    expect(formatDayOfInstant("UTC", "not-an-instant")).toBe("not-an-instant");
+    expect(formatTimeOfInstant("UTC", "not-an-instant")).toBe("not-an-instant");
   });
 });
 

@@ -12,11 +12,15 @@ import { Alert, Button, buttonVariants, Card, FormField, Input, Page, PageHeader
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import {
+  type Attachment,
   type Entry,
   type EntryValue,
   type Field as FieldDef,
+  formatDayOfInstant,
   formatInstant,
+  formatTimeOfInstant,
   type Grouping,
+  type HistoryGroup,
   type HistoryItem,
   type Summary,
   unitLabel,
@@ -56,6 +60,8 @@ const groupingOptions: { value: Grouping; label: string }[] = [
 
 function onGroupingChange(event: Event) {
   if (!controller?.log) return;
+  // The open form lives inside one group, so a new grouping closes it.
+  closeSummaryForm();
   const value = (event.currentTarget as HTMLSelectElement).value as Grouping;
   controller.groupingOverride = value === controller.log.history.grouping ? undefined : value;
 }
@@ -98,13 +104,25 @@ let summaryError = $state("");
 let showSummaryForm = $state(false);
 let summaryBusy = $state(false);
 let editingSummary = $state.raw<Summary | undefined>(undefined);
+/** Group key the open "New Summary" form attaches to; undefined while a Summary is edited. */
+let summaryFormGroup = $state<string | undefined>(undefined);
 
-function openSummaryForm(summary?: Summary) {
+/** A new Summary starts at the first instant of its group, so it stays inside that group. */
+function openSummaryForm(group: HistoryGroup | undefined, summary?: Summary) {
   editingSummary = summary;
-  summaryOccurred = instantToLocalInput(mustLog().timeZone, summary?.occurredAt ?? new Date().toISOString());
+  summaryFormGroup = summary ? undefined : group?.key;
+  summaryOccurred = instantToLocalInput(
+    mustLog().timeZone,
+    summary?.occurredAt ?? (group?.startInstant ?? new Date().toISOString())
+  );
   summaryText = summary?.text ?? "";
   summaryError = "";
   showSummaryForm = true;
+}
+
+function closeSummaryForm() {
+  showSummaryForm = false;
+  summaryFormGroup = undefined;
 }
 
 async function saveSummary() {
@@ -123,7 +141,7 @@ async function saveSummary() {
     const draft = { occurredAt, text: summaryText };
     if (editingSummary) await controller.updateSummary(editingSummary.id, draft);
     else await controller.createSummary(draft);
-    showSummaryForm = false;
+    closeSummaryForm();
   } catch (cause) {
     summaryError = cause instanceof Error ? cause.message : "Could not save this summary. Try again.";
   } finally {
@@ -153,6 +171,61 @@ function isTextValue(value: EntryValue | undefined): boolean {
 
 function hasTextField(entry: Entry): boolean {
   return fields.some((field) => isTextValue(entry.values[field.id]));
+}
+
+/** Every image attachment id of one Entry, in field order. */
+function entryImageIds(entry: Entry): string[] {
+  const ids: string[] = [];
+  for (const field of fields) {
+    if (field.config.kind !== "image") continue;
+    const value = entry.values[field.id];
+    if (value?.kind !== "image") continue;
+    ids.push(...value.attachmentIds);
+  }
+  return ids;
+}
+
+interface ImageTile {
+  attachment: Attachment;
+  entry: Entry;
+  /** The last image of an Entry carries the note toggle and the open notes. */
+  last: boolean;
+}
+
+/** One tile per image of the group; every grouping shows its tiles in a single grid. */
+function groupTiles(group: HistoryGroup): ImageTile[] {
+  const entries = controller?.entriesById;
+  const attachments = controller?.attachmentsById;
+  if (!entries || !attachments) return [];
+  const tiles: ImageTile[] = [];
+  for (const item of group.items) {
+    if (item.kind !== "entry") continue;
+    const entry = entries.get(item.id);
+    if (!entry) continue;
+    const found: Attachment[] = [];
+    for (const id of entryImageIds(entry)) {
+      const attachment = attachments.get(id);
+      if (attachment) found.push(attachment);
+    }
+    for (let index = 0; index < found.length; index += 1) {
+      const attachment = found[index];
+      if (!attachment) continue;
+      tiles.push({ attachment, entry, last: index === found.length - 1 });
+    }
+  }
+  return tiles;
+}
+
+/**
+ * Label of a record inside a group. The group header already names the coarse
+ * unit, so the label names the finest unit the group leaves open.
+ */
+function entryInstantLabel(instant: string): string {
+  const timeZone = controller?.log?.timeZone;
+  if (!timeZone) return instant;
+  if (effectiveGrouping === "day") return formatTimeOfInstant(timeZone, instant);
+  if (effectiveGrouping !== "none") return formatDayOfInstant(timeZone, instant);
+  return formatInstant(timeZone, instant);
 }
 
 function renderValue(field: FieldDef | undefined, value: EntryValue | undefined): string {
@@ -230,9 +303,6 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
             </Select>
           {/snippet}
         </FormField>
-        <Button variant="secondary" size="icon" type="button" disabled={showSummaryForm} aria-label="Add Summary" title="Add Summary" onclick={() => openSummaryForm()}>
-          <Plus class="size-4" aria-hidden="true" />
-        </Button>
       </div>
 
       {#snippet summaryForm()}
@@ -249,15 +319,12 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
             {/snippet}
           </FormField>
           <div class="flex flex-wrap justify-end gap-2">
-            <Button variant="secondary" size="md" type="button" disabled={summaryBusy} onclick={() => { showSummaryForm = false; }}>Cancel</Button>
+            <Button variant="secondary" size="md" type="button" disabled={summaryBusy} onclick={() => closeSummaryForm()}>Cancel</Button>
             <Button variant="primary" size="md" type="submit" disabled={summaryBusy}>{summaryBusy ? "Saving…" : "Save Summary"}</Button>
           </div>
         </form>
       {/snippet}
 
-      {#if showSummaryForm && !editingSummary}
-        <Card title="New Summary" description="Add a note to this point in your history.">{@render summaryForm()}</Card>
-      {/if}
 
       {#snippet notesToggle(id: string, disabled = false)}
         {@const textOpen = openText.includes(id)}
@@ -275,66 +342,80 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
         </Button>
       {/snippet}
 
+      {#snippet entryTime(entry: Entry)}
+        <time class="text-xs font-medium" datetime={entry.occurredAt}>{entryInstantLabel(entry.occurredAt)}</time>
+      {/snippet}
+
+      {#snippet entryActions(entry: Entry, compact: boolean, withNotes: boolean)}
+        <div class="flex flex-wrap items-center gap-1">
+          {#if withNotes && compact && hasTextField(entry)}
+            {@render notesToggle(entry.id)}
+          {/if}
+          {#if confirmingDelete === entry.id}
+            <span class="mr-1 text-xs">Delete this entry?</span>
+            <Button variant="danger" size="icon" type="button" aria-label="Confirm Delete" title="Confirm Delete" onclick={() => void deleteEntry(entry.id)}>
+              <Check class="size-4" aria-hidden="true" />
+            </Button>
+            <Button variant="ghost" size="icon" type="button" aria-label="Cancel" title="Cancel" onclick={() => { confirmingDelete = undefined; }}>
+              <X class="size-4" aria-hidden="true" />
+            </Button>
+          {:else}
+            <a
+              class={buttonVariants({ variant: "ghost", size: "icon" })}
+              href={resolve(`/logs/${log.id}/entries/${entry.id}/edit`)}
+              aria-label="Edit"
+              title="Edit"
+            >
+              <Pencil class="size-4" aria-hidden="true" />
+            </a>
+            <Button variant="ghost" size="icon" class="text-destructive" type="button" aria-label="Delete" title="Delete" onclick={() => { confirmingDelete = entry.id; confirmingSummaryDelete = undefined; }}>
+              <Trash2 class="size-4" aria-hidden="true" />
+            </Button>
+          {/if}
+        </div>
+      {/snippet}
+
+      {#snippet entryHeader(entry: Entry, compact: boolean, withNotes: boolean)}
+        <div class="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
+          {@render entryTime(entry)}
+          {@render entryActions(entry, compact, withNotes)}
+        </div>
+      {/snippet}
+
+      {#snippet entryValues(entry: Entry, compact: boolean, withImages: boolean)}
+        <dl class="flex flex-col gap-4">
+          {#each fields as field (field.id)}
+            {@const value = entry.values[field.id]}
+            {#if value !== undefined && (withImages || value.kind !== "image") && (!compact || !isTextValue(value) || openText.includes(entry.id))}
+              <div>
+                <dt class="text-xs font-medium text-muted-foreground">{field.label}{field.archived ? " (archived)" : ""}</dt>
+                <dd class="mt-1">
+                  {#if value.kind === "image"}
+                    <ul class="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
+                      {#each value.attachmentIds as attachmentId (attachmentId)}
+                        {@const attachment = controller?.attachmentsById.get(attachmentId)}
+                        {#if attachment}
+                          <li>
+                            <AttachmentImage {attachment} {readAttachment} layout="grid" />
+                            {#if attachment.caption}<p class="mt-1 truncate text-xs text-muted-foreground">{attachment.caption}</p>{/if}
+                          </li>
+                        {/if}
+                      {/each}
+                    </ul>
+                  {:else}
+                    <p class="whitespace-pre-wrap break-words text-sm leading-6">{renderValue(field, value)}</p>
+                  {/if}
+                </dd>
+              </div>
+            {/if}
+          {/each}
+        </dl>
+      {/snippet}
+
       {#snippet entryBody(entry: Entry, compact: boolean)}
-        {@const textOpen = openText.includes(entry.id)}
-        {@const hasText = hasTextField(entry)}
         <div class="flex flex-col gap-4">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <time class="text-xs font-medium text-muted-foreground" datetime={entry.occurredAt}>{formatInstant(log.timeZone, entry.occurredAt)}</time>
-            <div class="flex flex-wrap items-center gap-1">
-              {#if compact && hasText}
-                {@render notesToggle(entry.id)}
-              {/if}
-              {#if confirmingDelete === entry.id}
-                <span class="mr-1 text-xs text-muted-foreground">Delete this entry?</span>
-                <Button variant="danger" size="icon" type="button" aria-label="Confirm Delete" title="Confirm Delete" onclick={() => void deleteEntry(entry.id)}>
-                  <Check class="size-4" aria-hidden="true" />
-                </Button>
-                <Button variant="ghost" size="icon" type="button" aria-label="Cancel" title="Cancel" onclick={() => { confirmingDelete = undefined; }}>
-                  <X class="size-4" aria-hidden="true" />
-                </Button>
-              {:else}
-                <a
-                  class={buttonVariants({ variant: "ghost", size: "icon" })}
-                  href={resolve(`/logs/${log.id}/entries/${entry.id}/edit`)}
-                  aria-label="Edit"
-                  title="Edit"
-                >
-                  <Pencil class="size-4" aria-hidden="true" />
-                </a>
-                <Button variant="ghost" size="icon" class="text-destructive" type="button" aria-label="Delete" title="Delete" onclick={() => { confirmingDelete = entry.id; confirmingSummaryDelete = undefined; }}>
-                  <Trash2 class="size-4" aria-hidden="true" />
-                </Button>
-              {/if}
-            </div>
-          </div>
-          <dl class="flex flex-col gap-4">
-            {#each fields as field (field.id)}
-              {@const value = entry.values[field.id]}
-              {#if value !== undefined && (!compact || !isTextValue(value) || textOpen)}
-                <div>
-                  <dt class="text-xs font-medium text-muted-foreground">{field.label}{field.archived ? " (archived)" : ""}</dt>
-                  <dd class="mt-1">
-                    {#if value.kind === "image"}
-                      <ul class="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
-                        {#each value.attachmentIds as attachmentId (attachmentId)}
-                          {@const attachment = controller?.attachmentsById.get(attachmentId)}
-                          {#if attachment}
-                            <li>
-                              <AttachmentImage {attachment} {readAttachment} layout="grid" />
-                              {#if attachment.caption}<p class="mt-1 truncate text-xs text-muted-foreground">{attachment.caption}</p>{/if}
-                            </li>
-                          {/if}
-                        {/each}
-                      </ul>
-                    {:else}
-                      <p class="whitespace-pre-wrap break-words text-sm leading-6">{renderValue(field, value)}</p>
-                    {/if}
-                  </dd>
-                </div>
-              {/if}
-            {/each}
-          </dl>
+          {@render entryHeader(entry, compact, true)}
+          {@render entryValues(entry, compact, true)}
         </div>
       {/snippet}
 
@@ -356,7 +437,7 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
                   <X class="size-4" aria-hidden="true" />
                 </Button>
               {:else}
-                <Button variant="ghost" size="icon" type="button" disabled={showSummaryForm} aria-label="Edit Summary" title="Edit Summary" onclick={() => openSummaryForm(summary)}>
+                <Button variant="ghost" size="icon" type="button" disabled={showSummaryForm} aria-label="Edit Summary" title="Edit Summary" onclick={() => openSummaryForm(undefined, summary)}>
                   <Pencil class="size-4" aria-hidden="true" />
                 </Button>
                 <Button variant="ghost" size="icon" class="text-destructive" type="button" disabled={showSummaryForm} aria-label="Delete" title="Delete" onclick={() => { confirmingSummaryDelete = summary.id; confirmingDelete = undefined; }}>
@@ -373,10 +454,89 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
         </div>
       {/snippet}
 
+      {#snippet imageTiles(tiles: ImageTile[], compact: boolean)}
+        {#if tiles.length > 0}
+          <ul class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
+            {#each tiles as tile (tile.attachment.id)}
+              <li class="group/tile relative flex flex-col gap-2">
+                <AttachmentImage attachment={tile.attachment} {readAttachment} layout="grid" />
+                <div
+                  class="absolute inset-x-0 bottom-0 flex flex-wrap items-center justify-between gap-1 rounded-b border-t border-border/60 bg-background/80 p-1 text-muted-foreground backdrop-blur-sm"
+                >
+                  {@render entryTime(tile.entry)}
+                  {@render entryActions(tile.entry, compact, tile.last)}
+                </div>
+                {#if tile.attachment.caption}
+                  <p class="truncate text-xs text-muted-foreground">{tile.attachment.caption}</p>
+                {/if}
+                {#if tile.last}
+                  {@render entryValues(tile.entry, compact, false)}
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {/snippet}
+
+      {#snippet summaryGroupButton(group: HistoryGroup)}
+        <Button
+          variant="ghost"
+          size="icon"
+          type="button"
+          disabled={showSummaryForm}
+          aria-label="Add Summary"
+          title="Add Summary"
+          onclick={() => openSummaryForm(group)}
+        >
+          <Plus class="size-4" aria-hidden="true" />
+        </Button>
+      {/snippet}
+
+      {#snippet newSummaryCard(group: HistoryGroup)}
+        {#if summaryFormGroup === group.key && !editingSummary}
+          <div class="mb-4">
+            <Card title="New Summary" description="Add a note to this point in your history.">{@render summaryForm()}</Card>
+          </div>
+        {/if}
+      {/snippet}
+
+      {#snippet historyGroup(group: HistoryGroup, compact: boolean)}
+        {@const tiles = grouped ? groupTiles(group) : []}
+        {#if dayGrouped}
+          <Card title={group.label}>
+            {#snippet actions()}
+              {@render summaryGroupButton(group)}
+            {/snippet}
+            {@render newSummaryCard(group)}
+            {@render imageTiles(tiles, compact)}
+            <div class="flex flex-col">
+              {#each group.items as item (item.id)}
+                {@render historyItem(item, compact)}
+              {/each}
+            </div>
+          </Card>
+        {:else}
+          <section>
+            <div class="mb-3 flex items-center justify-between gap-2">
+              <h2 class="text-sm font-semibold text-foreground">{group.label}</h2>
+              {@render summaryGroupButton(group)}
+            </div>
+            {@render newSummaryCard(group)}
+            {@render imageTiles(tiles, compact)}
+            <div class="flex flex-col gap-3">
+              {#each group.items as item (item.id)}
+                {@render historyItem(item, compact)}
+              {/each}
+            </div>
+          </section>
+        {/if}
+      {/snippet}
+
       {#snippet historyItem(item: HistoryItem, compact: boolean)}
         {#if item.kind === "entry"}
           {@const entry = controller?.entriesById.get(item.id)}
-          {#if entry}
+          <!-- Every grouping puts the images of its group in one grid, so an Entry with images is not a row. -->
+          {#if entry && (!grouped || entryImageIds(entry).length === 0)}
             {#if dayGrouped}
               <article class="border-t border-border pt-4 first:border-t-0 first:pt-0">{@render entryBody(entry, compact)}</article>
             {:else}
@@ -411,24 +571,7 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
         <div class="flex flex-col gap-6">
           {#each controller.groups as group (group.key)}
             {@const compact = grouped && group.items.length > 1}
-            {#if dayGrouped}
-              <Card title={group.label}>
-                <div class="flex flex-col">
-                  {#each group.items as item (item.id)}
-                    {@render historyItem(item, compact)}
-                  {/each}
-                </div>
-              </Card>
-            {:else}
-              <section>
-                <h2 class="mb-3 text-sm font-semibold text-foreground">{group.label}</h2>
-                <div class="flex flex-col gap-3">
-                  {#each group.items as item (item.id)}
-                    {@render historyItem(item, compact)}
-                  {/each}
-                </div>
-              </section>
-            {/if}
+            {@render historyGroup(group, compact)}
           {/each}
         </div>
       {/if}
