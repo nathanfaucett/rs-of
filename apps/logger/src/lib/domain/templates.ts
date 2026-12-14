@@ -104,7 +104,7 @@ const meals: TemplateDefinition = {
         updatedAt: now,
       },
       fields: [
-        imageField("Photo", true, 0, 4, 1, "A photo of the meal."),
+        imageField("Photo", true, 0, 1, 1, "A photo of the meal."),
         textField("Notes", "shortText", false, 1, "Optional notes about the meal."),
       ],
     };

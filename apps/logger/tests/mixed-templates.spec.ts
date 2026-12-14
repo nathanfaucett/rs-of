@@ -27,6 +27,11 @@ function historyGroup(page: Page, name: string) {
   });
 }
 
+/** A day card is one named region that holds every Entry and Summary of that day. */
+function dayCard(page: Page, name: string) {
+  return page.getByRole("region", { name, exact: true });
+}
+
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
 test.beforeEach(async ({ page, context }) => {
@@ -77,6 +82,26 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
 
   const grouping = page.getByRole("combobox", { name: "History grouping" });
   const headings = page.getByRole("heading", { level: 2 });
+  const assertDayCards = async (owner: Page, recent: string, older?: string) => {
+    // One card per day: each day is a single named region, Entries stay separate.
+    for (const label of older ? [recent, older] : [recent]) {
+      await expect(dayCard(owner, label)).toHaveCount(1);
+    }
+    const current = dayCard(owner, recent);
+    await expect(current.getByRole("article")).toHaveCount(4);
+    await expect(current.getByRole("link", { name: "Edit", exact: true })).toHaveCount(3);
+    await expect(current.getByRole("button", { name: "Delete", exact: true })).toHaveCount(4);
+    for (const text of ["Oatmeal", "Toast", "Afternoon snack", summary, summaryTime]) {
+      await expect(current.getByText(text, { exact: true })).toBeVisible();
+    }
+    // Each Entry keeps its photo inside the day card.
+    await expect(current.getByRole("img")).toHaveCount(3);
+    await expect(current.getByRole("img", { name: "New attachment preview" })).toHaveCount(0);
+    if (older) {
+      await expect(dayCard(owner, older).getByRole("article")).toHaveCount(1);
+      await expect(dayCard(owner, older).getByText("Sunday lunch")).toBeVisible();
+    }
+  };
   const assertGroups = async (recent: string, older?: string) => {
     await expect(headings).toHaveText(older ? [recent, older] : [recent]);
     const current = historyGroup(page, recent);
@@ -88,10 +113,13 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
 
   await expect(grouping.getByRole("option", { selected: true })).toHaveText("By day (default)");
   await assertGroups("Mon, Jun 8, 2026", "Sun, Jun 7, 2026");
+  await assertDayCards(page, "Mon, Jun 8, 2026", "Sun, Jun 7, 2026");
   await grouping.selectOption({ label: "By week" });
   await assertGroups("Week of Mon, Jun 8, 2026", "Week of Mon, Jun 1, 2026");
+  await expect(historyGroup(page, "Week of Mon, Jun 8, 2026").getByRole("article")).toHaveCount(0);
   await grouping.selectOption({ label: "By month" });
   await assertGroups("June 2026");
+  await expect(historyGroup(page, "June 2026").getByRole("article")).toHaveCount(0);
   await grouping.selectOption({ label: "No grouping" });
   await assertGroups("All history");
   await expect(page.getByText(/^(Summary · )?Jun [78], 2026, /)).toHaveText([
@@ -116,6 +144,8 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
   await expect(reopened.getByRole("link", { name: "Edit", exact: true })).toHaveCount(4);
   await expect(reopened.getByText(summaryTime, { exact: true })).toBeVisible();
   await expect(reopened.getByText(summary, { exact: true })).toBeVisible();
+  // The day cards survive the offline reopen.
+  await assertDayCards(reopened, "Mon, Jun 8, 2026", "Sun, Jun 7, 2026");
 
   await reopened.getByRole("link", { name: "Log Settings" }).click();
   await reopened.getByLabel("Time Zone").fill("America/New_York");
