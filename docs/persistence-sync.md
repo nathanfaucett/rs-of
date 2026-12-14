@@ -1,0 +1,64 @@
+# Choose a persistence synchronization level
+
+This guide describes current behavior. Start at the highest level that fits your use case. An app can work offline without attaching sync.
+
+| Level | Responsibility | Entry point |
+| --- | --- | --- |
+| Rust facade | Validates history, stages changes, and applies complete batches atomically. A failed session can leave earlier batches committed. | [SQL or KV Database](../db/README.md), or the [File System facade](../fs/README.md). |
+| TypeScript wrapper | Runs the Rust owner session through WASM over caller-supplied byte frames. It does not discover peers or retry. | SQL or KV `synchronizeHistory`, or File System `exchangeMetadata`. |
+| SDK | Provides approved direct-peer transport, or obtains scoped Storage authorization and handles transport, scheduling, and publication receipts for named SQL sync. It does not interpret application records. | [Direct peer transport](../packages/sdk/direct-peer-transport.md) or [named SQL sync](../packages/sdk/README.md#named-sql-sync). |
+| Application | Owns the data format, domain validation, consent, and when to start, wake, or stop sync. It chooses the local store and refreshes its views. | Use the bootstrap pattern below. |
+
+Transport, peer selection, admission, and scheduling are caller-owned at each boundary, not decisions of the persistence protocol. A caller can delegate mechanics to the SDK: the app supplies the scope and approvals for direct sync, or chooses signed-in Storage and the local handle. The SDK enforces peer approval or obtains scoped access; Storage still authorizes Resource access. Neither path selects native Devices for replication.
+
+A local SQL commit subscription can see incoming history **after local apply**. It does not see remote-only writes or writes from another browser tab. Do not use it as a remote wakeup or a durable event stream. Named SQL sync runs at attachment and wakes on local commits, reconnect, focus, page show, and return to a visible tab. A remote write alone does not trigger a round. With a one-shot exchange, arrange another round when your application needs fresh data.
+
+## Exchange SQL history between two bound peers
+
+Use these three entry points for the same bidirectional SQL history v7 exchange between compatible, already-bound replicas. Run one initiator and one responder concurrently. Admit the peer and agree on the store before sending history. Do not use this bare exchange for unbound vault restore or application-validated publication.
+
+**Rust facade.** Enable `validated-history` in `ofdb-sql`. On each side, `transport` implements `ofdb_sql::history::SyncTransport` with ordered, bounded byte frames. Use the complementary `SyncRole::Responder` at the other end. The caller owns transport cleanup and `check_admission`, which returns `Result<(), String>` and must reject if the attempt is no longer permitted.
+
+```rust
+use ofdb_sql::history::{SessionConfig, SyncRole};
+
+let result = database
+    .exchange_resource_history(
+        &mut transport,
+        &SessionConfig::default(),
+        SyncRole::Initiator,
+        || core::future::ready(check_admission()),
+    )
+    .await?;
+```
+
+**TypeScript wrapper.** Pass the same kind of byte-frame channel as a `SyncTransport`: `send`, `receive`, and a synchronous `canApply` admission check. Bound frames and queues before buffering. Use `"responder"` on the other end. Close the caller-owned channel when the round ends.
+
+```ts
+const result = await database.synchronizeHistory(transport, "initiator");
+```
+
+**SDK direct transport.** Let the SDK supply that transport and its admission guard. Register `acceptPeerTransport(options)` on the responder before the initiator calls `openPeerTransport(options)`. Each side supplies its local identity and approvals, the expected remote peer, and the same scope. After the connection opens, use its negotiated role. This still runs the wrapper's history exchange, not a Storage session.
+
+```ts
+import { openPeerTransport } from "@ofsdk/sdk";
+
+const connection = await openPeerTransport(options);
+try {
+  await database.synchronizeHistory(connection, connection.role);
+} finally {
+  connection.close();
+}
+```
+
+Use a fresh channel for another round. Lost admission prevents later guarded applies; it does not undo a committed batch. KV uses the same wrapper role and transport shape. File System metadata uses `fileSystem.exchangeMetadata(peerId, connection, connection.role)`; file bytes transfer separately.
+
+## Bootstrap an application store
+
+1. **Open locally first.** Use a stable name with `Database.open(name)`, independent of sign-in and service discovery. Logger initializes its schema with `withSchemaTransaction` at startup. Password Manager can leave the store pristine for restore and initialize schema and data together on the first vault write. Do not create empty schema history first if you need pristine restore.
+2. **Validate in the app.** Decode records at the query boundary and check domain constraints. Pass the app's history record policy and staged-database validator to named SQL sync. Logger and Password Manager use their own validators; protocol validation does not replace them.
+3. **Subscribe and read.** Subscribe with `database.onCommit` and perform an initial local read. On notification, read again rather than treating the callback as a row event. Logger wraps this in `onChange`; Password Manager refreshes its vault view after local commits. Unsubscribe when the view retires.
+4. **Attach after sign-in and consent.** Use the open persistent handle for `sdk.attachSqlDatabase({ database, records, validate })`. The SDK resolves its name in the verified User/Application namespace and supplies authorized sessions and receipts. SQL owns staging, guarded publication, and reconciliation. For account-free sync, use the separate approved [direct-peer path](../packages/sdk/direct-peer-transport.md); do not replace app-specific restore or validation with the bare exchange above.
+5. **Stop before closing.** Await the attachment's `detach()` before closing the database. Sign-out or login replacement retires the attachment; it does not delete the local store. For Logger images, the separate File System attachment also needs a wakeup after local writes; Logger wires the record store's commit notification to `images.sync()` and uses `onSync` to refresh image reads.
+
+See [Logger](../apps/logger/README.md) and [Password Manager](../apps/password-manager/README.md) for the reference workflows.

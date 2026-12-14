@@ -64,6 +64,7 @@ pnpm --filter @ofsdk/sdk test
 ```
 
 ## Related documentation
+- [Persistence synchronization levels and recipes](../docs/persistence-sync.md)
 
 - [Rust database crates](../db/README.md)
 - [Rust file system crate](../fs/README.md)
