@@ -6,7 +6,13 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [ ] SQL tagged values and KV plain JSON values have distinct exported type names.
 - [ ] SDK and application imports use the disambiguated names; no same-name confusion remains in workspace consumers.
 - [ ] SQL and KV packages pass build, type check, lint, and browser tests, including the tarball consumer declaration checks.
 - [ ] No runtime value-format or codec behavior changes.
+
+## Comments
+
+SQL and KV builds, type checks, and packed browser consumers passed. No codec changes.

@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 Advances milestone M4 in `docs/goal.md` (supported, tested public contracts for resource and client packages). Does not change the M2/M3 qualification claims in `README.md`.
 
 ## Problem Statement
@@ -124,3 +126,7 @@ Qualification limits to record: browser coverage is Chromium-only; documentation
 - OPFS supports truncation, so missing browser truncate and local content length are binding gaps to close where permitted, not environment restrictions.
 - The SDK currently composes the SQL and File System wrappers and does not depend on the KV wrapper; a future KV attachment in the SDK is a separate decision and is not required by this spec.
 - Rust conventions in the repository (explicit imports, `expect` over `unwrap`, thin module roots, `no_std` by default) apply to all binding and facade edits in this work.
+
+## Comments
+
+All implementation tickets merged on `persistence-library-dx-integration`. Validation gaps: Logger 100 MiB real-backend scenario, full curated Rust test suite, workspace Clippy and CRAP. Browser coverage is Chromium-only; no support claims changed.

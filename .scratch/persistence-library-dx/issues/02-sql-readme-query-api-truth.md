@@ -6,7 +6,13 @@
 
 **Status:** ready-for-agent
 
+Work status: resolved
+
 - [ ] Every documented SQL client, transaction, and database method exists in the shipped package with the documented signature.
 - [ ] README examples type-check and run as written.
 - [ ] The documented query call shapes are exercised by the SQL example application smoke test or package browser tests.
 - [ ] SQL package build, type check, lint, and Playwright tests pass.
+
+## Comments
+
+SQL Chromium passed in workspace and packed builds; the README examples also compiled and ran in Chromium during ticket validation.
