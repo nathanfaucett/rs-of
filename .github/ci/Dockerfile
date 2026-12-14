@@ -42,3 +42,13 @@ RUN npm install --global pnpm@12.4.1
 ARG PLAYWRIGHT_VERSION
 RUN npx --yes "playwright@${PLAYWRIGHT_VERSION}" install-deps chromium \
     && rm -rf /var/lib/apt/lists/*
+
+# The repo pins `stable`; the wasm32 target was only added to 1.100 above.
+# Reinstall stable with the target (a plain `rustup target add` fails here with
+# a stale-file "detected conflict").
+RUN rustup toolchain uninstall stable \
+    && rustup toolchain install stable --profile minimal \
+    --component rustfmt \
+    --component clippy \
+    --component llvm-tools-preview \
+    --target wasm32-unknown-unknown
