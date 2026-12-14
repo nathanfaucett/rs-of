@@ -650,11 +650,14 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
 });
 
 async function addSyncSummary(page: Page, value: string, time: string) {
-  await page.getByRole("button", { name: "Add Summary", exact: true }).click();
+  // Every group carries its own Add Summary button; the newest group is the first one.
+  await page.getByRole("button", { name: "Add Summary", exact: true }).first().click();
   await page.getByLabel("Summary Time", { exact: true }).fill(time);
   await page.getByLabel("Summary", { exact: true }).fill(value);
   await page.getByRole("button", { name: "Save Summary", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Add Summary", exact: true })).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "Add Summary", exact: true }).first()
+  ).toBeEnabled();
   await expandNotes(page);
   await expect(page.getByText(value, { exact: true })).toBeVisible();
 }
