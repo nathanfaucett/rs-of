@@ -89,22 +89,27 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
 
   const summary = "More fruit this week";
   const summaryTime = "Summary · Jun 8, 2026, 2:15 AM";
-  await page.getByRole("button", { name: "Add Summary" }).click();
+  // The Add Summary button sits on the group the new Summary joins.
+  await dayCard(page, "Mon, Jun 8, 2026").getByRole("button", { name: "Add Summary" }).click();
   await page.getByLabel("Summary Time", { exact: true }).fill("2026-06-08T02:15");
   await page.getByLabel("Summary", { exact: true }).fill(summary);
   await page.getByRole("button", { name: "Save Summary" }).click();
-  await expect(page.getByRole("button", { name: "Add Summary" })).toBeEnabled();
+  await expect(
+    dayCard(page, "Mon, Jun 8, 2026").getByRole("button", { name: "Add Summary" })
+  ).toBeEnabled();
   await expandNotes(page);
 
   const grouping = page.getByRole("combobox", { name: "History grouping" });
   const headings = page.getByRole("heading", { level: 2 });
   const assertDayCards = async (owner: Page, recent: string, older?: string) => {
-    // One card per day: each day is a single named region, Entries stay separate.
+    // One card per day: each day is a single named region; its photos are grid
+    // tiles and its Summary stays a row.
     for (const label of older ? [recent, older] : [recent]) {
       await expect(dayCard(owner, label)).toHaveCount(1);
     }
     const current = dayCard(owner, recent);
-    await expect(current.getByRole("article")).toHaveCount(4);
+    await expect(current.getByRole("listitem")).toHaveCount(3);
+    await expect(current.getByRole("article")).toHaveCount(1);
     await expect(current.getByRole("link", { name: "Edit", exact: true })).toHaveCount(3);
     await expect(current.getByRole("button", { name: "Delete", exact: true })).toHaveCount(4);
     await expect(current.getByRole("button", { name: /^(Show|Hide) notes$/ })).toHaveCount(4);
@@ -116,7 +121,7 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
     await expect(current.getByRole("img")).toHaveCount(3);
     await expect(current.getByRole("img", { name: "New attachment preview" })).toHaveCount(0);
     if (older) {
-      await expect(dayCard(owner, older).getByRole("article")).toHaveCount(1);
+      await expect(dayCard(owner, older).getByRole("listitem")).toHaveCount(1);
       await expect(dayCard(owner, older).getByText("Sunday lunch")).toBeVisible();
     }
   };
@@ -196,7 +201,7 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
   await reopened.getByLabel("Summary Time", { exact: true }).fill("2026-06-09T09:30");
   await reopened.getByLabel("Summary", { exact: true }).fill(edited);
   await reopened.getByRole("button", { name: "Save Summary" }).click();
-  await expect(reopened.getByRole("button", { name: "Add Summary" })).toBeEnabled();
+  await expect(june.getByRole("button", { name: "Add Summary" })).toBeEnabled();
   await expandNotes(june);
   await expect(reopened.getByText(edited, { exact: true })).toBeVisible();
   await expect(reopened.getByText(summary, { exact: true })).toHaveCount(0);

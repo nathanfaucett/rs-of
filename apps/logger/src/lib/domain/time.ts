@@ -193,6 +193,20 @@ export function formatDayLabel(timeZone: string, date: string): string {
   }).format(new Date(ms));
 }
 
+/** Wall-clock day of an instant in `timeZone`, for example "Mon, Dec 14". */
+export function formatDayOfInstant(timeZone: string, isoInstant: string): string {
+  const ms = Date.parse(isoInstant);
+  if (Number.isNaN(ms)) return isoInstant;
+  return formatDayLabel(timeZone, wallDate(timeZone, ms));
+}
+
+/** Wall-clock time of an instant in `timeZone`, for example "3:34 PM". */
+export function formatTimeOfInstant(timeZone: string, isoInstant: string): string {
+  const ms = Date.parse(isoInstant);
+  if (Number.isNaN(ms)) return isoInstant;
+  return labelFormatter(timeZone, { hour: "numeric", minute: "2-digit" }).format(new Date(ms));
+}
+
 export function formatMonthLabel(timeZone: string, year: number, month: number): string {
   return labelFormatter(timeZone, { year: "numeric", month: "long" }).format(
     new Date(wallToInstant(timeZone, year, month, 1, 0, 0))
