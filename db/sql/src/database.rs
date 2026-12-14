@@ -63,6 +63,9 @@ use engine_redb::{RedbKernel, SharedHost, shared_internal};
 
 /// An application-facing database using the Automerge row codec.
 ///
+/// See [hosting](index.html#hosting), [sync sessions](index.html#sync-sessions), and
+/// [publication](index.html#publication) for operations by purpose.
+///
 /// For a single UUID primary key, omit the key or use `DEFAULT` on insert to
 /// generate an RFC `UUIDv7`. Use `RETURNING` to read it. Explicit keys are rejected
 /// for both embedded and remote Clients. Natural and composite keys are unchanged.

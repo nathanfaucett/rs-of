@@ -1,6 +1,22 @@
 # ofdb-kv
 
-`ofdb-kv` is a KV-only facade with an embedded `Database` and a query/transaction `Client` for embedded or remote access. Default features are empty. Enable `in-memory`, `redb`, or browser `indexeddb` for embedded storage, `remote` for network clients, `server` for hosting, and `sync` for synchronization sessions and commit subscriptions.
+`ofdb-kv` is a KV-only facade with an embedded `Database` and a query/transaction `Client` for embedded or remote access.
+
+## Features
+
+| Feature | Capability and requirements |
+| --- | --- |
+| `default` | Empty. Value and error types are available without a backend. |
+| `std` | Marker with no additional public API or dependency features. Backend features enable it. |
+| `in-memory` | Adds `Database::in_memory` and an embedded query client. Enables `std`. |
+| `redb` | Adds native file and shared-host opens and store retirement. Enables `std`. |
+| `indexeddb` | Adds `Database::open_indexeddb` and `KvEntry` on `wasm32-unknown-unknown`. Enables `std`; combine with `sync` for browser history exchange. |
+| `remote` | Adds the gRPC `Client` and remote transactions, including Unix socket connections on Unix. Enables `std`, not a local backend. |
+| `server` | Enables `remote` and exports `Server`. With an embedded backend, adds TCP, TLS, client-CA TLS, and Unix socket hosting. |
+| `sync` | Enables `in-memory` and `std`. Adds history exchange, snapshot, selection, and validation APIs and local change subscriptions for supported backends. In-memory handles do not provide change subscriptions. |
+| `wasm` | Enables `sync`; adds no separate facade methods. Does not enable `indexeddb` or generate WASM bindings. |
+
+## Queries and transactions
 
 `Client` provides `get`, `set`, `delete`, `scan`, `scan_prefix`, and `scan_all` for both embedded and remote stores. `Client::transaction()` provides the same operations on one transaction, with explicit `commit` and `rollback`, for embedded and remote stores. `Database` constructs and controls the embedded store; use `Database::client()` for queries and transactions. Values use the shared `ofdb-value::Value` type. It supports primitives, blobs, and nested JSON objects and arrays. Automerge reconciles nested values; concurrent edits to different map fields can merge, while concurrent scalar edits can produce a conflict. Expiry is an optional absolute millisecond deadline. Reads and scans use the local process clock for embedded access and the host clock for remote access. Callers do not provide clocks or timestamps.
 

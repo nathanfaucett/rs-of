@@ -2,16 +2,30 @@
 
 The SQL facade provides an embedded control handle, `Database`, and a query and transaction `Client` for embedded or remote access. Enable only the features needed by your application.
 
-- `in-memory` or `redb` enables a native embedded database backend; `in-memory` also runs in browsers.
-- `indexeddb` enables browser persistence on `wasm32-unknown-unknown` with async `Database::open_indexeddb(name)`.
-- `remote` enables the remote gRPC client and connection constructors.
-- `postgres` enables `Client::connect_postgres(connection_string)` on a native Tokio runtime. It is independent of `remote`.
-- `sql` enables SQL-text translation. Typed statements do not require it.
-- `sync` enables explicit history sessions and committed-change subscriptions. Transport and peer authorization remain caller-owned.
-- `server` enables SQL request serving through `Database::serve_tcp` and, on Unix, `Database::serve_unix`.
-- `native-stage` enables optional native sync staging; `sync` already provides memory and caller-defined staging. `Client::transaction()` starts an explicit SQL transaction for embedded and remote clients; transactions are not exposed on `Database`.
+## Features
 
-Default features are empty. Remote-only builds do not include a local SQL engine or sync implementation. Neither handle has a default request deadline. `Client::with_deadline(Duration)` applies to embedded and remote queries. A configured native embedded deadline requires a Tokio runtime with time enabled; browser deadlines use platform timers; an untimed embedded query does not require one. A timeout does not prove rollback or guarantee interruption of blocking storage work.
+| Feature | Capability and requirements |
+| --- | --- |
+| `default` | Empty. Typed statements, schema and value types, the `FromRow` trait, and errors are available without a backend. |
+| `std` | Uses the Rust standard library and enables standard-library support in values, UUIDs, and the engine if enabled. Does not select a backend. |
+| `macros` | Adds `#[derive(FromRow)]` alongside the always-available trait. |
+| `sql` | Adds `SqlTranslator` and, with a query backend, `execute_sql` and `Client::migrate`. Typed statements do not require it. |
+| `in-memory` | Adds `Database::in_memory` and an embedded query client on native and browser targets. Enables `std`. |
+| `redb` | Adds native file, shared-host, and replica opens, retirement, and native transaction read limits. Enables `std` and shared Redb staging when `validated-history` is also enabled. |
+| `indexeddb` | Adds async `Database::open_indexeddb` and commit subscriptions on `wasm32-unknown-unknown`. Enables `std`. Pair with `validated-history` for browser history sessions. |
+| `postgres` | Adds `Client::connect_postgres` and `PostgresStatement` on a native Tokio runtime. Enables `std`; independent of `remote`. |
+| `remote` | Adds the gRPC `Client` with TCP, TLS, and Unix socket connection options. Enables `std`, not a local backend. |
+| `server` | Exports `Server`. With an embedded backend, adds `Database::serve_tcp`, TLS and mTLS variants, and `serve_unix` on Unix. Enables `std`; does not enable `remote` or select a backend. |
+| `sync` | Adds `Database::sync_changes` for supported backends. Enables `in-memory` and `std`; does not expose history sessions by itself. |
+| `validated-history` | Enables `sync` and exports history protocol, session, and candidate types. Adds history exchange, staging, restore, and publication APIs; the available methods and supported stores depend on the target and backend. |
+| `native-stage` | Enables `validated-history`. It does not select Redb; the history dependency already includes native staging support on applicable targets. |
+| `wasm` | Enables `validated-history` (and thus `sync` and `in-memory`). With `indexeddb` on `wasm32-unknown-unknown`, adds `Database::inspect_commit_revision`. Does not enable IndexedDB or generate WASM bindings. |
+
+Run `cargo doc -p ofdb-sql --no-deps --open` to see the Rustdoc guide to
+queries, hosting, sync sessions, and publication. Add the features you use to
+include their API reference.
+
+Neither handle has a default request deadline. `Client::with_deadline(Duration)` applies to embedded and remote queries. A configured native embedded deadline requires a Tokio runtime with time enabled; browser deadlines use platform timers; an untimed embedded query does not require one. A timeout does not prove rollback or guarantee interruption of blocking storage work.
 
 `serve_tcp` and `serve_unix` borrow the embedded database and serve a shared engine clone. The caller owns the database handle and shutdown future. The serving future owns the bound listener until shutdown. The caller owns Unix socket path cleanup. Sync is a separate explicit operation. An interrupted session can leave already-applied batches committed; run sync again to reconcile. SQL transactions use `Client::transaction()` for embedded and remote access. A remote transaction holds one server-side engine transaction across calls; dropping its handle rolls it back. Each execute batch is atomic within the transaction. Commit applies the transaction as one engine operation; rollback discards it. Remote calls do not share a transaction unless they use the same transaction handle.
 
@@ -133,7 +147,7 @@ With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscript
 
 ### History sessions
 
-SQL wire **v7** is incompatible with earlier versions. `Database::exchange_resource_history` uses caller-selected native staging; `Database::exchange_resource_history_memory` uses bounded memory staging. Checked variants recheck caller admission before apply. Use a fresh transport after interruption and reconcile again; earlier complete apply batches can remain committed.
+History sessions require `validated-history` (included by `wasm` and `native-stage`). SQL wire **v7** is incompatible with earlier versions. `Database::exchange_resource_history` uses file staging for dedicated replicas and bounded memory staging for other native stores; `Database::exchange_resource_history_memory` uses bounded memory staging on `wasm32-unknown-unknown`. Checked variants recheck caller admission before apply. Use a fresh transport after interruption and reconcile again; earlier complete apply batches can remain committed.
 
 ```rust,ignore
 let mut peer_changes = database.sync_changes()?;
@@ -199,7 +213,7 @@ test harness used 16 MiB. No default-stack guarantee is claimed.
 
 ### Browser checked synchronization
 
-Add `sync` to `indexeddb` to use `Database::exchange_resource_history_memory` for a broad SQL history v7 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol, native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
+Add `validated-history` to `indexeddb` to use `Database::exchange_resource_history_memory` for a broad SQL history v7 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol, native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
 
 Sessions reuse bounded memory staging (`SessionConfig::max_session_bytes`, default
 64 MiB) and existing checked atomic apply. File stage types and stage-directory
