@@ -2,6 +2,15 @@
 
 `ofdb-kv` is a KV-only facade with an embedded `Database` and a query/transaction `Client` for embedded or remote access.
 
+## Quickstart
+
+Run the [in-memory example](examples/in_memory.rs) from the repository root.
+It opens a database, writes and reads a value, commits a transaction, and scans a key prefix.
+
+```bash
+cargo run -p ofdb-kv --features in-memory --example in_memory
+```
+
 ## Features
 
 | Feature | Capability and requirements |
@@ -72,18 +81,5 @@ database.exchange_history(
 provide authorized remote wakeups or explicitly reconcile. Read-only commits,
 failed transactions, and replayed history do not notify. Earlier complete
 batches remain committed if a later batch fails.
-
-```rust,ignore
-let database = ofdb_kv::Database::in_memory();
-let client = database.client();
-client.set("name", b"Ada".to_vec(), None).await?;
-let value = client.get("name").await?;
-let mut transaction = client.transaction().await?;
-transaction.set("greeting", b"hello".to_vec(), None).await?;
-transaction.commit().await?;
-
-let remote = ofdb_kv::Client::connect("http://127.0.0.1:50051").await?;
-let remote_value = remote.get("name").await?;
-```
 
 When `server` and an embedded backend are enabled, `Database::serve_tcp` or `Database::serve_unix` hosts the database. These methods serve a shared clone of the underlying store while the `Database` remains available for explicit sync. The serving future owns the bound listener until shutdown. The caller owns the shutdown future, transport, peer selection and authorization. The caller also removes Unix socket paths after shutdown. Sync batches commit separately; interruption does not roll back earlier batches, and a later explicit session resumes reconciliation. Opening or serving does not automatically start replication.

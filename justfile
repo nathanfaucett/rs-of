@@ -46,6 +46,8 @@ sdk-build:
 # Workspace defaults plus the feature sets used by real build targets:
 # db facade backends, device/idp persistence, local keyring, and WS sync.
 test:
+    cargo run -p ofdb-kv --features in-memory --example in_memory
+    cargo run -p file-system --example local
     cargo test --workspace --all-targets
     cargo test -p of-db --features native,remote,server
     cargo test -p device-service --features ofdb
