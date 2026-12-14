@@ -72,3 +72,80 @@ test("reopen reaps abandoned OPFS content and keeps current revisions", async ({
   expect(result.files).toEqual([result.revision]);
   expect(result.evicted).toBe(true);
 });
+
+test("truncate publishes a new revision and reports local byte length", async ({ page }) => {
+  await page.goto("/packages/file-system/README.md");
+  const result = await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const fs = await FileSystem.openLocal("truncate");
+    try {
+      const before = await fs.write("file", Uint8Array.of(1, 2, 3));
+      const shorter = await fs.truncate("file", before.meta.revision, 2n);
+      const shrunk = Array.from(await fs.read("file"));
+      const shortLength = await fs.localContentLen("file");
+      const longer = await fs.truncate("file", shorter, 4n);
+      const after = await fs.entry("file");
+      return {
+        shrunk,
+        extended: Array.from(await fs.read("file")),
+        shortLength,
+        longLength: await fs.localContentLen("file"),
+        newRevisions: before.meta.revision !== shorter && shorter !== longer,
+        current: after.meta.revision === longer,
+        sameIdentity: before.meta.file_id === after.meta.file_id,
+      };
+    } finally {
+      fs.close();
+    }
+  });
+  expect(result).toEqual({
+    shrunk: [1, 2],
+    extended: [1, 2, 0, 0],
+    shortLength: 2n,
+    longLength: 4n,
+    newRevisions: true,
+    current: true,
+    sameIdentity: true,
+  });
+});
+
+test("truncate rejects invalid requests without changing the current revision", async ({
+  page,
+}) => {
+  await page.goto("/packages/file-system/README.md");
+  const result = await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const fs = await FileSystem.openLocal("truncate-errors");
+    const rejection = async (operation) => {
+      try {
+        await operation();
+        return null;
+      } catch (error) {
+        return error.message;
+      }
+    };
+    try {
+      const { meta: before } = await fs.write("file", Uint8Array.of(1));
+      const { meta: current } = await fs.write("file", Uint8Array.of(2, 3));
+      const { meta: directory } = await fs.createDir("dir");
+      return {
+        stale: await rejection(() => fs.truncate("file", before.revision, 0n)),
+        truncateDirectory: await rejection(() => fs.truncate("dir", directory.revision, 0n)),
+        directoryLength: await rejection(() => fs.localContentLen("dir")),
+        overflow: await rejection(() => fs.truncate("file", current.revision, 2n ** 64n)),
+        unchanged: (await fs.revision("file")) === current.revision,
+        bytes: Array.from(await fs.read("file")),
+      };
+    } finally {
+      fs.close();
+    }
+  });
+  expect(result).toEqual({
+    stale: "file handle revision is stale",
+    truncateDirectory: "path names a directory",
+    directoryLength: "path names a directory",
+    overflow: "length must fit in an unsigned 64-bit integer",
+    unchanged: true,
+    bytes: [2, 3],
+  });
+});

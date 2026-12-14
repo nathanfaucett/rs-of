@@ -27,6 +27,33 @@ Catalog snapshot import keeps one entry per Resource ID. A rename increments the
 
 The TypeScript wrapper is `packages/file-system`. It is a private workspace package, not a published public SDK.
 
+## File System operations by environment
+
+This matrix compares the native Rust API with the public browser TypeScript
+wrapper. Browser tests qualify Chromium only; the matrix adds no support claims.
+
+| Operation | Native Rust | Browser TypeScript |
+| --- | --- | --- |
+| Open a File System | Native directory root | Named OPFS and IndexedDB root; local-only or peer-enabled |
+| Open an existing managed Replica without creating one; remove a managed Replica | Yes | Not exposed. These native lifecycle calls take an OS path; the browser uses origin-scoped roots and Web Locks. |
+| Get an entry or its revision; list or scan a directory | Yes | Yes |
+| Read complete local content; check local presence or byte length | Yes | Yes; does not fetch missing content |
+| Read in chunks or keep a revision-bound local file handle | Yes | Not exposed. The browser wrapper returns complete reads and takes explicit revisions for offset writes and truncation. This is an API limit, not an OPFS limit. |
+| Create a file or directory; replace file content; write at an offset; append; truncate | Yes | Yes; browser offsets and lengths use `bigint` |
+| Rename a path without replacement; delete a file or empty directory | Yes | Yes |
+| Get or set local Residency | Yes | Yes; changing a local rule does not fetch remote content |
+| Exchange metadata; fetch or serve a revision | Yes | Yes, with a peer-enabled root and caller-supplied ordered connections |
+| Run a session manager for provider selection and fetch-on-promotion | Yes | Not exposed. The browser wrapper takes one explicit peer and connection per transfer; the caller fetches content before promotion. |
+| Manage a Resource catalog | Yes | Not exposed. The wrapper opens individual roots, not catalogs. Rust WASM has a browser catalog backend. |
+| Mount as an OS filesystem | Linux FUSE adapter only | No. Browser code cannot mount a FUSE filesystem. |
+| Release an open handle | Drop Rust handle | Call `close()` |
+
+Truncate requires Full Residency and the current Content Revision. It returns a
+new revision and zero-fills any extension. In the browser, staging uses memory
+before OPFS publication. Local content length reports the current retained
+revision only, without reading its bytes or adding size metadata. Neither
+operation changes the native API, persisted format, or wire protocol.
+
 ## Development
 
 ```bash
