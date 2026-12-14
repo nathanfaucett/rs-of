@@ -7,10 +7,12 @@ import { Alert, Button, buttonVariants, Card, FormField, Input, Page, PageHeader
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import {
+  type Entry,
   type EntryValue,
   type Field as FieldDef,
   formatInstant,
   type Grouping,
+  type HistoryItem,
   type Summary,
   unitLabel,
 } from "$lib/domain";
@@ -123,6 +125,13 @@ function optionLabel(field: FieldDef, optionId: string): string {
   return field.config.options.find((option) => option.id === optionId)?.label ?? optionId;
 }
 
+/** Effective grouping after a temporary override; it decides the card boundary. */
+const effectiveGrouping = $derived(
+  controller?.groupingOverride ?? controller?.history?.log.history.grouping
+);
+/** Day grouping presents one card per day; other groupings keep a card per Entry. */
+const dayGrouped = $derived(effectiveGrouping === "day");
+
 function renderValue(field: FieldDef | undefined, value: EntryValue | undefined): string {
   if (!value) return "";
   switch (value.kind) {
@@ -228,6 +237,96 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
         <Card title="New Summary" description="Add a note to this point in your history.">{@render summaryForm()}</Card>
       {/if}
 
+      {#snippet entryBody(entry: Entry)}
+        <div class="flex flex-col gap-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <time class="text-xs font-medium text-muted-foreground" datetime={entry.occurredAt}>{formatInstant(log.timeZone, entry.occurredAt)}</time>
+            <div class="flex flex-wrap items-center gap-1">
+              {#if confirmingDelete === entry.id}
+                <span class="mr-1 text-xs text-muted-foreground">Delete this entry?</span>
+                <Button variant="danger" size="sm" type="button" onclick={() => void deleteEntry(entry.id)}>Confirm Delete</Button>
+                <Button variant="ghost" size="sm" type="button" onclick={() => { confirmingDelete = undefined; }}>Cancel</Button>
+              {:else}
+                <a class={buttonVariants({ variant: "ghost", size: "sm" })} href={resolve(`/logs/${log.id}/entries/${entry.id}/edit`)}>Edit</a>
+                <Button variant="ghost" size="sm" class="text-destructive" type="button" onclick={() => { confirmingDelete = entry.id; confirmingSummaryDelete = undefined; }}>Delete</Button>
+              {/if}
+            </div>
+          </div>
+          <dl class="flex flex-col gap-4">
+            {#each controller?.fields ?? [] as field (field.id)}
+              {@const value = entry.values[field.id]}
+              {#if value !== undefined}
+                <div>
+                  <dt class="text-xs font-medium text-muted-foreground">{field.label}{field.archived ? " (archived)" : ""}</dt>
+                  <dd class="mt-1">
+                    {#if value.kind === "image"}
+                      <ul class="flex flex-wrap gap-3">
+                        {#each value.attachmentIds as attachmentId (attachmentId)}
+                          {@const attachment = controller?.attachmentsById.get(attachmentId)}
+                          {#if attachment}
+                            <li>
+                              <AttachmentImage {attachment} {readAttachment} />
+                              {#if attachment.caption}<p class="mt-1 text-xs text-muted-foreground">{attachment.caption}</p>{/if}
+                            </li>
+                          {/if}
+                        {/each}
+                      </ul>
+                    {:else}
+                      <p class="whitespace-pre-wrap break-words text-sm leading-6">{renderValue(field, value)}</p>
+                    {/if}
+                  </dd>
+                </div>
+              {/if}
+            {/each}
+          </dl>
+        </div>
+      {/snippet}
+
+      {#snippet summaryBody(summary: Summary)}
+        <div class="flex flex-col gap-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-xs font-medium text-muted-foreground">Summary · {formatInstant(log.timeZone, summary.occurredAt)}</p>
+            <div class="flex flex-wrap items-center gap-1">
+              {#if confirmingSummaryDelete === summary.id}
+                <span class="mr-1 text-xs text-muted-foreground">Delete this summary?</span>
+                <Button variant="danger" size="sm" type="button" disabled={showSummaryForm} onclick={() => void deleteSummary(summary.id)}>Confirm Delete</Button>
+                <Button variant="ghost" size="sm" type="button" disabled={showSummaryForm} onclick={() => { confirmingSummaryDelete = undefined; }}>Cancel</Button>
+              {:else}
+                <Button variant="ghost" size="sm" type="button" disabled={showSummaryForm} onclick={() => openSummaryForm(summary)}>Edit Summary</Button>
+                <Button variant="ghost" size="sm" class="text-destructive" type="button" disabled={showSummaryForm} onclick={() => { confirmingSummaryDelete = summary.id; confirmingDelete = undefined; }}>Delete</Button>
+              {/if}
+            </div>
+          </div>
+          {#if showSummaryForm && editingSummary?.id === summary.id}
+            {@render summaryForm()}
+          {:else}
+            <p class="whitespace-pre-wrap break-words text-sm leading-6">{summary.text}</p>
+          {/if}
+        </div>
+      {/snippet}
+
+      {#snippet historyItem(item: HistoryItem)}
+        {#if item.kind === "entry"}
+          {@const entry = controller?.entriesById.get(item.id)}
+          {#if entry}
+            {#if dayGrouped}
+              <article class="border-t border-border pt-4 first:border-t-0 first:pt-0">{@render entryBody(entry)}</article>
+            {:else}
+              <Card>{@render entryBody(entry)}</Card>
+            {/if}
+          {/if}
+        {:else}
+          {@const summary = controller?.summariesById.get(item.id)}
+          {#if summary}
+            {#if dayGrouped}
+              <article class="border-t border-border pt-4 first:border-t-0 first:pt-0">{@render summaryBody(summary)}</article>
+            {:else}
+              <Card>{@render summaryBody(summary)}</Card>
+            {/if}
+          {/if}
+        {/if}
+      {/snippet}
+
       {#if controller.groups.length === 0}
         <section class="flex flex-col items-center rounded-2xl border border-dashed bg-card px-6 py-14 text-center">
           <span class="flex size-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
@@ -243,88 +342,24 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
       {:else}
         <div class="flex flex-col gap-6">
           {#each controller.groups as group (group.key)}
-            <section>
-              <h2 class="mb-3 text-sm font-semibold text-foreground">{group.label}</h2>
-              <div class="flex flex-col gap-3">
-                {#each group.items as item (item.id)}
-                  {#if item.kind === "entry"}
-                    {@const entry = controller.entriesById.get(item.id)}
-                    {#if entry}
-                      <Card>
-                        <div class="flex flex-col gap-4">
-                          <div class="flex flex-wrap items-center justify-between gap-2">
-                            <time class="text-xs font-medium text-muted-foreground" datetime={entry.occurredAt}>{formatInstant(log.timeZone, entry.occurredAt)}</time>
-                            <div class="flex flex-wrap items-center gap-1">
-                              {#if confirmingDelete === entry.id}
-                                <span class="mr-1 text-xs text-muted-foreground">Delete this entry?</span>
-                                <Button variant="danger" size="sm" type="button" onclick={() => void deleteEntry(entry.id)}>Confirm Delete</Button>
-                                <Button variant="ghost" size="sm" type="button" onclick={() => { confirmingDelete = undefined; }}>Cancel</Button>
-                              {:else}
-                                <a class={buttonVariants({ variant: "ghost", size: "sm" })} href={resolve(`/logs/${log.id}/entries/${entry.id}/edit`)}>Edit</a>
-                                <Button variant="ghost" size="sm" class="text-destructive" type="button" onclick={() => { confirmingDelete = entry.id; confirmingSummaryDelete = undefined; }}>Delete</Button>
-                              {/if}
-                            </div>
-                          </div>
-                          <dl class="flex flex-col gap-4">
-                            {#each controller?.fields ?? [] as field (field.id)}
-                              {@const value = entry.values[field.id]}
-                              {#if value !== undefined}
-                                <div>
-                                  <dt class="text-xs font-medium text-muted-foreground">{field.label}{field.archived ? " (archived)" : ""}</dt>
-                                  <dd class="mt-1">
-                                    {#if value.kind === "image"}
-                                      <ul class="flex flex-wrap gap-3">
-                                        {#each value.attachmentIds as attachmentId (attachmentId)}
-                                          {@const attachment = controller.attachmentsById.get(attachmentId)}
-                                          {#if attachment}
-                                            <li>
-                                              <AttachmentImage {attachment} {readAttachment} />
-                                              {#if attachment.caption}<p class="mt-1 text-xs text-muted-foreground">{attachment.caption}</p>{/if}
-                                            </li>
-                                          {/if}
-                                        {/each}
-                                      </ul>
-                                    {:else}
-                                      <p class="whitespace-pre-wrap break-words text-sm leading-6">{renderValue(field, value)}</p>
-                                    {/if}
-                                  </dd>
-                                </div>
-                              {/if}
-                            {/each}
-                          </dl>
-                        </div>
-                      </Card>
-                    {/if}
-                  {:else}
-                    {@const summary = controller.summariesById.get(item.id)}
-                    {#if summary}
-                      <Card>
-                        <div class="flex flex-col gap-3">
-                          <div class="flex flex-wrap items-center justify-between gap-2">
-                            <p class="text-xs font-medium text-muted-foreground">Summary · {formatInstant(log.timeZone, summary.occurredAt)}</p>
-                            <div class="flex flex-wrap items-center gap-1">
-                              {#if confirmingSummaryDelete === summary.id}
-                                <span class="mr-1 text-xs text-muted-foreground">Delete this summary?</span>
-                                <Button variant="danger" size="sm" type="button" disabled={showSummaryForm} onclick={() => void deleteSummary(summary.id)}>Confirm Delete</Button>
-                                <Button variant="ghost" size="sm" type="button" disabled={showSummaryForm} onclick={() => { confirmingSummaryDelete = undefined; }}>Cancel</Button>
-                              {:else}
-                                <Button variant="ghost" size="sm" type="button" disabled={showSummaryForm} onclick={() => openSummaryForm(summary)}>Edit Summary</Button>
-                                <Button variant="ghost" size="sm" class="text-destructive" type="button" disabled={showSummaryForm} onclick={() => { confirmingSummaryDelete = summary.id; confirmingDelete = undefined; }}>Delete</Button>
-                              {/if}
-                            </div>
-                          </div>
-                          {#if showSummaryForm && editingSummary?.id === summary.id}
-                            {@render summaryForm()}
-                          {:else}
-                            <p class="whitespace-pre-wrap break-words text-sm leading-6">{summary.text}</p>
-                          {/if}
-                        </div>
-                      </Card>
-                    {/if}
-                  {/if}
-                {/each}
-              </div>
-            </section>
+            {#if dayGrouped}
+              <Card title={group.label}>
+                <div class="flex flex-col">
+                  {#each group.items as item (item.id)}
+                    {@render historyItem(item)}
+                  {/each}
+                </div>
+              </Card>
+            {:else}
+              <section>
+                <h2 class="mb-3 text-sm font-semibold text-foreground">{group.label}</h2>
+                <div class="flex flex-col gap-3">
+                  {#each group.items as item (item.id)}
+                    {@render historyItem(item)}
+                  {/each}
+                </div>
+              </section>
+            {/if}
           {/each}
         </div>
       {/if}

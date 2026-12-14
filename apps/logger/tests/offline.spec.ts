@@ -103,31 +103,37 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   await page.getByLabel("Date & Time").fill("2026-06-15T12:30");
   await page.getByRole("button", { name: "Save Entry" }).click();
   await expect(page.getByRole("heading", { name: "New entry" })).toBeVisible();
+  await expect(page.getByText("Photo needs at least 1 image.", { exact: true })).toBeVisible();
 
-  // Attach a photo, caption it, and note the meal.
+  // The image control states the one-photo limit before a photo is attached.
+  await expect(page.getByText("0 of 1 image · at most 10 per Entry, 5 MiB each")).toBeVisible();
+
+  // Attach one photo, caption it, and note the meal.
   await page.locator('[data-testid="image-file-input"]').setInputFiles({
     name: "meal.png",
     mimeType: "image/png",
     buffer: png,
   });
   await expect(page.getByRole("img", { name: "New attachment preview" })).toBeVisible();
+  await expect(page.getByText("1 of 1 image · at most 10 per Entry, 5 MiB each")).toBeVisible();
   await page.getByLabel("Image caption").fill("Lunch salad");
-  // Extra files stop at the field's limit; removed previews leave no partial attachment.
-  await page
-    .locator('[data-testid="image-file-input"]')
-    .setInputFiles(
-      [1, 2, 3, 4].map((n) => ({ name: `extra-${n}.png`, mimeType: "image/png", buffer: png }))
-    );
-  await expect(page.getByRole("alert")).toHaveText(
-    "At most 4 images per Entry (application limit 10, 5 MiB each)."
-  );
-  await expect(page.getByRole("img", { name: "New attachment preview" })).toHaveCount(3);
-  for (let n = 0; n < 3; n++) {
-    await page.getByRole("button", { name: "Remove image" }).last().click();
-  }
-  await expect(page.getByRole("img", { name: "New attachment preview" })).toHaveCount(0);
-  await expect(page.getByRole("img", { name: "Lunch salad" })).toBeVisible();
   await page.getByLabel("Notes", { exact: true }).fill("With avocado");
+
+  // A second photo stops at the limit; the first photo and the draft stay intact.
+  await page.locator('[data-testid="image-camera-input"]').setInputFiles({
+    name: "second-meal.png",
+    mimeType: "image/png",
+    buffer: png,
+  });
+  await expect(page.getByRole("alert")).toHaveText(
+    "At most 1 image per Entry (application limit 10, 5 MiB each)."
+  );
+  // The kept photo keeps its preview; the caption is already shown as its name.
+  await expect(page.getByRole("img", { name: "Lunch salad" })).toBeVisible();
+  await expect(page.getByLabel("Image caption")).toHaveValue("Lunch salad");
+  await expect(page.getByLabel("Notes", { exact: true })).toHaveValue("With avocado");
+  await expect(page.getByLabel("Date & Time")).toHaveValue("2026-06-15T12:30");
+
   await page.getByRole("button", { name: "Save Entry" }).click();
 
   await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
@@ -152,4 +158,74 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   await page.getByRole("button", { name: "Delete" }).click();
   await page.getByRole("button", { name: "Confirm Delete" }).click();
   await expect(page.getByText("No Entries Yet", { exact: true })).toBeVisible();
+});
+
+// Chromium cannot launch a native camera. This check proves the browser capture
+// contract of the camera input and that a captured File follows the same path as
+// a selected File; physical Device qualification stays a manual check.
+test("a camera-captured photo follows the same offline path as a selected photo", async ({
+  page,
+  context,
+}) => {
+  await page.goto("/");
+  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await context.setOffline(true);
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+
+  await page.getByRole("link", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "Meals" }).click();
+  await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
+  await page.getByRole("link", { name: "Add Entry" }).click();
+
+  // Take photo and Add image are distinct actions over the same image field.
+  await expect(page.getByRole("button", { name: "Take photo" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add image" })).toBeVisible();
+
+  // The camera input asks for one image and hints at the rear camera.
+  const camera = page.locator('[data-testid="image-camera-input"]');
+  await expect(camera).toHaveAttribute("accept", "image/*");
+  await expect(camera).toHaveAttribute("capture", "environment");
+  await expect(camera).not.toHaveAttribute("multiple", /.*/);
+
+  await page.getByLabel("Date & Time").fill("2026-06-15T19:15");
+  await page.getByLabel("Notes", { exact: true }).fill("Camera dinner");
+
+  // A capture with no chosen file adds no attachment and keeps the draft.
+  await camera.setInputFiles([]);
+  await expect(page.getByRole("img", { name: "New attachment preview" })).toHaveCount(0);
+  await expect(page.getByLabel("Notes", { exact: true })).toHaveValue("Camera dinner");
+  await expect(page.getByLabel("Date & Time")).toHaveValue("2026-06-15T19:15");
+
+  // Take photo opens a file chooser; on a mobile Device it opens the camera.
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Take photo" }).click();
+  await (await chooser).setFiles({ name: "captured.png", mimeType: "image/png", buffer: png });
+  await expect(page.getByRole("img", { name: "New attachment preview" })).toBeVisible();
+  // The captured PNG is re-encoded by the same bounded image import as a picked file.
+  await expect(page.getByText(/^image\/webp · \d+ KiB · \d+×\d+$/)).toBeVisible();
+  await page.getByLabel("Image caption").fill("Captured meal");
+  await page.getByRole("button", { name: "Save Entry" }).click();
+
+  await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Captured meal" })).toBeVisible();
+  await expect(page.getByText("Camera dinner", { exact: true })).toBeVisible();
+
+  // The captured photo survives an offline reload through the service worker.
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  await expect(page.getByRole("img", { name: "Captured meal" })).toBeVisible();
+  await expect(page.getByText("Camera dinner", { exact: true })).toBeVisible();
+
+  // Add image still selects an existing picture and reaches the same saved state.
+  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByLabel("Date & Time").fill("2026-06-14T08:00");
+  await page.getByLabel("Notes", { exact: true }).fill("From the gallery");
+  const addImage = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Add image" }).click();
+  await (await addImage).setFiles({ name: "gallery.png", mimeType: "image/png", buffer: png });
+  await expect(page.getByRole("img", { name: "New attachment preview" })).toBeVisible();
+  await page.getByLabel("Image caption").fill("Gallery breakfast");
+  await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("img", { name: "Gallery breakfast" })).toBeVisible();
+  await expect(page.getByText("From the gallery", { exact: true })).toBeVisible();
 });

@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-Work status: open
+Work status: resolved
 
 ## Scope and non-goals
 
@@ -18,15 +18,17 @@ None. The existing image importer and pending-attachment path accept the capture
 
 ## Acceptance checks
 
-- [ ] The image control exposes distinct Take photo and Add image actions.
-- [ ] Take photo uses an image-only single-file input with the rear-camera capture hint and captures at most one image per action.
-- [ ] A captured File receives the same resize, compression, size validation, preview, caption, persistence, and history behavior as a selected File.
-- [ ] The configured image maximum is enforced without silently replacing an existing Attachment.
-- [ ] Cancelling capture leaves photos, notes, occurrence time, and other draft values unchanged; Add image remains usable when capture is unsupported or unwanted.
-- [ ] The production-build offline Playwright workflow verifies the browser capture contract and injects an image through the camera input, then proves preview, caption, save, and offline reload through public UI behavior.
+- [x] The image control exposes distinct Take photo and Add image actions.
+- [x] Take photo uses an image-only single-file input with the rear-camera capture hint and captures at most one image per action.
+- [x] A captured File receives the same resize, compression, size validation, preview, caption, persistence, and history behavior as a selected File.
+- [x] The configured image maximum is enforced without silently replacing an existing Attachment.
+- [x] Cancelling capture leaves photos, notes, occurrence time, and other draft values unchanged; Add image remains usable when capture is unsupported or unwanted.
+- [x] The production-build offline Playwright workflow verifies the browser capture contract and injects an image through the camera input, then proves preview, caption, save, and offline reload through public UI behavior.
 - [ ] At least one physical mobile Device manually qualifies native camera launch, rear-camera behavior where offered, cancellation, offline capture, and reopen; its browser and OS are recorded with the result.
 - [ ] Existing attachment synchronization regression checks pass, and no untested browser or Device camera support is claimed.
 
 ## Current evidence and qualification limits
 
-The current image control offers only file selection. The existing attachment pipeline already converts and stores browser Files offline and synchronizes their content separately from SQL references. Chromium file-input automation cannot prove native camera launch. No physical Device camera qualification has been performed.
+`apps/logger/src/lib/ui/ImageInput.svelte` now has a separate single-image camera input (`accept="image/*"`, `capture="environment"`) beside the existing multi-file input, and a **Take photo** action beside **Add image**. Both inputs feed the same `addFiles` path: attachment preparation, count check, preview, caption, compression, content write, and the SQL reference. Cancelling adds nothing and leaves the draft alone, and **Add image** still selects existing pictures.
+
+Chromium automation proves the browser capture contract (attributes, one image per action), that a File injected through the camera input reaches the same preview, caption, save, history, and offline-reload outcome as a selected File, and that **Add image** still works afterwards. Chromium cannot launch a native camera, so native camera launch, rear-camera selection, cancellation, offline capture, and reopen still need one manual qualification on a physical mobile Device. No browser or Device camera support is claimed from this automation.
