@@ -4,6 +4,7 @@
  * stable field identity. Validation runs through the domain module before the
  * draft is handed to the store.
  */
+import X from "@lucide/svelte/icons/x";
 import { Alert, Button, Checkbox, FormField, Input, Select, Textarea } from "@ofsdk/ui";
 import { untrack } from "svelte";
 import {
@@ -201,8 +202,10 @@ async function submit() {
     </FormField>
   {/each}
 
-  <div class="flex flex-wrap justify-end gap-2 border-t pt-4">
-    <Button variant="secondary" size="md" type="button" disabled={busy} onclick={oncancel}>Cancel</Button>
+  <div class="flex flex-wrap items-center justify-end gap-2 border-t pt-4">
+    <Button variant="secondary" size="icon" type="button" title="Cancel" aria-label="Cancel" disabled={busy} onclick={oncancel}>
+      <X class="size-4" aria-hidden="true" />
+    </Button>
     <Button variant="primary" size="md" type="submit" disabled={busy}>{busy ? "Saving…" : submitLabel}</Button>
   </div>
 </form>

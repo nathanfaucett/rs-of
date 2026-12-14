@@ -1,5 +1,8 @@
 import { expect, type Page, test } from "@playwright/test";
 
+/** Anything that can query by role: a whole page or one part of it. */
+type NoteScope = Pick<Page, "getByRole">;
+
 const photo = {
   name: "photo.png",
   mimeType: "image/png",
@@ -30,6 +33,14 @@ function historyGroup(page: Page, name: string) {
 /** A day card is one named region that holds every Entry and Summary of that day. */
 function dayCard(page: Page, name: string) {
   return page.getByRole("region", { name, exact: true });
+}
+
+/** A card with several items keeps the free text of each item behind one note icon. */
+async function expandNotes(scope: NoteScope) {
+  const show = scope.getByRole("button", { name: "Show notes" });
+  for (let count = await show.count(); count > 0; count--) {
+    await show.nth(0).click();
+  }
 }
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
@@ -70,6 +81,9 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
     await addPhoto(page);
     await page.getByLabel("Notes", { exact: true }).fill(note);
     await page.getByRole("button", { name: "Save Entry" }).click();
+    // Wait for the history page, then open the notes of that day card.
+    await expect(page.getByRole("heading", { name: "Meals", exact: true })).toBeVisible();
+    await expandNotes(page);
     await expect(page.getByText(note, { exact: true })).toBeVisible();
   }
 
@@ -79,6 +93,8 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
   await page.getByLabel("Summary Time", { exact: true }).fill("2026-06-08T02:15");
   await page.getByLabel("Summary", { exact: true }).fill(summary);
   await page.getByRole("button", { name: "Save Summary" }).click();
+  await expect(page.getByRole("button", { name: "Add Summary" })).toBeEnabled();
+  await expandNotes(page);
 
   const grouping = page.getByRole("combobox", { name: "History grouping" });
   const headings = page.getByRole("heading", { level: 2 });
@@ -91,6 +107,8 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
     await expect(current.getByRole("article")).toHaveCount(4);
     await expect(current.getByRole("link", { name: "Edit", exact: true })).toHaveCount(3);
     await expect(current.getByRole("button", { name: "Delete", exact: true })).toHaveCount(4);
+    await expect(current.getByRole("button", { name: /^(Show|Hide) notes$/ })).toHaveCount(4);
+    await expandNotes(current);
     for (const text of ["Oatmeal", "Toast", "Afternoon snack", summary, summaryTime]) {
       await expect(current.getByText(text, { exact: true })).toBeVisible();
     }
@@ -105,6 +123,7 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
   const assertGroups = async (recent: string, older?: string) => {
     await expect(headings).toHaveText(older ? [recent, older] : [recent]);
     const current = historyGroup(page, recent);
+    await expandNotes(current);
     for (const text of ["Oatmeal", "Toast", "Afternoon snack", summary, summaryTime]) {
       await expect(current.getByText(text, { exact: true })).toBeVisible();
     }
@@ -142,6 +161,8 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
     "Sun, Jun 7, 2026",
   ]);
   await expect(reopened.getByRole("link", { name: "Edit", exact: true })).toHaveCount(4);
+  // Four items share the Monday card, so their free text starts behind the note icons.
+  await expandNotes(historyGroup(reopened, "Mon, Jun 8, 2026"));
   await expect(reopened.getByText(summaryTime, { exact: true })).toBeVisible();
   await expect(reopened.getByText(summary, { exact: true })).toBeVisible();
   // The day cards survive the offline reopen.
@@ -152,15 +173,19 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
   await reopened.getByRole("button", { name: "Save Settings" }).click();
   await expect(reopened.getByText("Settings saved.")).toBeVisible();
   await reopened.getByRole("link", { name: "Back to History" }).click();
+  await expect(reopened.getByRole("heading", { name: "Meals", exact: true })).toBeVisible();
   const sunday = historyGroup(reopened, "Sun, Jun 7, 2026");
+  // The time zone change puts the Sunday Entry and the Summary in one card.
+  await expandNotes(sunday);
   await expect(sunday.getByText(summary, { exact: true })).toBeVisible();
   await expect(sunday.getByText("Summary · Jun 7, 2026, 10:15 PM", { exact: true })).toBeVisible();
   await reopened
     .getByRole("combobox", { name: "History grouping" })
     .selectOption({ label: "By month" });
-  await expect(
-    historyGroup(reopened, "June 2026").getByText(summary, { exact: true })
-  ).toBeVisible();
+  const june = historyGroup(reopened, "June 2026");
+  await expect(reopened.getByRole("heading", { name: "June 2026", exact: true })).toBeVisible();
+  await expandNotes(june);
+  await expect(june.getByText(summary, { exact: true })).toBeVisible();
 
   const edited = "More fruit and oats";
   await reopened.getByRole("button", { name: "Edit Summary", exact: true }).click();
@@ -171,6 +196,8 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
   await reopened.getByLabel("Summary Time", { exact: true }).fill("2026-06-09T09:30");
   await reopened.getByLabel("Summary", { exact: true }).fill(edited);
   await reopened.getByRole("button", { name: "Save Summary" }).click();
+  await expect(reopened.getByRole("button", { name: "Add Summary" })).toBeEnabled();
+  await expandNotes(june);
   await expect(reopened.getByText(edited, { exact: true })).toBeVisible();
   await expect(reopened.getByText(summary, { exact: true })).toHaveCount(0);
   expect((await reopened.reload())?.fromServiceWorker()).toBe(true);
@@ -182,6 +209,10 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
   await tuesday.getByRole("button", { name: "Confirm Delete", exact: true }).click();
   await expect(tuesday).toHaveCount(0);
   expect((await reopened.reload())?.fromServiceWorker()).toBe(true);
+  await expect(
+    reopened.getByRole("heading", { name: "Mon, Jun 8, 2026", exact: true })
+  ).toBeVisible();
+  await expandNotes(historyGroup(reopened, "Mon, Jun 8, 2026"));
   await expect(reopened.getByText("Oatmeal", { exact: true })).toBeVisible();
   await expect(reopened.getByText(edited, { exact: true })).toHaveCount(0);
 });

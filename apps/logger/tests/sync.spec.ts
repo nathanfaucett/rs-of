@@ -45,6 +45,17 @@ type RemoteSnapshot = {
 
 const storageAudience = "storage:databases";
 
+/** Anything that can query by role: a whole page or one part of it. */
+type NoteScope = Pick<Page, "getByRole">;
+
+/** A card with several items keeps the free text of each item behind one note icon. */
+async function expandNotes(scope: NoteScope) {
+  const show = scope.getByRole("button", { name: "Show notes" });
+  for (let count = await show.count(); count > 0; count--) {
+    await show.nth(0).click();
+  }
+}
+
 function captureStorageIdentity(page: Page, selectionRequests: string[]): CapturedStorageIdentity {
   const identity: CapturedStorageIdentity = { exchangeCount: 0 };
   page.on("request", (request) => {
@@ -639,6 +650,8 @@ async function addSyncSummary(page: Page, value: string, time: string) {
   await page.getByLabel("Summary Time", { exact: true }).fill(time);
   await page.getByLabel("Summary", { exact: true }).fill(value);
   await page.getByRole("button", { name: "Save Summary", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Add Summary", exact: true })).toBeEnabled();
+  await expandNotes(page);
   await expect(page.getByText(value, { exact: true })).toBeVisible();
 }
 
@@ -755,6 +768,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     const summaryGroup = photoProfile.page.locator("section").filter({
       has: photoProfile.page.getByRole("heading", { name: /Jun 15, 2026/ }),
     });
+    await expandNotes(summaryGroup);
     await expect(summaryGroup.getByText(summary, { exact: true })).toBeVisible();
     const other = await createSignedInProfile(
       browser,

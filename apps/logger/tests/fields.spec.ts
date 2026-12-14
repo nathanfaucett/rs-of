@@ -1,5 +1,8 @@
 import { expect, type Page, test } from "@playwright/test";
 
+/** Anything that can query by role: a whole page or one part of it. */
+type NoteScope = Pick<Page, "getByRole">;
+
 const photo = {
   name: "evidence.png",
   mimeType: "image/png",
@@ -40,6 +43,14 @@ async function addPhoto(page: Page) {
   await page.getByRole("button", { name: "Add image" }).click();
   await (await chooser).setFiles(photo);
   await expect(page.getByRole("img", { name: "New attachment preview" })).toBeVisible();
+}
+
+/** A card with several items keeps the free text of each item behind one note icon. */
+async function expandNotes(scope: NoteScope) {
+  const show = scope.getByRole("button", { name: "Show notes" });
+  for (let count = await show.count(); count > 0; count--) {
+    await show.nth(0).click();
+  }
 }
 
 test("number units keep entered amounts and unit identities without conversion", async ({
@@ -331,6 +342,10 @@ test("field configuration changes keep stable identities and historical values",
   await page.getByRole("link", { name: "Back to History" }).click();
 
   await expect(page.getByText("Where the event happened", { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Field configuration", exact: true })
+  ).toBeVisible();
+  await expandNotes(page);
   await expect(page.getByText("East", { exact: true })).toBeVisible();
   await expect(page.getByText("Original note", { exact: true })).toBeVisible();
   await expect(page.getByText("Area", { exact: true })).toBeVisible();
@@ -373,6 +388,11 @@ test("field configuration changes keep stable identities and historical values",
   await expect(page.getByText("Follow-up is required.", { exact: true })).toBeVisible();
   await followUpInput.fill("Ask about photos");
   await page.getByRole("button", { name: "Save Entry" }).click();
+  // Wait for the history page, then open the notes of the shared day card.
+  await expect(
+    page.getByRole("heading", { name: "Field configuration", exact: true })
+  ).toBeVisible();
+  await expandNotes(page);
   await expect(page.getByText("Ask about photos", { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "Edit", exact: true }).first().click();
@@ -384,8 +404,16 @@ test("field configuration changes keep stable identities and historical values",
   await expect(newNoteInput).toHaveValue("Original note");
   await followUpInput.fill("Confirm the area");
   await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Field configuration", exact: true })
+  ).toBeVisible();
+  await expandNotes(page);
   await expect(page.getByText("Confirm the area", { exact: true })).toBeVisible();
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  await expect(
+    page.getByRole("heading", { name: "Field configuration", exact: true })
+  ).toBeVisible();
+  await expandNotes(page);
   await expect(page.getByText("Confirm the area", { exact: true })).toBeVisible();
   await expect(page.getByText("East", { exact: true })).toBeVisible();
 });
