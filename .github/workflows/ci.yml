@@ -140,7 +140,7 @@ jobs:
 
       - &install-frontend-dependencies
         name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile
 
       - name: Show toolchain versions
         run: rustc --version && cargo --version && node --version && pnpm --version
