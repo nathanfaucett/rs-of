@@ -17,7 +17,7 @@ async function saveSignalingUrl(page: Page) {
 /** One click: a new private sync code, direct sync on, and the code on screen. */
 async function startSync(page: Page) {
   await page.goto("/settings");
-  await page.getByRole("button", { name: "Sync with another device" }).click();
+  await page.getByRole("button", { name: "Create a new room" }).click();
   // Rewriting the sync scope opens the Logger state; a cold browser needs time for it.
   await expect(page.getByText("Direct Logger sync is bound to this Room.")).toBeVisible({
     timeout: 20_000,
@@ -32,7 +32,7 @@ async function useCode(page: Page, code: string) {
   await page.goto("/settings");
   await page.getByRole("button", { name: "I have a sync code" }).click();
   await page.getByLabel("Sync code").fill(code);
-  await page.getByRole("button", { name: "Use this sync code" }).click();
+  await page.getByRole("button", { name: "Join this room" }).click();
   await expect(page.getByText("Direct Logger sync is bound to this Room.")).toBeVisible({
     timeout: 20_000,
   });

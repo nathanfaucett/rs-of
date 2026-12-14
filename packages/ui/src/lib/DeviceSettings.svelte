@@ -1,12 +1,21 @@
 <script lang="ts" module>
 	import type { DeviceSettingsProps } from "./device-sync";
 
-	export type { DeviceSettingsCopy, DeviceSettingsProps } from "./device-sync";
+	export type {
+		DeviceResourceStatus,
+		DeviceSettingsCopy,
+		DeviceSettingsProps,
+	} from "./device-sync";
 	export { defaultDeviceSettingsCopy, unifiedSignalingUrl } from "./device-sync";
 	export type { DeviceSettingsProps as Props };
 </script>
 
 <script lang="ts">
+	import CircleAlert from "@lucide/svelte/icons/circle-alert";
+	import CircleCheck from "@lucide/svelte/icons/circle-check";
+	import HardDrive from "@lucide/svelte/icons/hard-drive";
+	import LoaderCircle from "@lucide/svelte/icons/loader-circle";
+	import RefreshCw from "@lucide/svelte/icons/refresh-cw";
 	import {
 		createRoomPhrase,
 		type DirectSyncSession,
@@ -545,9 +554,28 @@
 	const syncStatusText = $derived(
 		copy.syncStatus[directStatus as DeviceSyncStatus] ?? copy.syncStatus.idle
 	);
+	/** This profile's data travels in the Room only after this profile consents to it. */
+	const consent = $derived(!!mode && mode.roomId === settings.roomId);
 </script>
 
 <svelte:window onhashchange={receiveLink} />
+
+{#snippet resourceStatus(value: DeviceSyncStatus, text: string)}
+	<span class="flex items-center gap-2 text-sm" role="status" title={text}>
+		{#if value === "synced"}
+			<CircleCheck class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+		{:else if value === "error"}
+			<CircleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true" />
+		{:else if value === "syncing"}
+			<RefreshCw class="size-4 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+		{:else if value === "connecting"}
+			<LoaderCircle class="size-4 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+		{:else}
+			<HardDrive class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+		{/if}
+		{text}
+	</span>
+{/snippet}
 
 <section class="grid gap-4" aria-label="Devices">
 	<h2 class="text-lg font-semibold">Devices</h2>
@@ -557,13 +585,13 @@
 	{#if store}
 		{#if settings.roomId}
 			<div class="grid gap-2 border-t border-border pt-4">
-				<h3 class="text-sm font-semibold">{copy.codeHeading}</h3>
-				{#if mode?.kind === "direct"}
+				<h3 class="text-sm font-semibold">{copy.roomHeading}</h3>
+				{#if consent}
 					<p class="text-sm">{copy.directBound}</p>
-					<p class="text-sm" role="status">{syncStatusText}</p>
-					{#if extraStatus}<p class="text-sm" role="status">{extraStatus.text}</p>{/if}
-				{:else if mode?.kind === "storage" || authenticated}
-					<p class="text-sm">{copy.serverUnavailable}</p>
+					<div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+						{@render resourceStatus(directStatus, syncStatusText)}
+						{#if extraStatus}{@render resourceStatus(extraStatus.status, extraStatus.text)}{/if}
+					</div>
 				{:else}
 					<p class="text-sm">{copy.allowText}</p>
 					<div>
@@ -576,9 +604,13 @@
 					</div>
 				{/if}
 				<p class="text-sm text-muted-foreground">{copy.codeText}</p>
+				<label class="grid gap-1 text-sm">
+					{copy.roomIdLabel}
+					<input class={field} readonly value={fingerprint(settings.roomId)} />
+				</label>
 				{#if generated}
 					<label class="grid gap-1 text-sm">
-						{copy.haveCodeLabel}
+						{copy.joinLabel}
 						<textarea
 							class={field}
 							readonly
@@ -771,11 +803,10 @@
 			</div>
 		{:else}
 			<div class="grid gap-2 border-t border-border pt-4">
-				<h3 class="text-sm font-semibold">{copy.setupHeading}</h3>
-				<p class="text-sm text-muted-foreground">{copy.setupText}</p>
-				{#if mode?.kind === "storage" || authenticated}
-					<p class="text-sm">{copy.serverUnavailable}</p>
-				{:else if entering}
+				<h3 class="text-sm font-semibold">{copy.roomHeading}</h3>
+				<p class="text-sm text-muted-foreground">{copy.roomNewText}</p>
+				{#if authenticated}<p class="text-sm">{copy.roomSwitchText}</p>{/if}
+				{#if entering}
 					<form
 						class="grid gap-2"
 						onsubmit={(event) => {
@@ -784,7 +815,7 @@
 						}}
 					>
 						<label class="grid gap-1 text-sm">
-							{copy.haveCodeLabel}
+							{copy.joinLabel}
 							<textarea
 								class={field}
 								bind:value={phrase}
@@ -795,7 +826,7 @@
 							></textarea>
 						</label>
 						<div class="flex flex-wrap gap-2">
-							<Button variant="primary" type="submit" disabled={saving}>{copy.useCodeButton}</Button>
+							<Button variant="primary" type="submit" disabled={saving}>{copy.joinSubmit}</Button>
 							<Button
 								variant="secondary"
 								type="button"
@@ -813,10 +844,13 @@
 							variant="primary"
 							type="button"
 							disabled={saving}
-							onclick={() => void startDirectSync()}>{copy.startButton}</Button
+							onclick={() => void startDirectSync()}>{copy.createButton}</Button
 						>
-						<Button variant="secondary" type="button" disabled={saving} onclick={() => (entering = true)}
-							>{copy.haveCodeButton}</Button
+						<Button
+							variant="secondary"
+							type="button"
+							disabled={saving}
+							onclick={() => (entering = true)}>{copy.joinButton}</Button
 						>
 					</div>
 				{/if}

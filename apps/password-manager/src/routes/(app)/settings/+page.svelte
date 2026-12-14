@@ -78,7 +78,7 @@ async function downloadBackup() {
 		{:else}
 			<div><a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/")}>Back to vault selector</a></div>
 		{/if}
-		{#if application.syncMode?.kind !== "direct"}
+		{#if application.syncMode?.kind !== "direct" || application.isAuthenticated || application.logoutError}
 			<Card title="Sync Server" description="Optional. Sign in to sync encrypted vault data with your server. Your master password stays local.">
 				<SyncStatus />
 				{#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}

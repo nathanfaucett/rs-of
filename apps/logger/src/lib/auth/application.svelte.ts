@@ -125,12 +125,8 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
     await loadSyncMode();
     if (connection !== current || mode?.kind === "direct") return;
     store = await loggerState.start();
-    if (connection !== current) return;
+    if (connection !== current || mode?.kind === "direct") return;
     current.store = store;
-    if (connection === current) {
-      mode = await claimLoggerSyncMode({ kind: "storage" });
-    }
-    if (connection !== current || mode?.kind !== "storage") return;
     current.attachment = sdk.attachSqlDatabase({
       database: store.database,
       records: loggerHistoryRecords,
@@ -390,9 +386,26 @@ export const application = {
   },
 };
 
+/** Stops Storage exchange for this profile's data when that data binds to a direct Room. */
+async function detachStorage() {
+  const previous = connection;
+  connection = undefined;
+  status = "idle";
+  imageStatus = "idle";
+  if (!previous) return;
+  previous.unwatchImages?.();
+  try {
+    await previous.attaching;
+    await Promise.all([previous.attachment?.detach(), previous.images?.detach()]);
+  } catch {
+    console.error("Could not detach Logger server synchronization", previous);
+  }
+}
+
 async function allowDirect(roomId: string) {
   await deviceRuntime();
-  if (authenticated) throw new Error("Direct Logger sync is not available while signed in.");
+  // A Room replaces Storage exchange for this profile's data; direct sync is never disabled.
+  await detachStorage();
   await loggerState.start();
   mode = await claimLoggerSyncMode({ kind: "direct", roomId });
   if (mode.kind !== "direct" || mode.roomId !== roomId) {

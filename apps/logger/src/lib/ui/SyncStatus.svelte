@@ -51,11 +51,39 @@ const imageLabel = $derived(!application.isAuthenticated || imageStatus === "idl
   <div class="flex flex-col gap-3">
     <div class="flex items-center justify-between gap-4 text-sm" role="status">
       <span class="text-muted-foreground">Sync status:</span>
-      <span class={status === "error" ? "font-medium text-destructive" : "font-medium"}>{label}</span>
+      <span
+        class="flex items-center gap-2 font-medium {status === "error" ? "text-destructive" : ""}"
+      >
+        {#if pending}
+          <LoaderCircle class="size-4 shrink-0 animate-spin" aria-hidden="true" />
+        {:else if effectiveStatus === "error"}
+          <CircleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true" />
+        {:else if effectiveStatus === "synced"}
+          <Cloud class="size-4 shrink-0 text-primary" aria-hidden="true" />
+        {:else}
+          <HardDrive class="size-4 shrink-0" aria-hidden="true" />
+        {/if}
+        {label}
+      </span>
     </div>
     <div class="flex items-center justify-between gap-4 text-sm" role="status">
       <span class="text-muted-foreground">Image sync:</span>
-      <span class={application.imageSyncStatus === "error" ? "font-medium text-destructive" : "font-medium"}>{imageLabel}</span>
+      <span
+        class="flex items-center gap-2 font-medium {imageStatus === "error" ? "text-destructive" : ""}"
+      >
+        {#if imageStatus === "idle"}
+          <HardDrive class="size-4 shrink-0" aria-hidden="true" />
+        {:else if imageStatus === "synced"}
+          <Cloud class="size-4 shrink-0 text-primary" aria-hidden="true" />
+        {:else if imageStatus === "error"}
+          <CircleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true" />
+        {:else if imageStatus === "connecting" || imageStatus === "syncing"}
+          <LoaderCircle class="size-4 shrink-0 animate-spin" aria-hidden="true" />
+        {:else}
+          <HardDrive class="size-4 shrink-0" aria-hidden="true" />
+        {/if}
+        {imageLabel}
+      </span>
     </div>
   </div>
 {/if}

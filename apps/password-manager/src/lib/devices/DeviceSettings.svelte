@@ -5,14 +5,17 @@
 	const deviceCopy: DeviceSettingsCopy = {
 		...defaultDeviceSettingsCopy,
 		intro:
-			"Sync your own devices with one private sync code. No account and no server sign-in are needed. Encrypted vault history starts to exchange on its own when both devices are online in the same Room.",
-		setupText:
-			"Device sync uses one private 12-word code. Create it here, then give it to your other device. The code never leaves this device. Only the Room ID reaches the signaling service.",
-		allowHeading: "Direct vault sync on this device",
+			"Sync your own devices in one private Room. No account and no server sign-in are needed. Encrypted vault history starts to exchange on its own when both devices are online in the same Room.",
+		roomNewText:
+			"Create a new Room for your devices, or join a Room with the 12-word code from one of your devices.",
+		roomSwitchText:
+			"This browser profile uses server sync. Choosing a Room moves encrypted vault history to that Room and stops server sync in this profile.",
 		allowButton: "Allow direct vault sync",
 		allowText:
-			"Allow direct vault sync to exchange encrypted vault history with the other approved devices in this Room. This applies to all vaults in this browser profile, even while locked. You cannot change the bound Room or switch to server sync in this profile.",
+			"Allow direct vault sync to exchange encrypted vault history with the other approved devices in this Room. This applies to all vaults in this browser profile, even while locked. You cannot change the bound Room.",
 		directBound: "Direct vault sync is bound to this Room.",
+		codeText:
+			"Enter these words on your other device, or scan its invitation. Keep the code private. It stays on your devices; only the Room ID reaches the signaling service.",
 		syncStatus: {
 			idle: "Ready to exchange with your devices",
 			connecting: "Connecting to your Room…",

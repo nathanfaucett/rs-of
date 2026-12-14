@@ -1,12 +1,12 @@
 import { getBrowserPeerStore, type PeerStoreSettings } from "@ofsdk/sdk";
 
 /**
- * One durable sync scope for this Logger installation. Direct sync never falls back to
- * signed-in Storage and never rebinds to another Room.
+ * One durable sync scope for this Logger installation. Direct device sync runs only in the
+ * bound Room, and server sync runs only while no Room is bound to the installation. A
+ * Logger installation that already uses signed-in Storage can bind to a Room; the Room
+ * claim is durable and never changes after that.
  */
-export type LoggerSyncMode =
-  | Readonly<{ kind: "storage" }>
-  | Readonly<{ kind: "direct"; roomId: string }>;
+export type LoggerSyncMode = Readonly<{ kind: "direct"; roomId: string }>;
 
 const databaseName = "logger-devices";
 const objectStore = "local";
@@ -36,10 +36,10 @@ function committed(tx: IDBTransaction): Promise<void> {
   });
 }
 
+/** Records from before direct sync, including the removed `storage` mode, hold no Room. */
 function parseMode(value: unknown): LoggerSyncMode | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value === "object" && value !== null && "kind" in value) {
-    if (value.kind === "storage") return { kind: "storage" };
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "object" && "kind" in value) {
     if (
       value.kind === "direct" &&
       "roomId" in value &&
@@ -48,6 +48,8 @@ function parseMode(value: unknown): LoggerSyncMode | undefined {
     ) {
       return { kind: "direct", roomId: value.roomId };
     }
+    if (value.kind === "storage") return undefined;
+    throw new Error("Could not read Logger sync mode.");
   }
   throw new Error("Could not read Logger sync mode.");
 }
@@ -76,12 +78,13 @@ export async function claimLoggerSyncMode(mode: LoggerSyncMode): Promise<LoggerS
       failure = "Could not read Logger sync mode.";
       return;
     }
-    if (selected) return;
-    if (mode.kind === "direct") {
-      if (settings.roomId !== mode.roomId || !settings.signalingUrl) return;
+    if (selected) {
+      if (selected.roomId !== mode.roomId) failure = rebinding;
+      return;
     }
+    if (settings.roomId !== mode.roomId || !settings.signalingUrl) return;
     selected = mode;
-    store.add(mode, "loggerSyncMode");
+    store.put(mode, "loggerSyncMode");
   };
   await done;
   if (!selected) throw new Error(failure);

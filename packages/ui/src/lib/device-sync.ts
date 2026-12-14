@@ -1,8 +1,7 @@
 import type { DirectSyncSession, PeerStoreSettings } from "@ofsdk/sdk";
 
-export type DeviceSyncMode =
-  | Readonly<{ kind: "storage" }>
-  | Readonly<{ kind: "direct"; roomId: string }>;
+/** The Room this browser profile's data synchronizes in. */
+export type DeviceSyncMode = Readonly<{ kind: "direct"; roomId: string }>;
 
 export type DeviceSyncStatus = "idle" | "connecting" | "syncing" | "synced" | "error";
 
@@ -14,28 +13,33 @@ export type DevicePeer = Readonly<{
   attempt?: "opening" | "listening" | "live";
 }>;
 
+/** One resource status: an icon state and its short title. */
+export type DeviceResourceStatus = Readonly<{
+  status: DeviceSyncStatus;
+  text: string;
+}>;
+
 export interface DeviceSettingsCopy {
   intro: string;
-  /** Setup before a Room exists. */
-  setupHeading: string;
-  setupText: string;
-  startButton: string;
-  haveCodeButton: string;
-  haveCodeLabel: string;
-  useCodeButton: string;
+  /** The Room identity: create a new Room or join one with a sync code. */
+  roomHeading: string;
+  roomNewText: string;
+  roomSwitchText: string;
+  createButton: string;
+  joinButton: string;
+  joinLabel: string;
+  joinSubmit: string;
+  roomIdLabel: string;
+  /** Direct sync consent and status. */
+  allowButton: string;
+  allowText: string;
+  directBound: string;
   /** The sync code card. */
-  codeHeading: string;
   codeText: string;
   codeCopyButton: string;
   codeCopied: string;
   codeKeepText: string;
   codeWarning: string;
-  /** Direct sync consent and status. */
-  allowHeading: string;
-  allowButton: string;
-  allowText: string;
-  directBound: string;
-  serverUnavailable: string;
   prerequisites: string;
   /** Pairing card. */
   addHeading: string;
@@ -63,15 +67,21 @@ export interface DeviceSettingsCopy {
 
 export const defaultDeviceSettingsCopy: DeviceSettingsCopy = {
   intro:
-    "Sync your own devices with one private sync code. No account and no server sign-in are needed. Sync starts on its own when both devices are online.",
-  setupHeading: "Sync your devices",
-  setupText:
-    "Device sync uses one private 12-word code. Create it here, then give it to your other device. The code never leaves this device. Only the Room ID reaches the signaling service.",
-  startButton: "Sync with another device",
-  haveCodeButton: "I have a sync code",
-  haveCodeLabel: "Sync code",
-  useCodeButton: "Use this sync code",
-  codeHeading: "Your sync code",
+    "Sync your own devices in one private Room. No account and no server sign-in are needed. Sync starts on its own when both devices are online in the same Room.",
+  roomHeading: "Your room",
+  roomNewText:
+    "Create a new room for your devices, or join a room with the 12-word code from one of your devices.",
+  roomSwitchText:
+    "This browser profile uses server sync. Choosing a room moves this profile's data sync to that room and stops server sync in this profile.",
+  createButton: "Create a new room",
+  joinButton: "I have a sync code",
+  joinLabel: "Sync code",
+  joinSubmit: "Join this room",
+  roomIdLabel: "Room ID",
+  allowButton: "Allow direct sync",
+  allowText:
+    "Allow direct sync to exchange application data with the other approved devices in this Room. This applies to all local data in this browser profile, even while locked. You cannot change the bound Room.",
+  directBound: "Direct sync is bound to this Room.",
   codeText:
     "Enter these words on your other device, or scan its invitation. Keep the code private. It stays on your devices; only the Room ID reaches the signaling service.",
   codeCopyButton: "Copy code",
@@ -79,13 +89,6 @@ export const defaultDeviceSettingsCopy: DeviceSettingsCopy = {
   codeKeepText:
     "Copy this code and keep it. You need the same words to add another device, or to restore this one.",
   codeWarning: "This code protects your sync Room. It is not a password for your local data.",
-  allowHeading: "Direct sync on this device",
-  allowButton: "Allow direct sync",
-  allowText:
-    "Allow direct sync to exchange application data with the other approved devices in this Room. This applies to all local data in this browser profile, even while locked. You cannot change the bound Room or switch to server sync in this profile.",
-  directBound: "Direct sync is bound to this Room.",
-  serverUnavailable:
-    "Direct sync is unavailable with signed-in server sync. To switch, restore or import your data in a new browser profile.",
   prerequisites: "Save a signaling URL first.",
   addHeading: "Add a device",
   addText:
@@ -125,7 +128,7 @@ export interface DeviceSettingsProps {
   /** Live direct session, when one runs. Supplies Room presence for each device. */
   directSession?: DirectSyncSession;
   /** Optional second resource status, reported beside the record status. */
-  extraStatus?: Readonly<{ text: string }>;
+  extraStatus?: DeviceResourceStatus;
   unifiedOrigin?: string;
   copy?: DeviceSettingsCopy;
   saveSettings(settings: PeerStoreSettings): Promise<void>;

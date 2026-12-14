@@ -134,10 +134,7 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
     await loadSyncMode();
     if (connection !== current || mode?.kind === "direct") return;
     database = await openSharedDatabase();
-    if (connection === current) {
-      mode = await claimVaultSyncMode({ kind: "storage" });
-    }
-    if (connection !== current || mode?.kind !== "storage") {
+    if (connection !== current || mode?.kind === "direct") {
       database.close();
       return;
     }
@@ -363,9 +360,23 @@ export const application = {
   },
 };
 
+/** Stops Storage exchange for this profile's data when that data binds to a direct Room. */
+async function detachStorage() {
+  const previous = connection;
+  connection = undefined;
+  status = "idle";
+  if (!previous) return;
+  try {
+    await release(previous);
+  } finally {
+    if (pendingRelease === previous) pendingRelease = undefined;
+  }
+}
+
 async function allowDirect(roomId: string) {
   await deviceRuntime();
-  if (authenticated) throw new Error("Direct vault sync is not available while signed in.");
+  // A Room replaces Storage exchange for this profile's data; direct sync is never disabled.
+  await detachStorage();
   const database = await openSharedDatabase();
   database.close();
   mode = await claimVaultSyncMode({ kind: "direct", roomId });

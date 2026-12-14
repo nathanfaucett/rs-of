@@ -1,12 +1,11 @@
 import { getBrowserPeerStore, type PeerStoreSettings } from "@ofsdk/sdk";
 
 /**
- * One durable sync scope per vault database. Direct sync never falls back to signed-in Storage
- * and never rebinds to another Room.
+ * One durable sync scope per vault database. Direct device sync runs only in the bound Room, and
+ * server sync runs only while no Room is bound to the database. A database that already uses
+ * signed-in Storage can bind to a Room; the Room claim is durable and never changes after that.
  */
-export type VaultSyncMode =
-  | Readonly<{ kind: "storage" }>
-  | Readonly<{ kind: "direct"; roomId: string }>;
+export type VaultSyncMode = Readonly<{ kind: "direct"; roomId: string }>;
 
 const databaseName = "password-manager-devices";
 const objectStore = "local";
@@ -36,10 +35,10 @@ function committed(tx: IDBTransaction): Promise<void> {
   });
 }
 
+/** Records from before direct sync, including the removed `storage` mode, hold no Room. */
 function parseMode(value: unknown): VaultSyncMode | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value === "object" && value !== null && "kind" in value) {
-    if (value.kind === "storage") return { kind: "storage" };
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "object" && "kind" in value) {
     if (
       value.kind === "direct" &&
       "roomId" in value &&
@@ -48,6 +47,8 @@ function parseMode(value: unknown): VaultSyncMode | undefined {
     ) {
       return { kind: "direct", roomId: value.roomId };
     }
+    if (value.kind === "storage") return undefined;
+    throw new Error("Could not read vault sync mode.");
   }
   throw new Error("Could not read vault sync mode.");
 }
@@ -85,17 +86,18 @@ export async function claimVaultSyncMode(mode: VaultSyncMode): Promise<VaultSync
       failure = "Could not read vault sync mode.";
       return;
     }
-    if (selected) return;
-    if (mode.kind === "direct") {
-      if (pristine.result !== true) {
-        failure =
-          "This vault has unknown sync history. Back it up and import it in a new browser profile to use direct sync.";
-        return;
-      }
-      if (settings.roomId !== mode.roomId || !settings.signalingUrl) return;
+    if (selected) {
+      if (selected.roomId !== mode.roomId) failure = rebinding;
+      return;
     }
+    if (pristine.result !== true) {
+      failure =
+        "This vault has unknown sync history. Back it up and import it in a new browser profile to use direct sync.";
+      return;
+    }
+    if (settings.roomId !== mode.roomId || !settings.signalingUrl) return;
     selected = mode;
-    store.add(mode, "vaultSyncMode");
+    store.put(mode, "vaultSyncMode");
   };
   await done;
   if (!selected) throw new Error(failure);
@@ -105,6 +107,6 @@ export async function claimVaultSyncMode(mode: VaultSyncMode): Promise<VaultSync
 /** Saves device settings. A Room that direct vault sync already uses cannot change. */
 export async function saveDeviceSettings(settings: PeerStoreSettings): Promise<void> {
   const bound = await readVaultSyncMode();
-  if (bound?.kind === "direct" && bound.roomId !== settings.roomId) throw new Error(rebinding);
+  if (bound && bound.roomId !== settings.roomId) throw new Error(rebinding);
   await (await getBrowserPeerStore()).saveSettings(settings);
 }

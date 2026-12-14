@@ -47,7 +47,7 @@ async function toggleReminders() {
   <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
     <PageHeader title="Settings" description="Manage sync, notifications, and local storage for this browser." />
 
-    {#if application.syncMode?.kind !== "direct"}
+    {#if application.syncMode?.kind !== "direct" || application.isAuthenticated || application.logoutError}
       <Card title="Sync & Account" description="Sign in only when you want to back up and synchronize your logs. Local logging always works.">
         <div class="flex flex-col gap-5">
         <SyncStatus />

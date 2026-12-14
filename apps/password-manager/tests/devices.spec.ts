@@ -19,7 +19,7 @@ async function settings(page: Page) {
 
 /** One click: a new private sync code, direct sync on, and the code on screen. */
 async function start(page: Page) {
-  await page.getByRole("button", { name: "Sync with another device" }).click();
+  await page.getByRole("button", { name: "Create a new room" }).click();
   // Rewriting the sync scope opens the shared database; a cold browser needs time for it.
   await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible({
     timeout: 20_000,
@@ -34,7 +34,7 @@ async function useCode(page: Page, code: string) {
   await page.goto("/settings");
   await page.getByRole("button", { name: "I have a sync code" }).click();
   await page.getByLabel("Sync code").fill(code);
-  await page.getByRole("button", { name: "Use this sync code" }).click();
+  await page.getByRole("button", { name: "Join this room" }).click();
   await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible({
     timeout: 20_000,
   });
@@ -479,7 +479,7 @@ devices(
       await page.goto("/settings");
       await expect(page.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
       // Setup is done: the page shows the code card instead of the setup buttons.
-      await expect(page.getByRole("button", { name: "Sync with another device" })).toBeHidden();
+      await expect(page.getByRole("button", { name: "Create a new room" })).toBeHidden();
     }
     await expect(first.getByText("Not seen in Room")).toBeVisible();
     // Reconnecting wakes both sessions; no manual request starts the exchange.
@@ -506,7 +506,7 @@ devices(
     await start(first);
     await first.reload();
     await expect(first.getByText("Direct vault sync is bound to this Room.")).toBeVisible();
-    await expect(first.getByRole("button", { name: "Sync with another device" })).toBeHidden();
+    await expect(first.getByRole("button", { name: "Create a new room" })).toBeHidden();
     await first.addInitScript(() => {
       const exportKey = SubtleCrypto.prototype.exportKey;
       SubtleCrypto.prototype.exportKey = function (
@@ -557,7 +557,7 @@ devices(
     );
     await settings(first);
     // One click setup reports the provenance limit instead of switching sync on.
-    await first.getByRole("button", { name: "Sync with another device" }).click();
+    await first.getByRole("button", { name: "Create a new room" }).click();
     await expect(first.getByText(/This vault has unknown sync history/)).toBeVisible();
     await expect(first.getByRole("button", { name: "Allow direct vault sync" })).toBeVisible();
     await openVault(first, "Retained vault", "retained vault password");
