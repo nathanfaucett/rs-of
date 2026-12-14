@@ -61,7 +61,7 @@ test("raw SQL module exposes SQL and no KV bindings", async ({ page }) => {
 
 test("SQL history requires an explicit activity callback", async ({ page }) => {
   const result = await page.evaluate(async () => {
-    const { Database, JsSqlSyncTransport, SqlHistoryRole } = window.sql;
+    const { Database } = window.sql;
     const left = await Database.open("required-callback-left");
     const right = await Database.open("required-callback-right");
 
@@ -77,7 +77,7 @@ test("SQL history requires an explicit activity callback", async ({ page }) => {
           queue.push(data);
         }
       };
-      return new JsSqlSyncTransport({
+      return {
         async send(frame: Uint8Array) {
           port.postMessage(frame);
         },
@@ -89,20 +89,19 @@ test("SQL history requires an explicit activity callback", async ({ page }) => {
             })
           );
         },
-      });
+      };
     }
 
     async function exchange(explicit: boolean) {
       const { port1, port2 } = new MessageChannel();
       try {
         const calls = [
-          [left, transport(port1), SqlHistoryRole.Initiator],
-          [right, transport(port2), SqlHistoryRole.Responder],
+          [left, transport(port1), "initiator"],
+          [right, transport(port2), "responder"],
         ].map(([database, connection, role]) =>
           Reflect.apply(database.synchronizeHistory, database, [
-            connection,
+            explicit ? { ...connection, canApply: () => true } : connection,
             role,
-            explicit ? () => true : undefined,
           ])
         );
         return (await Promise.allSettled(calls)).map(({ status }) => status);

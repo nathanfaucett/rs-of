@@ -9,7 +9,7 @@ test("SQL errors retain a WASM object's message and cause without logging payloa
   page,
 }) => {
   const result = await page.evaluate(async () => {
-    const { Database, SqlError, JsSqlSyncTransport } = window.sql;
+    const { Database, SqlError } = window.sql;
     const database = await Database.open("sync-error");
     const logged: string[] = [];
     const original = {
@@ -21,16 +21,13 @@ test("SQL errors retain a WASM object's message and cause without logging payloa
     console.warn = (...values) => logged.push(values.join(" "));
     console.error = (...values) => logged.push(values.join(" "));
     try {
-      await database.synchronizeHistory(
-        new JsSqlSyncTransport({
-          send: async () => {
-            throw { message: "representative-transport-error" };
-          },
-          receive: async () => new Uint8Array(),
-        }),
-        undefined,
-        () => true
-      );
+      await database.synchronizeHistory({
+        canApply: () => true,
+        send: async () => {
+          throw { message: "representative-transport-error" };
+        },
+        receive: async () => new Uint8Array(),
+      });
       return { unexpectedSuccess: true };
     } catch (error) {
       return {

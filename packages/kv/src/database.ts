@@ -1,12 +1,8 @@
-import type {
-  JsChangeEvent,
-  KvChangeSubscription,
-  KvSyncRole,
-  KvSyncTransport,
-} from "../pkg/ofdb_kv_wasm.js";
+import { type JsChangeEvent, type KvChangeSubscription, KvSyncRole } from "../pkg/ofdb_kv_wasm.js";
 import { Client } from "./client.js";
 import { KvError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
+import type { SyncRole, SyncTransport } from "./sync.js";
 import type { WasmKvDatabase } from "./wasm.js";
 import { loadWasm } from "./wasm.js";
 
@@ -40,16 +36,18 @@ export class Database {
   }
 
   /** Exchange KV history with one authorized peer. The caller owns the connection. */
-  async synchronizeHistory(
-    transport: KvSyncTransport,
-    role: KvSyncRole,
-    canSync: () => boolean
-  ): Promise<void> {
+  async synchronizeHistory(transport: SyncTransport, role: SyncRole): Promise<void> {
     try {
-      if (typeof canSync !== "function") {
-        throw new KvError("internal", "canSync callback is required");
+      if (typeof transport.canApply !== "function") {
+        throw new KvError("internal", "canApply callback is required");
       }
-      await this.handle.run((wasm) => wasm.synchronize_history(transport, role, canSync));
+      if (role !== "initiator" && role !== "responder") {
+        throw new KvError("rejected", "Invalid sync role");
+      }
+      const wasmRole = role === "initiator" ? KvSyncRole.Initiator : KvSyncRole.Responder;
+      await this.handle.run((wasm) =>
+        wasm.synchronize_history(transport, wasmRole, () => transport.canApply())
+      );
     } catch (error) {
       throw wrapError(error, KvError);
     }

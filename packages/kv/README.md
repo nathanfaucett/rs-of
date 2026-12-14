@@ -40,15 +40,15 @@ transaction reject with a `KvError`.
 
 ## Browser synchronization
 
-Call `database.synchronizeHistory(transport, role, canSync)` once on each peer over
-an ordered, bidirectional connection. One peer uses `KvSyncRole.Initiator` and the
-other uses `KvSyncRole.Responder`. A `KvSyncTransport` sends and receives one opaque
+Call `database.synchronizeHistory(transport, role)` once on each peer over
+an ordered, bidirectional connection. One peer uses `"initiator"` and the
+other uses `"responder"`. A `SyncTransport` sends and receives one opaque
 `Uint8Array` frame per call. Rust runs the same KV history protocol as native peers.
 It reconciles offline edits and deletions and applies complete incoming batches
 atomically.
 
 The caller supplies the transport, authorizes the peer, and schedules each session.
-The required synchronous `canSync` callback can stop sends and later applies. Omission rejects before transport use. Use `() => true` only for an explicit liveness-only decision. Close failed or
+The required synchronous `transport.canApply()` guard can stop sends and later applies. Omission rejects before transport use. Use `() => true` only for an explicit liveness-only decision. Close failed or
 cancelled transports to release any pending receive; committed batches are not rolled
 back. `syncChanges()` observes local durable commits, including incoming history.
 Read each event with `nextEvent()` or wait for one with `waitForChanges()`.
@@ -56,9 +56,9 @@ Free the generated subscription when no subscription call is pending, and free
 each event after reading it. It does not notify for remote-only writes or start another session. The Storage SQL
 WebSocket is not a KV transport.
 
-An approved SDK `PeerConnection` already satisfies `KvSyncTransport`. Map its
-`role` to `KvSyncRole.Initiator` or `KvSyncRole.Responder` and pass its
-`canApply` callback as `canSync`. The app selects the database and the connection
+An approved SDK `PeerConnection` already satisfies `SyncTransport`. Pass it as
+`database.synchronizeHistory(connection, connection.role)`. The app selects the
+database and the connection
 scope. Close the connection after the exchange. Use a new connection to reconcile
 after offline writes or a restart; no change subscription is required.
 
