@@ -77,6 +77,10 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      # repo rust-toolchain.toml pins "stable", but the CI image installs the
+      # wasm32-unknown-unknown target only for 1.100; RUSTUP_TOOLCHAIN wins.
+      RUSTUP_TOOLCHAIN: "1.100"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
