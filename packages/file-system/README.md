@@ -80,3 +80,8 @@ offline reopen, and digest rejection and retry during sync.
 - [File System operation matrix](../../fs/README.md#file-system-operations-by-environment)
 - [Rust file system crate](../../fs/file-system/README.md)
 - [Package index](../README.md)
+
+## Error handling
+
+Use the error `kind` field to distinguish failures such as `validation`,
+`rejected`, `unsupported`, `limit-exceeded`, and `storage`. Do not parse messages.

@@ -80,3 +80,8 @@ type-checks both entry points against the installed declarations.
 
 - [Rust KV crate](../../db/kv/README.md)
 - [Package index](../README.md)
+
+## Error handling
+
+Use the error `kind` field to distinguish failures such as `validation`,
+`rejected`, `unsupported`, `limit-exceeded`, and `storage`. Do not parse messages.

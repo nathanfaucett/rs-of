@@ -16,6 +16,8 @@ import type {
 export type {
   Entry,
   FileMeta,
+  FileSystemError,
+  FileSystemErrorKind,
   FileSystemFrameTransport,
   Residency,
   ScanPage,
@@ -59,7 +61,8 @@ export class FileSystem {
    * error, or a genuinely held lock, fails immediately.
    */
   static open(root: string, { peerId }: { peerId: string }): Promise<FileSystem> {
-    if (typeof peerId !== "string") throw new TypeError("peer ID is required");
+    if (typeof peerId !== "string")
+      throw Object.assign(new TypeError("peer ID is required"), { kind: "validation" });
     return FileSystem.openOnce(root, peerId);
   }
 
@@ -89,8 +92,7 @@ export class FileSystem {
         await handle.set_residency("", "full");
         return new FileSystem(handle, root);
       } catch (error) {
-        const lockHeld =
-          error instanceof Error && error.message.includes("owned by another context");
+        const lockHeld = error instanceof Error && "code" in error && error.code === "root-locked";
         if (!lockHeld || attempt >= maxAttempts) throw error;
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
@@ -143,7 +145,9 @@ export class FileSystem {
   /** Resizes a Full-resident file at its current revision and returns the new revision. */
   async truncate(path: string, expectedRevision: string, length: bigint): Promise<string> {
     if (BigInt.asUintN(64, length) !== length) {
-      throw new RangeError("length must fit in an unsigned 64-bit integer");
+      throw Object.assign(new RangeError("length must fit in an unsigned 64-bit integer"), {
+        kind: "limit-exceeded",
+      });
     }
     return this.handle.truncate(path, expectedRevision, length);
   }

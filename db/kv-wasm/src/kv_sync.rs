@@ -2,7 +2,7 @@ use core::{future::ready, time::Duration};
 
 use futures_util::{FutureExt, StreamExt};
 use ofdb_btree::ChangeEvent;
-use ofdb_kv::{Database, SyncConfig, SyncRole, SyncTransport};
+use ofdb_kv::{Database, SyncConfig, SyncError, SyncRole, SyncTransport};
 use ofdb_sync::ChangeSubscription;
 use wasm_bindgen::prelude::*;
 
@@ -62,7 +62,7 @@ pub async fn exchange_history(
     transport: &KvSyncTransport,
     role: KvSyncRole,
     can_sync: &js_sys::Function,
-) -> Result<(), JsError> {
+) -> Result<(), JsValue> {
     let config = SyncConfig::default();
     let mut channel = Channel {
         transport,
@@ -78,7 +78,19 @@ pub async fn exchange_history(
             ready(require_active(can_sync))
         })
         .await
-        .map_err(|error| JsError::new(&error.to_string()))
+        .map_err(|error| {
+            let kind = match &error {
+                SyncError::PreApply(_) => "rejected",
+                SyncError::Transport(_) => "transport",
+                SyncError::Codec(_) | SyncError::InvalidFrame | SyncError::UnexpectedMessage => {
+                    "protocol"
+                }
+                SyncError::FrameTooLarge => "limit-exceeded",
+                SyncError::UnsupportedVersion(_) => "unsupported",
+                SyncError::Storage(_) => "storage",
+            };
+            crate::error::js_error(kind, &error.to_string())
+        })
 }
 
 async fn next_change(subscription: &mut ChangeSubscription) -> Option<ChangeEvent> {

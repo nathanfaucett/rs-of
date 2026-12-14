@@ -93,6 +93,11 @@ impl JsSqlHistoryError {
     }
 
     #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        history_kind(&self.inner).into()
+    }
+
+    #[wasm_bindgen(getter)]
     pub fn message(&self) -> String {
         self.inner.to_string()
     }
@@ -102,4 +107,24 @@ impl From<SyncError<JsSqlHistoryTransportError>> for JsSqlHistoryError {
     fn from(inner: SyncError<JsSqlHistoryTransportError>) -> Self {
         Self { inner }
     }
+}
+
+pub fn history_kind<E>(error: &SyncError<E>) -> &'static str {
+    match error {
+        SyncError::PreApply(_)
+        | SyncError::DestinationHasHistory
+        | SyncError::DestinationChanged
+        | SyncError::PublicationAlreadyUsed
+        | SyncError::RemoteAbort(_) => "rejected",
+        SyncError::Engine(_) | SyncError::Staging(_) => "storage",
+        SyncError::Transport(_) => "transport",
+        SyncError::InvalidConfiguration => "validation",
+        SyncError::Protocol(_) | SyncError::UnexpectedMessage => "protocol",
+        SyncError::MessageTooLarge { .. } | SyncError::SessionTooLarge { .. } => "limit-exceeded",
+        SyncError::IncompatibleProtocol(_) => "unsupported",
+    }
+}
+
+pub fn history_error(error: SyncError<impl std::fmt::Display>) -> JsValue {
+    crate::error::js_error(history_kind(&error), &error.to_string())
 }

@@ -149,3 +149,20 @@ test("truncate rejects invalid requests without changing the current revision", 
     bytes: [2, 3],
   });
 });
+
+test("file operations expose validation and rejection categories", async ({ page }) => {
+  await page.goto("/packages/file-system/README.md");
+  const kinds = await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const fs = await FileSystem.openLocal("error-categories");
+    try {
+      return await Promise.all([
+        fs.createFile("../invalid").catch((error) => error.kind),
+        fs.read("missing").catch((error) => error.kind),
+      ]);
+    } finally {
+      fs.close();
+    }
+  });
+  expect(kinds).toEqual(["validation", "rejected"]);
+});

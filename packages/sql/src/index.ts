@@ -12,7 +12,6 @@ export { CommitError, DbError, SqlError } from "./error.js";
 export type {
   Migration,
   MigrationPhase,
-  MigrationQueryKind,
   MigrationResult,
 } from "./migration.js";
 export { MigrationError } from "./migration.js";

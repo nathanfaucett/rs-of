@@ -106,7 +106,10 @@ export class Database {
   async isSchemaInitialized(sql: string): Promise<boolean> {
     if (await this.initialRestoreIsEligible()) return false;
     if (!(await this.matchesSchema(sql))) {
-      throw new SqlError("query", "Database has retained history with an unsupported schema.");
+      throw new SqlError(
+        "unsupported",
+        "Database has retained history with an unsupported schema."
+      );
     }
     return true;
   }

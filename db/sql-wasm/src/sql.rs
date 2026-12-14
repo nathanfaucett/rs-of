@@ -4,16 +4,17 @@ use std::time::Duration;
 use ofdb_sql::{Client, Database, QueryParams, QueryResult, Transaction};
 use ofdb_value::{encode_value, parse_value};
 use serde_json::Value as Json;
-use wasm_bindgen::JsError;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::prelude::*;
 
-fn parse_json(text: &str) -> Result<serde_json::Value, JsError> {
-    serde_json::from_str(text).map_err(|e| JsError::new(&e.to_string()))
+use crate::error::{facade_error, js_error};
+
+fn parse_json(text: &str) -> Result<serde_json::Value, JsValue> {
+    serde_json::from_str(text).map_err(|e| js_error("validation", &e.to_string()))
 }
 
-fn write_json(value: &serde_json::Value) -> Result<String, JsError> {
-    serde_json::to_string(value).map_err(|e| JsError::new(&e.to_string()))
+fn write_json(value: &serde_json::Value) -> Result<String, JsValue> {
+    serde_json::to_string(value).map_err(|e| js_error("internal", &e.to_string()))
 }
 
 #[wasm_bindgen]
@@ -45,8 +46,10 @@ impl Drop for SqlCommitWatch {
 #[wasm_bindgen]
 impl SqlDatabase {
     /// Open a SQL database backed by IndexedDB.
-    pub async fn open(name: String) -> Result<SqlDatabase, JsError> {
-        let database = Database::open_indexeddb(&name).await?;
+    pub async fn open(name: String) -> Result<SqlDatabase, JsValue> {
+        let database = Database::open_indexeddb(&name)
+            .await
+            .map_err(facade_error)?;
         Ok(Self { database })
     }
 
@@ -58,11 +61,11 @@ impl SqlDatabase {
     }
 
     /// Observe coalesced physical commits without retaining the SQL database.
-    pub fn watch_commits(&self, listener: js_sys::Function) -> Result<SqlCommitWatch, JsError> {
+    pub fn watch_commits(&self, listener: js_sys::Function) -> Result<SqlCommitWatch, JsValue> {
         let mut subscription = self
             .database
             .subscribe_commits()
-            .ok_or_else(|| JsError::new("SQL commit notifications require IndexedDB"))?;
+            .ok_or_else(|| js_error("unsupported", "SQL commit notifications require IndexedDB"))?;
         let (handle, registration) = futures_util::future::AbortHandle::new_pair();
         wasm_bindgen_futures::spawn_local(async move {
             let task = async move {
@@ -100,10 +103,10 @@ impl SqlDatabase {
         &self,
         other: &SqlDatabase,
         policy: String,
-    ) -> Result<SqlDatabase, JsError> {
+    ) -> Result<SqlDatabase, JsValue> {
         type Policy = Vec<(String, String, Vec<String>, Vec<String>, Vec<String>)>;
         let policy: Policy = serde_json::from_str(&policy)
-            .map_err(|_error| JsError::new("Invalid history record policy"))?;
+            .map_err(|_error| js_error("validation", "Invalid history record policy"))?;
         let columns = policy
             .iter()
             .map(|(_, _, stable, envelope, resolve_by)| {
@@ -130,9 +133,10 @@ impl SqlDatabase {
         let staged = self
             .database
             .stage_history(&other.database, &records)
-            .await?;
+            .await
+            .map_err(facade_error)?;
         Ok(Self {
-            database: staged.into_memory_database().await?,
+            database: staged.into_memory_database().await.map_err(facade_error)?,
         })
     }
 
@@ -145,8 +149,13 @@ impl SqlDatabase {
     }
 
     #[cfg(feature = "sync")]
-    pub async fn history_revision(&self) -> Result<Vec<u8>, JsError> {
-        Ok(self.database.history_revision().await?.to_vec())
+    pub async fn history_revision(&self) -> Result<Vec<u8>, JsValue> {
+        Ok(self
+            .database
+            .history_revision()
+            .await
+            .map_err(facade_error)?
+            .to_vec())
     }
 
     /// Inspects the decimal IndexedDB commit revision in a synchronous callback.
@@ -163,7 +172,7 @@ impl SqlDatabase {
                 )
             })
             .await
-            .map_err(|error| JsError::new(&error.to_string()))?
+            .map_err(facade_error)?
     }
 
     /// Changes local history and saves the first replica tag together, after remote receipt confirmation.
@@ -175,8 +184,8 @@ impl SqlDatabase {
         candidate: Vec<u8>,
         tag: Option<Vec<u8>>,
         can_apply: js_sys::Function,
-    ) -> Result<(), JsError> {
-        let invalid_revision = |_| JsError::new("Expected a 32-byte history revision");
+    ) -> Result<(), JsValue> {
+        let invalid_revision = |_| js_error("validation", "Expected a 32-byte history revision");
         self.database
             .publish_local_history(
                 &staged.database,
@@ -186,19 +195,27 @@ impl SqlDatabase {
                 || check_history_apply(&can_apply),
             )
             .await
-            .map_err(|error| JsError::new(&error.to_string()))
+            .map_err(crate::sql_history::history_error)
     }
 
     /// Preflight only. The restore transaction checks the catalog again.
     #[cfg(feature = "sync")]
-    pub async fn initial_restore_is_eligible(&self) -> Result<bool, JsError> {
-        Ok(self.database.initial_restore_is_eligible().await?)
+    pub async fn initial_restore_is_eligible(&self) -> Result<bool, JsValue> {
+        Ok(self
+            .database
+            .initial_restore_is_eligible()
+            .await
+            .map_err(facade_error)?)
     }
 
     /// Reads the local-only tag saved with this restore.
     #[cfg(feature = "sync")]
-    pub async fn initial_restore_tag(&self) -> Result<Option<Vec<u8>>, JsError> {
-        Ok(self.database.initial_restore_tag().await?)
+    pub async fn initial_restore_tag(&self) -> Result<Option<Vec<u8>>, JsValue> {
+        Ok(self
+            .database
+            .initial_restore_tag()
+            .await
+            .map_err(facade_error)?)
     }
 
     /// Replaces the local-only replica tag if the previous bytes match.
@@ -208,13 +225,12 @@ impl SqlDatabase {
         expected: Option<Vec<u8>>,
         tag: Vec<u8>,
         can_apply: js_sys::Function,
-    ) -> Result<bool, JsError> {
+    ) -> Result<bool, JsValue> {
         Ok(self
             .database
-            .replace_initial_restore_tag_checked(expected, tag, || {
-                check_history_apply(&can_apply)
-            })
-            .await?)
+            .replace_initial_restore_tag_checked(expected, tag, || check_history_apply(&can_apply))
+            .await
+            .map_err(facade_error)?)
     }
 
     /// Receives SQL history without sending local history, then publishes if still pristine.
@@ -232,9 +248,7 @@ impl SqlDatabase {
                 &ofdb_sql::history::SessionConfig::default(),
                 tag,
                 || match js_sys::Reflect::get(&signal, &JsValue::from_str("aborted")) {
-                    Ok(value) if value.as_bool() == Some(false) => {
-                        check_history_apply(&can_apply)
-                    }
+                    Ok(value) if value.as_bool() == Some(false) => check_history_apply(&can_apply),
                     _ => Err("restore cancelled".into()),
                 },
             )
@@ -268,18 +282,22 @@ impl SqlClient {
     /// Parameters are a JSON array for positional placeholders or a JSON object for
     /// named placeholders. Every value uses the owner's lossless tagged codec.
     /// The result is a JSON array of `{ columns, rows }` objects with tagged cells.
-    pub async fn execute(&self, sql: String, params: Option<String>) -> Result<String, JsError> {
+    pub async fn execute(&self, sql: String, params: Option<String>) -> Result<String, JsValue> {
         let params = match params {
             Some(params) => Some(parse_params(&params)?),
             None => None,
         };
-        let results = self.client.execute_sql(&sql, params.as_ref()).await?;
+        let results = self
+            .client
+            .execute_sql(&sql, params.as_ref())
+            .await
+            .map_err(facade_error)?;
         write_json(&results_to_json(&results))
     }
 
     /// Start a transaction that holds statements until commit or rollback.
-    pub async fn transaction(&self) -> Result<SqlTransaction, JsError> {
-        let tx = self.client.transaction().await?;
+    pub async fn transaction(&self) -> Result<SqlTransaction, JsValue> {
+        let tx = self.client.transaction().await.map_err(facade_error)?;
         Ok(SqlTransaction { tx })
     }
 
@@ -310,22 +328,26 @@ impl SqlTransaction {
         &mut self,
         sql: String,
         params: Option<String>,
-    ) -> Result<String, JsError> {
+    ) -> Result<String, JsValue> {
         let params = match params {
             Some(params) => Some(parse_params(&params)?),
             None => None,
         };
-        let results = self.tx.execute_sql(&sql, params.as_ref()).await?;
+        let results = self
+            .tx
+            .execute_sql(&sql, params.as_ref())
+            .await
+            .map_err(facade_error)?;
         write_json(&results_to_json(&results))
     }
 
-    pub async fn commit(self) -> Result<(), JsError> {
-        self.tx.commit().await?;
+    pub async fn commit(self) -> Result<(), JsValue> {
+        self.tx.commit().await.map_err(facade_error)?;
         Ok(())
     }
 
-    pub async fn rollback(self) -> Result<(), JsError> {
-        self.tx.rollback().await?;
+    pub async fn rollback(self) -> Result<(), JsValue> {
+        self.tx.rollback().await.map_err(facade_error)?;
         Ok(())
     }
 }
@@ -359,24 +381,25 @@ fn results_to_json(results: &[QueryResult]) -> Json {
 }
 
 /// Parse bound parameters supplied as JSON by the TypeScript layer.
-fn parse_params(text: &str) -> Result<QueryParams, JsError> {
+fn parse_params(text: &str) -> Result<QueryParams, JsValue> {
     match parse_json(text)? {
         Json::Array(values) => Ok(QueryParams::Positional(
             values
                 .iter()
                 .map(parse_value)
                 .collect::<Result<_, _>>()
-                .map_err(|error| JsError::new(&error))?,
+                .map_err(|error| js_error("validation", &error))?,
         )),
         Json::Object(values) => Ok(QueryParams::Named(
             values
                 .iter()
                 .map(|(name, value)| Ok((name.clone(), parse_value(value)?)))
                 .collect::<Result<BTreeMap<_, _>, String>>()
-                .map_err(|error| JsError::new(&error))?,
+                .map_err(|error| js_error("validation", &error))?,
         )),
-        other => Err(JsError::new(&format!(
-            "query parameters must be a JSON array or object, got {other}"
-        ))),
+        _ => Err(js_error(
+            "validation",
+            "query parameters must be a JSON array or object",
+        )),
     }
 }

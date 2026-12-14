@@ -423,3 +423,21 @@ test("typed execute returns empty array for no rows", async ({ page }) => {
   });
   expect(result).toEqual([]);
 });
+
+test("invalid SQL exposes the facade category", async ({ page }) => {
+  const kind = await page.evaluate(async () => {
+    const { Database, SqlError } = window.sql;
+    const db = await Database.open("error-category");
+    const client = db.client();
+    try {
+      await client.executeRaw("NOT VALID SQL");
+    } catch (error) {
+      if (!(error instanceof SqlError)) throw error;
+      return error.kind;
+    } finally {
+      client.close();
+      db.close();
+    }
+  });
+  expect(kind).toBe("validation");
+});

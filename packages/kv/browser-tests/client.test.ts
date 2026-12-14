@@ -75,7 +75,7 @@ for (const finish of ["commit", "rollback"] as const) {
           try {
             await run();
           } catch (error) {
-            if (error instanceof KvError && error.message === "transaction is closed") continue;
+            if (error instanceof KvError && error.kind === "rejected") continue;
             throw new globalThis.Error(`${name} returned the wrong error`, { cause: error });
           }
           throw new globalThis.Error(`${name} did not reject`);

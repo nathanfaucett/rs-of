@@ -35,6 +35,7 @@ test("SQL errors retain a WASM object's message and cause without logging payloa
     } catch (error) {
       return {
         typed: error instanceof SqlError,
+        kind: error.kind,
         message: error.message,
         causeMessage: error.cause?.message,
         causeIsObject: typeof error.cause === "object" && error.cause !== null,
@@ -50,6 +51,7 @@ test("SQL errors retain a WASM object's message and cause without logging payloa
 
   expect(result).toEqual({
     typed: true,
+    kind: "transport",
     message: "transport error: transport send failed: representative-transport-error",
     causeMessage: "transport error: transport send failed: representative-transport-error",
     causeIsObject: true,

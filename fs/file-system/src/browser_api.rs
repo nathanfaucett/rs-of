@@ -16,8 +16,48 @@ use crate::{
 };
 impl From<Error> for JsValue {
     fn from(error: Error) -> JsValue {
-        JsError::new(&error.to_string()).into()
+        let kind = match &error {
+            Error::InvalidPath
+            | Error::InvalidResourceId
+            | Error::InvalidChunkSize
+            | Error::InvalidScanCursor => "validation",
+            Error::NotFound
+            | Error::NotDirectory
+            | Error::IsDirectory
+            | Error::DirectoryNotEmpty
+            | Error::TypeConflict
+            | Error::AlreadyExists
+            | Error::StaleRevision
+            | Error::PermissionDenied
+            | Error::Cancelled => "rejected",
+            Error::PassthroughWrite | Error::UnsupportedSyncProtocolVersion(_) => "unsupported",
+            Error::InvalidReadLength | Error::InvalidScanLimit | Error::SyncFrameTooLarge => {
+                "limit-exceeded"
+            }
+            Error::Offline | Error::NoPeers | Error::NoReachableProvider => "connect",
+            Error::InvalidSyncFrame(_) => "protocol",
+            Error::ContentUnavailable
+            | Error::ContentIntegrity
+            | Error::Io(_)
+            | Error::Metadata(_) => "storage",
+        };
+        let value = js_error(kind, &error.to_string());
+        if matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock) {
+            set_error_property(&value, "code", "root-locked");
+        }
+        value
     }
+}
+
+fn set_error_property(error: &JsValue, key: &str, value: &str) {
+    js_sys::Reflect::set(error, &JsValue::from_str(key), &JsValue::from_str(value))
+        .expect("a new error accepts structured properties");
+}
+
+fn js_error(kind: &str, message: &str) -> JsValue {
+    let error = js_sys::Error::new(message).into();
+    set_error_property(&error, "kind", kind);
+    error
 }
 
 fn error_value(error: Error) -> JsValue {
@@ -25,7 +65,7 @@ fn error_value(error: Error) -> JsValue {
 }
 
 fn json_error(context: &str, error: impl std::fmt::Display) -> JsValue {
-    JsError::new(&format!("{context}: {error}")).into()
+    js_error("internal", &format!("{context}: {error}"))
 }
 
 fn js_value(value: &impl Serialize) -> Result<JsValue, JsValue> {
@@ -37,6 +77,14 @@ pub type PeerId = String;
 
 #[wasm_bindgen(typescript_custom_section)]
 const FILE_SYSTEM_TYPES: &str = r#"
+export type FileSystemErrorKind = "validation" | "rejected" | "unsupported" | "limit-exceeded"
+  | "storage" | "timeout" | "connect" | "transport" | "protocol" | "internal";
+
+export interface FileSystemError extends Error {
+  readonly kind: FileSystemErrorKind;
+  readonly code?: "root-locked";
+}
+
 export type Residency = "full" | "passthrough";
 
 export interface FileMeta {
@@ -84,7 +132,7 @@ impl FileSystemHandle {
             .borrow()
             .as_ref()
             .cloned()
-            .ok_or_else(|| JsError::new("filesystem is closed").into())
+            .ok_or_else(|| js_error("rejected", "filesystem is closed"))
     }
 
     async fn open_root(
@@ -104,7 +152,10 @@ impl FileSystemHandle {
     fn sync_handle(&self) -> Result<FileSystem<String>, JsValue> {
         let fs = self.borrowed()?;
         if fs.valid_provider.is_none() {
-            return Err(JsError::new("local-only filesystem cannot synchronize").into());
+            return Err(js_error(
+                "unsupported",
+                "local-only filesystem cannot synchronize",
+            ));
         }
         Ok(fs)
     }
@@ -115,7 +166,10 @@ impl FileSystemHandle {
     /// Opens a synchronizing browser File System with a lowercase hex Ed25519 public key.
     pub async fn open(root: String, node_id: String) -> Result<FileSystemHandle, JsValue> {
         if !valid_peer(&node_id) {
-            return Err(JsError::new("peer ID must be a lowercase hex Ed25519 public key").into());
+            return Err(js_error(
+                "validation",
+                "peer ID must be a lowercase hex Ed25519 public key",
+            ));
         }
         Self::open_root(root, node_id, Some(valid_peer)).await
     }
@@ -142,7 +196,7 @@ impl FileSystemHandle {
         let residency = match residency.as_str() {
             "full" => Residency::Full,
             "passthrough" => Residency::Passthrough,
-            other => return Err(JsError::new(&format!("unknown residency {other}")).into()),
+            _ => return Err(js_error("validation", "unknown residency")),
         };
         let file_system = self.borrowed()?;
         file_system
@@ -465,5 +519,5 @@ fn valid_peer(peer: &String) -> bool {
 }
 
 fn parse_uuid(value: &str) -> Result<Uuid, JsValue> {
-    Uuid::parse_str(value).map_err(|error| json_error("invalid revision", error))
+    Uuid::parse_str(value).map_err(|_error| js_error("validation", "invalid revision"))
 }
