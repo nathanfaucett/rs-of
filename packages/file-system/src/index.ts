@@ -42,6 +42,7 @@ interface WasmFileSystemHandle {
   entry(path: string): Promise<Entry>;
   read(path: string): Promise<Uint8Array>;
   has_content(path: string): Promise<boolean>;
+  local_content_len(path: string): Promise<bigint>;
   create_file(path: string): Promise<Entry>;
   write(path: string, data: Uint8Array): Promise<Entry>;
   write_at(
@@ -50,6 +51,7 @@ interface WasmFileSystemHandle {
     offset: bigint,
     data: Uint8Array
   ): Promise<number>;
+  truncate(path: string, expectedRevision: string, length: bigint): Promise<string>;
   append(path: string, data: Uint8Array): Promise<void>;
   create_dir(path: string): Promise<Entry>;
   list(path: string): Promise<Entry[]>;
@@ -165,6 +167,11 @@ export class FileSystem {
     return this.handle.has_content(path);
   }
 
+  /** Returns the byte length of the current local revision. Does not fetch missing content. */
+  localContentLen(path: string): Promise<bigint> {
+    return this.handle.local_content_len(path);
+  }
+
   async createFile(path: string): Promise<Entry> {
     return this.handle.create_file(path);
   }
@@ -180,6 +187,14 @@ export class FileSystem {
     data: Uint8Array
   ): Promise<number> {
     return this.handle.write_at(path, expectedRevision, offset, data);
+  }
+
+  /** Resizes a Full-resident file at its current revision and returns the new revision. */
+  async truncate(path: string, expectedRevision: string, length: bigint): Promise<string> {
+    if (BigInt.asUintN(64, length) !== length) {
+      throw new RangeError("length must fit in an unsigned 64-bit integer");
+    }
+    return this.handle.truncate(path, expectedRevision, length);
   }
 
   async append(path: string, data: Uint8Array): Promise<void> {

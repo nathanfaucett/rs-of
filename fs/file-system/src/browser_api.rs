@@ -189,6 +189,26 @@ impl FileSystemHandle {
             .map_err(error_value)
     }
 
+    /// Resizes a Full-resident file at its current revision and returns the new revision.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid or stale revisions, non-files, and files that cannot be resized locally.
+    pub async fn truncate(
+        &self,
+        path: String,
+        expected_revision: String,
+        length: u64,
+    ) -> Result<String, JsValue> {
+        let expected_revision = parse_uuid(&expected_revision)?;
+        let revision = self
+            .borrowed()?
+            .truncate(&path, expected_revision, length)
+            .await
+            .map_err(error_value)?;
+        Ok(revision.to_string())
+    }
+
     pub async fn append(&self, path: String, data: Vec<u8>) -> Result<(), JsValue> {
         let file_system = self.borrowed()?;
         file_system.append(&path, &data).await.map_err(error_value)
@@ -275,6 +295,18 @@ impl FileSystemHandle {
     pub async fn has_content(&self, path: String) -> Result<bool, JsValue> {
         self.borrowed()?
             .has_content(&path)
+            .await
+            .map_err(error_value)
+    }
+
+    /// Returns the byte length of the current local revision without fetching content.
+    ///
+    /// # Errors
+    ///
+    /// Rejects closed handles, non-files, and missing or inaccessible local content.
+    pub async fn local_content_len(&self, path: String) -> Result<u64, JsValue> {
+        self.borrowed()?
+            .local_content_len(&path)
             .await
             .map_err(error_value)
     }

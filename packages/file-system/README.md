@@ -71,9 +71,11 @@ pnpm exec playwright test --config packages/file-system/browser-tests/playwright
 ```
 
 `build` builds the WASM module and TypeScript output. The generated `pkg/`,
-`esm/`, and `types/` directories are not tracked. Chromium tests cover local mutations, offline reopen, and digest rejection and retry during sync.
+`esm/`, and `types/` directories are not tracked. Chromium tests cover local mutations (including truncate and local length),
+offline reopen, and digest rejection and retry during sync.
 
 ## Related
 
+- [File System operation matrix](../../fs/README.md#file-system-operations-by-environment)
 - [Rust file system crate](../../fs/file-system/README.md)
 - [Package index](../README.md)
