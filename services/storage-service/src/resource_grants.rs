@@ -1,7 +1,7 @@
 use std::io;
 
 use of_model::{id::Id, storage::resource_catalog::ResourceKind};
-use ofdb_sql::{Client, QueryParams, Value, decode};
+use ofdb_sql::{Client, QueryParams, Row, Value, decode};
 
 use crate::persistence::{error, run};
 
@@ -49,12 +49,7 @@ impl ResourceGrants {
         id: Id,
         grant: &ResourceGrant,
     ) -> io::Result<()> {
-        if grant.wrapped_key.is_empty() || grant.wrapped_key.len() > MAX_WRAPPED_KEY_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid wrapped-key length",
-            ));
-        }
+        validate_key(&grant.wrapped_key)?;
         let mut values = grant_key(application, kind, id, &grant.member_subject);
         values.insert(
             0,
@@ -90,26 +85,81 @@ impl ResourceGrants {
     ) -> io::Result<Option<ResourceGrant>> {
         run(async {
             let results = self.client.execute_sql(
-                "SELECT can_write, wrapped_key, claimed FROM resource_grants WHERE application_id = $1 AND kind = $2 AND resource_id = $3 AND member_subject = $4",
+                "SELECT member_subject, can_write, wrapped_key, claimed FROM resource_grants WHERE application_id = $1 AND kind = $2 AND resource_id = $3 AND member_subject = $4",
                 Some(&QueryParams::Positional(grant_key(application, kind, id, subject))),
             ).await.map_err(error)?;
-            let Some(row) = results[0].rows.first() else {
-                return Ok(None);
-            };
-            Ok(Some(ResourceGrant {
-                member_subject: subject.into(),
-                role: if decode(&row.values[0], "can_write").map_err(error)? {
-                    MemberRole::ReadWrite
-                } else {
-                    MemberRole::ReadOnly
-                },
-                wrapped_key: decode(&row.values[1], "wrapped_key").map_err(error)?,
-                state: if decode(&row.values[2], "claimed").map_err(error)? {
-                    GrantState::Claimed
-                } else {
-                    GrantState::Pending
-                },
-            }))
+            results[0].rows.first().map(decode_grant).transpose()
+        })
+    }
+
+    /// Lists the grants for one Resource, without checking its lifecycle.
+    ///
+    /// # Errors
+    /// Returns an error if the grants cannot be read.
+    pub fn for_resource(
+        &self,
+        application: Id,
+        kind: ResourceKind,
+        id: Id,
+    ) -> io::Result<Vec<ResourceGrant>> {
+        run(async {
+            let results = self.client.execute_sql(
+                "SELECT member_subject, can_write, wrapped_key, claimed FROM resource_grants WHERE application_id = $1 AND kind = $2 AND resource_id = $3 ORDER BY member_subject",
+                Some(&QueryParams::Positional(vec![Value::Uuid(application), Value::Text(kind.to_string()), Value::Uuid(id)])),
+            ).await.map_err(error)?;
+            results[0].rows.iter().map(decode_grant).collect()
+        })
+    }
+
+    /// Lists grants for one member, without checking Resource lifecycle.
+    ///
+    /// # Errors
+    /// Returns an error if the grants cannot be read.
+    pub fn for_member(
+        &self,
+        application: Id,
+        kind: ResourceKind,
+        subject: &str,
+    ) -> io::Result<Vec<(Id, ResourceGrant)>> {
+        run(async {
+            let results = self.client.execute_sql(
+                "SELECT member_subject, can_write, wrapped_key, claimed, resource_id FROM resource_grants WHERE application_id = $1 AND kind = $2 AND member_subject = $3 ORDER BY resource_id",
+                Some(&QueryParams::Positional(vec![Value::Uuid(application), Value::Text(kind.to_string()), Value::Text(subject.into())])),
+            ).await.map_err(error)?;
+            results[0]
+                .rows
+                .iter()
+                .map(|row| {
+                    Ok((
+                        decode(&row.values[4], "resource_id").map_err(error)?,
+                        decode_grant(row)?,
+                    ))
+                })
+                .collect()
+        })
+    }
+
+    /// Replaces the wrapped key on an existing grant without changing its role.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid key length or a catalog write failure.
+    pub fn claim(
+        &self,
+        application: Id,
+        kind: ResourceKind,
+        id: Id,
+        subject: &str,
+        key: Vec<u8>,
+    ) -> io::Result<bool> {
+        validate_key(&key)?;
+        let mut values = grant_key(application, kind, id, subject);
+        values.push(Value::Blob(key));
+        run(async {
+            let results = self.client.execute_sql(
+                "UPDATE resource_grants SET wrapped_key = $5, claimed = true WHERE application_id = $1 AND kind = $2 AND resource_id = $3 AND member_subject = $4 RETURNING member_subject",
+                Some(&QueryParams::Positional(values)),
+            ).await.map_err(error)?;
+            Ok(!results[0].rows.is_empty())
         })
     }
 
@@ -141,4 +191,31 @@ fn grant_key(application: Id, kind: ResourceKind, id: Id, subject: &str) -> Vec<
         Value::Uuid(id),
         Value::Text(subject.into()),
     ]
+}
+
+fn decode_grant(row: &Row) -> io::Result<ResourceGrant> {
+    Ok(ResourceGrant {
+        member_subject: decode(&row.values[0], "member_subject").map_err(error)?,
+        role: if decode(&row.values[1], "can_write").map_err(error)? {
+            MemberRole::ReadWrite
+        } else {
+            MemberRole::ReadOnly
+        },
+        wrapped_key: decode(&row.values[2], "wrapped_key").map_err(error)?,
+        state: if decode(&row.values[3], "claimed").map_err(error)? {
+            GrantState::Claimed
+        } else {
+            GrantState::Pending
+        },
+    })
+}
+
+fn validate_key(key: &[u8]) -> io::Result<()> {
+    if key.is_empty() || key.len() > MAX_WRAPPED_KEY_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid wrapped-key length",
+        ));
+    }
+    Ok(())
 }

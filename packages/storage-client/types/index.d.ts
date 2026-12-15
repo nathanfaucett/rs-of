@@ -1,7 +1,9 @@
-import type { DatabaseDetailResponse, DatabaseResource, EnsureDatabaseRequest, SqlRequest, SqlResponse } from "./generated/models/index.js";
+import type { DatabaseDetailResponse, DatabaseResource, EnsureDatabaseRequest, PutResourceGrantRequest, ResourceGrantResponse, ResourceKind, SqlRequest, SqlResponse } from "./generated/models/index.js";
 export { ResourcesResidencyApi } from "./generated/apis/ResourcesResidencyApi.js";
-export type { DatabaseDetailResponse, DatabaseResource, EnsureDatabaseRequest, SqlRequest, SqlResponse, SqlStatement, SqlValue, } from "./generated/models/index.js";
+export type { DatabaseDetailResponse, DatabaseResource, EnsureDatabaseRequest, PutResourceGrantRequest, ResourceGrantResponse, SqlRequest, SqlResponse, SqlStatement, SqlValue, } from "./generated/models/index.js";
 export { ResidencyMode } from "./generated/models/ResidencyMode.js";
+export { ResourceKind } from "./generated/models/ResourceKind.js";
+export { ResourceMemberRole } from "./generated/models/ResourceMemberRole.js";
 export type { ResourceResidency } from "./generated/models/ResourceResidency.js";
 export { Configuration as StorageOwnerConfiguration } from "./generated/runtime.js";
 export type StorageAction = "read" | "write";
@@ -112,6 +114,11 @@ export declare class StorageClient {
     static validateServiceBase(value: URL | string): void;
     private readonly options;
     constructor(options: StorageClientOptions);
+    listResourceGrants(kind: ResourceKind, signal?: AbortSignal): Promise<ResourceGrantResponse[]>;
+    listOwnedResourceGrants(kind: ResourceKind, resourceId: string, signal?: AbortSignal): Promise<ResourceGrantResponse[]>;
+    putResourceGrant(kind: ResourceKind, resourceId: string, putResourceGrantRequest: PutResourceGrantRequest, signal?: AbortSignal): Promise<void>;
+    claimResourceGrant(kind: ResourceKind, resourceId: string, wrappedKey: string, signal?: AbortSignal): Promise<void>;
+    revokeResourceGrant(kind: ResourceKind, resourceId: string, memberSubject: string, signal?: AbortSignal): Promise<void>;
     listSqlDatabases(signal?: AbortSignal): Promise<DatabaseResource[]>;
     findSqlDatabaseByCreationKey(creationKey: string, signal?: AbortSignal): Promise<DatabaseResource | undefined>;
     createKvStore(name?: string, signal?: AbortSignal): Promise<DatabaseResource>;
@@ -138,6 +145,7 @@ export declare class StorageClient {
     /** Get a Storage capability token for a resource and actions */
     getStorageToken(resource: string, actions: ("read" | "write")[], signal?: AbortSignal): Promise<string>;
     private exchangeToken;
+    private grants;
     private resources;
     private configuration;
 }

@@ -1,6 +1,7 @@
 /* tslint:disable */
 /* eslint-disable */
 export * from './Challenge.js';
+export * from './ClaimResourceGrantRequest.js';
 export * from './CreateResourceRequest.js';
 export * from './DatabaseDetailResponse.js';
 export * from './DatabaseFailure.js';
@@ -12,9 +13,12 @@ export * from './IndependentCreateIntent.js';
 export * from './IndependentCreateRequest.js';
 export * from './IndependentOwnerPublic.js';
 export * from './OwnerSetupStatus.js';
+export * from './PutResourceGrantRequest.js';
 export * from './Registration.js';
 export * from './ResidencyMode.js';
+export * from './ResourceGrantResponse.js';
 export * from './ResourceKind.js';
+export * from './ResourceMemberRole.js';
 export * from './ResourceResidency.js';
 export * from './Selection.js';
 export * from './SelectionListResponse.js';

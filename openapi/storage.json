@@ -18,6 +18,16 @@
         "required": ["operation", "recipient", "registration", "challenge"],
         "type": "object"
       },
+      "ClaimResourceGrantRequest": {
+        "properties": {
+          "wrappedKey": {
+            "description": "Standard padded Base64 encoding of 1–65536 opaque bytes.",
+            "type": "string"
+          }
+        },
+        "required": ["wrappedKey"],
+        "type": "object"
+      },
       "CreateResourceRequest": {
         "properties": {
           "name": {
@@ -205,6 +215,24 @@
         "required": ["stage", "state", "ready", "owners"],
         "type": "object"
       },
+      "PutResourceGrantRequest": {
+        "properties": {
+          "memberSubject": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ResourceMemberRole"
+          },
+          "wrappedKey": {
+            "description": "Standard padded Base64 encoding of 1–65536 opaque bytes.",
+            "type": "string"
+          }
+        },
+        "required": ["memberSubject", "role", "wrappedKey"],
+        "type": "object"
+      },
       "Registration": {
         "additionalProperties": false,
         "properties": {
@@ -226,8 +254,44 @@
         "enum": ["full", "passthrough"],
         "type": "string"
       },
+      "ResourceGrantResponse": {
+        "properties": {
+          "claimed": {
+            "type": "boolean"
+          },
+          "memberSubject": {
+            "type": "string"
+          },
+          "ownerSubject": {
+            "type": "string"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ResourceMemberRole"
+          },
+          "wrappedKey": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId",
+          "ownerSubject",
+          "memberSubject",
+          "role",
+          "wrappedKey",
+          "claimed"
+        ],
+        "type": "object"
+      },
       "ResourceKind": {
         "enum": ["sql", "kv", "filesystem"],
+        "type": "string"
+      },
+      "ResourceMemberRole": {
+        "enum": ["read-only", "read-write"],
         "type": "string"
       },
       "ResourceResidency": {
@@ -1521,6 +1585,299 @@
           }
         },
         "tags": ["resources"]
+      }
+    },
+    "/grants/{kind}": {
+      "get": {
+        "operationId": "list_resource_grants",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceKind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ResourceGrantResponse"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Grants on owned Resources and grants to the caller"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resource-grants"]
+      }
+    },
+    "/grants/{kind}/{resource_id}": {
+      "get": {
+        "operationId": "list_owned_resource_grants",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceKind"
+            }
+          },
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ResourceGrantResponse"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Grants on a Resource owned by the caller"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resource-grants"]
+      },
+      "put": {
+        "operationId": "put_resource_grant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceKind"
+            }
+          },
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutResourceGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Grant stored as pending"
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "413": {
+            "description": ""
+          },
+          "415": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resource-grants"]
+      }
+    },
+    "/grants/{kind}/{resource_id}/claim": {
+      "put": {
+        "operationId": "claim_resource_grant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceKind"
+            }
+          },
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimResourceGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Caller’s grant key replaced without changing its role"
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "413": {
+            "description": ""
+          },
+          "415": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resource-grants"]
+      }
+    },
+    "/grants/{kind}/{resource_id}/members/{member_subject}": {
+      "delete": {
+        "operationId": "revoke_resource_grant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceKind"
+            }
+          },
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "member_subject",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Grant absent"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resource-grants"]
       }
     },
     "/health": {
