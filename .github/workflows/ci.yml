@@ -237,7 +237,7 @@ jobs:
         run: pnpm exec playwright install chromium
 
       - name: Run package browser suites
-        run: SIGNALING_SERVER_BIN=${{ github.workspace }}/target/debug/signaling-server pnpm test:browser
+        run: SIGNALING_SERVER_BIN=$(pwd)/target/debug/signaling-server pnpm test:browser
 
       - name: Qualify packed SQL entry points
         run: |
