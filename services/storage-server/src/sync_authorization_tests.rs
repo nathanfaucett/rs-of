@@ -1,9 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
+use storage_service::{ResourceOwner, database_runtime::DatabaseRuntime};
 
 use super::StoreIdentity;
-use crate::idp_client::IdpClient;
+use crate::{execution_test_support::TestDirectory, idp_client::IdpClient};
 
 #[tokio::test]
 async fn ws_requires_database_capability_and_rechecks_revocation() {
@@ -31,7 +32,23 @@ async fn ws_requires_database_capability_and_rechecks_revocation() {
         }
     });
     let baseline = response.lock().expect("claims lock").clone();
+    let directory = TestDirectory::new();
+    let root = directory.0.join("replicas");
+    std::fs::create_dir(&root).expect("Replica root");
+    let databases = DatabaseRuntime::new(&directory.0.join("control"), &root).expect("runtime");
+    let owner = ResourceOwner {
+        user_sub: "alice".into(),
+        application_id: serde_json::from_value(baseline["applicationId"].clone())
+            .expect("Application ID"),
+    };
+    assert!(
+        databases
+            .open_selected(&owner, identity.store_id)
+            .expect("open Resource")
+            .is_some()
+    );
     let expected = super::authorize_session(
+        &databases,
         &idp,
         "resource-token",
         &identity,
@@ -41,6 +58,7 @@ async fn ws_requires_database_capability_and_rechecks_revocation() {
     .await
     .expect("scoped capability");
     let authorization = super::SessionAuthorization {
+        databases: &databases,
         idp: &idp,
         token: "resource-token",
         identity: &identity,

@@ -29,10 +29,50 @@ pub async fn resolve_resource_access(
     kind: ResourceKind,
     id: Id,
 ) -> Result<ResourceAccess, StatusCode> {
+    resolve_access(
+        databases,
+        filesystems,
+        authorization,
+        kind,
+        id,
+        kind.storage_audience(),
+    )
+    .await
+}
+
+/// Resolves SQL access authorized by a sync token, not a database API token.
+///
+/// # Errors
+/// Returns the same errors as [`resolve_resource_access`].
+#[cfg(feature = "sync")]
+pub async fn resolve_sql_sync_access(
+    databases: &DatabaseRuntime,
+    authorization: &StorageAuthorization,
+    id: Id,
+) -> Result<ResourceAccess, StatusCode> {
+    resolve_access(
+        Some(databases),
+        None,
+        authorization,
+        ResourceKind::Sql,
+        id,
+        "storage:sync",
+    )
+    .await
+}
+
+async fn resolve_access(
+    databases: Option<&DatabaseRuntime>,
+    filesystems: Option<&ScopedFileSystemRuntime<EndpointId>>,
+    authorization: &StorageAuthorization,
+    kind: ResourceKind,
+    id: Id,
+    audience: &str,
+) -> Result<ResourceAccess, StatusCode> {
     if !authorization.is_current() {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let (caller, can_read, can_write) = namespace(authorization.clone(), kind.storage_audience())?;
+    let (caller, can_read, can_write) = namespace(authorization.clone(), audience)?;
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
     let missing = StatusCode::NOT_FOUND;
     let owner = match kind {

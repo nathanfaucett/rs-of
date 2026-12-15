@@ -12,7 +12,7 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use of_model::id::Id;
+use of_model::{id::Id, storage::resource_catalog::ResourceKind};
 use ofdb_sql::{
     SessionConfig, SyncRole, SyncTransport,
     history::{
@@ -21,13 +21,14 @@ use ofdb_sql::{
     },
 };
 use serde_json::{Value, json};
+use storage_service::{GrantState, MemberRole, ResourceGrant, ResourceOwner};
 use tokio::{net::TcpStream, task::JoinHandle, time::timeout};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
 use super::{
     AbortReason, AttachDirection, AttachRequest, AuthToken, FRAMING_VERSION, Frame, FrameCodec,
     FrameError, Hello, MAX_FRAME_PAYLOAD, ProtocolId, RouterState, StoreIdentity, SyncMessage,
-    WsNamespace, sync_router,
+    sync_router,
 };
 use crate::{
     execution_test_support::{TestDirectory, sql},
@@ -119,7 +120,7 @@ async fn receive(socket: &mut Socket) -> SyncMessage {
 struct Fixture {
     url: String,
     identity: StoreIdentity,
-    namespace: WsNamespace,
+    namespace: ResourceOwner,
     other_application: Id,
 
     expires_at: Arc<AtomicI64>,
@@ -177,6 +178,8 @@ impl Fixture {
         let idp = IdpClient::local(move |token| {
             let (subject, application) = if token == "other-user-token" {
                 ("bob", other_application)
+            } else if token == "member-token" {
+                ("bob", application)
             } else {
                 ("alice", application)
             };
@@ -210,8 +213,8 @@ impl Fixture {
         Self {
             url,
             identity,
-            namespace: WsNamespace {
-                subject: "alice".into(),
+            namespace: ResourceOwner {
+                user_sub: "alice".into(),
                 application_id: application,
             },
             other_application,
@@ -227,13 +230,17 @@ impl Fixture {
     }
 
     async fn hello(&self) -> Socket {
+        self.hello_with(&self.identity).await
+    }
+
+    async fn hello_with(&self, identity: &StoreIdentity) -> Socket {
         let (mut socket, _) = connect_async(&self.url).await.expect("actual WS upgrade");
         send(
             &mut socket,
             SyncMessage::Hello(Hello {
                 protocol_version: 1,
                 manifest: Vec::new(),
-                store_identity: self.identity.clone(),
+                store_identity: identity.clone(),
                 supported_protocols: vec![ProtocolId::OfdbSqlV7],
             }),
         )
@@ -325,6 +332,157 @@ impl SyncTransport for ClientTransport {
 }
 
 #[tokio::test]
+async fn ws_read_write_member_exchanges_owner_history() {
+    let fixture = Fixture::new().await;
+    let owner = fixture
+        .databases
+        .open_selected(&fixture.namespace, fixture.identity.store_id)
+        .expect("open owner Replica")
+        .expect("selected Replica");
+    let member = ofdb_sql::Database::in_memory();
+    sql(&member, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('from member')").await;
+    grant_member(&fixture, MemberRole::ReadWrite);
+    let (socket, response) = request_member(&fixture, AttachDirection::Bidirectional).await;
+    assert!(
+        matches!(response, SyncMessage::AttachResponse(ref reply) if reply.accepted && reply.granted_direction == AttachDirection::Bidirectional),
+        "{response:?}"
+    );
+    member
+        .exchange_resource_history(
+            &mut ClientTransport(socket),
+            &SessionConfig::default(),
+            SyncRole::Initiator,
+            || async { Ok(()) },
+        )
+        .await
+        .expect("member exchanges history");
+    assert_eq!(
+        values(&owner).await,
+        [ofdb_sql::Value::Text("from member".into())]
+    );
+}
+
+#[tokio::test]
+async fn ws_read_only_member_pulls_but_cannot_request_writes() {
+    let fixture = Fixture::new().await;
+    let owner = fixture
+        .databases
+        .open_selected(&fixture.namespace, fixture.identity.store_id)
+        .expect("open owner Replica")
+        .expect("selected Replica");
+    sql(&owner, "CREATE TABLE documents (id INTEGER PRIMARY KEY, value TEXT); INSERT INTO documents VALUES (1, 'from owner')").await;
+    grant_member(&fixture, MemberRole::ReadOnly);
+    for direction in [AttachDirection::Push, AttachDirection::Bidirectional] {
+        let (_, response) = request_member(&fixture, direction).await;
+        assert_eq!(response, SyncMessage::Abort(AbortReason::Unauthorized));
+    }
+    let (socket, response) = request_member(&fixture, AttachDirection::Pull).await;
+    assert!(
+        matches!(response, SyncMessage::AttachResponse(reply) if reply.accepted && reply.granted_direction == AttachDirection::Pull)
+    );
+    let restored = ofdb_sql::Database::in_memory();
+    restored
+        .restore_resource_history_memory(
+            &mut ClientTransport(socket),
+            &SessionConfig::default(),
+            b"source".to_vec(),
+            || Ok(()),
+        )
+        .await
+        .expect("member pulls owner history");
+    assert_eq!(
+        values(&restored).await,
+        [ofdb_sql::Value::Text("from owner".into())]
+    );
+}
+
+#[tokio::test]
+async fn ws_member_loses_access_after_revocation_or_deletion() {
+    let fixture = Fixture::new().await;
+    let (_, missing) = request_member(&fixture, AttachDirection::Bidirectional).await;
+    assert_eq!(missing, SyncMessage::Abort(AbortReason::BackendUnavailable));
+    let id = fixture.identity.store_id;
+    assert!(
+        fixture
+            .databases
+            .open_selected(&fixture.namespace, id)
+            .expect("open owner Replica")
+            .is_some()
+    );
+    let (_, non_member) = request_member(&fixture, AttachDirection::Bidirectional).await;
+    assert_eq!(non_member, missing);
+    grant_member(&fixture, MemberRole::ReadWrite);
+    let (mut socket, response) = request_member(&fixture, AttachDirection::Bidirectional).await;
+    assert!(matches!(response, SyncMessage::AttachResponse(reply) if reply.accepted));
+    fixture
+        .databases
+        .catalog()
+        .grants()
+        .remove(
+            fixture.namespace.application_id,
+            ResourceKind::Sql,
+            id,
+            "bob",
+        )
+        .expect("revoke grant");
+    send(&mut socket, SyncMessage::Ping).await;
+    assert_eq!(
+        receive(&mut socket).await,
+        SyncMessage::Abort(AbortReason::Unauthorized)
+    );
+    grant_member(&fixture, MemberRole::ReadWrite);
+    let (mut socket, response) = request_member(&fixture, AttachDirection::Bidirectional).await;
+    assert!(matches!(response, SyncMessage::AttachResponse(reply) if reply.accepted));
+    assert!(
+        fixture
+            .databases
+            .delete(&fixture.namespace, id)
+            .expect("tombstone owner Resource")
+    );
+    send(&mut socket, SyncMessage::Ping).await;
+    assert_eq!(
+        receive(&mut socket).await,
+        SyncMessage::Abort(AbortReason::Unauthorized)
+    );
+    let (_, deleted) = request_member(&fixture, AttachDirection::Bidirectional).await;
+    assert_eq!(deleted, missing);
+}
+
+fn grant_member(fixture: &Fixture, role: MemberRole) {
+    fixture
+        .databases
+        .catalog()
+        .grants()
+        .put(
+            fixture.namespace.application_id,
+            ResourceKind::Sql,
+            fixture.identity.store_id,
+            &ResourceGrant {
+                member_subject: "bob".into(),
+                role,
+                wrapped_key: vec![1],
+                state: GrantState::Pending,
+            },
+        )
+        .expect("grant Resource access");
+}
+
+async fn request_member(fixture: &Fixture, direction: AttachDirection) -> (Socket, SyncMessage) {
+    let mut socket = fixture.hello().await;
+    send(
+        &mut socket,
+        SyncMessage::AttachRequest(AttachRequest {
+            store_identity: fixture.identity.clone(),
+            auth_token: AuthToken(b"member-token".to_vec()),
+            direction,
+        }),
+    )
+    .await;
+    let response = receive(&mut socket).await;
+    (socket, response)
+}
+
+#[tokio::test]
 async fn ws_sql_replica_in_shared_control_runtime_retires_without_leaving_stage_files() {
     let fixture = Fixture::with_storage(true).await;
     let source_host =
@@ -398,11 +556,11 @@ async fn ws_real_typed_sql_exchange_is_scoped_and_retries_after_revocation() {
     let other = fixture
         .databases
         .open_selected(
-            &WsNamespace {
-                subject: "bob".into(),
+            &ResourceOwner {
+                user_sub: "bob".into(),
                 application_id: fixture.namespace.application_id,
             },
-            fixture.identity.store_id,
+            Id::now_v7(),
         )
         .expect("other namespace")
         .expect("other selected");
@@ -502,6 +660,7 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
         .expect("initial committed history");
     let idp = fixture.state.idp_client.as_ref().expect("IdP client");
     let auth = authorize_session(
+        &fixture.databases,
         idp,
         "user-token",
         &fixture.identity,
@@ -511,6 +670,7 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
     .await
     .expect("initial authorization");
     let authorization = SessionAuthorization {
+        databases: &fixture.databases,
         idp,
         token: "user-token",
         identity: &fixture.identity,
@@ -990,7 +1150,7 @@ impl Fixture {
         request: AttachRequest,
         publication: HistoryPublication,
     ) -> Socket {
-        let mut socket = self.hello().await;
+        let mut socket = self.hello_with(&request.store_identity).await;
         send(
             &mut socket,
             SyncMessage::ComparePublish(request, publication),
@@ -1292,18 +1452,18 @@ async fn ws_retirement_fences_compare_waiting_to_publish_across_path_reuse() {
     let _writer = client.transaction().await.expect("hold destination writer");
     let mut socket = stage_upload(&source, socket).await;
 
-    let other = WsNamespace {
-        subject: "bob".into(),
+    let other = ResourceOwner {
+        user_sub: "bob".into(),
         application_id: Id::now_v7(),
     };
     let other = fixture
         .databases
-        .open_selected(&other, id)
+        .open_selected(&other, Id::now_v7())
         .expect("open other namespace")
         .expect("selected other Replica");
     sql(&other, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('private')").await;
     let selected = [(
-        fixture.namespace.subject.clone(),
+        fixture.namespace.user_sub.clone(),
         fixture.namespace.application_id,
         id,
     )];
@@ -1352,17 +1512,19 @@ async fn ws_deletion_fences_pending_publish_while_other_namespace_publishes() {
 
     let fixture = Fixture::with_storage(true).await;
     let id = fixture.identity.store_id;
-    let other = WsNamespace {
-        subject: "bob".into(),
+    let other = ResourceOwner {
+        user_sub: "bob".into(),
         application_id: fixture.other_application,
     };
-    let [target, other_target] = [&fixture.namespace, &other].map(|scope| {
-        fixture
-            .databases
-            .open_selected(scope, id)
-            .expect("open named Replica")
-            .expect("selected Replica")
-    });
+    let other_id = Id::now_v7();
+    let [target, other_target] =
+        [(&fixture.namespace, id), (&other, other_id)].map(|(scope, id)| {
+            fixture
+                .databases
+                .open_selected(scope, id)
+                .expect("open named Replica")
+                .expect("selected Replica")
+        });
     let source = ofdb_sql::Database::in_memory();
     let other_source = ofdb_sql::Database::in_memory();
     sql(&target, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('accepted')").await;
@@ -1383,6 +1545,7 @@ async fn ws_deletion_fences_pending_publish_while_other_namespace_publishes() {
     let socket = fixture.compare(publication).await;
     let mut other_request = fixture.publication_request(AttachDirection::Bidirectional);
     other_request.auth_token = AuthToken(b"other-user-token".to_vec());
+    other_request.store_identity.store_id = other_id;
     let other_socket = fixture
         .compare_with(other_request.clone(), other_publication)
         .await;
@@ -1423,13 +1586,17 @@ async fn ws_deletion_fences_pending_publish_while_other_namespace_publishes() {
         fixture.receipt(publication).await,
         SyncMessage::Abort(AbortReason::BackendUnavailable)
     );
+    let mut other_socket = fixture.hello_with(&other_request.store_identity).await;
+    send(
+        &mut other_socket,
+        SyncMessage::CheckPublication(other_request, other_publication),
+    )
+    .await;
+    assert!(
+        matches!(receive(&mut other_socket).await, SyncMessage::AttachResponse(reply) if reply.accepted)
+    );
     assert_eq!(
-        fixture
-            .publication_outcome(SyncMessage::CheckPublication(
-                other_request,
-                other_publication
-            ))
-            .await,
+        receive(&mut other_socket).await,
         SyncMessage::PublicationStatus(true)
     );
     assert_eq!(
@@ -1611,6 +1778,7 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
         .expect("existing Resource");
     let idp = fixture.state.idp_client.as_ref().expect("IdP client");
     let expected = super::authorize_session(
+        &fixture.databases,
         idp,
         "user-token",
         &fixture.identity,
@@ -1620,6 +1788,7 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
     .await
     .expect("bidirectional capability");
     let authorization = super::SessionAuthorization {
+        databases: &fixture.databases,
         idp,
         token: "user-token",
         identity: &fixture.identity,

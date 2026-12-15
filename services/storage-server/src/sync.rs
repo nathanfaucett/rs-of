@@ -15,26 +15,25 @@ use axum::{
         State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
+    http::StatusCode,
     response::Response,
     routing::get,
 };
-use of_model::{id::Id, storage::namespace::StorageNamespace};
 use ofdb_sql::{
     Database, SessionConfig, SyncRole, SyncTransport,
     history::{HistoryPublication, HistoryRevision, SyncError},
 };
 use serde::{Deserialize, Serialize};
-use storage_service::database_runtime::DatabaseRuntime;
+use storage_service::{MemberRole, ResourceOwner, database_runtime::DatabaseRuntime};
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::{
     idp_client::IdpClient,
     router::{
+        resource_access::resolve_sql_sync_access,
         state::RouterState,
-        storage_authorization::{
-            StorageAuthorization, StorageAuthorizationError, inspect_storage_token_read_only,
-        },
+        storage_authorization::{StorageAuthorizationError, inspect_storage_token_read_only},
     },
 };
 
@@ -230,7 +229,7 @@ impl FrameCodec {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SyncAuth {
     pub subject: String,
-    pub application_id: String,
+    pub owner: ResourceOwner,
     pub store_id: Uuid,
     pub direction: AttachDirection,
     pub expires_at: i64,
@@ -240,6 +239,7 @@ pub struct SyncAuth {
 pub enum SyncAuthError {
     Unauthorized,
     BackendUnavailable,
+    UnsupportedDirection,
 }
 
 fn unix_time_seconds() -> i64 {
@@ -251,40 +251,46 @@ fn unix_time_seconds() -> i64 {
 }
 
 async fn authorize_session(
+    databases: &DatabaseRuntime,
     idp: &IdpClient,
     token: &str,
     identity: &StoreIdentity,
     direction: AttachDirection,
     renew_credentials: bool,
 ) -> Result<SyncAuth, SyncAuthError> {
-    authorize_direction(
-        inspect_storage_token_read_only(idp, token, renew_credentials).await,
-        identity,
-        direction,
-    )
-}
-
-fn authorize_direction(
-    authorization: Result<StorageAuthorization, StorageAuthorizationError>,
-    identity: &StoreIdentity,
-    direction: AttachDirection,
-) -> Result<SyncAuth, SyncAuthError> {
-    let authorization = authorization.map_err(|error| match error {
-        StorageAuthorizationError::InvalidToken => SyncAuthError::Unauthorized,
-        StorageAuthorizationError::ServiceUnavailable => SyncAuthError::BackendUnavailable,
-    })?;
+    let authorization = inspect_storage_token_read_only(idp, token, renew_credentials)
+        .await
+        .map_err(|error| match error {
+            StorageAuthorizationError::InvalidToken => SyncAuthError::Unauthorized,
+            StorageAuthorizationError::ServiceUnavailable => SyncAuthError::BackendUnavailable,
+        })?;
     if authorization.resource != "storage:sync"
-        || match direction {
-            AttachDirection::Pull => !authorization.can_read,
-            AttachDirection::Push => true,
-            AttachDirection::Bidirectional => !authorization.can_read || !authorization.can_write,
-        }
+        || (direction != AttachDirection::Push && !authorization.can_read)
+        || (direction == AttachDirection::Bidirectional && !authorization.can_write)
     {
         return Err(SyncAuthError::Unauthorized);
     }
+    let access = resolve_sql_sync_access(databases, &authorization, identity.store_id)
+        .await
+        .map_err(|status| match status {
+            StatusCode::UNAUTHORIZED => SyncAuthError::Unauthorized,
+            // Preserve the reply for a store that cannot be opened in the caller's namespace.
+            _ => SyncAuthError::BackendUnavailable,
+        })?;
+    match direction {
+        AttachDirection::Push if access.member_role != Some(MemberRole::ReadOnly) => {
+            return Err(SyncAuthError::UnsupportedDirection);
+        }
+        AttachDirection::Push => return Err(SyncAuthError::Unauthorized),
+        AttachDirection::Pull if !access.can_read => return Err(SyncAuthError::Unauthorized),
+        AttachDirection::Bidirectional if !access.can_read || !access.can_write => {
+            return Err(SyncAuthError::Unauthorized);
+        }
+        _ => {}
+    }
     Ok(SyncAuth {
         subject: authorization.subject,
-        application_id: authorization.application_id,
+        owner: access.owner,
         store_id: identity.store_id,
         direction,
         expires_at: authorization.expires_at,
@@ -311,21 +317,8 @@ async fn sync_ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<SyncState
         .on_upgrade(move |socket| handle_socket(socket, state))
 }
 
-struct WsNamespace {
-    subject: String,
-    application_id: Id,
-}
-
-impl StorageNamespace for WsNamespace {
-    fn user_sub(&self) -> &str {
-        &self.subject
-    }
-    fn application_id(&self) -> Id {
-        self.application_id
-    }
-}
-
 struct SessionAuthorization<'a> {
+    databases: &'a DatabaseRuntime,
     idp: &'a IdpClient,
     token: &'a str,
     identity: &'a StoreIdentity,
@@ -345,6 +338,7 @@ impl SessionAuthorization<'_> {
     async fn check_authority(&self, renew_credentials: bool) -> io::Result<()> {
         self.require_current(
             authorize_session(
+                self.databases,
                 self.idp,
                 self.token,
                 self.identity,
@@ -508,7 +502,7 @@ enum Intent {
 impl Intent {
     fn direction_is_valid(self, direction: AttachDirection) -> bool {
         match self {
-            Self::Exchange => direction != AttachDirection::Push,
+            Self::Exchange => true,
             Self::RevisionedPull => direction == AttachDirection::Pull,
             _ => direction == AttachDirection::Bidirectional,
         }
@@ -561,6 +555,7 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
         .ok_or(AbortReason::BackendUnavailable)?;
 
     let auth = authorize_session(
+        &state.databases,
         idp,
         &token,
         &request.store_identity,
@@ -571,31 +566,26 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
     .map_err(|error| match error {
         SyncAuthError::Unauthorized => AbortReason::Unauthorized,
         SyncAuthError::BackendUnavailable => AbortReason::BackendUnavailable,
+        SyncAuthError::UnsupportedDirection => AbortReason::MalformedMessage,
     })?;
     let authorization = SessionAuthorization {
+        databases: &state.databases,
         idp,
         token: &token,
         identity: &request.store_identity,
         expected: &auth,
     };
-    let namespace = WsNamespace {
-        subject: auth.subject.clone(),
-        application_id: auth
-            .application_id
-            .parse()
-            .map_err(|_| AbortReason::Unauthorized)?,
-    };
     let database = match intent {
         Intent::Check(_) | Intent::Resolve(_) => state
             .databases
-            .open_existing_for_receipt(&namespace, auth.store_id),
+            .open_existing_for_receipt(&auth.owner, auth.store_id),
         Intent::RevisionedPull | Intent::Compare(_) => state
             .databases
-            .open_existing_for_pull(&namespace, auth.store_id),
+            .open_existing_for_pull(&auth.owner, auth.store_id),
         Intent::Exchange if auth.direction == AttachDirection::Pull => state
             .databases
-            .open_existing_for_pull(&namespace, auth.store_id),
-        _ => state.databases.open_existing(&namespace, auth.store_id),
+            .open_existing_for_pull(&auth.owner, auth.store_id),
+        _ => state.databases.open_existing(&auth.owner, auth.store_id),
     }
     .map_err(|_| AbortReason::BackendUnavailable)?
     .ok_or(AbortReason::BackendUnavailable)?;
