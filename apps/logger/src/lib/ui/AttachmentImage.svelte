@@ -10,12 +10,14 @@ let {
   attachment,
   readAttachment,
   layout = "inline",
+  enlarge = false,
   class: className = "",
 }: {
   attachment: Attachment;
   readAttachment: ReadAttachment;
   /** `inline` keeps the stored image size; `grid` fills one square tile of an image grid. */
   layout?: "inline" | "grid";
+  enlarge?: boolean;
   class?: string;
 } = $props();
 
@@ -45,7 +47,13 @@ $effect(() => {
 </script>
 
 {#if url}
-  <img src={url} alt={attachment.caption ?? "Attachment"} class="rounded border border-border {tileClass} {className}" />
+  {#if enlarge}
+    <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${attachment.caption || "attachment"} in a new tab`}>
+      <img src={url} alt={attachment.caption ?? "Attachment"} class="rounded border border-border {tileClass} {className}" />
+    </a>
+  {:else}
+    <img src={url} alt={attachment.caption ?? "Attachment"} class="rounded border border-border {tileClass} {className}" />
+  {/if}
 {:else if unavailable}
   <p
     class="rounded border border-border bg-muted text-xs text-muted-foreground {layout === 'grid'

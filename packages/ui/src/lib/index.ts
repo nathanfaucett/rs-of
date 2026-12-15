@@ -13,6 +13,8 @@ export type { CheckboxGroupProps } from "./CheckboxGroup.svelte";
 export { default as CheckboxGroup } from "./CheckboxGroup.svelte";
 export type { CheckboxIndicatorProps } from "./CheckboxIndicator.svelte";
 export { default as CheckboxIndicator } from "./CheckboxIndicator.svelte";
+export type { ConfirmDialogProps } from "./ConfirmDialog.svelte";
+export { default as ConfirmDialog } from "./ConfirmDialog.svelte";
 export { cardVariants } from "./card-variants";
 export { checkboxGroupVariants, checkboxVariants } from "./checkbox-variants";
 export type { DeviceSettingsProps as DeviceSettingsComponentProps } from "./DeviceSettings.svelte";

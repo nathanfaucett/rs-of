@@ -1,4 +1,21 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+
+/** Selecting a tile or card opens the record; edit and delete live in that dialog. */
+async function openEntry(page: Page, text: string) {
+  await page
+    .getByRole("button", { name: new RegExp(text) })
+    .first()
+    .click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+}
+
+/** Deletes the open Entry through its details dialog and the confirmation dialog. */
+async function deleteOpenEntry(page: Page) {
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+  const confirm = page.getByRole("dialog").filter({ hasText: "Delete this entry?" });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole("button", { name: "Delete entry" }).click();
+}
 
 // 1x1 PNG; the app re-encodes through canvas, so any valid image works.
 const png = Buffer.from(
@@ -64,6 +81,7 @@ test("a blank Log supports entry edit and delete offline", async ({ page, contex
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
 
   await page.getByRole("button", { name: "New Log" }).click();
+  await page.getByRole("button", { name: /Start from blank/ }).click();
   await page.getByLabel("Log Name").fill("Offline blank");
   await page.getByRole("button", { name: "Create Blank Log" }).click();
   await expect(page.getByRole("heading", { name: "Offline blank" })).toBeVisible();
@@ -75,15 +93,16 @@ test("a blank Log supports entry edit and delete offline", async ({ page, contex
   await expect(page.getByRole("heading", { name: "Offline blank" })).toBeVisible();
 
   // Edit the entry: change the occurrence time.
-  await page.getByRole("button", { name: "Edit" }).click();
+  await openEntry(page, "9:30 AM");
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
   await page.getByLabel("Date & Time").fill("2026-06-15T18:45");
   await page.getByRole("button", { name: "Save Changes" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Offline blank" })).toBeVisible();
 
   // Delete the entry with confirmation.
-  await page.getByRole("button", { name: "Delete" }).click();
-  await page.getByRole("button", { name: "Confirm Delete" }).click();
+  await openEntry(page, "6:45 PM");
+  await deleteOpenEntry(page);
   await expect(page.getByText("No Entries Yet", { exact: true })).toBeVisible();
 });
 
@@ -143,25 +162,32 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
   await expect(page.getByRole("img", { name: "Lunch salad" })).toBeVisible();
   await expect(page.getByText("Lunch salad", { exact: true })).toBeVisible();
-  await expect(page.getByText("With avocado", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("With avocado", { exact: true }).locator("xpath=self::p")
+  ).toBeVisible();
 
   // Offline reload from the service worker keeps the image content (OPFS/IndexedDB).
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page.getByRole("img", { name: "Lunch salad" })).toBeVisible();
-  await expect(page.getByText("With avocado", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("With avocado", { exact: true }).locator("xpath=self::p")
+  ).toBeVisible();
 
   // Edit the entry offline.
-  await page.getByRole("button", { name: "Edit" }).click();
+  await openEntry(page, "Lunch salad");
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
   await page.getByLabel("Notes", { exact: true }).fill("With avocado and seeds");
   await page.getByRole("button", { name: "Save Changes" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
-  await expect(page.getByText("With avocado and seeds", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("With avocado and seeds", { exact: true }).locator("xpath=self::p")
+  ).toBeVisible();
   await expect(page.getByRole("img", { name: "Lunch salad" })).toBeVisible();
 
   // Delete removes the Entry; the image content follows after the SQL reference.
-  await page.getByRole("button", { name: "Delete" }).click();
-  await page.getByRole("button", { name: "Confirm Delete" }).click();
+  await openEntry(page, "Lunch salad");
+  await deleteOpenEntry(page);
   await expect(page.getByText("No Entries Yet", { exact: true })).toBeVisible();
 });
 
@@ -215,12 +241,16 @@ test("a camera-captured photo follows the same offline path as a selected photo"
 
   await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
   await expect(page.getByRole("img", { name: "Captured meal" })).toBeVisible();
-  await expect(page.getByText("Camera dinner", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("Camera dinner", { exact: true }).locator("xpath=self::p")
+  ).toBeVisible();
 
   // The captured photo survives an offline reload through the service worker.
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page.getByRole("img", { name: "Captured meal" })).toBeVisible();
-  await expect(page.getByText("Camera dinner", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("Camera dinner", { exact: true }).locator("xpath=self::p")
+  ).toBeVisible();
 
   // Add image still selects an existing picture and reaches the same saved state.
   await page.getByRole("button", { name: "Add Entry" }).click();
@@ -234,5 +264,7 @@ test("a camera-captured photo follows the same offline path as a selected photo"
   await page.getByRole("button", { name: "Save Entry" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("img", { name: "Gallery breakfast" })).toBeVisible();
-  await expect(page.getByText("From the gallery", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("From the gallery", { exact: true }).locator("xpath=self::p")
+  ).toBeVisible();
 });

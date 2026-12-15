@@ -1,24 +1,107 @@
 <script lang="ts">
-import ChevronRight from "@lucide/svelte/icons/chevron-right";
+import EllipsisVertical from "@lucide/svelte/icons/ellipsis-vertical";
 import Notebook from "@lucide/svelte/icons/notebook";
 import Plus from "@lucide/svelte/icons/plus";
-import { Alert, Button, Page, PageHeader } from "@ofsdk/ui";
+import { Alert, Button, ConfirmDialog, Dialog, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 import { resolve } from "$app/paths";
+import type { Log } from "$lib/domain";
 import { createLogDialog } from "$lib/state/create-log-dialog.svelte";
 import { loggerState } from "$lib/state/logger.svelte";
 
-const createdFormatter = new Intl.DateTimeFormat(undefined, {
+const recordFormatter = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
   year: "numeric",
 });
 
-function createdLabel(instant: string) {
-  return createdFormatter.format(new Date(instant));
+function statsFor(log: Log) {
+  return loggerState.logStats.get(log.id) ?? { entries: 0, summaries: 0, lastEntryAt: null };
+}
+
+function recordSummary(log: Log): string {
+  const stats = statsFor(log);
+  const entries = stats.entries;
+  if (entries === 0) return "No entries yet";
+  const entriesLabel = `${entries} ${entries === 1 ? "entry" : "entries"}`;
+  if (!stats.lastEntryAt) return entriesLabel;
+  return `${entriesLabel} · Last entry ${recordFormatter.format(new Date(stats.lastEntryAt))}`;
+}
+
+let menuFor = $state<string | undefined>(undefined);
+let menuTrigger: HTMLButtonElement | undefined;
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && menuFor) {
+    event.preventDefault();
+    menuFor = undefined;
+    menuTrigger?.focus();
+  }
+}
+
+let renaming = $state<Log | undefined>(undefined);
+let renameValue = $state("");
+let renameBusy = $state(false);
+let renameError = $state("");
+
+let deleting = $state<Log | undefined>(undefined);
+let deleteBusy = $state(false);
+let deleteError = $state("");
+
+const deletingStats = $derived(deleting ? statsFor(deleting) : undefined);
+
+function openRename(log: Log) {
+  menuFor = undefined;
+  renameValue = log.name;
+  renameError = "";
+  renaming = log;
+}
+
+async function submitRename() {
+  if (!renaming || renameBusy) return;
+  const name = renameValue.trim();
+  if (!name) {
+    renameError = "Enter a name for this log.";
+    return;
+  }
+  if (name === renaming.name) {
+    renaming = undefined;
+    return;
+  }
+  renameBusy = true;
+  renameError = "";
+  try {
+    await loggerState.renameLog(renaming.id, name);
+    renaming = undefined;
+  } catch (cause) {
+    renameError = cause instanceof Error ? cause.message : "Could not rename this log. Try again.";
+  } finally {
+    renameBusy = false;
+  }
+}
+
+function openDelete(log: Log) {
+  menuFor = undefined;
+  deleteError = "";
+  deleting = log;
+}
+
+async function confirmDelete() {
+  if (!deleting || deleteBusy) return;
+  deleteBusy = true;
+  deleteError = "";
+  try {
+    await loggerState.deleteLog(deleting.id);
+    deleting = undefined;
+  } catch (cause) {
+    deleteError = cause instanceof Error ? cause.message : "Could not delete this log. Try again.";
+  } finally {
+    deleteBusy = false;
+  }
 }
 </script>
 
 <svelte:head><title>Your Logs | Logger</title></svelte:head>
+<svelte:document onkeydown={handleKeydown} />
 
 <Page width="wide">
   <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
@@ -53,20 +136,71 @@ function createdLabel(instant: string) {
   {:else}
     <ul class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
       {#each loggerState.logs as log (log.id)}
-        <li>
-          <a class="group flex min-h-36 flex-col rounded-xl border bg-card p-5 shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" href={resolve(`/logs/${log.id}`)}>
-            <div class="flex items-start justify-between gap-3">
-              <span class="flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                <Notebook class="size-5" aria-hidden="true" />
-              </span>
-              <ChevronRight class="size-5 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-primary" aria-hidden="true" />
-            </div>
+        <li class="relative">
+          <a class="flex h-full min-h-36 flex-col rounded-xl border bg-card p-5 pr-12 shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" href={resolve(`/logs/${log.id}`)}>
+            <span class="flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <Notebook class="size-5" aria-hidden="true" />
+            </span>
             <span class="mt-4 break-words text-base font-semibold">{log.name}</span>
-            <span class="mt-1 text-xs text-muted-foreground">Created {createdLabel(log.createdAt)}</span>
+            <span class="mt-1 text-xs text-muted-foreground">{recordSummary(log)}</span>
           </a>
+          <div class="absolute right-3 top-3">
+            <button
+              type="button"
+              class="flex size-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              aria-expanded={menuFor === log.id}
+              aria-label={`Actions for ${log.name}`}
+              onclick={(event) => { menuTrigger = event.currentTarget; menuFor = menuFor === log.id ? undefined : log.id; }}
+            >
+              <EllipsisVertical class="size-5" aria-hidden="true" />
+            </button>
+            {#if menuFor === log.id}
+              <button type="button" class="fixed inset-0 z-10 cursor-default" aria-hidden="true" tabindex="-1" onclick={() => { menuFor = undefined; }}></button>
+              <fieldset aria-label={`Actions for ${log.name}`} class="absolute right-0 z-20 mt-1 w-40 overflow-hidden rounded-lg border bg-popover p-1 shadow-lg">
+                <button type="button" class="flex w-full items-center rounded-md px-3 py-2 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onclick={() => openRename(log)}>Rename</button>
+                <button type="button" class="flex w-full items-center rounded-md px-3 py-2 text-left text-sm text-destructive hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onclick={() => openDelete(log)}>Delete</button>
+              </fieldset>
+            {/if}
+          </div>
         </li>
       {/each}
     </ul>
   {/if}
   </div>
+
+  <Dialog open={renaming !== undefined} onclose={() => { renaming = undefined; }} title="Rename Log" description="Give this log a new name." class="max-w-md">
+    {#if renaming}
+      <form class="flex flex-col gap-4" onsubmit={(event) => { event.preventDefault(); void submitRename(); }}>
+        {#if renameError}<Alert tone="danger">{renameError}</Alert>{/if}
+        <FormField id="rename-log" label="Name" required>
+          {#snippet children(control)}
+            <Input {...control} name="rename-log" autocomplete="off" bind:value={renameValue} type="text" required disabled={renameBusy} />
+          {/snippet}
+        </FormField>
+        <div class="flex flex-wrap justify-end gap-2">
+          <Button variant="secondary" size="md" type="button" disabled={renameBusy} onclick={() => { renaming = undefined; }}>Cancel</Button>
+          <Button variant="primary" size="md" type="submit" disabled={renameBusy}>{renameBusy ? "Saving…" : "Save"}</Button>
+        </div>
+      </form>
+    {/if}
+  </Dialog>
+
+  <ConfirmDialog
+    open={deleting !== undefined}
+    onclose={() => { deleting = undefined; }}
+    title="Delete this log?"
+    description={deleting ? `“${deleting.name}” and its records` : undefined}
+    confirmLabel="Delete log"
+    busy={deleteBusy}
+    onconfirm={() => void confirmDelete()}
+  >
+    {#snippet details()}
+      <p class="text-sm text-muted-foreground">
+        {#if deletingStats}
+          This removes the log and its {deletingStats.entries} {deletingStats.entries === 1 ? "entry" : "entries"}, {deletingStats.summaries} {deletingStats.summaries === 1 ? "summary" : "summaries"}, and their images. This cannot be undone.
+        {/if}
+      </p>
+      {#if deleteError}<Alert tone="danger">{deleteError}</Alert>{/if}
+    {/snippet}
+  </ConfirmDialog>
 </Page>

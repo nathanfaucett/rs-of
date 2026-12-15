@@ -19,6 +19,7 @@ let {
   attachments,
   readAttachment,
   withImages = true,
+  enlargeImages = false,
   class: className = "",
 }: {
   entry: Entry;
@@ -27,6 +28,7 @@ let {
   readAttachment: ReadAttachment;
   /** An image grid already shows the images, so a tile's values can skip them. */
   withImages?: boolean;
+  enlargeImages?: boolean;
   class?: string;
 } = $props();
 </script>
@@ -44,7 +46,7 @@ let {
                 {@const attachment = attachments.get(attachmentId)}
                 {#if attachment}
                   <li>
-                    <AttachmentImage {attachment} {readAttachment} />
+                    <AttachmentImage {attachment} {readAttachment} enlarge={enlargeImages} />
                     {#if attachment.caption}<p class="mt-1 text-xs text-muted-foreground">{attachment.caption}</p>{/if}
                   </li>
                 {/if}

@@ -33,6 +33,7 @@
     import QrScanner from "qr-scanner";
     import QRCode from "qrcode";
     import { onMount } from "svelte";
+    import ConfirmDialog from "./ConfirmDialog.svelte";
     import {
         type DevicePeer,
         type DeviceSyncStatus,
@@ -749,40 +750,22 @@
                 {/if}
                 <p class="text-sm text-muted-foreground">{copy.codeText}</p>
                 <div class="grid gap-2 border-t border-border pt-4">
-                    {#if newChain}
-                        <p class="text-sm text-muted-foreground">
-                            {copy.newChainText}
-                        </p>
-                        <div class="flex flex-wrap gap-2">
-                            <Button
-                                variant="primary"
-                                type="button"
-                                disabled={!pairReady || saving}
-                                onclick={() => void newSyncChain()}
-                            >
-                                {copy.newChainConfirm}
-                            </Button>
-                            <Button
-                                variant="secondary"
-                                type="button"
-                                disabled={saving}
-                                onclick={() => (newChain = false)}
-                            >
-                                Cancel
-                            </Button>
-                        </div>
-                    {:else}
-                        <Button
-                            variant="secondary"
-                            type="button"
-                            disabled={!pairReady || saving}
-                            onclick={() => {
-                                newChain = true;
-                            }}
-                        >
-                            {copy.newChainButton}
-                        </Button>
-                    {/if}
+                    <Button
+                        variant="secondary"
+                        type="button"
+                        disabled={!pairReady || saving || starting || !!pairing}
+                        onclick={() => (newChain = true)}
+                    >
+                        {copy.newChainButton}
+                    </Button>
+                    <ConfirmDialog
+                        bind:open={newChain}
+                        title={copy.newChainButton}
+                        description={copy.newChainText}
+                        confirmLabel={copy.newChainConfirm}
+                        busy={saving}
+                        onconfirm={() => void newSyncChain()}
+                    />
                 </div>
                 {#if generated}
                     <label class="grid gap-1 text-sm">

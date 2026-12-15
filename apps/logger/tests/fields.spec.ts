@@ -1,8 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
 
-/** Anything that can query by role: a whole page or one part of it. */
-type NoteScope = Pick<Page, "getByRole">;
-
 const photo = {
   name: "evidence.png",
   mimeType: "image/png",
@@ -24,6 +21,7 @@ test.beforeEach(async ({ page, context }) => {
 
 async function createBlankLog(page: Page, name: string) {
   await page.getByRole("button", { name: "New Log" }).click();
+  await page.getByRole("button", { name: /Start from blank/ }).click();
   await page.getByLabel("Log Name").fill(name);
   await page.getByRole("button", { name: "Create Blank Log" }).click();
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
@@ -45,12 +43,21 @@ async function addPhoto(page: Page) {
   await expect(page.getByRole("img", { name: "New attachment preview" })).toBeVisible();
 }
 
-/** A card with several items keeps the free text of each item behind one note icon. */
-async function expandNotes(scope: NoteScope) {
-  const show = scope.getByRole("button", { name: "Show notes" });
-  for (let count = await show.count(); count > 0; count--) {
-    await show.nth(0).click();
-  }
+/** Selecting a tile or card opens the record; edit and delete live in that dialog. */
+async function openEntry(page: Page, text: string) {
+  await page
+    .getByRole("button", { name: new RegExp(text) })
+    .first()
+    .click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+}
+
+/** Deletes the open Entry through its details dialog and the confirmation dialog. */
+async function deleteOpenEntry(page: Page) {
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+  const confirm = page.getByRole("dialog").filter({ hasText: "Delete this entry?" });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole("button", { name: "Delete entry" }).click();
 }
 
 test("number units keep entered amounts and unit identities without conversion", async ({
@@ -100,7 +107,8 @@ test("number units keep entered amounts and unit identities without conversion",
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page.getByText("1 cup", { exact: true })).toBeVisible();
   await expect(page.getByText("2.50 mi", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await openEntry(page, "2.50 mi");
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
   await expect(cupsInput).toHaveValue("1");
   await expect(distanceInput).toHaveValue("2.50");
   await expect(unitSelect.getByRole("option", { selected: true })).toHaveText("Miles (mi)");
@@ -184,7 +192,8 @@ test("choice fields keep option and field history through archive and replacemen
   await expect(page.getByText("High", { exact: true })).toBeVisible();
 
   const historicalCard = page.locator("section").filter({ hasText: "Calm" }).first();
-  await historicalCard.getByRole("button", { name: "Edit", exact: true }).click();
+  await historicalCard.getByRole("button", { name: /Calm/ }).first().click();
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
   await expect(
     page.getByRole("combobox", { name: "Feeling" }).getByRole("option", { selected: true })
   ).toHaveText("Calm");
@@ -219,7 +228,8 @@ test("choice fields keep option and field history through archive and replacemen
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
 
   const archivedFieldCard = page.locator("section").filter({ hasText: "Calm" }).first();
-  await archivedFieldCard.getByRole("button", { name: "Edit", exact: true }).click();
+  await archivedFieldCard.getByRole("button", { name: /Calm/ }).first().click();
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
   await expect(page.getByRole("combobox", { name: "Feeling" })).toHaveCount(0);
   await page.getByRole("button", { name: "Save Changes" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -354,7 +364,6 @@ test("field configuration changes keep stable identities and historical values",
   await expect(
     page.getByRole("heading", { name: "Field configuration", exact: true })
   ).toBeVisible();
-  await expandNotes(page);
   await expect(page.getByText("East", { exact: true })).toBeVisible();
   await expect(page.getByText("Original note", { exact: true })).toBeVisible();
   await expect(page.getByText("Area", { exact: true })).toBeVisible();
@@ -402,10 +411,10 @@ test("field configuration changes keep stable identities and historical values",
   await expect(
     page.getByRole("heading", { name: "Field configuration", exact: true })
   ).toBeVisible();
-  await expandNotes(page);
   await expect(page.getByText("Ask about photos", { exact: true })).toBeVisible();
 
-  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await openEntry(page, "Original note");
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
   await expect(areaInput).toHaveValue("East");
   await expect(newNoteInput).toHaveValue("Original note");
   await expect(followUpInput).toHaveValue("");
@@ -418,13 +427,11 @@ test("field configuration changes keep stable identities and historical values",
   await expect(
     page.getByRole("heading", { name: "Field configuration", exact: true })
   ).toBeVisible();
-  await expandNotes(page);
   await expect(page.getByText("Confirm the area", { exact: true })).toBeVisible();
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(
     page.getByRole("heading", { name: "Field configuration", exact: true })
   ).toBeVisible();
-  await expandNotes(page);
   await expect(page.getByText("Confirm the area", { exact: true })).toBeVisible();
   await expect(page.getByText("East", { exact: true })).toBeVisible();
 });
@@ -524,7 +531,8 @@ test("basic fields provide defaults, validation, history, editing, and offline p
 
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page.getByText("Morning record", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await openEntry(page, "Morning record");
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
   await expect(titleInput).toHaveValue("Morning record");
   await expect(notesInput).toHaveValue("Persistent notes");
   await expect(dateInput).toHaveValue("2026-06-16");
@@ -536,7 +544,7 @@ test("basic fields provide defaults, validation, history, editing, and offline p
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("Edited record", { exact: true })).toBeVisible();
   await expect(page.getByText("No", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Delete", exact: true }).click();
-  await page.getByRole("button", { name: "Confirm Delete" }).click();
+  await openEntry(page, "Edited record");
+  await deleteOpenEntry(page);
   await expect(page.getByText("No Entries Yet", { exact: true })).toBeVisible();
 });

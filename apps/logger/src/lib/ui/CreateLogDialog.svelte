@@ -1,17 +1,19 @@
 <script lang="ts">
 /**
- * Create-log dialog over the Logs list. It carries the template gallery and the
- * blank-log form, so creating a Log no longer leaves the list. Creating a Log
- * navigates to its history.
+ * Create-log dialog over the Logs list. Two states: a compact template list,
+ * and a blank-log form one tap away from the list. Creating a Log navigates to
+ * its history either way. The dialog header stays fixed while the body scrolls.
  */
+import ArrowLeft from "@lucide/svelte/icons/arrow-left";
 import Baby from "@lucide/svelte/icons/baby";
 import BookOpen from "@lucide/svelte/icons/book-open";
+import ChevronRight from "@lucide/svelte/icons/chevron-right";
 import ClipboardList from "@lucide/svelte/icons/clipboard-list";
 import FilePlus2 from "@lucide/svelte/icons/file-plus-2";
 import Footprints from "@lucide/svelte/icons/footprints";
 import Plus from "@lucide/svelte/icons/plus";
 import Utensils from "@lucide/svelte/icons/utensils";
-import { Alert, Button, Card, Dialog, FormField, Input } from "@ofsdk/ui";
+import { Alert, Button, Dialog, FormField, Input } from "@ofsdk/ui";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { browserTimeZone } from "$lib/domain";
@@ -19,10 +21,29 @@ import { loggerState, templates } from "$lib/state/logger.svelte";
 
 let { open = $bindable(false) }: { open?: boolean } = $props();
 
+let mode = $state<"templates" | "blank">("templates");
 let blankName = $state("");
 let error = $state("");
 let busy = $state(false);
 let creating = $state("");
+
+const templateIcons: Record<string, typeof BookOpen> = {
+  diary: BookOpen,
+  meals: Utensils,
+  walks: Footprints,
+  "kick-counts": Baby,
+};
+
+function chooseIcon(id: string) {
+  return templateIcons[id] ?? ClipboardList;
+}
+
+function reset() {
+  mode = "templates";
+  blankName = "";
+  error = "";
+  creating = "";
+}
 
 async function createFromTemplate(templateId: string) {
   if (busy) return;
@@ -32,6 +53,7 @@ async function createFromTemplate(templateId: string) {
   try {
     const log = await loggerState.createLogFromTemplate(templateId);
     open = false;
+    reset();
     await goto(resolve(`/logs/${log.id}`));
   } catch (cause) {
     error = cause instanceof Error ? cause.message : "Could not create this log. Try again.";
@@ -52,8 +74,8 @@ async function createBlank() {
   error = "";
   try {
     const log = await loggerState.createBlankLog(blankName);
-    blankName = "";
     open = false;
+    reset();
     await goto(resolve(`/logs/${log.id}`));
   } catch (cause) {
     error = cause instanceof Error ? cause.message : "Could not create the log. Try again.";
@@ -66,38 +88,69 @@ async function createBlank() {
 
 <Dialog
   bind:open
+  onclose={reset}
   title="Create a Log"
-  description="Choose a template with fields ready to use, or start with a blank log."
-  class="max-h-[90dvh] max-w-3xl overflow-y-auto"
+  description={mode === "templates"
+    ? "Choose a template with fields ready to use, or start with a blank log."
+    : "Name your log. You can add fields after it is created."}
+  class="max-h-[90dvh] max-w-lg overflow-hidden"
 >
   {#if open}
     {#if error}<Alert tone="danger">{error}</Alert>{/if}
 
-    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-      {#each templates as template (template.id)}
-        {@const preview = template.build(new Date().toISOString(), browserTimeZone())}
-        <Button variant="outline" size="md" class="h-auto min-h-52 flex-col items-start justify-start gap-3 whitespace-normal rounded-xl p-5 text-left shadow-sm hover:border-primary/40 hover:bg-primary/5" type="button" disabled={busy} onclick={() => void createFromTemplate(template.id)}>
-          <span class="flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
-            {#if template.id === "diary"}<BookOpen class="size-5" aria-hidden="true" />
-            {:else if template.id === "meals"}<Utensils class="size-5" aria-hidden="true" />
-            {:else if template.id === "walks"}<Footprints class="size-5" aria-hidden="true" />
-            {:else if template.id === "kick-counts"}<Baby class="size-5" aria-hidden="true" />
-            {:else}<ClipboardList class="size-5" aria-hidden="true" />{/if}
-          </span>
-          <span class="text-base font-semibold">{template.name}</span>
-          <span class="text-sm font-normal leading-5 text-muted-foreground">{template.description}</span>
-          <span class="mt-auto flex flex-wrap gap-1.5 pt-2">
-            {#each preview.fields.slice(0, 3) as field (field.label)}
-              <span class="rounded-md bg-muted px-2 py-1 text-xs font-normal text-muted-foreground">{field.label}</span>
-            {/each}
-          </span>
-          <span class="text-xs font-medium text-primary">{creating === template.id ? "Creating…" : "Use template"}</span>
-        </Button>
-      {/each}
-    </div>
-
-    <Card title="Start From Scratch" description="Create an empty log, then add only the fields you need.">
+    {#if mode === "templates"}
+      <ul class="flex flex-col gap-1">
+        {#each templates as template (template.id)}
+          {@const preview = template.build(new Date().toISOString(), browserTimeZone())}
+          {@const Icon = chooseIcon(template.id)}
+          <li>
+            <button
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl border bg-card p-1.5 sm:p-3 text-left shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+              disabled={busy}
+              onclick={() => void createFromTemplate(template.id)}
+            >
+              <span class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                <Icon class="size-5" aria-hidden="true" />
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block text-sm font-semibold">{template.name}</span>
+                <span class="block text-xs leading-4 text-muted-foreground">{template.description}</span>
+                <span class="mt-0.5 flex flex-wrap gap-1">
+                  {#each preview.fields.slice(0, 4) as field (field.label)}
+                    <span class="rounded-md bg-muted px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground">{field.label}</span>
+                  {/each}
+                  {#if preview.fields.length > 4}
+                    <span class="rounded-md bg-muted px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground">+{preview.fields.length - 4} more</span>
+                  {/if}
+                </span>
+              </span>
+              <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span class="sr-only">{creating === template.id ? "Creating…" : `Use ${template.name} template`}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+      <button
+        type="button"
+        class="flex w-full items-center gap-3 rounded-xl border border-dashed p-1.5 sm:p-3 text-left transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onclick={() => { mode = "blank"; error = ""; }}
+      >
+        <span class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+          <FilePlus2 class="size-5" aria-hidden="true" />
+        </span>
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm font-semibold">Start from blank</span>
+          <span class="mt-0.5 block text-xs leading-5 text-muted-foreground">Create an empty log, then add only the fields you need.</span>
+        </span>
+        <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      </button>
+    {:else}
       <form class="flex flex-col gap-4" onsubmit={(event) => { event.preventDefault(); void createBlank(); }}>
+        <button type="button" class="inline-flex w-fit items-center gap-1.5 rounded-md text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onclick={() => { mode = "templates"; error = ""; }}>
+          <ArrowLeft class="size-4" aria-hidden="true" />
+          All templates
+        </button>
         <FormField id="blank-name" label="Log Name" required>
           {#snippet children(control)}
             <Input {...control} name="log-name" autocomplete="off" bind:value={blankName} type="text" placeholder="e.g., Symptoms…" disabled={busy} />
@@ -105,11 +158,11 @@ async function createBlank() {
         </FormField>
         <div>
           <Button variant="primary" size="md" type="submit" disabled={busy}>
-            {#if creating === "blank"}<FilePlus2 class="size-4 animate-pulse" aria-hidden="true" />Creating…
+            {#if creating === "blank"}<Plus class="size-4 animate-pulse" aria-hidden="true" />Creating…
             {:else}<Plus class="size-4" aria-hidden="true" />Create Blank Log{/if}
           </Button>
         </div>
       </form>
-    </Card>
+    {/if}
   {/if}
 </Dialog>

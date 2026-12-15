@@ -1,13 +1,10 @@
 <script lang="ts">
 import CalendarPlus from "@lucide/svelte/icons/calendar-plus";
-import Check from "@lucide/svelte/icons/check";
 import ChevronRight from "@lucide/svelte/icons/chevron-right";
-import Pencil from "@lucide/svelte/icons/pencil";
 import Plus from "@lucide/svelte/icons/plus";
 import Settings from "@lucide/svelte/icons/settings";
-import Trash2 from "@lucide/svelte/icons/trash-2";
-import X from "@lucide/svelte/icons/x";
-import { Alert, Button, buttonVariants, Card, FormField, Input, Page, PageHeader, Select, Textarea } from "@ofsdk/ui";
+import Undo2 from "@lucide/svelte/icons/undo-2";
+import { Alert, Button, buttonVariants, Card, Page, PageHeader, Select } from "@ofsdk/ui";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import {
@@ -25,10 +22,11 @@ import {
 import { reminderService } from "$lib/reminders/reminder-service.svelte";
 import { LogController } from "$lib/state/logger.svelte";
 import AttachmentImage from "$lib/ui/AttachmentImage.svelte";
-import { instantToLocalInput, localInputToInstant } from "$lib/ui/datetime";
 import EntryDetailsDialog from "$lib/ui/EntryDetailsDialog.svelte";
 import EntryDialog from "$lib/ui/EntryDialog.svelte";
 import EntryValues from "$lib/ui/EntryValues.svelte";
+import { entryValueText } from "$lib/ui/entry-value";
+import SummaryDialog from "$lib/ui/SummaryDialog.svelte";
 
 let controller = $state<LogController | undefined>(undefined);
 
@@ -63,51 +61,26 @@ const groupingOptions: { value: Grouping; label: string }[] = [
 
 function onGroupingChange(event: Event) {
   if (!controller?.log) return;
-  // The open form lives inside one group, so a new grouping closes it.
-  closeSummaryForm();
   const value = (event.currentTarget as HTMLSelectElement).value as Grouping;
   controller.groupingOverride = value === controller.log.history.grouping ? undefined : value;
 }
 
-let confirmingSummaryDelete = $state<string | undefined>(undefined);
-let actionError = $state("");
-
-async function deleteSummary(summaryId: string) {
-  if (!controller) return;
-  actionError = "";
-  try {
-    await controller.deleteSummary(summaryId);
-    confirmingSummaryDelete = undefined;
-  } catch (cause) {
-    actionError = cause instanceof Error ? cause.message : "Could not delete this summary. Try again.";
-  }
-}
-
-let summaryOccurred = $state("");
-let summaryText = $state("");
-let summaryError = $state("");
-let showSummaryForm = $state(false);
-let summaryBusy = $state(false);
-let editingSummary = $state.raw<Summary | undefined>(undefined);
-/** Group key the open "New Summary" form attaches to; undefined while a Summary is edited. */
-let summaryFormGroup = $state<string | undefined>(undefined);
+/** Summary dialog state: the existing Summary to read, or the instant a new one starts at. */
+let summaryDialogOpen = $state(false);
+let summaryDialogSummary = $state<Summary | null>(null);
+let summaryDialogCreateAt = $state<string | null>(null);
 
 /** A new Summary starts at the first instant of its group, so it stays inside that group. */
-function openSummaryForm(group: HistoryGroup | undefined, summary?: Summary) {
-  editingSummary = summary;
-  summaryFormGroup = summary ? undefined : group?.key;
-  summaryOccurred = instantToLocalInput(
-    mustLog().timeZone,
-    summary?.occurredAt ?? (group?.startInstant ?? new Date().toISOString())
-  );
-  summaryText = summary?.text ?? "";
-  summaryError = "";
-  showSummaryForm = true;
+function openSummaryCreate(group: HistoryGroup) {
+  summaryDialogSummary = null;
+  summaryDialogCreateAt = group.startInstant;
+  summaryDialogOpen = true;
 }
 
-function closeSummaryForm() {
-  showSummaryForm = false;
-  summaryFormGroup = undefined;
+function openSummaryDetails(summary: Summary) {
+  summaryDialogSummary = summary;
+  summaryDialogCreateAt = null;
+  summaryDialogOpen = true;
 }
 
 /** Entry dialog state: open flag for creating an Entry from the history header. */
@@ -124,30 +97,6 @@ function openEntryDialog() {
 function openEntryDetails(entry: Entry) {
   detailsEntryId = entry.id;
   detailsOpen = true;
-}
-
-async function saveSummary() {
-  if (!controller?.log || summaryBusy) return;
-  summaryError = "";
-  const { timeZone } = controller.log;
-  const occurredAt = editingSummary && summaryOccurred === instantToLocalInput(timeZone, editingSummary.occurredAt)
-    ? editingSummary.occurredAt
-    : localInputToInstant(timeZone, summaryOccurred);
-  if (!occurredAt) {
-    summaryError = "Enter a valid date and time.";
-    return;
-  }
-  summaryBusy = true;
-  try {
-    const draft = { occurredAt, text: summaryText };
-    if (editingSummary) await controller.updateSummary(editingSummary.id, draft);
-    else await controller.createSummary(draft);
-    closeSummaryForm();
-  } catch (cause) {
-    summaryError = cause instanceof Error ? cause.message : "Could not save this summary. Try again.";
-  } finally {
-    summaryBusy = false;
-  }
 }
 
 /** Time-based label of an Entry, when the Log has a time-label field. */
@@ -172,6 +121,13 @@ const dayGrouped = $derived(effectiveGrouping === "day");
 const grouped = $derived(effectiveGrouping !== "none");
 const fields = $derived(controller?.fields ?? []);
 const attachmentsById = $derived(controller?.attachmentsById ?? emptyAttachments);
+/** Entries plus Summaries shown by this history. */
+const recordCount = $derived((controller?.history?.entries.length ?? 0) + (controller?.history?.summaries.length ?? 0));
+/** True while the grouping differs from the Log's saved default. */
+const groupingOverridden = $derived(
+  controller?.groupingOverride !== undefined &&
+    controller.groupingOverride !== controller.log?.history.grouping
+);
 
 /** Every image attachment id of one Entry, in field order. */
 function entryImageIds(entry: Entry): string[] {
@@ -214,6 +170,16 @@ function groupTiles(group: HistoryGroup): ImageTile[] {
     }
   }
   return tiles;
+}
+
+/** Plain-text summary of an Entry's values, for the tile's accessible name. */
+function entrySummaryText(entry: Entry): string {
+  const parts: string[] = [];
+  for (const field of fields) {
+    const text = entryValueText(field, entry.values[field.id]);
+    if (text) parts.push(text);
+  }
+  return parts.join(", ");
 }
 
 /**
@@ -262,45 +228,36 @@ function entryInstantLabel(instant: string): string {
         {/snippet}
       </PageHeader>
 
-      {#if actionError}<Alert tone="danger">{actionError}</Alert>{/if}
-
-      <div class="flex flex-wrap items-end justify-between gap-3 rounded-xl border bg-card p-3 shadow-sm">
-        <FormField id="grouping" label="Group History">
-          {#snippet children(control)}
-            <Select
-              {...control}
-              value={controller?.groupingOverride ?? log.history.grouping}
-              onchange={onGroupingChange}
-              aria-label="History grouping"
+      <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div class="flex items-center gap-2">
+          <p class="text-sm text-muted-foreground">{recordCount} {recordCount === 1 ? "record" : "records"}</p>
+          {#if groupingOverridden}
+            <span class="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">Temporary</span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onclick={() => { if (controller) controller.groupingOverride = undefined; }}
             >
-              {#each groupingOptions as option (option.value)}
-                <option value={option.value}>{option.label}{option.value === log.history.grouping ? " (default)" : ""}</option>
-              {/each}
-            </Select>
-          {/snippet}
-        </FormField>
+              <Undo2 class="size-3.5" aria-hidden="true" />
+              Restore default
+            </button>
+          {/if}
+        </div>
+        <label class="flex items-center gap-2 text-sm text-muted-foreground" for="grouping">
+          Group
+          <Select
+            id="grouping"
+            class="w-auto"
+            value={controller?.groupingOverride ?? log.history.grouping}
+            onchange={onGroupingChange}
+            aria-label="History grouping"
+          >
+            {#each groupingOptions as option (option.value)}
+              <option value={option.value}>{option.label}{option.value === log.history.grouping ? " (default)" : ""}</option>
+            {/each}
+          </Select>
+        </label>
       </div>
-
-      {#snippet summaryForm()}
-        <form class="flex flex-col gap-4" onsubmit={(event) => { event.preventDefault(); void saveSummary(); }}>
-          {#if summaryError}<Alert tone="danger">{summaryError}</Alert>{/if}
-          <FormField id="summary-occurred" label="Summary Time" required>
-            {#snippet children(control)}
-              <Input {...control} name="summary-occurred" autocomplete="off" bind:value={summaryOccurred} type="datetime-local" required disabled={summaryBusy} />
-            {/snippet}
-          </FormField>
-          <FormField id="summary-text" label="Summary" required>
-            {#snippet children(control)}
-              <Textarea {...control} name="summary" autocomplete="off" bind:value={summaryText} rows={3} required disabled={summaryBusy} />
-            {/snippet}
-          </FormField>
-          <div class="flex flex-wrap justify-end gap-2">
-            <Button variant="secondary" size="md" type="button" disabled={summaryBusy} onclick={() => closeSummaryForm()}>Cancel</Button>
-            <Button variant="primary" size="md" type="submit" disabled={summaryBusy}>{summaryBusy ? "Saving…" : "Save Summary"}</Button>
-          </div>
-        </form>
-      {/snippet}
-
 
       {#snippet entryTime(entry: Entry)}
         {@const label = entryTimeLabel(entry)}
@@ -326,34 +283,14 @@ function entryInstantLabel(instant: string): string {
       {/snippet}
 
       {#snippet summaryBody(summary: Summary)}
-        <div class="flex flex-col gap-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <p class="text-xs font-medium text-muted-foreground">Summary · {formatInstant(log.timeZone, summary.occurredAt)}</p>
-            <div class="flex flex-wrap items-center gap-1">
-              {#if confirmingSummaryDelete === summary.id}
-                <span class="mr-1 text-xs text-muted-foreground">Delete this summary?</span>
-                <Button variant="danger" size="icon" type="button" disabled={showSummaryForm} aria-label="Confirm Delete" title="Confirm Delete" onclick={() => void deleteSummary(summary.id)}>
-                  <Check class="size-4" aria-hidden="true" />
-                </Button>
-                <Button variant="ghost" size="icon" type="button" disabled={showSummaryForm} aria-label="Cancel" title="Cancel" onclick={() => { confirmingSummaryDelete = undefined; }}>
-                  <X class="size-4" aria-hidden="true" />
-                </Button>
-              {:else}
-                <Button variant="ghost" size="icon" type="button" disabled={showSummaryForm} aria-label="Edit Summary" title="Edit Summary" onclick={() => openSummaryForm(undefined, summary)}>
-                  <Pencil class="size-4" aria-hidden="true" />
-                </Button>
-                <Button variant="ghost" size="icon" class="text-destructive" type="button" disabled={showSummaryForm} aria-label="Delete" title="Delete" onclick={() => { confirmingSummaryDelete = summary.id; }}>
-                  <Trash2 class="size-4" aria-hidden="true" />
-                </Button>
-              {/if}
-            </div>
-          </div>
-          {#if showSummaryForm && editingSummary?.id === summary.id}
-            {@render summaryForm()}
-          {:else}
-            <p class="whitespace-pre-wrap break-words text-sm leading-6">{summary.text}</p>
-          {/if}
-        </div>
+        <button
+          type="button"
+          class="flex w-full flex-col gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onclick={() => openSummaryDetails(summary)}
+        >
+          <span class="text-xs font-medium text-muted-foreground">Summary · {formatInstant(log.timeZone, summary.occurredAt)}</span>
+          <span class="whitespace-pre-wrap break-words text-sm leading-6">{summary.text}</span>
+        </button>
       {/snippet}
 
       {#snippet imageTiles(tiles: ImageTile[])}
@@ -367,6 +304,7 @@ function entryInstantLabel(instant: string): string {
                   class="flex flex-col gap-1 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onclick={() => openEntryDetails(tile.entry)}
                 >
+                  <span class="sr-only">{entrySummaryText(tile.entry)}</span>
                   <AttachmentImage attachment={tile.attachment} {readAttachment} layout="grid" />
                   <span class="text-xs font-medium text-foreground">{entryInstantLabel(tile.entry.occurredAt)}</span>
                   {#if label}<span class="text-xs text-muted-foreground">{label}</span>{/if}
@@ -395,21 +333,12 @@ function entryInstantLabel(instant: string): string {
           variant="ghost"
           size="icon"
           type="button"
-          disabled={showSummaryForm}
           aria-label="Add Summary"
           title="Add Summary"
-          onclick={() => openSummaryForm(group)}
+          onclick={() => openSummaryCreate(group)}
         >
           <Plus class="size-4" aria-hidden="true" />
         </Button>
-      {/snippet}
-
-      {#snippet newSummaryCard(group: HistoryGroup)}
-        {#if summaryFormGroup === group.key && !editingSummary}
-          <div class="mb-4">
-            <Card title="New Summary" description="Add a note to this point in your history.">{@render summaryForm()}</Card>
-          </div>
-        {/if}
       {/snippet}
 
       {#snippet historyGroup(group: HistoryGroup)}
@@ -419,7 +348,6 @@ function entryInstantLabel(instant: string): string {
             {#snippet actions()}
               {@render summaryGroupButton(group)}
             {/snippet}
-            {@render newSummaryCard(group)}
             {@render imageTiles(tiles)}
             <div class="flex flex-col">
               {#each group.items as item (item.id)}
@@ -433,7 +361,6 @@ function entryInstantLabel(instant: string): string {
               <h2 class="text-sm font-semibold text-foreground">{group.label}</h2>
               {@render summaryGroupButton(group)}
             </div>
-            {@render newSummaryCard(group)}
             {@render imageTiles(tiles)}
             <div class="flex flex-col gap-3">
               {#each group.items as item (item.id)}
@@ -493,6 +420,12 @@ function entryInstantLabel(instant: string): string {
           bind:open={detailsOpen}
           {controller}
           entry={detailsEntryId ? (controller.entriesById.get(detailsEntryId) ?? null) : null}
+        />
+        <SummaryDialog
+          bind:open={summaryDialogOpen}
+          {controller}
+          summary={summaryDialogSummary}
+          createAt={summaryDialogCreateAt}
         />
       {/if}
     {:else}

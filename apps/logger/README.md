@@ -1,6 +1,6 @@
 # Logger
 
-Logger is an offline-first personal log for Diary, Meals, Walks, Kick Counts, and Bowel Movements. Create a Log without signing in, then add timestamped Entries, images, and Summaries. History can group records by day, week, or month without changing them; every grouping shows the images of its group in one grid, and the time and the row actions sit on the image itself. A day group labels each image with its time, a week group with its day, and a month group with its day; the ungrouped list keeps one card per Entry. Each group header carries **Add Summary**, and the new Summary starts at the first instant of that group. Summaries and Entries without images stay rows, and each long note sits behind a note icon that opens it. Row actions such as **Edit**, **Delete**, **Remove**, **Add image**, and **Take photo** are icon buttons with tooltips.
+Logger is an offline-first personal log for Diary, Meals, Walks, Kick Counts, and Bowel Movements. Create a Log without signing in, then add timestamped Entries, images, and Summaries. History can group records by day, week, or month without changing them. Each group shows its images in a grid, with the time and other Entry values below the images; the ungrouped list keeps one card per Entry. Summaries and Entries without images stay in rows. Select an image or Entry to open its details, where you can edit or delete it. Select a Summary to view, edit, or delete it. Each group header has **Add Summary**; the new Summary starts at the first instant of that group.
 
 An image field offers **Take photo** and **Add image**. Take photo asks the device camera for one picture and hints at the rear camera where the browser supports it. Both paths use the same resize, compression, offline storage, and synchronization.
 
@@ -12,7 +12,7 @@ Run `pnpm frontend:prepare` from the repository root, then `pnpm --filter @ofsdk
 
 - **Logs** shows your existing logs. Select one to view its history and add entries or summaries.
 - **New Log** opens a dialog to create a log from a template or from scratch. You can change its fields and reminder schedule in **Log Settings**.
-- On a log's history, **Add Entry**, **Add First Entry**, and the row **Edit** action open a dialog over the history. The day card stays visible while you record or change an entry, and Escape, Cancel, or the backdrop closes the dialog.
+- On a log's history, **Add Entry** or **Add First Entry** opens a form. To change an entry, select it and choose **Edit** in its details.
 - **Settings** controls account synchronization, direct device sync, and notifications for this browser. Log schedules do not enable browser notifications automatically.
 
 ## Device settings

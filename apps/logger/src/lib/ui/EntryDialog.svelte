@@ -51,7 +51,7 @@ async function save(draft: EntryDraft) {
   bind:open
   title={entry ? "Edit Entry" : "New Entry"}
   {description}
-  class="max-h-[90dvh] max-w-2xl overflow-y-auto"
+  class="max-h-[90dvh] max-w-2xl overflow-hidden"
 >
   {#if open}
     {#if log}

@@ -9,7 +9,7 @@
  * up the unreferenced side.
  */
 
-import { type Client, Database, type SqlValue } from "@ofsdk/sql";
+import { type Client, Database, type Row, type SqlValue } from "@ofsdk/sql";
 import { type Attachment, validateAttachment } from "$lib/domain/attachment";
 import {
   type Entry,
@@ -57,6 +57,30 @@ export interface LogHistory {
   entries: Entry[];
   summaries: Summary[];
   attachments: Attachment[];
+}
+
+/** Per-Log totals for the logs list: record counts and the newest entry's instant. */
+export interface LogStats {
+  entries: number;
+  summaries: number;
+  lastEntryAt: string | null;
+}
+
+/** The grouped COUNT(*) projects its count under this column name. */
+const COUNT_COLUMN = "COUNT(*)";
+
+function decodeGroupCount(row: Row): { logId: string; count: number } {
+  const logId = row["log_id"];
+  const count = row[COUNT_COLUMN];
+  return {
+    logId: logId?.type === "text" ? logId.value : "",
+    count: count?.type === "integer" ? Number(count.value) : 0,
+  };
+}
+
+function decodeOccurredAt(row: Row): string | null {
+  const occurredAt = row["occurred_at"];
+  return occurredAt?.type === "text" ? occurredAt.value : null;
 }
 
 export class LoggerStore {
@@ -153,6 +177,70 @@ export class LoggerStore {
 
   async listLogs(): Promise<Log[]> {
     return this.client.execute("SELECT * FROM logs ORDER BY created_at ASC, id ASC", decodeLog);
+  }
+
+  /** Per-Log record totals for the logs list. */
+  async logStats(): Promise<Map<string, LogStats>> {
+    const entryCounts = await this.client.execute(
+      "SELECT log_id, COUNT(*) FROM entries GROUP BY log_id",
+      decodeGroupCount
+    );
+    const summaryCounts = await this.client.execute(
+      "SELECT log_id, COUNT(*) FROM summaries GROUP BY log_id",
+      decodeGroupCount
+    );
+    const stats = new Map<string, LogStats>();
+    for (const { logId, count } of entryCounts) {
+      stats.set(logId, { entries: count, summaries: 0, lastEntryAt: null });
+    }
+    for (const { logId, count } of summaryCounts) {
+      const existing = stats.get(logId) ?? { entries: 0, summaries: 0, lastEntryAt: null };
+      stats.set(logId, { ...existing, summaries: count });
+    }
+    const logs = await this.client.execute("SELECT id FROM logs", (row) => {
+      const id = row["id"];
+      return id?.type === "text" ? id.value : "";
+    });
+    for (const logId of logs) {
+      const rows = await this.client.execute(
+        "SELECT occurred_at FROM entries WHERE log_id = ? ORDER BY occurred_at DESC LIMIT 1",
+        decodeOccurredAt,
+        [text(logId)]
+      );
+      const existing = stats.get(logId) ?? { entries: 0, summaries: 0, lastEntryAt: null };
+      stats.set(logId, { ...existing, lastEntryAt: rows[0] ?? null });
+    }
+    return stats;
+  }
+
+  /**
+   * Delete a Log and everything it owns: Entries, Summaries, Field definitions,
+   * Attachment rows, and the image bytes those rows reference. SQL references
+   * are removed before File System content, as with Entry deletion.
+   */
+  async deleteLog(logId: string): Promise<void> {
+    const attachments = await this.client.execute(
+      "SELECT * FROM attachments WHERE log_id = ?",
+      decodeAttachment,
+      [text(logId)]
+    );
+    const tx = await this.client.transaction();
+    try {
+      await tx.executeRaw("DELETE FROM attachments WHERE log_id = ?", [text(logId)]);
+      await tx.executeRaw("DELETE FROM entries WHERE log_id = ?", [text(logId)]);
+      await tx.executeRaw("DELETE FROM summaries WHERE log_id = ?", [text(logId)]);
+      await tx.executeRaw("DELETE FROM fields WHERE log_id = ?", [text(logId)]);
+      await tx.executeRaw("DELETE FROM logs WHERE id = ?", [text(logId)]);
+      await tx.commit();
+    } catch (error) {
+      await tx.rollback().catch(() => {});
+      throw error;
+    } finally {
+      tx.close();
+    }
+    for (const attachment of attachments) {
+      await deleteAttachmentContent(attachment.path);
+    }
   }
 
   async getLog(logId: string): Promise<Log | undefined> {

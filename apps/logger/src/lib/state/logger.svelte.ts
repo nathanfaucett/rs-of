@@ -19,7 +19,7 @@ import {
   templates,
 } from "$lib/domain";
 import type { NewAttachment } from "$lib/store/attachments";
-import { type EntryDraft, LoggerStore, type LogHistory } from "$lib/store/logger";
+import { type EntryDraft, LoggerStore, type LogHistory, type LogStats } from "$lib/store/logger";
 
 function message(cause: unknown, fallback: string): string {
   return cause instanceof Error ? cause.message : fallback;
@@ -30,6 +30,8 @@ class LoggerState {
   ready = $state(false);
   error = $state<string | null>(null);
   logs = $state<Log[]>([]);
+  /** Entry totals per Log id, for the logs list. */
+  logStats = $state<Map<string, LogStats>>(new Map());
 
   private startup: Promise<LoggerStore> | undefined;
   private unsubscribe: (() => void) | undefined;
@@ -54,6 +56,7 @@ class LoggerState {
       throw cause;
     }
     this.store = store;
+    this.logStats = await store.logStats();
     this.unsubscribe = store.onChange(() => void this.refresh());
     this.ready = true;
     this.error = null;
@@ -75,6 +78,7 @@ class LoggerState {
   async refresh(): Promise<void> {
     if (!this.store) return;
     this.logs = await this.store.listLogs();
+    this.logStats = await this.store.logStats();
     for (const listener of this.listeners) listener();
   }
 
@@ -92,6 +96,16 @@ class LoggerState {
     const created = await this.requireStore().createLog(log, fields);
     await this.refresh();
     return created.log;
+  }
+
+  async renameLog(logId: string, name: string): Promise<void> {
+    await this.requireStore().updateLog(logId, { name: name.trim() });
+    await this.refresh();
+  }
+
+  async deleteLog(logId: string): Promise<void> {
+    await this.requireStore().deleteLog(logId);
+    await this.refresh();
   }
 
   async createBlankLog(name: string): Promise<Log> {
