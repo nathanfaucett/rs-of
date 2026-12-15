@@ -22,3 +22,5 @@ The old vault envelope code still exists in this ticket. Ticket 02 deletes it. D
 ## Comments
 
 The local identity API is tested in Chromium with real SQL. No UI, vault unlock, backup, or synchronization path uses it yet. Existing vault data and backups need no migration.
+
+Integration review confirmed the acceptance checklist is complete. Ticket 01 remains resolved based on the implementer's report: 27 focused Chromium tests passed, and the type check and focused Biome check passed. Integration did not rerun these checks.
