@@ -6,9 +6,9 @@ Status: ready-for-agent
 
 **Blocked by:** 02 (Grant routes and Storage client methods), 04 (Sync WebSocket member sessions)
 
-- [ ] The system scenarios create real service processes with isolated temporary state, as today.
-- [ ] A second User actor reads the owner's SQL Resource through the generated client after a grant.
-- [ ] The second User actor writes when the grant is read-write and is denied when the grant is read-only.
-- [ ] The revoked member is denied on the next session.
-- [ ] Scenarios run serially with the existing bounded waits, and no scenario uses private internals.
-- [ ] Recorded qualification limits: local composition only; no WAN, no browser, and no claim of shared-Device convergence.
+- [x] The system scenarios create real service processes with isolated temporary state, as today.
+- [x] A second User actor reads the owner's SQL Resource through the generated client after a grant.
+- [x] The second User actor writes when the grant is read-write and is denied when the grant is read-only.
+- [x] The revoked member is denied on the next session.
+- [x] Scenarios run serially with the existing bounded waits, and no scenario uses private internals.
+- [x] Recorded qualification limits: local composition only; no WAN, no browser, and no claim of shared-Device convergence.

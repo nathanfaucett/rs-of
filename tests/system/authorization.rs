@@ -22,45 +22,7 @@ pub async fn denial_scenario() {
     let session = node.login().await;
     let mut user = node.config(&node.idp);
     user.bearer_access_token = Some(node.exchange(&session, &node.idp, "").await);
-    let restricted_name = "system-test-restricted";
-    let restricted_password = "system-test-restricted-password";
-    let restricted = idp::create_user(
-        &user,
-        idp::CreateUserParams {
-            create_user_request: models::CreateUserRequest::new(
-                restricted_name.into(),
-                "restricted@example.test".into(),
-                restricted_password.into(),
-            ),
-        },
-    )
-    .await
-    .unwrap_or_else(|error| {
-        panic!(
-            "public restricted User creation failed: {}",
-            match error {
-                of_idp_client::apis::Error::ResponseError(response) => {
-                    format!("HTTP {}", response.status)
-                }
-                _ => "transport or typed response decoding".into(),
-            }
-        )
-    });
-    let restricted_subject = restricted.sub;
-    let restricted_session = idp::token(
-        &node.config(&node.idp),
-        idp::TokenParams {
-            grant_type: Some("password".into()),
-            client_id: Some(node.login.clone()),
-            username: Some(restricted_name.into()),
-            password: Some(restricted_password.into()),
-            scope: Some("openid".into()),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap_or_else(|_| panic!("restricted User password sign-in"))
-    .access_token;
+    let (restricted_subject, restricted_session) = second_user(&node, &user).await;
     let authority = node
         .exchange(&restricted_session, "idp-management", "")
         .await;
@@ -316,4 +278,46 @@ async fn retained_socket_after_user_deletion(
     of_device_client::apis::default_api::health(&device_config(node))
         .await
         .expect("denial is not process loss");
+}
+
+pub(super) async fn second_user(node: &Node, user: &Configuration) -> (String, String) {
+    let restricted_name = "system-test-restricted";
+    let restricted_password = "system-test-restricted-password";
+    let restricted = idp::create_user(
+        user,
+        idp::CreateUserParams {
+            create_user_request: models::CreateUserRequest::new(
+                restricted_name.into(),
+                "restricted@example.test".into(),
+                restricted_password.into(),
+            ),
+        },
+    )
+    .await
+    .unwrap_or_else(|error| {
+        panic!(
+            "public restricted User creation failed: {}",
+            match error {
+                of_idp_client::apis::Error::ResponseError(response) => {
+                    format!("HTTP {}", response.status)
+                }
+                _ => "transport or typed response decoding".into(),
+            }
+        )
+    });
+    let restricted_session = idp::token(
+        &node.config(&node.idp),
+        idp::TokenParams {
+            grant_type: Some("password".into()),
+            client_id: Some(node.login.clone()),
+            username: Some(restricted_name.into()),
+            password: Some(restricted_password.into()),
+            scope: Some("openid".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_or_else(|_| panic!("restricted User password sign-in"))
+    .access_token;
+    (restricted.sub, restricted_session)
 }
