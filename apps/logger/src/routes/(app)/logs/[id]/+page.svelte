@@ -23,12 +23,14 @@ import {
   type HistoryGroup,
   type HistoryItem,
   type Summary,
+  timeLabelFor,
   unitLabel,
 } from "$lib/domain";
 import { reminderService } from "$lib/reminders/reminder-service.svelte";
 import { LogController } from "$lib/state/logger.svelte";
 import AttachmentImage from "$lib/ui/AttachmentImage.svelte";
 import { instantToLocalInput, localInputToInstant } from "$lib/ui/datetime";
+import EntryDialog from "$lib/ui/EntryDialog.svelte";
 
 let controller = $state<LogController | undefined>(undefined);
 
@@ -125,6 +127,15 @@ function closeSummaryForm() {
   summaryFormGroup = undefined;
 }
 
+/** Entry dialog state: open flag plus the Entry being edited, if any. */
+let entryDialogOpen = $state(false);
+let editingEntryId = $state<string | undefined>(undefined);
+
+function openEntryDialog(entry?: Entry) {
+  editingEntryId = entry?.id;
+  entryDialogOpen = true;
+}
+
 async function saveSummary() {
   if (!controller?.log || summaryBusy) return;
   summaryError = "";
@@ -152,6 +163,18 @@ async function saveSummary() {
 function optionLabel(field: FieldDef, optionId: string): string {
   if (field.config.kind !== "singleSelect" && field.config.kind !== "multiSelect") return optionId;
   return field.config.options.find((option) => option.id === optionId)?.label ?? optionId;
+}
+
+/** Time-based label of an Entry, when the Log has a time-label field. */
+function entryTimeLabel(entry: Entry): string | undefined {
+  const timeZone = controller?.log?.timeZone;
+  if (!timeZone) return undefined;
+  for (const field of fields) {
+    if (field.config.kind !== "timeLabel") continue;
+    const label = timeLabelFor(field, timeZone, entry.occurredAt);
+    if (label) return label;
+  }
+  return undefined;
 }
 
 /** Effective grouping after a temporary override; it decides the card boundary. */
@@ -279,10 +302,10 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
             <Settings class="size-4" aria-hidden="true" />
             Log Settings
           </a>
-          <a class={buttonVariants({ variant: "primary" })} href={resolve(`/logs/${log.id}/entries/new`)}>
+          <Button variant="primary" size="md" type="button" onclick={() => openEntryDialog()}>
             <Plus class="size-4" aria-hidden="true" />
             Add Entry
-          </a>
+          </Button>
         {/snippet}
       </PageHeader>
 
@@ -343,7 +366,11 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
       {/snippet}
 
       {#snippet entryTime(entry: Entry)}
-        <time class="text-xs font-medium" datetime={entry.occurredAt}>{entryInstantLabel(entry.occurredAt)}</time>
+        {@const label = entryTimeLabel(entry)}
+        <span class="flex flex-wrap items-center gap-2">
+          <time class="text-xs font-medium" datetime={entry.occurredAt}>{entryInstantLabel(entry.occurredAt)}</time>
+          {#if label}<span class="text-xs text-muted-foreground">{label}</span>{/if}
+        </span>
       {/snippet}
 
       {#snippet entryActions(entry: Entry, compact: boolean, withNotes: boolean)}
@@ -360,14 +387,9 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
               <X class="size-4" aria-hidden="true" />
             </Button>
           {:else}
-            <a
-              class={buttonVariants({ variant: "ghost", size: "icon" })}
-              href={resolve(`/logs/${log.id}/entries/${entry.id}/edit`)}
-              aria-label="Edit"
-              title="Edit"
-            >
+            <Button variant="ghost" size="icon" type="button" aria-label="Edit" title="Edit" onclick={() => openEntryDialog(entry)}>
               <Pencil class="size-4" aria-hidden="true" />
-            </a>
+            </Button>
             <Button variant="ghost" size="icon" class="text-destructive" type="button" aria-label="Delete" title="Delete" onclick={() => { confirmingDelete = entry.id; confirmingSummaryDelete = undefined; }}>
               <Trash2 class="size-4" aria-hidden="true" />
             </Button>
@@ -562,10 +584,10 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
           </span>
           <h2 class="mt-4 text-lg font-semibold">No Entries Yet</h2>
           <p class="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">Add your first entry to start building this log’s history.</p>
-          <a class={buttonVariants({ variant: "primary", class: "mt-5" })} href={resolve(`/logs/${log.id}/entries/new`)}>
+          <Button variant="primary" size="md" class="mt-5" type="button" onclick={() => openEntryDialog()}>
             <Plus class="size-4" aria-hidden="true" />
             Add First Entry
-          </a>
+          </Button>
         </section>
       {:else}
         <div class="flex flex-col gap-6">
@@ -574,6 +596,14 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
             {@render historyGroup(group, compact)}
           {/each}
         </div>
+      {/if}
+
+      {#if controller}
+        <EntryDialog
+          bind:open={entryDialogOpen}
+          {controller}
+          entry={editingEntryId ? (controller.entriesById.get(editingEntryId) ?? null) : null}
+        />
       {/if}
     {:else}
       <p class="py-16 text-center text-sm text-muted-foreground" role="status">Loading log…</p>

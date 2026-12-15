@@ -11,7 +11,8 @@ Run `pnpm frontend:prepare` from the repository root, then `pnpm --filter @ofsdk
 ## Navigation
 
 - **Logs** shows your existing logs. Select one to view its history and add entries or summaries.
-- **New Log** creates a log from a template or from scratch. You can change its fields and reminder schedule in **Log Settings**.
+- **New Log** opens a dialog to create a log from a template or from scratch. You can change its fields and reminder schedule in **Log Settings**.
+- On a log's history, **Add Entry**, **Add First Entry**, and the row **Edit** action open a dialog over the history. The day card stays visible while you record or change an entry, and Escape, Cancel, or the backdrop closes the dialog.
 - **Settings** controls account synchronization, direct device sync, and notifications for this browser. Log schedules do not enable browser notifications automatically.
 
 ## Device settings

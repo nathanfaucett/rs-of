@@ -1,5 +1,9 @@
 <script lang="ts">
-import ArrowLeft from "@lucide/svelte/icons/arrow-left";
+/**
+ * Create-log dialog over the Logs list. It carries the template gallery and the
+ * blank-log form, so creating a Log no longer leaves the list. Creating a Log
+ * navigates to its history.
+ */
 import Baby from "@lucide/svelte/icons/baby";
 import BookOpen from "@lucide/svelte/icons/book-open";
 import ClipboardList from "@lucide/svelte/icons/clipboard-list";
@@ -7,11 +11,13 @@ import FilePlus2 from "@lucide/svelte/icons/file-plus-2";
 import Footprints from "@lucide/svelte/icons/footprints";
 import Plus from "@lucide/svelte/icons/plus";
 import Utensils from "@lucide/svelte/icons/utensils";
-import { Alert, Button, Card, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
+import { Alert, Button, Card, Dialog, FormField, Input } from "@ofsdk/ui";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { browserTimeZone } from "$lib/domain";
 import { loggerState, templates } from "$lib/state/logger.svelte";
+
+let { open = $bindable(false) }: { open?: boolean } = $props();
 
 let blankName = $state("");
 let error = $state("");
@@ -25,6 +31,7 @@ async function createFromTemplate(templateId: string) {
   error = "";
   try {
     const log = await loggerState.createLogFromTemplate(templateId);
+    open = false;
     await goto(resolve(`/logs/${log.id}`));
   } catch (cause) {
     error = cause instanceof Error ? cause.message : "Could not create this log. Try again.";
@@ -46,6 +53,7 @@ async function createBlank() {
   try {
     const log = await loggerState.createBlankLog(blankName);
     blankName = "";
+    open = false;
     await goto(resolve(`/logs/${log.id}`));
   } catch (cause) {
     error = cause instanceof Error ? cause.message : "Could not create the log. Try again.";
@@ -56,23 +64,15 @@ async function createBlank() {
 }
 </script>
 
-<svelte:head><title>New Log | Logger</title></svelte:head>
+<Dialog
+  bind:open
+  title="Create a Log"
+  description="Choose a template with fields ready to use, or start with a blank log."
+  class="max-h-[90dvh] max-w-3xl overflow-y-auto"
+>
+  {#if open}
+    {#if error}<Alert tone="danger">{error}</Alert>{/if}
 
-<Page width="wide">
-  <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
-  <a class="inline-flex items-center gap-2 rounded-md text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" href={resolve("/")}>
-    <ArrowLeft class="size-4" aria-hidden="true" />
-    Back to Logs
-  </a>
-  <PageHeader title="Create a Log" description="Choose a template with fields ready to use, or start with a blank log." />
-
-  {#if error}<Alert tone="danger">{error}</Alert>{/if}
-
-  <section aria-labelledby="template-heading">
-    <div class="mb-4">
-      <h2 id="template-heading" class="text-base font-semibold">Choose a Template</h2>
-      <p class="mt-1 text-sm text-muted-foreground">Templates set up fields and optional reminder times. You can change them later.</p>
-    </div>
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
       {#each templates as template (template.id)}
         {@const preview = template.build(new Date().toISOString(), browserTimeZone())}
@@ -95,9 +95,7 @@ async function createBlank() {
         </Button>
       {/each}
     </div>
-  </section>
 
-  <div class="max-w-2xl">
     <Card title="Start From Scratch" description="Create an empty log, then add only the fields you need.">
       <form class="flex flex-col gap-4" onsubmit={(event) => { event.preventDefault(); void createBlank(); }}>
         <FormField id="blank-name" label="Log Name" required>
@@ -113,6 +111,5 @@ async function createBlank() {
         </div>
       </form>
     </Card>
-  </div>
-  </div>
-</Page>
+  {/if}
+</Dialog>

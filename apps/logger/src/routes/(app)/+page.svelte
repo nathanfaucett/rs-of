@@ -2,8 +2,9 @@
 import ChevronRight from "@lucide/svelte/icons/chevron-right";
 import Notebook from "@lucide/svelte/icons/notebook";
 import Plus from "@lucide/svelte/icons/plus";
-import { Alert, buttonVariants, Page, PageHeader } from "@ofsdk/ui";
+import { Alert, Button, Page, PageHeader } from "@ofsdk/ui";
 import { resolve } from "$app/paths";
+import { createLogDialog } from "$lib/state/create-log-dialog.svelte";
 import { loggerState } from "$lib/state/logger.svelte";
 
 const createdFormatter = new Intl.DateTimeFormat(undefined, {
@@ -23,10 +24,10 @@ function createdLabel(instant: string) {
   <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
   <PageHeader title="Your Logs" description="Keep track of daily life. Everything works offline.">
     {#snippet actions()}
-      <a class={buttonVariants({ variant: "primary" })} href={resolve("/logs/new")}>
+      <Button variant="primary" size="md" type="button" onclick={() => createLogDialog.show()}>
         <Plus class="size-4" aria-hidden="true" />
         Create Log
-      </a>
+      </Button>
     {/snippet}
   </PageHeader>
 
@@ -43,10 +44,10 @@ function createdLabel(instant: string) {
       <p class="mt-2 max-w-md text-sm leading-6 text-muted-foreground text-pretty">
         Choose a ready-made template for diaries, meals, walks, and more. You can also build a custom log.
       </p>
-      <a class={buttonVariants({ variant: "primary", class: "mt-6" })} href={resolve("/logs/new")}>
+      <Button variant="primary" size="md" class="mt-6" type="button" onclick={() => createLogDialog.show()}>
         <Plus class="size-4" aria-hidden="true" />
         Create Your First Log
-      </a>
+      </Button>
       <p class="mt-4 text-xs text-muted-foreground">No account needed. Your data stays on this device.</p>
     </section>
   {:else}

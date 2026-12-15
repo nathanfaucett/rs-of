@@ -7,7 +7,9 @@ import { buttonVariants, cn } from "@ofsdk/ui";
 import { onMount, type Snippet } from "svelte";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
+import { createLogDialog } from "$lib/state/create-log-dialog.svelte";
 import { loggerState } from "$lib/state/logger.svelte";
+import CreateLogDialog from "./CreateLogDialog.svelte";
 import SyncStatus from "./SyncStatus.svelte";
 
 let { children }: { children: Snippet } = $props();
@@ -17,7 +19,6 @@ onMount(() => {
 });
 
 const onHome = $derived(page.url.pathname === resolve("/"));
-const onNewLog = $derived(page.url.pathname === resolve("/logs/new"));
 const onSettings = $derived(page.url.pathname === resolve("/settings"));
 
 function navClass(active: boolean, mobile = false) {
@@ -45,10 +46,10 @@ function navClass(active: boolean, mobile = false) {
           <span class="block text-xs text-muted-foreground">Your personal record</span>
         </span>
       </a>
-      <a class={buttonVariants({ variant: "primary", class: "mt-5 w-full" })} href={resolve("/logs/new")} aria-current={onNewLog ? "page" : undefined}>
+      <button class={buttonVariants({ variant: "primary", class: "mt-5 w-full" })} type="button" onclick={() => createLogDialog.show()}>
         <Plus class="size-4" aria-hidden="true" />
         New Log
-      </a>
+      </button>
     </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
@@ -104,10 +105,10 @@ function navClass(active: boolean, mobile = false) {
         <LayoutList class="size-5" aria-hidden="true" />
         Logs
       </a>
-      <a class={navClass(onNewLog, true)} href={resolve("/logs/new")} aria-current={onNewLog ? "page" : undefined}>
+      <button class={navClass(false, true)} type="button" onclick={() => createLogDialog.show()}>
         <Plus class="size-5" aria-hidden="true" />
         New Log
-      </a>
+      </button>
       <a class={navClass(onSettings, true)} href={resolve("/settings")} aria-current={onSettings ? "page" : undefined}>
         <Settings class="size-5" aria-hidden="true" />
         Settings
@@ -115,3 +116,5 @@ function navClass(active: boolean, mobile = false) {
     </nav>
   </div>
 </div>
+
+<CreateLogDialog bind:open={createLogDialog.open} />

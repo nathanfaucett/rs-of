@@ -20,7 +20,7 @@ async function addPhoto(page: Page) {
 }
 
 async function newEntry(page: Page, occurredAt: string) {
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
   await page.getByLabel("Date & Time").fill(occurredAt);
 }
 
@@ -58,7 +58,7 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
   page,
   context,
 }) => {
-  await page.getByRole("link", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: /^Meals/ }).click();
   await page.getByRole("link", { name: "Log Settings" }).click();
   const schedule = page.getByRole("checkbox", { name: "Reminder schedule enabled" });
@@ -81,6 +81,7 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
     await addPhoto(page);
     await page.getByLabel("Notes", { exact: true }).fill(note);
     await page.getByRole("button", { name: "Save Entry" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     // Wait for the history page, then open the notes of that day card.
     await expect(page.getByRole("heading", { name: "Meals", exact: true })).toBeVisible();
     await expandNotes(page);
@@ -110,7 +111,7 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
     const current = dayCard(owner, recent);
     await expect(current.getByRole("listitem")).toHaveCount(3);
     await expect(current.getByRole("article")).toHaveCount(1);
-    await expect(current.getByRole("link", { name: "Edit", exact: true })).toHaveCount(3);
+    await expect(current.getByRole("button", { name: "Edit", exact: true })).toHaveCount(3);
     await expect(current.getByRole("button", { name: "Delete", exact: true })).toHaveCount(4);
     await expect(current.getByRole("button", { name: /^(Show|Hide) notes$/ })).toHaveCount(4);
     await expandNotes(current);
@@ -165,7 +166,7 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
     "Mon, Jun 8, 2026",
     "Sun, Jun 7, 2026",
   ]);
-  await expect(reopened.getByRole("link", { name: "Edit", exact: true })).toHaveCount(4);
+  await expect(reopened.getByRole("button", { name: "Edit", exact: true })).toHaveCount(4);
   // Four items share the Monday card, so their free text starts behind the note icons.
   await expandNotes(historyGroup(reopened, "Mon, Jun 8, 2026"));
   await expect(reopened.getByText(summaryTime, { exact: true })).toBeVisible();
@@ -225,7 +226,7 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
 test("Walks preserves selectable units and does not convert amounts when edited offline", async ({
   page,
 }) => {
-  await page.getByRole("link", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: /^Walks/ }).click();
   await expect(page.getByRole("heading", { name: "Walks", exact: true })).toBeVisible();
   await newEntry(page, "2026-06-08T07:00");
@@ -244,12 +245,13 @@ test("Walks preserves selectable units and does not convert amounts when edited 
   await distanceUnit.selectOption({ label: "Miles (mi)" });
   await durationUnit.selectOption({ label: "Hours (h)" });
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("2.50 mi", { exact: true })).toBeVisible();
 
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page.getByText("2.50 mi", { exact: true })).toBeVisible();
   await expect(page.getByText("1 h", { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(notes).toHaveValue("Riverside path\nSteep climb at the end");
   await expect(distanceUnit.getByRole("option", { selected: true })).toHaveText("Miles (mi)");
   await expect(durationUnit.getByRole("option", { selected: true })).toHaveText("Hours (h)");
@@ -258,6 +260,7 @@ test("Walks preserves selectable units and does not convert amounts when edited 
   await expect(distance).toHaveValue("2.50");
   await expect(duration).toHaveValue("1");
   await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("2.50 km", { exact: true })).toBeVisible();
   await expect(page.getByText("1 min", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Delete", exact: true }).click();
@@ -268,7 +271,7 @@ test("Walks preserves selectable units and does not convert amounts when edited 
 test("Kick Counts validates whole kicks and keeps history when a field is replaced offline", async ({
   page,
 }) => {
-  await page.getByRole("link", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: /^Kick Counts/ }).click();
   await newEntry(page, "2026-06-08T21:00");
   const count = page.getByLabel("Kicks", { exact: true });
@@ -281,10 +284,11 @@ test("Kick Counts validates whole kicks and keeps history when a field is replac
   await page.getByLabel("Notes", { exact: true }).fill("Before bed");
   await save.click();
   await expect(page.getByText("3 kicks", { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(count).toHaveValue("3");
   await count.fill("4");
   await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("4 kicks", { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "Log Settings" }).click();
@@ -327,7 +331,7 @@ test("Kick Counts validates whole kicks and keeps history when a field is replac
   await expect(page.getByText("Small group", { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "All Logs" }).click();
-  await page.getByRole("link", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: /^Kick Counts/ }).click();
   await expect(page.getByRole("heading", { name: "Kick Counts", exact: true })).toBeVisible();
   await expect(page.getByText("No Entries Yet", { exact: true })).toBeVisible();
@@ -340,7 +344,7 @@ test("Kick Counts validates whole kicks and keeps history when a field is replac
 test("Bowel Movements requires a photo and keeps its history editable after offline reload", async ({
   page,
 }) => {
-  await page.getByRole("link", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: /^Bowel Movements/ }).click();
   await expect(page.getByRole("heading", { name: "Bowel Movements", exact: true })).toBeVisible();
   await newEntry(page, "2026-06-08T07:30");
@@ -358,11 +362,12 @@ test("Bowel Movements requires a photo and keeps its history editable after offl
   const image = page.getByRole("img", { name: "Reference photo", exact: true });
   await expect(image).toBeVisible();
   await expect(image).toHaveJSProperty("naturalWidth", 1);
-  await page.getByRole("link", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(description).toHaveValue("Morning record");
   await description.fill("Corrected record");
   await page.getByLabel("Date & Time").fill("2026-06-07T07:30");
   await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   const sunday = historyGroup(page, "Sun, Jun 7, 2026");
   await expect(sunday.getByText("Corrected record")).toBeVisible();
   await expect(sunday.getByRole("img", { name: "Reference photo" })).toBeVisible();

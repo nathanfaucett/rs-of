@@ -157,7 +157,8 @@ devices(
     await useCode(second, code);
     await pair(first, second);
 
-    await first.goto("/logs/new");
+    await first.goto("/");
+    await first.getByRole("button", { name: "New Log" }).click();
     await first.getByLabel("Log Name").fill("Shared Log");
     await first.getByRole("button", { name: "Create Blank Log" }).click();
     await expect(first.getByRole("heading", { name: "Shared Log", exact: true })).toBeVisible();
@@ -181,10 +182,10 @@ devices(
     await pair(first, second);
 
     await first.goto("/");
-    await first.getByRole("link", { name: "New Log" }).click();
+    await first.getByRole("button", { name: "New Log" }).click();
     await first.getByRole("button", { name: "Meals" }).click();
     await expect(first.getByRole("heading", { name: "Meals", exact: true })).toBeVisible();
-    await first.getByRole("link", { name: "Add Entry" }).click();
+    await first.getByRole("button", { name: "Add Entry" }).click();
     await first.getByLabel("Date & Time").fill("2026-06-15T12:30");
     await first.locator('[data-testid="image-file-input"]').setInputFiles({
       name: "meal.png",
@@ -194,6 +195,7 @@ devices(
     await expect(first.getByRole("img", { name: "New attachment preview" })).toBeVisible();
     await first.getByLabel("Image caption").fill("Shared meal photo");
     await first.getByRole("button", { name: "Save Entry" }).click();
+    await expect(first.getByRole("dialog")).toHaveCount(0);
     await expect(first.getByRole("img", { name: "Shared meal photo" })).toBeVisible();
 
     await second.goto("/");
