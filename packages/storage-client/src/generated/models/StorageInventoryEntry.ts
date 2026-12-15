@@ -13,6 +13,13 @@
  */
 
 import { mapValues } from '../runtime.js';
+import type { ResourceMemberRole } from './ResourceMemberRole.js';
+import {
+    ResourceMemberRoleFromJSON,
+    ResourceMemberRoleFromJSONTyped,
+    ResourceMemberRoleToJSON,
+    ResourceMemberRoleToJSONTyped,
+} from './ResourceMemberRole.js';
 import type { ResourceKind } from './ResourceKind.js';
 import {
     ResourceKindFromJSON,
@@ -34,7 +41,15 @@ export interface StorageInventoryEntry {
     /**
      * 
      */
+    memberRole?: ResourceMemberRole | null;
+    /**
+     * 
+     */
     name?: string | null;
+    /**
+     * 
+     */
+    ownerSubject?: string | null;
     /**
      * 
      */
@@ -63,7 +78,9 @@ export function StorageInventoryEntryFromJSONTyped(json: any, ignoreDiscriminato
     return {
         
         'id': json['id'],
+        'memberRole': json['memberRole'] === undefined ? undefined : json['memberRole'] === null ? null : ResourceMemberRoleFromJSON(json['memberRole']),
         'name': json['name'] === undefined ? undefined : json['name'] === null ? null : json['name'],
+        'ownerSubject': json['ownerSubject'] === undefined ? undefined : json['ownerSubject'] === null ? null : json['ownerSubject'],
         'type': ResourceKindFromJSON(json['type']),
     };
 }
@@ -80,7 +97,9 @@ export function StorageInventoryEntryToJSONTyped(value?: StorageInventoryEntry |
     return {
         
         'id': value['id'],
+        'memberRole': ResourceMemberRoleToJSON(value['memberRole']),
         'name': value['name'],
+        'ownerSubject': value['ownerSubject'],
         'type': ResourceKindToJSON(value['type']),
     };
 }

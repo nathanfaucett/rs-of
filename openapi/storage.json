@@ -290,6 +290,31 @@
         "enum": ["sql", "kv", "filesystem"],
         "type": "string"
       },
+      "ResourceListEntry": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "memberRole": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ResourceMemberRole"
+              }
+            ]
+          },
+          "name": {
+            "type": ["string", "null"]
+          },
+          "ownerSubject": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["id"],
+        "type": "object"
+      },
       "ResourceMemberRole": {
         "enum": ["read-only", "read-write"],
         "type": "string"
@@ -507,7 +532,20 @@
           "id": {
             "type": "string"
           },
+          "memberRole": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ResourceMemberRole"
+              }
+            ]
+          },
           "name": {
+            "type": ["string", "null"]
+          },
+          "ownerSubject": {
             "type": ["string", "null"]
           },
           "type": {
@@ -716,7 +754,7 @@
                 }
               }
             },
-            "description": "Paginated Storage Resource metadata"
+            "description": "Paginated owned and shared Storage Resource metadata"
           },
           "400": {
             "description": "Invalid selectors or page bounds"
@@ -748,13 +786,13 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/DatabaseResource"
+                    "$ref": "#/components/schemas/ResourceListEntry"
                   },
                   "type": "array"
                 }
               }
             },
-            "description": "Namespace database resources"
+            "description": "Owned and shared database Resources"
           },
           "401": {
             "description": "Invalid storage authorization"
@@ -1184,13 +1222,13 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/FileSystemResourceResponse"
+                    "$ref": "#/components/schemas/ResourceListEntry"
                   },
                   "type": "array"
                 }
               }
             },
-            "description": "Namespace filesystem resources"
+            "description": "Owned and shared filesystem Resources"
           },
           "401": {
             "description": "Invalid storage authorization"
@@ -1906,13 +1944,13 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/DatabaseResource"
+                    "$ref": "#/components/schemas/ResourceListEntry"
                   },
                   "type": "array"
                 }
               }
             },
-            "description": "Namespace KV Resources"
+            "description": "Owned and shared KV Resources"
           },
           "401": {
             "description": "Invalid storage authorization"

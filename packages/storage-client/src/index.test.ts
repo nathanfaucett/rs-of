@@ -389,10 +389,16 @@ describe("StorageClient", () => {
     expect((socket.socket as unknown as TestSocket).close).toHaveBeenCalledOnce();
   });
   it("exchanges an access token before listing filesystems", async () => {
+    const shared = {
+      id: "shared-id",
+      name: "Shared",
+      ownerSubject: "owner",
+      memberRole: "read-only",
+    };
     const fetch = vi
       .fn()
       .mockResolvedValueOnce(Response.json({ access_token: "storage-token" }))
-      .mockResolvedValueOnce(Response.json([{ id: "filesystem-id", name: "Vault" }]));
+      .mockResolvedValueOnce(Response.json([{ id: "filesystem-id", name: "Vault" }, shared]));
     const client = new StorageClient({
       idpBaseUrl: "https://idp.example/idp",
       storageBaseUrl: "https://storage.example/storage",
@@ -403,6 +409,7 @@ describe("StorageClient", () => {
 
     await expect(client.listFileSystems()).resolves.toEqual([
       { id: "filesystem-id", name: "Vault" },
+      shared,
     ]);
     const exchange = fetch.mock.calls[0];
     expect(String(exchange?.[0])).toBe("https://idp.example/idp/oauth2/token");

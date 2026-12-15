@@ -931,7 +931,7 @@ pub async fn get_kv(
 /// Returns an error when the request or response cannot be processed.
 pub async fn list_databases(
     configuration: &configuration::Configuration,
-) -> Result<Vec<models::DatabaseResource>, Error<ListDatabasesError>> {
+) -> Result<Vec<models::ResourceListEntry>, Error<ListDatabasesError>> {
     let uri_str = format!("{}/databases", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
@@ -960,11 +960,11 @@ pub async fn list_databases(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::DatabaseResource&gt;`",
+                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::ResourceListEntry&gt;`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::DatabaseResource&gt;`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::ResourceListEntry&gt;`"
                 ))))
             }
         }
@@ -982,7 +982,7 @@ pub async fn list_databases(
 /// Returns an error when the request or response cannot be processed.
 pub async fn list_file_systems(
     configuration: &configuration::Configuration,
-) -> Result<Vec<models::FileSystemResourceResponse>, Error<ListFileSystemsError>> {
+) -> Result<Vec<models::ResourceListEntry>, Error<ListFileSystemsError>> {
     let uri_str = format!("{}/filesystems", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
@@ -1011,11 +1011,11 @@ pub async fn list_file_systems(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::FileSystemResourceResponse&gt;`",
+                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::ResourceListEntry&gt;`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::FileSystemResourceResponse&gt;`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::ResourceListEntry&gt;`"
                 ))))
             }
         }
@@ -1033,7 +1033,7 @@ pub async fn list_file_systems(
 /// Returns an error when the request or response cannot be processed.
 pub async fn list_kv(
     configuration: &configuration::Configuration,
-) -> Result<Vec<models::DatabaseResource>, Error<ListKvError>> {
+) -> Result<Vec<models::ResourceListEntry>, Error<ListKvError>> {
     let uri_str = format!("{}/kv", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
@@ -1062,11 +1062,11 @@ pub async fn list_kv(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::DatabaseResource&gt;`",
+                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::ResourceListEntry&gt;`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::DatabaseResource&gt;`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::ResourceListEntry&gt;`"
                 ))))
             }
         }

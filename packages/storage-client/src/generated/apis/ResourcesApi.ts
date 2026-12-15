@@ -49,6 +49,11 @@ import {
     FileSystemResourceResponseToJSON,
 } from '../models/FileSystemResourceResponse.js';
 import {
+    type ResourceListEntry,
+    ResourceListEntryFromJSON,
+    ResourceListEntryToJSON,
+} from '../models/ResourceListEntry.js';
+import {
     type StorageInventoryResponse,
     StorageInventoryResponseFromJSON,
     StorageInventoryResponseToJSON,
@@ -467,11 +472,11 @@ export interface ResourcesApiInterface {
      * @throws {RequiredError}
      * @memberof ResourcesApiInterface
      */
-    listDatabasesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<DatabaseResource>>>;
+    listDatabasesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<ResourceListEntry>>>;
 
     /**
      */
-    listDatabases(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<DatabaseResource>>;
+    listDatabases(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<ResourceListEntry>>;
 
     /**
      * Creates request options for listFileSystems without sending the request
@@ -486,11 +491,11 @@ export interface ResourcesApiInterface {
      * @throws {RequiredError}
      * @memberof ResourcesApiInterface
      */
-    listFileSystemsRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<FileSystemResourceResponse>>>;
+    listFileSystemsRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<ResourceListEntry>>>;
 
     /**
      */
-    listFileSystems(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<FileSystemResourceResponse>>;
+    listFileSystems(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<ResourceListEntry>>;
 
     /**
      * Creates request options for listKv without sending the request
@@ -505,11 +510,11 @@ export interface ResourcesApiInterface {
      * @throws {RequiredError}
      * @memberof ResourcesApiInterface
      */
-    listKvRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<DatabaseResource>>>;
+    listKvRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<ResourceListEntry>>>;
 
     /**
      */
-    listKv(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<DatabaseResource>>;
+    listKv(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<ResourceListEntry>>;
 
     /**
      * Creates request options for listStorageInventory without sending the request
@@ -1236,16 +1241,16 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
 
     /**
      */
-    async listDatabasesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<DatabaseResource>>> {
+    async listDatabasesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<ResourceListEntry>>> {
         const requestOptions = await this.listDatabasesRequestOpts();
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(DatabaseResourceFromJSON));
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(ResourceListEntryFromJSON));
     }
 
     /**
      */
-    async listDatabases(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<DatabaseResource>> {
+    async listDatabases(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<ResourceListEntry>> {
         const response = await this.listDatabasesRaw(initOverrides);
         return await response.value();
     }
@@ -1279,16 +1284,16 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
 
     /**
      */
-    async listFileSystemsRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<FileSystemResourceResponse>>> {
+    async listFileSystemsRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<ResourceListEntry>>> {
         const requestOptions = await this.listFileSystemsRequestOpts();
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(FileSystemResourceResponseFromJSON));
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(ResourceListEntryFromJSON));
     }
 
     /**
      */
-    async listFileSystems(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<FileSystemResourceResponse>> {
+    async listFileSystems(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<ResourceListEntry>> {
         const response = await this.listFileSystemsRaw(initOverrides);
         return await response.value();
     }
@@ -1322,16 +1327,16 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
 
     /**
      */
-    async listKvRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<DatabaseResource>>> {
+    async listKvRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<ResourceListEntry>>> {
         const requestOptions = await this.listKvRequestOpts();
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(DatabaseResourceFromJSON));
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(ResourceListEntryFromJSON));
     }
 
     /**
      */
-    async listKv(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<DatabaseResource>> {
+    async listKv(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<ResourceListEntry>> {
         const response = await this.listKvRaw(initOverrides);
         return await response.value();
     }

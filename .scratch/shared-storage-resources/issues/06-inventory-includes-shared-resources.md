@@ -6,10 +6,14 @@ Status: ready-for-agent
 
 **Blocked by:** 03 (Access resolver and SQL member access)
 
-- [ ] A caller's inventory and list responses include own Resources plus Resources where the caller is a member.
-- [ ] Each shared entry carries the owner subject and the member role; own entries are unchanged in shape.
-- [ ] A revoked member's shared entry disappears from later listings.
-- [ ] The Management inventory path still works with its current parameters and returns the same rows plus shared memberships for the queried subject.
-- [ ] Selection behavior and its tuple are unchanged, with a recorded rationale that native replication stays Selection-gated.
-- [ ] The OpenAPI document regenerates, and the generated clients build, type-check, and lint.
-- [ ] Router tests cover own-plus-shared listing, entry fields, and disappearance after revocation.
+- [x] A caller's inventory and list responses include own Resources plus Resources where the caller is a member.
+- [x] Each shared entry carries the owner subject and the member role; own entries are unchanged in shape.
+- [x] A revoked member's shared entry disappears from later listings.
+- [x] The Management inventory path still works with its current parameters and returns the same rows plus shared memberships for the queried subject.
+- [x] Selection behavior and its tuple are unchanged, with a recorded rationale that native replication stays Selection-gated.
+- [x] The OpenAPI document regenerates, and the generated clients build, type-check, and lint.
+- [x] Router tests cover own-plus-shared listing, entry fields, and disappearance after revocation.
+
+## Comments
+
+- Listing changes only. Existing owned entries and query parameters are unchanged. No persisted data or wire protocol changes. Shared entries use the owner subject for Selection; native replication requires Device approval and Selection, not grant copies on independent Nodes.

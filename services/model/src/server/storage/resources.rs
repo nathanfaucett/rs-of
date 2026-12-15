@@ -61,6 +61,26 @@ const fn default_inventory_limit() -> u32 {
     50
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum ResourceMemberRole {
+    ReadOnly,
+    ReadWrite,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceListEntry {
+    pub id: String,
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_role: Option<ResourceMemberRole>,
+}
+
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
@@ -70,6 +90,10 @@ pub struct StorageInventoryEntry {
     pub name: Option<String>,
     #[serde(rename = "type")]
     pub resource_type: ResourceKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_role: Option<ResourceMemberRole>,
 }
 
 #[derive(Debug, Serialize)]

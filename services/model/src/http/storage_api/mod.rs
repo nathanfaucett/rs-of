@@ -30,6 +30,8 @@ pub mod resource_grant_response;
 pub use self::resource_grant_response::ResourceGrantResponse;
 pub mod resource_kind;
 pub use self::resource_kind::ResourceKind;
+pub mod resource_list_entry;
+pub use self::resource_list_entry::ResourceListEntry;
 pub mod resource_member_role;
 pub use self::resource_member_role::ResourceMemberRole;
 pub mod resource_residency;

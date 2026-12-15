@@ -1,6 +1,6 @@
-import type { DatabaseDetailResponse, DatabaseResource, EnsureDatabaseRequest, PutResourceGrantRequest, ResourceGrantResponse, ResourceKind, SqlRequest, SqlResponse } from "./generated/models/index.js";
+import type { DatabaseDetailResponse, DatabaseResource, EnsureDatabaseRequest, PutResourceGrantRequest, ResourceGrantResponse, ResourceKind, ResourceListEntry, SqlRequest, SqlResponse } from "./generated/models/index.js";
 export { ResourcesResidencyApi } from "./generated/apis/ResourcesResidencyApi.js";
-export type { DatabaseDetailResponse, DatabaseResource, EnsureDatabaseRequest, PutResourceGrantRequest, ResourceGrantResponse, SqlRequest, SqlResponse, SqlStatement, SqlValue, } from "./generated/models/index.js";
+export type { DatabaseDetailResponse, DatabaseResource, EnsureDatabaseRequest, PutResourceGrantRequest, ResourceGrantResponse, ResourceListEntry, SqlRequest, SqlResponse, SqlStatement, SqlValue, } from "./generated/models/index.js";
 export { ResidencyMode } from "./generated/models/ResidencyMode.js";
 export { ResourceKind } from "./generated/models/ResourceKind.js";
 export { ResourceMemberRole } from "./generated/models/ResourceMemberRole.js";
@@ -119,22 +119,22 @@ export declare class StorageClient {
     putResourceGrant(kind: ResourceKind, resourceId: string, putResourceGrantRequest: PutResourceGrantRequest, signal?: AbortSignal): Promise<void>;
     claimResourceGrant(kind: ResourceKind, resourceId: string, wrappedKey: string, signal?: AbortSignal): Promise<void>;
     revokeResourceGrant(kind: ResourceKind, resourceId: string, memberSubject: string, signal?: AbortSignal): Promise<void>;
-    listSqlDatabases(signal?: AbortSignal): Promise<DatabaseResource[]>;
+    listSqlDatabases(signal?: AbortSignal): Promise<ResourceListEntry[]>;
     findSqlDatabaseByCreationKey(creationKey: string, signal?: AbortSignal): Promise<DatabaseResource | undefined>;
     createKvStore(name?: string, signal?: AbortSignal): Promise<DatabaseResource>;
     /** Read KV catalog metadata without opening a content or sync session. */
     openKvStore(storeId: string, signal?: AbortSignal): Promise<DatabaseDetailResponse>;
-    listKvStores(signal?: AbortSignal): Promise<DatabaseResource[]>;
+    listKvStores(signal?: AbortSignal): Promise<ResourceListEntry[]>;
     deleteKvStore(storeId: string, signal?: AbortSignal): Promise<void>;
     createFilesystem(name?: string): Promise<FilesystemHandle>;
     openFilesystem(filesystemId: string): Promise<FilesystemHandle>;
     ensureDatabase(request: EnsureDatabaseRequest, signal?: AbortSignal): Promise<DatabaseResource>;
     createDatabase(name?: string, signal?: AbortSignal): Promise<DatabaseResource>;
-    listDatabases(signal?: AbortSignal): Promise<DatabaseResource[]>;
+    listDatabases(signal?: AbortSignal): Promise<ResourceListEntry[]>;
     getDatabase(databaseId: string, signal?: AbortSignal): Promise<DatabaseDetailResponse>;
     deleteDatabase(databaseId: string, signal?: AbortSignal): Promise<void>;
     executeSql(databaseId: string, request: SqlRequest, actions: StorageAction[], signal?: AbortSignal): Promise<SqlResponse>;
-    listFileSystems(signal?: AbortSignal): Promise<FileSystemResource[]>;
+    listFileSystems(signal?: AbortSignal): Promise<(ResourceListEntry & FileSystemResource)[]>;
     createFileSystem(name?: string, signal?: AbortSignal): Promise<FileSystemResource>;
     ensureFileSystem(name: string, signal: AbortSignal): Promise<{
         id: string;
