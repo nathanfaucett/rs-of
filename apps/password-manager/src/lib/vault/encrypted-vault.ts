@@ -1,7 +1,7 @@
 import type { RowParser } from "@ofsdk/sql";
 import * as v from "valibot";
 import { changeUserIdentityPassword, openUserIdentity } from "../user-identity";
-import { BACKUP_UNAVAILABLE } from "./backup";
+import { exportVaultBackup } from "./backup";
 import {
   type Folder,
   FolderSchema,
@@ -15,6 +15,7 @@ import { decrypt, encrypt, normalizeVaultName } from "./storage/crypto";
 import { createProtectedVaultKey, unwrapProtectedVaultKey } from "./storage/protected-vault-key";
 import {
   type EncryptedRowParsers,
+  PRIMARY_VAULT_DATABASE_NAME,
   parseProtectedVaultKey,
   parseText,
   type VaultRow,
@@ -97,17 +98,20 @@ export class VaultHandle implements VaultHandleLike {
   private lockGeneration = 0;
   private closePromise: Promise<void> | undefined;
   private readonly pendingWrites = new Set<Promise<void>>();
-  private readonly subject: string;
+  readonly subject: string;
+  readonly databaseName: string;
 
   constructor(
     database: VaultDatabase,
     id: string,
     name: string,
     key: CryptoKey,
-    subject = LOCAL_IDENTITY_SUBJECT
+    subject = LOCAL_IDENTITY_SUBJECT,
+    databaseName = PRIMARY_VAULT_DATABASE_NAME
   ) {
     this.database = database;
     this.subject = subject;
+    this.databaseName = databaseName;
     if (key.extractable) throw new Error("Vault key must not be extractable.");
     this.unlockedVaultKey = key;
     this.vaultId = id;
@@ -124,6 +128,12 @@ export class VaultHandle implements VaultHandleLike {
 
   get id(): string {
     return this.vaultId;
+  }
+
+  /** The unlocked storage handle, for the encrypted backup reader only. */
+  get storage(): VaultDatabase {
+    this.assertUnlocked();
+    return this.database;
   }
 
   private assertUnlocked(generation?: number): void {
@@ -407,7 +417,9 @@ export class VaultHandle implements VaultHandleLike {
 
   async exportBackup(): Promise<string> {
     this.assertUnlocked();
-    throw new Error(BACKUP_UNAVAILABLE);
+    await this.database.verifyExists?.(this.id);
+    this.assertUnlocked(this.currentGeneration());
+    return exportVaultBackup(this);
   }
 
   async loadLockSettings(): Promise<LockSettings> {
@@ -483,7 +495,8 @@ export async function createEncryptedVault(
   database: VaultDatabase,
   name: string,
   id: string,
-  publicKey: CryptoKey
+  publicKey: CryptoKey,
+  databaseName: string
 ): Promise<VaultHandle> {
   const vaultName = normalizeVaultName(name);
   const createdAt = new Date().toISOString();
@@ -498,14 +511,15 @@ export async function createEncryptedVault(
       params: [crypto.randomUUID(), id, ciphertext],
     },
   ]);
-  return new VaultHandle(database, id, vaultName, key);
+  return new VaultHandle(database, id, vaultName, key, LOCAL_IDENTITY_SUBJECT, databaseName);
 }
 
 export async function unlockEncryptedVault(
   database: VaultDatabase,
   password: string,
   id: string,
-  subject = LOCAL_IDENTITY_SUBJECT
+  subject = LOCAL_IDENTITY_SUBJECT,
+  databaseName = PRIMARY_VAULT_DATABASE_NAME
 ): Promise<VaultHandle | null> {
   const [row] = await database.read(
     "SELECT id, name, created_at, status FROM vaults WHERE id = ?",
@@ -524,7 +538,7 @@ export async function unlockEncryptedVault(
     const key = await unwrapProtectedVaultKey(row, privateKey, ciphertext);
     if (!key) continue;
     await readVaultRecords(database, id, key);
-    return new VaultHandle(database, id, row.name, key, subject);
+    return new VaultHandle(database, id, row.name, key, subject, databaseName);
   }
   throw new Error("No protected key for this User and vault.");
 }

@@ -98,7 +98,7 @@ export async function createVault(password: string, name: string): Promise<Vault
   const vaultDatabase = localDatabase(client, true, database);
   const { publicKey } = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password);
   try {
-    return await createEncryptedVault(vaultDatabase, name, id, publicKey);
+    return await createEncryptedVault(vaultDatabase, name, id, publicKey, databaseName);
   } catch (error) {
     await vaultDatabase.close();
     throw error;
@@ -114,7 +114,9 @@ export async function unlockVault(password: string, identity: VaultIdentity): Pr
     const vault = await unlockEncryptedVault(
       localDatabase(client, true, undefined, database),
       password,
-      identity.id
+      identity.id,
+      LOCAL_IDENTITY_SUBJECT,
+      identity.databaseName
     );
     if (!vault) throw new Error("Vault not found");
     return vault;

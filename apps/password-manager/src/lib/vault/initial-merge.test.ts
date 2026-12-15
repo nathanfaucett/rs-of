@@ -17,6 +17,7 @@ it("stages independent same-name Vaults with their original encrypted records an
   try {
     const fixtures = [];
     for (const [index, source] of sources.entries()) {
+      const databaseName = `fixture-${index}`;
       const password = "fixture password";
       const client = await initializeVaultDatabase(source);
       try {
@@ -25,7 +26,8 @@ it("stages independent same-name Vaults with their original encrypted records an
           localDatabase(client),
           "Same name",
           crypto.randomUUID(),
-          publicKey
+          publicKey,
+          databaseName
         );
         try {
           const folder = await vault.createFolder(`Private folder ${index}`);
@@ -135,6 +137,7 @@ it.each(["folder deletion", "split envelope conflict"])(
   "stages encrypted history safely after concurrent %s",
   async (scenario) => {
     const left = await Database.inMemory();
+    const databaseName = `fixture-${crypto.randomUUID()}`;
     const client = await initializeVaultDatabase(left);
     try {
       const { publicKey } = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, "fixture password");
@@ -142,7 +145,8 @@ it.each(["folder deletion", "split envelope conflict"])(
         localDatabase(client),
         "Vault",
         crypto.randomUUID(),
-        publicKey
+        publicKey,
+        databaseName
       );
       const vaultId = original.id;
       const folder = await original.createFolder("Folder");

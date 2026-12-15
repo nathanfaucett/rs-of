@@ -179,6 +179,51 @@ async function withIdentityDatabase<T>(
   });
 }
 
+/** Check one identity record for shape and public key form, without any decryption. */
+export function checkUserIdentityRecord(record: UserIdentityRecord): Promise<CryptoKey> {
+  return validateRecord(record, record.subject);
+}
+
+/** Check that a password decrypts an identity record, without writing anything. */
+export async function checkIdentityPassword(record: UserIdentityRecord, password: string) {
+  const pkcs8 = await decryptPrivateKey(record, password);
+  try {
+    await importPrivateKey(pkcs8);
+  } finally {
+    pkcs8.fill(0);
+  }
+}
+
+/** Read the retained identity record with its public key, without any decryption. */
+export function readUserIdentity(
+  subject: string
+): Promise<{ record: UserIdentityRecord; publicKey: CryptoKey } | undefined> {
+  return withIdentityDatabase(subject, (database) => readRecord(database, subject));
+}
+
+/** Write one identity record, replacing any retained record for this User. */
+export async function writeUserIdentity(record: UserIdentityRecord): Promise<void> {
+  await validateRecord(record, record.subject);
+  await withIdentityDatabase(record.subject, async (database) => {
+    await database.withSchemaTransaction(USER_IDENTITY_SCHEMA, async (transaction) => {
+      await transaction.executeRaw(
+        "DELETE FROM user_identity WHERE subject = ?",
+        dbParams(record.subject)
+      );
+      await transaction.executeRaw(
+        `INSERT INTO user_identity
+         (subject, salt, algorithm, iterations, public_key, ciphertext, nonce, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          ...dbParams(record.subject, record.salt, record.algorithm),
+          { type: "integer", value: String(record.iterations) },
+          ...dbParams(record.publicKey, record.ciphertext, record.nonce, record.createdAt),
+        ]
+      );
+    });
+  });
+}
+
 export function openUserIdentity(
   subject: string,
   password: string,
