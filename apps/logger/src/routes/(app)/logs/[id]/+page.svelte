@@ -2,7 +2,6 @@
 import CalendarPlus from "@lucide/svelte/icons/calendar-plus";
 import Check from "@lucide/svelte/icons/check";
 import ChevronRight from "@lucide/svelte/icons/chevron-right";
-import MessageSquare from "@lucide/svelte/icons/message-square";
 import Pencil from "@lucide/svelte/icons/pencil";
 import Plus from "@lucide/svelte/icons/plus";
 import Settings from "@lucide/svelte/icons/settings";
@@ -14,8 +13,6 @@ import { page } from "$app/state";
 import {
   type Attachment,
   type Entry,
-  type EntryValue,
-  type Field as FieldDef,
   formatDayOfInstant,
   formatInstant,
   formatTimeOfInstant,
@@ -24,15 +21,19 @@ import {
   type HistoryItem,
   type Summary,
   timeLabelFor,
-  unitLabel,
 } from "$lib/domain";
 import { reminderService } from "$lib/reminders/reminder-service.svelte";
 import { LogController } from "$lib/state/logger.svelte";
 import AttachmentImage from "$lib/ui/AttachmentImage.svelte";
 import { instantToLocalInput, localInputToInstant } from "$lib/ui/datetime";
+import EntryDetailsDialog from "$lib/ui/EntryDetailsDialog.svelte";
 import EntryDialog from "$lib/ui/EntryDialog.svelte";
+import EntryValues from "$lib/ui/EntryValues.svelte";
 
 let controller = $state<LogController | undefined>(undefined);
+
+/** Rows and tiles render before the controller publishes its Attachment map. */
+const emptyAttachments: Map<string, Attachment> = new Map();
 
 function mustLog() {
   const log = controller?.log;
@@ -68,26 +69,8 @@ function onGroupingChange(event: Event) {
   controller.groupingOverride = value === controller.log.history.grouping ? undefined : value;
 }
 
-let confirmingDelete = $state<string | undefined>(undefined);
 let confirmingSummaryDelete = $state<string | undefined>(undefined);
 let actionError = $state("");
-/** Item ids whose long text is open; a grouped item keeps its text behind one note icon. */
-let openText = $state<string[]>([]);
-
-function toggleText(id: string) {
-  openText = openText.includes(id) ? openText.filter((entry) => entry !== id) : [...openText, id];
-}
-
-async function deleteEntry(entryId: string) {
-  if (!controller) return;
-  actionError = "";
-  try {
-    await controller.deleteEntry(entryId);
-    confirmingDelete = undefined;
-  } catch (cause) {
-    actionError = cause instanceof Error ? cause.message : "Could not delete this entry. Try again.";
-  }
-}
 
 async function deleteSummary(summaryId: string) {
   if (!controller) return;
@@ -127,13 +110,20 @@ function closeSummaryForm() {
   summaryFormGroup = undefined;
 }
 
-/** Entry dialog state: open flag plus the Entry being edited, if any. */
+/** Entry dialog state: open flag for creating an Entry from the history header. */
 let entryDialogOpen = $state(false);
-let editingEntryId = $state<string | undefined>(undefined);
 
-function openEntryDialog(entry?: Entry) {
-  editingEntryId = entry?.id;
+/** Details dialog state: the Entry being read, if any. */
+let detailsOpen = $state(false);
+let detailsEntryId = $state<string | undefined>(undefined);
+
+function openEntryDialog() {
   entryDialogOpen = true;
+}
+
+function openEntryDetails(entry: Entry) {
+  detailsEntryId = entry.id;
+  detailsOpen = true;
 }
 
 async function saveSummary() {
@@ -160,11 +150,6 @@ async function saveSummary() {
   }
 }
 
-function optionLabel(field: FieldDef, optionId: string): string {
-  if (field.config.kind !== "singleSelect" && field.config.kind !== "multiSelect") return optionId;
-  return field.config.options.find((option) => option.id === optionId)?.label ?? optionId;
-}
-
 /** Time-based label of an Entry, when the Log has a time-label field. */
 function entryTimeLabel(entry: Entry): string | undefined {
   const timeZone = controller?.log?.timeZone;
@@ -186,15 +171,7 @@ const dayGrouped = $derived(effectiveGrouping === "day");
 /** Every grouping keeps a card per Entry; only "No grouping" lists one chronological list. */
 const grouped = $derived(effectiveGrouping !== "none");
 const fields = $derived(controller?.fields ?? []);
-
-/** Free text is the only value a grouped item collapses; images and choices stay visible. */
-function isTextValue(value: EntryValue | undefined): boolean {
-  return value?.kind === "shortText" || value?.kind === "multilineText";
-}
-
-function hasTextField(entry: Entry): boolean {
-  return fields.some((field) => isTextValue(entry.values[field.id]));
-}
+const attachmentsById = $derived(controller?.attachmentsById ?? emptyAttachments);
 
 /** Every image attachment id of one Entry, in field order. */
 function entryImageIds(entry: Entry): string[] {
@@ -251,30 +228,6 @@ function entryInstantLabel(instant: string): string {
   return formatInstant(timeZone, instant);
 }
 
-function renderValue(field: FieldDef | undefined, value: EntryValue | undefined): string {
-  if (!value) return "";
-  switch (value.kind) {
-    case "shortText":
-    case "multilineText":
-      return value.text;
-    case "number":
-      return `${value.amount}${field ? ` ${unitLabel(field, value.unitId) ?? ""}` : ""}`.trim();
-    case "boolean":
-      return value.value ? "Yes" : "No";
-    case "singleSelect":
-      return field ? optionLabel(field, value.optionId) : value.optionId;
-    case "multiSelect":
-      return value.optionIds.map((id) => (field ? optionLabel(field, id) : id)).join(", ");
-    case "date":
-      return value.date;
-    case "time":
-      return value.time;
-    case "dateTime":
-      return value.instant;
-    case "image":
-      return "";
-  }
-}
 </script>
 
 <svelte:head><title>{controller?.log?.name ?? "Log"} | Logger</title></svelte:head>
@@ -349,22 +302,6 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
       {/snippet}
 
 
-      {#snippet notesToggle(id: string, disabled = false)}
-        {@const textOpen = openText.includes(id)}
-        <Button
-          variant="ghost"
-          size="icon"
-          type="button"
-          {disabled}
-          aria-label={textOpen ? "Hide notes" : "Show notes"}
-          title={textOpen ? "Hide notes" : "Show notes"}
-          aria-expanded={textOpen}
-          onclick={() => toggleText(id)}
-        >
-          <MessageSquare class="size-4" aria-hidden="true" />
-        </Button>
-      {/snippet}
-
       {#snippet entryTime(entry: Entry)}
         {@const label = entryTimeLabel(entry)}
         <span class="flex flex-wrap items-center gap-2">
@@ -373,83 +310,26 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
         </span>
       {/snippet}
 
-      {#snippet entryActions(entry: Entry, compact: boolean, withNotes: boolean)}
-        <div class="flex flex-wrap items-center gap-1">
-          {#if withNotes && compact && hasTextField(entry)}
-            {@render notesToggle(entry.id)}
-          {/if}
-          {#if confirmingDelete === entry.id}
-            <span class="mr-1 text-xs">Delete this entry?</span>
-            <Button variant="danger" size="icon" type="button" aria-label="Confirm Delete" title="Confirm Delete" onclick={() => void deleteEntry(entry.id)}>
-              <Check class="size-4" aria-hidden="true" />
-            </Button>
-            <Button variant="ghost" size="icon" type="button" aria-label="Cancel" title="Cancel" onclick={() => { confirmingDelete = undefined; }}>
-              <X class="size-4" aria-hidden="true" />
-            </Button>
-          {:else}
-            <Button variant="ghost" size="icon" type="button" aria-label="Edit" title="Edit" onclick={() => openEntryDialog(entry)}>
-              <Pencil class="size-4" aria-hidden="true" />
-            </Button>
-            <Button variant="ghost" size="icon" class="text-destructive" type="button" aria-label="Delete" title="Delete" onclick={() => { confirmingDelete = entry.id; confirmingSummaryDelete = undefined; }}>
-              <Trash2 class="size-4" aria-hidden="true" />
-            </Button>
-          {/if}
-        </div>
+      {#snippet entryHeader(entry: Entry)}
+        <div class="text-muted-foreground">{@render entryTime(entry)}</div>
       {/snippet}
 
-      {#snippet entryHeader(entry: Entry, compact: boolean, withNotes: boolean)}
-        <div class="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
-          {@render entryTime(entry)}
-          {@render entryActions(entry, compact, withNotes)}
-        </div>
+      {#snippet entryBody(entry: Entry)}
+        <button
+          type="button"
+          class="flex w-full flex-col gap-4 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onclick={() => openEntryDetails(entry)}
+        >
+          {@render entryHeader(entry)}
+          <EntryValues {entry} {fields} attachments={attachmentsById} {readAttachment} />
+        </button>
       {/snippet}
 
-      {#snippet entryValues(entry: Entry, compact: boolean, withImages: boolean)}
-        <dl class="flex flex-col gap-4">
-          {#each fields as field (field.id)}
-            {@const value = entry.values[field.id]}
-            {#if value !== undefined && (withImages || value.kind !== "image") && (!compact || !isTextValue(value) || openText.includes(entry.id))}
-              <div>
-                <dt class="text-xs font-medium text-muted-foreground">{field.label}{field.archived ? " (archived)" : ""}</dt>
-                <dd class="mt-1">
-                  {#if value.kind === "image"}
-                    <ul class="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
-                      {#each value.attachmentIds as attachmentId (attachmentId)}
-                        {@const attachment = controller?.attachmentsById.get(attachmentId)}
-                        {#if attachment}
-                          <li>
-                            <AttachmentImage {attachment} {readAttachment} layout="grid" />
-                            {#if attachment.caption}<p class="mt-1 truncate text-xs text-muted-foreground">{attachment.caption}</p>{/if}
-                          </li>
-                        {/if}
-                      {/each}
-                    </ul>
-                  {:else}
-                    <p class="whitespace-pre-wrap break-words text-sm leading-6">{renderValue(field, value)}</p>
-                  {/if}
-                </dd>
-              </div>
-            {/if}
-          {/each}
-        </dl>
-      {/snippet}
-
-      {#snippet entryBody(entry: Entry, compact: boolean)}
-        <div class="flex flex-col gap-4">
-          {@render entryHeader(entry, compact, true)}
-          {@render entryValues(entry, compact, true)}
-        </div>
-      {/snippet}
-
-      {#snippet summaryBody(summary: Summary, compact: boolean)}
-        {@const textOpen = openText.includes(summary.id)}
+      {#snippet summaryBody(summary: Summary)}
         <div class="flex flex-col gap-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="text-xs font-medium text-muted-foreground">Summary · {formatInstant(log.timeZone, summary.occurredAt)}</p>
             <div class="flex flex-wrap items-center gap-1">
-              {#if compact}
-                {@render notesToggle(summary.id, showSummaryForm)}
-              {/if}
               {#if confirmingSummaryDelete === summary.id}
                 <span class="mr-1 text-xs text-muted-foreground">Delete this summary?</span>
                 <Button variant="danger" size="icon" type="button" disabled={showSummaryForm} aria-label="Confirm Delete" title="Confirm Delete" onclick={() => void deleteSummary(summary.id)}>
@@ -462,7 +342,7 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
                 <Button variant="ghost" size="icon" type="button" disabled={showSummaryForm} aria-label="Edit Summary" title="Edit Summary" onclick={() => openSummaryForm(undefined, summary)}>
                   <Pencil class="size-4" aria-hidden="true" />
                 </Button>
-                <Button variant="ghost" size="icon" class="text-destructive" type="button" disabled={showSummaryForm} aria-label="Delete" title="Delete" onclick={() => { confirmingSummaryDelete = summary.id; confirmingDelete = undefined; }}>
+                <Button variant="ghost" size="icon" class="text-destructive" type="button" disabled={showSummaryForm} aria-label="Delete" title="Delete" onclick={() => { confirmingSummaryDelete = summary.id; }}>
                   <Trash2 class="size-4" aria-hidden="true" />
                 </Button>
               {/if}
@@ -470,29 +350,39 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
           </div>
           {#if showSummaryForm && editingSummary?.id === summary.id}
             {@render summaryForm()}
-          {:else if !compact || textOpen}
+          {:else}
             <p class="whitespace-pre-wrap break-words text-sm leading-6">{summary.text}</p>
           {/if}
         </div>
       {/snippet}
 
-      {#snippet imageTiles(tiles: ImageTile[], compact: boolean)}
+      {#snippet imageTiles(tiles: ImageTile[])}
         {#if tiles.length > 0}
           <ul class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
             {#each tiles as tile (tile.attachment.id)}
-              <li class="group/tile relative flex flex-col gap-2">
-                <AttachmentImage attachment={tile.attachment} {readAttachment} layout="grid" />
-                <div
-                  class="absolute inset-x-0 bottom-0 flex flex-wrap items-center justify-between gap-1 rounded-b border-t border-border/60 bg-background/80 p-1 text-muted-foreground backdrop-blur-sm"
+              {@const label = entryTimeLabel(tile.entry)}
+              <li class="flex flex-col gap-2">
+                <button
+                  type="button"
+                  class="flex flex-col gap-1 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onclick={() => openEntryDetails(tile.entry)}
                 >
-                  {@render entryTime(tile.entry)}
-                  {@render entryActions(tile.entry, compact, tile.last)}
-                </div>
-                {#if tile.attachment.caption}
-                  <p class="truncate text-xs text-muted-foreground">{tile.attachment.caption}</p>
-                {/if}
+                  <AttachmentImage attachment={tile.attachment} {readAttachment} layout="grid" />
+                  <span class="text-xs font-medium text-foreground">{entryInstantLabel(tile.entry.occurredAt)}</span>
+                  {#if label}<span class="text-xs text-muted-foreground">{label}</span>{/if}
+                  {#if tile.attachment.caption}
+                    <span class="break-words text-xs text-muted-foreground">{tile.attachment.caption}</span>
+                  {/if}
+                </button>
                 {#if tile.last}
-                  {@render entryValues(tile.entry, compact, false)}
+                  <!-- The tile itself is the image, so the values below it list the rest. -->
+                  <EntryValues
+                    entry={tile.entry}
+                    {fields}
+                    attachments={attachmentsById}
+                    {readAttachment}
+                    withImages={false}
+                  />
                 {/if}
               </li>
             {/each}
@@ -522,7 +412,7 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
         {/if}
       {/snippet}
 
-      {#snippet historyGroup(group: HistoryGroup, compact: boolean)}
+      {#snippet historyGroup(group: HistoryGroup)}
         {@const tiles = grouped ? groupTiles(group) : []}
         {#if dayGrouped}
           <Card title={group.label}>
@@ -530,10 +420,10 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
               {@render summaryGroupButton(group)}
             {/snippet}
             {@render newSummaryCard(group)}
-            {@render imageTiles(tiles, compact)}
+            {@render imageTiles(tiles)}
             <div class="flex flex-col">
               {#each group.items as item (item.id)}
-                {@render historyItem(item, compact)}
+                {@render historyItem(item)}
               {/each}
             </div>
           </Card>
@@ -544,34 +434,34 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
               {@render summaryGroupButton(group)}
             </div>
             {@render newSummaryCard(group)}
-            {@render imageTiles(tiles, compact)}
+            {@render imageTiles(tiles)}
             <div class="flex flex-col gap-3">
               {#each group.items as item (item.id)}
-                {@render historyItem(item, compact)}
+                {@render historyItem(item)}
               {/each}
             </div>
           </section>
         {/if}
       {/snippet}
 
-      {#snippet historyItem(item: HistoryItem, compact: boolean)}
+      {#snippet historyItem(item: HistoryItem)}
         {#if item.kind === "entry"}
           {@const entry = controller?.entriesById.get(item.id)}
           <!-- Every grouping puts the images of its group in one grid, so an Entry with images is not a row. -->
           {#if entry && (!grouped || entryImageIds(entry).length === 0)}
             {#if dayGrouped}
-              <article class="border-t border-border pt-4 first:border-t-0 first:pt-0">{@render entryBody(entry, compact)}</article>
+              <article class="border-t border-border pt-4 first:border-t-0 first:pt-0">{@render entryBody(entry)}</article>
             {:else}
-              <Card>{@render entryBody(entry, compact)}</Card>
+              <Card>{@render entryBody(entry)}</Card>
             {/if}
           {/if}
         {:else}
           {@const summary = controller?.summariesById.get(item.id)}
           {#if summary}
             {#if dayGrouped}
-              <article class="border-t border-border pt-4 first:border-t-0 first:pt-0">{@render summaryBody(summary, compact)}</article>
+              <article class="border-t border-border pt-4 first:border-t-0 first:pt-0">{@render summaryBody(summary)}</article>
             {:else}
-              <Card>{@render summaryBody(summary, compact)}</Card>
+              <Card>{@render summaryBody(summary)}</Card>
             {/if}
           {/if}
         {/if}
@@ -592,17 +482,17 @@ function renderValue(field: FieldDef | undefined, value: EntryValue | undefined)
       {:else}
         <div class="flex flex-col gap-6">
           {#each controller.groups as group (group.key)}
-            {@const compact = grouped && group.items.length > 1}
-            {@render historyGroup(group, compact)}
+            {@render historyGroup(group)}
           {/each}
         </div>
       {/if}
 
       {#if controller}
-        <EntryDialog
-          bind:open={entryDialogOpen}
+        <EntryDialog bind:open={entryDialogOpen} {controller} entry={null} />
+        <EntryDetailsDialog
+          bind:open={detailsOpen}
           {controller}
-          entry={editingEntryId ? (controller.entriesById.get(editingEntryId) ?? null) : null}
+          entry={detailsEntryId ? (controller.entriesById.get(detailsEntryId) ?? null) : null}
         />
       {/if}
     {:else}
