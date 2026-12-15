@@ -33,6 +33,7 @@ use storage_service::database_runtime::DatabaseRuntime;
 use storage_service::scoped_file_system::ScopedFileSystemRuntime;
 
 use crate::router::{
+    resource_access::resolve_resource_access,
     state::RouterState,
     storage_authorization::{
         StorageAuthorization, StorageAuthorizationError, authorize_storage_token,
@@ -558,14 +559,24 @@ pub async fn get_database_by_creation_key(
                 StatusCode::SERVICE_UNAVAILABLE
             }
         })?;
-    let (current, can_read, _) = namespace(
-        resource_authorization(&state, &headers, Some(false)).await?,
-        "storage:databases",
-    )?;
+    let auth = resource_authorization(&state, &headers, Some(false)).await?;
+    let (current, can_read, _) = namespace(auth.clone(), "storage:databases")?;
     if current != scope || !can_read {
         return Err(StatusCode::FORBIDDEN);
     }
-    resource.map(Json).ok_or(StatusCode::NOT_FOUND)
+    let resource = resource.ok_or(StatusCode::NOT_FOUND)?;
+    let access = resolve_resource_access(
+        state.databases.as_deref(),
+        None,
+        &auth,
+        ResourceKind::Sql,
+        resource.id,
+    )
+    .await?;
+    if access.member_role.is_some() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(resource))
 }
 
 #[utoipa::path(
@@ -588,26 +599,32 @@ pub async fn get_database(
     Path(id): Path<String>,
 ) -> Result<Json<DatabaseDetailResponse>, StatusCode> {
     let database_id = DatabaseId::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let (scope, can_read, _) = namespace(
-        authorization(&state, &headers, "storage:databases").await?,
-        "storage:databases",
-    )?;
-    if !can_read {
+    let auth = authorization(&state, &headers, "storage:databases").await?;
+    if !namespace(auth.clone(), "storage:databases")?.1 {
         return Err(StatusCode::FORBIDDEN);
     }
-    let resource = state
-        .databases
-        .as_ref()
+    let databases = state.databases.as_deref();
+    let access =
+        resolve_resource_access(databases, None, &auth, ResourceKind::Sql, database_id).await?;
+    let resource = databases
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .get(&scope, database_id)
+        .get(&access.owner, database_id)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    authorize_response(&state, &headers, &scope, "storage:databases", false).await?;
+    let current = authorization(&state, &headers, "storage:databases").await?;
+    if current.subject != auth.subject || current.application_id != auth.application_id {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let current =
+        resolve_resource_access(databases, None, &current, ResourceKind::Sql, database_id).await?;
+    if !current.can_read || current.owner != access.owner {
+        return Err(StatusCode::FORBIDDEN);
+    }
     resource
         .map(|resource| {
             Json(DatabaseDetailResponse {
                 id: resource.id,
                 name: resource.name,
-                application_id: scope.application_id.to_string(),
+                application_id: access.owner.application_id.to_string(),
             })
         })
         .ok_or(StatusCode::NOT_FOUND)
@@ -633,19 +650,24 @@ pub async fn delete_database(
     Path(id): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
     let database_id = DatabaseId::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let (scope, _, can_write) = namespace(
-        authorization(&state, &headers, "storage:databases").await?,
-        "storage:databases",
-    )?;
+    let auth = authorization(&state, &headers, "storage:databases").await?;
+    let (scope, _, can_write) = namespace(auth.clone(), "storage:databases")?;
     if !can_write {
         return Err(StatusCode::FORBIDDEN);
     }
-    state
-        .databases
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .delete(&scope, database_id)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let databases = state.databases.as_deref();
+    match resolve_resource_access(databases, None, &auth, ResourceKind::Sql, database_id).await {
+        Ok(access) if access.member_role.is_none() => {
+            databases
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+                .delete(&access.owner, database_id)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        }
+        Ok(_) => return Err(StatusCode::FORBIDDEN),
+        // DELETE has always been a no-op for missing or foreign identities.
+        Err(StatusCode::NOT_FOUND) => {}
+        Err(error) => return Err(error),
+    }
     authorize_response(&state, &headers, &scope, "storage:databases", true).await?;
     Ok(StatusCode::NO_CONTENT)
 }

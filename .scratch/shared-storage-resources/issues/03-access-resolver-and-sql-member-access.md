@@ -6,11 +6,15 @@ Status: ready-for-agent
 
 **Blocked by:** 01 (Storage catalog gains the grant store and the Resource identity index)
 
-- [ ] A single resolver in the Storage router returns the owner scope and effective role for a caller, kind, and Resource ID, or denial; every SQL route uses it.
-- [ ] A read-write member reads and writes the owner's SQL Resource by ID with its own token.
-- [ ] A read-only member reads and is denied on every write action.
-- [ ] A non-member is denied exactly like a wrong namespace, with no existence leak.
-- [ ] Creation and creation-key derivation still derive from the caller's own namespace; a member cannot create or create-key a Resource in another namespace.
-- [ ] Only the owner can delete a Resource; a member delete is denied.
-- [ ] The physical open path, copy path, and local-copy fences stay owner-scoped; a member opens the owner's copy and creates no second copy.
-- [ ] Router tests with fabricated token fixtures cover member read, member write, read-only clamping, non-member denial, and owner-only deletion.
+- [x] A single resolver in the Storage router returns the owner scope and effective role for a caller, kind, and Resource ID, or denial; every SQL route uses it.
+- [x] A read-write member reads and writes the owner's SQL Resource by ID with its own token.
+- [x] A read-only member reads and is denied on every write action.
+- [x] A non-member is denied exactly like a wrong namespace, with no existence leak.
+- [x] Creation and creation-key derivation still derive from the caller's own namespace; a member cannot create or create-key a Resource in another namespace.
+- [x] Only the owner can delete a Resource; a member delete is denied.
+- [x] The physical open path, copy path, and local-copy fences stay owner-scoped; a member opens the owner's copy and creates no second copy.
+- [x] Router tests with fabricated token fixtures cover member read, member write, read-only clamping, non-member denial, and owner-only deletion.
+
+## Comments
+
+Implemented for SQL HTTP access by Resource ID. Creation, creation-key lookup, and listing remain caller-scoped. Shared listings and WebSocket/KV/filesystem adoption are separate tickets. No wire or persisted-data change.

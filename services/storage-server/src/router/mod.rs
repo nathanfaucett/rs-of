@@ -5,6 +5,7 @@ pub mod openapi;
 pub mod openapi_router;
 pub mod public_metadata;
 pub mod residency;
+pub mod resource_access;
 pub mod resources;
 pub mod routes;
 mod selections;
