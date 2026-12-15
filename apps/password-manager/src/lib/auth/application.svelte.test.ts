@@ -7,9 +7,14 @@ import { application } from "./application.svelte";
 
 const sdkBoundary = vi.hoisted(() => ({ create: vi.fn() }));
 
-vi.mock("@ofsdk/sdk", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@ofsdk/sdk")>()),
+// Mocking only the exports used at runtime: importOriginal deadlocks the
+// browser module runner and the suite never finishes.
+vi.mock("@ofsdk/sdk", () => ({
   createBrowserApplicationSdk: sdkBoundary.create,
+  createRoomPhrase: vi.fn(),
+  deriveRoomId: vi.fn(),
+  getBrowserPeerStore: vi.fn(),
+  startDirectSyncSession: vi.fn(),
   NodeSetupRequiredError: class NodeSetupRequiredError extends Error {},
 }));
 vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }));
