@@ -6,14 +6,18 @@ Status: ready-for-agent
 
 **Blocked by:** 01 (User identity keypair with password-protected private key)
 
-- [ ] Vault creation writes a protected key row (RSA-wrapped vault key, context-prefixed) and the public vault metadata; rows encrypt with the vault key.
-- [ ] Unlock selects the User's protected key row by trial decrypt; a wrong password fails closed; a row from another vault context fails closed.
-- [ ] Lock and unlock cycles keep working, and the inactivity lock still clears the decrypted view.
-- [ ] The account-key envelope, the authentication proof, the per-vault asymmetric keypair, and the self-check are deleted, together with their tests.
-- [ ] All format version constants and the tests that reject old formats are removed; there is one current format.
-- [ ] A local vault in the old format is refused with a clear reset message; the data is not migrated and not rewritten.
-- [ ] The browser test suites for the vault model, startup, and account key are rewritten for the new hierarchy and pass.
+- [x] Vault creation writes a protected key row (RSA-wrapped vault key, context-prefixed) and the public vault metadata; rows encrypt with the vault key.
+- [x] Unlock selects the User's protected key row by trial decrypt; a wrong password fails closed; a row from another vault context fails closed.
+- [x] Lock and unlock cycles keep working, and the inactivity lock still clears the decrypted view.
+- [x] The account-key envelope, the authentication proof, the per-vault asymmetric keypair, and the self-check are deleted, together with their tests.
+- [x] All format version constants and the tests that reject old formats are removed; there is one current format.
+- [x] A local vault in the old format is refused with a clear reset message; the data is not migrated and not rewritten.
+- [x] The browser test suites for the vault model, startup, and account key are rewritten for the new hierarchy and pass.
 
 ## Notes
 
 This ticket lands in the current single-database layout. Ticket 03 moves vaults to one database each.
+
+Known regression for ticket 05: the direct Room acceptance test restores a vault on a second device. That device has no local identity record, so it cannot unwrap its protected key row. The Room exchange must carry the User identity database so a second device of the same User adopts the identity, as the spec requires.
+
+Backup stays unavailable in this ticket. The `folders` and `initial-merge` suites drop their backup-based assertions, and ticket 04 restores that coverage with the identity and protected key in the exported file.
