@@ -134,6 +134,7 @@ message QueryExprValue {
     QueryColumn column = 1;
     Value       value  = 2;
     string excluded_column = 3;
+    QuerySelect scalar_subquery = 4;
   }
 }
 

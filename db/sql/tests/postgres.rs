@@ -34,6 +34,29 @@ async fn translates_owner_schema_and_bound_values() {
 }
 
 #[tokio::test]
+async fn translates_max_and_scalar_subqueries() {
+    let statements = SqlTranslator
+        .translate(
+            "SELECT category, MAX(score) FROM metrics GROUP BY category; \
+             SELECT id FROM metrics WHERE score = \
+                (SELECT MAX(score) FROM metrics WHERE category = 'a')",
+        )
+        .await
+        .expect("parse aggregate queries");
+    let grouped = PostgresStatement::translate(&statements[0]).expect("compile grouped MAX");
+    assert_eq!(
+        grouped.sql,
+        "SELECT \"category\", MAX(\"score\") FROM \"metrics\" GROUP BY \"category\""
+    );
+    let scalar = PostgresStatement::translate(&statements[1]).expect("compile scalar MAX");
+    assert_eq!(
+        scalar.sql,
+        "SELECT \"id\" FROM \"metrics\" WHERE (\"score\" = (SELECT MAX(\"score\") FROM \"metrics\" WHERE (\"category\" = $1)))"
+    );
+    assert_eq!(scalar.params, vec![Value::from("a")]);
+}
+
+#[tokio::test]
 #[ignore = "requires OF_TEST_POSTGRES_URL for a disposable PostgreSQL database"]
 #[allow(
     clippy::too_many_lines,

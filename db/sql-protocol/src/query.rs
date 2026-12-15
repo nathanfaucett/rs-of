@@ -45,6 +45,9 @@ pub fn query_expr_value_to_proto(value: QueryExprValue) -> ProtoQueryExprValue {
         }
         QueryExprValue::ExcludedColumn(column) => query_expr_value::Kind::ExcludedColumn(column),
         QueryExprValue::Value(value) => query_expr_value::Kind::Value(value_to_proto(value)),
+        QueryExprValue::ScalarSubquery(select) => {
+            query_expr_value::Kind::ScalarSubquery(Box::new(query_select_to_proto(*select)))
+        }
     };
     ProtoQueryExprValue { kind: Some(kind) }
 }
@@ -68,6 +71,9 @@ pub fn query_expr_value_from_proto(
             Ok(QueryExprValue::ExcludedColumn(column))
         }
         query_expr_value::Kind::Value(value) => value_from_proto(value).map(QueryExprValue::Value),
+        query_expr_value::Kind::ScalarSubquery(select) => Ok(QueryExprValue::ScalarSubquery(
+            Box::new(query_select_from_proto(*select)?),
+        )),
     }
 }
 
@@ -75,7 +81,7 @@ pub fn query_expr_to_proto(expr: QueryExpr) -> ProtoQueryExpr {
     use QueryExpr as Q;
     use query_expr::Kind as K;
     let kind = match expr {
-        Q::Value(value) => K::Value(query_expr_value_to_proto(value)),
+        Q::Value(value) => K::Value(Box::new(query_expr_value_to_proto(value))),
         Q::Not(value) => K::Not(Box::new(query_expr_to_proto(*value))),
         Q::Exists(value) => K::Exists(Box::new(query_expr_to_proto(*value))),
         Q::IsNull(value) => K::IsNull(Box::new(query_expr_to_proto(*value))),
@@ -134,7 +140,7 @@ pub fn query_expr_from_proto(expr: ProtoQueryExpr) -> Result<QueryExpr, QuerySer
     use query_expr::Kind as K;
     let kind = expr.kind.ok_or_else(|| invalid("QueryExpr kind"))?;
     match kind {
-        K::Value(value) => Ok(QueryExpr::Value(query_expr_value_from_proto(value)?)),
+        K::Value(value) => Ok(QueryExpr::Value(query_expr_value_from_proto(*value)?)),
         K::Not(value) => unary_from_proto(*value, UnaryOperator::Not),
         K::Exists(value) => unary_from_proto(*value, UnaryOperator::Exists),
         K::IsNull(value) => unary_from_proto(*value, UnaryOperator::IsNull),

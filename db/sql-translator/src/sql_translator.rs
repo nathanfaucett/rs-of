@@ -377,12 +377,12 @@ fn translate_query(
     let (projection, aggregates) = if !group_by.is_empty() {
         if distinct || group_by.len() != 1 || select.projection.len() != 2 {
             return Err(TranslateError::custom(
-                "Grouped SELECT supports one group column and one COUNT",
+                "Grouped SELECT supports one group column and one aggregate",
             ));
         }
         let SelectItem::UnnamedExpr(Expr::Function(function)) = &select.projection[1] else {
             return Err(TranslateError::custom(
-                "Grouped SELECT requires COUNT as its final projection",
+                "Grouped SELECT requires COUNT or MAX as its final projection",
             ));
         };
         let group_projection = translate_projection(&aliases, &select.projection[..1])?;
@@ -391,10 +391,13 @@ fn translate_query(
                 "Grouped SELECT must project its group column first",
             ));
         }
-        (group_projection, vec![translate_count(function)?])
+        (
+            group_projection,
+            vec![translate_aggregate(&aliases, function)?],
+        )
     } else if let [SelectItem::UnnamedExpr(Expr::Function(function))] = select.projection.as_slice()
     {
-        (vec![], vec![translate_count(function)?])
+        (vec![], vec![translate_aggregate(&aliases, function)?])
     } else {
         let mut projection = Vec::with_capacity(select.projection.len());
         for item in &select.projection {
@@ -527,7 +530,9 @@ fn translate_having_count(expr: Expr) -> TranslateResult<QueryHavingCount> {
     let Expr::Function(function) = *left else {
         return Err(TranslateError::custom("HAVING requires COUNT(*)"));
     };
-    if translate_count(&function)? != QueryAggregate::Count(QueryCountTarget::AllRows) {
+    if translate_aggregate(&BTreeMap::new(), &function)?
+        != QueryAggregate::Count(QueryCountTarget::AllRows)
+    {
         return Err(TranslateError::custom("HAVING requires COUNT(*)"));
     }
     let Expr::Value(ast::ValueWithSpan {
@@ -543,36 +548,59 @@ fn translate_having_count(expr: Expr) -> TranslateResult<QueryHavingCount> {
     Ok(QueryHavingCount { operator, value })
 }
 
-fn translate_count(function: &ast::Function) -> TranslateResult<QueryAggregate> {
-    if !function.name.to_string().eq_ignore_ascii_case("count")
+fn translate_aggregate(
+    aliases: &BTreeMap<String, String>,
+    function: &ast::Function,
+) -> TranslateResult<QueryAggregate> {
+    let name = function.name.to_string();
+    let is_count = name.eq_ignore_ascii_case("count");
+    if (!is_count && !name.eq_ignore_ascii_case("max"))
         || function.filter.is_some()
         || function.over.is_some()
     {
         return Err(TranslateError::custom(
-            "Only COUNT aggregates are supported",
+            "Only COUNT and MAX aggregates are supported",
         ));
     }
     let ast::FunctionArguments::List(arguments) = &function.args else {
-        return Err(TranslateError::custom("COUNT requires an argument"));
+        return Err(TranslateError::custom("Aggregate requires an argument"));
     };
     if arguments.duplicate_treatment.is_some() || !arguments.clauses.is_empty() {
-        return Err(TranslateError::custom("COUNT modifiers are not supported"));
+        return Err(TranslateError::custom(
+            "Aggregate modifiers are not supported",
+        ));
+    }
+    if is_count {
+        return match arguments.args.as_slice() {
+            [ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Wildcard)] => {
+                Ok(QueryAggregate::Count(QueryCountTarget::AllRows))
+            }
+            [ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(Expr::Identifier(column)))] => {
+                Ok(QueryAggregate::Count(QueryCountTarget::Single(
+                    column.value.clone(),
+                )))
+            }
+            [
+                ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(Expr::CompoundIdentifier(
+                    parts,
+                ))),
+            ] if parts.len() == 2 => Ok(QueryAggregate::Count(QueryCountTarget::Single(
+                parts[1].value.clone(),
+            ))),
+            _ => Err(TranslateError::custom(
+                "COUNT supports * or one column identifier",
+            )),
+        };
     }
     match arguments.args.as_slice() {
-        [ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Wildcard)] => {
-            Ok(QueryAggregate::Count(QueryCountTarget::AllRows))
-        }
-        [ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(Expr::Identifier(column)))] => Ok(
-            QueryAggregate::Count(QueryCountTarget::Single(column.value.clone())),
-        ),
         [
-            ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(Expr::CompoundIdentifier(parts))),
-        ] if parts.len() == 2 => Ok(QueryAggregate::Count(QueryCountTarget::Single(
-            parts[1].value.clone(),
-        ))),
-        _ => Err(TranslateError::custom(
-            "COUNT supports * or one column identifier",
-        )),
+            ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(
+                expr @ (Expr::Identifier(_) | Expr::CompoundIdentifier(_)),
+            )),
+        ] => Ok(QueryAggregate::Max(translate_projection_expr(
+            aliases, expr,
+        )?)),
+        _ => Err(TranslateError::custom("MAX supports one column identifier")),
     }
 }
 
@@ -781,6 +809,24 @@ fn translate_expr(
                 .collect::<TranslateResult<Vec<_>>>()?,
             negated,
         }),
+        Expr::Subquery(subquery) => {
+            let Statement::Query(Query::Select(subquery)) = translate_query(*subquery, bindings)?
+            else {
+                return Err(TranslateError::custom(
+                    "Scalar subqueries require a plain SELECT",
+                ));
+            };
+            if subquery.projection.len() + subquery.aggregates.len() != 1
+                || matches!(subquery.projection.as_slice(), [QueryColumn { column, .. }] if column == "*")
+            {
+                return Err(TranslateError::custom(
+                    "Scalar subqueries require one column",
+                ));
+            }
+            Ok(QueryExpr::Value(QueryExprValue::ScalarSubquery(Box::new(
+                subquery,
+            ))))
+        }
         Expr::InSubquery {
             expr,
             subquery,
@@ -1727,6 +1773,52 @@ mod tests {
                 .await
                 .is_err()
         }));
+    }
+
+    #[test]
+    fn translates_max_and_scalar_subqueries() {
+        let statements = translate("SELECT category, MAX(score) FROM metrics GROUP BY category");
+        let Statement::Query(Query::Select(select)) = &statements[0] else {
+            panic!("expected grouped SELECT");
+        };
+        assert_eq!(
+            select.aggregates,
+            vec![QueryAggregate::Max(QueryColumn::new(
+                String::new(),
+                "score".into(),
+            ))]
+        );
+
+        let statements = translate(
+            "SELECT id FROM metrics WHERE score = (SELECT MAX(score) FROM metrics WHERE category = 'a')",
+        );
+        let Statement::Query(Query::Select(select)) = &statements[0] else {
+            panic!("expected scalar SELECT");
+        };
+        let Some(QueryExpr::Equals(_, right)) = &select.predicate else {
+            panic!("expected scalar equality");
+        };
+        let QueryExpr::Value(QueryExprValue::ScalarSubquery(scalar)) = right.as_ref() else {
+            panic!("expected scalar subquery");
+        };
+        assert!(matches!(
+            scalar.aggregates.as_slice(),
+            [QueryAggregate::Max(column)] if column.column == "score"
+        ));
+        assert!(scalar.predicate.is_some());
+
+        for sql in [
+            "SELECT id FROM metrics WHERE id = (SELECT id, score FROM metrics)",
+            "SELECT id FROM metrics WHERE id = (SELECT * FROM metrics)",
+        ] {
+            let error = block_on(async {
+                SqlTranslator
+                    .translate_with_params(sql, None)
+                    .await
+                    .expect_err("invalid scalar projection")
+            });
+            assert!(error.to_string().contains("require one column"));
+        }
     }
 
     #[test]

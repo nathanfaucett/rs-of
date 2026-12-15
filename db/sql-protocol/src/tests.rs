@@ -183,6 +183,7 @@ fn query_expression_values_round_trip_all_variants() {
         }),
         QueryExprValue::ExcludedColumn("id".into()),
         QueryExprValue::Value(value::Value::Integer(7)),
+        QueryExprValue::ScalarSubquery(Box::default()),
     ] {
         let encoded = query_expr_value_to_proto(value.clone());
         let decoded = query_expr_value_from_proto(encoded)
@@ -198,6 +199,9 @@ fn query_expression_values_round_trip_all_variants() {
                 QueryExprValue::Value(value::Value::Integer(expected)),
                 QueryExprValue::Value(value::Value::Integer(actual)),
             ) => {
+                assert_eq!(expected, actual);
+            }
+            (QueryExprValue::ScalarSubquery(expected), QueryExprValue::ScalarSubquery(actual)) => {
                 assert_eq!(expected, actual);
             }
             _ => panic!("query expression value variant changed"),

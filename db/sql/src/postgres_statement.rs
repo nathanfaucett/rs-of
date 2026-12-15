@@ -47,6 +47,7 @@ impl PostgresStatement {
             QueryExprValue::Value(value) => self.bind(value),
             QueryExprValue::Column(column) => Ok(column_sql(column)),
             QueryExprValue::ExcludedColumn(column) => Ok(format!("excluded.{}", ident(column))),
+            QueryExprValue::ScalarSubquery(select) => Ok(format!("({})", self.select(select)?)),
         }
     }
 

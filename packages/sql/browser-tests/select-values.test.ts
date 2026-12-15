@@ -149,6 +149,62 @@ for (const handle of ["Client", "Transaction"]) {
         alias: [{ type: "text", value: "lower!" }],
       });
     });
+    test("execute supports grouped MAX and scalar subqueries", async ({ page }) => {
+      const result = await page.evaluate(async (handle) => {
+        const db = await window.sql.Database.open(`typed-aggregates-${handle}`);
+        const owner = db.client();
+        const client = handle === "Client" ? owner : await owner.transaction();
+        try {
+          await client.executeRaw(
+            "CREATE TABLE metrics (id INTEGER PRIMARY KEY, category TEXT, score INTEGER)"
+          );
+          await client.executeRaw(
+            "INSERT INTO metrics VALUES (1, 'a', 10), (2, 'a', 30), (3, 'b', 20), (4, 'b', NULL), (5, 'c', NULL)"
+          );
+          const values = (row: import("../src/index.js").Row) =>
+            Object.values(row).map((cell) => {
+              if (cell?.type === "integer" || cell?.type === "text") return cell.value;
+              if (cell?.type === "null") return null;
+              throw new Error("unexpected aggregate cell");
+            });
+          const maximum = await client.execute("SELECT MAX(score) FROM metrics", values);
+          const grouped = await client.execute(
+            "SELECT category, MAX(score) FROM metrics GROUP BY category ORDER BY category",
+            values
+          );
+          const scalar = await client.execute(
+            "SELECT id FROM metrics WHERE category = 'b' AND score = (SELECT MAX(score) FROM metrics WHERE category = 'b')",
+            values
+          );
+          const empty = await client.execute(
+            "SELECT id FROM metrics WHERE score = (SELECT MAX(score) FROM metrics WHERE category = 'missing')",
+            values
+          );
+          const multipleRowsRejected = await client
+            .execute("SELECT id FROM metrics WHERE id = (SELECT id FROM metrics)", values)
+            .then(
+              () => false,
+              () => true
+            );
+          return { maximum, grouped, scalar, empty, multipleRowsRejected };
+        } finally {
+          client.close();
+          owner.close();
+          db.close();
+        }
+      }, handle);
+      expect(result).toEqual({
+        maximum: [["30"]],
+        grouped: [
+          ["a", "30"],
+          ["b", "20"],
+          ["c", null],
+        ],
+        scalar: [["3"]],
+        empty: [],
+        multipleRowsRejected: true,
+      });
+    });
   });
 }
 

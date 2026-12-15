@@ -22,11 +22,11 @@ fn value_integer_v1_wire_fixture() {
 #[test]
 fn query_expr_value_v1_wire_fixture() {
     let expr = QueryExpr {
-        kind: Some(query_expr::Kind::Value(QueryExprValue {
+        kind: Some(query_expr::Kind::Value(Box::new(QueryExprValue {
             kind: Some(query_expr_value::Kind::Value(Value {
                 kind: Some(value::Kind::Integer(42)),
             })),
-        })),
+        }))),
     };
     let fixture = [0x0a, 0x04, 0x12, 0x02, 0x28, 0x2a];
 

@@ -178,6 +178,37 @@ async fn remote_client_executes_typed_queries_over_tcp() {
         .await
         .unwrap_err();
 
+    client
+        .execute_sql(
+            "CREATE TABLE remote_metrics (id INTEGER PRIMARY KEY, category TEXT, score INTEGER); \
+             INSERT INTO remote_metrics VALUES (1, 'a', 10), (2, 'a', 30), (3, 'b', 20)",
+            None,
+        )
+        .await
+        .expect("create remote aggregate fixture");
+    let grouped = client
+        .execute_sql(
+            "SELECT category, MAX(score) FROM remote_metrics GROUP BY category ORDER BY category",
+            None,
+        )
+        .await
+        .expect("execute grouped MAX remotely");
+    assert_eq!(
+        grouped[0].rows,
+        vec![
+            Row::new(vec![Value::from("a"), Value::Integer(30)]),
+            Row::new(vec![Value::from("b"), Value::Integer(20)]),
+        ]
+    );
+    let scalar = client
+        .execute_sql(
+            "SELECT id FROM remote_metrics WHERE score = (SELECT MAX(score) FROM remote_metrics)",
+            None,
+        )
+        .await
+        .expect("execute scalar subquery remotely");
+    assert_eq!(scalar[0].rows, vec![Row::new(vec![Value::Integer(2)])]);
+
     let empty_error = client
         .execute(Vec::new())
         .await

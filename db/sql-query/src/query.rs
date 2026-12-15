@@ -57,6 +57,8 @@ pub enum QueryExprValue {
     Column(QueryColumn),
     ExcludedColumn(String),
     Value(Value),
+    /// An uncorrelated SELECT with one column and at most one row; no rows produce NULL.
+    ScalarSubquery(Box<QuerySelect>),
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

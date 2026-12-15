@@ -1148,6 +1148,12 @@ where
     T: KernelTransaction,
     R: RowCodec<T>,
 {
+    let mut insert = insert;
+    if let Some((_, assignments)) = &mut insert.on_conflict_do_update {
+        for assignment in assignments {
+            resolve_assignment_value(transaction, reconciler, &mut assignment.value).await?;
+        }
+    }
     let schema = table_schema(transaction, reconciler, &insert.table).await?;
     let primary_key = uuid_primary_key(&schema);
     let default_values =
@@ -1286,7 +1292,7 @@ where
                                 .ok_or(EngineError::InvalidQuery("Unknown EXCLUDED column"))?;
                             row.values[source_index].clone()
                         }
-                        QueryExprValue::Column(_) => {
+                        QueryExprValue::Column(_) | QueryExprValue::ScalarSubquery(_) => {
                             return Err(EngineError::InvalidQuery(
                                 "ON CONFLICT assignment requires a value or EXCLUDED column",
                             ));
@@ -1350,6 +1356,13 @@ where
     if !update.from.joins.is_empty() {
         return Err(EngineError::Unsupported("UPDATE JOIN"));
     }
+    let mut update = update;
+    if let Some(predicate) = update.predicate.take() {
+        update.predicate = Some(resolve_subqueries(transaction, reconciler, predicate).await?);
+    }
+    for assignment in &mut update.assignments {
+        resolve_assignment_value(transaction, reconciler, &mut assignment.value).await?;
+    }
     let schema = table_schema(transaction, reconciler, &update.from.table).await?;
     let returning = update
         .returning
@@ -1386,6 +1399,9 @@ where
                     return Err(EngineError::InvalidQuery(
                         "EXCLUDED is only valid in ON CONFLICT assignments",
                     ));
+                }
+                QueryExprValue::ScalarSubquery(_) => {
+                    return Err(EngineError::InvalidQuery("Unresolved scalar subquery"));
                 }
             };
         }
@@ -1441,6 +1457,10 @@ where
 {
     if !delete.from.joins.is_empty() {
         return Err(EngineError::Unsupported("DELETE JOIN"));
+    }
+    let mut delete = delete;
+    if let Some(predicate) = delete.predicate.take() {
+        delete.predicate = Some(resolve_subqueries(transaction, reconciler, predicate).await?);
     }
     let schema = table_schema(transaction, reconciler, &delete.from.table).await?;
     let returning = delete
@@ -1714,6 +1734,9 @@ fn assignments(
                     ));
                 }
                 QueryExprValue::Value(_) => {}
+                QueryExprValue::ScalarSubquery(_) => {
+                    return Err(EngineError::InvalidQuery("Unresolved scalar subquery"));
+                }
             }
             if schema.columns[index].primary_key {
                 return Err(EngineError::InvalidQuery("Cannot update the primary key"));
@@ -1757,29 +1780,19 @@ where
     T: KernelTransaction,
     R: RowCodec<T>,
 {
+    let mut select = select;
+    for join in &mut select.from.joins {
+        let on = join.on.clone();
+        join.on = Box::pin(resolve_subqueries(transaction, reconciler, on)).await?;
+    }
+    if let Some(predicate) = select.predicate.take() {
+        select.predicate = Some(resolve_subqueries(transaction, reconciler, predicate).await?);
+    }
     if !select.from.joins.is_empty() {
         if select.having.is_some() {
             return Err(EngineError::Unsupported("HAVING"));
         }
         return select_join_rows(transaction, reconciler, select).await;
-    }
-    let mut select = select;
-    if let Some(QueryExpr::InSubquery {
-        expr,
-        subquery,
-        negated,
-    }) = select.predicate.clone()
-    {
-        let values = Box::pin(in_subquery_values(transaction, reconciler, &subquery)).await?;
-        let in_list = QueryExpr::InList {
-            expr,
-            list: values
-                .into_iter()
-                .map(|value| QueryExpr::Value(QueryExprValue::Value(value)))
-                .collect(),
-            negated,
-        };
-        select.predicate = Some(in_list);
     }
     let distinct = select.distinct;
 
@@ -1843,7 +1856,7 @@ where
         }
         rows.push(row);
     }
-    if distinct {
+    if distinct && select.aggregates.is_empty() {
         let mut unique_rows: Vec<Row> = Vec::new();
         let mut projected = Vec::new();
         for row in rows {
@@ -1874,38 +1887,57 @@ where
             &select.group_by[0],
             "Unknown GROUP BY column",
         )?;
-        let count_target = match &select.aggregates[0] {
-            QueryAggregate::Count(QueryCountTarget::AllRows) => None,
-            QueryAggregate::Count(QueryCountTarget::Single(column)) => Some(
-                schema
-                    .columns
-                    .iter()
-                    .position(|candidate| candidate.name == *column)
-                    .ok_or(EngineError::InvalidQuery("Unknown aggregate column"))?,
+        let (count_target, max_target) = match &select.aggregates[0] {
+            QueryAggregate::Count(QueryCountTarget::AllRows) => (None, None),
+            QueryAggregate::Count(QueryCountTarget::Single(column)) => (
+                Some(column_index(
+                    &schema,
+                    &select.from.table,
+                    &QueryColumn::new(String::new(), column.clone()),
+                    "Unknown aggregate column",
+                )?),
+                None,
+            ),
+            QueryAggregate::Max(column) => (
+                None,
+                Some(column_index(
+                    &schema,
+                    &select.from.table,
+                    column,
+                    "Unknown aggregate column",
+                )?),
             ),
             _ => return Err(EngineError::Unsupported("GROUP BY aggregate")),
         };
         if select.having.is_some() && count_target.is_some() {
             return Err(EngineError::Unsupported("HAVING requires COUNT(*)"));
         }
-        let mut groups: Vec<(Value, usize, usize)> = Vec::new();
+        let mut groups: Vec<(Value, usize, usize, Value)> = Vec::new();
         for row in rows {
             let key = row.values[group_index].clone();
-            if let Some((_, count, non_null_count)) =
-                groups.iter_mut().find(|(value, _, _)| *value == key)
+            let maximum = max_target.map(|index| row.values[index].clone());
+            if let Some((_, count, non_null_count, current_max)) =
+                groups.iter_mut().find(|(value, _, _, _)| *value == key)
             {
                 *count += 1;
                 if count_target.is_none_or(|index| !matches!(row.values[index], Value::Null)) {
                     *non_null_count += 1;
                 }
+                if let Some(candidate) = maximum
+                    && !matches!(candidate, Value::Null)
+                    && (matches!(*current_max, Value::Null)
+                        || aggregate_value_cmp(&candidate, current_max).is_gt())
+                {
+                    *current_max = candidate;
+                }
             } else {
                 let non_null_count = usize::from(
                     count_target.is_none_or(|index| !matches!(row.values[index], Value::Null)),
                 );
-                groups.push((key, 1, non_null_count));
+                groups.push((key, 1, non_null_count, maximum.unwrap_or(Value::Null)));
             }
         }
-        groups.retain(|(_, count, _)| {
+        groups.retain(|(_, count, _, _)| {
             select
                 .having
                 .as_ref()
@@ -1941,28 +1973,37 @@ where
             .first()
             .cloned()
             .ok_or(EngineError::InvalidQuery("Missing group projection"))?;
-        let count_name = match count_target {
-            Some(_) => "COUNT(column)",
-            None => "COUNT(*)",
+        let aggregate_name = if max_target.is_some() {
+            "MAX(column)"
+        } else if count_target.is_some() {
+            "COUNT(column)"
+        } else {
+            "COUNT(*)"
         };
         let result_rows = groups
             .into_iter()
             .skip(start)
             .take(end.saturating_sub(start))
-            .map(|(key, count, non_null_count)| {
-                let count = if count_target.is_some() {
-                    non_null_count
+            .map(|(key, count, non_null_count, maximum)| {
+                let value = if max_target.is_some() {
+                    maximum
                 } else {
-                    count
+                    let count = if count_target.is_some() {
+                        non_null_count
+                    } else {
+                        count
+                    };
+                    Value::Integer(
+                        i64::try_from(count)
+                            .map_err(|_| EngineError::InvalidQuery("Aggregate count overflow"))?,
+                    )
                 };
-                let count = i64::try_from(count)
-                    .map_err(|_| EngineError::InvalidQuery("Aggregate count overflow"))?;
-                Ok(Row::new(vec![key, Value::Integer(count)]))
+                Ok(Row::new(vec![key, value]))
             })
             .collect::<EngineResult<Vec<_>>>()?;
         let mut result_columns = vec![group_column.1];
         result_columns.push(QueryResultColumn {
-            name: count_name.into(),
+            name: aggregate_name.into(),
             source_table: Some(select.from.table),
             source_column: None,
         });
@@ -1980,27 +2021,53 @@ where
         {
             return Err(EngineError::Unsupported("combined aggregate SELECT"));
         }
-        let (name, count) = match &select.aggregates[0] {
-            QueryAggregate::Count(QueryCountTarget::AllRows) => ("COUNT(*)", rows.len()),
+        let (name, value) = match &select.aggregates[0] {
+            QueryAggregate::Count(QueryCountTarget::AllRows) => (
+                "COUNT(*)",
+                Value::Integer(
+                    i64::try_from(rows.len())
+                        .map_err(|_| EngineError::InvalidQuery("Aggregate count overflow"))?,
+                ),
+            ),
             QueryAggregate::Count(QueryCountTarget::Single(column)) => {
                 let index = schema
                     .columns
                     .iter()
                     .position(|candidate| candidate.name == *column)
                     .ok_or(EngineError::InvalidQuery("Unknown aggregate column"))?;
+                let count = rows
+                    .iter()
+                    .filter(|row| !matches!(row.values[index], Value::Null))
+                    .count();
                 (
                     "COUNT(column)",
-                    rows.iter()
-                        .filter(|row| !matches!(row.values[index], Value::Null))
-                        .count(),
+                    Value::Integer(
+                        i64::try_from(count)
+                            .map_err(|_| EngineError::InvalidQuery("Aggregate count overflow"))?,
+                    ),
                 )
+            }
+            QueryAggregate::Max(column) => {
+                let index = column_index(
+                    &schema,
+                    &select.from.table,
+                    column,
+                    "Unknown aggregate column",
+                )?;
+                let maximum = rows
+                    .iter()
+                    .filter_map(|row| match &row.values[index] {
+                        Value::Null => None,
+                        value => Some(value.clone()),
+                    })
+                    .max_by(aggregate_value_cmp)
+                    .unwrap_or(Value::Null);
+                ("MAX(column)", maximum)
             }
             _ => return Err(EngineError::Unsupported("aggregate function")),
         };
-        let count = i64::try_from(count)
-            .map_err(|_| EngineError::InvalidQuery("Aggregate count overflow"))?;
         return Ok(QueryResult::new_with_columns(
-            vec![Row::new(vec![Value::Integer(count)])],
+            vec![Row::new(vec![value])],
             vec![QueryResultColumn {
                 name: name.into(),
                 source_table: Some(select.from.table),
@@ -2246,6 +2313,13 @@ fn join_matches(
     }
 }
 
+fn aggregate_value_cmp(left: &Value, right: &Value) -> Ordering {
+    match (left, right) {
+        (Value::Float(left), Value::Float(right)) => left.total_cmp(right),
+        _ => left.cmp(right),
+    }
+}
+
 fn order_columns(
     schema: &TableSchema,
     table: &str,
@@ -2258,6 +2332,171 @@ fn order_columns(
             Ok((index, order.direction.clone()))
         })
         .collect()
+}
+
+async fn resolve_assignment_value<T, R>(
+    transaction: &T,
+    reconciler: &R,
+    value: &mut QueryExprValue,
+) -> EngineResult<()>
+where
+    T: KernelTransaction,
+    R: RowCodec<T>,
+{
+    let QueryExprValue::ScalarSubquery(select) = &*value else {
+        return Ok(());
+    };
+    let scalar = Box::pin(scalar_subquery_value(
+        transaction,
+        reconciler,
+        select.clone(),
+    ))
+    .await?;
+    *value = QueryExprValue::Value(scalar);
+    Ok(())
+}
+
+async fn scalar_subquery_value<T, R>(
+    transaction: &T,
+    reconciler: &R,
+    select: Box<QuerySelect>,
+) -> EngineResult<Value>
+where
+    T: KernelTransaction,
+    R: RowCodec<T>,
+{
+    let result = Box::pin(select_rows(transaction, reconciler, *select, &mut None)).await?;
+    if result.columns.len() != 1 {
+        return Err(EngineError::InvalidQuery(
+            "Scalar subquery must return one column",
+        ));
+    }
+    let mut rows = result.rows.into_iter();
+    let Some(row) = rows.next() else {
+        return Ok(Value::Null);
+    };
+    if rows.next().is_some() {
+        return Err(EngineError::InvalidQuery(
+            "Scalar subquery returned more than one row",
+        ));
+    }
+    let mut values = row.values.into_iter();
+    let value = values.next().ok_or(EngineError::InvalidQuery(
+        "Scalar subquery returned no column",
+    ))?;
+    if values.next().is_some() {
+        return Err(EngineError::InvalidQuery(
+            "Scalar subquery returned more than one column",
+        ));
+    }
+    Ok(value)
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "each expression variant preserves its shape while subqueries are resolved"
+)]
+async fn resolve_subqueries<T, R>(
+    transaction: &T,
+    reconciler: &R,
+    expr: QueryExpr,
+) -> EngineResult<QueryExpr>
+where
+    T: KernelTransaction,
+    R: RowCodec<T>,
+{
+    Ok(match expr {
+        QueryExpr::Value(QueryExprValue::ScalarSubquery(select)) => {
+            QueryExpr::Value(QueryExprValue::Value(
+                Box::pin(scalar_subquery_value(transaction, reconciler, select)).await?,
+            ))
+        }
+        QueryExpr::Value(value) => QueryExpr::Value(value),
+        QueryExpr::Not(expr) => QueryExpr::Not(Box::new(
+            Box::pin(resolve_subqueries(transaction, reconciler, *expr)).await?,
+        )),
+        QueryExpr::Exists(expr) => QueryExpr::Exists(Box::new(
+            Box::pin(resolve_subqueries(transaction, reconciler, *expr)).await?,
+        )),
+        QueryExpr::IsNull(expr) => QueryExpr::IsNull(Box::new(
+            Box::pin(resolve_subqueries(transaction, reconciler, *expr)).await?,
+        )),
+        QueryExpr::IsNotNull(expr) => QueryExpr::IsNotNull(Box::new(
+            Box::pin(resolve_subqueries(transaction, reconciler, *expr)).await?,
+        )),
+        QueryExpr::Equals(left, right) => QueryExpr::Equals(
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *left)).await?),
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *right)).await?),
+        ),
+        QueryExpr::NotEquals(left, right) => QueryExpr::NotEquals(
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *left)).await?),
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *right)).await?),
+        ),
+        QueryExpr::LessThan(left, right) => QueryExpr::LessThan(
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *left)).await?),
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *right)).await?),
+        ),
+        QueryExpr::LessThanOrEquals(left, right) => QueryExpr::LessThanOrEquals(
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *left)).await?),
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *right)).await?),
+        ),
+        QueryExpr::GreaterThan(left, right) => QueryExpr::GreaterThan(
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *left)).await?),
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *right)).await?),
+        ),
+        QueryExpr::GreaterThanOrEquals(left, right) => QueryExpr::GreaterThanOrEquals(
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *left)).await?),
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *right)).await?),
+        ),
+        QueryExpr::InList {
+            expr,
+            list,
+            negated,
+        } => {
+            let expr =
+                Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *expr)).await?);
+            let mut resolved = Vec::with_capacity(list.len());
+            for item in list {
+                resolved.push(Box::pin(resolve_subqueries(transaction, reconciler, item)).await?);
+            }
+            QueryExpr::InList {
+                expr,
+                list: resolved,
+                negated,
+            }
+        }
+        QueryExpr::InSubquery {
+            expr,
+            subquery,
+            negated,
+        } => {
+            let expr =
+                Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *expr)).await?);
+            let values = in_subquery_values(transaction, reconciler, &subquery).await?;
+            QueryExpr::InList {
+                expr,
+                list: values
+                    .into_iter()
+                    .map(|value| QueryExpr::Value(QueryExprValue::Value(value)))
+                    .collect(),
+                negated,
+            }
+        }
+        QueryExpr::Like { expr, pattern } => QueryExpr::Like {
+            expr: Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *expr)).await?),
+            pattern: Box::new(
+                Box::pin(resolve_subqueries(transaction, reconciler, *pattern)).await?,
+            ),
+        },
+        QueryExpr::And(left, right) => QueryExpr::And(
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *left)).await?),
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *right)).await?),
+        ),
+        QueryExpr::Or(left, right) => QueryExpr::Or(
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *left)).await?),
+            Box::new(Box::pin(resolve_subqueries(transaction, reconciler, *right)).await?),
+        ),
+    })
 }
 
 async fn in_subquery_values<T, R>(
@@ -2325,6 +2564,9 @@ fn evaluate_expr(
         QueryExpr::Value(QueryExprValue::ExcludedColumn(_)) => Err(EngineError::InvalidQuery(
             "EXCLUDED is only valid in ON CONFLICT assignments",
         )),
+        QueryExpr::Value(QueryExprValue::ScalarSubquery(_)) => {
+            Err(EngineError::InvalidQuery("Unresolved scalar subquery"))
+        }
         QueryExpr::Not(expr) => match evaluate_expr(schema, table, row, expr)? {
             Value::Bool(value) => Ok(Value::Bool(!value)),
             Value::Null => Ok(Value::Null),
