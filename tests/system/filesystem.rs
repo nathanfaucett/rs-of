@@ -31,6 +31,14 @@ pub(super) fn connection(
     token: &str,
     resource: &str,
 ) -> (reqwest::Url, Option<Connector>) {
+    let (mut url, connector) = socket_connection(node);
+    url.query_pairs_mut()
+        .append_pair("access_token", token)
+        .append_pair("filesystem_id", resource);
+    (url, connector)
+}
+
+pub(super) fn socket_connection(node: &Node) -> (reqwest::Url, Option<Connector>) {
     let mut url = reqwest::Url::parse(&node.storage).expect("explicit Storage base");
     url.set_scheme(if node.storage.starts_with("https:") {
         "wss"
@@ -38,9 +46,6 @@ pub(super) fn connection(
         "ws"
     })
     .expect("resource WebSocket scheme");
-    url.query_pairs_mut()
-        .append_pair("access_token", token)
-        .append_pair("filesystem_id", resource);
     let connector = node.storage.starts_with("https:").then(|| {
         let pem = fs::read(node.root.path().join("roots.pem")).expect("isolated native roots");
         let mut roots = rustls::RootCertStore::empty();

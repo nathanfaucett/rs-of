@@ -20,12 +20,13 @@ The composition source starts the actual binary with fresh state. It covers loca
 
 ## Ignored independent-process scenarios
 
-`tests/system_create.rs` contains five serial, ignored scenarios:
+`tests/system_create.rs` contains six serial, ignored scenarios:
 
 - independent Create and Resource use;
 - retained restart;
 - permission and Resource denial;
-- current local-owner Create/restart behavior; and
+- current local-owner Create/restart behavior;
+- SQL access for a second User with a Resource Grant; and
 - paired Device approval followed by the currently unavailable independent Storage Selection path.
 
 The test-only `examples/system-test-service.rs` launcher dispatches `OF_SYSTEM_SERVICE` to the existing IdP, Device, Storage, or Management CLI entry point. It does not implement service logic.
@@ -45,7 +46,9 @@ The source drives generated clients against independent IdP, Device, Storage, an
 
 Filesystem cases exercise exact file bytes, deletion/listing behavior, local Residency transitions, Resource deletion, and retained restart. Authorization cases cover actor/Application substitution, wrong audience, restricted-User permission decisions, ungranted Device actions, read-only writes, and wrong Resource kinds. The process test also observes that deleting a User does not revoke an already-issued, unexpired access token; the existing Filesystem WebSocket and Storage catalog remain usable with that token.
 
-These tests cover independent setup and one User/Application Resource use. The Selection-boundary probe does not qualify shared Installation Devices across Users and Applications, two-Device offline convergence, learned Device revocation, exact deselection, or Resource ownership after revocation. See [target architecture](../../docs/architecture.md).
+The shared SQL scenario uses two real Users in one Application. The owner grants read-write access, the member reads and writes through the generated Storage client, and the owner sees the committed row. A read-only grant denies writes and permits only Pull on the SQL WebSocket. After revocation, the next attach with the same token is denied. The fixture enables the sync audience through the public IdP API. This qualifies local process composition only, not browser, WAN, or shared-Device convergence.
+
+These tests cover independent setup and Resource use within one Application. The Selection-boundary probe does not qualify shared Installation Devices across Users and Applications, two-Device offline convergence, learned Device revocation, exact deselection, or Resource ownership after revocation. See [target architecture](../../docs/architecture.md).
 
 ## Safety and qualification boundaries
 

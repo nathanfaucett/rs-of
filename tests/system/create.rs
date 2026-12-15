@@ -39,6 +39,9 @@ mod authorization;
 #[path = "filesystem.rs"]
 mod filesystem;
 pub use authorization::denial_scenario;
+#[path = "shared_sql.rs"]
+mod shared_sql;
+pub use shared_sql::scenario as shared_sql_scenario;
 
 const PASSWORD: &str = "system-test-initial-password";
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
