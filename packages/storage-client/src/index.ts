@@ -17,6 +17,7 @@ import type {
   PutResourceGrantRequest,
   ResourceGrantResponse,
   ResourceKind,
+  ResourceListEntry,
   SqlRequest,
   SqlResponse,
 } from "./generated/models/index.js";
@@ -29,6 +30,7 @@ export type {
   EnsureDatabaseRequest,
   PutResourceGrantRequest,
   ResourceGrantResponse,
+  ResourceListEntry,
   SqlRequest,
   SqlResponse,
   SqlStatement,
@@ -252,7 +254,7 @@ export class StorageClient {
     );
   }
 
-  async listSqlDatabases(signal?: AbortSignal): Promise<DatabaseResource[]> {
+  async listSqlDatabases(signal?: AbortSignal): Promise<ResourceListEntry[]> {
     const token = await this.exchangeToken(["read"], signal, "storage:databases");
     signal?.throwIfAborted();
     return databaseResult(this.resources(token).listDatabases(signal ? { signal } : undefined));
@@ -297,7 +299,7 @@ export class StorageClient {
     );
   }
 
-  async listKvStores(signal?: AbortSignal): Promise<DatabaseResource[]> {
+  async listKvStores(signal?: AbortSignal): Promise<ResourceListEntry[]> {
     const token = await this.exchangeToken(["read"], signal, "storage:kv");
     signal?.throwIfAborted();
     return databaseResult(this.resources(token).listKv(signal ? { signal } : undefined));
@@ -359,7 +361,7 @@ export class StorageClient {
     );
   }
 
-  async listDatabases(signal?: AbortSignal): Promise<DatabaseResource[]> {
+  async listDatabases(signal?: AbortSignal): Promise<ResourceListEntry[]> {
     const token = await this.exchangeToken(["read"], signal, "storage:databases");
     signal?.throwIfAborted();
     return databaseResult(this.resources(token).listDatabases(signal ? { signal } : undefined));
@@ -395,7 +397,7 @@ export class StorageClient {
     );
   }
 
-  async listFileSystems(signal?: AbortSignal): Promise<FileSystemResource[]> {
+  async listFileSystems(signal?: AbortSignal): Promise<(ResourceListEntry & FileSystemResource)[]> {
     const token = await this.exchangeToken(["read"], signal);
     signal?.throwIfAborted();
     return (
@@ -406,7 +408,7 @@ export class StorageClient {
             throw new Error(`Filesystem list failed: ${error.response.status}`);
           throw error;
         })
-    ).map((resource) => ({ id: resource.id, name: resource.name ?? null }));
+    ).map((resource) => ({ ...resource, name: resource.name ?? null }));
   }
 
   async createFileSystem(name?: string, signal?: AbortSignal): Promise<FileSystemResource> {

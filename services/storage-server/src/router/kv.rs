@@ -3,11 +3,13 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
-use of_model::server::storage::resources::{CreateResourceRequest, DatabaseDetailResponse};
+use of_model::server::storage::resources::{
+    CreateResourceRequest, DatabaseDetailResponse, ResourceListEntry,
+};
 use of_model::storage::database_resource::{DatabaseId, DatabaseResource};
 use of_model::storage::resource_catalog::ResourceKind;
 
-use super::{ResourceState, authorization, authorize_response, namespace};
+use super::{ResourceState, authorization, authorize_response, list_resources, namespace};
 
 use crate::router::resource_access::{authorize_resource_action, recheck_resource_action};
 
@@ -54,7 +56,7 @@ pub async fn create_kv(
     get,
     path = "/storage/kv",
     responses(
-        (status = 200, description = "Namespace KV Resources", body = [DatabaseResource]),
+        (status = 200, description = "Owned and shared KV Resources", body = [ResourceListEntry]),
         (status = 401, description = "Invalid storage authorization"),
         (status = 403, description = "Token does not permit reads"),
         (status = 503, description = "Storage runtime or IdP unavailable")
@@ -65,18 +67,13 @@ pub async fn create_kv(
 pub async fn list_kv(
     State(state): State<ResourceState>,
     headers: HeaderMap,
-) -> Result<Json<Vec<DatabaseResource>>, StatusCode> {
+) -> Result<Json<Vec<ResourceListEntry>>, StatusCode> {
     let (scope, can_read, _) =
         namespace(authorization(&state, &headers, AUDIENCE).await?, AUDIENCE)?;
     if !can_read {
         return Err(StatusCode::FORBIDDEN);
     }
-    let resources = state
-        .databases
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .list_kv(&scope)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let resources = list_resources(&state, &scope, ResourceKind::Kv).await?;
     authorize_response(&state, &headers, &scope, AUDIENCE, false).await?;
     Ok(Json(resources))
 }

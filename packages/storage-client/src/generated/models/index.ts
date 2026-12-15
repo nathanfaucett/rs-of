@@ -18,6 +18,7 @@ export * from './Registration.js';
 export * from './ResidencyMode.js';
 export * from './ResourceGrantResponse.js';
 export * from './ResourceKind.js';
+export * from './ResourceListEntry.js';
 export * from './ResourceMemberRole.js';
 export * from './ResourceResidency.js';
 export * from './Selection.js';

@@ -16,7 +16,7 @@ Resource deletion creates a Tombstone and removes local runtime/catalog availabi
 
 Grant requests use a token for the Resource kind and Application. The owner can set, list, or revoke grants on a live Resource. The caller-scoped grant list includes grants on Resources the caller owns and grants made to the caller. It does not show other members of a shared Resource. An unknown Resource and a Resource outside the caller's authorized namespace have the same denial.
 
-Setting a grant starts it in the pending state. Claiming a grant replaces only the caller's wrapped key and does not change its role. Claim requires a Storage write action, even if the grant role is read-only. Storage decodes the padded Base64 transport encoding and treats the bytes as opaque. Revocation deletes the grant; a later claim cannot recreate it. Grant management alone does not open a Resource for member data access or synchronization.
+Setting a grant starts it in the pending state. Claiming a grant replaces only the caller's wrapped key and does not change its role. Claim requires a Storage write action, even if the grant role is read-only. Storage decodes the padded Base64 transport encoding and treats the bytes as opaque. Revocation deletes the grant; a later claim cannot recreate it. A grant limits member access to the actions allowed by both the grant role and the token.
 
 ## Explicit database creation
 
@@ -28,7 +28,7 @@ Initialization publishes valid existing database content before exposure. Interr
 
 ## SQL access by Resource ID
 
-A live SQL Resource can be read by its owner or a member in the same Application. The token must permit the requested action. A read-only grant also blocks writes; a read-write grant does not add actions missing from the token. Metadata and SQL batches use the owner's namespace and local copy. A learned grant removal or Resource deletion blocks later access. Unknown Resources and Resources outside the caller's access have the same lookup result. Only the owner can delete a Resource. Creation keys and database lists do not discover shared Resources.
+A live SQL Resource can be read by its owner or a member in the same Application. The token must permit the requested action. A read-only grant also blocks writes; a read-write grant does not add actions missing from the token. Metadata and SQL batches use the owner's namespace and local copy. A learned grant removal or Resource deletion blocks later access. Unknown Resources and Resources outside the caller's access have the same lookup result. Only the owner can delete a Resource. Creation-key lookup does not discover shared Resources.
 
 ## SQL batch transactions
 
@@ -41,6 +41,8 @@ Current wire bounds include a 256 KiB request body, 1–32 statements, 16 KiB SQ
 Authorization and namespace are rechecked around transaction admission and response publication without holding an owner transaction across identity or network calls. Denial after commit can suppress the response but cannot undo committed work. Client timeout or cancellation after send is not proof of rollback; reconcile before retrying.
 
 ## Device target and current behavior
+
+Catalog listings include live Resources shared with the selected subject in the Application. Shared entries identify the owner and the member role. Grant revocation removes the shared entry from later listings. Select a shared Resource under its owner subject: native replication requires Device approval and Selection, not a grant copy on independent Nodes.
 
 The target Device context owns Device records and configuration. Management only authorizes administration. Selection maps a Resource to an Installation-level Device and can serve multiple permitted User/Application namespaces on that Device.
 

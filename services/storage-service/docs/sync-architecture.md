@@ -58,7 +58,7 @@ The generated Rust Storage API client contains the HTTP APIs and models. TypeScr
 
 ### WebSocket filesystem synchronization
 
-A connection exchanges metadata or transfers one revision at one path with the exact filesystem Replica in the verified User/Application namespace. All three modes require a User access token with both `read` and `write` for audience and resource `storage:filesystems`. Storage rechecks authorization and Replica availability during the exchange. It uses cached service credentials for rechecks and does not use Device approval, Selection, or provider claims to grant access.
+A connection exchanges metadata or transfers one revision at one path with the owner’s filesystem Replica. The caller must be the owner or a read-write member in the same Application. All three modes require a User access token with both `read` and `write` for audience and resource `storage:filesystems`. Storage rechecks authorization and Replica availability during the exchange. It uses cached service credentials for rechecks and does not use Device approval, Selection, or provider claims to grant access.
 
 The binary messages are the existing `offs` ordered frames. Each frame is limited to 1 MiB. Admission has a 15-second deadline and the exchange has a 120-second deadline; an owner mutation that already passed admission can finish. Storage sends a binary `0` byte after metadata import or upload publication. Upload can acknowledge immediately if the expected revision is already local. Downloads complete only after the client sends binary `0` after publishing the revision. Neither upgrade nor file-session close alone confirms publication. Failed or unacknowledged exchanges do not report success.
 

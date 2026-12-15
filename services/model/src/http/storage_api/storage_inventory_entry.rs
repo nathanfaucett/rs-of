@@ -18,12 +18,26 @@ pub struct StorageInventoryEntry {
     #[serde(rename = "id")]
     pub id: String,
     #[serde(
+        rename = "memberRole",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub member_role: Option<Option<models::ResourceMemberRole>>,
+    #[serde(
         rename = "name",
         default,
         with = "::serde_with::rust::double_option",
         skip_serializing_if = "Option::is_none"
     )]
     pub name: Option<Option<String>>,
+    #[serde(
+        rename = "ownerSubject",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub owner_subject: Option<Option<String>>,
     #[serde(rename = "type")]
     pub r#type: models::ResourceKind,
 }
@@ -33,7 +47,9 @@ impl StorageInventoryEntry {
     pub const fn new(id: String, r#type: models::ResourceKind) -> Self {
         Self {
             id,
+            member_role: None,
             name: None,
+            owner_subject: None,
             r#type,
         }
     }

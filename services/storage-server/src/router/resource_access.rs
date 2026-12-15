@@ -8,7 +8,7 @@ use storage_service::{
 };
 
 use super::{
-    resources::{ResourceState, authorization, namespace},
+    resources::{ResourceState, StorageNamespace, authorization, namespace},
     storage_authorization::StorageAuthorization,
 };
 
@@ -76,6 +76,23 @@ async fn resolve_access(
         return Err(StatusCode::UNAUTHORIZED);
     }
     let (caller, can_read, can_write) = namespace(authorization.clone(), audience)?;
+    let (owner, member_role, _) =
+        resolve_catalog_resource(databases, filesystems, &caller, kind, id).await?;
+    Ok(ResourceAccess {
+        owner,
+        member_role,
+        can_read,
+        can_write: can_write && member_role != Some(MemberRole::ReadOnly),
+    })
+}
+
+pub async fn resolve_catalog_resource(
+    databases: Option<&DatabaseRuntime>,
+    filesystems: Option<&ScopedFileSystemRuntime<EndpointId>>,
+    caller: &StorageNamespace,
+    kind: ResourceKind,
+    id: Id,
+) -> Result<(ResourceOwner, Option<MemberRole>, Option<String>), StatusCode> {
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
     let missing = StatusCode::NOT_FOUND;
     let owner = match kind {
@@ -106,7 +123,7 @@ async fn resolve_access(
                 .role,
         )
     };
-    let live = match kind {
+    let name = match kind {
         ResourceKind::Sql | ResourceKind::Kv => {
             let databases = databases.ok_or(unavailable)?;
             let entry = if kind == ResourceKind::Sql {
@@ -114,7 +131,7 @@ async fn resolve_access(
             } else {
                 databases.get_kv(&owner, id)
             };
-            entry.map_err(|_| unavailable)?.is_some()
+            entry.map_err(|_| unavailable)?.map(|entry| entry.name)
         }
         ResourceKind::FileSystem => filesystems
             .ok_or(unavailable)?
@@ -124,17 +141,10 @@ async fn resolve_access(
             )
             .await
             .map_err(|_| unavailable)?
-            .is_some_and(|entry| !entry.deleted),
+            .filter(|entry| !entry.deleted)
+            .map(|entry| entry.resource.name),
     };
-    if !live {
-        return Err(missing);
-    }
-    Ok(ResourceAccess {
-        owner,
-        member_role,
-        can_read,
-        can_write: can_write && member_role != Some(MemberRole::ReadOnly),
-    })
+    Ok((owner, member_role, name.ok_or(missing)?))
 }
 
 pub async fn authorize_resource_action(

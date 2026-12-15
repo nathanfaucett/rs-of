@@ -22,18 +22,24 @@ use management_service::{
 };
 use of_model::{
     contract::{
-        principal_type::PrincipalType, standard_claims::StandardClaims, token_type::TokenType,
+        authorization_details::{
+            AuthorizationDetail, StorageAuthorizationAction, StorageAuthorizationDetail,
+        },
+        principal_type::PrincipalType,
+        standard_claims::StandardClaims,
+        token_type::TokenType,
         token_use::TokenUse,
     },
     id::Id,
     idp::contract::introspection_response::IntrospectionResponse,
-    storage::namespace::StorageNamespace,
+    storage::{namespace::StorageNamespace, resource_catalog::ResourceKind},
 };
 use ofdb_kv::Database as KvDatabase;
 use serde_json::Value;
 use storage_server::{IdpClient, RouterState, resource_router};
 use storage_service::{
-    database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
+    GrantState, MemberRole, ResourceGrant, database_runtime::DatabaseRuntime,
+    scoped_file_system::ScopedFileSystemRuntime,
 };
 use tower::ServiceExt;
 
@@ -135,7 +141,7 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
     databases
         .create(&other_application, Some("Other application".into()))
         .expect("other application database");
-    databases
+    let (shared, _) = databases
         .create(&other_subject, Some("Other User".into()))
         .expect("other User database");
     file_systems
@@ -146,10 +152,14 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
         .create_resource(&other_application, Some("Other application files".into()))
         .await
         .expect("other application filesystem");
-    file_systems
+    let shared_fs = file_systems
         .create_resource(&other_subject, Some("Other User files".into()))
         .await
         .expect("other User filesystem");
+
+    let (shared_kv, _) = databases
+        .create_kv(&other_subject, Some("Shared KV".into()))
+        .expect("shared KV");
 
     let management = ManagementService::new(
         DbPermissionRepo::new(client.clone()),
@@ -167,11 +177,33 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
         management_application,
         management_service::MANAGEMENT_APPLICATION_URI,
     );
-    let identities = HashMap::from([
+    let mut identities = HashMap::from([
         ("management".to_owned(), valid),
         ("wrong-audience".to_owned(), wrong_audience),
         ("unassigned".to_owned(), unassigned),
     ]);
+    let list_cases = [
+        (ResourceKind::Sql, "databases", shared.id, "Other User", 3),
+        (ResourceKind::Kv, "kv", shared_kv.id, "Shared KV", 1),
+        (
+            ResourceKind::FileSystem,
+            "filesystems",
+            shared_fs.id.as_uuid(),
+            "Other User files",
+            1,
+        ),
+    ];
+    for (kind, route, _, _, _) in list_cases {
+        let audience = kind.storage_audience();
+        let mut identity = management_identity(administrator, application_a, audience);
+        identity.claims.resource = Some(audience.into());
+        identity.claims.authorization_details = Some(vec![AuthorizationDetail::Storage(
+            StorageAuthorizationDetail {
+                actions: vec![StorageAuthorizationAction::Read],
+            },
+        )]);
+        identities.insert(route.to_owned(), identity);
+    }
     let idp = IdpClient::local(move |token| {
         let result = identities
             .get(&token)
@@ -182,11 +214,8 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
     let state = RouterState::new("https://storage.example", endpoint.to_string())
         .with_idp_client(idp)
         .with_management_policy(management, management_application);
-    let app = resource_router(
-        state,
-        Some(Arc::new(databases)),
-        Some(Arc::new(file_systems)),
-    );
+    let databases = Arc::new(databases);
+    let app = resource_router(state, Some(databases.clone()), Some(Arc::new(file_systems)));
     let request = |path: String, token: Option<&str>| {
         let mut builder = Request::builder().method("GET").uri(path);
         if let Some(token) = token {
@@ -289,7 +318,7 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
         )
         .expect("isolated pair JSON");
         let items = body["items"].as_array().expect("items");
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), if user == other_user { 3 } else { 2 });
         let expected_name = if application == application_b {
             "Other application"
         } else {
@@ -297,6 +326,96 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
         };
         assert!(items.iter().any(|item| item["name"] == expected_name));
         assert!(items.iter().any(|item| item["type"] == "filesystem"));
+    }
+
+    let grants = databases.catalog().grants();
+    grants
+        .put(
+            application_a,
+            ResourceKind::Sql,
+            shared.id,
+            &ResourceGrant {
+                member_subject: selected.user.clone(),
+                role: MemberRole::ReadOnly,
+                wrapped_key: vec![1],
+                state: GrantState::Pending,
+            },
+        )
+        .expect("share SQL Resource");
+    for shared_count in [1, 0] {
+        let response = app
+            .clone()
+            .oneshot(request(
+                format!("/storage/catalog/resources?{pair}"),
+                Some("management"),
+            ))
+            .await
+            .expect("inventory response");
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .expect("inventory body"),
+        )
+        .expect("inventory JSON");
+        let items = body["items"].as_array().expect("inventory items");
+        assert_eq!(items.len(), 5 + shared_count);
+        if shared_count == 1 {
+            assert!(items.contains(&serde_json::json!({
+                "id": shared.id.to_string(), "name": "Other User", "type": "sql",
+                "ownerSubject": other_user.to_string(), "memberRole": "read-only"
+            })));
+        }
+        assert!(items.contains(&serde_json::json!({
+            "id": kv_database.id.to_string(), "name": "Independent KV", "type": "kv"
+        })));
+        grants
+            .remove(application_a, ResourceKind::Sql, shared.id, &selected.user)
+            .expect("revoke grant");
+    }
+
+    for (kind, route, id, name, own_count) in list_cases {
+        grants
+            .put(
+                application_a,
+                kind,
+                id,
+                &ResourceGrant {
+                    member_subject: selected.user.clone(),
+                    role: MemberRole::ReadWrite,
+                    wrapped_key: vec![1],
+                    state: GrantState::Pending,
+                },
+            )
+            .expect("share Resource for caller listing");
+        for is_shared in [true, false] {
+            let response = app
+                .clone()
+                .oneshot(request(format!("/storage/{route}"), Some(route)))
+                .await
+                .expect("caller listing response");
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .expect("listing body");
+            let items: Vec<Value> = serde_json::from_slice(&body).expect("caller listing JSON");
+            assert_eq!(items.len(), own_count + usize::from(is_shared));
+            let shared = items.iter().find(|item| item["id"] == id.to_string());
+            assert_eq!(
+                shared,
+                is_shared
+                    .then(|| serde_json::json!({
+                        "id": id.to_string(), "name": name, "ownerSubject": other_user.to_string(),
+                        "memberRole": "read-write"
+                    }))
+                    .as_ref()
+            );
+            if is_shared {
+                grants
+                    .remove(application_a, kind, id, &selected.user)
+                    .expect("revoke grant");
+            }
+        }
     }
 
     let empty_user = Id::now_v7();

@@ -3,7 +3,8 @@ use of_model::server::storage::resources::EnsureDatabaseRequest;
 use of_model::server::storage::resources::FileSystemDetailResponse;
 use of_model::server::storage::resources::FileSystemResourceResponse;
 use of_model::server::storage::resources::{
-    CreateResourceRequest, StorageInventoryEntry, StorageInventoryQuery, StorageInventoryResponse,
+    CreateResourceRequest, ResourceListEntry, ResourceMemberRole, StorageInventoryEntry,
+    StorageInventoryQuery, StorageInventoryResponse,
 };
 use of_model::storage::namespace::StorageNamespace as ModelStorageNamespace;
 use std::sync::Arc;
@@ -29,12 +30,14 @@ use of_model::storage::database_resource::DatabaseId;
 use of_model::storage::database_resource::DatabaseResource;
 use of_model::storage::resource_catalog::ResourceKind;
 use std::io::ErrorKind;
+use storage_service::MemberRole;
 use storage_service::database_runtime::DatabaseRuntime;
 use storage_service::scoped_file_system::ScopedFileSystemRuntime;
 
 use crate::router::{
     resource_access::{
-        authorize_resource_action, recheck_resource_action, resolve_resource_access,
+        authorize_resource_action, recheck_resource_action, resolve_catalog_resource,
+        resolve_resource_access,
     },
     state::RouterState,
     storage_authorization::{
@@ -334,7 +337,7 @@ pub async fn create_database(
     path = "/storage/catalog/resources",
     params(StorageInventoryQuery),
     responses(
-        (status = 200, description = "Paginated Storage Resource metadata", body = StorageInventoryResponse),
+        (status = 200, description = "Paginated owned and shared Storage Resource metadata", body = StorageInventoryResponse),
         (status = 400, description = "Invalid selectors or page bounds"),
         (status = 401, description = "Invalid Management session"),
         (status = 403, description = "Storage inventory permission denied"),
@@ -417,41 +420,25 @@ pub async fn list_storage_inventory(
         user_sub: query.user_id.to_string(),
         application_id: query.application_id,
     };
-    let databases = state
-        .databases
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let mut resources = Vec::new();
-    for (kind, catalog) in [
-        (ResourceKind::Sql, databases.list(&scope)),
-        (ResourceKind::Kv, databases.list_kv(&scope)),
+    for kind in [
+        ResourceKind::Sql,
+        ResourceKind::Kv,
+        ResourceKind::FileSystem,
     ] {
         resources.extend(
-            catalog
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            list_resources(&state, &scope, kind)
+                .await?
                 .into_iter()
-                .map(|resource| StorageInventoryEntry {
-                    id: resource.id.to_string(),
-                    name: resource.name,
+                .map(|entry| StorageInventoryEntry {
+                    id: entry.id,
+                    name: entry.name,
                     resource_type: kind,
+                    owner_subject: entry.owner_subject,
+                    member_role: entry.member_role,
                 }),
         );
     }
-    resources.extend(
-        state
-            .file_systems
-            .as_ref()
-            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-            .list_registered_resources(&scope)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .into_iter()
-            .map(|resource| StorageInventoryEntry {
-                id: resource.id.as_uuid().to_string(),
-                name: resource.name,
-                resource_type: ResourceKind::FileSystem,
-            }),
-    );
     resources.sort_by(|left, right| {
         left.id
             .cmp(&right.id)
@@ -488,11 +475,76 @@ pub async fn list_storage_inventory(
     }))
 }
 
+async fn list_resources(
+    state: &ResourceState,
+    scope: &StorageNamespace,
+    kind: ResourceKind,
+) -> Result<Vec<ResourceListEntry>, StatusCode> {
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let databases = state.databases.as_deref();
+    let filesystems = state.file_systems.as_deref();
+    let local_entries = match kind {
+        ResourceKind::Sql | ResourceKind::Kv => {
+            let databases = databases.ok_or(unavailable)?;
+            let entries = if kind == ResourceKind::Sql {
+                databases.list(scope)
+            } else {
+                databases.list_kv(scope)
+            };
+            entries
+                .map_err(|_| unavailable)?
+                .into_iter()
+                .map(|entry| (entry.id, entry.name))
+                .collect::<Vec<_>>()
+        }
+        ResourceKind::FileSystem => filesystems
+            .ok_or(unavailable)?
+            .list_registered_resources(scope)
+            .await
+            .map_err(|_| unavailable)?
+            .into_iter()
+            .map(|entry| (entry.id.as_uuid(), entry.name))
+            .collect(),
+    };
+    let mut resources = local_entries
+        .into_iter()
+        .map(|(id, name)| ResourceListEntry {
+            id: id.to_string(),
+            name,
+            owner_subject: None,
+            member_role: None,
+        })
+        .collect::<Vec<_>>();
+    if let Some(databases) = databases {
+        for (id, _) in databases
+            .catalog()
+            .grants()
+            .for_member(scope.application_id, kind, &scope.user_sub)
+            .map_err(|_| unavailable)?
+        {
+            match resolve_catalog_resource(Some(databases), filesystems, scope, kind, id).await {
+                Ok((owner, Some(role), name)) => resources.push(ResourceListEntry {
+                    id: id.to_string(),
+                    name,
+                    owner_subject: Some(owner.user_sub),
+                    member_role: Some(match role {
+                        MemberRole::ReadOnly => ResourceMemberRole::ReadOnly,
+                        MemberRole::ReadWrite => ResourceMemberRole::ReadWrite,
+                    }),
+                }),
+                Ok(_) | Err(StatusCode::NOT_FOUND) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(resources)
+}
+
 #[utoipa::path(
     get,
     path = "/storage/databases",
     responses(
-        (status = 200, description = "Namespace database resources", body = [DatabaseResource]),
+        (status = 200, description = "Owned and shared database Resources", body = [ResourceListEntry]),
         (status = 401, description = "Invalid storage authorization"),
         (status = 403, description = "Token does not permit reads"),
         (status = 503, description = "Storage runtime or IdP unavailable")
@@ -503,7 +555,7 @@ pub async fn list_storage_inventory(
 pub async fn list_databases(
     State(state): State<ResourceState>,
     headers: HeaderMap,
-) -> Result<Json<Vec<DatabaseResource>>, StatusCode> {
+) -> Result<Json<Vec<ResourceListEntry>>, StatusCode> {
     let (scope, can_read, _) = namespace(
         authorization(&state, &headers, "storage:databases").await?,
         "storage:databases",
@@ -511,12 +563,7 @@ pub async fn list_databases(
     if !can_read {
         return Err(StatusCode::FORBIDDEN);
     }
-    let resources = state
-        .databases
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .list(&scope)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let resources = list_resources(&state, &scope, ResourceKind::Sql).await?;
     authorize_response(&state, &headers, &scope, "storage:databases", false).await?;
     Ok(Json(resources))
 }
@@ -763,7 +810,7 @@ pub async fn ensure_file_system_by_name(
     get,
     path = "/storage/filesystems",
     responses(
-        (status = 200, description = "Namespace filesystem resources", body = [FileSystemResourceResponse]),
+        (status = 200, description = "Owned and shared filesystem Resources", body = [ResourceListEntry]),
         (status = 401, description = "Invalid storage authorization"),
         (status = 403, description = "Token does not permit reads"),
         (status = 503, description = "Storage runtime or IdP unavailable")
@@ -774,7 +821,7 @@ pub async fn ensure_file_system_by_name(
 pub async fn list_file_systems(
     State(state): State<ResourceState>,
     headers: HeaderMap,
-) -> Result<Json<Vec<FileSystemResourceResponse>>, StatusCode> {
+) -> Result<Json<Vec<ResourceListEntry>>, StatusCode> {
     let (scope, can_read, _) = namespace(
         authorization(&state, &headers, "storage:filesystems").await?,
         "storage:filesystems",
@@ -782,20 +829,9 @@ pub async fn list_file_systems(
     if !can_read {
         return Err(StatusCode::FORBIDDEN);
     }
-    let resources = state
-        .file_systems
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .list_resources(&scope)
-        .await
-        .map_err(|error| {
-            log::error!("Storage filesystem list failed: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
+    let resources = list_resources(&state, &scope, ResourceKind::FileSystem).await?;
     authorize_response(&state, &headers, &scope, "storage:filesystems", false).await?;
-    Ok(Json(
-        resources.into_iter().map(file_system_response).collect(),
-    ))
+    Ok(Json(resources))
 }
 
 #[utoipa::path(

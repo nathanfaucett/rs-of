@@ -5,7 +5,9 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use file_system::resource::FileSystemId;
-use of_model::{id::Id, storage::resource_catalog::ResourceKind};
+use of_model::{
+    id::Id, server::storage::resources::ResourceMemberRole, storage::resource_catalog::ResourceKind,
+};
 use serde::{Deserialize, Serialize};
 use storage_service::{
     GrantState, MAX_WRAPPED_KEY_BYTES, MemberRole, ResourceGrant, ResourceGrants, ResourceOwner,
@@ -15,13 +17,6 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::resources::{ResourceState, authorization, namespace};
-
-#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "kebab-case")]
-enum ResourceMemberRole {
-    ReadOnly,
-    ReadWrite,
-}
 
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
