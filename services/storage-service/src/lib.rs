@@ -9,6 +9,8 @@ pub mod database_runtime;
 mod local_copy;
 mod persistence;
 mod replica_root;
+mod resource_grants;
+mod resource_owner;
 pub mod scoped_file_system;
 pub mod selection_catalog;
 pub mod service;
@@ -19,6 +21,10 @@ pub use file_system::{FileSystemId, FileSystemResource};
 pub use of_model::storage::contract::{StorageErrorCode, StorageRequest, StorageResponse};
 pub use of_model::storage::namespace::StorageNamespace;
 pub use persistence::{error as persistence_error, run as persistence_run};
+pub use resource_grants::{
+    GrantState, MAX_WRAPPED_KEY_BYTES, MemberRole, ResourceGrant, ResourceGrants,
+};
+pub use resource_owner::ResourceOwner;
 pub use scoped_file_system::{ScopedFileSystem, ScopedFileSystemRuntime};
 pub use selection_catalog::SelectionCatalog;
 pub use service::{ScopedStorageService, StorageService, StorageServiceError};

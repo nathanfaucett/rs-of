@@ -23,25 +23,13 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{Mutex, watch};
 
 use crate::{
+    ResourceOwner,
     local_copy::{CopyScope, LocalCopyPolicy},
     persistence::{error, run},
     replica_root::ReplicaRoot,
 };
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize, Serialize)]
-struct StorageNamespaceId {
-    user_sub: String,
-    application_id: Id,
-}
-
-impl StorageNamespace for StorageNamespaceId {
-    fn user_sub(&self) -> &str {
-        &self.user_sub
-    }
-    fn application_id(&self) -> Id {
-        self.application_id
-    }
-}
+type StorageNamespaceId = ResourceOwner;
 
 pub(crate) type ContentReader = Arc<
     dyn Fn(
@@ -67,6 +55,7 @@ where
     root: PathBuf,
     replica_root: ReplicaRoot,
     shared: Option<KvSharedHost>,
+    identity_index: ofdb_kv::Client,
     local_peer: PeerId,
     pub(crate) local_copies: Arc<LocalCopyPolicy>,
     pub(crate) content_reader: Arc<StdMutex<Option<ContentReader>>>,
@@ -129,11 +118,20 @@ where
             fs::create_dir_all(&root)?;
             LocalCopyPolicy::new(root.join("filesystem-local-copies.json"))
         };
+        let identity_index = shared
+            .as_ref()
+            .map_or_else(
+                || KvDatabase::open(root.join("filesystem-identities.redb")),
+                |storage| KvDatabase::open_shared(storage, "storage-filesystem-identities"),
+            )
+            .map_err(error)?
+            .client();
         Ok(Self {
             changes: watch::channel(()).0,
             root,
             replica_root,
             shared,
+            identity_index,
             local_peer,
             local_copies: Arc::new(local_copies),
             content_reader: Arc::new(StdMutex::new(None)),
@@ -141,6 +139,65 @@ where
             resources: Mutex::new(BTreeMap::new()),
             residency_updates: StdMutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Finds the owner of a filesystem identity, including tombstones.
+    ///
+    /// # Errors
+    /// Returns an error if the index or the owner catalog cannot be read.
+    pub async fn owner_scope(
+        &self,
+        resource_id: FileSystemId,
+    ) -> io::Result<Option<ResourceOwner>> {
+        let Some(value) = self
+            .identity_index
+            .get(&resource_id.as_uuid().to_string())
+            .await
+            .map_err(error)?
+        else {
+            return Ok(None);
+        };
+        let KvValue::Blob(bytes) = value else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid filesystem identity record",
+            ));
+        };
+        let owner = serde_json::from_slice(&bytes)?;
+        // A failed registration can leave a reserved identity without a catalog entry.
+        Ok(self
+            .catalog(&owner)
+            .map_err(error)?
+            .entry(resource_id)
+            .await
+            .map_err(error)?
+            .map(|_| owner))
+    }
+
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "commit consumes the transaction"
+    )]
+    async fn index_owner(
+        &self,
+        owner: &ResourceOwner,
+        resource_id: FileSystemId,
+    ) -> io::Result<()> {
+        let key = resource_id.as_uuid().to_string();
+        let value = KvValue::Blob(serde_json::to_vec(owner)?);
+        let mut transaction = self.identity_index.transaction().await.map_err(error)?;
+        if let Some(existing) = transaction.get(&key).await.map_err(error)? {
+            return if existing == value {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "filesystem identity has a different owner",
+                ))
+            };
+        }
+        transaction.set(&key, value, None).await.map_err(error)?;
+        transaction.commit().await.map_err(error)
     }
 
     fn namespace_name(id: &StorageNamespaceId) -> String {
@@ -246,6 +303,9 @@ where
         self.replica_path(id, resource.id)?;
         self.local_copies
             .set_filesystem_ready(id, resource.id.as_uuid(), false)
+            .map_err(|error| error.to_string())?;
+        self.index_owner(id, resource.id)
+            .await
             .map_err(|error| error.to_string())?;
         self.catalog(id)?
             .import_snapshot(&[CatalogEntry {
@@ -373,6 +433,9 @@ where
         let id = storage_namespace_id(scope)?;
         let mut resources = self.resources.lock().await;
         let deleted = self.is_tombstoned(scope, resource_id).await?;
+        self.index_owner(&id, resource_id)
+            .await
+            .map_err(|error| error.to_string())?;
         self.catalog(&id)?
             .apply_tombstone(resource_id)
             .await
@@ -559,6 +622,9 @@ where
         let _resources = self.resources.lock().await;
         self.require_local_copy(scope, resource_id)?;
         let id = storage_namespace_id(scope)?;
+        self.index_owner(&id, resource_id)
+            .await
+            .map_err(|error| error.to_string())?;
         let catalog = self.catalog(&id)?;
         if let Some(entry) = catalog
             .snapshot()
@@ -1124,6 +1190,39 @@ mod tests {
             .join(scope.user_sub)
             .join(scope.application_id.to_string())
             .join(format!("{}.fs", resource.as_uuid()))
+    }
+
+    #[tokio::test]
+    async fn filesystem_owner_index_survives_restart_and_tombstone() {
+        let scope = Namespace {
+            user_sub: "owner",
+            application_id: Id::now_v7(),
+        };
+        let root = env::temp_dir().join(format!("fs-owner-{}", scope.application_id));
+        let runtime = standalone(&root).expect("runtime");
+        let resource = runtime.create_resource(&scope, None).await.expect("create");
+        runtime
+            .apply_deletion_tombstone(&scope, resource.id)
+            .await
+            .expect("tombstone");
+        drop(runtime);
+        let runtime = standalone(&root).expect("reopen");
+        let owner = runtime
+            .owner_scope(resource.id)
+            .await
+            .expect("lookup")
+            .expect("owner");
+        assert_eq!(owner.user_sub, scope.user_sub);
+        assert_eq!(owner.application_id, scope.application_id);
+        assert!(
+            runtime
+                .owner_scope(file_system::FileSystemId::new())
+                .await
+                .expect("unknown")
+                .is_none()
+        );
+        drop(runtime);
+        fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[tokio::test]

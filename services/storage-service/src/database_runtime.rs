@@ -136,6 +136,11 @@ impl DatabaseRuntime {
         self.changes.subscribe()
     }
 
+    #[must_use]
+    pub const fn catalog(&self) -> &DatabaseCatalog {
+        &self.catalog
+    }
+
     pub const fn selections(&self) -> &SelectionCatalog {
         &self.selections
     }

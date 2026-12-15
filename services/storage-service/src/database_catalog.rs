@@ -14,7 +14,10 @@ use ofdb_sql::{Client, Database};
 
 const SCHEMA_SQL: &str = include_str!("database_catalog_schema.sql");
 
-use crate::persistence::{error, run};
+use crate::{
+    ResourceGrants, ResourceOwner,
+    persistence::{error, run},
+};
 use db::ofdb::initialize;
 
 pub use of_model::storage::database_resource::{DatabaseId, DatabaseResource};
@@ -102,6 +105,31 @@ impl DatabaseCatalog {
             table: CatalogTable::Kv,
             lock: Mutex::new(()),
         }
+    }
+
+    /// Returns the grant store on the same Storage catalog.
+    #[must_use]
+    pub fn grants(&self) -> ResourceGrants {
+        ResourceGrants::new(self.client.clone())
+    }
+
+    /// Finds the owner of a SQL or KV identity, including tombstones.
+    /// Unknown or conflicting identities return `None`. Filesystem identities
+    /// are indexed by `ScopedFileSystemRuntime`.
+    ///
+    /// # Errors
+    /// Returns an error if the index cannot be read.
+    pub fn owner_scope(
+        &self,
+        kind: ResourceKind,
+        id: DatabaseId,
+    ) -> io::Result<Option<ResourceOwner>> {
+        let table = match kind {
+            ResourceKind::Sql => CatalogTable::Sql,
+            ResourceKind::Kv => CatalogTable::Kv,
+            ResourceKind::FileSystem => return Ok(None),
+        };
+        sql_catalog::owner_scope(&self.client, table.name(), id)
     }
 
     fn with_catalog<R: Send>(
@@ -453,7 +481,7 @@ fn creation_id(scope: &impl StorageNamespace, key: &str) -> io::Result<DatabaseI
 
 #[cfg(test)]
 mod tests {
-    use std::{env, fs, process};
+    use std::{env, fs, io::ErrorKind, process};
 
     use of_model::{
         id::Id,
@@ -480,6 +508,134 @@ mod tests {
         fn application_id(&self) -> Id {
             self.application
         }
+    }
+
+    #[test]
+    fn grants_round_trip_replace_and_revoke() {
+        use crate::{GrantState, MemberRole, ResourceGrant};
+
+        let root = env::temp_dir().join(format!("resource-grants-{}", Id::now_v7()));
+        let application = Id::now_v7();
+        let id = Id::now_v7();
+        let mut grant = ResourceGrant {
+            member_subject: "member".into(),
+            role: MemberRole::ReadOnly,
+            wrapped_key: vec![0, 255, 128],
+            state: GrantState::Pending,
+        };
+        let catalog = DatabaseCatalog::new(root.clone()).expect("catalog opens");
+        let grants = catalog.grants();
+        grants
+            .put(application, ResourceKind::Sql, id, &grant)
+            .expect("store grant");
+        let other = ResourceGrant {
+            member_subject: "other-member".into(),
+            ..grant.clone()
+        };
+        grants
+            .put(application, ResourceKind::Sql, id, &other)
+            .expect("store other member");
+        grant.wrapped_key.clear();
+        assert_eq!(
+            grants
+                .put(application, ResourceKind::Sql, id, &grant)
+                .expect_err("reject empty key")
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        grant.wrapped_key = vec![255, 0];
+        grant.state = GrantState::Claimed;
+        grant.role = MemberRole::ReadWrite;
+        grants
+            .put(application, ResourceKind::Sql, id, &grant)
+            .expect("replace grant");
+        drop(grants);
+        drop(catalog);
+        let catalog = DatabaseCatalog::new(root.clone()).expect("catalog reopens");
+        let grants = catalog.grants();
+        assert_eq!(
+            grants
+                .get(application, ResourceKind::Sql, id, "member")
+                .expect("load"),
+            Some(grant)
+        );
+        assert_eq!(
+            grants
+                .get(application, ResourceKind::Kv, id, "member")
+                .expect("other kind"),
+            None
+        );
+        grants
+            .remove(application, ResourceKind::Sql, id, "member")
+            .expect("revoke");
+        assert_eq!(
+            grants
+                .get(application, ResourceKind::Sql, id, "member")
+                .expect("load after revoke"),
+            None
+        );
+        assert_eq!(
+            grants
+                .get(application, ResourceKind::Sql, id, "other-member")
+                .expect("other grant"),
+            Some(other)
+        );
+        drop(grants);
+        drop(catalog);
+        fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[tokio::test]
+    async fn resolves_owner_by_kind_after_independent_registrations_reconcile() {
+        let scope = Scope {
+            subject: "owner",
+            application: Id::now_v7(),
+        };
+        let stored = ofdb_sql::Database::in_memory();
+        let catalog = DatabaseCatalog::with_client(stored.client()).expect("catalog opens");
+        let id = Id::now_v7();
+        assert!(
+            catalog
+                .owner_scope(ResourceKind::Sql, id)
+                .expect("lookup")
+                .is_none()
+        );
+        assert!(catalog.register_selected(&scope, id).expect("register"));
+        let independent = ofdb_sql::Database::in_memory();
+        let second = DatabaseCatalog::with_client(independent.client()).expect("second catalog");
+        assert!(
+            second
+                .register_selected(&scope, id)
+                .expect("register independently")
+        );
+        catalog.apply_tombstone(&scope, id).expect("tombstone");
+        stored
+            .import_history(
+                independent
+                    .export_history()
+                    .await
+                    .expect("independent history"),
+            )
+            .await
+            .expect("reconcile catalog rows");
+        drop(stored);
+        assert!(
+            !catalog
+                .register_selected(&scope, id)
+                .expect("register after deletion")
+        );
+        let owner = catalog
+            .owner_scope(ResourceKind::Sql, id)
+            .expect("lookup")
+            .expect("owner");
+        assert_eq!(owner.user_sub(), scope.subject);
+        assert_eq!(owner.application_id(), scope.application);
+        assert!(
+            catalog
+                .owner_scope(ResourceKind::Kv, id)
+                .expect("lookup")
+                .is_none()
+        );
     }
 
     #[test]

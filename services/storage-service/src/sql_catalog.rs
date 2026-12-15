@@ -4,7 +4,10 @@ use of_model::{id::Id, storage::database_resource::DatabaseResource};
 use ofdb_sql::{Client, QueryParams, Transaction, Value, decode};
 
 use super::{Catalog, CatalogRecord};
-use crate::persistence::{error, run};
+use crate::{
+    ResourceOwner,
+    persistence::{error, run},
+};
 
 #[allow(
     clippy::significant_drop_tightening,
@@ -102,4 +105,30 @@ async fn persist(
         .await
         .map_err(error)?;
     Ok(())
+}
+
+pub fn owner_scope(client: &Client, table: &str, id: Id) -> io::Result<Option<ResourceOwner>> {
+    run(async {
+        let results = client
+            .execute_sql(
+                &format!(
+                    "SELECT owner_subject, application_id FROM {table} WHERE resource_id = $1"
+                ),
+                Some(&QueryParams::Positional(vec![Value::Uuid(id)])),
+            )
+            .await
+            .map_err(error)?;
+        let mut owner = None;
+        for row in &results[0].rows {
+            let candidate = ResourceOwner {
+                user_sub: decode(&row.values[0], "owner_subject").map_err(error)?,
+                application_id: decode(&row.values[1], "application_id").map_err(error)?,
+            };
+            if owner.as_ref().is_some_and(|owner| owner != &candidate) {
+                return Ok(None);
+            }
+            owner = Some(candidate);
+        }
+        Ok(owner)
+    })
 }
