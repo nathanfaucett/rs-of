@@ -110,6 +110,7 @@ impl<PeerId> OperationControl<PeerId> {
 }
 
 #[cfg(test)]
-pub(crate) fn allow_all<PeerId>() -> OperationControl<PeerId> {
+#[must_use]
+pub fn allow_all<PeerId>() -> OperationControl<PeerId> {
     OperationControl::new(|_, _| Box::pin(async { true }))
 }

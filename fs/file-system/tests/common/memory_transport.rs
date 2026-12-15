@@ -9,7 +9,7 @@ use std::{
 #[cfg(test)]
 use super::file_system_crate as file_system;
 use bytes::Bytes;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 
 use ofdb_platform::{MaybeSend, MaybeSync};
 
@@ -385,14 +385,14 @@ where
 #[derive(Clone)]
 struct MetadataFrames {
     send: mpsc::Sender<Vec<u8>>,
-    recv: Arc<tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>>,
+    recv: Arc<AsyncMutex<mpsc::Receiver<Vec<u8>>>>,
 }
 impl file_system::OrderedFrames for MetadataFrames {
     async fn send(&self, frame: Vec<u8>) -> Result<(), file_system::Error> {
         self.send
             .send(frame)
             .await
-            .map_err(|_| file_system::Error::Offline)
+            .map_err(|_send_error| file_system::Error::Offline)
     }
     async fn receive(&self) -> Result<Vec<u8>, file_system::Error> {
         self.recv
@@ -417,29 +417,29 @@ pub async fn exchange_metadata(
     let (back, output) = mpsc::channel(1);
     let a = MetadataFrames {
         send: out,
-        recv: Arc::new(tokio::sync::Mutex::new(output)),
+        recv: Arc::new(AsyncMutex::new(output)),
     };
     let b = MetadataFrames {
         send: back,
-        recv: Arc::new(tokio::sync::Mutex::new(input)),
+        recv: Arc::new(AsyncMutex::new(input)),
     };
     tokio::try_join!(
-        file_system::exchange_ordered_metadata(
+        Box::pin(file_system::exchange_ordered_metadata(
             left,
             right_id,
             a,
             super::allow_all(),
             file_system::SyncRole::Initiator,
-            Default::default()
-        ),
-        file_system::exchange_ordered_metadata(
+            file_system::SyncConfig::default()
+        )),
+        Box::pin(file_system::exchange_ordered_metadata(
             right,
             left_id,
             b,
             super::allow_all(),
             file_system::SyncRole::Responder,
-            Default::default()
-        ),
+            file_system::SyncConfig::default()
+        )),
     )
     .expect("metadata exchange");
 }

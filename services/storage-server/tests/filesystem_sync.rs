@@ -381,14 +381,14 @@ async fn full_replica(root: PathBuf) -> FileSystem<String> {
 
 async fn exchange_metadata(fs: &FileSystem<String>, url: &str, peer: &str) {
     let frames = ClientFrames::connect(&format!("{url}&mode=metadata")).await;
-    exchange_ordered_metadata(
+    Box::pin(exchange_ordered_metadata(
         fs,
         peer.to_owned(),
         frames.clone(),
         allow_all(),
         ofdb_kv::SyncRole::Initiator,
-        Default::default(),
-    )
+        ofdb_kv::SyncConfig::default(),
+    ))
     .await
     .expect("metadata exchange");
     assert_eq!(

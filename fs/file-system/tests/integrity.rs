@@ -372,7 +372,7 @@ async fn imported_new_revision_needs_new_content_and_keeps_earlier_complete_byte
             fixture.target.read("file").await,
             Err(Error::ContentUnavailable)
         ));
-        assert!(fixture.temporary_files().is_empty());
+        assert_eq!(fixture.temporary_files(), [] as [PathBuf; 0]);
     }
     assert_eq!(
         previous
@@ -410,13 +410,13 @@ async fn empty_file_fetch_publishes_on_clean_end_of_stream() {
         .target
         .file_sessions(fixture.exchange.clone(), allow_all());
     sync.fetch("empty").await.expect("verify empty bytes");
-    assert!(
+    assert_eq!(
         fixture
             .target
             .read("empty")
             .await
-            .expect("empty revision retained")
-            .is_empty()
+            .expect("empty revision retained"),
+        [] as [u8; 0]
     );
 }
 
@@ -441,7 +441,7 @@ async fn fetch_rechecks_admission_before_continuing_transfer() {
     ])
     .await;
     fixture.metadata().await;
-    let chunks = fixture.exchange.chunks.clone();
+    let chunks = Arc::clone(&fixture.exchange.chunks);
     let sessions = fixture.target.file_sessions(
         fixture.exchange.clone(),
         OperationControl::new(move |_, _| {
@@ -464,5 +464,5 @@ async fn fetch_rechecks_admission_before_continuing_transfer() {
             .await
             .expect("content state")
     );
-    assert!(fixture.temporary_files().is_empty());
+    assert_eq!(fixture.temporary_files(), [] as [PathBuf; 0]);
 }

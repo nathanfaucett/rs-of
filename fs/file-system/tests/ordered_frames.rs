@@ -103,22 +103,22 @@ impl OrderedFrames for MemoryFrames {
 async fn upload(source: &FileSystem<String>, native: &FileSystem<NativePeer>, revision: Uuid) {
     let (left, right) = MemoryFrames::pair();
     tokio::try_join!(
-        exchange_ordered_metadata(
+        Box::pin(exchange_ordered_metadata(
             source,
             NATIVE.to_owned(),
             left,
             allow_all(),
             ofdb_kv::SyncRole::Initiator,
-            Default::default()
-        ),
-        exchange_ordered_metadata(
+            SyncConfig::default()
+        )),
+        Box::pin(exchange_ordered_metadata(
             native,
             NativePeer(SOURCE.to_owned()),
             right,
             allow_all(),
             ofdb_kv::SyncRole::Responder,
-            Default::default()
-        ),
+            SyncConfig::default()
+        )),
     )
     .expect("upload metadata");
     assert_eq!(
@@ -128,20 +128,30 @@ async fn upload(source: &FileSystem<String>, native: &FileSystem<NativePeer>, re
     assert!(!native.has_content(PATH).await.expect("metadata only"));
     let (left, right) = MemoryFrames::pair();
     tokio::try_join!(
-        serve_ordered_file(source, PATH, NATIVE.to_owned(), left, allow_all()),
-        fetch_ordered_file(
+        Box::pin(serve_ordered_file(
+            source,
+            PATH,
+            NATIVE.to_owned(),
+            left,
+            allow_all()
+        )),
+        Box::pin(fetch_ordered_file(
             native,
             PATH,
             NativePeer(SOURCE.to_owned()),
             right,
             allow_all()
-        ),
+        )),
     )
     .expect("upload bytes");
     assert!(native.has_content(PATH).await.expect("uploaded content"));
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one staged upload and restore scenario"
+)]
 async fn uploads_and_restores_exact_revision_without_the_source() {
     let root = env::temp_dir().join(format!("offs-ordered-{}", Uuid::now_v7()));
     let source_root = root.join("source");
@@ -201,22 +211,22 @@ async fn uploads_and_restores_exact_revision_without_the_source() {
             .expect("clean replica opens");
         let (left, right) = MemoryFrames::pair();
         tokio::try_join!(
-            exchange_ordered_metadata(
+            Box::pin(exchange_ordered_metadata(
                 &native,
                 NativePeer(CLEAN.to_owned()),
                 left,
                 allow_all(),
                 ofdb_kv::SyncRole::Initiator,
-                Default::default()
-            ),
-            exchange_ordered_metadata(
+                SyncConfig::default()
+            )),
+            Box::pin(exchange_ordered_metadata(
                 &clean,
                 NATIVE.to_owned(),
                 right,
                 allow_all(),
                 ofdb_kv::SyncRole::Responder,
-                Default::default()
-            ),
+                SyncConfig::default()
+            )),
         )
         .expect("restore metadata");
         let restored = clean.entry(PATH).await.expect("restored entry");
@@ -226,14 +236,20 @@ async fn uploads_and_restores_exact_revision_without_the_source() {
         assert!(!clean.has_content(PATH).await.expect("metadata only"));
         let (left, right) = MemoryFrames::pair();
         tokio::try_join!(
-            serve_ordered_file(
+            Box::pin(serve_ordered_file(
                 &native,
                 PATH,
                 NativePeer(CLEAN.to_owned()),
                 left,
                 allow_all()
-            ),
-            fetch_ordered_file(&clean, PATH, NATIVE.to_owned(), right, allow_all()),
+            )),
+            Box::pin(fetch_ordered_file(
+                &clean,
+                PATH,
+                NATIVE.to_owned(),
+                right,
+                allow_all()
+            )),
         )
         .expect("restore from exact connection, not the source provider");
         assert!(clean.has_content(PATH).await.expect("restored content"));
@@ -268,22 +284,22 @@ async fn denied_publication_does_not_retain_transferred_content() {
     let (left, right) = MemoryFrames::pair();
     timeout(Duration::from_secs(10), async {
         tokio::try_join!(
-            exchange_ordered_metadata(
+            Box::pin(exchange_ordered_metadata(
                 &source,
                 CLEAN.to_owned(),
                 left,
                 allow_all(),
                 ofdb_kv::SyncRole::Initiator,
-                Default::default()
-            ),
-            exchange_ordered_metadata(
+                SyncConfig::default()
+            )),
+            Box::pin(exchange_ordered_metadata(
                 &target,
                 SOURCE.to_owned(),
                 right,
                 allow_all(),
                 ofdb_kv::SyncRole::Responder,
-                Default::default()
-            ),
+                SyncConfig::default()
+            )),
         )
         .expect("exchange metadata");
         let control = OperationControl::new(move |peer, operation| {
@@ -327,14 +343,14 @@ async fn rejects_v1_metadata_gossip() {
     let (legacy, current) = MemoryFrames::pair();
     // Version 1, SnapshotDelta, zero snapshots.
     legacy.send(vec![1, 1, 0]).await.expect("send legacy frame");
-    let result = exchange_ordered_metadata(
+    let result = Box::pin(exchange_ordered_metadata(
         &target,
         SOURCE.to_owned(),
         current,
         allow_all(),
         ofdb_kv::SyncRole::Responder,
-        Default::default(),
-    )
+        SyncConfig::default(),
+    ))
     .await;
     assert!(
         matches!(result, Err(Error::UnsupportedSyncProtocolVersion(1))),
@@ -359,26 +375,26 @@ async fn exchange_bounded(
     use ofdb_kv::history::{Message, decode_frame};
 
     let (left, right) = MemoryFrames::pair();
-    let left_sent = left.sent.clone();
-    let right_sent = right.sent.clone();
+    let left_sent = Arc::clone(&left.sent);
+    let right_sent = Arc::clone(&right.sent);
     timeout(Duration::from_secs(60), async {
         tokio::try_join!(
-            exchange_ordered_metadata(
+            Box::pin(exchange_ordered_metadata(
                 source,
                 CLEAN.to_owned(),
                 left,
                 allow_all(),
                 SyncRole::Initiator,
                 TEST_CONFIG
-            ),
-            exchange_ordered_metadata(
+            )),
+            Box::pin(exchange_ordered_metadata(
                 target,
                 SOURCE.to_owned(),
                 right,
                 target_control,
                 SyncRole::Responder,
                 TEST_CONFIG
-            ),
+            )),
         )
     })
     .await
@@ -540,14 +556,14 @@ async fn metadata_export_policy_and_cancellation_fence_outbound_frames() {
     let (left, right) = MemoryFrames::pair();
     let denied = OperationControl::new(|_, _| Box::pin(async { false }));
     assert!(matches!(
-        exchange_ordered_metadata(
+        Box::pin(exchange_ordered_metadata(
             &source,
             CLEAN.to_owned(),
             left.clone(),
             denied,
             SyncRole::Initiator,
             TEST_CONFIG,
-        )
+        ))
         .await,
         Err(Error::PermissionDenied)
     ));
@@ -565,14 +581,14 @@ async fn metadata_export_policy_and_cancellation_fence_outbound_frames() {
     });
     let (result, ()) = timeout(Duration::from_secs(5), async {
         tokio::join!(
-            exchange_ordered_metadata(
+            Box::pin(exchange_ordered_metadata(
                 &source,
                 CLEAN.to_owned(),
                 left,
                 control.clone(),
                 SyncRole::Initiator,
                 TEST_CONFIG,
-            ),
+            )),
             async {
                 admitted.notified().await;
                 control.cancel();
@@ -598,6 +614,30 @@ async fn corrupt_metadata(root: &Path, path: &str) {
         .set(path, Value::Blob(b"{}".to_vec()), None)
         .await
         .expect("seed malformed metadata");
+}
+
+async fn edit_metadata(
+    root: &Path,
+    read_path: &str,
+    write_path: &str,
+    edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+) {
+    let db = Database::open_with_table(root.join("metadata.redb"), "metadata")
+        .expect("open fixture metadata");
+    let client = db.client();
+    let Some(Value::Blob(bytes)) = client.get(read_path).await.expect("read metadata") else {
+        panic!("expected File Entry metadata");
+    };
+    let mut metadata: serde_json::Value = serde_json::from_slice(&bytes).expect("decode metadata");
+    edit(metadata.as_object_mut().expect("File Entry object"));
+    client
+        .set(
+            write_path,
+            Value::Blob(serde_json::to_vec(&metadata).expect("encode metadata")),
+            None,
+        )
+        .await
+        .expect("seed edited metadata");
 }
 
 #[tokio::test]
@@ -705,28 +745,10 @@ async fn malformed_delta_rolls_back_the_batch() {
         previous
     );
     drop(source);
-    {
-        let db = Database::open_with_table(source_root.join("metadata.redb"), "metadata")
-            .expect("open fixture metadata");
-        let client = db.client();
-        let Some(Value::Blob(bytes)) = client.get("z-invalid").await.expect("read metadata") else {
-            panic!("expected File Entry metadata");
-        };
-        let mut metadata: serde_json::Value =
-            serde_json::from_slice(&bytes).expect("decode metadata");
-        metadata
-            .as_object_mut()
-            .expect("File Entry object")
-            .remove("content_digest");
-        client
-            .set(
-                "z-invalid",
-                Value::Blob(serde_json::to_vec(&metadata).expect("encode metadata")),
-                None,
-            )
-            .await
-            .expect("seed entry without digest");
-    }
+    edit_metadata(&source_root, "z-invalid", "z-invalid", |entry| {
+        entry.remove("content_digest");
+    })
+    .await;
     let source = FileSystem::open(&source_root, SOURCE.to_owned())
         .await
         .expect("reopen");
@@ -828,25 +850,13 @@ async fn conflicting_content_binding_cannot_alias_retained_bytes() {
     )
     .expect("retain valid bytes");
     drop(source);
-    {
-        let db = Database::open_with_table(source_root.join("metadata.redb"), "metadata")
-            .expect("open fixture metadata");
-        let client = db.client();
-        let Some(Value::Blob(bytes)) = client.get("valid").await.expect("read metadata") else {
-            panic!("expected File Entry metadata");
-        };
-        let mut metadata: serde_json::Value =
-            serde_json::from_slice(&bytes).expect("decode metadata");
-        metadata["content_digest"] = serde_json::json!(vec![0_u8; 32]);
-        client
-            .set(
-                "z-invalid",
-                Value::Blob(serde_json::to_vec(&metadata).expect("encode metadata")),
-                None,
-            )
-            .await
-            .expect("seed conflicting digest");
-    }
+    edit_metadata(&source_root, "valid", "z-invalid", |entry| {
+        entry.insert(
+            "content_digest".to_owned(),
+            serde_json::json!(vec![0_u8; 32]),
+        );
+    })
+    .await;
     let source = FileSystem::open(&source_root, SOURCE.to_owned())
         .await
         .expect("reopen");

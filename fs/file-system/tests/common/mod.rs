@@ -1,4 +1,8 @@
-#![allow(dead_code, unused_imports)]
+#![allow(
+    dead_code,
+    unused_imports,
+    reason = "shared helpers are used by some integration tests only"
+)]
 
 mod memory_transport;
 

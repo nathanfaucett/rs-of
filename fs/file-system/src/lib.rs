@@ -47,9 +47,11 @@ pub use file_service::{
 pub use file_system::{Entry, FileSystem};
 
 #[cfg(test)]
-pub(crate) use memory_transport::{MemoryNetwork, MemoryTransport, MemoryTransportError};
+pub(crate) use memory_transport::{
+    MemoryNetwork, MemoryTransport, MemoryTransportError, exchange_metadata,
+};
 #[cfg(test)]
-pub(crate) use operation::allow_all;
+pub use operation::allow_all;
 pub use operation::{OperationControl, RemoteOperation};
 pub use residency::Residency;
 pub use resource::{CatalogEntry, FileSystemCatalog, FileSystemId, FileSystemResource};

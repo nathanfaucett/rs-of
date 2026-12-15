@@ -20,6 +20,7 @@ use crate::{
     Entry, Error, FileHandle, FileSessionService, FileSessions, FileSystem, MemoryNetwork,
     MemoryTransport, OpenRequest, OperationControl, Residency, allow_all,
     content::{ContentObject, ContentStore, StagedObject},
+    exchange_metadata,
     staged_content::ContentStep,
 };
 
@@ -696,7 +697,7 @@ async fn fetch_write_sync_and_publish_faults_keep_metadata_and_earlier_files() {
         let network = MemoryNetwork::new(32);
         let mut server = source.file_sessions(network.transport(1), allow_all());
         let client = target.file_sessions(network.transport(2), allow_all());
-        crate::memory_transport::exchange_metadata(&source, 1, &target, 2).await;
+        exchange_metadata(&source, 1, &target, 2).await;
         target
             .write("retained", b"earlier valid content")
             .await
