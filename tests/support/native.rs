@@ -432,7 +432,11 @@ impl Fixture {
             .await
             .expect("real resource")
             .id;
-        let actual = scoped_file_system_socket_authorizer(client.clone(), files.clone());
+        let actual = scoped_file_system_socket_authorizer(
+            client.clone(),
+            files.clone(),
+            Some(databases.clone()),
+        );
         let gated = storage_router(Arc::new(GatedAuthorizer { actual, gate }));
         let router = resource_router(
             RouterState::new("https://storage.test", identity.endpoint().id().to_string())

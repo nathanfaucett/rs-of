@@ -1,6 +1,6 @@
 #![cfg(feature = "network")]
 
-use std::{env, fs, sync::Arc};
+use std::{env, fs, sync::Arc, time::Duration};
 
 use axum::{
     Router,
@@ -8,6 +8,8 @@ use axum::{
     http::{Request, StatusCode},
 };
 use db::adapters::EmbeddedDatabase;
+use file_system::FILESYSTEM_SYNC_PROTOCOL_VERSION;
+use futures::{SinkExt as _, StreamExt as _};
 use iroh::SecretKey;
 use of_model::{
     contract::{
@@ -24,7 +26,14 @@ use of_model::{
 };
 use serde_json::{Value, json};
 use storage_server::{IdpClient, RouterState, resource_router};
-use storage_service::{ResourceOwner, database_runtime::DatabaseRuntime};
+use storage_service::{
+    ResourceOwner, database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
+};
+use tokio::{net::TcpListener, time::timeout};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Error as WebSocketError, Message},
+};
 use tower::ServiceExt;
 
 async fn call(
@@ -236,5 +245,253 @@ async fn owner_manages_grants_and_members_only_see_and_claim_their_own() {
     );
     drop(app);
     drop(embedded);
+    fs::remove_dir_all(root).expect("remove test root");
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "One fixture verifies shared access across Storage routes and sockets"
+)]
+async fn kv_and_filesystem_member_access() {
+    let root = env::temp_dir().join(format!("storage-member-access-{}", Id::now_v7()));
+    let replicas = root.join("replicas");
+    fs::create_dir_all(&replicas).expect("replica root");
+    let databases =
+        Arc::new(DatabaseRuntime::new(&root.join("db"), &replicas).expect("database runtime"));
+    let endpoint = SecretKey::generate().public();
+    let files = Arc::new(
+        ScopedFileSystemRuntime::new(root.join("files"), &replicas, endpoint)
+            .expect("filesystem runtime"),
+    );
+    let application_id = Id::now_v7();
+    let idp = IdpClient::local(move |token| async move {
+        let (subject, kind) = token.split_once(':').expect("test token");
+        let audience = format!("storage:{kind}");
+        Ok(IntrospectionResponse {
+            claims: StandardClaims {
+                r#type: TokenType::Bearer,
+                r#use: TokenUse::Access,
+                exp: i64::MAX,
+                iat: 0,
+                nbf: 0,
+                iss: "https://idp.example".into(),
+                aud: audience.clone(),
+                client_id: "app".into(),
+                sub: subject.into(),
+                principal_type: PrincipalType::User,
+                resource: Some(audience),
+                authorization_details: Some(vec![AuthorizationDetail::Storage(
+                    StorageAuthorizationDetail {
+                        actions: read_write(),
+                    },
+                )]),
+                scope: vec![],
+            },
+            application_id: application_id.to_string(),
+        })
+    });
+    let app = resource_router(
+        RouterState::new("https://storage.example", endpoint.to_string()).with_idp_client(idp),
+        Some(databases),
+        Some(files),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test listener");
+    let addr = listener.local_addr().expect("test address");
+    let server = tokio::spawn(axum::serve(listener, app.clone()).into_future());
+    for (kind, collection, create) in [
+        ("kv", "kv", "/storage/kv/create"),
+        ("filesystem", "filesystems", "/storage/filesystems"),
+    ] {
+        let owner = format!("owner:{collection}");
+        let member = format!("member:{collection}");
+        let stranger = format!("stranger:{collection}");
+        let (status, resource) = call(
+            &app,
+            "POST",
+            create,
+            &owner,
+            json!({"name":"Owner resource"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let id = resource["id"].as_str().expect("resource ID");
+        let grant = format!("/storage/grants/{kind}/{id}");
+        assert_eq!(
+            call(
+                &app,
+                "PUT",
+                &grant,
+                &owner,
+                json!({"memberSubject":"member","role":"read-only","wrappedKey":"AP8="})
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        let path = format!("/storage/{collection}/{id}");
+        let (status, detail) = call(&app, "GET", &path, &member, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{kind} member read");
+        assert_eq!(detail["name"], "Owner resource");
+        assert_eq!(
+            call(&app, "DELETE", &path, &member, Value::Null).await.0,
+            StatusCode::FORBIDDEN
+        );
+        for method in ["GET", "DELETE"] {
+            assert_eq!(
+                call(&app, method, &path, &stranger, Value::Null).await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        if kind == "filesystem" {
+            let socket_url =
+                |token| format!("ws://{addr}/storage?access_token={token}&filesystem_id={id}");
+            let (mut socket, _) = connect_async(socket_url(&owner))
+                .await
+                .expect("owner socket");
+            socket
+                .send(Message::Text(
+                    json!({"type":"write", "path":"data", "content":[42]})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .expect("write request");
+            let response = socket
+                .next()
+                .await
+                .expect("write response")
+                .expect("write frame");
+            assert_eq!(
+                serde_json::from_str::<Value>(response.to_text().expect("JSON frame"))
+                    .expect("JSON response")["type"],
+                "written"
+            );
+            socket.close(None).await.expect("close owner socket");
+            let (mut socket, _) = connect_async(socket_url(&member))
+                .await
+                .expect("member socket");
+            for (request, expected) in [
+                (
+                    json!({"type":"read", "path":"data"}),
+                    json!({"type":"read", "content":[42]}),
+                ),
+                (
+                    json!({"type":"write", "path":"data", "content":[0]}),
+                    json!({"type":"error", "code":"operationFailed"}),
+                ),
+            ] {
+                socket
+                    .send(Message::Text(request.to_string().into()))
+                    .await
+                    .expect("member request");
+                let response = socket
+                    .next()
+                    .await
+                    .expect("member response")
+                    .expect("member frame");
+                assert_eq!(
+                    serde_json::from_str::<Value>(response.to_text().expect("JSON frame"))
+                        .expect("JSON response"),
+                    expected
+                );
+            }
+            let residency = format!("{path}/residency");
+            assert_eq!(
+                call(&app, "GET", &residency, &member, Value::Null).await,
+                (StatusCode::OK, json!({"mode":"full"}))
+            );
+            assert_eq!(
+                call(
+                    &app,
+                    "PUT",
+                    &residency,
+                    &member,
+                    json!({"mode":"passthrough"})
+                )
+                .await
+                .0,
+                StatusCode::FORBIDDEN
+            );
+            let metadata =
+                |token| format!("ws://{addr}{path}/sync?access_token={token}&mode=metadata");
+            for (token, url, status) in [
+                (&member, metadata(&member), StatusCode::FORBIDDEN),
+                (&stranger, metadata(&stranger), StatusCode::NOT_FOUND),
+                (&stranger, socket_url(&stranger), StatusCode::UNAUTHORIZED),
+            ] {
+                assert!(
+                    matches!(connect_async(url).await, Err(WebSocketError::Http(response)) if response.status() == status),
+                    "{token}: expected {status}"
+                );
+            }
+            assert_eq!(
+                call(
+                    &app,
+                    "PUT",
+                    &grant,
+                    &owner,
+                    json!({"memberSubject":"member","role":"read-write","wrappedKey":"AP8="})
+                )
+                .await
+                .0,
+                StatusCode::NO_CONTENT
+            );
+            let (mut metadata_socket, _) = connect_async(metadata(&member))
+                .await
+                .expect("read-write member metadata socket");
+            let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 4];
+            metadata_socket
+                .send(Message::Binary(hello.to_vec().into()))
+                .await
+                .expect("send metadata hello");
+            assert_eq!(
+                metadata_socket
+                    .next()
+                    .await
+                    .expect("metadata response")
+                    .expect("metadata frame")
+                    .into_data(),
+                hello.as_slice()
+            );
+            assert_eq!(
+                call(
+                    &app,
+                    "DELETE",
+                    &format!("{grant}/members/member"),
+                    &owner,
+                    Value::Null
+                )
+                .await
+                .0,
+                StatusCode::NO_CONTENT
+            );
+            socket
+                .send(Message::Text(
+                    json!({"type":"read", "path":"data"}).to_string().into(),
+                ))
+                .await
+                .expect("read after revocation");
+            let next = timeout(Duration::from_secs(5), socket.next())
+                .await
+                .expect("revoked session must stop");
+            metadata_socket
+                .send(Message::Binary(
+                    vec![FILESYSTEM_SYNC_PROTOCOL_VERSION, 1, 0].into(),
+                ))
+                .await
+                .expect("metadata frame after revocation");
+            let metadata_next = timeout(Duration::from_secs(5), metadata_socket.next())
+                .await
+                .expect("revoked metadata session must stop");
+            assert!(!matches!(metadata_next, Some(Ok(Message::Binary(_)))));
+            assert!(!matches!(next, Some(Ok(Message::Text(_)))));
+        }
+    }
+    server.abort();
+    let _ = server.await;
+    drop(app);
     fs::remove_dir_all(root).expect("remove test root");
 }

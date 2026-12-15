@@ -14,18 +14,22 @@ use file_system::{
     serve_ordered_file,
 };
 use iroh::EndpointId;
+use of_model::storage::resource_catalog::ResourceKind;
 use serde::Deserialize;
 use tokio::{
     sync::Mutex,
     time::{Instant, sleep_until, timeout, timeout_at},
 };
 
-use storage_service::scoped_file_system::ScopedFileSystemRuntime;
+use storage_service::{
+    ResourceOwner, database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
+};
 
 use crate::{filesystem_residency, idp_client::IdpClient};
 
 use super::{
-    resources::{ResourceState, StorageNamespace, namespace},
+    resource_access::resolve_resource_access,
+    resources::{ResourceState, namespace},
     storage_authorization::{StorageAuthorizationError, inspect_storage_token_read_only},
 };
 
@@ -96,15 +100,25 @@ pub async fn upgrade_file_system_sync(
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let file_systems = state.file_systems.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let (access, fs) = timeout(ADMISSION_TIMEOUT, async {
-        let scope = authorize(&idp, &access_token, true).await?;
+        let (scope, subject) = authorize(
+            &idp,
+            &access_token,
+            true,
+            state.databases.as_deref(),
+            &file_systems,
+            id,
+        )
+        .await?;
         let access = Access {
             idp,
             token: access_token,
             scope,
+            subject,
+            databases: state.databases,
             id,
             file_systems,
         };
-        access.check_resource().await?;
+        access.check_local_copy()?;
         let fs = access
             .file_systems
             .open_resource(&access.scope, id)
@@ -126,55 +140,66 @@ async fn authorize(
     idp: &IdpClient,
     token: &str,
     renew: bool,
-) -> Result<StorageNamespace, StatusCode> {
+    databases: Option<&DatabaseRuntime>,
+    file_systems: &ScopedFileSystemRuntime<EndpointId>,
+    id: FileSystemId,
+) -> Result<(ResourceOwner, String), StatusCode> {
     let auth = inspect_storage_token_read_only(idp, token, renew)
         .await
         .map_err(|error| match error {
             StorageAuthorizationError::InvalidToken => StatusCode::UNAUTHORIZED,
             StorageAuthorizationError::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         })?;
-    let (scope, read, write) = namespace(auth, RESOURCE)?;
+    let (_, read, write) = namespace(auth.clone(), RESOURCE)?;
     if !read || !write {
         return Err(StatusCode::FORBIDDEN);
     }
-    Ok(scope)
+    let access = resolve_resource_access(
+        databases,
+        Some(file_systems),
+        &auth,
+        ResourceKind::FileSystem,
+        id.as_uuid(),
+    )
+    .await?;
+    if !access.can_read || !access.can_write {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok((access.owner, auth.subject))
 }
 
 struct Access {
     idp: IdpClient,
     token: String,
-    scope: StorageNamespace,
+    scope: ResourceOwner,
+    subject: String,
+    databases: Option<Arc<DatabaseRuntime>>,
     id: FileSystemId,
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
 }
 
 impl Access {
-    async fn check_resource(&self) -> Result<(), StatusCode> {
-        if !self
-            .file_systems
-            .list_registered_resources(&self.scope)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .iter()
-            .any(|resource| resource.id == self.id)
-        {
-            return Err(StatusCode::NOT_FOUND);
-        }
+    fn check_local_copy(&self) -> Result<(), StatusCode> {
         self.file_systems
             .require_local_copy(&self.scope, self.id)
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
     }
 
     async fn recheck(&self) -> Result<(), Error> {
-        let scope = authorize(&self.idp, &self.token, false)
-            .await
-            .map_err(|_| Error::PermissionDenied)?;
-        if scope != self.scope {
+        let (scope, subject) = authorize(
+            &self.idp,
+            &self.token,
+            false,
+            self.databases.as_deref(),
+            &self.file_systems,
+            self.id,
+        )
+        .await
+        .map_err(|_| Error::PermissionDenied)?;
+        if scope != self.scope || subject != self.subject {
             return Err(Error::PermissionDenied);
         }
-        self.check_resource()
-            .await
-            .map_err(|_| Error::PermissionDenied)
+        self.check_local_copy().map_err(|_| Error::PermissionDenied)
     }
 }
 

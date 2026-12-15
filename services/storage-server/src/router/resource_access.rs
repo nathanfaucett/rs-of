@@ -1,4 +1,4 @@
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use file_system::resource::FileSystemId;
 use iroh::EndpointId;
 use of_model::{id::Id, storage::resource_catalog::ResourceKind};
@@ -7,7 +7,10 @@ use storage_service::{
     scoped_file_system::ScopedFileSystemRuntime,
 };
 
-use super::{resources::namespace, storage_authorization::StorageAuthorization};
+use super::{
+    resources::{ResourceState, authorization, namespace},
+    storage_authorization::StorageAuthorization,
+};
 
 pub struct ResourceAccess {
     pub owner: ResourceOwner,
@@ -54,7 +57,7 @@ pub async fn resolve_resource_access(
     } else {
         Some(
             databases
-                .ok_or(unavailable)?
+                .ok_or(missing)?
                 .catalog()
                 .grants()
                 .get(owner.application_id, kind, id, &caller.user_sub)
@@ -92,4 +95,53 @@ pub async fn resolve_resource_access(
         can_read,
         can_write: can_write && member_role != Some(MemberRole::ReadOnly),
     })
+}
+
+pub async fn authorize_resource_action(
+    state: &ResourceState,
+    auth: &StorageAuthorization,
+    kind: ResourceKind,
+    id: Id,
+    write: bool,
+) -> Result<ResourceAccess, StatusCode> {
+    let (_, read, token_write) = namespace(auth.clone(), kind.storage_audience())?;
+    if !(if write { token_write } else { read }) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let access = resolve_resource_access(
+        state.databases.as_deref(),
+        state.file_systems.as_deref(),
+        auth,
+        kind,
+        id,
+    )
+    .await?;
+    if !(if write {
+        access.can_write
+    } else {
+        access.can_read
+    }) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(access)
+}
+
+pub async fn recheck_resource_action(
+    state: &ResourceState,
+    headers: &HeaderMap,
+    auth: &StorageAuthorization,
+    owner: &ResourceOwner,
+    kind: ResourceKind,
+    id: Id,
+    write: bool,
+) -> Result<(), StatusCode> {
+    let current = authorization(state, headers, kind.storage_audience()).await?;
+    if current.subject != auth.subject || current.application_id != auth.application_id {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let access = authorize_resource_action(state, &current, kind, id, write).await?;
+    if &access.owner != owner {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(())
 }

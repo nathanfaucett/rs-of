@@ -6,11 +6,16 @@ use axum::{
 use file_system::resource::FileSystemId;
 use iroh::EndpointId;
 use of_model::server::storage::residency::{ResidencyMode, ResourceResidency};
-use storage_service::scoped_file_system::ScopedFileSystemRuntime;
+use of_model::storage::resource_catalog::ResourceKind;
+use storage_service::{ResourceOwner, scoped_file_system::ScopedFileSystemRuntime};
 
-use super::resources::{
-    ResourceState, StorageNamespace, authorization, authorize_response, namespace,
+use super::{
+    resource_access::{authorize_resource_action, recheck_resource_action},
+    resources::{ResourceState, authorization, namespace},
 };
+
+const KIND: ResourceKind = ResourceKind::FileSystem;
+const AUDIENCE: &str = KIND.storage_audience();
 
 struct ResidencyUpdateError(StatusCode);
 
@@ -21,20 +26,11 @@ impl From<String> for ResidencyUpdateError {
     }
 }
 
-async fn require_target(
+fn require_target(
     runtime: &ScopedFileSystemRuntime<EndpointId>,
-    scope: &StorageNamespace,
+    scope: &ResourceOwner,
     id: FileSystemId,
 ) -> Result<(), StatusCode> {
-    if !runtime
-        .list_resources(scope)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .iter()
-        .any(|resource| resource.id == id)
-    {
-        return Err(StatusCode::NOT_FOUND);
-    }
     runtime
         .require_local_copy(scope, id)
         .map_err(|_| StatusCode::CONFLICT)
@@ -61,19 +57,19 @@ pub async fn get_file_system_residency(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<ResourceResidency>, StatusCode> {
-    let (scope, can_read, _) = namespace(
-        authorization(&state, &headers, "storage:filesystems").await?,
-        "storage:filesystems",
-    )?;
-    if !can_read {
+    let auth = authorization(&state, &headers, AUDIENCE).await?;
+    if !namespace(auth.clone(), AUDIENCE)?.1 {
         return Err(StatusCode::FORBIDDEN);
     }
     let id = FileSystemId::parse(&id).map_err(|_| StatusCode::NOT_FOUND)?;
+    let scope = authorize_resource_action(&state, &auth, KIND, id.as_uuid(), false)
+        .await?
+        .owner;
     let runtime = state
         .file_systems
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    require_target(runtime, &scope, id).await?;
+    require_target(runtime, &scope, id)?;
     let filesystem = runtime
         .open_resource(&scope, id)
         .await
@@ -85,8 +81,8 @@ pub async fn get_file_system_residency(
         file_system::Residency::Full => ResidencyMode::Full,
         file_system::Residency::Passthrough => ResidencyMode::Passthrough,
     };
-    authorize_response(&state, &headers, &scope, "storage:filesystems", false).await?;
-    require_target(runtime, &scope, id).await?;
+    recheck_resource_action(&state, &headers, &auth, &scope, KIND, id.as_uuid(), false).await?;
+    require_target(runtime, &scope, id)?;
     Ok(Json(ResourceResidency { mode }))
 }
 
@@ -113,31 +109,29 @@ pub async fn put_file_system_residency(
     Path(id): Path<String>,
     Json(request): Json<ResourceResidency>,
 ) -> Result<StatusCode, StatusCode> {
-    let (scope, _, can_write) = namespace(
-        authorization(&state, &headers, "storage:filesystems").await?,
-        "storage:filesystems",
-    )?;
-    if !can_write {
+    let auth = authorization(&state, &headers, AUDIENCE).await?;
+    if !namespace(auth.clone(), AUDIENCE)?.2 {
         return Err(StatusCode::FORBIDDEN);
     }
     let id = FileSystemId::parse(&id).map_err(|_| StatusCode::NOT_FOUND)?;
+    let scope = authorize_resource_action(&state, &auth, KIND, id.as_uuid(), true)
+        .await?
+        .owner;
     let runtime = state
         .file_systems
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    require_target(runtime, &scope, id).await?;
+    require_target(runtime, &scope, id)?;
     let mode = match request.mode {
         ResidencyMode::Full => file_system::Residency::Full,
         ResidencyMode::Passthrough => file_system::Residency::Passthrough,
     };
     runtime
         .set_resource_residency_checked(&scope, id, mode, || async {
-            authorize_response(&state, &headers, &scope, "storage:filesystems", true)
+            recheck_resource_action(&state, &headers, &auth, &scope, KIND, id.as_uuid(), true)
                 .await
                 .map_err(ResidencyUpdateError)?;
-            require_target(runtime, &scope, id)
-                .await
-                .map_err(ResidencyUpdateError)
+            require_target(runtime, &scope, id).map_err(ResidencyUpdateError)
         })
         .await
         .map_err(|error| error.0)?;

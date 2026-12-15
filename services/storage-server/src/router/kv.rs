@@ -9,6 +9,9 @@ use of_model::storage::resource_catalog::ResourceKind;
 
 use super::{ResourceState, authorization, authorize_response, namespace};
 
+use crate::router::resource_access::{authorize_resource_action, recheck_resource_action};
+
+const KIND: ResourceKind = ResourceKind::Kv;
 const AUDIENCE: &str = ResourceKind::Kv.storage_audience();
 
 #[utoipa::path(
@@ -98,18 +101,17 @@ pub async fn get_kv(
     Path(id): Path<String>,
 ) -> Result<Json<DatabaseDetailResponse>, StatusCode> {
     let database_id = DatabaseId::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let (scope, can_read, _) =
-        namespace(authorization(&state, &headers, AUDIENCE).await?, AUDIENCE)?;
-    if !can_read {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    let auth = authorization(&state, &headers, AUDIENCE).await?;
+    let scope = authorize_resource_action(&state, &auth, KIND, database_id, false)
+        .await?
+        .owner;
     let resource = state
         .databases
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
         .get_kv(&scope, database_id)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    authorize_response(&state, &headers, &scope, AUDIENCE, false).await?;
+    recheck_resource_action(&state, &headers, &auth, &scope, KIND, database_id, false).await?;
     resource
         .map(|resource| {
             Json(DatabaseDetailResponse {
@@ -141,16 +143,17 @@ pub async fn delete_kv(
     Path(id): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
     let database_id = DatabaseId::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let (scope, _, can_write) =
-        namespace(authorization(&state, &headers, AUDIENCE).await?, AUDIENCE)?;
-    if !can_write {
+    let auth = authorization(&state, &headers, AUDIENCE).await?;
+    let access = authorize_resource_action(&state, &auth, KIND, database_id, true).await?;
+    if access.member_role.is_some() {
         return Err(StatusCode::FORBIDDEN);
     }
+    let (scope, _, _) = namespace(auth, AUDIENCE)?;
     let deleted = state
         .databases
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .delete_kv(&scope, database_id)
+        .delete_kv(&access.owner, database_id)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     authorize_response(&state, &headers, &scope, AUDIENCE, true).await?;
     if !deleted {

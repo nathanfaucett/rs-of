@@ -33,7 +33,9 @@ use storage_service::database_runtime::DatabaseRuntime;
 use storage_service::scoped_file_system::ScopedFileSystemRuntime;
 
 use crate::router::{
-    resource_access::resolve_resource_access,
+    resource_access::{
+        authorize_resource_action, recheck_resource_action, resolve_resource_access,
+    },
     state::RouterState,
     storage_authorization::{
         StorageAuthorization, StorageAuthorizationError, authorize_storage_token,
@@ -198,7 +200,11 @@ pub fn resource_router(
         )
         .with_state(state.clone());
     if let (Some(idp_client), Some(file_systems)) = (state.router.idp_client, state.file_systems) {
-        router = router.merge(scoped_file_system_socket_router(idp_client, file_systems));
+        router = router.merge(scoped_file_system_socket_router(
+            idp_client,
+            file_systems,
+            state.databases,
+        ));
     }
     router
 }
@@ -811,24 +817,26 @@ pub async fn get_file_system(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<FileSystemDetailResponse>, StatusCode> {
-    let (scope, can_read, _) = namespace(
-        authorization(&state, &headers, "storage:filesystems").await?,
-        "storage:filesystems",
-    )?;
-    if !can_read {
+    let kind = ResourceKind::FileSystem;
+    let auth = authorization(&state, &headers, kind.storage_audience()).await?;
+    if !namespace(auth.clone(), kind.storage_audience())?.1 {
         return Err(StatusCode::FORBIDDEN);
     }
     let filesystem_id = FileSystemId::parse(&id).map_err(|_| StatusCode::NOT_FOUND)?;
+    let id = filesystem_id.as_uuid();
+    let scope = authorize_resource_action(&state, &auth, kind, id, false)
+        .await?
+        .owner;
     let resource = state
         .file_systems
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .list_resources(&scope)
+        .catalog_entry(&scope, filesystem_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .into_iter()
-        .find(|resource| resource.id == filesystem_id);
-    authorize_response(&state, &headers, &scope, "storage:filesystems", false).await?;
+        .filter(|entry| !entry.deleted)
+        .map(|entry| entry.resource);
+    recheck_resource_action(&state, &headers, &auth, &scope, kind, id, false).await?;
     resource
         .map(|resource| {
             Json(FileSystemDetailResponse {
@@ -859,19 +867,24 @@ pub async fn delete_file_system(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
-    let (scope, _, can_write) = namespace(
-        authorization(&state, &headers, "storage:filesystems").await?,
-        "storage:filesystems",
-    )?;
+    let kind = ResourceKind::FileSystem;
+    let audience = kind.storage_audience();
+    let auth = authorization(&state, &headers, audience).await?;
+    let (scope, _, can_write) = namespace(auth.clone(), audience)?;
     if !can_write {
         return Err(StatusCode::FORBIDDEN);
     }
     let filesystem_id = FileSystemId::parse(&id).map_err(|_| StatusCode::NOT_FOUND)?;
+    let access =
+        authorize_resource_action(&state, &auth, kind, filesystem_id.as_uuid(), true).await?;
+    if access.member_role.is_some() {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let deleted = state
         .file_systems
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .delete_resource(&scope, filesystem_id)
+        .delete_resource(&access.owner, filesystem_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     authorize_response(&state, &headers, &scope, "storage:filesystems", true).await?;

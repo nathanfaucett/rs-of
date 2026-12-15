@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Router, http::StatusCode};
 use iroh::EndpointId;
 use of_model::contract::{
     authorization_details::{AuthorizationDetail, StorageAuthorizationAction},
@@ -8,20 +8,24 @@ use of_model::contract::{
     token_type::TokenType,
     token_use::TokenUse,
 };
-use of_model::id::Id;
 use of_model::idp::contract::introspection_response::IntrospectionResponse;
 
 use crate::{
     idp_client::{IdpClient, IdpIntrospectionError},
-    router::storage_socket::{
-        StorageSocketAccess, StorageSocketAuthorizationError, StorageSocketAuthorizer,
-        storage_router,
+    router::{
+        resource_access::resolve_resource_access,
+        storage_socket::{
+            StorageSocketAccess, StorageSocketAuthorizationError, StorageSocketAuthorizer,
+            storage_router,
+        },
     },
 };
 use file_system::resource::FileSystemId;
-use of_model::storage::namespace::StorageNamespace as StorageNamespaceContract;
-use storage_service::scoped_file_system::ScopedFileSystemRuntime;
+use of_model::storage::resource_catalog::ResourceKind;
 use storage_service::service::ScopedStorageService;
+use storage_service::{
+    ResourceOwner, database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StorageAuthorizationError {
@@ -78,30 +82,35 @@ pub fn authorize_inspected_token(
 pub fn scoped_file_system_socket_router(
     idp_client: IdpClient,
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
+    databases: Option<Arc<DatabaseRuntime>>,
 ) -> Router {
     storage_router(Arc::new(scoped_file_system_socket_authorizer(
         idp_client,
         file_systems,
+        databases,
     )))
 }
 
 pub fn scoped_file_system_socket_authorizer(
     idp_client: IdpClient,
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
+    databases: Option<Arc<DatabaseRuntime>>,
 ) -> impl StorageSocketAuthorizer {
     ScopedFileSystemSocketAuthorizer {
         idp_client,
         file_systems,
+        databases,
     }
 }
 
 struct ScopedFileSystemSocketAuthorizer {
     idp_client: IdpClient,
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
+    databases: Option<Arc<DatabaseRuntime>>,
 }
 
 impl StorageSocketAuthorizer for ScopedFileSystemSocketAuthorizer {
-    type Session = ScopedStorageService<EndpointId, StorageNamespace>;
+    type Session = ScopedStorageService<EndpointId, ResourceOwner>;
 
     async fn authorize(
         &self,
@@ -120,44 +129,33 @@ impl StorageSocketAuthorizer for ScopedFileSystemSocketAuthorizer {
                     StorageSocketAuthorizationError::ServiceUnavailable
                 }
             })?;
-        if authorization.resource != "storage:filesystems" {
+        let access = resolve_resource_access(
+            self.databases.as_deref(),
+            Some(&self.file_systems),
+            &authorization,
+            ResourceKind::FileSystem,
+            resource_id.as_uuid(),
+        )
+        .await
+        .map_err(|error| match error {
+            StatusCode::SERVICE_UNAVAILABLE => StorageSocketAuthorizationError::ServiceUnavailable,
+            _ => StorageSocketAuthorizationError::InvalidToken,
+        })?;
+        if !(access.can_read || access.can_write) {
             return Err(StorageSocketAuthorizationError::InvalidToken);
         }
-        let application_id = authorization
-            .application_id
-            .parse::<Id>()
-            .map_err(|_| StorageSocketAuthorizationError::InvalidToken)?;
-        let scope = StorageNamespace {
-            user_sub: authorization.subject.clone(),
-            application_id,
-        };
-        let session = ScopedStorageService::open_resource(&self.file_systems, scope, resource_id)
-            .await
-            .map_err(|_| StorageSocketAuthorizationError::InvalidToken)?;
+        let session =
+            ScopedStorageService::open_resource(&self.file_systems, access.owner, resource_id)
+                .await
+                .map_err(|_| StorageSocketAuthorizationError::InvalidToken)?;
         Ok(StorageSocketAccess {
             subject: authorization.subject,
             application_id: authorization.application_id,
-            read: authorization.can_read,
-            write: authorization.can_write,
+            read: access.can_read,
+            write: access.can_write,
             expires_at: authorization.expires_at,
             session,
         })
-    }
-}
-
-#[derive(Debug, Eq, PartialEq)]
-struct StorageNamespace {
-    user_sub: String,
-    application_id: Id,
-}
-
-impl StorageNamespaceContract for StorageNamespace {
-    fn user_sub(&self) -> &str {
-        &self.user_sub
-    }
-
-    fn application_id(&self) -> Id {
-        self.application_id
     }
 }
 

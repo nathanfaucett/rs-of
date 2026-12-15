@@ -6,9 +6,9 @@ Status: ready-for-agent
 
 **Blocked by:** 03 (Access resolver and SQL member access)
 
-- [ ] KV route handlers resolve access through the resolver; a member reads, a read-only member cannot write, and a non-member is denied like a wrong namespace.
-- [ ] Filesystem route handlers resolve access through the resolver with the same behavior.
-- [ ] The filesystem metadata socket resolves the filesystem ID through the resolver and keeps its mid-session recheck.
-- [ ] Residency, local-copy fences, and content provision stay owner-scoped; a member opens the owner's copy.
-- [ ] Router tests with fabricated token fixtures cover KV and filesystem member read, read-only clamping, and non-member denial.
-- [ ] No change to route shapes, payloads, status codes, or the OpenAPI document from this ticket.
+- [x] KV route handlers resolve access through the resolver; a member reads, a read-only member cannot write, and a non-member is denied like a wrong namespace.
+- [x] Filesystem route handlers resolve access through the resolver with the same behavior.
+- [x] The filesystem metadata socket resolves the filesystem ID through the resolver and keeps its mid-session recheck.
+- [x] Residency, local-copy fences, and content provision stay owner-scoped; a member opens the owner's copy.
+- [x] Router tests with fabricated token fixtures cover KV and filesystem member read, read-only clamping, and non-member denial.
+- [x] No change to route shapes, payloads, status codes, or the OpenAPI document from this ticket.
