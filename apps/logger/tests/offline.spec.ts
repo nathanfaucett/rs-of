@@ -31,15 +31,16 @@ test("a user can create a Log and Entries fully offline and reload from the serv
   await expect(page.getByText("Local only", { exact: true }).first()).toBeVisible();
 
   // Create a Log from a built-in template while offline.
-  await page.getByRole("link", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: "Diary" }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
 
   // Add an Entry offline.
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
   await page.getByLabel("Date & Time").fill("2026-06-15T20:00");
   await page.getByLabel("Entry", { exact: true }).fill("Written while offline");
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
   await expect(page.getByText("Written while offline", { exact: true })).toBeVisible();
 
@@ -62,20 +63,22 @@ test("a blank Log supports entry edit and delete offline", async ({ page, contex
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
 
-  await page.getByRole("link", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByLabel("Log Name").fill("Offline blank");
   await page.getByRole("button", { name: "Create Blank Log" }).click();
   await expect(page.getByRole("heading", { name: "Offline blank" })).toBeVisible();
 
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
   await page.getByLabel("Date & Time").fill("2026-06-15T09:30");
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Offline blank" })).toBeVisible();
 
   // Edit the entry: change the occurrence time.
-  await page.getByRole("link", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Edit" }).click();
   await page.getByLabel("Date & Time").fill("2026-06-15T18:45");
   await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Offline blank" })).toBeVisible();
 
   // Delete the entry with confirmation.
@@ -94,12 +97,12 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
 
-  await page.getByRole("link", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: "Meals" }).click();
   await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
 
   // The required Photo field rejects an empty save.
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
   await page.getByLabel("Date & Time").fill("2026-06-15T12:30");
   await page.getByRole("button", { name: "Save Entry" }).click();
   await expect(page.getByRole("heading", { name: "New entry" })).toBeVisible();
@@ -135,6 +138,7 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   await expect(page.getByLabel("Date & Time")).toHaveValue("2026-06-15T12:30");
 
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 
   await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
   await expect(page.getByRole("img", { name: "Lunch salad" })).toBeVisible();
@@ -147,9 +151,10 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   await expect(page.getByText("With avocado", { exact: true })).toBeVisible();
 
   // Edit the entry offline.
-  await page.getByRole("link", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Edit" }).click();
   await page.getByLabel("Notes", { exact: true }).fill("With avocado and seeds");
   await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
   await expect(page.getByText("With avocado and seeds", { exact: true })).toBeVisible();
   await expect(page.getByRole("img", { name: "Lunch salad" })).toBeVisible();
@@ -173,10 +178,10 @@ test("a camera-captured photo follows the same offline path as a selected photo"
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
 
-  await page.getByRole("link", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: "Meals" }).click();
   await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
 
   // Take photo and Add image are distinct actions over the same image field.
   await expect(page.getByRole("button", { name: "Take photo" })).toBeVisible();
@@ -206,6 +211,7 @@ test("a camera-captured photo follows the same offline path as a selected photo"
   await expect(page.getByText(/^image\/webp · \d+ KiB · \d+×\d+$/)).toBeVisible();
   await page.getByLabel("Image caption").fill("Captured meal");
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 
   await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
   await expect(page.getByRole("img", { name: "Captured meal" })).toBeVisible();
@@ -217,7 +223,7 @@ test("a camera-captured photo follows the same offline path as a selected photo"
   await expect(page.getByText("Camera dinner", { exact: true })).toBeVisible();
 
   // Add image still selects an existing picture and reaches the same saved state.
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
   await page.getByLabel("Date & Time").fill("2026-06-14T08:00");
   await page.getByLabel("Notes", { exact: true }).fill("From the gallery");
   const addImage = page.waitForEvent("filechooser");
@@ -226,6 +232,7 @@ test("a camera-captured photo follows the same offline path as a selected photo"
   await expect(page.getByRole("img", { name: "New attachment preview" })).toBeVisible();
   await page.getByLabel("Image caption").fill("Gallery breakfast");
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("img", { name: "Gallery breakfast" })).toBeVisible();
   await expect(page.getByText("From the gallery", { exact: true })).toBeVisible();
 });

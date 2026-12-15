@@ -23,7 +23,7 @@ test.beforeEach(async ({ page, context }) => {
 });
 
 async function createBlankLog(page: Page, name: string) {
-  await page.getByRole("link", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByLabel("Log Name").fill(name);
   await page.getByRole("button", { name: "Create Blank Log" }).click();
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
@@ -79,7 +79,7 @@ test("number units keep entered amounts and unit identities without conversion",
   await page.getByRole("button", { name: "Save Fields" }).click();
   await expect(page.getByText("Fields saved.")).toBeVisible();
   await page.getByRole("link", { name: "Back to History" }).click();
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
 
   await expect(page.getByText("cup", { exact: true })).toBeVisible();
   const cupsInput = page.getByLabel("Cups", { exact: true });
@@ -92,6 +92,7 @@ test("number units keep entered amounts and unit identities without conversion",
   await distanceInput.fill("2.50");
   await unitSelect.selectOption({ label: "Miles (mi)" });
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Number units", exact: true })).toBeVisible();
   await expect(page.getByText("1 cup", { exact: true })).toBeVisible();
   await expect(page.getByText("2.50 mi", { exact: true })).toBeVisible();
@@ -99,13 +100,14 @@ test("number units keep entered amounts and unit identities without conversion",
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page.getByText("1 cup", { exact: true })).toBeVisible();
   await expect(page.getByText("2.50 mi", { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(cupsInput).toHaveValue("1");
   await expect(distanceInput).toHaveValue("2.50");
   await expect(unitSelect.getByRole("option", { selected: true })).toHaveText("Miles (mi)");
   await unitSelect.selectOption({ label: "Kilometers (km)" });
   await expect(distanceInput).toHaveValue("2.50");
   await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("2.50 km", { exact: true })).toBeVisible();
   await expect(page.getByText("2.50 mi", { exact: true })).toHaveCount(0);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
@@ -133,13 +135,14 @@ test("choice fields keep option and field history through archive and replacemen
   await page.getByRole("button", { name: "Save Fields" }).click();
   await expect(page.getByText("Fields saved.")).toBeVisible();
   await page.getByRole("link", { name: "Back to History" }).click();
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
 
   await page.getByRole("combobox", { name: "Mood" }).selectOption({ label: "Calm" });
   await page.getByRole("checkbox", { name: "Walk outside" }).check();
   await page.getByRole("checkbox", { name: "Read" }).check();
   await page.getByLabel("Date & Time").fill("2026-06-15T09:00");
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("Calm", { exact: true })).toBeVisible();
   await expect(page.getByText("Walk outside, Read", { exact: true })).toBeVisible();
 
@@ -165,7 +168,7 @@ test("choice fields keep option and field history through archive and replacemen
   await page.getByRole("link", { name: "Back to History" }).click();
   await expect(page.getByText("Calm", { exact: true })).toBeVisible();
   await expect(page.getByText("Walking, Read", { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
   await expect(page.getByRole("combobox", { name: "Energy" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Mood" })).toHaveCount(0);
   await expect(page.getByRole("checkbox", { name: "Read" })).toBeDisabled();
@@ -176,11 +179,12 @@ test("choice fields keep option and field history through archive and replacemen
   await expect(page.getByText("Energy is required.", { exact: true })).toBeVisible();
   await page.getByRole("combobox", { name: "Energy" }).selectOption({ label: "High" });
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("Walking", { exact: true })).toBeVisible();
   await expect(page.getByText("High", { exact: true })).toBeVisible();
 
   const historicalCard = page.locator("section").filter({ hasText: "Calm" }).first();
-  await historicalCard.getByRole("link", { name: "Edit", exact: true }).click();
+  await historicalCard.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(
     page.getByRole("combobox", { name: "Feeling" }).getByRole("option", { selected: true })
   ).toHaveText("Calm");
@@ -191,6 +195,7 @@ test("choice fields keep option and field history through archive and replacemen
   await expect(page.getByRole("checkbox", { name: "Read" })).toBeChecked();
   await page.getByRole("combobox", { name: "Energy" }).selectOption({ label: "Low" });
   await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("Low", { exact: true })).toBeVisible();
   await expect(page.getByText("Calm", { exact: true })).toBeVisible();
   await expect(page.getByText("Walking, Read", { exact: true })).toBeVisible();
@@ -209,14 +214,15 @@ test("choice fields keep option and field history through archive and replacemen
   await expect(page.getByText("Calm", { exact: true })).toBeVisible();
   await expect(page.getByText("Walking, Read", { exact: true })).toBeVisible();
 
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
   await expect(page.getByRole("combobox", { name: "Feeling" })).toHaveCount(0);
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
 
   const archivedFieldCard = page.locator("section").filter({ hasText: "Calm" }).first();
-  await archivedFieldCard.getByRole("link", { name: "Edit", exact: true }).click();
+  await archivedFieldCard.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page.getByRole("combobox", { name: "Feeling" })).toHaveCount(0);
   await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("Calm", { exact: true })).toBeVisible();
   await expect(page.getByText("Walking, Read", { exact: true })).toBeVisible();
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
@@ -251,7 +257,7 @@ test("number fields enforce integer and decimal validation, limits, and defaults
   await page.getByRole("button", { name: "Save Fields" }).click();
   await expect(page.getByText("Fields saved.")).toBeVisible();
   await page.getByRole("link", { name: "Back to History" }).click();
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
 
   const countInput = page.getByLabel("Count", { exact: true });
   const ratioInput = page.getByLabel("Ratio", { exact: true });
@@ -285,17 +291,19 @@ test("number fields enforce integer and decimal validation, limits, and defaults
   await countInput.fill("8");
   await ratioInput.fill("5");
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Number limits", exact: true })).toBeVisible();
   await expect(page.getByText("8", { exact: true })).toBeVisible();
   await expect(page.getByText("5", { exact: true })).toBeVisible();
 
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
   await expect(countInput).toHaveValue("2");
   await expect(ratioInput).toHaveValue("1.5");
   await countInput.fill("1");
   await ratioInput.fill("");
   await page.getByLabel("Date & Time").fill("2026-06-15T08:00");
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Number limits", exact: true })).toBeVisible();
   await expect(page.getByText("No Entries Yet", { exact: true })).toHaveCount(0);
 
@@ -316,13 +324,14 @@ test("field configuration changes keep stable identities and historical values",
   await page.getByRole("button", { name: "Save Fields" }).click();
   await expect(page.getByText("Fields saved.")).toBeVisible();
   await page.getByRole("link", { name: "Back to History" }).click();
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
 
   const regionInput = page.getByLabel("Region", { exact: true });
   const noteInput = page.getByLabel("Note", { exact: true });
   await regionInput.fill("East");
   await noteInput.fill("Original note");
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("East", { exact: true })).toBeVisible();
   await expect(page.getByText("Original note", { exact: true })).toBeVisible();
 
@@ -351,7 +360,7 @@ test("field configuration changes keep stable identities and historical values",
   await expect(page.getByText("Area", { exact: true })).toBeVisible();
   await expect(page.getByText("Note", { exact: true })).toBeVisible();
 
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
   const areaInput = page.getByLabel("Area", { exact: true });
   const newNoteInput = page.getByLabel("Note", { exact: true });
   const followUpInput = page.getByLabel("Follow-up", { exact: true });
@@ -388,6 +397,7 @@ test("field configuration changes keep stable identities and historical values",
   await expect(page.getByText("Follow-up is required.", { exact: true })).toBeVisible();
   await followUpInput.fill("Ask about photos");
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   // Wait for the history page, then open the notes of the shared day card.
   await expect(
     page.getByRole("heading", { name: "Field configuration", exact: true })
@@ -395,7 +405,7 @@ test("field configuration changes keep stable identities and historical values",
   await expandNotes(page);
   await expect(page.getByText("Ask about photos", { exact: true })).toBeVisible();
 
-  await page.getByRole("link", { name: "Edit", exact: true }).first().click();
+  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
   await expect(areaInput).toHaveValue("East");
   await expect(newNoteInput).toHaveValue("Original note");
   await expect(followUpInput).toHaveValue("");
@@ -404,6 +414,7 @@ test("field configuration changes keep stable identities and historical values",
   await expect(newNoteInput).toHaveValue("Original note");
   await followUpInput.fill("Confirm the area");
   await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(
     page.getByRole("heading", { name: "Field configuration", exact: true })
   ).toBeVisible();
@@ -459,7 +470,7 @@ test("basic fields provide defaults, validation, history, editing, and offline p
   await expect(page.getByText("Fields saved.")).toBeVisible();
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await page.getByRole("link", { name: "Back to History" }).click();
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
 
   const titleInput = page.getByLabel("Title", { exact: true });
   const notesInput = page.getByLabel("Notes", { exact: true });
@@ -500,6 +511,7 @@ test("basic fields provide defaults, validation, history, editing, and offline p
   await addPhoto(page);
   await page.getByLabel("Image caption").fill("Evidence attachment");
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 
   await expect(page.getByRole("heading", { name: "Basic fields", exact: true })).toBeVisible();
   await expect(page.getByText("Morning record", { exact: true })).toBeVisible();
@@ -512,7 +524,7 @@ test("basic fields provide defaults, validation, history, editing, and offline p
 
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page.getByText("Morning record", { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(titleInput).toHaveValue("Morning record");
   await expect(notesInput).toHaveValue("Persistent notes");
   await expect(dateInput).toHaveValue("2026-06-16");
@@ -521,6 +533,7 @@ test("basic fields provide defaults, validation, history, editing, and offline p
   await titleInput.fill("Edited record");
   await completedInput.click();
   await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("Edited record", { exact: true })).toBeVisible();
   await expect(page.getByText("No", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Delete", exact: true }).click();

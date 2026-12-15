@@ -228,17 +228,18 @@ async function setUpInstallation(page: Page, username: string, password: string)
 async function createDiaryLogAndEntry(page: Page, marker: string) {
   await page.goto(loggerOrigin);
   await page.waitForLoadState("networkidle");
-  await page.getByRole("link", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: "Diary" }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
 
-  await page.getByRole("link", { name: "Add Entry" }).click();
-  await page.waitForURL("**/entries/new");
+  await page.getByRole("button", { name: "Add Entry" }).click();
+  await expect(page.getByRole("heading", { name: "New Entry" })).toBeVisible();
   await page.getByLabel("Date & Time").fill("2026-06-15T20:00");
   const entry = page.getByLabel("Entry", { exact: true });
   await entry.fill(marker);
   await expect(entry).toHaveValue(marker);
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
   await expect(page.getByText(marker, { exact: true })).toBeVisible();
 }
@@ -251,18 +252,20 @@ async function openDiaryLog(page: Page) {
 }
 
 async function addEntry(page: Page, occurredAt: string, marker: string) {
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
   await page.getByLabel("Date & Time").fill(occurredAt);
   await page.getByLabel("Entry", { exact: true }).fill(marker);
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
   await expect(page.getByText(marker, { exact: true })).toBeVisible();
 }
 
 async function editEntryText(page: Page, marker: string) {
-  await page.getByRole("link", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByLabel("Entry", { exact: true }).fill(marker);
   await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
   await expect(page.getByText(marker, { exact: true })).toBeVisible();
 }
@@ -272,11 +275,11 @@ async function warmEntryRoutes(page: Page) {
   // offline context cannot reach. Pre-visit the edit and new-entry routes so
   // offline client-side navigation stays in memory (same trick as the
   // password-manager sync suite's warmLoginEditor).
-  await page.getByRole("link", { name: "Edit", exact: true }).first().click();
+  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
   await expect(page.getByLabel("Entry", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
   await expect(page.getByLabel("Date & Time")).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
@@ -663,7 +666,7 @@ async function addSyncSummary(page: Page, value: string, time: string) {
 }
 
 async function addOfflineMealPhoto(page: Page, color: string, caption: string) {
-  await page.getByRole("link", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
   const pixels = await page.evaluate(async (color) => {
     const canvas = new OffscreenCanvas(32, 32);
     const context = canvas.getContext("2d");
@@ -682,6 +685,7 @@ async function addOfflineMealPhoto(page: Page, color: string, caption: string) {
   });
   await page.getByRole("textbox", { name: "Image caption" }).fill(caption);
   await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   const image = page.getByRole("img", { name: caption, exact: true });
   await expect(image).toBeVisible();
   return image;
@@ -700,9 +704,9 @@ test("Logger restores a photo after the source browser closes and merges offline
   const contexts: BrowserContext[] = [];
   try {
     await page.goto(loggerOrigin);
-    await page.getByRole("link", { name: "New Log" }).click();
+    await page.getByRole("button", { name: "New Log" }).click();
     await page.getByRole("button", { name: /^Meals/ }).click();
-    await page.getByRole("link", { name: "Add Entry" }).click();
+    await page.getByRole("button", { name: "Add Entry" }).click();
     const chooser = page.waitForEvent("filechooser");
     await page.getByRole("button", { name: "Add image" }).click();
     await (await chooser).setFiles({
@@ -715,6 +719,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     });
     await expect(page.getByRole("img", { name: "New attachment preview" })).toBeVisible();
     await page.getByRole("button", { name: "Save Entry" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     const sourceImage = page.getByRole("img", { name: "Attachment", exact: true });
     await expect(sourceImage).toBeVisible();
     const digest = (image: typeof sourceImage) =>
@@ -788,7 +793,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     await expect(other.page.getByRole("img", { name: "Attachment", exact: true })).toBeVisible();
     for (const profile of [photoProfile, other]) {
       // Warm the lazy route before disconnecting the development browser.
-      await profile.page.getByRole("link", { name: "Add Entry" }).click();
+      await profile.page.getByRole("button", { name: "Add Entry" }).click();
       await profile.page.getByRole("button", { name: "Cancel", exact: true }).click();
       await profile.context.setOffline(true);
     }
@@ -1033,7 +1038,7 @@ test("Logger synchronizes number units and choice history with independent offli
   async function configureFields() {
     await page.goto(loggerOrigin);
     await page.waitForLoadState("networkidle");
-    await page.getByRole("link", { name: "New Log" }).click();
+    await page.getByRole("button", { name: "New Log" }).click();
     await page.getByLabel("Log Name").fill("Sync fields");
     await page.getByRole("button", { name: "Create Blank Log" }).click();
     await expect(page.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
@@ -1102,7 +1107,7 @@ test("Logger synchronizes number units and choice history with independent offli
     mood: string,
     activities: string[]
   ) {
-    await page.getByRole("link", { name: "Add Entry" }).click();
+    await page.getByRole("button", { name: "Add Entry" }).click();
     await page.getByLabel("Date & Time").fill(occurredAt);
     await page.getByLabel("Marker", { exact: true }).fill(marker);
     await page.getByLabel("Count", { exact: true }).fill(count);
@@ -1113,6 +1118,7 @@ test("Logger synchronizes number units and choice history with independent offli
       await page.getByRole("checkbox", { name: activity, exact: true }).check();
     }
     await page.getByRole("button", { name: "Save Entry" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
     await expect(page.getByText(marker, { exact: true })).toBeVisible();
   }
@@ -1128,10 +1134,10 @@ test("Logger synchronizes number units and choice history with independent offli
   }
 
   async function warmFieldsRoutes(target: Page) {
-    await target.getByRole("link", { name: "Edit", exact: true }).first().click();
+    await target.getByRole("button", { name: "Edit", exact: true }).first().click();
     await expect(target.getByLabel("Marker", { exact: true }).first()).toBeVisible();
     await target.getByRole("button", { name: "Cancel", exact: true }).click();
-    await target.getByRole("link", { name: "Add Entry" }).click();
+    await target.getByRole("button", { name: "Add Entry" }).click();
     await expect(target.getByLabel("Marker", { exact: true }).first()).toBeVisible();
     await target.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(target.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
@@ -1143,7 +1149,7 @@ test("Logger synchronizes number units and choice history with independent offli
       .filter({ has: target.getByText(marker, { exact: true }) })
       .locator("div")
       .filter({ hasText: marker })
-      .filter({ has: target.getByRole("link", { name: "Edit", exact: true }) })
+      .filter({ has: target.getByRole("button", { name: "Edit", exact: true }) })
       .last();
   }
 
@@ -1214,22 +1220,24 @@ test("Logger synchronizes number units and choice history with independent offli
     await restored.context.setOffline(true);
 
     const sourceCard = entryCard(page, markers.first);
-    await sourceCard.getByRole("link", { name: "Edit", exact: true }).click();
+    await sourceCard.getByRole("button", { name: "Edit", exact: true }).click();
     await page.getByLabel("Marker", { exact: true }).fill(markers.firstEdited);
     await page.getByLabel("Count", { exact: true }).fill("3");
     await page
       .getByRole("combobox", { name: "Unit", exact: true })
       .selectOption({ label: "Kilometers (km)" });
     await page.getByRole("button", { name: "Save Changes" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByText(markers.firstEdited, { exact: true })).toBeVisible();
     await expect(page.getByText("2.50 km", { exact: true })).toBeVisible();
 
     const restoredCard = entryCard(restored.page, markers.second);
-    await restoredCard.getByRole("link", { name: "Edit", exact: true }).click();
+    await restoredCard.getByRole("button", { name: "Edit", exact: true }).click();
     await restored.page.getByLabel("Marker", { exact: true }).fill(markers.secondEdited);
     await restored.page.getByLabel("Distance", { exact: true }).fill("1.25");
     await restored.page.getByRole("checkbox", { name: "Walk", exact: true }).check();
     await restored.page.getByRole("button", { name: "Save Changes" }).click();
+    await expect(restored.page.getByRole("dialog")).toHaveCount(0);
     await expect(restored.page.getByText(markers.secondEdited, { exact: true })).toBeVisible();
     await expect(restored.page.getByText("1.25 km", { exact: true })).toBeVisible();
 

@@ -3,7 +3,7 @@
  * logic: it has no SQL, Svelte, notification, or wall-clock dependencies.
  */
 
-import { isIsoInstant, parseDate, parseTime } from "./time";
+import { isIsoInstant, parseDate, parseTime, wallParts } from "./time";
 
 export type FieldKind =
   | "shortText"
@@ -15,6 +15,7 @@ export type FieldKind =
   | "date"
   | "time"
   | "dateTime"
+  | "timeLabel"
   | "image";
 
 export const fieldKinds: readonly FieldKind[] = [
@@ -27,6 +28,7 @@ export const fieldKinds: readonly FieldKind[] = [
   "date",
   "time",
   "dateTime",
+  "timeLabel",
   "image",
 ];
 
@@ -61,6 +63,16 @@ export interface ImageFieldConfig {
   maxCount: number;
 }
 
+export interface TimeLabelSlot {
+  label: string;
+  /** Start of the slot, local wall-clock time "HH:MM" in the Log time zone. */
+  from: string;
+}
+
+export interface TimeLabelFieldConfig {
+  slots: TimeLabelSlot[];
+}
+
 export type FieldConfig =
   | { kind: "shortText"; maxLength?: number; defaultText?: string }
   | { kind: "multilineText"; maxLength?: number; defaultText?: string }
@@ -71,6 +83,7 @@ export type FieldConfig =
   | { kind: "date"; defaultDate?: string }
   | { kind: "time"; defaultTime?: string }
   | { kind: "dateTime"; defaultInstant?: string }
+  | { kind: "timeLabel"; timeLabel: TimeLabelFieldConfig }
   | { kind: "image"; image: ImageFieldConfig };
 
 export interface Field {
@@ -285,6 +298,17 @@ export function validateFieldDefinition(field: Field): string[] {
         issues.push("Default value is not a valid date and time.");
       }
       break;
+    case "timeLabel": {
+      const slots = config.timeLabel.slots;
+      if (slots.length === 0) issues.push(`Field "${field.label}" needs at least one time label.`);
+      for (const slot of slots) {
+        if (!slot.label.trim())
+          issues.push(`Field "${field.label}" has a time label without a name.`);
+        if (!parseTime(slot.from))
+          issues.push(`Time label "${slot.label || "(no name)"}" must start at a valid time.`);
+      }
+      break;
+    }
     case "singleSelect":
     case "multiSelect": {
       const options = validateChoiceOptions(config.options, `Field "${field.label}"`, issues);
@@ -518,9 +542,40 @@ export function defaultValueFor(field: Field): EntryValue | undefined {
       return { kind: "time", time: field.config.defaultTime ?? "" };
     case "dateTime":
       return { kind: "dateTime", instant: field.config.defaultInstant ?? "" };
+    case "timeLabel":
+      // Derived from the Entry occurrence time; never stored as a value.
+      return undefined;
     case "image":
       return { kind: "image", attachmentIds: [] };
   }
+}
+
+/**
+ * Label of the time-label slot that covers an Entry instant. The slot that
+ * starts last without passing the local time wins; a time before every slot
+ * start belongs to the last slot, so the day always carries a label.
+ */
+export function timeLabelFor(
+  field: Field,
+  timeZone: string,
+  isoInstant: string
+): string | undefined {
+  if (field.config.kind !== "timeLabel") return undefined;
+  const slots = [...field.config.timeLabel.slots].sort((a, b) => a.from.localeCompare(b.from));
+  const lastSlot = slots[slots.length - 1];
+  if (!lastSlot) return undefined;
+  const ms = Date.parse(isoInstant);
+  if (Number.isNaN(ms)) return undefined;
+  const { hour, minute } = wallParts(timeZone, ms);
+  const minutesOfDay = hour * 60 + minute;
+  let selected = lastSlot;
+  for (const slot of slots) {
+    const from = parseTime(slot.from);
+    if (!from) continue;
+    if (from.hour * 60 + from.minute > minutesOfDay) break;
+    selected = slot;
+  }
+  return selected.label;
 }
 
 /** Units never convert: changing the selected unit must not change the amount. */

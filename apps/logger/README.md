@@ -4,12 +4,15 @@ Logger is an offline-first personal log for Diary, Meals, Walks, Kick Counts, an
 
 An image field offers **Take photo** and **Add image**. Take photo asks the device camera for one picture and hints at the rear camera where the browser supports it. Both paths use the same resize, compression, offline storage, and synchronization.
 
+A time-label field names each Entry from its time, so a meal reads as Breakfast, Lunch, Dinner, and such. You set the labels and their local start times in **Log Settings**. The Entry shows the label of the latest slot that starts at or before its time, in the Log's time zone; a time before the first slot uses the last label. The label is never stored, so correcting the Entry time renames the Entry. Meals starts with Breakfast, Snack (am), Lunch, Snack (pm), Dinner, and Snack (evening).
+
 Run `pnpm frontend:prepare` from the repository root, then `pnpm --filter @ofsdk/logger dev`. Open the URL that Portless prints. Use `pnpm --filter @ofsdk/logger test:offline` to check the production build and offline workflows in Chromium.
 
 ## Navigation
 
 - **Logs** shows your existing logs. Select one to view its history and add entries or summaries.
-- **New Log** creates a log from a template or from scratch. You can change its fields and reminder schedule in **Log Settings**.
+- **New Log** opens a dialog to create a log from a template or from scratch. You can change its fields and reminder schedule in **Log Settings**.
+- On a log's history, **Add Entry**, **Add First Entry**, and the row **Edit** action open a dialog over the history. The day card stays visible while you record or change an entry, and Escape, Cancel, or the backdrop closes the dialog.
 - **Settings** controls account synchronization, direct device sync, and notifications for this browser. Log schedules do not enable browser notifications automatically.
 
 ## Device settings

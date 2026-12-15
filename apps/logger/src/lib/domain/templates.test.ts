@@ -51,6 +51,26 @@ describe("built-in templates", () => {
     expect(log.schedule?.times).toEqual(["08:00", "12:30", "18:30"]);
   });
 
+  it("meals labels each entry by its time and needs no value for the label", () => {
+    const { fields } = instantiateTemplate(mustGetTemplate("meals"), now);
+    const meal = fields.find((field) => field.kind === "timeLabel");
+    expect(meal?.label).toBe("Meal");
+    if (meal?.config.kind === "timeLabel") {
+      expect(meal.config.timeLabel.slots.map((slot) => slot.label)).toEqual([
+        "Breakfast",
+        "Snack (am)",
+        "Lunch",
+        "Snack (pm)",
+        "Dinner",
+        "Snack (evening)",
+      ]);
+    }
+    // The label is derived, so only the photo field can block a save.
+    const issues = validateEntry(fields, {});
+    expect(Object.keys(issues)).toEqual([fields.find((field) => field.kind === "image")?.id]);
+    expect(Object.values(issues).flat()).toEqual(["Photo is required."]);
+  });
+
   it("kick counts uses a required integer with a fixed kicks unit", () => {
     const { log, fields } = instantiateTemplate(mustGetTemplate("kick-counts"), now);
     expect(log.schedule?.times).toEqual(["21:00"]);

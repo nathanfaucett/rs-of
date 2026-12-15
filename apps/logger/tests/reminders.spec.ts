@@ -73,7 +73,8 @@ async function saveSchedule(page: Page, time: string) {
 
 async function createDiary(page: Page) {
   await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
-  await page.goto("/logs/new");
+  await page.goto("/");
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: /^Diary/ }).click();
   await expect(page.getByRole("heading", { name: "Diary", exact: true })).toBeVisible();
   await page.goto(`${page.url()}/settings`);
@@ -165,10 +166,12 @@ for (const permission of ["denied", "unsupported"] as const) {
     expect((await notificationProbe(page)).requests).toBe(permission === "denied" ? 1 : 0);
     await createDiary(page);
 
-    await page.goto(`${page.url()}/entries/new`);
+    await page.getByRole("button", { name: "Add Entry" }).click();
+    await expect(page.getByRole("heading", { name: "New Entry" })).toBeVisible();
     await page.getByLabel("Date & Time").fill("2026-06-15T18:00");
     await page.getByLabel("Entry", { exact: true }).fill("Written without notifications");
     await page.getByRole("button", { name: "Save Entry" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByText("Written without notifications", { exact: true })).toBeVisible();
     await expect(nextReminder(page)).toHaveText("Next reminder: Jun 15, 2026, 8:00 PM");
 
@@ -241,7 +244,8 @@ const weekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /** Create a Log from the Diary template and land on its history page. */
 async function openDiary(page: Page) {
   await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
-  await page.goto("/logs/new");
+  await page.goto("/");
+  await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: /^Diary/ }).click();
   await expect(page.getByRole("heading", { name: "Diary", exact: true })).toBeVisible();
 }

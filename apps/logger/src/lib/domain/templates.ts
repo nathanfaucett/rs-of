@@ -5,7 +5,7 @@
  * disabled and Template creation never requests notification permission.
  */
 
-import type { Field, FieldConfig } from "./fields";
+import type { Field, FieldConfig, TimeLabelSlot } from "./fields";
 import { newId } from "./ids";
 import type { Log, LogHistoryDefaults } from "./log";
 import type { ReminderSchedule } from "./schedule";
@@ -58,6 +58,16 @@ function imageField(
   return { kind: "image", label, helpText, required, order, archived: false, config };
 }
 
+function timeLabelField(
+  label: string,
+  order: number,
+  slots: TimeLabelSlot[],
+  helpText = ""
+): Omit<Field, "id" | "logId" | "createdAt" | "updatedAt"> {
+  const config: FieldConfig = { kind: "timeLabel", timeLabel: { slots } };
+  return { kind: "timeLabel", label, helpText, required: false, order, archived: false, config };
+}
+
 function dailySchedule(times: string[]): ReminderSchedule {
   return {
     enabled: false,
@@ -104,8 +114,21 @@ const meals: TemplateDefinition = {
         updatedAt: now,
       },
       fields: [
-        imageField("Photo", true, 0, 1, 1, "A photo of the meal."),
-        textField("Notes", "shortText", false, 1, "Optional notes about the meal."),
+        timeLabelField(
+          "Meal",
+          0,
+          [
+            { label: "Breakfast", from: "07:00" },
+            { label: "Snack (am)", from: "10:00" },
+            { label: "Lunch", from: "12:00" },
+            { label: "Snack (pm)", from: "15:00" },
+            { label: "Dinner", from: "18:00" },
+            { label: "Snack (evening)", from: "21:00" },
+          ],
+          "The meal name comes from the time of the entry."
+        ),
+        imageField("Photo", true, 1, 1, 1, "A photo of the meal."),
+        textField("Notes", "shortText", false, 2, "Optional notes about the meal."),
       ],
     };
   },

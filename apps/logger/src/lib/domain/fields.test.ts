@@ -4,6 +4,7 @@ import {
   type Field,
   type FieldConfig,
   maxAttachmentsPerField,
+  timeLabelFor,
   unitLabel,
   validateEntryValue,
   validateFieldDefinition,
@@ -73,6 +74,85 @@ describe("validateFieldDefinition", () => {
   it("requires a label", () => {
     const field = makeField({ label: "  ", config: { kind: "boolean" } });
     expect(validateFieldDefinition(field).some((issue) => issue.includes("label"))).toBe(true);
+  });
+
+  it("accepts a time-label field with named slots", () => {
+    const field = makeField({
+      kind: "timeLabel",
+      config: {
+        kind: "timeLabel",
+        timeLabel: {
+          slots: [
+            { label: "Breakfast", from: "07:00" },
+            { label: "Lunch", from: "12:00" },
+          ],
+        },
+      },
+    });
+    expect(validateFieldDefinition(field)).toEqual([]);
+  });
+
+  it("rejects a time-label field with no slot or an invalid start time", () => {
+    const empty = makeField({
+      kind: "timeLabel",
+      config: { kind: "timeLabel", timeLabel: { slots: [] } },
+    });
+    expect(validateFieldDefinition(empty).some((issue) => issue.includes("at least one"))).toBe(
+      true
+    );
+    const badTime = makeField({
+      kind: "timeLabel",
+      config: { kind: "timeLabel", timeLabel: { slots: [{ label: "Lunch", from: "25:00" }] } },
+    });
+    expect(validateFieldDefinition(badTime).some((issue) => issue.includes("valid time"))).toBe(
+      true
+    );
+    const badName = makeField({
+      kind: "timeLabel",
+      config: { kind: "timeLabel", timeLabel: { slots: [{ label: " ", from: "12:00" }] } },
+    });
+    expect(validateFieldDefinition(badName).some((issue) => issue.includes("without a name"))).toBe(
+      true
+    );
+  });
+});
+
+describe("timeLabelFor", () => {
+  const field = makeField({
+    kind: "timeLabel",
+    config: {
+      kind: "timeLabel",
+      timeLabel: {
+        slots: [
+          { label: "Dinner", from: "18:00" },
+          { label: "Breakfast", from: "07:00" },
+          { label: "Lunch", from: "12:00" },
+        ],
+      },
+    },
+  });
+
+  it("names the latest slot that starts at or before the local time", () => {
+    // 12:00 UTC is 08:00 in New York (EDT) on 2026-06-15.
+    expect(timeLabelFor(field, "America/New_York", "2026-06-15T12:00:00.000Z")).toBe("Breakfast");
+    expect(timeLabelFor(field, "America/New_York", "2026-06-15T16:00:00.000Z")).toBe("Lunch");
+    expect(timeLabelFor(field, "America/New_York", "2026-06-15T22:30:00.000Z")).toBe("Dinner");
+  });
+
+  it("gives a time before the first slot the last slot", () => {
+    expect(timeLabelFor(field, "America/New_York", "2026-06-15T03:00:00.000Z")).toBe("Dinner");
+  });
+
+  it("returns nothing without slots or with an unusable instant", () => {
+    const empty = makeField({
+      kind: "timeLabel",
+      config: { kind: "timeLabel", timeLabel: { slots: [] } },
+    });
+    expect(timeLabelFor(empty, "UTC", "2026-06-15T12:00:00.000Z")).toBeUndefined();
+    expect(timeLabelFor(field, "UTC", "not-an-instant")).toBeUndefined();
+    expect(
+      timeLabelFor(makeField({ config: { kind: "boolean" } }), "UTC", "2026-06-15T12:00:00.000Z")
+    ).toBeUndefined();
   });
 });
 
