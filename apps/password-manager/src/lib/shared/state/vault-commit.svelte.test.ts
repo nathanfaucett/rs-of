@@ -1,14 +1,16 @@
 // @vitest-environment playwright
+
 import { Database } from "@ofsdk/sql";
 import { afterEach, expect, it, vi } from "vitest";
 import { goto } from "$app/navigation";
 import { unlockEncryptedVault } from "$lib/vault/encrypted-vault";
 import { createLocalSecretWorkflow } from "$lib/vault/secrets/workflow.svelte";
-import { openSharedDatabase } from "$lib/vault/storage/shared-database";
+import { openVaultDatabase } from "$lib/vault/storage/shared-database";
 import { VaultRegistry } from "$lib/vault/storage/VaultRegistry";
+import { PRIMARY_VAULT_DATABASE_NAME } from "$lib/vault/storage/vault-format";
 import type { ItemSnapshot, Secret } from "$lib/vault/types";
-import { createVault, localDatabase, unlockVault, type VaultIdentity } from "$lib/vault/vault";
-import { clearStorage, secureNote } from "../../../test/utils";
+import { createVault, listVaults, localDatabase, type VaultIdentity } from "$lib/vault/vault";
+import { clearStorage, secureNote, unlockVaultById } from "../../../test/utils";
 import { vaultStateModule } from "./vault.svelte";
 
 vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }));
@@ -104,8 +106,18 @@ it("keeps the newest vault-list result when commit refreshes overlap", async () 
 
   try {
     await vaultStateModule.init();
-    const stale = { id: "older", label: "Encrypted vault" as const, status: "ready" as const };
-    const latest = { id: "newer", label: "Encrypted vault" as const, status: "ready" as const };
+    const stale = {
+      id: "older",
+      label: "Encrypted vault" as const,
+      status: "ready" as const,
+      databaseName: "older-database",
+    };
+    const latest = {
+      id: "newer",
+      label: "Encrypted vault" as const,
+      status: "ready" as const,
+      databaseName: "newer-database",
+    };
 
     await seed.createFolder("First commit");
     await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
@@ -124,12 +136,19 @@ it("keeps the newest vault-list result when commit refreshes overlap", async () 
   }
 });
 
-it("refreshes the vault list after a commit in the current runtime", async () => {
+it("lists a vault created in the current runtime after locking it", async () => {
   await vaultStateModule.init();
   const label = "Incoming vault";
-  const vault = await createVault(password, label);
-  const identity = { id: vault.id, label, status: "ready" as const };
-  await vault.close();
+  await vaultStateModule.createVault(password, label);
+  const vault = vaultStateModule.vaultData;
+  if (!vault) throw new Error("Expected the new vault to be unlocked");
+  const identity = {
+    id: vault.vault.id,
+    label,
+    status: "ready" as const,
+    databaseName: PRIMARY_VAULT_DATABASE_NAME,
+  };
+  await vaultStateModule.lockVault();
 
   await expect
     .poll(() =>
@@ -214,11 +233,13 @@ it("discards rendered items and drafts and routes to the selector on lock", asyn
 it("refreshes the unlocked view after incoming history is applied in the current runtime", async () => {
   await vaultStateModule.init();
   await vaultStateModule.createVault(password, "Incoming history refresh");
+  const dbName = (await listVaults())[0]?.databaseName;
+  if (!dbName) throw new Error("Expected the vault database name");
   const current = vaultStateModule.vaultData;
   if (!current) throw new Error("Expected the new vault to be unlocked");
 
   const workflow = createLocalSecretWorkflow({ vault: current.vault });
-  const localDb = await openSharedDatabase();
+  const localDb = await openVaultDatabase(dbName);
   const replicaDb = await Database.open(`incoming-history-${crypto.randomUUID()}`);
   let releaseReplicaClient: (() => void) | undefined;
   let closeReplicaVault: (() => Promise<void>) | undefined;
@@ -264,7 +285,7 @@ it("refreshes the unlocked view after a local commit in the current runtime", as
   try {
     await expect.poll(() => workflow.loading).toBe(false);
     expect(workflow.records).toEqual([]);
-    const writer = await unlockVault(password, current.vault.id);
+    const writer = await unlockVaultById(password, current.vault.id);
     try {
       const incoming = await writer.encryptAndStore(secureNote("Incoming history"));
       await expect

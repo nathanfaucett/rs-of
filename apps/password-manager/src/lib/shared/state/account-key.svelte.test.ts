@@ -1,6 +1,7 @@
 // @vitest-environment playwright
 
 import { afterEach, expect, it, vi } from "vitest";
+import { PRIMARY_VAULT_DATABASE_NAME } from "$lib/vault/storage/vault-format";
 import { clearStorage } from "../../../test/utils";
 import { vaultStateModule } from "./vault.svelte";
 
@@ -22,6 +23,7 @@ it("unlocks a new account envelope through the vault state coordinator", async (
     id: active.vault.id,
     label: "Encrypted vault" as const,
     status: "ready" as const,
+    databaseName: PRIMARY_VAULT_DATABASE_NAME,
   };
 
   await vaultStateModule.lockVault();

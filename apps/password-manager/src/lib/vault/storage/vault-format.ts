@@ -2,7 +2,17 @@ import { Database, type HistoryRecord, type SqlValue } from "@ofsdk/sql";
 import * as v from "valibot";
 import { fromBase64, toBase64 } from "./crypto";
 
-export const VAULT_DATABASE_NAME = "password-manager";
+/** The owner's first vault keeps this database name, which is also its Storage creation key. */
+export const PRIMARY_VAULT_DATABASE_NAME = "password-manager";
+const VAULT_DATABASE_PREFIX = `${PRIMARY_VAULT_DATABASE_NAME}-vault-`;
+
+export function vaultDatabaseName(vaultId: string): string {
+  return `${VAULT_DATABASE_PREFIX}${vaultId}`;
+}
+
+export function isVaultDatabaseName(name: string): boolean {
+  return name === PRIMARY_VAULT_DATABASE_NAME || name.startsWith(VAULT_DATABASE_PREFIX);
+}
 
 export const VAULT_SCHEMA = `
 CREATE TABLE IF NOT EXISTS vaults (

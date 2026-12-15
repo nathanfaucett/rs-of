@@ -1,13 +1,24 @@
 import type { Client, Database } from "@ofsdk/sql";
+import { openUserIdentity } from "../user-identity";
 import {
   createEncryptedVault,
+  LOCAL_IDENTITY_SUBJECT,
   unlockEncryptedVault,
   type VaultDatabase,
   type VaultHandle,
 } from "./encrypted-vault";
-import { openSharedDatabase } from "./storage/shared-database";
+import { deleteLocalVaultDatabase, localVaultDatabaseNames } from "./storage/local-databases";
+import { openVaultDatabase } from "./storage/shared-database";
 import { createVaultRegistry, type VaultIdentity } from "./storage/VaultRegistry";
-import { dbParams, parseVaultRow, sharedEncryptedRows, VAULT_SCHEMA } from "./storage/vault-format";
+import {
+  dbParams,
+  PRIMARY_VAULT_DATABASE_NAME,
+  parseText,
+  parseVaultRow,
+  sharedEncryptedRows,
+  VAULT_SCHEMA,
+  vaultDatabaseName,
+} from "./storage/vault-format";
 
 export function localDatabase(
   client: Client,
@@ -56,28 +67,54 @@ export function localDatabase(
   };
 }
 
+/** The owner's first vault keeps the primary database name and its Storage creation key. */
+async function primaryVaultTaken(): Promise<boolean> {
+  const database = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
+  try {
+    if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) return false;
+    const client = database.client();
+    try {
+      const rows = await client.execute(
+        "SELECT id FROM vaults LIMIT 1",
+        (row) => parseText(row, "id"),
+        []
+      );
+      return rows.length > 0;
+    } finally {
+      client.close();
+    }
+  } finally {
+    database.close();
+  }
+}
+
 export async function createVault(password: string, name: string): Promise<VaultHandle> {
-  const database = await openSharedDatabase();
+  const id = crypto.randomUUID();
+  const databaseName = (await primaryVaultTaken())
+    ? vaultDatabaseName(id)
+    : PRIMARY_VAULT_DATABASE_NAME;
+  const database = await openVaultDatabase(databaseName);
   const client = database.client();
   const vaultDatabase = localDatabase(client, true, database);
+  const { publicKey } = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password);
   try {
-    return await createEncryptedVault(vaultDatabase, password, name);
+    return await createEncryptedVault(vaultDatabase, name, id, publicKey);
   } catch (error) {
     await vaultDatabase.close();
     throw error;
   }
 }
 
-export async function unlockVault(password: string, id: string): Promise<VaultHandle> {
-  const database = await openSharedDatabase();
+export async function unlockVault(password: string, identity: VaultIdentity): Promise<VaultHandle> {
+  const database = await openVaultDatabase(identity.databaseName);
+  if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) throw new Error("Vault not found");
   let client: Client | undefined;
   try {
-    if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) throw new Error("Vault not found");
     client = database.client();
     const vault = await unlockEncryptedVault(
       localDatabase(client, true, undefined, database),
       password,
-      id
+      identity.id
     );
     if (!vault) throw new Error("Vault not found");
     return vault;
@@ -88,19 +125,32 @@ export async function unlockVault(password: string, id: string): Promise<VaultHa
   }
 }
 
+/** Lists every local vault once, by its synced vault identity, across the local vault databases. */
 export async function listVaults(): Promise<VaultIdentity[]> {
-  const database = await openSharedDatabase();
-  try {
-    if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) return [];
-    const client = database.client();
+  const identities: VaultIdentity[] = [];
+  for (const databaseName of await localVaultDatabaseNames()) {
+    const database = await openVaultDatabase(databaseName);
     try {
-      return await createVaultRegistry(client).listVaultIdentities();
+      if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) continue;
+      const client = database.client();
+      try {
+        identities.push(...(await createVaultRegistry(client).listVaultIdentities(databaseName)));
+      } finally {
+        client.close();
+      }
     } finally {
-      client.close();
+      database.close();
     }
-  } finally {
-    database.close();
   }
+  return identities;
+}
+
+/** Deletes only this vault's local database; other local vaults and remote Resources stay. */
+export async function deleteVault(id: string): Promise<void> {
+  const identities = await listVaults();
+  const databaseName = identities.find((vault) => vault.id === id)?.databaseName;
+  if (!databaseName) throw new Error(`Vault ${id} not found`);
+  await deleteLocalVaultDatabase(databaseName);
 }
 
 export type { VaultHandle, VaultIdentity };

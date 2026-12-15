@@ -1,6 +1,11 @@
 import { Database } from "@ofsdk/sql";
 import { expect, it } from "vitest";
-import { createEncryptedVault, unlockEncryptedVault } from "./encrypted-vault";
+import { openUserIdentity } from "../user-identity";
+import {
+  createEncryptedVault,
+  LOCAL_IDENTITY_SUBJECT,
+  unlockEncryptedVault,
+} from "./encrypted-vault";
 import type { Secret } from "./secrets/secret";
 import { initializeVaultDatabase } from "./storage/shared-database";
 import { dbParam, parseText, vaultHistoryRecords } from "./storage/vault-format";
@@ -15,7 +20,13 @@ it("stages independent same-name Vaults with their original encrypted records an
       const password = "fixture password";
       const client = await initializeVaultDatabase(source);
       try {
-        const vault = await createEncryptedVault(localDatabase(client), password, "Same name");
+        const { publicKey } = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password);
+        const vault = await createEncryptedVault(
+          localDatabase(client),
+          "Same name",
+          crypto.randomUUID(),
+          publicKey
+        );
         try {
           const folder = await vault.createFolder(`Private folder ${index}`);
           const now = "2026-01-01T00:00:00.000Z";
@@ -126,10 +137,12 @@ it.each(["folder deletion", "split envelope conflict"])(
     const left = await Database.inMemory();
     const client = await initializeVaultDatabase(left);
     try {
+      const { publicKey } = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, "fixture password");
       const original = await createEncryptedVault(
         localDatabase(client),
-        "fixture password",
-        "Vault"
+        "Vault",
+        crypto.randomUUID(),
+        publicKey
       );
       const vaultId = original.id;
       const folder = await original.createFolder("Folder");

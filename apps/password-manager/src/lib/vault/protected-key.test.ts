@@ -1,27 +1,51 @@
 import { afterEach, expect, it } from "vitest";
-import { clearStorage, getStorageClient } from "../../test/utils";
-import { dbParams } from "./storage/vault-format";
-import { createVault, unlockVault } from "./vault";
+import { clearStorage, getStorageClient, unlockVaultById } from "../../test/utils";
+import { dbParams, parseProtectedVaultKey } from "./storage/vault-format";
+import { createVault, listVaults } from "./vault";
 
 afterEach(clearStorage);
 
 it("refuses a protected key copied from another vault", async () => {
   const source = await createVault("master password", "Source");
   const target = await createVault("master password", "Target");
+  const sourceId = source.id;
+  const targetId = target.id;
   await source.close();
   await target.close();
-  const { client, close } = await getStorageClient();
+  const identities = await listVaults();
+  const sourceName = identities.find((vault) => vault.id === sourceId)?.databaseName;
+  const targetName = identities.find((vault) => vault.id === targetId)?.databaseName;
+  if (!sourceName || !targetName) throw new Error("Missing vault databases");
+
+  const sourceClient = await getStorageClient(sourceName);
+  let ciphertext: string;
   try {
-    await client.executeRaw(
-      "DELETE FROM protected_vault_keys WHERE vault_id = ?",
-      dbParams(target.id)
+    const rows = await sourceClient.client.execute(
+      "SELECT id, vault_id, ciphertext FROM protected_vault_keys WHERE vault_id = ?",
+      parseProtectedVaultKey,
+      dbParams(sourceId)
     );
-    await client.executeRaw(
-      "UPDATE protected_vault_keys SET vault_id = ? WHERE vault_id = ?",
-      dbParams(target.id, source.id)
+    const row = rows[0];
+    if (!row) throw new Error("Missing the source protected key row");
+    ciphertext = row.ciphertext;
+  } finally {
+    sourceClient.close();
+  }
+  const targetClient = await getStorageClient(targetName);
+  try {
+    await targetClient.client.executeRaw(
+      "DELETE FROM protected_vault_keys WHERE vault_id = ?",
+      dbParams(targetId)
+    );
+    await targetClient.client.executeRaw(
+      "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
+      dbParams(crypto.randomUUID(), targetId, ciphertext)
     );
   } finally {
-    close();
+    targetClient.close();
   }
-  await expect(unlockVault("master password", target.id)).rejects.toThrow("No protected key");
-});
+
+  await expect(unlockVaultById("master password", targetId)).rejects.toThrow(
+    "No protected key for this User and vault."
+  );
+}, 20000);

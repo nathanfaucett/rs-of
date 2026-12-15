@@ -1,7 +1,9 @@
 // @vitest-environment playwright
+
 import type { ApplicationSdk, ApplicationSyncStatus, Session } from "@ofsdk/sdk";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import { PRIMARY_VAULT_DATABASE_NAME } from "$lib/vault/storage/vault-format";
 import { clearStorage, secureNote } from "../../test/utils";
 import { application } from "./application.svelte";
 
@@ -82,6 +84,10 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+beforeEach(async () => {
+  await clearStorage();
+});
+
 afterEach(async () => {
   await application.signout();
   await vaultStateModule.lockVault();
@@ -113,6 +119,7 @@ it("waits for sync detach and vault lock before sign-out completes without delet
       id: active.vault.id,
       label: "Encrypted vault" as const,
       status: "ready" as const,
+      databaseName: PRIMARY_VAULT_DATABASE_NAME,
     };
 
     let completed = false;
@@ -149,6 +156,7 @@ it("locks a logged-out local vault when sign-out has no sync attachment", async 
     id: active.vault.id,
     label: "Encrypted vault" as const,
     status: "ready" as const,
+    databaseName: PRIMARY_VAULT_DATABASE_NAME,
   };
 
   expect(application.isAuthenticated).toBe(false);
@@ -203,6 +211,7 @@ it("unlocks and reads a local vault while authenticated and offline without netw
     id: active.vault.id,
     label: "Encrypted vault" as const,
     status: "ready" as const,
+    databaseName: PRIMARY_VAULT_DATABASE_NAME,
   };
   await vaultStateModule.lockVault();
 
@@ -247,6 +256,7 @@ it("retries a transient detach failure after locking and retaining local data", 
     id: active.vault.id,
     label: "Encrypted vault" as const,
     status: "ready" as const,
+    databaseName: PRIMARY_VAULT_DATABASE_NAME,
   };
 
   sdk.authenticate();

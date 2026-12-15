@@ -19,11 +19,11 @@ import {
   type VaultSyncMode,
 } from "$lib/devices/vault-binding";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
-import { openSharedDatabase } from "$lib/vault/storage/shared-database";
+import { openPrimaryVaultDatabase } from "$lib/vault/storage/shared-database";
 import { validateVaultDatabase, vaultHistoryRecords } from "$lib/vault/storage/vault-format";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
-type Database = Awaited<ReturnType<typeof openSharedDatabase>>;
+type Database = Awaited<ReturnType<typeof openPrimaryVaultDatabase>>;
 type PeerStore = Awaited<ReturnType<typeof getBrowserPeerStore>>;
 type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
 type Connection = {
@@ -136,7 +136,7 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
   try {
     await loadSyncMode();
     if (connection !== current || mode?.kind === "direct") return;
-    database = await openSharedDatabase();
+    database = await openPrimaryVaultDatabase();
     if (connection !== current || mode?.kind === "direct") {
       database.close();
       return;
@@ -232,7 +232,7 @@ async function syncDirectVault(transport: PeerConnection, peer: string, scope: D
   publishDirectStatus();
   let database: Database | undefined;
   try {
-    database = await openSharedDatabase();
+    database = await openPrimaryVaultDatabase();
     transport.closed.throwIfAborted();
     const { protocol, version, store } = scope;
     await database.syncDirectReplica(transport, {
@@ -402,7 +402,7 @@ async function allowDirect(roomId: string) {
   await deviceRuntime();
   // A Room replaces Storage exchange for this profile's data; direct sync is never disabled.
   await detachStorage();
-  const database = await openSharedDatabase();
+  const database = await openPrimaryVaultDatabase();
   database.close();
   mode = await claimVaultSyncMode({ kind: "direct", roomId });
   if (mode.kind !== "direct" || mode.roomId !== roomId) {

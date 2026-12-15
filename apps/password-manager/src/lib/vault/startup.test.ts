@@ -2,8 +2,8 @@
 import { Database } from "@ofsdk/sql";
 import { afterEach, expect, it } from "vitest";
 import { clearStorage } from "../../test/utils";
-import { openSharedDatabase, SHARED_DB_NAME } from "./storage/shared-database";
-import { VAULT_SCHEMA } from "./storage/vault-format";
+import { openVaultDatabase } from "./storage/shared-database";
+import { PRIMARY_VAULT_DATABASE_NAME, VAULT_SCHEMA } from "./storage/vault-format";
 import { listVaults } from "./vault";
 
 afterEach(async () => {
@@ -11,14 +11,14 @@ afterEach(async () => {
 });
 
 it("lists an empty store repeatedly without retaining SQL history", async () => {
-  const database = await openSharedDatabase();
+  const database = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
   const before = Array.from(await database.historyRevision());
   expect(await database.isSchemaInitialized(VAULT_SCHEMA)).toBe(false);
   database.close();
 
   await expect(Promise.all([listVaults(), listVaults()])).resolves.toEqual([[], []]);
 
-  const reopened = await openSharedDatabase();
+  const reopened = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
   try {
     expect(await reopened.isSchemaInitialized(VAULT_SCHEMA)).toBe(false);
     expect(Array.from(await reopened.historyRevision())).toEqual(before);
@@ -28,7 +28,7 @@ it("lists an empty store repeatedly without retaining SQL history", async () => 
 });
 
 it("refuses the retired account-key vault format without modifying it", async () => {
-  const database = await openSharedDatabase();
+  const database = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
   const client = database.client();
   try {
     await client.executeRaw(`
@@ -58,7 +58,7 @@ it("refuses the retired account-key vault format without modifying it", async ()
 
   async function snapshot() {
     // Read the retained store directly: the refused format cannot open through the validated path.
-    const retained = await Database.open(SHARED_DB_NAME);
+    const retained = await Database.open(PRIMARY_VAULT_DATABASE_NAME);
     const retainedClient = retained.client();
     try {
       return {

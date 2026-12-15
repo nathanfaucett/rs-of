@@ -6,11 +6,13 @@ export interface VaultIdentity {
   id: string;
   label: string;
   status: "ready";
+  /** The local database that holds this vault. A local choice, not part of the synced identity. */
+  databaseName: string;
 }
 
 /**
- * VaultRegistry replaces the IndexedDB registry (registry.ts).
- * All operations use the shared SQLite DB via typed execute().
+ * VaultRegistry reads the vaults table of one local database.
+ * Each vault lives in its own database, so identity always carries its database name.
  */
 export class VaultRegistry {
   private client: Client;
@@ -23,7 +25,7 @@ export class VaultRegistry {
    * List all vault identities from the vaults table.
    * Used by the vault selector UI.
    */
-  async listVaultIdentities(): Promise<VaultIdentity[]> {
+  async listVaultIdentities(databaseName: string): Promise<VaultIdentity[]> {
     const results = await this.client.execute(
       `SELECT id, name, created_at, status FROM vaults`,
       (row: Row) => {
@@ -32,6 +34,7 @@ export class VaultRegistry {
           id: vault.id,
           label: vault.name,
           status: "ready" as const,
+          databaseName,
         };
       }
     );
@@ -42,7 +45,7 @@ export class VaultRegistry {
    * Find a specific vault by ID.
    * Throws if not found.
    */
-  async findVault(id: string): Promise<VaultIdentity> {
+  async findVault(id: string): Promise<Omit<VaultIdentity, "databaseName">> {
     const results = await this.client.execute(
       `SELECT id, name, created_at, status FROM vaults WHERE id = ?`,
       (row: Row) => {
@@ -60,26 +63,8 @@ export class VaultRegistry {
   }
 
   /**
-   * Delete a vault and all its data.
-   * Manually deletes from all related tables since FK CASCADE is not used.
-   */
-  async deleteVault(id: string): Promise<void> {
-    const tx = await this.client.transaction();
-    try {
-      await tx.executeRaw(`DELETE FROM secrets WHERE vault_id = ?`, [dbParam(id)]);
-      await tx.executeRaw(`DELETE FROM folders WHERE vault_id = ?`, [dbParam(id)]);
-      await tx.executeRaw(`DELETE FROM lock_settings WHERE vault_id = ?`, [dbParam(id)]);
-      await tx.executeRaw(`DELETE FROM vaults WHERE id = ?`, [dbParam(id)]);
-      await tx.commit();
-    } catch (e) {
-      await tx.rollback();
-      throw e;
-    }
-  }
-
-  /**
-   * Get vault metadata for unlock (salt, iv, authentication).
-   * Returns the full vault row for key derivation and verification.
+   * Get vault metadata for unlock.
+   * Returns the full vault row.
    */
   async getVaultMeta(id: string): Promise<VaultRow | null> {
     const results = await this.client.execute(
@@ -92,7 +77,7 @@ export class VaultRegistry {
 }
 
 /**
- * Factory function to create VaultRegistry from SharedDb client.
+ * Factory function to create a VaultRegistry for one local vault database.
  */
 export function createVaultRegistry(client: Client): VaultRegistry {
   return new VaultRegistry(client);

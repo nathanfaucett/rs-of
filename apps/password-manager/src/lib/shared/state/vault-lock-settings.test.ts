@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
 import type { LockSettings } from "$lib/vault/lock";
+import { PRIMARY_VAULT_DATABASE_NAME } from "$lib/vault/storage/vault-format";
+import { clearStorage } from "../../../test/utils";
 import { vaultStateModule } from "./vault.svelte";
 
 vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }));
@@ -34,6 +36,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await vaultStateModule.lockVault();
   vi.useRealTimers();
+  await clearStorage();
 });
 
 test("applies the confirmed timeout and starts its deadline at confirmation", async () => {
@@ -125,6 +128,7 @@ test("a save from a closed session cannot apply after unlocking again", async ()
     id: vault.id,
     label: "Encrypted vault",
     status: "ready",
+    databaseName: PRIMARY_VAULT_DATABASE_NAME,
   });
   confirmation.resolve({ timeoutMinutes: 1 });
   await expect(save).resolves.toBe(false);

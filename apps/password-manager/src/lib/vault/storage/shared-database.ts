@@ -1,8 +1,9 @@
 import { type Client, Database, SqlError } from "@ofsdk/sql";
 import { recordPristineVault } from "$lib/devices/vault-binding";
-import { VAULT_DATABASE_NAME, VAULT_SCHEMA } from "./vault-format";
+import { PRIMARY_VAULT_DATABASE_NAME, VAULT_SCHEMA } from "./vault-format";
 
-export const SHARED_DB_NAME = VAULT_DATABASE_NAME;
+const RESET_MESSAGE =
+  "Unsupported Password Manager vault format. Keep your data and backups. To start over, reset Password Manager site data or use a new browser profile. There is no migration.";
 
 let provenance: Promise<void> | undefined;
 
@@ -18,17 +19,14 @@ function recordProvenance(database: Database) {
   return provenance;
 }
 
-export async function openSharedDatabase(): Promise<Database> {
-  const database = await Database.open(SHARED_DB_NAME);
+export async function openVaultDatabase(name: string): Promise<Database> {
+  const database = await Database.open(name);
   try {
     try {
       await database.isSchemaInitialized(VAULT_SCHEMA);
     } catch (cause) {
       if (!(cause instanceof SqlError) || cause.kind !== "unsupported") throw cause;
-      throw new Error(
-        "Unsupported Password Manager vault format. Keep your data and backups. To start over, reset Password Manager site data or use a new browser profile. There is no migration.",
-        { cause }
-      );
+      throw new Error(RESET_MESSAGE, { cause });
     }
     await recordProvenance(database);
     return database;
@@ -36,6 +34,10 @@ export async function openSharedDatabase(): Promise<Database> {
     database.close();
     throw error;
   }
+}
+
+export function openPrimaryVaultDatabase(): Promise<Database> {
+  return openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
 }
 
 export async function initializeVaultDatabase(database: Database): Promise<Client> {
@@ -49,8 +51,8 @@ export async function initializeVaultDatabase(database: Database): Promise<Clien
   }
 }
 
-export async function getSharedClient(): Promise<Client> {
-  const database = await openSharedDatabase();
+export async function getVaultDatabaseClient(name: string): Promise<Client> {
+  const database = await openVaultDatabase(name);
   try {
     return await initializeVaultDatabase(database);
   } finally {

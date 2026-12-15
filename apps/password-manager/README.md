@@ -37,66 +37,85 @@ Automated real-backend Chromium acceptance starts a fresh local unified owner co
 
 ## Vault format and development data
 
-The current app uses the local SQL Database name and Storage creation key `password-manager`. New secret, folder, and lock-setting records are encrypted with the Account Encryption Key, which the master-password-derived key wraps in the vault authentication record. That envelope also stores the RSA public key and the Account-Key-encrypted private key. The app accepts only the current vault database schema. It does not migrate databases that stored the vault name only in the authentication record. Encrypted backups use format v5 and preserve the Account Encryption Key envelope; the importer accepts only this format. Unsupported vault data and backups are refused without changes. Keep the original vault or backup and use the app version that created it.
+Every vault lives in its own local SQL database. The owner's first vault keeps the database name and Storage creation key `password-manager`; each other vault uses `password-manager-vault-<vault ID>`, which is also its creation key. Local names are a local choice, so the same vault can carry a different local name on another device. New secret, folder, and lock-setting records are encrypted with the vault key, which the master-password-derived key protects for one User identity. The app accepts only the current vault database schema. It does not migrate retired formats. Unsupported vault data and backups are refused without changes. Keep the original vault or backup and use the app version that created it.
 
-To reset the development fixture, sign out, lock the vault, and close every other Password Manager tab for this origin. Then run this in the current app tab's browser console. The reset removes the current database, its SQL sync journal, and its merge-candidate databases. It stops without deleting anything if pending sync recovery exists. Resolve that recovery before you retry. Type the confirmation phrase to continue. Reload the app after the reset.
+To reset the development fixture, sign out, lock the vault, and close every other Password Manager tab for this origin. Then run this in the current app tab's browser console. The reset lists and removes every local vault database, its SQL sync journal, and its merge-candidate databases. It stops without deleting anything if pending sync recovery exists. Resolve that recovery before you retry. Type the confirmation phrase to continue. Reload the app after the reset.
 
 ```js
-const databaseName = "password-manager";
-const confirmation = `RESET ${databaseName} AND SYNC RECOVERY`;
+const databasePrefix = "password-manager";
+const suffix = (name) => name.slice("ofdb:sql:".length);
+const storedNames = (await indexedDB.databases())
+  .map(({ name }) => name)
+  .filter((name) => typeof name === "string");
+const vaultNames = storedNames
+  .filter((name) => name.startsWith("ofdb:sql:"))
+  .map(suffix)
+  .filter(
+    (name) => name === databasePrefix || name.startsWith(`${databasePrefix}-vault-`)
+  );
+if (vaultNames.length === 0) {
+  throw new Error("No local vault database found. Nothing to reset.");
+}
+const confirmation = `RESET ${vaultNames.length} VAULT DATABASE(S) AND SYNC RECOVERY`;
 if (prompt(`Type "${confirmation}" to continue`) !== confirmation) {
   throw new Error("Reset cancelled.");
 }
 
-const databaseNames = (await indexedDB.databases())
-  .map(({ name }) => name)
-  .filter((name) => typeof name === "string");
-const journalName = `of:sql:sync:${databaseName}`;
-if (databaseNames.includes(journalName)) {
+const journalNameFor = (databaseName) => `of:sql:sync:${databaseName}`;
+const pendingPublication = async (journalName) => {
   const journal = await new Promise((resolve, reject) => {
     const request = indexedDB.open(journalName);
     request.onupgradeneeded = () => request.transaction?.abort();
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
-  if (!journal.objectStoreNames.contains("publication")) {
+  try {
+    if (!journal.objectStoreNames.contains("publication")) {
+      throw new Error("The sync journal is not recognized. Nothing was deleted.");
+    }
+    return await new Promise((resolve, reject) => {
+      const count = journal
+        .transaction("publication", "readonly")
+        .objectStore("publication")
+        .count();
+      count.onsuccess = () => resolve(count.result);
+      count.onerror = () => reject(count.error);
+    });
+  } finally {
     journal.close();
-    throw new Error("The sync journal is not recognized. Nothing was deleted.");
   }
-  const pending = await new Promise((resolve, reject) => {
-    const request = journal
-      .transaction("publication", "readonly")
-      .objectStore("publication")
-      .count();
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  journal.close();
-  if (pending !== 0) {
-    throw new Error("Pending sync recovery exists. Resolve it first. Nothing was deleted.");
-  }
-}
+};
 
 const candidatePrefix = "ofdb:sql:of:sql:publication:";
-const candidates = databaseNames.filter((name) => {
-  if (!name.startsWith(candidatePrefix)) return false;
-  const suffix = name.slice(candidatePrefix.length);
-  const separator = suffix.lastIndexOf(":");
-  if (separator < 0) return false;
-  try {
-    const key = JSON.parse(suffix.slice(0, separator));
-    return Array.isArray(key) && key.length === 3 && key[0] === databaseName;
-  } catch {
-    return false;
+const resetNames = new Set();
+for (const databaseName of vaultNames) {
+  const journalName = journalNameFor(databaseName);
+  if (storedNames.includes(journalName)) {
+    const pending = await pendingPublication(journalName);
+    if (pending !== 0) {
+      throw new Error(
+        `${journalName} has pending sync recovery. Resolve it first. Nothing was deleted.`
+      );
+    }
+    resetNames.add(journalName);
   }
-});
-
-const resetNames = [
-  ...(databaseNames.includes(journalName) ? [journalName] : []),
-  ...candidates,
-  `ofdb:sql:${databaseName}`,
-];
-for (const name of new Set(resetNames)) {
+  for (const name of storedNames) {
+    if (!name.startsWith(candidatePrefix)) continue;
+    const suffixValue = name.slice(candidatePrefix.length);
+    const separator = suffixValue.lastIndexOf(":");
+    if (separator < 0) continue;
+    try {
+      const key = JSON.parse(suffixValue.slice(0, separator));
+      if (Array.isArray(key) && key.length === 3 && key[0] === databaseName) {
+        resetNames.add(name);
+      }
+    } catch {
+      continue;
+    }
+  }
+  resetNames.add(`ofdb:sql:${databaseName}`);
+}
+for (const name of resetNames) {
   await new Promise((resolve, reject) => {
     const request = indexedDB.deleteDatabase(name);
     request.onsuccess = resolve;
@@ -104,9 +123,10 @@ for (const name of new Set(resetNames)) {
     request.onblocked = () => reject(new Error("Close all Password Manager tabs first"));
   });
 }
+console.log(`Removed ${vaultNames.length} vault database(s):`, vaultNames.join(", "));
 ```
 
-This reset affects only the local `password-manager` database. It does not delete a remote Storage Resource. Test runs use isolated browser profiles.
+This reset affects only the local vault databases. It does not delete a remote Storage Resource. Test runs use isolated browser profiles.
 
 ## Device settings
 

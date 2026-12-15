@@ -481,14 +481,12 @@ export const LOCAL_IDENTITY_SUBJECT = "local";
 
 export async function createEncryptedVault(
   database: VaultDatabase,
-  password: string,
   name: string,
-  subject = LOCAL_IDENTITY_SUBJECT
+  id: string,
+  publicKey: CryptoKey
 ): Promise<VaultHandle> {
   const vaultName = normalizeVaultName(name);
-  const id = crypto.randomUUID();
   const createdAt = new Date().toISOString();
-  const { publicKey } = await openUserIdentity(subject, password);
   const { key, ciphertext } = await createProtectedVaultKey({ id, createdAt }, publicKey);
   await database.writeBatch([
     {
@@ -500,7 +498,7 @@ export async function createEncryptedVault(
       params: [crypto.randomUUID(), id, ciphertext],
     },
   ]);
-  return new VaultHandle(database, id, vaultName, key, subject);
+  return new VaultHandle(database, id, vaultName, key);
 }
 
 export async function unlockEncryptedVault(

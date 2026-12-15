@@ -1,7 +1,9 @@
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { createInactivityLock, type LockSettings } from "$lib/vault/lock";
-import { openSharedDatabase } from "$lib/vault/storage/shared-database";
+import { localVaultDatabaseNames } from "$lib/vault/storage/local-databases";
+import { openVaultDatabase } from "$lib/vault/storage/shared-database";
+import { VAULT_SCHEMA } from "$lib/vault/storage/vault-format";
 import type { VaultHandleLike } from "$lib/vault/types";
 import {
   createVault as createVaultHandle,
@@ -30,8 +32,8 @@ let vaultListRefresh = 0;
 const commitListeners = new Set<() => void>();
 const vaultRetirementListeners = new Set<(vault: VaultHandleLike) => void>();
 let selector: Promise<void> | null = null;
-let commitDatabase: Awaited<ReturnType<typeof openSharedDatabase>> | undefined;
-let stopCommitListener: (() => void) | undefined;
+const commitDatabases = new Map<string, Awaited<ReturnType<typeof openVaultDatabase>>>();
+let stopCommitListeners: Array<() => void> = [];
 let initialization: Promise<void> | undefined;
 
 function getVaultData() {
@@ -67,6 +69,7 @@ function activateVault(vault: VaultHandleLike, lockSettings: LockSettings) {
 async function createVault(password: string, name: string) {
   const request = session;
   const vault = await createVaultHandle(password, name.trim());
+  await openCommitDatabases();
   const settings = await vault.loadLockSettings();
   if (request !== session) {
     await vault.close();
@@ -76,9 +79,10 @@ async function createVault(password: string, name: string) {
   await goto(resolve("/vault"));
 }
 
-async function unlockExistingVault(password: string, { id }: VaultIdentity) {
+async function unlockExistingVault(password: string, identity: VaultIdentity) {
   const request = session;
-  const vault = await unlockVault(password, id);
+  const vault = await unlockVault(password, identity);
+  await openCommitDatabases();
   let activated = false;
   try {
     if (request !== session) return;
@@ -185,10 +189,7 @@ function refreshAfterCommit() {
 async function init() {
   if (!initialization) {
     initialization = (async () => {
-      if (!commitDatabase) {
-        commitDatabase = await openSharedDatabase();
-        stopCommitListener = commitDatabase.onCommit(refreshAfterCommit);
-      }
+      await openCommitDatabases();
       await showVaultSelector();
     })().catch((cause: unknown) => {
       initialization = undefined;
@@ -201,11 +202,22 @@ async function init() {
   return initialization;
 }
 
+/** Every local vault database reports its own commits; no database spans two vaults. */
+async function openCommitDatabases() {
+  for (const databaseName of await localVaultDatabaseNames()) {
+    if (commitDatabases.has(databaseName)) continue;
+    const database = await openVaultDatabase(databaseName);
+    if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) continue;
+    commitDatabases.set(databaseName, database);
+    stopCommitListeners.push(database.onCommit(refreshAfterCommit));
+  }
+}
+
 function dispose() {
-  stopCommitListener?.();
-  stopCommitListener = undefined;
-  commitDatabase?.close();
-  commitDatabase = undefined;
+  for (const stop of stopCommitListeners) stop();
+  stopCommitListeners = [];
+  for (const database of commitDatabases.values()) database.close();
+  commitDatabases.clear();
   initialization = undefined;
 }
 

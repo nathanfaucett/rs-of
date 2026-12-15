@@ -2,10 +2,10 @@
 
 import { type Row, Transaction } from "@ofsdk/sql";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
-import { clearStorage, getStorageClient } from "../../test/utils";
+import { clearStorage, getStorageClient, unlockVaultById } from "../../test/utils";
 import type { Secret } from "./secrets/secret";
-import { dbParam, parseText } from "./storage/vault-format";
-import { createVault, listVaults, unlockVault } from "./vault";
+import { dbParam, PRIMARY_VAULT_DATABASE_NAME, parseText } from "./storage/vault-format";
+import { createVault, deleteVault, listVaults } from "./vault";
 
 type ExecuteRawParams = Parameters<Transaction["executeRaw"]>[1];
 
@@ -70,7 +70,7 @@ it("keeps literal duplicate folder identities, atomically unfiles only direct me
   const snapshot = await vault.readItems();
   const id = vault.id;
   await vault.close();
-  const restored = await unlockVault(password, id);
+  const restored = await unlockVaultById(password, id);
   const restoredSnapshot = await restored.readItems();
   expect(restoredSnapshot.folders).toEqual(snapshot.folders);
   expect(restoredSnapshot.items).toEqual(snapshot.items);
@@ -102,7 +102,7 @@ it.each(["rejected", "unconfirmed"])(
     write.mockRestore();
     const id = vault.id;
     await vault.close();
-    const reopened = await unlockVault(password, id);
+    const reopened = await unlockVaultById(password, id);
     const snapshot = await reopened.readItems();
     expect(snapshot.folders).toEqual(before.folders);
     expect(snapshot).toEqual(before);
@@ -125,7 +125,7 @@ it("rejects the complete snapshot and backup when a later encrypted folder has t
   const identity = (await listVaults()).find((entry) => entry.id === vault.id);
   if (!identity) throw new Error("Missing test identity");
   await vault.loadFolders();
-  const { client } = await getStorageClient();
+  const { client } = await getStorageClient(PRIMARY_VAULT_DATABASE_NAME);
   try {
     const encRows = await client.execute(
       `SELECT id, ciphertext, nonce FROM folders WHERE vault_id = ? ORDER BY id`,
@@ -166,7 +166,7 @@ it("retires a pending folder mutation on lock without publishing or returning de
   expect(snapshot.items[0].folderId).toBe(folder.id);
   await vault.close();
   const id = vault.id;
-  const reopened = await unlockVault(password, id);
+  const reopened = await unlockVaultById(password, id);
   const after = await reopened.readItems();
   assert(after.items[0]);
   expect(after.items[0].folderId).toBe(folder.id);
@@ -177,7 +177,7 @@ it("rejects invalid batches before writing and serializes concurrent handles wit
   const vault = await createVault(password, "Concurrent folders");
   await vault.prepareItems();
   const folder = await vault.createFolder("Target");
-  const other = await unlockVault(password, vault.id);
+  const other = await unlockVaultById(password, vault.id);
   await other.moveItems(
     (await vault.readItems()).items.map((value) => value.id),
     folder.id
@@ -196,7 +196,7 @@ it("queries folders using typed execute from shared tables", async () => {
   await vault.createFolder("Folder Two");
   await vault.close();
 
-  const { client } = await getStorageClient();
+  const { client } = await getStorageClient(PRIMARY_VAULT_DATABASE_NAME);
   const id = vault.id;
 
   // Use typed execute to query folders
@@ -214,7 +214,7 @@ it("queries folders using typed execute from shared tables", async () => {
   );
   expect(folders.length).toBe(2);
   // UUIDs are random order; verify both folders exist by decrypting
-  const unlocked = await unlockVault(password, id);
+  const unlocked = await unlockVaultById(password, id);
   try {
     const names = (await unlocked.loadFolders()).map((f) => f.name).sort();
     expect(names).toEqual(["Folder One", "Folder Two"]);
@@ -227,19 +227,16 @@ it("queries folders using typed execute from shared tables", async () => {
   expect(folders[1].vaultId).toBe(id);
 }, 15000);
 
-it("verifies cascade delete on vault deletion removes folders", async () => {
+it("removes the whole vault database on vault deletion", async () => {
   const vault = await createVault(password, "Cascade delete test");
   await vault.createFolder("Folder One");
   await vault.createFolder("Folder Two");
   const id = vault.id;
+  const databaseName = (await listVaults()).find((entry) => entry.id === id)?.databaseName;
+  if (!databaseName) throw new Error("Missing vault database");
   await vault.close();
+  await deleteVault(id);
 
-  const { client } = await getStorageClient();
-  const registry = (await import("./storage/VaultRegistry")).createVaultRegistry(client);
-  await registry.deleteVault(id);
-
-  const folders = await client.execute(`SELECT id FROM folders WHERE vault_id = ?`, () => 1, [
-    { type: "text", value: id },
-  ]);
-  expect(folders.length).toBe(0);
-}, 15000);
+  expect(await listVaults()).toEqual([]);
+  await expect(unlockVaultById(password, id)).rejects.toThrow(`Vault ${id} not found`);
+}, 20000);
