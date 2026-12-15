@@ -19,3 +19,13 @@ Status: ready-for-agent
 ## Notes
 
 The join flow needs no join code and no out-of-band secret. The member proves their subject with their own sign-in token when they submit the public key.
+
+## Blocker (recorded 2026-12-15)
+
+Blocked by the Storage Resource grant contract. `shared-storage-resources` tickets 01-09 are
+closed, so grant routes, access resolution, member sync sessions, attach by Resource ID, and the
+shared inventory exist. The grant contract still holds one opaque `wrappedKey` and a two-state
+machine (`Pending`, `Claimed`). This spec's two-phase invite needs the four states (pending,
+keyed, ready, claimed) and a member public-key field, so a member's public key can be bound to
+its token subject before the owner wraps the vault key. No application code in this ticket range
+can start before that contract change lands.

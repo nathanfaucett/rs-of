@@ -12,3 +12,13 @@ Status: ready-for-agent
 - [ ] A revoked grant can no longer be wrapped, claimed, or used, and the owner sees the revoked state.
 - [ ] No plaintext key material leaves the device, and no out-of-band secret exists in the flow.
 - [ ] The browser test suite covers create, wrap on wakeup, revoke, and refusal to wrap a revoked grant through the public application surface.
+
+## Blocker (recorded 2026-12-15)
+
+Blocked by the Storage Resource grant contract. `shared-storage-resources` tickets 01-09 are
+closed, so grant routes, access resolution, member sync sessions, attach by Resource ID, and the
+shared inventory exist. The grant contract still holds one opaque `wrappedKey` and a two-state
+machine (`Pending`, `Claimed`). This spec's two-phase invite needs the four states (pending,
+keyed, ready, claimed) and a member public-key field, so a member's public key can be bound to
+its token subject before the owner wraps the vault key. No application code in this ticket range
+can start before that contract change lands.

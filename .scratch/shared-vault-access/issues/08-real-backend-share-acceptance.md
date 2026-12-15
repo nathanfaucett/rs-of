@@ -14,3 +14,13 @@ Status: ready-for-agent
 - [ ] The spec reads server rows through authorized Storage operations and finds no raw test secret, vault key, or password in the server persistence.
 - [ ] The existing offline, device, and extension acceptance specs still pass.
 - [ ] The recorded qualification limits are explicit: local composition only, Chromium only, no claim of continuous delivery or offline convergence beyond the tested path.
+
+## Blocker (recorded 2026-12-15)
+
+Blocked by the Storage Resource grant contract. `shared-storage-resources` tickets 01-09 are
+closed, so grant routes, access resolution, member sync sessions, attach by Resource ID, and the
+shared inventory exist. The grant contract still holds one opaque `wrappedKey` and a two-state
+machine (`Pending`, `Claimed`). This spec's two-phase invite needs the four states (pending,
+keyed, ready, claimed) and a member public-key field, so a member's public key can be bound to
+its token subject before the owner wraps the vault key. No application code in this ticket range
+can start before that contract change lands.
