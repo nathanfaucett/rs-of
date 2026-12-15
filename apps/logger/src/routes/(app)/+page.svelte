@@ -44,6 +44,7 @@ let renameBusy = $state(false);
 let renameError = $state("");
 
 let deleting = $state<Log | undefined>(undefined);
+let deletingOpen = $state(false);
 let deleteBusy = $state(false);
 let deleteError = $state("");
 
@@ -80,9 +81,11 @@ async function submitRename() {
 }
 
 function openDelete(log: Log) {
+  menuTrigger?.focus();
   menuFor = undefined;
   deleteError = "";
   deleting = log;
+  deletingOpen = true;
 }
 
 async function confirmDelete() {
@@ -186,7 +189,7 @@ async function confirmDelete() {
   </Dialog>
 
   <ConfirmDialog
-    open={deleting !== undefined}
+    bind:open={deletingOpen}
     onclose={() => { deleting = undefined; }}
     title="Delete this log?"
     description={deleting ? `“${deleting.name}” and its records` : undefined}

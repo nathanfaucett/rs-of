@@ -1039,6 +1039,7 @@ test("Logger synchronizes number units and choice history with independent offli
     await page.goto(loggerOrigin);
     await page.waitForLoadState("networkidle");
     await page.getByRole("button", { name: "New Log" }).click();
+    await page.getByRole("button", { name: /Start from blank/ }).click();
     await page.getByLabel("Log Name").fill("Sync fields");
     await page.getByRole("button", { name: "Create Blank Log" }).click();
     await expect(page.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();

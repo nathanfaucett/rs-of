@@ -166,6 +166,7 @@ devices(
 
     await first.goto("/");
     await first.getByRole("button", { name: "New Log" }).click();
+    await first.getByRole("button", { name: /Start from blank/ }).click();
     await first.getByLabel("Log Name").fill("Shared Log");
     await first.getByRole("button", { name: "Create Blank Log" }).click();
     await expect(first.getByRole("heading", { name: "Shared Log", exact: true })).toBeVisible();

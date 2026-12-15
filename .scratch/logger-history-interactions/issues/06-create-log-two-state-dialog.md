@@ -5,6 +5,7 @@
 **Blocked by:** None (can start immediately)
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
 - [ ] Every template is visible in the list on a 390 px-wide viewport without scrolling the dialog.
 - [ ] Each template row shows its icon, name, a short description, and the field labels it starts with.

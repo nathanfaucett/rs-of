@@ -5,6 +5,7 @@
 **Blocked by:** None (can start immediately)
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
 - [ ] The grouping select renders in the history results header beside a result count, not in a separate card.
 - [ ] The select shows the Log's saved default with a marker, as today.

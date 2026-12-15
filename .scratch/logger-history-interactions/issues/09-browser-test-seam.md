@@ -5,6 +5,7 @@
 **Blocked by:** 01, 03, 04, 05, 06, 07, 08
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
 - [ ] A new spec file in the Logger application's existing Playwright suite covers: tapping a tile opens the record details dialog, edit and delete with confirmation, the Summary dialog, the "Create a Log" list and blank states, the grouping override marker and restore, and the Log card menu.
 - [ ] A new mobile project runs that spec at a 390x844 viewport with touch enabled, so the mobile Attachment row layout, the Create a Log fit, and the tile hit sizes are asserted in a mobile browser.

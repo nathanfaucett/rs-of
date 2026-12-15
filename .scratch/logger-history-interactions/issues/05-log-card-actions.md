@@ -5,6 +5,7 @@
 **Blocked by:** 03 (Entry edit and delete with the shared confirmation dialog)
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
 - [ ] Each Log card shows the Entry count and the date of the most recent Entry; an empty Log reads as empty rather than showing a broken date.
 - [ ] Rename is reachable from the Log card menu and saves immediately or through a small form.
@@ -14,3 +15,9 @@
 - [ ] Declining the confirmation leaves the Log and its records intact and closes the dialog.
 - [ ] The card menu is keyboard reachable and closes on Escape or an outside tap.
 - [ ] The empty state still offers the create actions when no Log exists.
+
+
+## Comments
+
+Durable attachment-content cleanup after the record transaction is the tracked follow-up work in `.scratch/logger-recovery` (issue 01).
+Resolved on the `logger-history-interactions` integration branch. Verified on desktop and on a 390x844 mobile viewport.

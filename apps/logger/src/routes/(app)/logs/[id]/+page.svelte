@@ -311,17 +311,16 @@ function entryInstantLabel(instant: string): string {
                   {#if tile.attachment.caption}
                     <span class="break-words text-xs text-muted-foreground">{tile.attachment.caption}</span>
                   {/if}
+                  {#if tile.last}
+                    <EntryValues
+                      entry={tile.entry}
+                      {fields}
+                      attachments={attachmentsById}
+                      {readAttachment}
+                      withImages={false}
+                    />
+                  {/if}
                 </button>
-                {#if tile.last}
-                  <!-- The tile itself is the image, so the values below it list the rest. -->
-                  <EntryValues
-                    entry={tile.entry}
-                    {fields}
-                    attachments={attachmentsById}
-                    {readAttachment}
-                    withImages={false}
-                  />
-                {/if}
               </li>
             {/each}
           </ul>

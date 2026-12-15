@@ -5,6 +5,7 @@
 **Blocked by:** 03 (Entry edit and delete with the shared confirmation dialog)
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
 - [ ] The group header action opens a Summary dialog for creating a Summary at that group's first instant.
 - [ ] Editing a Summary opens the same dialog with the Summary's current time and text.
