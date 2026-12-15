@@ -348,3 +348,226 @@ async fn initializing_creation_key_is_unavailable_only_in_the_owner_namespace() 
     drop(app);
     fs::remove_dir_all(root).expect("remove isolated data");
 }
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "One Resource lifecycle checks access before and after revocation and deletion"
+)]
+async fn sql_members_share_the_owner_copy_but_cannot_delete_it() {
+    use of_model::storage::{database_resource::DatabaseResource, resource_catalog::ResourceKind};
+    use storage_service::{GrantState, MemberRole, ResourceGrant};
+
+    async fn created(response: axum::response::Response) -> DatabaseResource {
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(
+            &to_bytes(response.into_body(), 1024)
+                .await
+                .expect("Resource body"),
+        )
+        .expect("Resource JSON")
+    }
+
+    let root = env::temp_dir().join(format!("storage-members-{}", Id::now_v7()));
+    fs::create_dir_all(root.join("replicas")).expect("test Replica root");
+    let runtime = Arc::new(
+        DatabaseRuntime::new(&root.join("control"), &root.join("replicas")).expect("test runtime"),
+    );
+    let application = Id::now_v7();
+    let other_application = Id::now_v7();
+    let app = resource_router(
+        RouterState::new("http://storage.local", "endpoint").with_idp_client(IdpClient::local(
+            move |token| {
+                let mut claims = identity(match token.as_str() {
+                    "writer-read" | "other-app" => "writer",
+                    _ => &token,
+                });
+                claims.application_id = if token == "other-app" {
+                    other_application
+                } else {
+                    application
+                }
+                .to_string();
+                if token != "writer-read" {
+                    claims.claims.authorization_details = Some(vec![AuthorizationDetail::Storage(
+                        StorageAuthorizationDetail {
+                            actions: vec![
+                                StorageAuthorizationAction::Read,
+                                StorageAuthorizationAction::Write,
+                            ],
+                        },
+                    )]);
+                }
+                async move { Ok(claims) }
+            },
+        )),
+        Some(Arc::clone(&runtime)),
+        None,
+    );
+    let send = |method: Method, uri: String, subject: &str, body: serde_json::Value| {
+        app.clone().oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(AUTHORIZATION, format!("Bearer {subject}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("Storage request"),
+        )
+    };
+    let ensure = |subject| {
+        send(
+            Method::POST,
+            "/storage/databases/ensure".into(),
+            subject,
+            serde_json::json!({"creationKey": "vault"}),
+        )
+    };
+    let owner = created(ensure("owner").await.expect("owner creates Resource")).await;
+    let uri = format!("/storage/databases/{}", owner.id);
+    let grants = runtime.catalog().grants();
+    for (subject, role) in [
+        ("writer", MemberRole::ReadWrite),
+        ("reader", MemberRole::ReadOnly),
+    ] {
+        grants
+            .put(
+                application,
+                ResourceKind::Sql,
+                owner.id,
+                &ResourceGrant {
+                    member_subject: subject.into(),
+                    role,
+                    wrapped_key: vec![1],
+                    state: GrantState::Pending,
+                },
+            )
+            .expect("seed grant");
+    }
+    let get = |subject| send(Method::GET, uri.clone(), subject, serde_json::Value::Null);
+    assert_eq!(
+        get("writer").await.expect("member metadata").status(),
+        StatusCode::OK
+    );
+    for subject in ["stranger", "other-app"] {
+        let denied = get(subject).await.expect("foreign Resource");
+        let missing = send(
+            Method::GET,
+            format!("/storage/databases/{}", Id::now_v7()),
+            subject,
+            serde_json::Value::Null,
+        )
+        .await
+        .expect("unknown Resource");
+        assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+        assert_eq!(denied.status(), missing.status());
+    }
+    let sql = |subject, query| {
+        send(
+            Method::POST,
+            format!("{uri}/sql"),
+            subject,
+            serde_json::json!({"statements": [{"sql": query, "params": []}]}),
+        )
+    };
+    assert_eq!(
+        sql("owner", "CREATE TABLE records (id TEXT PRIMARY KEY)")
+            .await
+            .expect("create table")
+            .status(),
+        StatusCode::OK
+    );
+    let insert = "INSERT INTO records (id) VALUES ('shared row')";
+    for subject in ["reader", "writer-read"] {
+        assert_eq!(
+            sql(subject, insert).await.expect("write denial").status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        sql("writer", insert).await.expect("member write").status(),
+        StatusCode::OK
+    );
+    for subject in ["owner", "reader", "writer"] {
+        let response = sql(subject, "SELECT id FROM records")
+            .await
+            .expect("read shared row");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &to_bytes(response.into_body(), 1024)
+                .await
+                .expect("SQL body"),
+        )
+        .expect("SQL JSON");
+        assert_eq!(
+            body["results"][0]["rows"],
+            serde_json::json!([[{"type":"text","value":"shared row"}]])
+        );
+    }
+    let lookup = "/storage/databases/by-creation-key?creation_key=vault";
+    assert_eq!(
+        send(
+            Method::GET,
+            lookup.into(),
+            "writer",
+            serde_json::Value::Null
+        )
+        .await
+        .expect("member key lookup")
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_ne!(
+        created(ensure("writer").await.expect("member creates own Resource"))
+            .await
+            .id,
+        owner.id
+    );
+    let delete = |subject| {
+        send(
+            Method::DELETE,
+            uri.clone(),
+            subject,
+            serde_json::Value::Null,
+        )
+    };
+    for subject in ["writer", "reader"] {
+        assert_eq!(
+            delete(subject).await.expect("member delete").status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    for subject in ["stranger", "other-app"] {
+        assert_eq!(
+            delete(subject)
+                .await
+                .expect("foreign delete is a no-op")
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        get("owner")
+            .await
+            .expect("owner Resource remains live")
+            .status(),
+        StatusCode::OK
+    );
+    grants
+        .remove(application, ResourceKind::Sql, owner.id, "writer")
+        .expect("revoke grant");
+    assert_eq!(
+        get("writer").await.expect("revoked member").status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        delete("owner").await.expect("owner delete").status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        get("reader").await.expect("tombstoned Resource").status(),
+        StatusCode::NOT_FOUND
+    );
+    drop((app, grants, runtime));
+    fs::remove_dir_all(root).expect("remove test catalog");
+}

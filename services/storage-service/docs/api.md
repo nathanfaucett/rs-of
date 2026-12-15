@@ -14,11 +14,15 @@ Resource deletion creates a Tombstone and removes local runtime/catalog availabi
 
 ## Explicit database creation
 
-Database HTTP requests use the verified User/Application namespace; they do not derive it from the serving Device or its Selection. Database ensure is explicit creation or reopen; authentication and metadata reads do not provision a database. A stable creation key identifies a logical Resource within the verified subject/Application namespace. Retrying the same key converges on the same derived Resource identity; changing it deliberately selects a different identity.
+Database creation and creation-key lookup use the verified User/Application namespace, not the serving Device or its Selection. Database ensure is explicit creation or reopen; authentication and metadata reads do not provision a database. A stable creation key identifies a logical Resource within the verified subject/Application namespace. Retrying the same key converges on the same derived Resource identity; changing it deliberately selects a different identity.
 
 The current identity derivation uses UUIDv5 over the verified subject, canonical Application ID, and creation key. A read-only creation-key lookup returns only an existing live Resource in that namespace. An initializing Resource is unavailable, not absent. The lookup does not open or create a copy. Names remain non-unique labels. Disconnected Nodes can derive the same identity without global create serialization or globally ordered writes.
 
 Initialization publishes valid existing database content before exposure. Interrupted fresh initialization can resume from durable intent. Missing or corrupt acknowledged content is an error, never a reason to create an empty replacement. A learned Tombstone permanently consumes that identity; recreation requires a new key. Local-copy fences remain distinct from unknown Resource lookups.
+
+## SQL access by Resource ID
+
+A live SQL Resource can be read by its owner or a member in the same Application. The token must permit the requested action. A read-only grant also blocks writes; a read-write grant does not add actions missing from the token. Metadata and SQL batches use the owner's namespace and local copy. A learned grant removal or Resource deletion blocks later access. Unknown Resources and Resources outside the caller's access have the same lookup result. Only the owner can delete a Resource. Creation keys and database lists do not discover shared Resources.
 
 ## SQL batch transactions
 

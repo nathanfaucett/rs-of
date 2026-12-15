@@ -5,13 +5,33 @@ use axum::{
 };
 pub use of_model::server::storage::sql::DatabaseFailure;
 use of_model::server::storage::sql::{SqlRequest, SqlResponse, SqlResult, SqlValue};
-use of_model::storage::database_resource::DatabaseId;
+use of_model::storage::{database_resource::DatabaseId, resource_catalog::ResourceKind};
 use ofdb_sql::{
     DataDefinition, ErrorKind, Query, QueryColumn, QueryExpr, QueryParams, SqlTranslator,
     Statement, Translator, Value,
 };
+use storage_service::{ResourceOwner, database_runtime::DatabaseRuntime};
 
-use super::{ResourceState, authorization, authorize_response, namespace};
+use super::{ResourceState, authorization, namespace};
+use crate::router::{
+    resource_access::resolve_resource_access, storage_authorization::StorageAuthorization,
+};
+
+async fn sql_scope(
+    runtime: &DatabaseRuntime,
+    auth: &StorageAuthorization,
+    id: DatabaseId,
+    reads: bool,
+    writes: bool,
+) -> Result<ResourceOwner, SqlError> {
+    let access = resolve_resource_access(Some(runtime), None, auth, ResourceKind::Sql, id)
+        .await
+        .map_err(status)?;
+    if (reads && !access.can_read) || (writes && !access.can_write) {
+        return Err(status(StatusCode::FORBIDDEN));
+    }
+    Ok(access.owner)
+}
 
 fn into_owner(value: SqlValue) -> Result<Value, SqlError> {
     Ok(match value {
@@ -199,13 +219,10 @@ pub async fn execute_sql(
     Path(id): Path<DatabaseId>,
     request: Result<Json<SqlRequest>, JsonRejection>,
 ) -> Result<Json<SqlResponse>, SqlError> {
-    let (scope, can_read, can_write) = namespace(
-        authorization(&state, &headers, "storage:databases")
-            .await
-            .map_err(status)?,
-        "storage:databases",
-    )
-    .map_err(status)?;
+    let auth = authorization(&state, &headers, "storage:databases")
+        .await
+        .map_err(status)?;
+    let (_, can_read, can_write) = namespace(auth.clone(), "storage:databases").map_err(status)?;
     let Json(request) = request.map_err(|error| {
         if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
             status(StatusCode::PAYLOAD_TOO_LARGE)
@@ -263,19 +280,16 @@ pub async fn execute_sql(
         .databases
         .as_ref()
         .ok_or_else(|| status(StatusCode::SERVICE_UNAVAILABLE))?;
+    let scope = sql_scope(runtime, &auth, id, reads, writes).await?;
     let database = runtime
         .open_existing(&scope, id)
         .map_err(runtime_error)?
         .ok_or_else(|| status(StatusCode::NOT_FOUND))?;
-    if reads {
-        authorize_response(&state, &headers, &scope, "storage:databases", false)
-            .await
-            .map_err(status)?;
-    }
-    if writes {
-        authorize_response(&state, &headers, &scope, "storage:databases", true)
-            .await
-            .map_err(status)?;
+    let current = authorization(&state, &headers, "storage:databases")
+        .await
+        .map_err(status)?;
+    if current.subject != auth.subject || current.application_id != auth.application_id {
+        return Err(status(StatusCode::UNAUTHORIZED));
     }
     let client = database.client();
     let mut transaction = client.transaction().await.map_err(|_| failed())?;
@@ -286,7 +300,7 @@ pub async fn execute_sql(
     runtime
         .require_local_copy(&scope, id)
         .map_err(runtime_error)?;
-    if runtime.get(&scope, id).map_err(runtime_error)?.is_none() {
+    if sql_scope(runtime, &current, id, reads, writes).await? != scope {
         return Err(status(StatusCode::NOT_FOUND));
     }
     let results = transaction.execute(statements).await.map_err(|error| {
@@ -329,24 +343,20 @@ pub async fn execute_sql(
     runtime
         .require_local_copy(&scope, id)
         .map_err(runtime_error)?;
-    if runtime.get(&scope, id).map_err(runtime_error)?.is_none() {
+    if sql_scope(runtime, &current, id, reads, writes).await? != scope {
         return Err(status(StatusCode::NOT_FOUND));
     }
     transaction.commit().await.map_err(|_| failed())?;
-    if reads {
-        authorize_response(&state, &headers, &scope, "storage:databases", false)
-            .await
-            .map_err(status)?;
-    }
-    if writes {
-        authorize_response(&state, &headers, &scope, "storage:databases", true)
-            .await
-            .map_err(status)?;
+    let current = authorization(&state, &headers, "storage:databases")
+        .await
+        .map_err(status)?;
+    if current.subject != auth.subject || current.application_id != auth.application_id {
+        return Err(status(StatusCode::UNAUTHORIZED));
     }
     runtime
         .require_local_copy(&scope, id)
         .map_err(runtime_error)?;
-    if runtime.get(&scope, id).map_err(runtime_error)?.is_none() {
+    if sql_scope(runtime, &current, id, reads, writes).await? != scope {
         return Err(status(StatusCode::NOT_FOUND));
     }
     Ok(Json(response))
