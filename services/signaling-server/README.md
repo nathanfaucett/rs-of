@@ -11,7 +11,9 @@ cargo build --locked --release -p signaling-server
 SIGNAL_BIND=127.0.0.1:8080 ./target/release/signaling-server
 ```
 
-Run one instance. The process serves plain HTTP on loopback by default. Terminate TLS at a trusted reverse proxy and expose only `wss://signal.example.com/v1/ws`. For example, with Caddy on the same host:
+Run one instance. The process serves plain HTTP on loopback by default. Set `SIGNAL_USERNAME` and `SIGNAL_PASSWORD` together to require HTTP Basic authentication before the WebSocket upgrade. Both values must be nonempty; leave both unset to allow unauthenticated upgrades. Clients then use a URL such as `wss://username:password@signal.example.com/v1/ws`, with reserved characters percent-encoded. Missing or incorrect credentials receive HTTP 401 without a socket. This is one shared service credential, not a User identity or per-Room authorization.
+
+Terminate TLS at a trusted reverse proxy and expose only `wss://signal.example.com/v1/ws`. For example, with Caddy on the same host:
 
 ```caddyfile
 signal.example.com {
@@ -22,13 +24,13 @@ signal.example.com {
 }
 ```
 
-Point DNS at the proxy and provision a trusted certificate. Keep the backend port private. Preserve WebSocket upgrades and set proxy idle timeouts above twice the heartbeat interval. Set connection and request limits at the proxy for HTTP traffic before upgrade; the process connection limit covers WebSocket upgrades and sessions only. Use operator-side access controls if public Room joins are not wanted; the server does not use the browser `Origin` as authorization. Do not enable frame or body logging at the proxy.
+Point DNS at the proxy and provision a trusted certificate. Keep the backend port private. Preserve WebSocket upgrades and set proxy idle timeouts above twice the heartbeat interval. Set connection and request limits at the proxy for HTTP traffic before upgrade; the process connection limit covers WebSocket upgrades and sessions only. Use the optional credentials or operator-side access controls if public Room joins are not wanted; the server does not use the browser `Origin` as authorization. Do not enable frame, body, Authorization-header, or credentialed-URL logging at the proxy.
 
-A Room ID is a discovery address, not authorization. Anyone who knows it can join, read metadata, and send messages to its peers. The proxy and server can see addresses, timing, and traffic contents. Do not send private keys, mnemonics, ACLs, or application history. The process does not log Room IDs, metadata, or payloads.
+A Room ID is a discovery address, not authorization. Anyone with the Room ID and any required service credential can join, read metadata, and send messages to its peers. The proxy and server can see addresses, timing, traffic contents, and the Basic credential. Applications that save a credentialed signaling URL keep it in origin-local browser settings. Do not send private keys, mnemonics, ACLs, or application history. The process does not log Room IDs, metadata, payloads, or credentials.
 
 ## v1 WebSocket wire contract
 
-Use UTF-8 JSON objects in WebSocket text messages. The path `/v1/ws` selects the version; no subprotocol is required. The first text message must be a join:
+Use UTF-8 JSON objects in WebSocket text messages. The path `/v1/ws` selects the version; no subprotocol is required. Optional HTTP Basic authentication happens during the upgrade and does not change these messages. The first text message must be a join:
 
 ```json
 {"type":"join","room":"3f1d9c4e-7a2b-4e58-9c11-2d6f0a8b47e5","metadata":{"label":"Laptop"}}
@@ -57,7 +59,7 @@ Errors use `{"type":"error","code":"<code>"}` and never echo input:
 | `unavailable` | Target is self, outside the Room, absent, or cannot accept the message |
 | `rate_limit` | Too many text messages; disconnects |
 
-An upgrade over the connection limit gets HTTP 503. Invalid WebSocket frames, binary messages, and oversized frames or assembled messages end the session without a JSON response. Reply to WebSocket Ping with a matching Pong; browsers do this automatically. A missing Pong, expired join deadline, or slow write ends the session. Queue overflow disconnects the recipient rather than dropping events and leaving a stale roster. On normal client close, the server flushes its Close reply within the applicable deadline. Abnormal disconnects can occur without a Close frame. Pong and Close replies use the same bounded transport buffer; it allows one maximum-size queued event, its frame header, and one control reply.
+An upgrade with missing or incorrect required credentials gets HTTP 401 and a Basic challenge. An upgrade over the connection limit gets HTTP 503. Invalid WebSocket frames, binary messages, and oversized frames or assembled messages end the session without a JSON response. Reply to WebSocket Ping with a matching Pong; browsers do this automatically. A missing Pong, expired join deadline, or slow write ends the session. Queue overflow disconnects the recipient rather than dropping events and leaving a stale roster. On normal client close, the server flushes its Close reply within the applicable deadline. Abnormal disconnects can occur without a Close frame. Pong and Close replies use the same bounded transport buffer; it allows one maximum-size queued event, its frame header, and one control reply.
 
 ## Limits
 
@@ -66,6 +68,8 @@ Set positive integers within the stated maxima. Sizes are UTF-8 bytes, not chara
 | Environment variable | Default | Maximum | Applies to |
 | --- | ---: | ---: | --- |
 | `SIGNAL_BIND` | `127.0.0.1:8080` | — | Listen socket address |
+| `SIGNAL_USERNAME` | unset | — | Optional shared Basic username; set a nonempty username and password together |
+| `SIGNAL_PASSWORD` | unset | — | Optional shared Basic password; set a nonempty username and password together |
 | `SIGNAL_CONNECTIONS` | 128 | 1024 | Concurrent upgrades and sockets |
 | `SIGNAL_ROOMS` | 64 | 1024 | Live Rooms; empty Rooms are removed |
 | `SIGNAL_FRAME_BYTES` | 32768 | 65536 | Inbound frame and assembled message |

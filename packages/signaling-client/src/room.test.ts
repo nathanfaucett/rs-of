@@ -8,6 +8,15 @@ it("accepts the unified and standalone v1 endpoints", () => {
     "/signaling/v1/ws"
   );
   expect(parseSignalingUrl("wss://signal.example/v1/ws").pathname).toBe("/v1/ws");
+  const protectedUrl = parseSignalingUrl("wss://owner:p%40ss@signal.example/v1/ws");
+  expect(protectedUrl.username).toBe("owner");
+  expect(protectedUrl.password).toBe("p%40ss");
+  expect(() => parseSignalingUrl("wss://owner@signal.example/v1/ws")).toThrow(
+    "Invalid signaling URL"
+  );
+  expect(() => parseSignalingUrl("wss://:secret@signal.example/v1/ws")).toThrow(
+    "Invalid signaling URL"
+  );
   expect(() => parseSignalingUrl("wss://unified.localhost:1355/signaling/v1/ws?token=x")).toThrow(
     "Invalid signaling URL"
   );

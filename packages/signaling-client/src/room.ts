@@ -30,19 +30,30 @@ export function isRoomId(value: unknown): value is string {
   return typeof value === "string" && (SYNC_ROOM_ID.test(value) || PAIRING_ROOM_ID.test(value));
 }
 
+function validateSignalingCredentials(url: URL): void {
+  if (!url.username && !url.password) return;
+  if (!url.username || !url.password) throw new Error("Invalid signaling URL");
+  try {
+    decodeURIComponent(url.username);
+    decodeURIComponent(url.password);
+  } catch {
+    throw new Error("Invalid signaling URL");
+  }
+}
+
 export function parseSignalingUrl(value: string): URL {
   try {
     const url = new URL(value.trim());
     if (
       (url.protocol === "wss:" ||
         (url.protocol === "ws:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) &&
-      !url.username &&
-      !url.password &&
       !url.search &&
       !url.hash &&
       ["/v1/ws", "/signaling/v1/ws"].includes(url.pathname)
-    )
+    ) {
+      validateSignalingCredentials(url);
       return url;
+    }
   } catch {
     // Do not expose configuration or message contents in errors.
   }

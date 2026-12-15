@@ -117,7 +117,7 @@ export const deviceSettingsCopy: DeviceSettingsCopy = {
   blockedRemoval: "Device is blocked here. Retry removal to save it.",
   signalingLabel: "Signaling URL",
   signalingText:
-    "Your devices meet here. Save this address first: without it, no Room, code, or device works.",
+    "Your devices meet here. For a protected service, use wss://username:password@host/v1/ws. The URL and credentials are saved in this browser profile.",
   saveSignalingButton: "Save signaling URL",
   syncStatus: {
     idle: "Ready to exchange with your devices",

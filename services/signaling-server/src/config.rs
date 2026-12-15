@@ -3,9 +3,37 @@ use std::io::{Error, Result};
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use axum::http::{HeaderMap, header::AUTHORIZATION};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use subtle::ConstantTimeEq;
+
 use signaling_service::RoomLimits;
 
+#[allow(
+    missing_debug_implementations,
+    reason = "Contains the encoded signaling password"
+)]
+pub struct UpgradeCredentials {
+    authorization: String,
+}
+
+impl UpgradeCredentials {
+    fn new(username: &str, password: &str) -> Self {
+        let encoded = STANDARD.encode(format!("{username}:{password}"));
+        Self {
+            authorization: format!("Basic {encoded}"),
+        }
+    }
+
+    pub fn matches(&self, headers: &HeaderMap) -> bool {
+        headers.get(AUTHORIZATION).is_some_and(|actual| {
+            bool::from(self.authorization.as_bytes().ct_eq(actual.as_bytes()))
+        })
+    }
+}
+
 pub struct Config {
+    pub credentials: Option<UpgradeCredentials>,
     pub connections: usize,
     pub frame: usize,
     pub room_limits: RoomLimits,
@@ -30,6 +58,16 @@ fn limit(name: &str, default: usize, max: usize) -> Result<usize> {
     }
 }
 
+fn credentials() -> Result<Option<UpgradeCredentials>> {
+    match (env::var("SIGNAL_USERNAME"), env::var("SIGNAL_PASSWORD")) {
+        (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => Ok(None),
+        (Ok(username), Ok(password)) if !username.is_empty() && !password.is_empty() => {
+            Ok(Some(UpgradeCredentials::new(&username, &password)))
+        }
+        _ => Err(invalid("SIGNAL_USERNAME/SIGNAL_PASSWORD")),
+    }
+}
+
 pub fn bind_address() -> Result<SocketAddr> {
     match env::var("SIGNAL_BIND") {
         Ok(value) => value.parse().map_err(|_parse| invalid("SIGNAL_BIND")),
@@ -41,6 +79,7 @@ pub fn bind_address() -> Result<SocketAddr> {
 impl Config {
     pub fn load() -> Result<Self> {
         Ok(Self {
+            credentials: credentials()?,
             connections: limit("SIGNAL_CONNECTIONS", 128, 1024)?,
             frame: limit("SIGNAL_FRAME_BYTES", 32_768, 65_536)?,
             room_limits: RoomLimits {

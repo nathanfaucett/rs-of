@@ -706,6 +706,9 @@
                     required
                 />
             </label>
+            <p class="text-sm text-muted-foreground">
+                {copy.signalingText}
+            </p>
             <div>
                 <Button
                     variant="secondary"

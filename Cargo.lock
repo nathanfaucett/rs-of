@@ -6802,9 +6802,11 @@ name = "signaling-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "serde_json",
  "signaling-service",
+ "subtle",
  "tokio",
  "tokio-tungstenite",
 ]

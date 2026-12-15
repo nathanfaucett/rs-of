@@ -19,7 +19,7 @@ Use one attempt at a time per approved peer and scope. Different scopes for the 
 
 ## Presence hints
 
-`watchPeerPresence(options, listener)` joins one Room and reports the approved list with presence hints. The SDK owns the Room, so no application imports the signaling client. `parseSignalingUrl` is re-exported so an application can validate and normalize a User-entered signaling URL with the same rules the Room join uses.
+`watchPeerPresence(options, listener)` joins one Room and reports the approved list with presence hints. The SDK owns the Room, so no application imports the signaling client. `parseSignalingUrl` is re-exported so an application can validate and normalize a User-entered signaling URL with the same rules the Room join uses. It accepts optional URL username/password credentials for a protected signaling upgrade and requires both when either is present.
 
 ## Direct-sync session
 

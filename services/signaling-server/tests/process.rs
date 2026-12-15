@@ -4,6 +4,7 @@ use std::sync::mpsc;
 use std::thread::{JoinHandle, spawn};
 use std::time::Duration;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::{TcpSocket, TcpStream};
@@ -12,6 +13,8 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, client_async, connect_async,
     tungstenite::{
         Error, Message,
+        client::IntoClientRequest,
+        http::StatusCode,
         protocol::{CloseFrame, frame::coding::CloseCode},
     },
 };
@@ -75,12 +78,26 @@ impl Server {
             .collect()
     }
 
-    async fn connect(&self) -> Socket {
-        timeout(WAIT, connect_async(&self.1))
+    async fn upgrade(&self, authorization: Option<&str>) -> Result<Socket, Error> {
+        let mut request = self
+            .1
+            .as_str()
+            .into_client_request()
+            .expect("upgrade request");
+        if let Some(authorization) = authorization {
+            request.headers_mut().insert(
+                "authorization",
+                authorization.parse().expect("authorization header"),
+            );
+        }
+        timeout(WAIT, connect_async(request))
             .await
             .expect("upgrade deadline")
-            .expect("upgrade")
-            .0
+            .map(|(socket, _response)| socket)
+    }
+
+    async fn connect(&self) -> Socket {
+        self.upgrade(None).await.expect("upgrade")
     }
 }
 
@@ -124,6 +141,55 @@ async fn join(socket: &mut Socket, room: &str, metadata: Value) -> Value {
     )
     .await;
     receive(socket).await
+}
+
+#[test]
+fn rejects_partial_credentials() {
+    let output = Command::new(env!("CARGO_BIN_EXE_signaling-server"))
+        .env_clear()
+        .env("SIGNAL_USERNAME", "owner")
+        .output()
+        .expect("run signaling process");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .expect("UTF-8 error")
+            .contains("invalid SIGNAL_USERNAME/SIGNAL_PASSWORD")
+    );
+}
+
+#[tokio::test]
+async fn optional_credentials_gate_the_socket_upgrade() {
+    let server = Server::start(&[
+        ("SIGNAL_USERNAME", "owner"),
+        ("SIGNAL_PASSWORD", "p@ss:word"),
+    ]);
+    let Err(Error::Http(response)) = server.upgrade(None).await else {
+        panic!("upgrade without credentials succeeded");
+    };
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        response
+            .headers()
+            .get("www-authenticate")
+            .expect("challenge"),
+        "Basic realm=\"signaling\", charset=\"UTF-8\""
+    );
+
+    let wrong = format!("Basic {}", STANDARD.encode("owner:wrong"));
+    let Err(Error::Http(response)) = server.upgrade(Some(&wrong)).await else {
+        panic!("upgrade with incorrect credentials succeeded");
+    };
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let authorization = format!("Basic {}", STANDARD.encode("owner:p@ss:word"));
+    let mut peer = server
+        .upgrade(Some(&authorization))
+        .await
+        .expect("authenticated upgrade");
+    let roster = join(&mut peer, ROOM, json!({})).await;
+    assert_eq!(roster["type"], "joined");
+    assert_eq!(roster["peers"], json!([]));
 }
 
 #[tokio::test]

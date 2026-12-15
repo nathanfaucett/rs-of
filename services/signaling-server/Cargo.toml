@@ -8,7 +8,9 @@ rust-version.workspace = true
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+base64 = { version = "0.22", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+subtle = { version = "2.6", default-features = false }
 
 tokio = { version = "1.52", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
 signaling-service = { path = "../signaling-service", default-features = false }

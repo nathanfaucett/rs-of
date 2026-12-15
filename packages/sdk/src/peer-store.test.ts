@@ -100,7 +100,7 @@ it("persists valid settings and emits watch initial state plus updates", async (
   await expect(
     store.saveSettings({
       roomId: "",
-      signalingUrl: "https://user:pass@host.example/ws",
+      signalingUrl: "https://user@host.example/ws",
     })
   ).rejects.toThrow("Invalid device settings");
   await expect(store.saveSettings({ roomId: "", signalingUrl: "not a url" })).rejects.toThrow(
@@ -115,9 +115,19 @@ it("persists valid settings and emits watch initial state plus updates", async (
   expect(reopened.settings).toEqual(next);
   reopened.close();
 
+  const protectedNext = {
+    ...next,
+    signalingUrl: "wss://owner:secret@signaling.example/v1/ws",
+  };
+  await store.saveSettings(protectedNext);
+  expect(store.settings).toEqual(protectedNext);
+  const protectedReopened = await BrowserPeerStore.open();
+  expect(protectedReopened.settings).toEqual(protectedNext);
+  protectedReopened.close();
+
   unwatch();
   await store.saveSettings({ roomId: "", signalingUrl: "" });
-  expect(seen).toEqual([{ roomId: "", signalingUrl: "" }, next]);
+  expect(seen).toEqual([{ roomId: "", signalingUrl: "" }, next, protectedNext]);
   store.close();
 });
 

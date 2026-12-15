@@ -1,7 +1,7 @@
 import { PeerApprovals } from "./peer-approvals.js";
 import { hex, isPeerKey, type PeerIdentity } from "./peer-identity.js";
 
-/** Device settings kept in origin-local storage: the signaling URL and Room ID. */
+/** Device settings kept in origin-local storage, including any signaling URL credentials. */
 export type PeerStoreSettings = Readonly<{
   signalingUrl: string;
   roomId: string;
@@ -76,7 +76,10 @@ function checkSettings(settings: PeerStoreSettings): PeerStoreSettings {
     } catch {
       throw new Error("Invalid device settings");
     }
-    if (!["https:", "http:", "wss:", "ws:"].includes(url.protocol) || url.username || url.password)
+    if (
+      !["https:", "http:", "wss:", "ws:"].includes(url.protocol) ||
+      Boolean(url.username) !== Boolean(url.password)
+    )
       throw new Error("Invalid device settings");
   }
   return Object.freeze({ roomId, signalingUrl });

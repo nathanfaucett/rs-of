@@ -10,13 +10,19 @@ const signalingServer = fileURLToPath(
 const test = base.extend({
   peers: async ({ browser }, use) => {
     const server = spawn(process.env.SIGNALING_SERVER_BIN ?? signalingServer, [], {
-      env: { ...process.env, SIGNAL_BIND: "127.0.0.1:0" },
+      env: {
+        ...process.env,
+        SIGNAL_BIND: "127.0.0.1:0",
+        SIGNAL_USERNAME: "owner",
+        SIGNAL_PASSWORD: "p@ss:word",
+      },
       stdio: ["ignore", "pipe", "inherit"],
     });
     try {
       const line = (await createInterface({ input: server.stdout })[Symbol.asyncIterator]().next())
         .value;
-      const url = `ws://${line.split(" ").at(-1)}/v1/ws`;
+      const password = encodeURIComponent("p@ss:word");
+      const url = `ws://owner:${password}@${line.split(" ").at(-1)}/v1/ws`;
       const pages = await Promise.all([browser.newPage(), browser.newPage()]);
       const keys = await Promise.all(
         pages.map(async (page, i) => {

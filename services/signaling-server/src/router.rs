@@ -5,7 +5,7 @@ use axum::extract::{
     State, WebSocketUpgrade,
     ws::{Message, Utf8Bytes, WebSocket},
 };
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header::WWW_AUTHENTICATE};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::SinkExt;
@@ -38,7 +38,26 @@ pub fn router() -> io::Result<Router> {
         .with_state(Arc::new(state)))
 }
 
-async fn upgrade(State(server): State<Arc<RouterState>>, ws: WebSocketUpgrade) -> Response {
+async fn upgrade(
+    State(server): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if server
+        .config
+        .credentials
+        .as_ref()
+        .is_some_and(|credentials| !credentials.matches(&headers))
+    {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(
+                WWW_AUTHENTICATE,
+                "Basic realm=\"signaling\", charset=\"UTF-8\"",
+            )],
+        )
+            .into_response();
+    }
     let Ok(slot) = Arc::clone(&server.connections).try_acquire_owned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
