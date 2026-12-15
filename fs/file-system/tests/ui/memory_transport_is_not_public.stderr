@@ -11,5 +11,6 @@ note: found an item that was configured out
   |
   | #[cfg(test)]
   |       ---- the item is gated here
-  | pub(crate) use memory_transport::{MemoryNetwork, MemoryTransport, MemoryTransportError};
-  |                                   ^^^^^^^^^^^^^
+  | pub(crate) use memory_transport::{
+  |     MemoryNetwork, MemoryTransport, MemoryTransportError, exchange_metadata,
+  |     ^^^^^^^^^^^^^
