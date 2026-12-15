@@ -9,6 +9,18 @@ The `(User subject, Application)` boundary that contains a Resource. OAuth Clien
 **Resource Ownership**:
 Membership of a Resource in one Resource Namespace. It never means ownership by a Device.
 
+**Resource Member**:
+A User other than the owner who has a Resource Grant for that Resource in the same Application.
+
+**Resource Grant**:
+The owner's grant of access to one Resource for one Resource Member. It does not transfer ownership.
+
+**Member Role**:
+The access limit of a Resource Grant: read-only permits reads; read-write permits reads and writes.
+
+**Access Resolution**:
+Determining the owner namespace and permitted actions for a caller from ownership or a Resource Grant and the caller's authorization.
+
 **Resource Catalog**:
 The record of Resource identity, namespace, display name, and deletion state. Catalog discovery does not imply local content possession or access permission.
 

@@ -46,7 +46,7 @@ The application orchestrates these contracts. It does not replace service owners
 - **IdP** authenticates Users and OAuth Clients and owns Applications, credentials, grants, and token-signing trust.
 - **Management** owns roles, permissions, and assignments and authorizes administration.
 - **Device** owns Device records, endpoint identity binding, approval, revocation, and configuration.
-- **Storage** owns Resource catalogs, namespaces, Resource access, Selections, and synchronization adapters.
+- **Storage** owns Resource catalogs, namespaces, Resource Grants, Resource access, Selections, and synchronization adapters.
 
 Their HTTP contracts live in `openapi/`. `unified-server` composes the services for local development; composition does not merge their ownership.
 
@@ -74,15 +74,15 @@ Storage engines and implementation types stay behind this boundary. `ofdb` does 
 | IdP        | Identity, credentials, Applications, OAuth Clients, grants, signing trust   | Device records, Resource catalogs, Management assignments    |
 | Management | Roles, permissions, assignments, administrative authorization               | Device or User lifecycle, Resource content                   |
 | Device     | Device records, endpoint binding, approval/revocation, Device configuration | Resources and role definitions                               |
-| Storage    | Resource catalogs, namespaces, access, Selections, Resource synchronization | OAuth identity, role assignments, endpoint pairing mechanics |
+| Storage    | Resource catalogs, namespaces, grants, access, Selections, Resource synchronization | OAuth identity, role assignments, endpoint pairing mechanics |
 
 ## Identity, Device access, and Selection
 
 Each operation keeps three checks separate:
 
 1. **Identity:** which Principal made the request? IdP OAuth/OIDC trust identifies the Principal; Device approval and endpoint key possession are separate.
-2. **Resource access:** may that Principal act in this User/Application namespace?
-3. **Replica placement:** is the Device approved, and is the Resource selected for it?
+2. **Resource access:** for User API access by kind and ID, Storage resolves a live Resource in the verified Application. The caller must be the owner or have a Resource Grant. The token limits the permitted actions, and the member role further limits a member's actions. The Resource stays in the owner's namespace.
+3. **Replica placement:** is the Device approved, and is the Resource selected for it under the exact `(owner subject, Application, Resource kind, Resource ID, Device)` tuple? A Resource Grant does not select a Resource and is not a native replication check.
 
 An OIDC token does not prove Device approval. Endpoint pairing does not grant Resource access. Network allowlisting is not Selection. Device revocation blocks later authorized use when learned; it does not transfer Resource ownership or erase copies already delivered.
 
@@ -92,7 +92,7 @@ A native Node may share one `ofnet` endpoint and router. `ofnet` supplies transp
 
 Applications own their local data handles, data format, application validation, and User consent. Persistence facades own local data and history reconciliation. At that boundary, a sync adapter supplies authorized transport and coordinates remote exchange. Product Applications do not each implement transport or remote reconciliation.
 
-For browser SQL, the SQL WASM facade owns reconciliation, staged validation, guarded publication, and recovery of uncertain publications. `ApplicationSdk` schedules exchanges on browser wakeups and local commits. Its Storage adapter resolves the exact named Resource in the verified User/Application namespace, obtains scoped authorization, and supplies framed WebSocket connections and publication receipts. SQL does not acquire credentials or interpret Resource authorization. Native Device replication separately requires Device approval and Selection. Password Manager owns vault encryption, validation, and consent; it does not pass passwords or decrypted records to the SDK.
+For browser SQL, the SQL WASM facade owns reconciliation, staged validation, guarded publication, and recovery of uncertain publications. `ApplicationSdk` schedules exchanges on browser wakeups and local commits. Its Storage adapter uses a known Resource ID or resolves a creation key in the verified User/Application namespace, obtains scoped authorization, and supplies framed WebSocket connections and publication receipts. SQL does not acquire credentials or interpret Resource authorization. Native Device replication separately requires Device approval and Selection. Password Manager owns vault encryption, validation, and consent; it does not pass passwords or decrypted records to the SDK.
 
 Local commit notifications are not durable remote replay. Earlier committed progress can survive a later failed session. Mesh forwarding does not provide transparent multihop SQL, KV, or filesystem synchronization.
 

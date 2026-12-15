@@ -54,6 +54,15 @@ A uniquely identified network participant. Endpoint identity alone does not esta
 **Resource**:
 A SQL database, KV store, or filesystem with a stable, kind-specific identity in one `(User subject, Application)` namespace.
 
+**Resource Member**:
+A User other than the owner who has a Resource Grant for that Resource in the same Application.
+
+**Resource Grant**:
+The owner's grant of access to one Resource for one Resource Member. It does not transfer ownership.
+
+**Member Role**:
+The access limit of a Resource Grant: read-only permits reads; read-write permits reads and writes.
+
 **Replica**:
 A Device-local copy of a Resource.
 

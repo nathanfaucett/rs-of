@@ -4,7 +4,7 @@ Exact routes, payloads, status codes, and error schemas belong to OpenAPI: [Stor
 
 ## Namespaces and catalogs
 
-The Storage namespace is `(verified User subject, verified Application)`. OAuth Clients of the same Application share that User's Resources. Other subjects and Applications receive no implicit discovery or access. Storage tokens authorize their exact audience and `read`/`write` actions; they do not authorize mesh replication.
+The Storage namespace is `(verified User subject, verified Application)`. OAuth Clients of the same Application share that User's Resources. A Resource Grant permits discovery and access by another User in the same Application without changing the owner namespace. A grant does not confer access across Applications. Storage tokens authorize their exact audience and `read`/`write` actions; they do not authorize mesh replication.
 
 Database and filesystem identities are stable and kind-specific. Display names are optional and non-unique. Unknown, deleted, wrong-kind, and wrong-namespace Resources do not grant access.
 
@@ -16,7 +16,7 @@ Resource deletion creates a Tombstone and removes local runtime/catalog availabi
 
 Grant requests use a token for the Resource kind and Application. The owner can set, list, or revoke grants on a live Resource. The caller-scoped grant list includes grants on Resources the caller owns and grants made to the caller. It does not show other members of a shared Resource. An unknown Resource and a Resource outside the caller's authorized namespace have the same denial.
 
-Setting a grant starts it in the pending state. Claiming a grant replaces only the caller's wrapped key and does not change its role. Claim requires a Storage write action, even if the grant role is read-only. Storage decodes the padded Base64 transport encoding and treats the bytes as opaque. Revocation deletes the grant; a later claim cannot recreate it. A grant limits member access to the actions allowed by both the grant role and the token.
+Setting a grant starts it in the pending state. The role applies before and after claim. Claiming a grant replaces only the caller's wrapped key and does not change its role. Claim requires a Storage write action, even if the grant role is read-only. Storage decodes the padded Base64 transport encoding and treats the bytes as opaque. Revocation deletes the grant; a later claim cannot recreate it. A learned grant removal or Resource Tombstone blocks later access at the next check. It does not erase copies already delivered or transfer ownership.
 
 ## Explicit database creation
 
@@ -26,9 +26,11 @@ The current identity derivation uses UUIDv5 over the verified subject, canonical
 
 Initialization publishes valid existing database content before exposure. Interrupted fresh initialization can resume from durable intent. Missing or corrupt acknowledged content is an error, never a reason to create an empty replacement. A learned Tombstone permanently consumes that identity; recreation requires a new key. Local-copy fences remain distinct from unknown Resource lookups.
 
-## SQL access by Resource ID
+## Access by Resource ID
 
-A live SQL Resource can be read by its owner or a member in the same Application. The token must permit the requested action. A read-only grant also blocks writes; a read-write grant does not add actions missing from the token. Metadata and SQL batches use the owner's namespace and local copy. A learned grant removal or Resource deletion blocks later access. Unknown Resources and Resources outside the caller's access have the same lookup result. Only the owner can delete a Resource. Creation-key lookup does not discover shared Resources.
+SQL, KV, and filesystem requests by Resource ID resolve a live Resource for the owner or a member in the verified Application. The token must permit the requested action. A read-only grant also blocks writes; a read-write grant does not add actions missing from the token. Requests use the owner's namespace and local copy. Unknown Resources and Resources outside the caller's access have the same lookup result. Only the owner can delete a Resource. Creation-key lookup does not discover shared Resources.
+
+With the required token actions, a read-only member can Pull over the SQL WebSocket but cannot write. The filesystem WebSocket requires both read and write access, even for read-only transfers. See [synchronization](sync-architecture.md) for session checks.
 
 ## SQL batch transactions
 

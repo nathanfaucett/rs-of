@@ -17,8 +17,11 @@ This file contains target outcomes. [README](../README.md#current-status) record
 5. The User signs in from another browser and can unlock the restored vault with its existing password.
 6. For native replication, an authorized User approves Devices and selects the vault Resource for placement. Native replicas converge after reconnect.
 7. Revoking a Device prevents later native replication when the revocation is learned. Revocation does not transfer Resource ownership or promise remote erasure.
+8. The owner shares the encrypted vault with another User in the same Application through a Storage Resource Grant. The member signs in to access the shared vault and can write only if their member role permits it. Revoking the grant blocks later access when Storage learns of it.
 
 A Sync Server is a Node that exposes HTTPS identity, policy, Device, and Storage APIs. It is an operational role, not a separate authority in the domain model.
+
+Storage supports cross-User grants for the SQL path. The Password Manager share and unlock flow is a target; the Storage process scenario does not qualify it.
 
 ## Domain rules
 
@@ -26,7 +29,7 @@ A Sync Server is a Node that exposes HTTPS identity, policy, Device, and Storage
 - A Device is an approved Installation endpoint, not a User-owned data principal.
 - One Device may hold authorized replicas for several Users and Applications.
 - Selection states which Resource should have a replica on which Device.
-- Management permissions authorize administration. Device service owns Device records. Storage owns Resource catalogs and access.
+- Management permissions authorize administration. Device service owns Device records. Storage owns Resource catalogs, Resource Grants, and access.
 - OIDC authenticates API access. It does not replace Device approval or Selection.
 - Local vault encryption is separate from OIDC. A bearer token is not a vault decryption key.
 
@@ -69,7 +72,7 @@ M4 does not block M2 or M3.
 
 - A production-qualified password manager or broad password-manager feature set.
 - Application-only data with no User namespace.
-- Cross-User shares, folder ACLs, or Unix-style file grants.
+- Folder ACLs or Unix-style file grants.
 - Immediate global revocation or guaranteed remote deletion.
 - Durable replay, transparent multihop resource synchronization, or automatic bidirectional real-time delivery.
 - Support for every resource type, browser, desktop platform, and npm package at once.

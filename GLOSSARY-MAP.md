@@ -26,6 +26,6 @@ Each context covers its related model, service, server, and client packages. Def
 - IdP owns identity and OAuth trust. It does not own Devices or Resources.
 - Management owns authorization policy. Device owns Device records and lifecycle.
 - Device approval permits an Installation endpoint. Selection states which Resource should have a replica on that Device.
-- Storage owns Resource catalogs and access. Resources remain in User/Application namespaces even when several Users share one Device.
+- Storage owns Resource catalogs, Resource Grants, and access. A shared Resource stays in its owner's User/Application namespace.
 - `ofdb` and `offs` own persistence and reconciliation. `ofnet` owns generic transport mechanics. `of` owns domain authorization and protocol adapters.
 - Pairing is not general access. Allowlisting is not Resource authorization. Mesh messages are not transparent Resource synchronization.
