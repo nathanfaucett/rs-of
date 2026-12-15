@@ -83,6 +83,19 @@ test("attaches with the storage server Postcard handshake, not the incompatible 
   session.close();
 });
 
+test("sends the supplied Resource ID in the attach frame", async () => {
+  const storeId = "12345678-1234-1234-1234-123456789abc";
+  TestSocket.echo = false;
+  const session = await client().attach({ identity: { ...identity, storeId }, direction: "Push" });
+  try {
+    expect(TestSocket.latest.sent[1]?.slice(7, 24)).toEqual(
+      bytes("1012345678123412341234123456789abc")
+    );
+  } finally {
+    session.close();
+  }
+});
+
 test("keeps the attached socket usable for opaque ofdb SQL messages without claiming a backup", async () => {
   vi.stubGlobal("WebSocket", TestSocket);
   const session = await new SyncClient({

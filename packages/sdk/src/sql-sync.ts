@@ -11,7 +11,8 @@ export function storageSqlPeer(
   url: string,
   name: string,
   signal: AbortSignal,
-  active: () => boolean
+  active: () => boolean,
+  resourceId?: string
 ): SqlReplicaPeer {
   async function connect<T>(
     id: string,
@@ -56,6 +57,7 @@ export function storageSqlPeer(
   return {
     active,
     async locate(create) {
+      if (resourceId !== undefined) return resourceId;
       const existing = await storage.findSqlDatabaseByCreationKey(name, signal);
       if (existing || !create) return existing?.id;
       return (await storage.ensureDatabase({ creationKey: name, name }, signal)).id;
