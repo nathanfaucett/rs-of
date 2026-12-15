@@ -25,7 +25,7 @@ export class VaultRegistry {
    */
   async listVaultIdentities(): Promise<VaultIdentity[]> {
     const results = await this.client.execute(
-      `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults`,
+      `SELECT id, name, created_at, status FROM vaults`,
       (row: Row) => {
         const vault = parseVaultRow(row);
         return {
@@ -44,7 +44,7 @@ export class VaultRegistry {
    */
   async findVault(id: string): Promise<VaultIdentity> {
     const results = await this.client.execute(
-      `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
+      `SELECT id, name, created_at, status FROM vaults WHERE id = ?`,
       (row: Row) => {
         const vault = parseVaultRow(row);
         return {
@@ -83,7 +83,7 @@ export class VaultRegistry {
    */
   async getVaultMeta(id: string): Promise<VaultRow | null> {
     const results = await this.client.execute(
-      `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
+      `SELECT id, name, created_at, status FROM vaults WHERE id = ?`,
       (row: Row) => parseVaultRow(row),
       [dbParam(id)]
     );

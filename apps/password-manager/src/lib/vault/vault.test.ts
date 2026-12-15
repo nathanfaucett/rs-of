@@ -27,45 +27,6 @@ it("authenticates an empty vault after close and reopen", async () => {
   }
 }, 15000);
 
-it("decrypts account data encrypted with the stored public key after unlock", async () => {
-  const password = "account-key-password";
-  const created = await createVault(password, "Asymmetric key test");
-  const id = created.id;
-  await created.close();
-
-  const vault = await unlockVault(password, id);
-  try {
-    const encodedPublicKey = vault.publicKey;
-    if (!encodedPublicKey) throw new Error("Expected an account public key");
-    const publicKey = await crypto.subtle.importKey(
-      "spki",
-      fromBase64(encodedPublicKey),
-      { name: "RSA-OAEP", hash: "SHA-256" },
-      false,
-      ["encrypt"]
-    );
-    expect(publicKey.algorithm).toMatchObject({
-      name: "RSA-OAEP",
-      modulusLength: 2048,
-      hash: { name: "SHA-256" },
-    });
-    const plaintext = new TextEncoder().encode("encrypted for this account");
-    const ciphertext = await crypto.subtle.encrypt({ name: "RSA-OAEP" }, publicKey, plaintext);
-
-    const decrypted = await vault.decryptWithPrivateKey(ciphertext);
-    expect(new TextDecoder().decode(decrypted)).toBe("encrypted for this account");
-  } finally {
-    await vault.close();
-  }
-}, 30000);
-
-it("rejects account private-key operations after close", async () => {
-  const vault = await createVault("account-key-password", "Locked key test");
-  await vault.close();
-
-  await expect(vault.decryptWithPrivateKey(new ArrayBuffer(0))).rejects.toThrow("Vault is locked");
-}, 30000);
-
 it("does not return decrypted data when close races in-flight reads", async () => {
   const id = crypto.randomUUID();
   const plaintext = secureNote("Locked after decrypt");
@@ -88,10 +49,7 @@ it("does not return decrypted data when close races in-flight reads", async () =
     parseMeta: () => ({
       id,
       name: "Test vault",
-      salt: "salt",
-      iv: "iv",
       createdAt: "2026-01-01T00:00:00.000Z",
-      authentication: "proof",
       status: "ready",
     }),
     encryptedRows: sharedEncryptedRows,
@@ -101,43 +59,24 @@ it("does not return decrypted data when close races in-flight reads", async () =
     "encrypt",
     "decrypt",
   ]);
-  const keyPair = (await crypto.subtle.generateKey(
-    {
-      name: "RSA-OAEP",
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: "SHA-256",
-    },
-    false,
-    ["encrypt", "decrypt"]
-  )) as CryptoKeyPair;
-  const vault = new VaultHandle(
-    database,
-    { id, salt: "salt", iv: "iv", createdAt: "2026-01-01T00:00:00.000Z" },
-    "Lock race",
-    key,
-    keyPair.privateKey
-  );
+  const vault = new VaultHandle(database, id, "Lock race", key);
 
   try {
     const read = vault.loadSecrets();
     const snapshot = vault.readItems();
-    const privateRead = vault.decryptWithPrivateKey(new ArrayBuffer(0));
+    const decrypted = vault.decryptSecret(secret);
     await vi.waitFor(() => expect(decrypt).toHaveBeenCalledTimes(3));
     await vault.close();
     resolveDecryption(new TextEncoder().encode(plaintext).buffer);
     await expect(read).rejects.toThrow("Vault is locked");
     await expect(snapshot).rejects.toThrow("Vault is locked");
-    await expect(privateRead).rejects.toThrow("Vault is locked");
+    await expect(decrypted).rejects.toThrow("Vault is locked");
     await expect(vault.loadSecrets()).rejects.toThrow("Vault is locked");
     await expect(vault.loadFolders()).rejects.toThrow("Vault is locked");
     await expect(vault.readItems()).rejects.toThrow("Vault is locked");
     await expect(vault.decryptSecret(secret)).rejects.toThrow("Vault is locked");
     await expect(vault.encryptAndStore(plaintext)).rejects.toThrow("Vault is locked");
     await expect(vault.createFolder("Locked folder")).rejects.toThrow("Vault is locked");
-    await expect(vault.decryptWithPrivateKey(new ArrayBuffer(0))).rejects.toThrow(
-      "Vault is locked"
-    );
     await expect(vault.loadLockSettings()).rejects.toThrow("Vault is locked");
     await expect(vault.saveLockSettings({ timeoutMinutes: 1 })).rejects.toThrow("Vault is locked");
     expect(() => vault.name).toThrow("Vault is locked");
@@ -164,10 +103,7 @@ it("does not start a mutation write after close wins during encryption", async (
     parseMeta: () => ({
       id,
       name: "Test vault",
-      salt: "salt",
-      iv: "iv",
       createdAt: "2026-01-01T00:00:00.000Z",
-      authentication: "proof",
       status: "ready",
     }),
     encryptedRows: sharedEncryptedRows,
@@ -177,12 +113,7 @@ it("does not start a mutation write after close wins during encryption", async (
     "encrypt",
     "decrypt",
   ]);
-  const vault = new VaultHandle(
-    database,
-    { id, salt: "salt", iv: "iv", createdAt: "2026-01-01T00:00:00.000Z" },
-    "Mutation lock race",
-    key
-  );
+  const vault = new VaultHandle(database, id, "Mutation lock race", key);
 
   try {
     const mutation = vault.mutateItems({
@@ -215,10 +146,7 @@ it("waits for an accepted mutation write before close completes", async () => {
     parseMeta: () => ({
       id,
       name: "Test vault",
-      salt: "salt",
-      iv: "iv",
       createdAt: "2026-01-01T00:00:00.000Z",
-      authentication: "proof",
       status: "ready",
     }),
     encryptedRows: sharedEncryptedRows,
@@ -228,12 +156,7 @@ it("waits for an accepted mutation write before close completes", async () => {
     "encrypt",
     "decrypt",
   ]);
-  const vault = new VaultHandle(
-    database,
-    { id, salt: "salt", iv: "iv", createdAt: "2026-01-01T00:00:00.000Z" },
-    "Mutation drain",
-    key
-  );
+  const vault = new VaultHandle(database, id, "Mutation drain", key);
 
   try {
     const mutation = vault.mutateItems({});
@@ -268,24 +191,29 @@ it("creates a vault and reopens without repeating schema changes", async () => {
     const tables = await client.execute("SELECT name FROM tables ORDER BY name", (row) =>
       parseText(row, "name")
     );
-    expect(tables).toEqual(["folders", "lock_settings", "secrets", "vaults"]);
+    expect(tables).toEqual([
+      "folders",
+      "lock_settings",
+      "protected_vault_keys",
+      "secrets",
+      "vaults",
+    ]);
     const vaultFields = await client.execute(
       "SELECT name FROM table_fields WHERE table = 'vaults' ORDER BY position",
       (row) => parseText(row, "name")
     );
-    expect(vaultFields).toEqual([
-      "id",
-      "name",
-      "salt",
-      "iv",
-      "created_at",
-      "authentication",
-      "status",
-    ]);
+    expect(vaultFields).toEqual(["id", "name", "created_at", "status"]);
     const metaResult = await client.executeRaw(`SELECT * FROM vaults WHERE id = ?`, [
       { type: "text", value: id },
     ]);
     expect(metaResult[0]?.rows.length).toBe(1);
+    const protectedKeys = await client.execute(
+      "SELECT ciphertext FROM protected_vault_keys WHERE vault_id = ?",
+      (row) => parseText(row, "ciphertext"),
+      [{ type: "text", value: id }]
+    );
+    expect(protectedKeys).toHaveLength(1);
+    expect(fromBase64(protectedKeys[0] as string).byteLength).toBe(256);
     const secretsResult = await client.executeRaw(`SELECT * FROM secrets WHERE vault_id = ?`, [
       { type: "text", value: id },
     ]);
@@ -454,10 +382,7 @@ it("reuses decrypted snapshots until a commit or successful write invalidates th
     parseMeta: () => ({
       id,
       name: "Test vault",
-      salt: "salt",
-      iv: "iv",
       createdAt: "2026-01-01T00:00:00.000Z",
-      authentication: "proof",
       status: "ready",
     }),
     encryptedRows: sharedEncryptedRows,
@@ -471,17 +396,7 @@ it("reuses decrypted snapshots until a commit or successful write invalidates th
     "encrypt",
     "decrypt",
   ]);
-  const vault = new VaultHandle(
-    database,
-    {
-      id,
-      salt: "salt",
-      iv: "iv",
-      createdAt: "2026-01-01T00:00:00.000Z",
-    },
-    "Cached vault",
-    key
-  );
+  const vault = new VaultHandle(database, id, "Cached vault", key);
 
   try {
     expect(listeners.size).toBe(1);

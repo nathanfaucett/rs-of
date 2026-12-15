@@ -12,7 +12,7 @@ it("stages independent same-name Vaults with their original encrypted records an
   try {
     const fixtures = [];
     for (const [index, source] of sources.entries()) {
-      const password = `fixture password ${index}`;
+      const password = "fixture password";
       const client = await initializeVaultDatabase(source);
       try {
         const vault = await createEncryptedVault(localDatabase(client), password, "Same name");
@@ -201,7 +201,7 @@ it.each(["folder deletion", "split envelope conflict"])(
                 expect(item).toEqual({ ...note, notes: "Left edit", folderId: null });
                 expect(folders).toEqual([]);
               }
-              expect(typeof (await vault.exportBackup())).toBe("string");
+
               await vault.mutateItems({ upsert: [{ ...item, notes: "Edited again" }] });
               expect((await vault.readItems()).items[0]?.notes).toBe("Edited again");
             });

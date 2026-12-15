@@ -179,7 +179,11 @@ async function withIdentityDatabase<T>(
   });
 }
 
-export function openUserIdentity(subject: string, password: string): Promise<UserIdentity> {
+export function openUserIdentity(
+  subject: string,
+  password: string,
+  create = true
+): Promise<UserIdentity> {
   return withIdentityDatabase(subject, async (database) => {
     const existing = await readRecord(database, subject);
     if (existing) {
@@ -191,6 +195,7 @@ export function openUserIdentity(subject: string, password: string): Promise<Use
       }
     }
 
+    if (!create) throw new Error("User identity not found on this device.");
     const pair = await crypto.subtle.generateKey(
       { ...RSA, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
       true,

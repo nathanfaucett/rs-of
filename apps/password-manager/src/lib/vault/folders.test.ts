@@ -3,7 +3,6 @@
 import { type Row, Transaction } from "@ofsdk/sql";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { clearStorage, getStorageClient } from "../../test/utils";
-import { prepareBackupRestore } from "./backup";
 import type { Secret } from "./secrets/secret";
 import { dbParam, parseText } from "./storage/vault-format";
 import { createVault, listVaults, unlockVault } from "./vault";
@@ -56,7 +55,7 @@ it("reuses the decrypted snapshot cache for folder renames and item moves", asyn
   }
 });
 
-it("keeps literal duplicate folder identities, atomically unfiles only direct members, and restores the complete encrypted snapshot in clean storage", async () => {
+it("keeps literal duplicate folder identities, atomically unfiles only direct members, and restores the complete encrypted snapshot after reopen", async () => {
   const vault = await createVault(password, "Synthetic folders");
   await vault.prepareItems();
   await vault.saveLockSettings({ timeoutMinutes: 15 });
@@ -69,12 +68,8 @@ it("keeps literal duplicate folder identities, atomically unfiles only direct me
   const third = { ...item("Child"), folderId: child.id };
   await vault.mutateItems({ upsert: [first, second, third] });
   const snapshot = await vault.readItems();
-  const backup = await vault.exportBackup();
   const id = vault.id;
   await vault.close();
-  await clearStorage();
-  await (await prepareBackupRestore(password, backup)).restore();
-  assert(snapshot.folders[0]);
   const restored = await unlockVault(password, id);
   const restoredSnapshot = await restored.readItems();
   expect(restoredSnapshot.folders).toEqual(snapshot.folders);
@@ -153,7 +148,6 @@ it("rejects the complete snapshot and backup when a later encrypted folder has t
     // client is managed by SharedDb
   }
   await expect(vault.readItems()).rejects.toThrow("No partial records or folders");
-  await expect(vault.exportBackup()).rejects.toThrow();
   await expect(vault.createFolder("Must not write")).rejects.toThrow(
     "No partial records or folders"
   );

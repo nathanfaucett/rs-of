@@ -1,5 +1,7 @@
 import type { RowParser } from "@ofsdk/sql";
 import * as v from "valibot";
+import { changeUserIdentityPassword, openUserIdentity } from "../user-identity";
+import { BACKUP_UNAVAILABLE } from "./backup";
 import {
   type Folder,
   FolderSchema,
@@ -9,26 +11,11 @@ import {
 } from "./folder";
 import { decryptLockSettings, encryptLockSettings, type LockSettings } from "./lock";
 import { type Secret, SecretSchema } from "./secrets/secret";
-import {
-  createAuthentication,
-  decrypt,
-  deriveKey,
-  encrypt,
-  fromBase64,
-  generateAccountAsymmetricKeyPair,
-  generateAccountKeyEnvelope,
-  normalizeVaultName,
-  parseAccountKeyEnvelope,
-  rewrapAccountKeyEnvelope,
-  toBase64,
-  unwrapAccountKey,
-  type VaultMeta,
-  validateAccountKeyPair,
-  verifyAuthentication,
-} from "./storage/crypto";
+import { decrypt, encrypt, normalizeVaultName } from "./storage/crypto";
+import { createProtectedVaultKey, unwrapProtectedVaultKey } from "./storage/protected-vault-key";
 import {
   type EncryptedRowParsers,
-  parseOptionalText,
+  parseProtectedVaultKey,
   parseText,
   type VaultRow,
 } from "./storage/vault-format";
@@ -50,23 +37,11 @@ export interface VaultDatabase {
   close(): Promise<void>;
 }
 
-type EncryptedItemRow = ReturnType<EncryptedRowParsers["parseItemRow"]>;
-type EncryptedLockSettingsRow = ReturnType<EncryptedRowParsers["parseLockSettingsRow"]>;
-
-interface PersistedVaultRecords {
-  secretRows: EncryptedItemRow[];
-  folderRows: EncryptedItemRow[];
-  lockSettingsRow?: EncryptedLockSettingsRow;
-  secrets: Secret[];
-  folders: Folder[];
-  lockSettings: LockSettings;
-}
-
 async function readVaultRecords(
   database: VaultDatabase,
   id: string,
   key: CryptoKey
-): Promise<PersistedVaultRecords> {
+): Promise<void> {
   const secretRows = await database.read(
     "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ? ORDER BY id",
     database.encryptedRows.parseItemRow,
@@ -82,7 +57,7 @@ async function readVaultRecords(
     database.encryptedRows.parseLockSettingsRow,
     [id]
   );
-  const secrets = await Promise.all(
+  await Promise.all(
     secretRows.map(async (row) => {
       const secret = v.parse(
         SecretSchema,
@@ -92,7 +67,7 @@ async function readVaultRecords(
       return secret;
     })
   );
-  const folders = await Promise.all(
+  await Promise.all(
     folderRows.map(async (row) => {
       const folder = v.parse(
         FolderSchema,
@@ -102,49 +77,40 @@ async function readVaultRecords(
       return folder;
     })
   );
-  const lockSettings = await decryptLockSettings(
+  await decryptLockSettings(
     key,
     id,
     lockSettingsRow
       ? JSON.stringify({ ciphertext: lockSettingsRow.ciphertext, nonce: lockSettingsRow.nonce })
       : null
   );
-  return { secretRows, folderRows, lockSettingsRow, secrets, folders, lockSettings };
 }
 
 export class VaultHandle implements VaultHandleLike {
   private readonly database: VaultDatabase;
-  private unlockedAccountKey: CryptoKey | undefined;
-  private unlockedPrivateKey: CryptoKey | undefined;
-  private readonly meta: VaultMeta;
+  private unlockedVaultKey: CryptoKey | undefined;
+  private readonly vaultId: string;
   private unlockedName: string | undefined;
-  readonly publicKey: string | undefined;
   private snapshotRevision = 0;
   private snapshotCache: { revision: number; promise: Promise<ItemSnapshot> } | undefined;
   private stopCommitListener: (() => void) | undefined;
   private lockGeneration = 0;
   private closePromise: Promise<void> | undefined;
   private readonly pendingWrites = new Set<Promise<void>>();
+  private readonly subject: string;
 
   constructor(
     database: VaultDatabase,
-    meta: VaultMeta,
+    id: string,
     name: string,
-    accountKey: CryptoKey,
-    privateKey?: CryptoKey,
-    publicKey?: string
+    key: CryptoKey,
+    subject = LOCAL_IDENTITY_SUBJECT
   ) {
     this.database = database;
-    this.unlockedAccountKey = accountKey;
-    this.unlockedPrivateKey = privateKey;
-    this.publicKey = publicKey;
-    if (this.unlockedAccountKey?.extractable) {
-      throw new Error("Account Encryption Key must not be extractable.");
-    }
-    if (this.unlockedPrivateKey?.extractable) {
-      throw new Error("Account private key must not be extractable.");
-    }
-    this.meta = meta;
+    this.subject = subject;
+    if (key.extractable) throw new Error("Vault key must not be extractable.");
+    this.unlockedVaultKey = key;
+    this.vaultId = id;
     this.unlockedName = name;
     this.stopCommitListener = database.onCommit?.(() => this.invalidateSnapshot());
   }
@@ -157,12 +123,12 @@ export class VaultHandle implements VaultHandleLike {
   }
 
   get id(): string {
-    return this.meta.id;
+    return this.vaultId;
   }
 
   private assertUnlocked(generation?: number): void {
     if (
-      this.unlockedAccountKey === undefined ||
+      this.unlockedVaultKey === undefined ||
       (generation !== undefined && generation !== this.lockGeneration)
     ) {
       throw new Error("Vault is locked.");
@@ -176,15 +142,8 @@ export class VaultHandle implements VaultHandleLike {
 
   private get key(): CryptoKey {
     this.assertUnlocked();
-    const key = this.unlockedAccountKey;
+    const key = this.unlockedVaultKey;
     if (!key) throw new Error("Vault is locked.");
-    return key;
-  }
-
-  private get privateKey(): CryptoKey {
-    this.assertUnlocked();
-    const key = this.unlockedPrivateKey;
-    if (!key) throw new Error("Vault has no account private key.");
     return key;
   }
 
@@ -203,17 +162,6 @@ export class VaultHandle implements VaultHandleLike {
     } finally {
       this.pendingWrites.delete(pending);
     }
-  }
-
-  async decryptWithPrivateKey(ciphertext: ArrayBuffer): Promise<ArrayBuffer> {
-    const generation = this.currentGeneration();
-    const plaintext = await crypto.subtle.decrypt(
-      { name: "RSA-OAEP" },
-      this.privateKey,
-      ciphertext
-    );
-    this.assertUnlocked(generation);
-    return plaintext;
   }
 
   private async readSecrets(): Promise<Secret[]> {
@@ -458,66 +406,8 @@ export class VaultHandle implements VaultHandleLike {
   }
 
   async exportBackup(): Promise<string> {
-    const generation = this.currentGeneration();
-    await this.database.verifyExists?.(this.id);
-    this.assertUnlocked(generation);
-    const [secretRows, folderRows, lockSettingsRows, metaResult] = await Promise.all([
-      this.database.read(
-        "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ? ORDER BY id",
-        this.database.encryptedRows.parseItemRow,
-        [this.id]
-      ),
-      this.database.read(
-        "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ? ORDER BY id",
-        this.database.encryptedRows.parseItemRow,
-        [this.id]
-      ),
-      this.database.read(
-        "SELECT vault_id, ciphertext, nonce, updated_at FROM lock_settings WHERE vault_id = ?",
-        this.database.encryptedRows.parseLockSettingsRow,
-        [this.id]
-      ),
-      this.database.read(
-        `SELECT authentication FROM vaults WHERE id = ?`,
-        (row) => parseOptionalText(row, "authentication"),
-        [this.id]
-      ),
-    ]);
-    this.assertUnlocked(generation);
-
-    const authentication = metaResult[0];
-    if (!authentication) throw new Error("Missing vault authentication.");
-    const { encodeBackup } = await import("./backup");
-    this.assertUnlocked(generation);
-    const secretsPayload = secretRows.map(({ id, ciphertext, nonce, createdAt, updatedAt }) => ({
-      id,
-      ciphertext,
-      nonce,
-      createdAt,
-      updatedAt,
-    }));
-    const foldersPayload = folderRows.map(({ id, ciphertext, nonce, createdAt, updatedAt }) => ({
-      id,
-      ciphertext,
-      nonce,
-      createdAt,
-      updatedAt,
-    }));
-    const lockSettings = lockSettingsRows[0];
-    const encryptedSettings = lockSettings
-      ? JSON.stringify({ ciphertext: lockSettings.ciphertext, nonce: lockSettings.nonce })
-      : null;
-    const backup = await encodeBackup(this.key, {
-      meta: this.meta,
-      authentication,
-      name: this.name,
-      secrets: secretsPayload,
-      folders: foldersPayload,
-      itemFormat: 3,
-      lockSettings: encryptedSettings,
-    });
-    this.assertUnlocked(generation);
-    return backup;
+    this.assertUnlocked();
+    throw new Error(BACKUP_UNAVAILABLE);
   }
 
   async loadLockSettings(): Promise<LockSettings> {
@@ -564,71 +454,19 @@ export class VaultHandle implements VaultHandleLike {
     if (!newPassword) throw new Error("Master password is required.");
     await this.database.verifyExists?.(this.id);
     this.assertUnlocked(generation);
-    const [storedAuthentication] = await this.database.read(
-      "SELECT authentication FROM vaults WHERE id = ?",
-      (row) => parseOptionalText(row, "authentication"),
-      [this.id]
-    );
-    if (!storedAuthentication) throw new Error("Missing vault authentication.");
-    const proof = JSON.parse(storedAuthentication);
-    const envelope = parseAccountKeyEnvelope(proof?.accountKeyEnvelope, this.meta.salt, this.meta);
-    if (!envelope) throw new Error("Missing Password Manager account key envelope.");
-
-    const oldWrappingKey = await deriveKey(currentPassword, fromBase64(this.meta.salt));
-    const name = await verifyAuthentication(oldWrappingKey, this.meta, storedAuthentication);
-    const persistedAccountKey = await unwrapAccountKey(oldWrappingKey, envelope, this.meta);
-    const challenge = crypto.getRandomValues(new Uint8Array(32));
-    const nonce = crypto.getRandomValues(new Uint8Array(12));
-    const ciphertext = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv: nonce },
-      this.key,
-      challenge
-    );
-    const decrypted = new Uint8Array(
-      await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce }, persistedAccountKey, ciphertext)
-    );
-    if (
-      decrypted.length !== challenge.length ||
-      !decrypted.every((byte, i) => byte === challenge[i])
-    ) {
-      throw new Error("The stored Account Encryption Key does not match this unlocked vault.");
-    }
-    await validateAccountKeyPair(persistedAccountKey, envelope, this.meta);
-    if (envelope.asymmetricKeys.publicKey !== this.publicKey) {
-      throw new Error("The stored account key pair does not match this unlocked vault.");
-    }
-
-    const newWrappingKey = await deriveKey(newPassword, fromBase64(this.meta.salt));
-    const updatedEnvelope = await rewrapAccountKeyEnvelope(
-      oldWrappingKey,
-      newWrappingKey,
-      envelope,
-      this.meta
-    );
-    const updatedAuthentication = await createAuthentication(
-      newWrappingKey,
-      this.meta,
-      name,
-      updatedEnvelope
-    );
-    this.assertUnlocked(generation);
     await this.write(generation, () =>
-      this.database.write("UPDATE vaults SET authentication = ? WHERE id = ?", [
-        updatedAuthentication,
-        this.id,
-      ])
+      changeUserIdentityPassword(this.subject, currentPassword, newPassword)
     );
     this.assertUnlocked(generation);
   }
 
   close(): Promise<void> {
-    if (this.unlockedAccountKey === undefined) return this.closePromise ?? Promise.resolve();
+    if (this.unlockedVaultKey === undefined) return this.closePromise ?? Promise.resolve();
     this.lockGeneration++;
     this.stopCommitListener?.();
     this.stopCommitListener = undefined;
     this.invalidateSnapshot();
-    this.unlockedAccountKey = undefined;
-    this.unlockedPrivateKey = undefined;
+    this.unlockedVaultKey = undefined;
     this.unlockedName = undefined;
     const databaseClose = Promise.resolve().then(() => this.database.close());
     this.closePromise = (async () => {
@@ -639,95 +477,56 @@ export class VaultHandle implements VaultHandleLike {
   }
 }
 
+export const LOCAL_IDENTITY_SUBJECT = "local";
+
 export async function createEncryptedVault(
   database: VaultDatabase,
   password: string,
-  name: string
+  name: string,
+  subject = LOCAL_IDENTITY_SUBJECT
 ): Promise<VaultHandle> {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(password, salt.buffer);
-  const meta: VaultMeta = {
-    id: crypto.randomUUID(),
-    salt: toBase64(salt),
-    iv: toBase64(iv),
-    createdAt: new Date().toISOString(),
-  };
   const vaultName = normalizeVaultName(name);
-  const { accountKey, envelope: wrappedAccountKey } = await generateAccountKeyEnvelope(key, meta);
-  const { envelope: asymmetricKeys, privateKey } = await generateAccountAsymmetricKeyPair(
-    accountKey,
-    meta
-  );
-  const envelope = { ...wrappedAccountKey, asymmetricKeys };
-  const authentication = await createAuthentication(key, meta, vaultName, envelope);
+  const id = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  const { publicKey } = await openUserIdentity(subject, password);
+  const { key, ciphertext } = await createProtectedVaultKey({ id, createdAt }, publicKey);
   await database.writeBatch([
     {
-      sql: `INSERT INTO vaults (id, name, salt, iv, created_at, authentication, status) VALUES (?, ?, ?, ?, ?, ?, 'ready')`,
-      params: [meta.id, vaultName, meta.salt, meta.iv, meta.createdAt, authentication],
+      sql: "INSERT INTO vaults (id, name, created_at, status) VALUES (?, ?, ?, 'ready')",
+      params: [id, vaultName, createdAt],
+    },
+    {
+      sql: "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
+      params: [crypto.randomUUID(), id, ciphertext],
     },
   ]);
-  return new VaultHandle(
-    database,
-    meta,
-    vaultName,
-    accountKey,
-    privateKey,
-    asymmetricKeys.publicKey
-  );
+  return new VaultHandle(database, id, vaultName, key, subject);
 }
 
 export async function unlockEncryptedVault(
   database: VaultDatabase,
   password: string,
-  id: string
+  id: string,
+  subject = LOCAL_IDENTITY_SUBJECT
 ): Promise<VaultHandle | null> {
   const [row] = await database.read(
-    `SELECT id, name, salt, iv, created_at, authentication, status FROM vaults WHERE id = ?`,
+    "SELECT id, name, created_at, status FROM vaults WHERE id = ?",
     database.parseMeta,
     [id]
   );
   if (!row) return null;
 
-  const { id: vaultId, salt, iv, createdAt, authentication } = row;
-  const meta = { id: vaultId, salt, iv, createdAt };
-  if (!authentication) {
-    throw new Error("Unsupported Password Manager vault format. Keep the vault and backup.");
-  }
-  let proof: unknown;
-  try {
-    proof = JSON.parse(authentication);
-  } catch {
-    throw new Error("Unsupported Password Manager vault format. Keep the vault and backup.");
-  }
-  const accountKeyEnvelope = parseAccountKeyEnvelope(
-    proof && typeof proof === "object"
-      ? (proof as { accountKeyEnvelope?: unknown }).accountKeyEnvelope
-      : undefined,
-    salt,
-    meta
+  const { privateKey } = await openUserIdentity(subject, password, false);
+  const protectedKeys = await database.read(
+    "SELECT id, vault_id, ciphertext FROM protected_vault_keys WHERE vault_id = ? ORDER BY id",
+    parseProtectedVaultKey,
+    [id]
   );
-  if (!accountKeyEnvelope) {
-    throw new Error("Unsupported Password Manager vault format. Keep the vault and backup.");
+  for (const { ciphertext } of protectedKeys) {
+    const key = await unwrapProtectedVaultKey(row, privateKey, ciphertext);
+    if (!key) continue;
+    await readVaultRecords(database, id, key);
+    return new VaultHandle(database, id, row.name, key, subject);
   }
-  const wrappingKey = await deriveKey(password, fromBase64(salt));
-  const name = await verifyAuthentication(wrappingKey, meta, authentication);
-  if (name !== row.name) throw new Error("Vault name does not match the authentication proof.");
-  let accountKey: CryptoKey;
-  let privateKey: CryptoKey;
-  try {
-    accountKey = await unwrapAccountKey(wrappingKey, accountKeyEnvelope, meta);
-    privateKey = await validateAccountKeyPair(accountKey, accountKeyEnvelope, meta);
-    await readVaultRecords(database, vaultId, accountKey);
-  } catch {
-    throw new Error("Wrong password or damaged vault account key envelope.");
-  }
-  return new VaultHandle(
-    database,
-    meta,
-    name,
-    accountKey,
-    privateKey,
-    accountKeyEnvelope.asymmetricKeys.publicKey
-  );
+  throw new Error("No protected key for this User and vault.");
 }
