@@ -20,6 +20,7 @@ import {
   maxAttachmentsPerField,
   maxImageBytes,
   newId,
+  type TimeLabelSlot,
   type UnitOption,
   validateFieldDefinition,
 } from "$lib/domain";
@@ -35,6 +36,7 @@ const kindLabels: Record<FieldKind, string> = {
   date: "Date",
   time: "Time",
   dateTime: "Date and time",
+  timeLabel: "Time label",
   image: "Image",
 };
 
@@ -77,6 +79,8 @@ function blankConfig(kind: FieldKind): FieldDef["config"] {
       return { kind: "time" };
     case "dateTime":
       return { kind: "dateTime" };
+    case "timeLabel":
+      return { kind: "timeLabel", timeLabel: { slots: [] } };
     case "image":
       return { kind: "image", image: { minCount: 0, maxCount: 1 } };
   }
@@ -146,6 +150,24 @@ function updateOption(field: FieldDef, optionId: string, patch: Partial<ChoiceOp
 function removeOption(field: FieldDef, optionId: string) {
   if (field.config.kind !== "singleSelect" && field.config.kind !== "multiSelect") return;
   updateConfig(field.id, { ...field.config, options: field.config.options.filter((option) => option.id !== optionId) });
+}
+
+function addSlot(field: FieldDef) {
+  if (field.config.kind !== "timeLabel") return;
+  const slots: TimeLabelSlot[] = [...field.config.timeLabel.slots, { label: `Label ${field.config.timeLabel.slots.length + 1}`, from: "08:00" }];
+  updateConfig(field.id, { ...field.config, timeLabel: { slots } });
+}
+
+function updateSlot(field: FieldDef, index: number, patch: Partial<TimeLabelSlot>) {
+  if (field.config.kind !== "timeLabel") return;
+  const slots = field.config.timeLabel.slots.map((slot, position) => (position === index ? { ...slot, ...patch } : slot));
+  updateConfig(field.id, { ...field.config, timeLabel: { slots } });
+}
+
+function removeSlot(field: FieldDef, index: number) {
+  if (field.config.kind !== "timeLabel") return;
+  const slots = field.config.timeLabel.slots.filter((_, position) => position !== index);
+  updateConfig(field.id, { ...field.config, timeLabel: { slots } });
 }
 
 function addUnit(field: FieldDef) {
@@ -231,10 +253,12 @@ async function save() {
         </FormField>
       </div>
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-        <label class="flex items-center gap-2" for="field-required-{index}">
-          <Checkbox id="field-required-{index}" checked={field.required} onCheckedChange={(checked) => updateField(field.id, { required: checked === true })} />
-          Required
-        </label>
+        {#if field.kind !== "timeLabel"}
+          <label class="flex items-center gap-2" for="field-required-{index}">
+            <Checkbox id="field-required-{index}" checked={field.required} onCheckedChange={(checked) => updateField(field.id, { required: checked === true })} />
+            Required
+          </label>
+        {/if}
         {#if field.archived}
           <Button variant="ghost" size="icon" type="button" title="Unarchive" aria-label="Unarchive" onclick={() => restoreField(field.id)}>
             <ArchiveRestore class="size-4" aria-hidden="true" />
@@ -391,6 +415,23 @@ async function save() {
           {/each}
           <div><Button variant="secondary" size="icon" type="button" title="Add option" aria-label="Add option" onclick={() => addOption(field)}><Plus class="size-4" aria-hidden="true" /></Button></div>
           <p class="text-xs text-muted-foreground">Archived options stay readable in historical Entries but cannot be selected.</p>
+        </div>
+      {:else if field.kind === "timeLabel"}
+        {@const slots = field.config.kind === "timeLabel" ? field.config.timeLabel.slots : []}
+        <div class="flex flex-col gap-1">
+          {#each slots as slot, slotIndex (slotIndex)}
+            <div class="flex flex-wrap items-center gap-2">
+              <Input value={slot.label} type="text" placeholder="Label" aria-label="Time label"
+                oninput={(event) => updateSlot(field, slotIndex, { label: event.currentTarget.value })} />
+              <Input value={slot.from} type="time" aria-label="Starts at" class="w-32"
+                oninput={(event) => updateSlot(field, slotIndex, { from: event.currentTarget.value })} />
+              <Button variant="ghost" size="icon" type="button" title="Remove label" aria-label="Remove label" onclick={() => removeSlot(field, slotIndex)}>
+                <Trash2 class="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+          {/each}
+          <div><Button variant="secondary" size="icon" type="button" title="Add label" aria-label="Add label" onclick={() => addSlot(field)}><Plus class="size-4" aria-hidden="true" /></Button></div>
+          <p class="text-xs text-muted-foreground">Each Entry shows the label of the latest slot that starts at or before its time, in the Log’s time zone. A time before the first slot uses the last label.</p>
         </div>
       {:else if field.kind === "image"}
         {@const image = field.config.kind === "image" ? field.config.image : undefined}

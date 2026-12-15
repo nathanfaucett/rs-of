@@ -13,6 +13,7 @@ import {
   type EntryValue,
   type EntryValues,
   type Field as FieldDef,
+  timeLabelFor,
   validateEntry,
 } from "$lib/domain";
 import type { NewAttachment } from "$lib/store/attachments";
@@ -53,12 +54,15 @@ let {
 // The form captures the initial occurrence time and values once; edits are local draft state.
 let occurredLocal = $state(untrack(() => instantToLocalInput(timeZone, initialOccurredAt)));
 let values = $state<EntryValues>(
-  untrack(() => ({
-    ...initialValues,
-    ...Object.fromEntries(
-      fields.map((field) => [field.id, initialValues[field.id] ?? defaultValueFor(field)])
-    ),
-  }) as EntryValues)
+  untrack(() => {
+    const next: EntryValues = { ...initialValues };
+    // Derived fields, such as a time label, have no default and stay absent.
+    for (const field of fields) {
+      const fallback = defaultValueFor(field);
+      if (next[field.id] === undefined && fallback !== undefined) next[field.id] = fallback;
+    }
+    return next;
+  })
 );
 let pending = $state<NewAttachment[]>([]);
 let issues = $state<Record<string, string[]>>({});
@@ -185,6 +189,9 @@ async function submit() {
         {:else if field.kind === "dateTime" && value?.kind === "dateTime"}
           <Input {...control} required={undefined} value={value.instant ? instantToLocalInput(timeZone, value.instant) : ""} type="datetime-local" disabled={busy}
             oninput={(event) => setValue(field.id, { kind: "dateTime", instant: localInputToInstant(timeZone, event.currentTarget.value) ?? "" })} />
+        {:else if field.kind === "timeLabel"}
+          {@const label = timeLabelFor(field, timeZone, localInputToInstant(timeZone, occurredLocal) ?? initialOccurredAt)}
+          <p class="text-sm font-medium text-muted-foreground">{label ?? "No label covers this time."}</p>
         {:else if field.kind === "image" && value?.kind === "image"}
           <ImageInput
             {field}

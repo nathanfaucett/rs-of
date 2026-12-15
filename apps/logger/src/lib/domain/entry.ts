@@ -40,8 +40,9 @@ export function validateEntry(
   existingValues: EntryValues = {}
 ): Record<string, string[]> {
   const issues: Record<string, string[]> = {};
+  // Time-label fields are derived from the Entry occurrence time and store no value.
   const active = fields
-    .filter((field) => !field.archived)
+    .filter((field) => !field.archived && field.kind !== "timeLabel")
     .sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt));
   for (const field of active) {
     const fieldIssues = validateEntryValue(field, values[field.id], {
