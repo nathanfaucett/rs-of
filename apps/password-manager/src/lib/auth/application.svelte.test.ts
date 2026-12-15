@@ -3,6 +3,7 @@
 import type { ApplicationSdk, ApplicationSyncStatus, Session } from "@ofsdk/sdk";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import { userIdentityDatabaseName } from "$lib/user-identity";
 import { PRIMARY_VAULT_DATABASE_NAME } from "$lib/vault/storage/vault-format";
 import { clearStorage, secureNote } from "../../test/utils";
 import { application } from "./application.svelte";
@@ -103,14 +104,6 @@ it("waits for sync detach and vault lock before sign-out completes without delet
   sdk.setDetach(() => pendingDetach.promise);
   try {
     await vaultStateModule.init();
-    await application.restore();
-    expect(sdkBoundary.create).toHaveBeenCalledOnce();
-
-    expect(sdk.subscribe).toHaveBeenCalledOnce();
-    expect(sdk.restore).toHaveBeenCalledOnce();
-    expect(application.isAuthenticated).toBe(true);
-    await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce());
-
     await vaultStateModule.createVault("synthetic-signout-password", "Retained local vault");
     const active = vaultStateModule.vaultData;
     if (!active) throw new Error("Expected the vault to be unlocked");
@@ -121,6 +114,17 @@ it("waits for sync detach and vault lock before sign-out completes without delet
       status: "ready" as const,
       databaseName: PRIMARY_VAULT_DATABASE_NAME,
     };
+
+    await application.restore();
+    expect(sdkBoundary.create).toHaveBeenCalledOnce();
+
+    expect(sdk.subscribe).toHaveBeenCalledOnce();
+    expect(sdk.restore).toHaveBeenCalledOnce();
+    expect(application.isAuthenticated).toBe(true);
+    await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalled());
+    const identityDatabase = await userIdentityDatabaseName("local");
+    expect(application.syncStatuses[identityDatabase]).toBeDefined();
+    expect(application.syncStatuses[PRIMARY_VAULT_DATABASE_NAME]).toBeDefined();
 
     let completed = false;
     const signingOut = application.signout().then(() => {
@@ -172,12 +176,16 @@ it("locks a logged-out local vault when sign-out has no sync attachment", async 
 it("locks the vault when the SDK cannot attach synchronization", async () => {
   await vaultStateModule.init();
   await vaultStateModule.createVault("synthetic-attach-password", "Failed attachment vault");
+  const attach = sdk.attachSqlDatabase.getMockImplementation();
+  if (!attach) throw new Error("Expected the attachment mock");
+  if (!attach) throw new Error("Expected the attachment mock");
   sdk.attachSqlDatabase.mockImplementationOnce(() => {
     throw new Error("Attachment failed");
   });
   sdk.authenticate();
   await vi.waitFor(() => expect(application.syncStatus).toBe("error"));
   expect(application.isAuthenticated).toBe(true);
+  sdk.attachSqlDatabase.mockImplementation(() => attach());
 
   await application.signout();
 
@@ -187,17 +195,21 @@ it("locks the vault when the SDK cannot attach synchronization", async () => {
 
 it("keeps authenticated synchronization active after the vault locks", async () => {
   await vaultStateModule.init();
-  sdk.authenticate();
-  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce());
   await vaultStateModule.createVault("synthetic-locked-sync-password", "Locked sync vault");
   await vaultStateModule.lockVault();
+  sdk.authenticate();
+  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalled());
 
   expect(application.isAuthenticated).toBe(true);
   expect(vaultStateModule.state.status).toBe("select-vault");
-  expect(sdk.attachments[0]?.detach).not.toHaveBeenCalled();
+  expect(sdk.attachments.every((attachment) => !attachment.detach.mock.calls.length)).toBe(true);
   if (!reportSyncStatus) throw new Error("Expected the SDK sync status callback");
-  reportSyncStatus({ status: "synced", databaseName: "password-manager" });
+  const identityDatabase = await userIdentityDatabaseName("local");
+  reportSyncStatus({ status: "synced", databaseName: identityDatabase });
+  reportSyncStatus({ status: "synced", databaseName: PRIMARY_VAULT_DATABASE_NAME });
   expect(application.syncStatus).toBe("synced");
+  expect(application.syncStatuses[PRIMARY_VAULT_DATABASE_NAME]).toBe("synced");
+  expect(application.syncStatuses[identityDatabase]).toBe("synced");
 });
 
 it("unlocks and reads a local vault while authenticated and offline without network requests", async () => {
@@ -216,7 +228,7 @@ it("unlocks and reads a local vault while authenticated and offline without netw
   await vaultStateModule.lockVault();
 
   sdk.authenticate();
-  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledTimes(2));
   expect(application.isAuthenticated).toBe(true);
 
   const onlineDescriptor = Object.getOwnPropertyDescriptor(navigator, "onLine");
@@ -260,7 +272,7 @@ it("retries a transient detach failure after locking and retaining local data", 
   };
 
   sdk.authenticate();
-  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledTimes(2));
   let fail = true;
   sdk.setDetach(async () => {
     if (fail) {
@@ -272,7 +284,7 @@ it("retries a transient detach failure after locking and retaining local data", 
   await application.signout();
 
   expect(application.logoutError).toContain("Sign-out is incomplete");
-  expect(sdk.attachments[0]?.detach).toHaveBeenCalledOnce();
+  expect(sdk.attachments.map((attachment) => attachment.detach.mock.calls.length)).toEqual([1, 1]);
   expect(vaultStateModule.state.status).toBe("select-vault");
   expect(vaultStateModule.vaultData).toBeNull();
   await vaultStateModule.unlockExistingVault(password, identity);
@@ -285,7 +297,8 @@ it("retries a transient detach failure after locking and retaining local data", 
   );
 
   await application.signout();
-  expect(sdk.attachments[0]?.detach).toHaveBeenCalledTimes(2);
+  // The identity release failed first, so only that attachment detaches again.
+  expect(sdk.attachments.map((attachment) => attachment.detach.mock.calls.length)).toEqual([2, 1]);
   expect(application.logoutError).toBeNull();
   expect(vaultStateModule.vaultData).toBeNull();
   const unlockedAgain = await vaultStateModule.unlockExistingVault(password, identity);

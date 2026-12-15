@@ -174,10 +174,23 @@ async function refreshVaultSelector() {
   if (refresh !== vaultListRefresh || vaultState.status !== "select-vault") return;
   const current = vaultState;
   const vaults = await listVaults();
-  if (refresh === vaultListRefresh && vaultState === current)
+  if (refresh === vaultListRefresh && vaultState === current) {
     vaultState = { status: "select-vault", vaults };
+  }
 }
 
+/** Every local vault database reports its own commits; no database spans two vaults. */
+async function openCommitDatabases() {
+  for (const databaseName of await localVaultDatabaseNames()) {
+    if (commitDatabases.has(databaseName)) continue;
+    const database = await openVaultDatabase(databaseName);
+    if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) continue;
+    commitDatabases.set(databaseName, database);
+    stopCommitListeners.push(database.onCommit(refreshAfterCommit));
+  }
+}
+
+/** Refreshes the selector and the rendered view after a commit to the unlocked vault. */
 function refreshAfterCommit() {
   if (vaultState.status === "unlocked") vaultState.vault.invalidateItemsCache();
   for (const listener of commitListeners) listener();
@@ -200,17 +213,6 @@ async function init() {
     });
   }
   return initialization;
-}
-
-/** Every local vault database reports its own commits; no database spans two vaults. */
-async function openCommitDatabases() {
-  for (const databaseName of await localVaultDatabaseNames()) {
-    if (commitDatabases.has(databaseName)) continue;
-    const database = await openVaultDatabase(databaseName);
-    if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) continue;
-    commitDatabases.set(databaseName, database);
-    stopCommitListeners.push(database.onCommit(refreshAfterCommit));
-  }
 }
 
 function dispose() {

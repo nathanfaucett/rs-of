@@ -95,34 +95,28 @@ afterEach(async () => {
 });
 
 it("keeps the newest vault-list result when commit refreshes overlap", async () => {
-  const seed = await createVault(password, "Selector refresh race");
+  await vaultStateModule.init();
+  await vaultStateModule.createVault(password, "Selector refresh race");
+  const active = vaultStateModule.vaultData;
+  if (!active) throw new Error("Expected the new vault to be unlocked");
+  const label = active.vault.name;
+  const id = active.vault.id;
+  // The selector stays visible while this vault is unlocked, as it does for a restored vault.
+  vaultStateModule.state = { status: "select-vault", vaults: [] };
+
   const older = deferred<VaultIdentity[]>();
   const newer = deferred<VaultIdentity[]>();
   const list = vi.spyOn(VaultRegistry.prototype, "listVaultIdentities");
-  list
-    .mockResolvedValueOnce([])
-    .mockReturnValueOnce(older.promise)
-    .mockReturnValueOnce(newer.promise);
+  list.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+  const stale = { id, label, status: "ready" as const, databaseName: "stale-database" };
+  const latest = { id, label, status: "ready" as const, databaseName: "fresh-database" };
 
   try {
-    await vaultStateModule.init();
-    const stale = {
-      id: "older",
-      label: "Encrypted vault" as const,
-      status: "ready" as const,
-      databaseName: "older-database",
-    };
-    const latest = {
-      id: "newer",
-      label: "Encrypted vault" as const,
-      status: "ready" as const,
-      databaseName: "newer-database",
-    };
-
-    await seed.createFolder("First commit");
+    // Every commit to the unlocked vault refreshes the selector list.
+    await active.vault.createFolder("First commit");
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    await active.vault.createFolder("Second commit");
     await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
-    await seed.createFolder("Second commit");
-    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
 
     older.resolve([stale]);
     newer.resolve([latest]);
@@ -132,7 +126,7 @@ it("keeps the newest vault-list result when commit refreshes overlap", async () 
       )
       .toEqual([latest]);
   } finally {
-    await seed.close();
+    list.mockRestore();
   }
 });
 

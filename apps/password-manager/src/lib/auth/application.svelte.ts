@@ -19,15 +19,25 @@ import {
   type VaultSyncMode,
 } from "$lib/devices/vault-binding";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
-import { openPrimaryVaultDatabase } from "$lib/vault/storage/shared-database";
-import { validateVaultDatabase, vaultHistoryRecords } from "$lib/vault/storage/vault-format";
+import { USER_IDENTITY_SCHEMA, userIdentityHistoryRecords } from "$lib/user-identity";
+import {
+  localIdentityDatabaseNames,
+  localVaultDatabaseNames,
+} from "$lib/vault/storage/local-databases";
+import { openIdentityDatabase, openVaultDatabase } from "$lib/vault/storage/shared-database";
+import {
+  PRIMARY_VAULT_DATABASE_NAME,
+  validateVaultDatabase,
+  vaultHistoryRecords,
+} from "$lib/vault/storage/vault-format";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
-type Database = Awaited<ReturnType<typeof openPrimaryVaultDatabase>>;
+type Database = Awaited<ReturnType<typeof openVaultDatabase>>;
 type PeerStore = Awaited<ReturnType<typeof getBrowserPeerStore>>;
 type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
 type Connection = {
   generation: number;
+  databaseName: string;
   database?: Database;
   attachment?: Attachment;
   attaching?: Promise<void>;
@@ -46,11 +56,12 @@ let directStatus = $state<Status>("idle");
 let owner: "idle" | "syncing" | "synced" | "error" = "idle";
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
-let connection: Connection | undefined;
-let pendingRelease: Connection | undefined;
+const connections = new Map<string, Connection>();
+let pendingReleases: Connection[] = [];
+const IDENTITY_DATABASE_PREFIX = "password-manager-user-identity-";
 let sessionCleanup: Promise<void> = Promise.resolve();
 let authenticated = $state(false);
-let status = $state<Status>("idle");
+let statuses = $state.raw<Record<string, Status>>({});
 let error = $state<string | null>(null);
 let logoutError = $state<string | null>(null);
 let setupUrl = $state<string | null>(null);
@@ -78,25 +89,32 @@ function getSdk() {
     redirectUri,
     name: "Password Manager",
     onSyncStatus(next) {
-      if (connection?.database?.storageName === next.databaseName) status = next.status;
+      statuses = { ...statuses, [next.databaseName]: next.status };
     },
   })
     .then((sdk) => {
       sdk.subscribe((session) => {
         const wasAuthenticated = authenticated;
         authenticated = session.status === "authenticated";
-        if (authenticated && connection?.generation === session.generation) return;
-        const previous = connection;
-        connection = undefined;
-        status = "idle";
-        if (previous) pendingRelease = previous;
-        if (previous || (wasAuthenticated && !authenticated)) {
+        if (authenticated && session.generation === generation) return;
+        generation = session.generation;
+        if (connections.size > 0) pendingReleases.push(...[...connections.values()]);
+        connections.clear();
+        statuses = {};
+        if (pendingReleases.length > 0 || (wasAuthenticated && !authenticated)) {
           sessionCleanup = (async () => {
             try {
-              if (previous) {
-                await release(previous);
-                if (pendingRelease === previous) pendingRelease = undefined;
+              // One failed release must not strand the other attachments' detach.
+              let failure: unknown;
+              for (const stale of [...pendingReleases]) {
+                try {
+                  await release(stale);
+                  pendingReleases = pendingReleases.filter((entry) => entry !== stale);
+                } catch (cause) {
+                  failure ??= cause;
+                }
               }
+              if (failure) throw failure;
             } finally {
               await vaultStateModule.showVaultSelector();
             }
@@ -105,10 +123,13 @@ function getSdk() {
             console.error("Could not finish sign-out cleanup", cause);
           });
         }
-        if (authenticated && mode?.kind !== "direct") {
-          const next: Connection = { generation: session.generation };
-          connection = next;
-          next.attaching = attach(sdk, next);
+        if (authenticated) {
+          for (const databaseName of localSyncDatabases()) {
+            const next: Connection = { generation, databaseName };
+            connections.set(databaseName, next);
+            statuses = { ...statuses, [databaseName]: "connecting" };
+            next.attaching = attach(sdk, next);
+          }
         }
       });
       return sdk;
@@ -118,6 +139,32 @@ function getSdk() {
       throw cause;
     });
   return sdkPromise;
+}
+
+let generation = 0;
+let syncDatabases: string[] = [];
+
+/** One attachment per local database: the User identity and every vault. */
+function localSyncDatabases(): string[] {
+  return [...syncDatabases];
+}
+
+/** Names the databases that synchronization carries, without opening any of them. */
+async function refreshSyncDatabases(): Promise<string[]> {
+  const identity = await localIdentityDatabaseNames();
+  const vaults = await localVaultDatabaseNames();
+  syncDatabases = [...identity, ...(vaults.length > 0 ? vaults : ["password-manager"])];
+  return syncDatabases;
+}
+
+function isIdentityDatabase(name: string): boolean {
+  return name.startsWith(IDENTITY_DATABASE_PREFIX);
+}
+
+async function validateIdentityDatabase(database: Database): Promise<void> {
+  if (!(await database.isSchemaInitialized(USER_IDENTITY_SCHEMA))) {
+    throw new Error("This database is not a Password Manager User identity.");
+  }
 }
 
 async function release(previous: Connection) {
@@ -131,26 +178,52 @@ async function release(previous: Connection) {
 }
 
 async function attach(sdk: ApplicationSdk, current: Connection) {
-  status = "connecting";
+  const { databaseName } = current;
+  statuses = { ...statuses, [databaseName]: "connecting" };
+  const identity = isIdentityDatabase(databaseName);
   let database: Database | undefined;
   try {
-    await loadSyncMode();
-    if (connection !== current || mode?.kind === "direct") return;
-    database = await openPrimaryVaultDatabase();
-    if (connection !== current || mode?.kind === "direct") {
+    if (connections.get(databaseName) !== current) return;
+    database = identity
+      ? await openIdentityDatabase(databaseName)
+      : await openVaultDatabase(databaseName);
+    if (connections.get(databaseName) !== current) {
       database.close();
       return;
     }
     current.database = database;
     current.attachment = sdk.attachSqlDatabase({
       database,
-      records: vaultHistoryRecords,
-      validate: validateVaultDatabase,
+      records: identity ? userIdentityHistoryRecords : vaultHistoryRecords,
+      validate: identity ? validateIdentityDatabase : validateVaultDatabase,
     });
   } catch {
-    if (connection === current) status = "error";
+    if (connections.get(databaseName) === current) {
+      statuses = { ...statuses, [databaseName]: "error" };
+    }
     if (current.database === database) current.database = undefined;
     database?.close();
+  }
+}
+
+/**
+ * Attaches every local database that appeared after sign-in, so the wallet matches the vaults.
+ * A database already attached or still detaching gets no second attachment.
+ */
+async function trackDatabases() {
+  const names = await refreshSyncDatabases();
+  if (!authenticated || !sdkPromise) return;
+  const sdk = await sdkPromise;
+  const busy = new Set([
+    ...connections.keys(),
+    ...pendingReleases.map(({ databaseName }) => databaseName),
+  ]);
+  for (const databaseName of names) {
+    if (busy.has(databaseName)) continue;
+    const next: Connection = { generation, databaseName };
+    connections.set(databaseName, next);
+    statuses = { ...statuses, [databaseName]: "connecting" };
+    next.attaching = attach(sdk, next);
   }
 }
 
@@ -170,6 +243,7 @@ function deviceRuntime() {
 
 async function loadSyncMode() {
   mode = await readVaultSyncMode();
+  await refreshSyncDatabases();
   if (mode?.kind === "direct") await deviceRuntime();
   await syncDirectSettings();
   return mode;
@@ -232,7 +306,7 @@ async function syncDirectVault(transport: PeerConnection, peer: string, scope: D
   publishDirectStatus();
   let database: Database | undefined;
   try {
-    database = await openPrimaryVaultDatabase();
+    database = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
     transport.closed.throwIfAborted();
     const { protocol, version, store } = scope;
     await database.syncDirectReplica(transport, {
@@ -265,6 +339,7 @@ function showAuthError(cause: unknown, fallback: string) {
 function restore() {
   startup ??= (async () => {
     await loadSyncMode();
+    await trackDatabases();
     if (mode?.kind === "direct") return;
     const sdk = await getSdk();
     try {
@@ -287,8 +362,11 @@ export const application = {
   get isAuthenticated() {
     return authenticated;
   },
-  get syncStatus() {
-    return status;
+  get syncStatuses() {
+    return statuses;
+  },
+  get syncStatus(): Status {
+    return aggregate(statuses);
   },
   get error() {
     return error;
@@ -330,7 +408,7 @@ export const application = {
   },
   async signout() {
     let failed = false;
-    const retry = pendingRelease;
+    const retry = [...pendingReleases];
     try {
       await vaultStateModule.showVaultSelector();
     } catch {
@@ -342,19 +420,18 @@ export const application = {
       failed = true;
     }
     try {
-      if (retry) {
-        await sessionCleanup.catch(() => {});
-        if (pendingRelease === retry) {
-          await release(retry);
-          pendingRelease = undefined;
-          sessionCleanup = Promise.resolve();
-        }
-      } else {
-        await sessionCleanup;
+      await sessionCleanup.catch(() => {
+        failed = true;
+      });
+      for (const stale of retry) {
+        if (!pendingReleases.includes(stale)) continue;
+        await release(stale);
+        pendingReleases = pendingReleases.filter((entry) => entry !== stale);
       }
     } catch {
       failed = true;
     }
+    sessionCleanup = Promise.resolve();
     if (failed) {
       logoutError = cleanupError;
     } else {
@@ -364,16 +441,31 @@ export const application = {
   },
 };
 
+function aggregate(values: Record<string, Status>): Status {
+  const statuses = Object.values(values);
+  return statuses.includes("error")
+    ? "error"
+    : statuses.includes("connecting")
+      ? "connecting"
+      : statuses.includes("syncing")
+        ? "syncing"
+        : statuses.includes("synced")
+          ? "synced"
+          : "idle";
+}
+
 /** Stops Storage exchange for this profile's data when that data binds to a direct Room. */
 async function detachStorage() {
-  const previous = connection;
-  connection = undefined;
-  status = "idle";
-  if (!previous) return;
-  try {
-    await release(previous);
-  } finally {
-    if (pendingRelease === previous) pendingRelease = undefined;
+  for (const stale of [...connections.values()]) {
+    connections.delete(stale.databaseName);
+    const next = { ...statuses };
+    delete next[stale.databaseName];
+    statuses = next;
+    try {
+      await release(stale);
+    } finally {
+      pendingReleases = pendingReleases.filter((entry) => entry !== stale);
+    }
   }
 }
 
@@ -402,7 +494,7 @@ async function allowDirect(roomId: string) {
   await deviceRuntime();
   // A Room replaces Storage exchange for this profile's data; direct sync is never disabled.
   await detachStorage();
-  const database = await openPrimaryVaultDatabase();
+  const database = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
   database.close();
   mode = await claimVaultSyncMode({ kind: "direct", roomId });
   if (mode.kind !== "direct" || mode.roomId !== roomId) {

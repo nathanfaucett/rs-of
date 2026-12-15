@@ -40,6 +40,14 @@ export function openPrimaryVaultDatabase(): Promise<Database> {
   return openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
 }
 
+/**
+ * Opens the local User identity database, which carries its own schema.
+ * The attachment validates that schema; opening must not reject it.
+ */
+export function openIdentityDatabase(name: string): Promise<Database> {
+  return Database.open(name);
+}
+
 export async function initializeVaultDatabase(database: Database): Promise<Client> {
   const client = database.client();
   try {

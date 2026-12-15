@@ -130,6 +130,11 @@ export class VaultHandle implements VaultHandleLike {
     return this.vaultId;
   }
 
+  /** Report commits to this vault's local database, while unlocked. */
+  onCommit(listener: () => void): () => void {
+    return this.database.onCommit?.(listener) ?? (() => {});
+  }
+
   /** The unlocked storage handle, for the encrypted backup reader only. */
   get storage(): VaultDatabase {
     this.assertUnlocked();

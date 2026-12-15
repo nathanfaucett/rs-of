@@ -11,6 +11,9 @@ export interface VaultHandleLike {
 
   /** Base64-encoded SPKI account public key, if the vault has an account key envelope. */
 
+  /** Commit notifications for this vault's local database, while unlocked. */
+  onCommit(listener: () => void): () => void;
+
   /** Load all secrets in the vault */
   loadSecrets(): Promise<Secret[]>;
 
