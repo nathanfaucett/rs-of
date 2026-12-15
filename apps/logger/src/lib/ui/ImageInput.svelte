@@ -138,15 +138,18 @@ function setCaption(id: string, caption: string) {
       {@const attachment = pendingItem?.attachment ?? existingAttachment}
       {#if attachment}
         <li class="flex items-start gap-2 rounded border border-border p-2">
-          {#if pendingItem}
-            {@const preview = previews.get(id)}
-            {#if preview}
-              <img src={preview} alt={attachment.caption ?? "New attachment preview"} class="max-h-24 rounded object-contain" />
+          <!-- One fixed square thumbnail keeps the row inside its own bounds on a phone. -->
+          <span class="size-20 shrink-0 overflow-hidden rounded border border-border bg-muted">
+            {#if pendingItem}
+              {@const preview = previews.get(id)}
+              {#if preview}
+                <img src={preview} alt={attachment.caption ?? "New attachment preview"} class="size-full object-cover" />
+              {/if}
+            {:else}
+              <AttachmentImage {attachment} {readAttachment} layout="grid" />
             {/if}
-          {:else}
-            <AttachmentImage {attachment} {readAttachment} />
-          {/if}
-          <div class="flex flex-1 flex-col gap-1">
+          </span>
+          <div class="flex min-w-0 flex-1 flex-col gap-1">
             {#if pendingItem}
               <Input
                 value={attachment.caption ?? ""}
@@ -157,9 +160,9 @@ function setCaption(id: string, caption: string) {
                 oninput={(event) => setCaption(id, event.currentTarget.value)}
               />
             {:else if attachment.caption}
-              <p class="text-xs text-muted-foreground">{attachment.caption}</p>
+              <p class="break-words text-xs text-muted-foreground">{attachment.caption}</p>
             {/if}
-            <p class="text-xs text-muted-foreground">
+            <p class="break-words text-xs text-muted-foreground">
               {attachment.mediaType} · {(attachment.sizeBytes / 1024).toFixed(0)} KiB · {attachment.width}×{attachment.height}
             </p>
           </div>
