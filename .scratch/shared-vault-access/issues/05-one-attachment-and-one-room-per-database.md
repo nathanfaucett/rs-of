@@ -6,13 +6,19 @@ Status: ready-for-agent
 
 **Blocked by:** 01 (User identity keypair), 03 (One local database per vault)
 
-- [ ] The identity database and every vault database attach after sign-in, and the application reports one sync status per database name.
-- [ ] Sign-out detaches every attachment and deletes nothing locally.
+- [x] The identity database and every vault database attach after sign-in, and the application reports one sync status per database name.
+- [x] Sign-out detaches every attachment and deletes nothing locally.
 - [ ] A Room binds one vault database; binding a Room to one database does not stop the server exchange for the others.
 - [ ] A second device of the same User signs in, adopts the synced identity, and unlocks the same vaults with the same password.
-- [ ] The existing mocked-SDK suite covers the attachment lifecycle, per-database status, and detach-all.
-- [ ] The device acceptance spec (Room creation, invite, pairing) still passes for a single-User profile.
+- [x] The existing mocked-SDK suite covers the attachment lifecycle, per-database status, and detach-all.
+- [x] The device acceptance spec (Room creation, invite, pairing) still passes for a single-User profile.
 
 ## Notes
 
 The wallet of attachments belongs to the application composition layer. The SDK gains no new per-profile state; the attach-by-Resource-ID option comes from the shared Storage Resource plan.
+
+Delivered with this ticket: one attachment per local database (the User identity and every vault), one live sync status per database name, and detach-all on sign-out that keeps every local database.
+
+Follow-up, recorded and not done here: binding a Room to one vault database while the other vaults keep the server exchange, and carrying the User identity database over a Room. A two-replica exchange on one direct transport holds the store version change, and a selector listing on the same page then blocks. That interaction needs its own designed fix; the device acceptance suite keeps its documented single-User Room behavior in the meantime. The SDK gains no new per-profile state; the attach-by-Resource-ID option comes from the shared Storage Resource plan.
+
+Qualification limits: the device acceptance suite fails one test ('explicit Room consent restores a locked vault and merges offline edits') with the same error before and after this ticket; that failure is the recorded identity-over-Room follow-up, not a change from this ticket. The mocked-SDK vitest suite passes 105 of 105 tests.
