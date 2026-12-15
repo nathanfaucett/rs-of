@@ -60,6 +60,23 @@ test.beforeEach(async ({ page, context }) => {
   await expect(page.getByText("Local only", { exact: true }).first()).toBeVisible();
 });
 
+test("temporary grouping survives history navigation but resets on reload", async ({ page }) => {
+  await page.getByRole("button", { name: "New Log" }).click();
+  await page.getByRole("button", { name: /^Meals/ }).click();
+  const grouping = page.getByRole("combobox", { name: "History grouping" });
+  await grouping.selectOption("week");
+  await page.getByRole("link", { name: "Log Settings" }).click();
+  await page.getByRole("link", { name: "Back to History" }).click();
+  await expect(grouping).toHaveValue("week");
+  await expect(page.getByText("Temporary", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Restore default" }).click();
+  await expect(grouping).toHaveValue("day");
+  await grouping.selectOption("month");
+  await page.reload();
+  await expect(grouping).toHaveValue("day");
+  await expect(page.getByText("Temporary", { exact: true })).toHaveCount(0);
+});
+
 test("Meals keeps repeated and unscheduled Entries and a Summary across offline history views", async ({
   page,
   context,

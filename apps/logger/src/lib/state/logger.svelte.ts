@@ -32,6 +32,7 @@ class LoggerState {
   logs = $state<Log[]>([]);
   /** Entry totals per Log id, for the logs list. */
   logStats = $state<Map<string, LogStats>>(new Map());
+  groupingOverrides = $state<Record<string, Grouping | undefined>>({});
 
   private startup: Promise<LoggerStore> | undefined;
   private unsubscribe: (() => void) | undefined;
@@ -132,8 +133,7 @@ export { templates };
 /** Reactive per-Log view model: history read model, grouping, and operations. */
 export class LogController {
   history = $state<LogHistory | undefined>(undefined);
-  /** Temporary history grouping override; the saved Log configuration is untouched. */
-  groupingOverride = $state<Grouping | undefined>(undefined);
+
   error = $state<string | null>(null);
 
   private unsubscribe: (() => void) | undefined;
@@ -142,6 +142,15 @@ export class LogController {
 
   constructor(logId: string) {
     this.logId = logId;
+  }
+
+  get groupingOverride(): Grouping | undefined {
+    return loggerState.groupingOverrides[this.logId];
+  }
+
+  set groupingOverride(value: Grouping | undefined) {
+    if (value === undefined) delete loggerState.groupingOverrides[this.logId];
+    else loggerState.groupingOverrides[this.logId] = value;
   }
 
   private get store(): LoggerStore {

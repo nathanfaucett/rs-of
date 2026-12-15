@@ -24,8 +24,13 @@ test("mobile template list fits without scrolling", async ({ page, isMobile }) =
   const blank = dialog.getByRole("button", { name: /Start from blank/ });
   await expect(blank).toBeVisible();
   const dimensions = await blank.evaluate((button) => {
-    const body = button.parentElement;
-    if (!body) throw new Error("Template list has no container");
+    let body = button.parentElement;
+    while (body && !["auto", "scroll"].includes(getComputedStyle(body).overflowY)) {
+      body = body.parentElement;
+    }
+    if (!body?.closest('[role="dialog"]')) {
+      throw new Error("Template list has no scrollable dialog body");
+    }
     return { scrollHeight: body.scrollHeight, clientHeight: body.clientHeight };
   });
   expect(dimensions.scrollHeight, "Template list must fit without scrolling").toBeLessThanOrEqual(
@@ -110,12 +115,44 @@ test("image tile, Summary, and temporary grouping work offline", async ({ page, 
   const details = page.getByRole("dialog");
   await expect(details.getByText("Original lunch", { exact: true })).toBeVisible();
   await details.getByRole("button", { name: "Edit" }).click();
+  const savedRemove = page.getByRole("button", { name: "Remove image" });
+  const savedRow = page.getByRole("listitem").filter({ has: savedRemove });
+  await expect(savedRow.getByText("Lunch photo", { exact: true })).toBeVisible();
+  const savedRowBox = await savedRow.boundingBox();
+  const savedRemoveBox = await savedRemove.boundingBox();
+  if (!savedRowBox || !savedRemoveBox)
+    throw new Error("Saved attachment row or remove button has no bounds");
+  expect(savedRemoveBox.x).toBeGreaterThanOrEqual(savedRowBox.x);
+  expect(savedRemoveBox.y).toBeGreaterThanOrEqual(savedRowBox.y);
+  expect(savedRemoveBox.x + savedRemoveBox.width).toBeLessThanOrEqual(
+    savedRowBox.x + savedRowBox.width
+  );
+  expect(savedRemoveBox.y + savedRemoveBox.height).toBeLessThanOrEqual(
+    savedRowBox.y + savedRowBox.height
+  );
+  await savedRemove.click();
+  await expect(savedRow).toHaveCount(0);
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByText("Photo needs at least 1 image.")).toBeVisible();
+  const replacementChooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Add image" }).click();
+  await (await replacementChooser).setFiles(photo);
+  await page.getByLabel("Image caption").fill("Replacement photo");
   await page.getByLabel("Notes", { exact: true }).fill("Edited lunch");
   await page.getByRole("button", { name: "Save Changes" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(
     day.getByText("Edited lunch", { exact: true }).locator("xpath=self::p")
   ).toBeVisible();
+
+  await day.getByRole("button", { name: /Replacement photo/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
+  await expect(
+    page.getByRole("listitem").filter({ has: page.getByRole("button", { name: "Remove image" }) })
+  ).toContainText("Replacement photo");
+  await expect(page.getByText("Lunch photo", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
 
   await day.getByRole("button", { name: "Add Summary" }).click();
   const summary = page.getByRole("dialog", { name: "New Summary" });
@@ -146,7 +183,7 @@ test("image tile, Summary, and temporary grouping work offline", async ({ page, 
   const summaryConfirm = page.getByRole("dialog", { name: "Delete this summary?" });
   await summaryConfirm.getByRole("button", { name: "Delete summary" }).click();
   await expect(day.getByText("A better day")).toHaveCount(0);
-  await tile.click();
+  await day.getByRole("button", { name: /Replacement photo/ }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
   const entryConfirm = page.getByRole("dialog", { name: "Delete this entry?" });
   await expect(entryConfirm).toContainText("Deleting removes this entry and its images.");
