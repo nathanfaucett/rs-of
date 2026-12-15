@@ -54,6 +54,7 @@
         copy = deviceSettingsCopy,
         saveSettings,
         allowSync,
+        roomCode,
         startNewChain,
         notify,
     }: DeviceSettingsProps = $props();
@@ -75,6 +76,7 @@
     let copied = $state(false);
     let entering = $state(false);
     let newChain = $state(false);
+    let restartFrom: typeof mode;
     let link = $state("");
     let qr = $state("");
     let label = $state("");
@@ -252,11 +254,13 @@
         if (!pairReady || saving || starting || pairing) return;
         saving = true;
         try {
-            const words = await startNewChain();
-            phrase = words;
-            created = words;
+            const words = await startNewChain(restartFrom);
+            if (words) {
+                phrase = words;
+                created = words;
+                if (store) keepPhrase(store.settings.roomId, words);
+            }
             copied = false;
-            if (store) keepPhrase(store.settings.roomId, words);
             newChain = false;
         } catch (cause) {
             fail(
@@ -321,14 +325,14 @@
     async function claimRoom(local: PeerStore, roomId: string) {
         await saveSettings({ ...local.settings, roomId });
         keepPhrase(roomId, phrase);
-        await allowSync(roomId);
+        await allowSync(roomId, phrase);
     }
 
     async function allowDirect() {
         if (!pairReady || saving) return;
         saving = true;
         try {
-            await allowSync(settings.roomId);
+            await allowSync(settings.roomId, savedPhrase(settings.roomId));
         } catch (cause) {
             fail(
                 cause instanceof Error
@@ -342,7 +346,7 @@
 
     async function copyPhrase() {
         try {
-            await navigator.clipboard.writeText(phrase);
+            await navigator.clipboard.writeText(roomCode ?? phrase);
             copied = true;
         } catch {
             fail("Could not copy the code. Select it and copy it manually.");
@@ -432,7 +436,7 @@
                 copied = false;
                 await saveSettings({ ...local.settings, roomId: adopted });
                 keepPhrase(adopted, pending.phrase);
-                await allowSync(adopted);
+                await allowSync(adopted, pending.phrase);
             } catch (cause) {
                 fail(
                     cause instanceof Error
@@ -447,7 +451,7 @@
 
     async function start(invitation?: PairingInvitation) {
         const local = store;
-        if (!local || starting || pairing) return;
+        if (!local || starting || pairing || (mode && !consent)) return;
         if (!pairReady) {
             fail(copy.prerequisites);
             return;
@@ -462,7 +466,7 @@
         try {
             const options = {
                 signalingUrl: settings.signalingUrl,
-                phrase: invitation ? invitation.phrase : phrase,
+                phrase: invitation?.phrase ?? roomCode ?? phrase,
                 identity: local.identity,
                 approvals: local.approvals,
                 signal: controller.signal,
@@ -683,6 +687,34 @@
     </span>
 {/snippet}
 
+{#snippet codeCard()}
+    {#if roomCode || (settings.roomId && generated)}
+        <label class="grid gap-1 text-sm">
+            {copy.joinLabel}
+            <textarea
+                class={field}
+                readonly
+                value={roomCode ?? phrase}
+                rows="2"
+                spellcheck="false"></textarea>
+        </label>
+        <div class="flex flex-wrap gap-2">
+            <Button
+                variant="secondary"
+                type="button"
+                disabled={saving}
+                onclick={() => void copyPhrase()}
+            >
+                {copy.codeCopyButton}
+            </Button>
+        </div>
+        <p class="text-sm text-muted-foreground">
+            {copied ? copy.codeCopied : copy.codeKeepText}
+            {copy.codeWarning}
+        </p>
+    {/if}
+{/snippet}
+
 <section class="grid gap-4" aria-label="Devices">
     <h2 class="text-lg font-semibold">Devices</h2>
     <p class="text-sm text-muted-foreground">{copy.intro}</p>
@@ -754,7 +786,10 @@
                         variant="secondary"
                         type="button"
                         disabled={!pairReady || saving || starting || !!pairing}
-                        onclick={() => (newChain = true)}
+                        onclick={() => {
+                            restartFrom = mode;
+                            newChain = true;
+                        }}
                     >
                         {copy.newChainButton}
                     </Button>
@@ -767,31 +802,7 @@
                         onconfirm={() => void newSyncChain()}
                     />
                 </div>
-                {#if generated}
-                    <label class="grid gap-1 text-sm">
-                        {copy.joinLabel}
-                        <textarea
-                            class={field}
-                            readonly
-                            bind:value={phrase}
-                            rows="2"
-                            spellcheck="false"></textarea>
-                    </label>
-                    <div class="flex flex-wrap gap-2">
-                        <Button
-                            variant="secondary"
-                            type="button"
-                            disabled={saving}
-                            onclick={() => void copyPhrase()}
-                        >
-                            {copy.codeCopyButton}
-                        </Button>
-                    </div>
-                    <p class="text-sm text-muted-foreground">
-                        {copied ? copy.codeCopied : copy.codeKeepText}
-                        {copy.codeWarning}
-                    </p>
-                {/if}
+                {@render codeCard()}
             </div>
 
             <div class="grid gap-2 border-t border-border pt-4">
@@ -1049,6 +1060,7 @@
                 {/if}
             </div>
         {:else}
+            {@render codeCard()}
             <div class="grid gap-2 border-t border-border pt-4">
                 <h3 class="text-sm font-semibold">{copy.roomHeading}</h3>
                 <p class="text-sm text-muted-foreground">{copy.roomNewText}</p>
@@ -1116,5 +1128,7 @@
                 {/if}
             </div>
         {/if}
+    {:else}
+        {@render codeCard()}
     {/if}
 </section>

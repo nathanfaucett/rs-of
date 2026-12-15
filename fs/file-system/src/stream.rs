@@ -9,7 +9,7 @@ use bytes::Bytes;
 use futures_core::Stream;
 use futures_util::stream::unfold;
 
-use crate::{Error, content::ContentObject, managed_copy::ManagedCopy};
+use crate::{Error, file_system::is_retired, managed_copy::ManagedCopy};
 
 /// Asynchronous chunk reads of one Content Revision, driven by the content port.
 pub struct ReadStream {
@@ -23,7 +23,7 @@ type BoxStream = Pin<Box<dyn Stream<Item = Result<Bytes, Error>> + Send>>;
 type BoxStream = Pin<Box<dyn Stream<Item = Result<Bytes, Error>>>>;
 
 struct Chunks {
-    content: Arc<dyn ContentObject>,
+    path: String,
     owner: Arc<ManagedCopy>,
     file_id: uuid::Uuid,
     revision: uuid::Uuid,
@@ -34,7 +34,7 @@ struct Chunks {
 
 impl ReadStream {
     pub(crate) fn new(
-        content: Arc<dyn ContentObject>,
+        path: String,
         file_id: uuid::Uuid,
         revision: uuid::Uuid,
         chunk_size: usize,
@@ -44,7 +44,7 @@ impl ReadStream {
             return Err(Error::InvalidChunkSize);
         }
         let state = Chunks {
-            content,
+            path,
             owner,
             file_id,
             revision,
@@ -57,20 +57,28 @@ impl ReadStream {
                 if state.ended {
                     return None;
                 }
-                if let Err(error) = state.owner.check() {
-                    state.ended = true;
-                    return Some((Err(error), state));
+                let result = async {
+                    let access = state.owner.admit().await?;
+                    let storage = access.as_ref().ok_or(Error::PermissionDenied)?;
+                    let execution = state.owner.execution.lock().await;
+                    if is_retired(&storage.client, &state.path).await? {
+                        return Err(Error::NotFound);
+                    }
+                    let result = storage
+                        .content
+                        .read_range(
+                            state.file_id,
+                            state.revision,
+                            state.offset,
+                            u32::try_from(state.chunk_size).unwrap_or(u32::MAX),
+                        )
+                        .await;
+                    drop(execution);
+                    drop(access);
+                    result
                 }
-                match state
-                    .content
-                    .read_range(
-                        state.file_id,
-                        state.revision,
-                        state.offset,
-                        u32::try_from(state.chunk_size).unwrap_or(u32::MAX),
-                    )
-                    .await
-                {
+                .await;
+                match result {
                     Ok(chunk) if chunk.is_empty() => None,
                     Ok(chunk) => {
                         state.offset += chunk.len() as u64;

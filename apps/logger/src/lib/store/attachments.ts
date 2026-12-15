@@ -26,24 +26,19 @@ export interface ImportedImage {
   height: number;
 }
 
-let fileSystem: FileSystem | undefined;
+let fileSystem: Promise<FileSystem> | undefined;
 
-/** Open (once) the persistent offline-first File System for image content. */
-export async function openAttachmentsFileSystem(): Promise<FileSystem> {
-  if (!fileSystem) {
+/** Open the attachment store only when a caller needs image content. */
+export function openAttachmentsFileSystem(): Promise<FileSystem> {
+  fileSystem ??= (async () => {
     const { publicKey } = (await getBrowserPeerStore()).identity;
-    fileSystem = await FileSystem.open(attachmentsRoot, { peerId: publicKey });
-  }
-  try {
-    await fileSystem.createDir(attachmentsDir);
-  } catch {
-    // Already exists.
-  }
-  return fileSystem;
-}
-
-export function getAttachmentsFileSystem(): FileSystem {
-  if (!fileSystem) throw new Error("Attachment File System is not open.");
+    const fs = await FileSystem.open(attachmentsRoot, { peerId: publicKey });
+    await fs.createDir(attachmentsDir).catch(() => {}); // Already exists.
+    return fs;
+  })().catch((cause: unknown) => {
+    fileSystem = undefined;
+    throw cause;
+  });
   return fileSystem;
 }
 
@@ -119,13 +114,13 @@ export async function writeAttachmentContent(
   attachment: Attachment,
   bytes: Uint8Array
 ): Promise<void> {
-  const fs = getAttachmentsFileSystem();
+  const fs = await openAttachmentsFileSystem();
   await fs.write(attachment.path, bytes);
 }
 
 export async function readAttachmentContent(path: string): Promise<Uint8Array | undefined> {
   try {
-    return await getAttachmentsFileSystem().read(path);
+    return await (await openAttachmentsFileSystem()).read(path);
   } catch {
     return undefined; // content pending or unavailable; never a corrupt Entry
   }
@@ -133,7 +128,7 @@ export async function readAttachmentContent(path: string): Promise<Uint8Array | 
 
 export async function deleteAttachmentContent(path: string): Promise<void> {
   try {
-    await getAttachmentsFileSystem().delete(path);
+    await (await openAttachmentsFileSystem()).delete(path);
   } catch {
     // Already gone; deletion is idempotent.
   }
@@ -141,7 +136,7 @@ export async function deleteAttachmentContent(path: string): Promise<void> {
 
 export async function hasAttachmentContent(path: string): Promise<boolean> {
   try {
-    await getAttachmentsFileSystem().entry(path);
+    await (await openAttachmentsFileSystem()).entry(path);
     return true;
   } catch {
     return false;

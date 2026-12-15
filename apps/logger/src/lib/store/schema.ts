@@ -1,5 +1,5 @@
 import { Database, type HistoryRecord, type Row, type SqlValue } from "@ofsdk/sql";
-import { type Attachment, attachmentsDir, validateAttachment } from "$lib/domain/attachment";
+import { type Attachment, attachmentPath, validateAttachment } from "$lib/domain/attachment";
 import { type Entry, isValidOccurredAt } from "$lib/domain/entry";
 import { type Field, fieldKinds, validateFieldDefinition } from "$lib/domain/fields";
 import { groupings, type Log } from "$lib/domain/log";
@@ -66,6 +66,10 @@ CREATE TABLE IF NOT EXISTS attachments (
 );
 CREATE INDEX IF NOT EXISTS idx_attachments_log ON attachments(log_id);
 CREATE INDEX IF NOT EXISTS idx_attachments_entry ON attachments(entry_id);
+CREATE TABLE IF NOT EXISTS attachment_deletion_intents (
+  id TEXT PRIMARY KEY,
+  path TEXT NOT NULL
+);
 `;
 
 // No resolveBy: Logger rows are updated partially (e.g. only `archived`), and
@@ -99,8 +103,13 @@ export const loggerHistoryRecords: HistoryRecord[] = [
   {
     table: "attachments",
     identity: "id",
-    stable: ["log_id", "created_at"],
-    envelope: ["entry_id", "path", "media_type", "size_bytes", "width", "height", "caption"],
+    stable: ["log_id", "created_at", "path"],
+    envelope: ["entry_id", "media_type", "size_bytes", "width", "height", "caption"],
+  },
+  {
+    table: "attachment_deletion_intents",
+    identity: "id",
+    envelope: ["path"],
   },
 ];
 
@@ -214,6 +223,23 @@ export function decodeAttachment(row: Row): Attachment {
   };
 }
 
+export interface AttachmentDeletionIntent {
+  id: string;
+  path: string;
+}
+
+export function decodeAttachmentDeletionIntent(row: Row): AttachmentDeletionIntent {
+  const id = expectText(row, "id", "attachment_deletion_intents.id");
+  const path = expectText(row, "path", "attachment_deletion_intents.path");
+  if (
+    !/^[\w-]+$/.test(id) ||
+    !["image/webp", "image/png", "image/jpeg"].some((type) => path === attachmentPath(id, type))
+  ) {
+    throw new Error("Invalid Logger attachment deletion intent path.");
+  }
+  return { id, path };
+}
+
 function cellType(cell: SqlValue | undefined): string {
   return cell === undefined ? "missing" : cell.type;
 }
@@ -281,7 +307,10 @@ export async function validateLoggerDatabase(database: Database): Promise<void> 
     }
     const attachments = await check.execute("SELECT * FROM attachments", decodeAttachment);
     for (const attachment of attachments) {
-      if (!attachment.path.startsWith(`${attachmentsDir}/`))
+      if (
+        !/^[\w-]+$/.test(attachment.id) ||
+        attachment.path !== attachmentPath(attachment.id, attachment.mediaType)
+      )
         throw new Error("Invalid Logger attachment path.");
       const issues = validateAttachment(attachment);
       if (issues.length > 0) throw new Error(`Invalid Logger attachment: ${issues.join(" ")}`);
@@ -292,6 +321,10 @@ export async function validateLoggerDatabase(database: Database): Promise<void> 
         throw new Error("Invalid Logger attachment timestamp.");
       }
     }
+    await check.execute(
+      "SELECT * FROM attachment_deletion_intents",
+      decodeAttachmentDeletionIntent
+    );
   } finally {
     check.close();
   }

@@ -208,3 +208,30 @@ test("browser sync needs an explicit valid peer key", async ({ page }) => {
   for (const error of result.slice(0, 3)) expect(error).toContain("Ed25519 public key");
   expect(result[3]).toContain("local-only filesystem cannot synchronize");
 });
+
+test("retiring an absent immutable path survives browser reload", async ({ page }) => {
+  await page.goto("/packages/file-system/README.md");
+  await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const files = await FileSystem.openLocal("retired-attachment");
+    await files.retireFile("images/late");
+    await files.write("images/keep", Uint8Array.of(42));
+    files.close();
+  });
+  await page.reload();
+  const result = await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const files = await FileSystem.openLocal("retired-attachment");
+    try {
+      await files.retireFile("images/late");
+      const denied = await files.write("images/late", Uint8Array.of(1)).then(
+        () => false,
+        (error) => error.kind === "rejected"
+      );
+      return { denied, bytes: Array.from(await files.read("images/keep")) };
+    } finally {
+      files.close();
+    }
+  });
+  expect(result).toEqual({ denied: true, bytes: [42] });
+});

@@ -11,3 +11,7 @@ Implement the Attachment deletion contract in the parent recovery specification 
 - [ ] All Attachment deletion acceptance checks in the recovery specification pass.
 - [ ] Logger history tickets 03 and 05 can be verified without suppressing cleanup errors.
 - [ ] Focused tests and applicable browser and synchronization tests pass.
+
+## Comments
+
+Work in progress: SQL deletion intents and File System path retirement exist in the working tree, but automatic cleanup is deliberately blocked. Entry values are stored as one JSON value, so a concurrent image removal and unrelated field edit cannot yet merge safely. A per-field representation and real two-profile SQL and File System synchronization tests are needed before enabling retirement. The File System protocol change also requires a compatibility decision and full validation.

@@ -1,6 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::{
+    collections::BTreeMap,
     fmt::{self, Debug, Display},
     io,
     ops::Deref,
@@ -378,6 +379,16 @@ where
         self.access().await?.delete(path).await
     }
 
+    /// Permanently retires an immutable file path, even if it has not arrived yet.
+    /// The marker is durable and synchronizes with peers. This is not secure erasure.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid paths, directories, non-Full Residency, or storage failure.
+    pub async fn retire_file(&self, path: &str) -> Result<(), Error> {
+        self.access().await?.retire_file(path).await
+    }
+
     /// Renames a file or directory tree.
     ///
     /// # Errors
@@ -544,10 +555,8 @@ where
         offset: u64,
         length: u32,
     ) -> Result<Bytes, Error> {
-        let entry = {
-            let _execution = self.owner.execution.lock().await;
-            self.entry(path).await?
-        };
+        let _execution = self.owner.execution.lock().await;
+        let entry = self.entry(path).await?;
         if entry.meta.revision != revision {
             return Err(Error::StaleRevision);
         }
@@ -566,7 +575,7 @@ where
             return Err(Error::IsDirectory);
         }
         ReadStream::new(
-            Arc::clone(self.content_store()),
+            entry.path,
             entry.meta.file_id,
             entry.meta.revision,
             chunk_size,
@@ -577,7 +586,7 @@ where
     pub async fn create_file(&self, path: &str) -> Result<Entry<PeerId>, Error> {
         let _execution = self.owner.execution.lock().await;
         file(path)?;
-        self.require_full(path)?;
+        self.require_available_path(path).await?;
         self.ensure_parent_directories(path).await?;
         if self.get(path).await?.is_some() {
             return Err(Error::AlreadyExists);
@@ -599,7 +608,7 @@ where
     pub async fn write(&self, path: &str, content: &[u8]) -> Result<Entry<PeerId>, Error> {
         let _execution = self.owner.execution.lock().await;
         file(path)?;
-        self.require_full(path)?;
+        self.require_available_path(path).await?;
         self.ensure_parent_directories(path).await?;
         let mut meta = match self.get(path).await? {
             Some(meta) if meta.kind == FileKind::Directory => return Err(Error::IsDirectory),
@@ -731,7 +740,7 @@ where
     pub async fn create_dir(&self, path: &str) -> Result<Entry<PeerId>, Error> {
         let _execution = self.owner.execution.lock().await;
         file(path)?;
-        self.require_full(path)?;
+        self.require_available_path(path).await?;
         self.ensure_parent_directories(path).await?;
         match self.get(path).await? {
             Some(meta) if meta.kind == FileKind::Directory => Ok(Entry {
@@ -788,19 +797,60 @@ where
         scan_page(self.list(path).await?, cursor, limit)
     }
 
+    async fn retire_file(&self, path: &str) -> Result<(), Error> {
+        let _execution = self.owner.execution.lock().await;
+        file(path)?;
+        self.require_full(path)?;
+        if is_retired(self.metadata(), path).await? {
+            return Ok(());
+        }
+        if self
+            .get(path)
+            .await?
+            .is_some_and(|meta| meta.kind == FileKind::Directory)
+        {
+            return Err(Error::IsDirectory);
+        }
+        if !self
+            .metadata()
+            .scan_prefix(&format!("{path}/"))
+            .await
+            .map_err(metadata_error)?
+            .is_empty()
+        {
+            return Err(Error::DirectoryNotEmpty);
+        }
+        self.metadata()
+            .set(&retirement_key(path), RETIREMENT_MARKER, None)
+            .await
+            .map_err(metadata_error)?;
+        let _ = self.changes.send(());
+        Ok(())
+    }
+
+    async fn require_available_path(&self, path: &str) -> Result<(), Error> {
+        self.require_full(path)?;
+        if is_retired(self.metadata(), path).await? {
+            return Err(Error::PermissionDenied);
+        }
+        Ok(())
+    }
+
     pub async fn delete(&self, path: &str) -> Result<(), Error> {
         let _execution = self.owner.execution.lock().await;
         self.require_full(path)?;
         let entry = self.entry(path).await?;
-        if entry.meta.kind == FileKind::Directory
-            && !self
+        if entry.meta.kind == FileKind::Directory {
+            for (child, _) in self
                 .metadata()
                 .scan_prefix(&format!("{path}/"))
                 .await
                 .map_err(metadata_error)?
-                .is_empty()
-        {
-            return Err(Error::DirectoryNotEmpty);
+            {
+                if !is_retired(self.metadata(), &child).await? {
+                    return Err(Error::DirectoryNotEmpty);
+                }
+            }
         }
         self.metadata().delete(path).await.map_err(metadata_error)?;
         let _ = self.changes.send(());
@@ -816,7 +866,7 @@ where
         file(from)?;
         file(to)?;
         self.require_full(from)?;
-        self.require_full(to)?;
+        self.require_available_path(to).await?;
         let entry = self.entry(from).await?;
         if self.get(to).await?.is_some() {
             return Err(Error::AlreadyExists);
@@ -836,7 +886,7 @@ where
         }
         for (source, destination, _) in &moves {
             self.require_full(source)?;
-            self.require_full(destination)?;
+            self.require_available_path(destination).await?;
             if destination != to && self.get(destination).await?.is_some() {
                 return Err(Error::AlreadyExists);
             }
@@ -961,6 +1011,9 @@ where
                 parent.push('/');
             }
             parent.push_str(component);
+            if is_retired(self.metadata(), &parent).await? {
+                return Err(Error::NotDirectory);
+            }
             match self.get(&parent).await? {
                 Some(meta) if meta.kind == FileKind::Directory => {}
                 Some(_) => return Err(Error::NotDirectory),
@@ -1152,20 +1205,18 @@ where
     }
 
     pub(crate) async fn get(&self, path: &str) -> Result<Option<FileMeta<PeerId>>, Error> {
-        self.metadata()
-            .get(path)
-            .await
-            .map_err(metadata_error)?
+        let value = self.metadata().get(path).await.map_err(metadata_error)?;
+        if is_retired(self.metadata(), path).await? {
+            return Ok(None);
+        }
+        value
             .map(|value| parse_metadata(path, value, self.valid_provider))
             .transpose()
     }
 
     async fn scan_metadata(&self) -> Result<ScannedMetadata<PeerId>, Error> {
-        Ok(self
-            .metadata()
-            .scan_all()
-            .await
-            .map_err(metadata_error)?
+        Ok(visible_metadata(self.metadata())
+            .await?
             .into_iter()
             .map(|(path, value)| {
                 let meta = parse_metadata(&path, value, self.valid_provider);
@@ -1184,6 +1235,56 @@ where
         let _ = self.changes.send(());
         Ok(())
     }
+}
+
+// A separate key gives retirement precedence without dropping late file history.
+pub const RETIREMENT_PREFIX: &str = "/retired/";
+pub const RETIREMENT_MARKER: Value = Value::Bool(true);
+
+fn retirement_key(path: &str) -> String {
+    format!("{RETIREMENT_PREFIX}{path}")
+}
+
+/// Checks the permanent marker for a path.
+///
+/// # Errors
+///
+/// Returns an error if the marker cannot be read or is invalid.
+pub async fn is_retired(client: &Client, path: &str) -> Result<bool, Error> {
+    match client
+        .get(&retirement_key(path))
+        .await
+        .map_err(metadata_error)?
+    {
+        None => Ok(false),
+        Some(Value::Bool(true)) => Ok(true),
+        Some(_) => Err(metadata_error(format_args!(
+            "{path}: invalid retirement marker"
+        ))),
+    }
+}
+
+/// Returns one metadata snapshot without retired paths or internal markers.
+///
+/// # Errors
+///
+/// Returns an error if metadata cannot be scanned.
+pub async fn visible_metadata(client: &Client) -> Result<Vec<(String, Value)>, Error> {
+    let mut entries: BTreeMap<_, _> = client
+        .scan_all()
+        .await
+        .map_err(metadata_error)?
+        .into_iter()
+        .collect();
+    let retired: Vec<_> = entries
+        .keys()
+        .filter_map(|key| key.strip_prefix(RETIREMENT_PREFIX).map(str::to_owned))
+        .collect();
+    for path in retired {
+        entries.remove(&retirement_key(&path));
+        entries.remove(&path);
+    }
+    Ok(entries.into_iter().collect())
 }
 
 fn within(scope: &str, path: &str) -> bool {

@@ -12,6 +12,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use futures_util::StreamExt;
 use ofdb_kv::{Database, SyncConfig, SyncRole, Value};
 use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
 use tokio::{
@@ -889,5 +890,164 @@ async fn conflicting_content_binding_cannot_alias_retained_bytes() {
     assert!(matches!(clean.entry("valid").await, Err(Error::NotFound)));
     drop(clean);
     drop((source, target));
+    fs::remove_dir_all(root).expect("remove fixture");
+}
+
+#[tokio::test]
+async fn retired_absent_path_stays_hidden_after_late_replica_delivery() {
+    let root = env::temp_dir().join(format!("offs-retired-path-{}", Uuid::now_v7()));
+    let target_root = root.join("target");
+    let target = FileSystem::open(&target_root, CLEAN.to_owned())
+        .await
+        .expect("target");
+    target
+        .set_residency("", Residency::Full)
+        .await
+        .expect("full");
+    assert!(matches!(target.delete(PATH).await, Err(Error::NotFound)));
+    target.retire_file(PATH).await.expect("retire absent path");
+    drop(target);
+
+    let target = FileSystem::open(&target_root, CLEAN.to_owned())
+        .await
+        .expect("reopen target");
+    target
+        .set_residency("", Residency::Full)
+        .await
+        .expect("full after reopen");
+    let source = FileSystem::open(root.join("source"), SOURCE.to_owned())
+        .await
+        .expect("source");
+    source
+        .set_residency("", Residency::Full)
+        .await
+        .expect("full source");
+    source.write(PATH, b"late image").await.expect("late write");
+    source
+        .write("images/keep", b"keep")
+        .await
+        .expect("unrelated write");
+    let mut stream = source
+        .stream(PATH, 4)
+        .await
+        .expect("open late image stream");
+    assert_eq!(
+        stream
+            .next()
+            .await
+            .expect("first chunk")
+            .expect("read chunk"),
+        &b"late"[..]
+    );
+    for _ in 0..2 {
+        exchange_bounded(&source, &target, allow_all())
+            .await
+            .expect("exchange retirement and late metadata");
+    }
+    assert!(matches!(stream.next().await, Some(Err(Error::NotFound))));
+    assert!(matches!(
+        target.retire_file("images").await,
+        Err(Error::IsDirectory)
+    ));
+    for replica in [&source, &target] {
+        assert!(matches!(replica.read(PATH).await, Err(Error::NotFound)));
+        let entries = replica.list("images").await.expect("list images");
+        assert_eq!(
+            entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+            ["images/keep"]
+        );
+        replica
+            .retire_file(PATH)
+            .await
+            .expect("retirement is idempotent");
+        assert!(matches!(
+            replica.write(PATH, b"reuse").await,
+            Err(Error::PermissionDenied)
+        ));
+        assert!(matches!(
+            replica.create_dir(PATH).await,
+            Err(Error::PermissionDenied)
+        ));
+        assert!(matches!(
+            replica.rename("images/keep", PATH).await,
+            Err(Error::PermissionDenied)
+        ));
+    }
+    assert_eq!(
+        source.read("images/keep").await.expect("keep bytes"),
+        b"keep"
+    );
+    source.delete("images/keep").await.expect("ordinary delete");
+    source
+        .write("images/keep", b"recreated")
+        .await
+        .expect("ordinary reuse");
+    source
+        .delete("images/keep")
+        .await
+        .expect("remove remaining live file");
+    source
+        .delete("images")
+        .await
+        .expect("retired child does not block directory deletion");
+    drop((source, target));
+    fs::remove_dir_all(root).expect("remove fixture");
+}
+
+#[tokio::test]
+async fn rejects_retirement_history_with_hidden_invalid_operations() {
+    let root = env::temp_dir().join(format!("offs-invalid-retirement-{}", Uuid::now_v7()));
+    let source_root = root.join("source");
+    let source = FileSystem::open(&source_root, SOURCE.to_owned())
+        .await
+        .expect("source");
+    let delta = FileSystem::open(root.join("delta"), CLEAN.to_owned())
+        .await
+        .expect("delta target");
+    let snapshot = FileSystem::open(root.join("snapshot"), CLEAN.to_owned())
+        .await
+        .expect("snapshot target");
+    source
+        .set_residency("", Residency::Full)
+        .await
+        .expect("full");
+    source.retire_file(PATH).await.expect("valid marker");
+    exchange_bounded(&source, &delta, allow_all())
+        .await
+        .expect("initial marker");
+    drop(source);
+
+    let db = Database::open_with_table(source_root.join("metadata.redb"), "metadata")
+        .expect("fixture database");
+    let client = db.client();
+    let key = format!("/retired/{PATH}");
+    client
+        .set(&key, Value::Bool(false), Some(i64::MAX))
+        .await
+        .expect("invalid temporary value and expiry");
+    client
+        .set(&key, Value::Bool(true), None)
+        .await
+        .expect("restore reconciled value");
+    drop((client, db));
+
+    let source = FileSystem::open(&source_root, SOURCE.to_owned())
+        .await
+        .expect("reopen source");
+    for target in [&delta, &snapshot] {
+        let err = exchange_bounded(&source, target, allow_all())
+            .await
+            .expect_err("reject hidden invalid history");
+        assert!(matches!(err, Error::InvalidSyncFrame(reason) if reason.contains("retirement")));
+    }
+    snapshot
+        .set_residency("", Residency::Full)
+        .await
+        .expect("full snapshot target");
+    snapshot
+        .write(PATH, b"marker did not commit")
+        .await
+        .expect("rejected snapshot leaves path available");
+    drop((source, delta, snapshot));
     fs::remove_dir_all(root).expect("remove fixture");
 }

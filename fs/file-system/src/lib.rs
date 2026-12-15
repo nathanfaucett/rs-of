@@ -20,6 +20,7 @@ mod operation;
 mod path;
 mod residency;
 pub mod resource;
+mod retirement_history;
 #[cfg(not(target_arch = "wasm32"))]
 mod staged_content;
 mod stream;

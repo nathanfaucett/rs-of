@@ -31,6 +31,10 @@ console.log(new TextDecoder().decode(content));
 fileSystem.close();
 ```
 
+Use `retireFile` only for an immutable file path that must never be reused. It
+records a [permanent marker](../../fs/README.md#catalog-reconciliation-and-path-deletion)
+even if the file has not arrived. Use ordinary `delete` for reusable paths.
+
 ## Browser peer synchronization
 
 Use `FileSystem.open(root, { peerId })` with a stable, distinct Ed25519 public
@@ -54,8 +58,8 @@ local root, peer, and connection scopes. A `PeerConnection` satisfies
 The app owns connection lifetime. Close the connection after the pull, on failure,
 or if the content is already local and the pull needs no file session. Use a new
 connection for another pull. The file session permits reads of one selected path;
-it does not permit remote writes. Ordered metadata protocol v3 uses checked KV
-history v3 with bounded batches. Reconnect compares inventories and sends only
+it does not permit remote writes. Ordered metadata protocol v4 uses checked KV
+history v4 with bounded batches. Reconnect compares inventories and sends only
 missing history. It rejects older metadata protocols. File sessions and local metadata use the
 [Content Revision digest format](../../fs/file-system/README.md#content-integrity).
 A fetch with mismatched bytes fails before local publication. Metadata completion does not qualify Full Residency or

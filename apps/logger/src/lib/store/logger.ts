@@ -5,12 +5,11 @@
  * Attachment metadata; the offline-first File System owns immutable image
  * bytes. A store operation coordinates both facades without a cross-Resource
  * transaction: image bytes are written before SQL publishes a reference, SQL
- * references are removed before File System content, and failed writes clean
- * up the unreferenced side.
+ * removals retain deletion intents for the File System owner.
  */
 
-import { type Client, Database, type Row, type SqlValue } from "@ofsdk/sql";
-import { type Attachment, validateAttachment } from "$lib/domain/attachment";
+import { type Client, Database, type Row, type SqlValue, type Transaction } from "@ofsdk/sql";
+import { type Attachment, attachmentPath, validateAttachment } from "$lib/domain/attachment";
 import {
   type Entry,
   type EntryValues,
@@ -22,15 +21,11 @@ import { type Field, validateFieldDefinition } from "$lib/domain/fields";
 import { newId } from "$lib/domain/ids";
 import { type Log, validateLog } from "$lib/domain/log";
 
+import { type NewAttachment, readAttachmentContent, writeAttachmentContent } from "./attachments";
 import {
-  deleteAttachmentContent,
-  type NewAttachment,
-  openAttachmentsFileSystem,
-  readAttachmentContent,
-  writeAttachmentContent,
-} from "./attachments";
-import {
+  type AttachmentDeletionIntent,
   decodeAttachment,
+  decodeAttachmentDeletionIntent,
   decodeEntry,
   decodeField,
   decodeLog,
@@ -92,12 +87,11 @@ export class LoggerStore {
     this.client = client;
   }
 
-  /** Open the persistent `logger` SQL Database and the attachments File System. */
+  /** Open the persistent `logger` SQL Database. */
   static async open(): Promise<LoggerStore> {
     const database = await Database.open(LOGGER_DATABASE_NAME);
     try {
       await database.withSchemaTransaction(LOGGER_SCHEMA, async () => {});
-      await openAttachmentsFileSystem();
       return new LoggerStore(database, database.client());
     } catch (error) {
       database.close();
@@ -213,19 +207,16 @@ export class LoggerStore {
     return stats;
   }
 
-  /**
-   * Delete a Log and everything it owns: Entries, Summaries, Field definitions,
-   * Attachment rows, and the image bytes those rows reference. SQL references
-   * are removed before File System content, as with Entry deletion.
-   */
+  /** Delete a Log and retain intents for its image content. */
   async deleteLog(logId: string): Promise<void> {
-    const attachments = await this.client.execute(
-      "SELECT * FROM attachments WHERE log_id = ?",
-      decodeAttachment,
-      [text(logId)]
-    );
     const tx = await this.client.transaction();
     try {
+      const attachments = await tx.execute(
+        "SELECT * FROM attachments WHERE log_id = ?",
+        decodeAttachment,
+        [text(logId)]
+      );
+      for (const attachment of attachments) await retainAttachmentDeletion(tx, attachment);
       await tx.executeRaw("DELETE FROM attachments WHERE log_id = ?", [text(logId)]);
       await tx.executeRaw("DELETE FROM entries WHERE log_id = ?", [text(logId)]);
       await tx.executeRaw("DELETE FROM summaries WHERE log_id = ?", [text(logId)]);
@@ -237,9 +228,6 @@ export class LoggerStore {
       throw error;
     } finally {
       tx.close();
-    }
-    for (const attachment of attachments) {
-      await deleteAttachmentContent(attachment.path);
     }
   }
 
@@ -374,6 +362,23 @@ export class LoggerStore {
     );
   }
 
+  /** Retained evidence, not authorization to delete a path. */
+  async listAttachmentDeletionIntents(): Promise<AttachmentDeletionIntent[]> {
+    return this.client.execute(
+      "SELECT * FROM attachment_deletion_intents",
+      decodeAttachmentDeletionIntent
+    );
+  }
+
+  /** Retirement is blocked until late SQL references can be resolved safely. */
+  async retryAttachmentDeletions(): Promise<void> {
+    if ((await this.listAttachmentDeletionIntents()).length > 0) {
+      throw new Error(
+        "Image cleanup is pending: safe reconciliation with offline Devices is not supported."
+      );
+    }
+  }
+
   async getAttachment(attachmentId: string): Promise<Attachment | undefined> {
     const rows = await this.client.execute(
       "SELECT * FROM attachments WHERE id = ?",
@@ -417,8 +422,8 @@ export class LoggerStore {
 
   /**
    * Validate a draft, write new image bytes to the File System, then publish
-   * Attachment metadata and the Entry through one SQL transaction. If SQL
-   * fails, the unreferenced File System writes are removed.
+   * Attachment metadata and the Entry through one SQL transaction. Failed
+   * writes remain because another replica may publish the same path.
    */
   private async persistEntry(
     existing: Entry | null,
@@ -450,89 +455,107 @@ export class LoggerStore {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
-    const existingAttachments = existing ? await this.listAttachmentsForEntry(existing.id) : [];
-    const existingIds = new Map(
-      existingAttachments.map((attachment) => [attachment.id, attachment])
-    );
-    const newById = new Map(draft.newAttachments.map((item) => [item.attachment.id, item]));
-
-    for (const id of referencedIds) {
-      if (!newById.has(id) && !existingIds.has(id)) {
-        throw new Error(`Entry references unknown attachment "${id}".`);
-      }
-    }
+    const newIds = new Set(draft.newAttachments.map(({ attachment }) => attachment.id));
+    if (newIds.size !== draft.newAttachments.length) throw new Error("Duplicate new attachment.");
     for (const item of draft.newAttachments) {
       const attachmentIssues = validateAttachment(item.attachment);
       if (attachmentIssues.length > 0) throw new Error(attachmentIssues.join(" "));
+      const { id, path, mediaType } = item.attachment;
+      if (!/^[\w-]+$/.test(id) || path !== attachmentPath(id, mediaType)) {
+        throw new Error("Invalid Logger attachment path.");
+      }
       if (!referencedIds.has(item.attachment.id)) {
         throw new Error(`Attachment "${item.attachment.id}" is not referenced by any image field.`);
       }
     }
-    const removed = existingAttachments.filter((attachment) => !referencedIds.has(attachment.id));
-
-    // File System first: immutable bytes exist before SQL publishes a reference.
-    for (const item of draft.newAttachments) {
-      await writeAttachmentContent(item.attachment, item.bytes);
-    }
+    const tx = await this.client.transaction();
     try {
-      const tx = await this.client.transaction();
-      try {
-        for (const item of draft.newAttachments) {
-          await insertAttachment(tx, { ...item.attachment, entryId: entry.id });
+      if (existing) {
+        const current = await tx.execute("SELECT * FROM entries WHERE id = ?", decodeEntry, [
+          text(entry.id),
+        ]);
+        if (current.length === 0) throw new Error(`Unknown Entry "${entry.id}".`);
+      }
+      const existingAttachments = existing
+        ? await tx.execute("SELECT * FROM attachments WHERE entry_id = ?", decodeAttachment, [
+            text(entry.id),
+          ])
+        : [];
+      const existingIds = new Set(existingAttachments.map(({ id }) => id));
+      for (const id of referencedIds) {
+        if (!newIds.has(id) && !existingIds.has(id)) {
+          throw new Error(`Entry references unknown attachment "${id}".`);
         }
-        if (existing) {
-          await tx.executeRaw(
-            "UPDATE entries SET occurred_at = ?, values = ?, updated_at = ? WHERE id = ?",
-            [
-              text(entry.occurredAt),
-              text(JSON.stringify(entry.values)),
-              text(entry.updatedAt),
-              text(entry.id),
-            ]
-          );
-          for (const attachment of removed) {
-            await tx.executeRaw("DELETE FROM attachments WHERE id = ?", [text(attachment.id)]);
-          }
-        } else {
-          await tx.executeRaw(
-            "INSERT INTO entries (id, log_id, occurred_at, values, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            [
-              text(entry.id),
-              text(entry.logId),
-              text(entry.occurredAt),
-              text(JSON.stringify(entry.values)),
-              text(entry.createdAt),
-              text(entry.updatedAt),
-            ]
-          );
+      }
+      for (const { attachment, bytes } of draft.newAttachments) {
+        const params = [text(attachment.id)];
+        const live = await tx.execute(
+          "SELECT id FROM attachments WHERE id = ?",
+          (row) => row,
+          params
+        );
+        const intents = await tx.execute(
+          "SELECT id FROM attachment_deletion_intents WHERE id = ?",
+          (row) => row,
+          params
+        );
+        if (live.length || intents.length) throw new Error("Attachment identity cannot be reused.");
+        await insertAttachment(tx, { ...attachment, entryId: entry.id });
+        await writeAttachmentContent(attachment, bytes);
+      }
+      if (existing) {
+        await tx.executeRaw(
+          "UPDATE entries SET occurred_at = ?, values = ?, updated_at = ? WHERE id = ?",
+          [
+            text(entry.occurredAt),
+            text(JSON.stringify(entry.values)),
+            text(entry.updatedAt),
+            text(entry.id),
+          ]
+        );
+        for (const attachment of existingAttachments) {
+          if (referencedIds.has(attachment.id)) continue;
+          await retainAttachmentDeletion(tx, attachment);
+          await tx.executeRaw("DELETE FROM attachments WHERE id = ?", [text(attachment.id)]);
         }
-        await tx.commit();
-      } catch (error) {
-        await tx.rollback().catch(() => {});
-        throw error;
-      } finally {
-        tx.close();
+      } else {
+        await tx.executeRaw(
+          "INSERT INTO entries (id, log_id, occurred_at, values, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+          [
+            text(entry.id),
+            text(entry.logId),
+            text(entry.occurredAt),
+            text(JSON.stringify(entry.values)),
+            text(entry.createdAt),
+            text(entry.updatedAt),
+          ]
+        );
       }
     } catch (error) {
-      for (const item of draft.newAttachments) {
-        await deleteAttachmentContent(item.attachment.path);
-      }
+      await tx.rollback().catch(() => {});
+      tx.close();
+
       throw error;
     }
-    // SQL references are gone before File System content is removed.
-    for (const attachment of removed) {
-      await deleteAttachmentContent(attachment.path);
+    // A rejected commit can be durable; never remove new bytes on that path.
+    try {
+      await tx.commit();
+    } finally {
+      tx.close();
     }
     return entry;
   }
 
-  /** Delete an Entry: SQL references first, then File System content, best effort. */
+  /** Delete an Entry and retain intents for its image content. */
   async deleteEntry(entryId: string): Promise<void> {
-    const existing = await this.getEntry(entryId);
-    if (!existing) return;
-    const attachments = await this.listAttachmentsForEntry(entryId);
     const tx = await this.client.transaction();
     try {
+      const attachments = await tx.execute(
+        "SELECT * FROM attachments WHERE entry_id = ?",
+        decodeAttachment,
+        [text(entryId)]
+      );
+      for (const attachment of attachments) await retainAttachmentDeletion(tx, attachment);
       await tx.executeRaw("DELETE FROM attachments WHERE entry_id = ?", [text(entryId)]);
       await tx.executeRaw("DELETE FROM entries WHERE id = ?", [text(entryId)]);
       await tx.commit();
@@ -541,9 +564,6 @@ export class LoggerStore {
       throw error;
     } finally {
       tx.close();
-    }
-    for (const attachment of attachments) {
-      await deleteAttachmentContent(attachment.path);
     }
   }
 
@@ -687,6 +707,13 @@ async function upsertField(
       text(field.createdAt),
       text(field.updatedAt),
     ]
+  );
+}
+
+async function retainAttachmentDeletion(tx: Transaction, attachment: Attachment): Promise<void> {
+  await tx.executeRaw(
+    "INSERT INTO attachment_deletion_intents (id, path) VALUES (?, ?) ON CONFLICT (id) DO NOTHING",
+    [text(attachment.id), text(attachment.path)]
   );
 }
 

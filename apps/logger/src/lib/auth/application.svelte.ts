@@ -4,11 +4,11 @@ import {
   createRoomPhrase,
   type DirectSyncScope,
   type DirectSyncSession,
-  deriveRoomId,
   fileSystemPeer,
   getBrowserPeerStore,
   NodeSetupRequiredError,
   type PeerConnection,
+  type PeerStoreSettings,
   startDirectSyncSession,
   watchFileSystemSync,
 } from "@ofsdk/sdk";
@@ -17,43 +17,30 @@ import { env } from "$env/dynamic/public";
 import {
   claimLoggerSyncMode,
   type LoggerSyncMode,
+  loggerRoomLock,
   readLoggerSyncMode,
-  releaseLoggerSyncMode,
+  restartLoggerSyncMode,
+  saveDeviceSettings,
 } from "$lib/devices/sync-binding";
 import { loggerState } from "$lib/state/logger.svelte";
-import { getAttachmentsFileSystem } from "$lib/store/attachments";
-import { type LoggerStore, loggerHistoryRecords, validateLoggerDatabase } from "$lib/store/logger";
+import { openAttachmentsFileSystem } from "$lib/store/attachments";
+import { loggerHistoryRecords, validateLoggerDatabase } from "$lib/store/logger";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
-type FileSystemWatcher = ReturnType<typeof watchFileSystemSync>;
-type PeerStore = Awaited<ReturnType<typeof getBrowserPeerStore>>;
 type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
-type Connection = {
-  generation: number;
-  store?: LoggerStore;
-  attachment?: Attachment;
-  images?: ReturnType<ApplicationSdk["attachFileSystem"]>;
-  unwatchImages?: () => void;
-  attaching?: Promise<void>;
-};
-type Direct = {
-  session: DirectSyncSession;
-  store: PeerStore;
-  scope: DirectSyncScope;
-  url: string;
-  images: { watcher: FileSystemWatcher; stop: AbortController };
-  unwatchStore: () => void;
-};
-
-let direct = $state.raw<Direct | undefined>(undefined);
-let deviceStartup: Promise<PeerStore> | undefined;
+let direct = $state.raw<DirectSyncSession | undefined>(undefined);
+let roomEvents: BroadcastChannel | undefined;
+let roomRun: AbortController | undefined;
+let activeRoom: Promise<void> | undefined;
+let roomNeedsRepair = $state(false);
 let mode = $state.raw<LoggerSyncMode | undefined>(undefined);
 let directStatus = $state<Status>("idle");
 let directImageStatus = $state<Status>("idle");
 let owner: "idle" | "syncing" | "synced" | "error" = "idle";
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
-let connection: Connection | undefined;
+let cloudGeneration: number | undefined;
+let cloudDatabase: string | undefined;
 let authenticated = $state(false);
 let status = $state<Status>("idle");
 let imageStatus = $state<Status>("idle");
@@ -83,7 +70,7 @@ function getSdk() {
     redirectUri,
     name: "Logger",
     onSyncStatus(next) {
-      if (connection?.store?.databaseName !== next.databaseName) return;
+      if (cloudDatabase !== next.databaseName) return;
       status = next.status;
       if (next.status === "error") console.warn("Logger record sync failed", next.error.message);
     },
@@ -91,26 +78,10 @@ function getSdk() {
     .then((sdk) => {
       sdk.subscribe((session) => {
         authenticated = session.status === "authenticated";
-        if (authenticated && connection?.generation === session.generation) return;
-        const previous = connection;
-        connection = undefined;
-        status = "idle";
-        imageStatus = "idle";
-        if (previous) {
-          previous.unwatchImages?.();
-          // Detach synchronization only. Local Logs, Entries, Attachment
-          // metadata, and File System content are never deleted on sign-out.
-          void previous.attaching
-            ?.then(() => Promise.all([previous.attachment?.detach(), previous.images?.detach()]))
-            .catch((cause: unknown) => {
-              console.error("Could not detach Logger synchronization", cause);
-            });
-        }
-        if (authenticated && mode?.kind !== "direct") {
-          const next: Connection = { generation: session.generation };
-          connection = next;
-          next.attaching = attach(sdk, next);
-        }
+        const next = authenticated ? session.generation : undefined;
+        if (cloudGeneration === next) return;
+        cloudGeneration = next;
+        if (!mode) retryRoom();
       });
       return sdk;
     })
@@ -121,80 +92,146 @@ function getSdk() {
   return sdkPromise;
 }
 
-async function attach(sdk: ApplicationSdk, current: Connection) {
+function untilStopped(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) =>
+    signal.addEventListener("abort", () => resolve(), { once: true })
+  );
+}
+
+async function runStorage(signal: AbortSignal) {
+  if (!authenticated || !sdkPromise) return;
+  const sdk = await sdkPromise;
+  let records: Attachment | undefined;
+  let images: ReturnType<ApplicationSdk["attachFileSystem"]> | undefined;
+  let unwatchImages: (() => void) | undefined;
   status = "connecting";
-  let store: LoggerStore;
   try {
-    await loadSyncMode();
-    if (connection !== current || mode?.kind === "direct") return;
-    store = await loggerState.start();
-    if (connection !== current || mode?.kind === "direct") return;
-    current.store = store;
-    current.attachment = sdk.attachSqlDatabase({
+    const store = await loggerState.start();
+    signal.throwIfAborted();
+    cloudDatabase = store.databaseName;
+    records = sdk.attachSqlDatabase({
       database: store.database,
       records: loggerHistoryRecords,
       validate: validateLoggerDatabase,
     });
+    try {
+      imageStatus = "connecting";
+      const fileSystem = await openAttachmentsFileSystem();
+      signal.throwIfAborted();
+      images = sdk.attachFileSystem({
+        fileSystem,
+        onStatus(next) {
+          if (!signal.aborted) imageStatus = next.status;
+        },
+        onSync() {
+          if (!signal.aborted) imageRevision++;
+        },
+      });
+      unwatchImages = store.onChange(images.sync);
+    } catch {
+      imageStatus = "error";
+    }
+    await untilStopped(signal);
   } catch {
-    if (connection === current) status = "error";
-    current.store = undefined;
-    return;
-  }
-  try {
-    imageStatus = "connecting";
-    const images = sdk.attachFileSystem({
-      fileSystem: getAttachmentsFileSystem(),
-      onStatus(next) {
-        if (connection === current) imageStatus = next.status;
-      },
-      onSync() {
-        if (connection === current) imageRevision++;
-      },
-    });
-    current.images = images;
-    current.unwatchImages = store.onChange(images.sync);
-  } catch {
-    if (connection === current) imageStatus = "error";
+    if (!signal.aborted) status = "error";
+  } finally {
+    cloudDatabase = undefined;
+    unwatchImages?.();
+    await Promise.allSettled([records?.detach(), images?.detach()]);
+    if (signal.aborted) {
+      status = "idle";
+      imageStatus = "idle";
+    }
   }
 }
 
-/** One peer store per origin, shared by this coordinator and the Settings UI. */
-function deviceRuntime() {
-  deviceStartup ??= getBrowserPeerStore()
-    .then((store) => {
-      store.watchSettings(() => void syncDirectSettings());
-      return store;
-    })
-    .catch((cause: unknown) => {
-      deviceStartup = undefined;
-      throw cause;
-    });
-  return deviceStartup;
+function roomChannel() {
+  if (!roomEvents) {
+    roomEvents = new BroadcastChannel(loggerRoomLock);
+    roomEvents.onmessage = () => retryRoom();
+  }
+  return roomEvents;
 }
 
 async function loadSyncMode() {
-  mode = await readLoggerSyncMode();
-  if (mode?.kind === "direct") await deviceRuntime();
-  await syncDirectSettings();
-  return mode;
+  const bound = await readLoggerSyncMode();
+  if (!roomRun) {
+    mode = bound;
+    retryRoom();
+  }
+  return bound;
 }
 
-/** Runs the direct sessions only for the Room this Logger installation is bound to. */
-async function syncDirectSettings() {
-  const bound = mode?.kind === "direct" ? mode : undefined;
-  if (!bound) {
-    stopDirect();
-    return;
+function retryRoom() {
+  roomRun?.abort();
+  const run = new AbortController();
+  roomRun = run;
+  roomChannel();
+  void (async () => {
+    await navigator.locks.request(
+      loggerRoomLock,
+      { mode: "shared", signal: run.signal },
+      async () => {
+        await (activeRoom ?? Promise.resolve());
+        run.signal.throwIfAborted();
+        const task = runRoom(run.signal).catch(() => {
+          if (!run.signal.aborted) roomNeedsRepair = true;
+        });
+        activeRoom = task;
+        return task.finally(() => {
+          activeRoom = undefined;
+        });
+      }
+    );
+  })().catch(() => {
+    if (!run.signal.aborted) roomNeedsRepair = true;
+  });
+}
+
+async function changeRoomSettings<T>(change: () => Promise<T>): Promise<T> {
+  const channel = roomChannel();
+  const wake = () => {
+    retryRoom();
+    channel.postMessage("refresh");
+  };
+  try {
+    // Queue the writer first. Paused tabs reacquire behind it and read the durable binding.
+    const writer = navigator.locks.request(
+      loggerRoomLock,
+      { signal: AbortSignal.timeout(15_000) },
+      change
+    );
+    wake();
+    return await writer;
+  } catch (cause) {
+    wake();
+    if (cause instanceof DOMException && cause.name === "TimeoutError") {
+      throw new Error(
+        "Logger sync is still active in another tab. Close other Logger tabs and retry."
+      );
+    }
+    throw cause;
   }
+}
+
+async function runRoom(signal: AbortSignal) {
+  const bound = await readLoggerSyncMode();
+  signal.throwIfAborted();
+  mode = bound;
+  roomNeedsRepair = false;
+  if (!bound) return runStorage(signal);
+  const store = await getBrowserPeerStore();
+  const settings = await store.reloadSettings();
+  if (settings.roomId !== bound.roomId) {
+    await store.saveSettings({ ...settings, roomId: bound.roomId });
+  }
+  if (!settings.signalingUrl) return;
   const records = await loggerState.start();
-  const store = await deviceRuntime();
-  const { roomId, signalingUrl } = store.settings;
-  if (roomId !== bound.roomId || !signalingUrl) {
-    stopDirect();
-    return;
-  }
-  if (direct?.session && direct.scope.store === roomId && direct.url === signalingUrl) return;
-  stopDirect();
+  const fileSystem = await openAttachmentsFileSystem();
+  signal.throwIfAborted();
+  const roomId = bound.roomId;
+  const running = new Set<Promise<void>>();
   const scope: DirectSyncScope = {
     protocol: "of/logger/records",
     kind: "sql",
@@ -203,65 +240,64 @@ async function syncDirectSettings() {
   };
   const imagesStop = new AbortController();
   const session = startDirectSyncSession({
-    signalingUrl,
+    signalingUrl: settings.signalingUrl,
     roomId,
     identity: store.identity,
     approvals: store.approvals,
     scope,
-    onTransport: (transport, peer) => syncDirectLogger(transport, peer, scope),
+    onTransport(transport, peer) {
+      if (signal.aborted) {
+        transport.close();
+        return;
+      }
+      const task = syncDirectLogger(transport, peer, scope);
+      running.add(task);
+      return task.finally(() => running.delete(task));
+    },
     onStatus: () => publishDirectStatus(),
   });
-  const images = watchFileSystemSync(
-    getAttachmentsFileSystem(),
-    fileSystemPeer({
-      room: () => session.room,
-      identity: store.identity,
-      approvals: store.approvals,
-    }),
-    {
-      store: roomId,
-      signal: imagesStop.signal,
-      onStatus: (next) => {
-        directImageStatus = next.status === "error" ? "error" : next.status;
-        // A finished round can deliver pending content, so let readers look again.
-        if (next.status === "synced") imageRevision += 1;
-      },
-    }
-  );
-  direct = {
-    session,
-    store,
-    scope,
-    url: signalingUrl,
-    images: { watcher: images, stop: imagesStop },
+  let images: ReturnType<typeof watchFileSystemSync> | undefined;
+  let unwatchStore: (() => void) | undefined;
+  try {
+    images = watchFileSystemSync(
+      fileSystem,
+      fileSystemPeer({
+        room: () => session.room,
+        identity: store.identity,
+        approvals: store.approvals,
+      }),
+      {
+        store: roomId,
+        signal: imagesStop.signal,
+        onStatus: (next) => {
+          directImageStatus = next.status === "error" ? "error" : next.status;
+          // A finished round can deliver pending content, so let readers look again.
+          if (next.status === "synced") imageRevision += 1;
+        },
+      }
+    );
+    direct = session;
     // New records reference new content paths, so wake the content exchange too.
-    unwatchStore: records.onChange(() => images.sync()),
-  };
-  publishDirectStatus();
-}
-
-function stopDirect() {
-  const current = direct;
-  current?.session.stop();
-  if (current) {
-    current.unwatchStore();
-    current.images.stop.abort();
-    void current.images.watcher.close().catch(() => {});
+    unwatchStore = records.onChange(images.sync);
+    publishDirectStatus();
+    await untilStopped(signal);
+  } finally {
+    // Close transports first, then keep the shared lock until every exchange has settled.
+    session.stop();
+    unwatchStore?.();
+    imagesStop.abort();
+    await Promise.allSettled([images?.close(), ...running]);
+    direct = undefined;
+    owner = "idle";
+    directImageStatus = "idle";
+    publishDirectStatus();
   }
-  direct = undefined;
-  owner = "idle";
-  directImageStatus = "idle";
-  publishDirectStatus();
 }
 
 /** Reports the last exchange outcome; the session keeps one attempt per approved Peer. */
 function publishDirectStatus() {
   const current = direct;
-  directStatus = !current
-    ? "idle"
-    : current.session.status.state === "joining"
-      ? "connecting"
-      : owner;
+  directStatus = !current ? "idle" : current.status.state === "joining" ? "connecting" : owner;
 }
 
 /** Hands one admitted transport to the validated SQL history workflow. */
@@ -300,8 +336,7 @@ function showAuthError(cause: unknown, fallback: string) {
 
 function restore() {
   startup ??= (async () => {
-    await loadSyncMode();
-    if (mode?.kind === "direct") return;
+    if (await loadSyncMode()) return;
     const sdk = await getSdk();
     try {
       await sdk.restore();
@@ -348,13 +383,20 @@ export const application = {
     return directStatus;
   },
   get directSession() {
-    return direct?.session;
+    return direct;
   },
   get directImageStatus() {
     return directImageStatus;
   },
   allowDirect,
   startNewChain,
+  retryRoom,
+  get roomNeedsRepair() {
+    return roomNeedsRepair;
+  },
+  saveSettings(settings: PeerStoreSettings) {
+    return changeRoomSettings(() => saveDeviceSettings(settings));
+  },
   restore,
   async signin() {
     await restore();
@@ -368,8 +410,7 @@ export const application = {
     }
   },
   async handleSigninCallback(url: URL) {
-    await loadSyncMode();
-    if (mode?.kind === "direct") throw new Error("This browser profile uses direct sync.");
+    if (await loadSyncMode()) throw new Error("This browser profile uses direct sync.");
     await (await getSdk()).handleSigninCallback(url);
     startup = Promise.resolve();
   },
@@ -390,50 +431,18 @@ export const application = {
   },
 };
 
-/** Stops Storage exchange for this profile's data when that data binds to a direct Room. */
-async function detachStorage() {
-  const previous = connection;
-  connection = undefined;
-  status = "idle";
-  imageStatus = "idle";
-  if (!previous) return;
-  previous.unwatchImages?.();
-  try {
-    await previous.attaching;
-    await Promise.all([previous.attachment?.detach(), previous.images?.detach()]);
-  } catch {
-    console.error("Could not detach Logger server synchronization", previous);
-  }
-}
-
-/**
- * Leaves the bound Room and starts a new sync chain. The durable Room claim is released
- * first, so this installation data binds to the new Room instead of the old one.
- */
-async function startNewChain(): Promise<string> {
-  await deviceRuntime();
-  await detachStorage();
-  await releaseLoggerSyncMode();
-  const store = await deviceRuntime();
+/** A committed restart succeeds even if derived settings need repair. */
+async function startNewChain(expected: LoggerSyncMode | undefined): Promise<undefined> {
+  if (!expected) throw new Error("Bind Logger to this Room first.");
   const phrase = createRoomPhrase();
-  const roomId = await deriveRoomId(phrase);
-  await store.saveSettings({ ...store.settings, roomId });
-  mode = await claimLoggerSyncMode({ kind: "direct", roomId });
-  if (mode.kind !== "direct" || mode.roomId !== roomId) {
-    throw new Error("This Logger installation already uses another sync scope.");
-  }
-  await syncDirectSettings();
-  return phrase;
+  await changeRoomSettings(async () => {
+    mode = await restartLoggerSyncMode(expected, phrase);
+  });
+  return undefined;
 }
 
-async function allowDirect(roomId: string) {
-  await deviceRuntime();
-  // A Room replaces Storage exchange for this profile's data; direct sync is never disabled.
-  await detachStorage();
-  await loggerState.start();
-  mode = await claimLoggerSyncMode({ kind: "direct", roomId });
-  if (mode.kind !== "direct" || mode.roomId !== roomId) {
-    throw new Error("This Logger installation already uses another sync scope.");
-  }
-  await syncDirectSettings();
+async function allowDirect(roomId: string, code: string) {
+  await changeRoomSettings(async () => {
+    mode = await claimLoggerSyncMode(roomId, code);
+  });
 }

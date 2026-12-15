@@ -278,12 +278,18 @@ export function watchFileSystemSync(
     if (document.visibilityState === "visible") wake();
   }
 
-  const unwatchPeers = peer.watch?.(() => wake());
-  for (const event of events) globalThis.addEventListener?.(event, wake);
-  document?.addEventListener("visibilitychange", visible);
-  signal.addEventListener("abort", stop, { once: true });
-  if (signal.aborted) stop();
-  else wake();
+  let unwatchPeers: (() => void) | undefined;
+  try {
+    unwatchPeers = peer.watch?.(() => wake());
+    for (const event of events) globalThis.addEventListener?.(event, wake);
+    document?.addEventListener("visibilitychange", visible);
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+    else wake();
+  } catch (cause) {
+    stop();
+    throw cause;
+  }
 
   function stop() {
     if (closed) return;

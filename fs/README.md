@@ -17,6 +17,8 @@ Catalog snapshot import keeps one entry per Resource ID. A rename increments the
 
 `FileSystem::delete` deletes a regular file or an empty directory and records the usual synchronized path tombstone. A non-empty directory returns `DirectoryNotEmpty` without changing its subtree. Delete descendants explicitly before deleting their directories. FUSE maps this error to `ENOTEMPTY`.
 
+`FileSystem::retire_file` permanently retires an immutable file path on a Full Replica, even if its metadata and bytes have not arrived. The synchronized marker takes precedence over later file revisions. A retired path is not listed, read, served, or available for reuse. Do not use this operation for paths that can change type, move, or hold descendants. This does not revoke copies at peers that have not received the marker. Unreferenced local bytes are reclaimed on a fresh open, not securely erased. The receiver checks the creation operations in each incoming marker snapshot or delta, not just the reconciled value. It rejects expiry, deletion, and edits even if they would lose reconciliation. An admitted content read finishes its storage read before retirement commits. Bytes already read can still be in flight; new reads fail. Devices must use metadata protocol v4 to exchange markers. Existing File Entry encodings are unchanged; there is no migration or older-protocol fallback. Do not open a Replica that has retirement markers with an older binary.
+
 ## Crates
 
 | Crate              | Purpose                                           |

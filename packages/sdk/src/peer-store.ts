@@ -190,12 +190,23 @@ export class BrowserPeerStore {
     await removed;
   }
 
+  async reloadSettings(): Promise<PeerStoreSettings> {
+    const store = this.#db.transaction(objectStore).objectStore(objectStore);
+    const next = parseSettings(await read(store, "settings"));
+    this.#publishSettings(next);
+    return next;
+  }
+
   async saveSettings(settings: PeerStoreSettings): Promise<void> {
     const next = checkSettings(settings);
     const tx = this.#db.transaction(objectStore, "readwrite");
     const done = committed(tx);
     tx.objectStore(objectStore).put(next, "settings");
     await done;
+    this.#publishSettings(next);
+  }
+
+  #publishSettings(next: PeerStoreSettings): void {
     this.#settings = next;
     for (const listener of this.#watchers) listener(next);
   }

@@ -1,15 +1,26 @@
-import { getBrowserPeerStore, type PeerStoreSettings } from "@ofsdk/sdk";
+import {
+  deriveRoomId,
+  getBrowserPeerStore,
+  normalizeRoomPhrase,
+  type PeerStoreSettings,
+} from "@ofsdk/sdk";
 
 /**
  * One durable sync scope for this Logger installation. Direct device sync runs only in the
  * bound Room, and server sync runs only while no Room is bound to the installation. A
  * Logger installation that already uses signed-in Storage can bind to a Room; the Room
- * claim is durable and never changes after that.
+ * claim is durable until an explicit restart.
  */
-export type LoggerSyncMode = Readonly<{ kind: "direct"; roomId: string }>;
+export type LoggerSyncMode = Readonly<{
+  kind: "direct";
+  roomId: string;
+  phrase?: string;
+  revision?: string;
+}>;
 
 const databaseName = "logger-devices";
 const objectStore = "local";
+export const loggerRoomLock = "logger-room";
 const rebinding = "Direct device sync is already bound to another Room.";
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -32,7 +43,7 @@ function read<T>(store: IDBObjectStore, key: string): Promise<T | undefined> {
 function committed(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error("Logger sync binding transaction aborted."));
   });
 }
 
@@ -46,7 +57,24 @@ function parseMode(value: unknown): LoggerSyncMode | undefined {
       typeof value.roomId === "string" &&
       /^[0-9a-f]{64}$/.test(value.roomId)
     ) {
-      return { kind: "direct", roomId: value.roomId };
+      if (!("phrase" in value) && !("revision" in value)) {
+        return { kind: "direct", roomId: value.roomId };
+      }
+      if (
+        "phrase" in value &&
+        typeof value.phrase === "string" &&
+        "revision" in value &&
+        typeof value.revision === "string" &&
+        value.revision.length > 0
+      ) {
+        return {
+          kind: "direct",
+          roomId: value.roomId,
+          phrase: value.phrase,
+          revision: value.revision,
+        };
+      }
+      throw new Error("Could not read Logger sync mode.");
     }
     if (value.kind === "storage") return undefined;
     throw new Error("Could not read Logger sync mode.");
@@ -56,15 +84,31 @@ function parseMode(value: unknown): LoggerSyncMode | undefined {
 
 export async function readLoggerSyncMode(): Promise<LoggerSyncMode | undefined> {
   const db = await openDatabase();
-  return parseMode(
-    await read(db.transaction(objectStore).objectStore(objectStore), "loggerSyncMode")
-  );
+  try {
+    return parseMode(
+      await read(db.transaction(objectStore).objectStore(objectStore), "loggerSyncMode")
+    );
+  } finally {
+    db.close();
+  }
 }
 
-export async function claimLoggerSyncMode(mode: LoggerSyncMode): Promise<LoggerSyncMode> {
+async function roomBinding(code: string) {
+  const phrase = normalizeRoomPhrase(code);
+  return Object.freeze({
+    kind: "direct" as const,
+    roomId: await deriveRoomId(phrase),
+    phrase,
+    revision: crypto.randomUUID(),
+  });
+}
+
+export async function claimLoggerSyncMode(roomId: string, code: string): Promise<LoggerSyncMode> {
+  const mode = await roomBinding(code);
+  if (mode.roomId !== roomId) throw new Error("The sync code does not match the selected Room.");
+  const settings = await (await getBrowserPeerStore()).reloadSettings();
   const db = await openDatabase();
-  const { settings } = await getBrowserPeerStore();
-  const tx = db.transaction(objectStore, "readwrite");
+  const tx = db.transaction(objectStore, "readwrite", { durability: "strict" });
   const done = committed(tx);
   const store = tx.objectStore(objectStore);
   const saved = store.get("loggerSyncMode");
@@ -86,21 +130,53 @@ export async function claimLoggerSyncMode(mode: LoggerSyncMode): Promise<LoggerS
     selected = mode;
     store.put(mode, "loggerSyncMode");
   };
-  await done;
-  if (!selected) throw new Error(failure);
-  return Object.freeze(selected);
+  try {
+    await done;
+    if (!selected || selected.roomId !== mode.roomId) throw new Error(failure);
+    return Object.freeze(selected);
+  } finally {
+    db.close();
+  }
 }
 
-/**
- * Releases the bound Room. Only an explicit new sync chain calls this, because the
- * next Room binds to this installation data and the old approved devices no longer do.
- */
-export async function releaseLoggerSyncMode(): Promise<void> {
+/** Atomically replaces the expected binding and retains the new Room code. */
+export async function restartLoggerSyncMode(
+  expected: LoggerSyncMode,
+  code: string
+): Promise<LoggerSyncMode> {
+  const next = await roomBinding(code);
   const db = await openDatabase();
-  const tx = db.transaction(objectStore, "readwrite");
-  const done = committed(tx);
-  tx.objectStore(objectStore).delete("loggerSyncMode");
-  await done;
+  try {
+    const tx = db.transaction(objectStore, "readwrite", { durability: "strict" });
+    const done = committed(tx);
+    const store = tx.objectStore(objectStore);
+    const saved = store.get("loggerSyncMode");
+    let matched = false;
+    let invalid = false;
+    saved.onsuccess = () => {
+      let current: LoggerSyncMode | undefined;
+      try {
+        current = parseMode(saved.result);
+      } catch {
+        invalid = true;
+        return;
+      }
+      if (
+        current?.roomId !== expected.roomId ||
+        current.phrase !== expected.phrase ||
+        current.revision !== expected.revision
+      )
+        return;
+      matched = true;
+      store.put(next, "loggerSyncMode");
+    };
+    await done;
+    if (invalid) throw new Error("Could not read Logger sync mode.");
+    if (!matched) throw new Error("Logger Room binding changed. Reload and try again.");
+    return next;
+  } finally {
+    db.close();
+  }
 }
 
 /** Saves device settings. A Room that direct Logger sync already uses cannot change. */

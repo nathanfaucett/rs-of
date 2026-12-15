@@ -420,6 +420,66 @@ test.beforeAll(async ({ browser }) => {
   }
 });
 
+test("a Room claim closes another tab's in-flight Storage exchange", async ({ page }) => {
+  await createDiaryLogAndEntry(page, `before-room-${randomUUID()}`);
+  await signInFromLogger(page, adminName, adminPassword);
+  await page.getByRole("button", { name: "Save signaling URL" }).click();
+  await expect(page.getByText("Signaling URL saved")).toBeVisible();
+  // Leave a selected Room unbound so the final click only claims it, without saving settings first.
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      const request = put.call(this, value, key);
+      if (key === "loggerSyncMode") {
+        IDBObjectStore.prototype.put = put;
+        this.transaction.abort();
+      }
+      return request;
+    };
+  });
+  await page.getByRole("button", { name: "Create a new room" }).click();
+  const allow = page.getByRole("button", { name: "Allow direct sync" });
+  await expect(allow).toBeEnabled();
+
+  const other = await page.context().newPage();
+  try {
+    const sessions: { received: boolean; closed: boolean }[] = [];
+    await other.routeWebSocket(/\/storage\/sync\/ws/, (client) => {
+      const exchange = { received: false, closed: false };
+      sessions.push(exchange);
+      const server = client.connectToServer();
+      // Leave a real Storage response pending so the connection cannot finish by itself.
+      server.onMessage(() => {
+        exchange.received = true;
+      });
+      client.onClose(() => {
+        exchange.closed = true;
+        server.close();
+      });
+    });
+    await other.goto(new URL("/settings", loggerOrigin).href);
+    await expect(other.getByRole("button", { name: "Sign Out", exact: true })).toBeVisible();
+    await expect
+      .poll(() => sessions.some(({ received, closed }) => received && !closed), {
+        timeout: 60_000,
+      })
+      .toBe(true);
+    await allow.click();
+    await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible();
+    await expect(other.getByText("Direct sync is bound to this Room.")).toBeVisible();
+    await expect.poll(() => sessions.every(({ closed }) => closed)).toBe(true);
+    const count = sessions.length;
+    await other.bringToFront();
+    await other.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(
+      other.getByRole("status", { name: "Cloud backup: Local only" }).first()
+    ).toBeVisible();
+    expect(sessions).toHaveLength(count);
+  } finally {
+    await other.close();
+  }
+});
+
 test("Logger synchronizes, restores, and merges log history with a real Node", async ({
   browser,
   page,

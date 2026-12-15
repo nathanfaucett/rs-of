@@ -44,6 +44,7 @@ tokio = { version = "1.52", default-features = false, features = [
 ] }
 
 # Serialization
+automerge = { version = "0.12", default-features = false }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 serde = { version = "1.0", default-features = false, features = [
     "derive",

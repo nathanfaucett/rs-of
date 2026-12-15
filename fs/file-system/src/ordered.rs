@@ -22,8 +22,11 @@ use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 use crate::{
     Entry, Error, FileFuture, FileHandle, FileHandleId, FileMeta, FileOperation, FileResponse,
     FileServiceError, FileSessionService, FileSystem, OpenRequest, OperationControl,
-    RemoteOperation, ScanPage, SessionRequest, file_system::parse_metadata,
-    managed_copy::ManagedCopy, path::file,
+    RemoteOperation, ScanPage, SessionRequest,
+    file_system::{RETIREMENT_MARKER, RETIREMENT_PREFIX, parse_metadata},
+    managed_copy::ManagedCopy,
+    path::file,
+    retirement_history::validate_retirement_history,
 };
 
 // Leave room for the response fields within the ordered transport's frame limit.
@@ -196,10 +199,11 @@ const fn check_frame_size(frame: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-pub const FILESYSTEM_SYNC_PROTOCOL_VERSION: u8 = 3;
+pub const FILESYSTEM_SYNC_PROTOCOL_VERSION: u8 = 4;
 pub const MAX_FILESYSTEM_SYNC_FRAME_SIZE: usize = 1024 * 1024;
 
 struct MetadataFrames<'a, PeerId, F> {
+    config: SyncConfig,
     owner: &'a ManagedCopy,
     peer: PeerId,
     frames: F,
@@ -239,6 +243,7 @@ where
         match frame.first() {
             Some(&FILESYSTEM_SYNC_PROTOCOL_VERSION) => {
                 frame.remove(0);
+                validate_retirement_history(&frame, self.config)?;
                 Ok(frame)
             }
             Some(&version) => Err(Error::UnsupportedSyncProtocolVersion(version)),
@@ -272,6 +277,7 @@ where
         .saturating_sub(1);
     let access = fs.owner.wait(control.wait(fs.access())).await???;
     let mut transport = MetadataFrames {
+        config,
         owner: &fs.owner,
         peer: peer.clone(),
         frames: frames.clone(),
@@ -297,6 +303,13 @@ where
                 }
             }
             for (path, candidate) in candidates {
+                if let Some(retired) = path.strip_prefix(RETIREMENT_PREFIX) {
+                    file(retired).map_err(|error| format!("{path}: {error}"))?;
+                    if candidate != Some(RETIREMENT_MARKER) {
+                        return Err(format!("{path}: retirement marker must be permanent"));
+                    }
+                    continue;
+                }
                 file(&path).map_err(|error| format!("{path}: {error}"))?;
                 let Some(value) = candidate else { continue };
                 let meta = parse_metadata(&path, value, valid_provider)

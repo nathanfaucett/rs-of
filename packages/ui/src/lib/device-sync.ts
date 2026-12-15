@@ -140,9 +140,11 @@ export interface DeviceSettingsProps {
   unifiedOrigin?: string;
   copy?: DeviceSettingsCopy;
   saveSettings(settings: PeerStoreSettings): Promise<void>;
-  allowSync(roomId: string): Promise<void>;
-  /** Leaves the bound Room and starts a new sync chain, and returns its 12-word code. */
-  startNewChain(): Promise<string>;
+  allowSync(roomId: string, code: string): Promise<void>;
+  /** Durable code, when the application retains it with the binding. */
+  roomCode?: string;
+  /** Starts a new sync chain from the binding shown at confirmation. */
+  startNewChain(expected: DeviceSyncMode | undefined): Promise<string | undefined>;
   /** Reports a temporary message through the app's top-level popup system. */
   notify: (message: string, tone: NotificationTone) => void;
 }

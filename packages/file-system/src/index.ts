@@ -183,6 +183,11 @@ export class FileSystem {
     await this.run((handle) => handle.delete(path));
   }
 
+  /** Permanently retire an immutable file path, even if it has not arrived. */
+  async retireFile(path: string): Promise<void> {
+    await this.run((handle) => handle.retireFile(path));
+  }
+
   async rename(from: string, to: string): Promise<void> {
     await this.run((handle) => handle.rename(from, to));
   }

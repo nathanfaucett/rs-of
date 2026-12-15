@@ -13,7 +13,7 @@ use std::{
 
 use bytes::Bytes;
 use ofdb_platform::BoxFuture;
-use tokio::{task::yield_now, time::timeout};
+use tokio::{sync::Notify, task::yield_now, time::timeout};
 use uuid::Uuid;
 
 use crate::{
@@ -27,6 +27,7 @@ use crate::{
 struct RecordedContent {
     inner: Arc<dyn ContentObject>,
     reads: Arc<Mutex<Vec<(u64, u32)>>>,
+    pause: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
 impl ContentStore for RecordedContent {
@@ -50,7 +51,15 @@ impl ContentStore for RecordedContent {
         length: u32,
     ) -> BoxFuture<'_, Result<Bytes, Error>> {
         self.reads.lock().expect("read log").push((offset, length));
-        self.inner.read_range(file_id, revision, offset, length)
+        Box::pin(async move {
+            if let Some((started, resume)) = &self.pause {
+                started.notify_one();
+                resume.notified().await;
+            }
+            self.inner
+                .read_range(file_id, revision, offset, length)
+                .await
+        })
     }
 
     fn stage(
@@ -495,6 +504,7 @@ async fn revision_bound_session_reads_do_not_read_the_file_prefix() {
     storage.content = Arc::new(RecordedContent {
         inner: Arc::clone(&storage.content),
         reads: Arc::clone(&reads),
+        pause: None,
     });
     drop(slot);
 
@@ -1164,4 +1174,70 @@ mod pure_filesystem_api_tests {
 
         fs::remove_dir_all(&root).expect("cleanup");
     }
+}
+
+#[tokio::test]
+async fn retirement_waits_for_admitted_rpc_read_and_denies_next_read() {
+    let root = root();
+    let fs = FileSystem::open(&root, 1_u8).await.expect("filesystem");
+    fs.set_residency("", Residency::Full).await.expect("full");
+    fs.write("file", b"original").await.expect("write");
+    let started = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let mut slot = fs.owner.try_storage().expect("idle storage");
+    let storage = slot.as_mut().expect("open storage");
+    storage.content = Arc::new(RecordedContent {
+        inner: Arc::clone(&storage.content),
+        reads: Arc::default(),
+        pause: Some((Arc::clone(&started), Arc::clone(&resume))),
+    });
+    drop(slot);
+    let network = MemoryNetwork::new(32);
+    let transport = network.transport(2);
+    let mut server = fs.file_sessions(network.transport(1), allow_all());
+    let mut handle = transport
+        .open(
+            1,
+            OpenRequest {
+                path: "file".into(),
+                revision: None,
+            },
+        )
+        .await
+        .expect("queue open");
+    server.pump().await.expect("serve open");
+    let retirement = {
+        let mut read = handle.read(0, 8);
+        assert!(
+            read.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        let mut pump = Box::pin(server.pump());
+        tokio::select! {
+            () = started.notified() => {},
+            result = &mut pump => panic!("read finished before release: {result:?}"),
+        }
+        let mut retire = Box::pin(fs.retire_file("file"));
+        assert!(
+            timeout(Duration::from_millis(100), &mut retire)
+                .await
+                .is_err(),
+            "retirement committed before the pending storage read"
+        );
+        resume.notify_one();
+        pump.await.expect("serve admitted read");
+        assert_eq!(read.await.expect("admitted bytes"), &b"original"[..]);
+        retire.await
+    };
+    retirement.expect("retirement commits after storage read");
+    assert!(matches!(
+        drive(handle.read(0, 8), &mut server).await,
+        Err(crate::MemoryTransportError::Service(
+            crate::FileServiceError::NotFound
+        ))
+    ));
+    drop(server);
+    drop(fs);
+    fs::remove_dir_all(root).expect("cleanup");
 }

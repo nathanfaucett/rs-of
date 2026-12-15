@@ -11,7 +11,7 @@
 	direct={application.directStatus}
 	cloud={application.syncStatus}
 	directActive={direct}
-	cloudActive={application.isAuthenticated}
+	cloudActive={!direct && application.isAuthenticated}
 	files={direct ? application.directImageStatus : application.imageSyncStatus}
 	filesActive={direct || application.isAuthenticated}
 />

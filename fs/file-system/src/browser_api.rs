@@ -369,6 +369,12 @@ impl FileSystemHandle {
         file_system.delete(&path).await.map_err(error_value)
     }
 
+    #[wasm_bindgen(js_name = retireFile)]
+    pub async fn retire_file(&self, path: String) -> Result<(), JsValue> {
+        let file_system = self.borrowed()?;
+        file_system.retire_file(&path).await.map_err(error_value)
+    }
+
     pub async fn rename(&self, from: String, to: String) -> Result<(), JsValue> {
         let file_system = self.borrowed()?;
         file_system.rename(&from, &to).await.map_err(error_value)

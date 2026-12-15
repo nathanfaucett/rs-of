@@ -5,7 +5,7 @@ use ofdb_kv::{Client, Value};
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 use uuid::Uuid;
 
-use crate::Error;
+use crate::{Error, file_system::visible_metadata};
 
 #[derive(serde::Deserialize)]
 struct ContentReference {
@@ -14,10 +14,7 @@ struct ContentReference {
 }
 
 pub async fn current_revisions(client: &Client) -> Result<BTreeSet<(Uuid, Uuid)>, Error> {
-    let entries = client
-        .scan_all()
-        .await
-        .map_err(|error| Error::Metadata(error.to_string()))?;
+    let entries = visible_metadata(client).await?;
     // Keep recognizable references even if other File Entry fields cannot be decoded.
     Ok(entries
         .into_iter()
