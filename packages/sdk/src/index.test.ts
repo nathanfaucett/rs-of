@@ -1306,6 +1306,99 @@ it("blocks restore after failed cleanup and allows sign-out to be retried after 
   }
 });
 
+it.each(["explicit ID", "creation key", "token failure"] as const)(
+  "attaches named SQL by %s and reports sanitized failures",
+  async (mode) => {
+    const resourceId = "12345678-1234-1234-1234-123456789abc";
+    const details = "private server details";
+    const lookup = vi.fn(() => new Response(null, { status: 404 }));
+    const catalog = vi.fn(() => Response.json({ id: resourceId, name: "vault" }));
+    const sent = vi.fn<(frame: Uint8Array) => void>();
+    class DeniedSocket extends EventTarget {
+      constructor() {
+        super();
+        queueMicrotask(() => this.dispatchEvent(new Event("open")));
+      }
+      send(frame: Uint8Array) {
+        sent(frame);
+        if (sent.mock.calls.length === 2) {
+          // Storage sync protocol v1: Abort(Unauthorized).
+          const data = Uint8Array.from(Buffer.from("0100020000000400fbd7b525", "hex")).buffer;
+          queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data })));
+        }
+      }
+      close() {}
+    }
+    vi.stubGlobal("WebSocket", DeniedSocket);
+    const onSyncStatus = vi.fn();
+    const sdk = new ApplicationSdk({
+      ...options(),
+      onSyncStatus,
+      async fetch(input, init) {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/databases/by-creation-key")) {
+          expect(url.searchParams.get("creation_key")).toBe("vault");
+          return lookup();
+        }
+        if (url.pathname.endsWith("/databases/ensure")) {
+          expect(JSON.parse(String(init?.body))).toEqual({ creationKey: "vault", name: "vault" });
+          return catalog();
+        }
+        if (new URLSearchParams(init?.body as string).has("resource")) {
+          return mode === "token failure"
+            ? Response.json({ error_description: details }, { status: 403 })
+            : Response.json({ access_token: "storage-token" });
+        }
+        return service(input, init);
+      },
+    });
+    await sdk.handleSigninCallback(await callback(sdk));
+    const syncReplica: Database["syncReplica"] = async (peer) => {
+      const id = await peer.locate(false);
+      expect(id).toBe(mode === "creation key" ? undefined : resourceId);
+      const destination = await peer.locate(true);
+      if (!destination) throw new Error("Expected a SQL sync destination");
+      await peer.open(destination, "sync", undefined);
+      throw new Error("Expected Storage to deny access");
+    };
+    const database = {
+      storageName: "vault",
+      onCommit: () => () => {},
+      syncReplica,
+    } as unknown as Database;
+    const attachment = sdk.attachSqlDatabase({
+      database,
+      ...(mode === "creation key" ? {} : { resourceId }),
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(onSyncStatus).toHaveBeenLastCalledWith({
+          databaseName: "vault",
+          status: "error",
+          error: expect.objectContaining({
+            message:
+              mode === "token failure"
+                ? "Storage token exchange failed: 403"
+                : "Sync authorization rejected",
+          }),
+        })
+      );
+      expect(lookup).toHaveBeenCalledTimes(mode === "creation key" ? 2 : 0);
+      expect(catalog).toHaveBeenCalledTimes(mode === "creation key" ? 1 : 0);
+      if (mode === "token failure") {
+        expect(sent).not.toHaveBeenCalled();
+      } else {
+        const attach = sent.mock.calls[1]?.[0];
+        expect(Buffer.from(attach ?? []).toString("hex")).toContain(resourceId.replaceAll("-", ""));
+      }
+      expect(sdk.session.status).toBe("authenticated");
+    } finally {
+      await attachment.detach();
+      sdk.dispose();
+    }
+  }
+);
+
 it.each([new Error("startup failed"), { reason: "startup failed" }])(
   "reports SQL startup failures with the database name: %s",
   async (cause) => {

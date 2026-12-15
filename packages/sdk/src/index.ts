@@ -54,6 +54,8 @@ export type ApplicationSyncStatus = SqlNamedSyncStatus & Readonly<{ databaseName
 
 export type AttachSqlDatabaseOptions = {
   database: Database;
+  /** Attach to this existing Storage Resource instead of using the local name as a creation key. */
+  resourceId?: string;
   records?: readonly HistoryRecord[];
   validate?: (stage: Database) => Promise<unknown>;
 };
@@ -325,9 +327,10 @@ export class ApplicationSdk {
       throw new Error("Unable to start registration");
     }
   }
-  /** Synchronize a caller-owned persistent database for the current login only. */
+  /** Synchronize a persistent local database for the current login only. */
   attachSqlDatabase({
     database,
+    resourceId,
     records = [],
     validate = async () => {},
   }: AttachSqlDatabaseOptions): {
@@ -381,7 +384,7 @@ export class ApplicationSdk {
     const started = Promise.resolve()
       .then(() => {
         if (!checkActive()) return;
-        const peer = storageSqlPeer(client, storage, databaseName, signal, checkActive);
+        const peer = storageSqlPeer(client, storage, databaseName, signal, checkActive, resourceId);
         return watchSqlSync(database, peer, {
           scope: JSON.stringify([identity.issuer, storage, identity.application, identity.subject]),
           login: JSON.stringify([identity.clientId, loginState]),
