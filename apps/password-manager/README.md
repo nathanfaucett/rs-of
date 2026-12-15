@@ -21,6 +21,10 @@ This Svelte application demonstrates the platform's north-star workflow. It is i
 
 Use test secrets only. Do not infer production cryptographic, browser, or remote synchronization qualification from local CRUD tests.
 
+## Local User identity API
+
+`openUserIdentity` creates or unlocks one password-protected RSA-OAEP identity per User subject. The API uses a separate local SQL database and refuses invalid identity records before decryption. `changeUserIdentityPassword` changes only the encrypted private-key envelope. The app does not call this API from the UI, attach the identity database to sync, or use it to unlock vaults yet. Existing vault data and backups need no change.
+
 ## Signed-in Storage synchronization
 
 After sign-in, if the vault database is not bound to a direct Room, Password Manager attaches the same open persistent SQL `Database` to `@ofsdk/sdk`; it does not pass the database name a second time. A profile can bind a Room while it is signed in: the Room takes over the database's exchange and Storage sync for that database stops. The SDK uses the verified User/Application Storage session to upload local encrypted history, restore remote history, or merge independent histories. It then keeps the SQL exchange active in the background. Local-only vault use and encrypted-file backup restoration remain available. The application does not configure Devices, Management, Selection, or Resource placement.
