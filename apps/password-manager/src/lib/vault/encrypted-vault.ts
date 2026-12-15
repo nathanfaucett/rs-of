@@ -68,12 +68,12 @@ async function readVaultRecords(
   key: CryptoKey
 ): Promise<PersistedVaultRecords> {
   const secretRows = await database.read(
-    "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ?",
+    "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ? ORDER BY id",
     database.encryptedRows.parseItemRow,
     [id]
   );
   const folderRows = await database.read(
-    "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ?",
+    "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ? ORDER BY id",
     database.encryptedRows.parseItemRow,
     [id]
   );
@@ -221,7 +221,7 @@ export class VaultHandle implements VaultHandleLike {
     await this.database.verifyExists?.(this.id);
     this.assertUnlocked(generation);
     const rows = await this.database.read(
-      `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ?`,
+      `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ? ORDER BY id`,
       this.database.encryptedRows.parseItemRow,
       [this.id]
     );
@@ -252,7 +252,7 @@ export class VaultHandle implements VaultHandleLike {
     await this.database.verifyExists?.(this.id);
     this.assertUnlocked(generation);
     const rows = await this.database.read(
-      `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ?`,
+      `SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ? ORDER BY id`,
       this.database.encryptedRows.parseItemRow,
       [this.id]
     );
@@ -463,12 +463,12 @@ export class VaultHandle implements VaultHandleLike {
     this.assertUnlocked(generation);
     const [secretRows, folderRows, lockSettingsRows, metaResult] = await Promise.all([
       this.database.read(
-        "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ?",
+        "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets WHERE vault_id = ? ORDER BY id",
         this.database.encryptedRows.parseItemRow,
         [this.id]
       ),
       this.database.read(
-        "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ?",
+        "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders WHERE vault_id = ? ORDER BY id",
         this.database.encryptedRows.parseItemRow,
         [this.id]
       ),
