@@ -12,6 +12,12 @@ Filesystem ensure-by-name requires write access and a non-empty exact name. It c
 
 Resource deletion creates a Tombstone and removes local runtime/catalog availability. It does not guarantee immediate removal of every physical or offline copy. Deselection is a separate desired-replication operation. Full/Passthrough Residency is local filesystem policy, not Selection, Resource ownership, or proof of content availability.
 
+## Resource grants
+
+Grant requests use a token for the Resource kind and Application. The owner can set, list, or revoke grants on a live Resource. The caller-scoped grant list includes grants on Resources the caller owns and grants made to the caller. It does not show other members of a shared Resource. An unknown Resource and a Resource outside the caller's authorized namespace have the same denial.
+
+Setting a grant starts it in the pending state. Claiming a grant replaces only the caller's wrapped key and does not change its role. Claim requires a Storage write action, even if the grant role is read-only. Storage decodes the padded Base64 transport encoding and treats the bytes as opaque. Revocation deletes the grant; a later claim cannot recreate it. Grant management alone does not open a Resource for member data access or synchronization.
+
 ## Explicit database creation
 
 Database HTTP requests use the verified User/Application namespace; they do not derive it from the serving Device or its Selection. Database ensure is explicit creation or reopen; authentication and metadata reads do not provision a database. A stable creation key identifies a logical Resource within the verified subject/Application namespace. Retrying the same key converges on the same derived Resource identity; changing it deliberately selects a different identity.

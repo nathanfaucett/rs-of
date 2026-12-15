@@ -6,11 +6,15 @@ Status: ready-for-agent
 
 **Blocked by:** 01 (Storage catalog gains the grant store and the Resource identity index)
 
-- [ ] A Resource owner can create a grant for another User subject with a role and a wrapped-key blob.
-- [ ] A Resource owner can list and revoke the grants on that Resource.
-- [ ] A member can list the Resources granted to it and replace only its own wrapped-key blob.
-- [ ] A member cannot see another member's grant, and cannot create or revoke any grant on a Resource it does not own.
-- [ ] A non-owner and a non-member get the same denial shape as a wrong namespace; no response distinguishes "exists, not yours" from "does not exist".
-- [ ] The OpenAPI document regenerates, and the generated Storage, SDK, and Management clients build, type-check, and lint against the new routes.
-- [ ] Router tests with fabricated token fixtures cover create, list, claim, revoke, cross-member invisibility, and non-owner denial.
-- [ ] Revocation deletes the grant; a later request denies when it learns the deletion.
+- [x] A Resource owner can create a grant for another User subject with a role and a wrapped-key blob.
+- [x] A Resource owner can list and revoke the grants on that Resource.
+- [x] A member can list the Resources granted to it and replace only its own wrapped-key blob.
+- [x] A member cannot see another member's grant, and cannot create or revoke any grant on a Resource it does not own.
+- [x] A non-owner and a non-member get the same denial shape as a wrong namespace; no response distinguishes "exists, not yours" from "does not exist".
+- [x] The OpenAPI document regenerates, and the generated Storage, SDK, and Management clients build, type-check, and lint against the new routes.
+- [x] Router tests with fabricated token fixtures cover create, list, claim, revoke, cross-member invisibility, and non-owner denial.
+- [x] Revocation deletes the grant; a later request denies when it learns the deletion.
+
+## Comments
+
+Implemented grant management and regenerated the Storage contracts. The Storage router test uses fabricated identities and covers ownership, Application and audience isolation, claim, and revocation. This ticket adds no migration, member data access, or synchronization behavior.

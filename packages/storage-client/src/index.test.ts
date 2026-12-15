@@ -64,6 +64,35 @@ describe("StorageClient", () => {
     expect(methods.includes("openSqlDatabase")).toBe(false);
   });
 
+  it("claims only the caller's grant through the generated client", async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ access_token: "grant-token" }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const client = new StorageClient({
+      idpBaseUrl: "https://idp.example/idp",
+      storageBaseUrl: "https://storage.example/storage",
+      clientId: "example-client",
+      bearerToken: () => "user-token",
+      fetch,
+    });
+    await client.claimResourceGrant("filesystem", "resource-id", "AP8=");
+    const [exchange, resource] = fetch.mock.calls;
+    const body = new URLSearchParams(String(exchange?.[1]?.body));
+    expect(body.get("resource")).toBe("storage:filesystems");
+    expect(body.get("authorization_details")).toBe(
+      JSON.stringify([{ type: "storage", actions: ["write"] }])
+    );
+    expect(resource?.[0]).toBe(
+      "https://storage.example/storage/grants/filesystem/resource-id/claim"
+    );
+    expect(resource?.[1]).toMatchObject({
+      method: "PUT",
+      headers: { Authorization: "Bearer grant-token" },
+      body: JSON.stringify({ wrappedKey: "AP8=" }),
+    });
+  });
+
   it.each([
     {
       method: "POST",

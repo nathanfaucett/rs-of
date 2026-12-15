@@ -72,6 +72,10 @@ use of_model::server::storage::resources::{
 )]
 pub(crate) struct ApiDoc;
 
+fn api_document() -> OpenApiDocument {
+    ApiDoc::openapi().merge_from(super::grants::openapi())
+}
+
 fn routes() -> OpenApiRouter<RouterState> {
     OpenApiRouter::new()
         .routes(routes!(health))
@@ -82,7 +86,7 @@ fn routes() -> OpenApiRouter<RouterState> {
 /// Appends `prefix` to the server base and strips it from documented paths.
 pub fn openapi_document(api_base_uri: &str, prefix: &str) -> OpenApiDocument {
     let prefix = if prefix == "/" { "" } else { prefix };
-    let spec_router = OpenApiRouter::with_openapi(ApiDoc::openapi()).merge(routes());
+    let spec_router = OpenApiRouter::with_openapi(api_document()).merge(routes());
 
     let mut openapi_spec = spec_router.get_openapi().clone();
 
@@ -116,10 +120,9 @@ pub fn openapi_router(router_state: RouterState, prefix: &str) -> OpenApiRouter 
         server_common::canonical_openapi("storage", &router_state.api_base_uri, prefix);
     let prefix = if prefix == "/" { "" } else { prefix };
     let runtime_router = if prefix.is_empty() {
-        OpenApiRouter::with_openapi(ApiDoc::openapi()).merge(routes().with_state(router_state))
+        OpenApiRouter::with_openapi(api_document()).merge(routes().with_state(router_state))
     } else {
-        OpenApiRouter::with_openapi(ApiDoc::openapi())
-            .nest(prefix, routes().with_state(router_state))
+        OpenApiRouter::with_openapi(api_document()).nest(prefix, routes().with_state(router_state))
     };
 
     let openapi_json_routes = OpenApiRouter::new()
@@ -135,14 +138,13 @@ pub fn openapi_router(router_state: RouterState, prefix: &str) -> OpenApiRouter 
 
 #[cfg(test)]
 mod tests {
-    use utoipa::OpenApi;
     use utoipa_axum::router::OpenApiRouter;
 
-    use super::{ApiDoc, RouterState, routes};
+    use super::{RouterState, api_document, routes};
 
     #[test]
     fn openapi_document_preserves_runtime_contract_without_state() {
-        let registered = OpenApiRouter::with_openapi(ApiDoc::openapi()).merge(routes());
+        let registered = OpenApiRouter::with_openapi(api_document()).merge(routes());
         let original = serde_json::to_value(registered.get_openapi()).expect("Storage contract");
         for prefix in ["", "/", "/storage", "/custom/storage"] {
             let base = "https://node.example/custom/storage";
@@ -216,11 +218,15 @@ mod tests {
 
     #[test]
     fn documents_storage_routes() {
-        let document = ApiDoc::openapi();
+        let document = api_document();
         for path in [
             "/storage/databases",
             "/storage/databases/{database_id}",
             "/storage/catalog/resources",
+            "/storage/grants/{kind}",
+            "/storage/grants/{kind}/{resource_id}",
+            "/storage/grants/{kind}/{resource_id}/claim",
+            "/storage/grants/{kind}/{resource_id}/members/{member_subject}",
             "/storage/selections",
             "/storage/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}",
             "/storage/kv/create",

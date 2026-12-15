@@ -138,6 +138,7 @@ pub fn resource_router(
         native_policy: super::native_policy::NativePolicyState::default(),
     };
     let mut router = Router::new()
+        .merge(super::grants::router())
         .route("/storage/catalog/resources", get(list_storage_inventory))
         .route(
             "/storage/native/replication/policy/challenge",

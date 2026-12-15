@@ -7,12 +7,16 @@ import {
 } from "@ofsdk/idp-client";
 import { fileSystemFrames } from "./file-system-frames.js";
 import { DefaultApi as StorageApi } from "./generated/apis/DefaultApi.js";
+import { ResourceGrantsApi } from "./generated/apis/ResourceGrantsApi.js";
 import { ResourcesApi } from "./generated/apis/ResourcesApi.js";
 import { ResourcesSqlApi } from "./generated/apis/ResourcesSqlApi.js";
 import type {
   DatabaseDetailResponse,
   DatabaseResource,
   EnsureDatabaseRequest,
+  PutResourceGrantRequest,
+  ResourceGrantResponse,
+  ResourceKind,
   SqlRequest,
   SqlResponse,
 } from "./generated/models/index.js";
@@ -23,15 +27,25 @@ export type {
   DatabaseDetailResponse,
   DatabaseResource,
   EnsureDatabaseRequest,
+  PutResourceGrantRequest,
+  ResourceGrantResponse,
   SqlRequest,
   SqlResponse,
   SqlStatement,
   SqlValue,
 } from "./generated/models/index.js";
 export { ResidencyMode } from "./generated/models/ResidencyMode.js";
+export { ResourceKind } from "./generated/models/ResourceKind.js";
+export { ResourceMemberRole } from "./generated/models/ResourceMemberRole.js";
 export type { ResourceResidency } from "./generated/models/ResourceResidency.js";
 export { Configuration as StorageOwnerConfiguration } from "./generated/runtime.js";
 export type StorageAction = "read" | "write";
+
+const grantAudience = {
+  sql: "storage:databases",
+  kv: "storage:kv",
+  filesystem: "storage:filesystems",
+} satisfies Record<ResourceKind, string>;
 
 export type FileSystemSyncTarget =
   | { mode: "metadata" }
@@ -175,6 +189,67 @@ export class StorageClient {
   private readonly options: StorageClientOptions;
   constructor(options: StorageClientOptions) {
     this.options = options;
+  }
+
+  async listResourceGrants(
+    kind: ResourceKind,
+    signal?: AbortSignal
+  ): Promise<ResourceGrantResponse[]> {
+    const api = await this.grants(kind, "read", signal);
+    return databaseResult(api.listResourceGrants({ kind }, signal ? { signal } : undefined));
+  }
+
+  async listOwnedResourceGrants(
+    kind: ResourceKind,
+    resourceId: string,
+    signal?: AbortSignal
+  ): Promise<ResourceGrantResponse[]> {
+    const api = await this.grants(kind, "read", signal);
+    return databaseResult(
+      api.listOwnedResourceGrants({ kind, resourceId }, signal ? { signal } : undefined)
+    );
+  }
+
+  async putResourceGrant(
+    kind: ResourceKind,
+    resourceId: string,
+    putResourceGrantRequest: PutResourceGrantRequest,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const api = await this.grants(kind, "write", signal);
+    return databaseResult(
+      api.putResourceGrant(
+        { kind, resourceId, putResourceGrantRequest },
+        signal ? { signal } : undefined
+      )
+    );
+  }
+
+  async claimResourceGrant(
+    kind: ResourceKind,
+    resourceId: string,
+    wrappedKey: string,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const api = await this.grants(kind, "write", signal);
+    return databaseResult(
+      api.claimResourceGrant(
+        { kind, resourceId, claimResourceGrantRequest: { wrappedKey } },
+        signal ? { signal } : undefined
+      )
+    );
+  }
+
+  async revokeResourceGrant(
+    kind: ResourceKind,
+    resourceId: string,
+    memberSubject: string,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const api = await this.grants(kind, "write", signal);
+    return databaseResult(
+      api.revokeResourceGrant({ kind, resourceId, memberSubject }, signal ? { signal } : undefined)
+    );
   }
 
   async listSqlDatabases(signal?: AbortSignal): Promise<DatabaseResource[]> {
@@ -489,6 +564,16 @@ export class StorageClient {
       throw new Error("Storage token exchange returned no access token");
     }
     return result.accessToken;
+  }
+
+  private async grants(
+    kind: ResourceKind,
+    action: StorageAction,
+    signal?: AbortSignal
+  ): Promise<ResourceGrantsApi> {
+    const token = await this.exchangeToken([action], signal, grantAudience[kind]);
+    signal?.throwIfAborted();
+    return new ResourceGrantsApi(this.configuration(token));
   }
 
   private resources(token: string): ResourcesApi {
