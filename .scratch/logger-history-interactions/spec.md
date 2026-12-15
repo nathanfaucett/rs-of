@@ -1,5 +1,7 @@
 Status: ready-for-agent
 
+The related Logger recovery specification expands this work to cover durable Attachment deletion and Room restart. Its acceptance checks must pass before the affected history tickets are resolved.
+
 # Logger history interaction model
 
 ## Problem Statement
@@ -164,8 +166,9 @@ Entries, Summaries, and Logs.
   about confirmation wording and about whether deletion is recoverable.
 - All copy reuses the existing product vocabulary: Log, Entry, Summary,
   Attachment, Field, Grouping, History Group, Log Settings, Room, Direct sync.
-- Interface changes are limited to the Logger application front end. No Rust,
-  no OpenAPI, no schema, no wire contract, and no migration changes.
+- History interaction changes are limited to the Logger application front end.
+  The related recovery specification permits changes at the owning persistence
+  and synchronization boundaries. No OpenAPI change or migration is planned.
 
 ## Testing Decisions
 
@@ -214,8 +217,8 @@ Acceptance checks at a glance:
 
 ## Out of Scope
 
-- Any change to Rust services, packages, database schema, storage, or sync
-  behavior.
+- Changes to storage or sync behavior beyond the related Logger recovery
+  specification.
 - Any OpenAPI or generated-client change.
 - New record kinds, new field kinds, or new grouping options.
 - Push notifications and closed-browser reminder delivery.

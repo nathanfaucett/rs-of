@@ -41,7 +41,8 @@ test("mobile template list fits without scrolling", async ({ page, isMobile }) =
 test("create dialog and Log card actions", async ({ page }) => {
   await page.getByRole("button", { name: "Create Your First Log" }).click();
   const dialog = page.getByRole("dialog", { name: "Create a Log" });
-  await expect(dialog.getByRole("button", { name: /^Meals/ })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /^Meals/ })).toContainText("Photo");
+  await expect(dialog.getByRole("button", { name: "Close", exact: true })).toHaveCount(1);
   const blank = dialog.getByRole("button", { name: /Start from blank/ });
   await blank.scrollIntoViewIfNeeded();
   const box = await dialog.boundingBox();
@@ -57,7 +58,7 @@ test("create dialog and Log card actions", async ({ page }) => {
   await expect(dialog.getByRole("button", { name: /^Meals/ })).toBeVisible();
   await blank.click();
   await dialog.getByLabel("Log Name").fill("Personal log");
-  await dialog.getByRole("button", { name: "Create Blank Log" }).click();
+  await dialog.getByLabel("Log Name").press("Enter");
   await expect(page.getByRole("heading", { name: "Personal log" })).toBeVisible();
   await page
     .getByRole("navigation", { name: "Breadcrumb" })
@@ -155,6 +156,11 @@ test("image tile, Summary, and temporary grouping work offline", async ({ page, 
   await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
 
   await day.getByRole("button", { name: "Add Summary" }).click();
+  await page.getByLabel("Summary", { exact: true }).fill("Discarded draft");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(day.getByText("Discarded draft")).toHaveCount(0);
+  await day.getByRole("button", { name: "Add Summary" }).click();
   const summary = page.getByRole("dialog", { name: "New Summary" });
   await expect(summary.getByLabel("Summary Time")).toHaveValue("2026-06-08T00:00");
   await summary.getByLabel("Summary", { exact: true }).fill("A good day");
@@ -163,6 +169,8 @@ test("image tile, Summary, and temporary grouping work offline", async ({ page, 
   const summaryDetails = page.getByRole("dialog", { name: "Summary", exact: true });
   await expect(summaryDetails.getByText("A good day")).toBeVisible();
   await summaryDetails.getByRole("button", { name: "Edit" }).click();
+  await expect(page.getByLabel("Summary Time")).toHaveValue("2026-06-08T00:00");
+  await expect(page.getByLabel("Summary", { exact: true })).toHaveValue("A good day");
   await page.getByLabel("Summary", { exact: true }).fill("A better day");
   await page.getByRole("button", { name: "Save Summary" }).click();
   await expect(day.getByText("A better day")).toBeVisible();
@@ -174,6 +182,10 @@ test("image tile, Summary, and temporary grouping work offline", async ({ page, 
   await page.getByRole("button", { name: "Restore default" }).click();
   await expect(grouping.getByRole("option", { selected: true })).toHaveText("By day (default)");
   await expect(page.getByText("Temporary", { exact: true })).toHaveCount(0);
+  await grouping.selectOption({ label: "By week" });
+  await page.reload();
+  await expect(grouping.getByRole("option", { selected: true })).toHaveText("By day (default)");
+  await expect(page.getByText("Temporary", { exact: true })).toHaveCount(0);
 
   await day.getByRole("button", { name: /A better day/ }).click();
   await page
@@ -181,6 +193,12 @@ test("image tile, Summary, and temporary grouping work offline", async ({ page, 
     .getByRole("button", { name: "Delete" })
     .click();
   const summaryConfirm = page.getByRole("dialog", { name: "Delete this summary?" });
+  await summaryConfirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(day.getByText("A better day")).toBeVisible();
+  await page
+    .getByRole("dialog", { name: "Summary", exact: true })
+    .getByRole("button", { name: "Delete" })
+    .click();
   await summaryConfirm.getByRole("button", { name: "Delete summary" }).click();
   await expect(day.getByText("A better day")).toHaveCount(0);
   await day.getByRole("button", { name: /Replacement photo/ }).click();
