@@ -1,6 +1,7 @@
 # Shared Storage Resources: an owner User and members with access
 
 Status: ready-for-agent
+Work status: resolved
 
 Revises a documented non-goal in `docs/goal.md` (cross-User Resource shares) and extends the north-star workflow. It does not change the M2 or M3 qualification claims in `README.md`.
 
@@ -118,5 +119,11 @@ Qualification limits to record: no browser or WAN qualification comes from this 
 - Deferred open question for the second plan: how the owner learns the member's User subject. This spec deliberately keeps the grant subject-based and out of band, matching the existing sync-code UX pattern.
 
 ## Comments
-</content>
-</invoke>
+
+Implementation closed. This does not qualify the Password Manager share and unlock workflow or change M2/M3 qualification.
+
+- Catalog: 45 passed. Integrated Storage before SDK/docs: 87 passed, 1 ignored. Review: 59 focused tests passed, OpenAPI/client generation, and strict Clippy with `--no-deps`.
+- SDK tests, build, type check, and lint passed. Latest Chromium SDK run: 29 passed after earlier flakiness. This was not a shared-workflow browser run.
+- New independent-process shared SQL and private-root tests passed. Five existing scenarios returned Management HTTP 403 before Storage. Source shows unchanged token fixtures; no baseline binary run confirmed that the failures predate this change.
+- Workspace `just test` and `just crap` were incomplete. Strict Clippy with dependencies reports warnings in generated code.
+- No shared-workflow browser or WAN qualification, KV or filesystem end-to-end sharing qualification, immediate global revocation, or remote erasure.
