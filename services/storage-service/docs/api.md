@@ -28,9 +28,9 @@ Initialization publishes valid existing database content before exposure. Interr
 
 ## Access by Resource ID
 
-SQL, KV, and filesystem requests by Resource ID resolve a live Resource for the owner or a member in the verified Application. The token must permit the requested action. A read-only grant also blocks writes; a read-write grant does not add actions missing from the token. Requests use the owner's namespace and local copy. Unknown Resources and Resources outside the caller's access have the same lookup result. Only the owner can delete a Resource. Creation-key lookup does not discover shared Resources.
+SQL, KV, and filesystem requests by Resource ID resolve a live Resource for the owner or a member in the verified Application. The token must permit the requested action. A read-only grant also blocks writes; a read-write grant does not add actions missing from the token. Requests use the owner's namespace and local copy. Unknown Resources and Resources outside the caller's access have the same lookup result. Only the owner can delete a Resource or change its local Residency. Creation-key lookup does not discover shared Resources.
 
-With the required token actions, a read-only member can Pull over the SQL WebSocket but cannot write. The filesystem WebSocket requires both read and write access, even for read-only transfers. See [synchronization](sync-architecture.md) for session checks.
+With the required token actions, a read-only member can Pull over the SQL WebSocket but cannot write. The filesystem WebSocket requires read access for downloads and both read and write access for metadata exchange and uploads. See [synchronization](sync-architecture.md) for session checks.
 
 ## SQL batch transactions
 

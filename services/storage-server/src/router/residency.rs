@@ -94,7 +94,7 @@ pub async fn get_file_system_residency(
     responses(
         (status = 204, description = "Local whole-filesystem Residency persisted; not content availability or cleanup completion"),
         (status = 401, description = "Invalid Storage User authorization"),
-        (status = 403, description = "Token does not permit writes"),
+        (status = 403, description = "Caller is not the owner or the token does not permit writes"),
         (status = 404, description = "Filesystem not found in the authorized namespace"),
         (status = 409, description = "Local copy unavailable; cleanup must not be bypassed"),
         (status = 500, description = "Owner Residency update failed; retry/read current mode"),
@@ -114,9 +114,11 @@ pub async fn put_file_system_residency(
         return Err(StatusCode::FORBIDDEN);
     }
     let id = FileSystemId::parse(&id).map_err(|_| StatusCode::NOT_FOUND)?;
-    let scope = authorize_resource_action(&state, &auth, KIND, id.as_uuid(), true)
-        .await?
-        .owner;
+    let access = authorize_resource_action(&state, &auth, KIND, id.as_uuid(), true).await?;
+    if access.member_role.is_some() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let scope = access.owner;
     let runtime = state
         .file_systems
         .as_ref()

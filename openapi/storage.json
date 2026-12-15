@@ -1502,7 +1502,7 @@
             "description": "Invalid Storage User authorization"
           },
           "403": {
-            "description": "Token does not permit writes"
+            "description": "Caller is not the owner or the token does not permit writes"
           },
           "404": {
             "description": "Filesystem not found in the authorized namespace"
@@ -1527,7 +1527,7 @@
     },
     "/filesystems/{filesystem_id}/sync": {
       "get": {
-        "description": "One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.",
+        "description": "One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.",
         "operationId": "upgrade_file_system_sync",
         "parameters": [
           {
@@ -1613,7 +1613,7 @@
             "description": "Invalid storage authorization"
           },
           "403": {
-            "description": "Token does not permit both reads and writes"
+            "description": "Token or Resource Grant does not permit the requested mode"
           },
           "404": {
             "description": "No live filesystem in this namespace"

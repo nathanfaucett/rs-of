@@ -415,6 +415,12 @@ async fn kv_and_filesystem_member_access() {
                 .0,
                 StatusCode::FORBIDDEN
             );
+            let download =
+                format!("ws://{addr}{path}/sync?access_token={member}&mode=download&path=data");
+            let (mut download, _) = connect_async(download)
+                .await
+                .expect("read-only member download");
+            download.close(None).await.expect("close download");
             let metadata =
                 |token| format!("ws://{addr}{path}/sync?access_token={token}&mode=metadata");
             for (token, url, status) in [
@@ -439,6 +445,17 @@ async fn kv_and_filesystem_member_access() {
                 .0,
                 StatusCode::NO_CONTENT
             );
+            for (actor, expected) in [
+                (&member, StatusCode::FORBIDDEN),
+                (&owner, StatusCode::NO_CONTENT),
+            ] {
+                assert_eq!(
+                    call(&app, "PUT", &residency, actor, json!({"mode":"full"}))
+                        .await
+                        .0,
+                    expected
+                );
+            }
             let (mut metadata_socket, _) = connect_async(metadata(&member))
                 .await
                 .expect("read-write member metadata socket");

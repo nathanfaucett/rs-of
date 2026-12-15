@@ -272,25 +272,27 @@ async fn concurrent_exact_name_ensures_return_the_same_resource() {
 }
 
 #[tokio::test]
-async fn websocket_requires_both_actions_and_the_exact_user_application_namespace() {
+async fn websocket_requires_mode_actions_and_the_exact_user_application_namespace() {
     let fixture = Fixture::new();
     let id = fixture.ensure_pictures().await;
     let (base, server) = fixture.websocket_server().await;
-    for (token, expected) in [
-        ("invalid", StatusCode::UNAUTHORIZED),
-        ("wrong-audience", StatusCode::UNAUTHORIZED),
-        ("wrong-resource", StatusCode::UNAUTHORIZED),
-        ("read-only", StatusCode::FORBIDDEN),
-        ("write-only", StatusCode::FORBIDDEN),
-        ("other-user", StatusCode::NOT_FOUND),
-        ("other-app", StatusCode::NOT_FOUND),
+    for (token, mode, expected) in [
+        ("invalid", "metadata", StatusCode::UNAUTHORIZED),
+        ("wrong-audience", "metadata", StatusCode::UNAUTHORIZED),
+        ("wrong-resource", "metadata", StatusCode::UNAUTHORIZED),
+        ("read-only", "metadata", StatusCode::FORBIDDEN),
+        ("write-only", "metadata", StatusCode::FORBIDDEN),
+        ("read-only", "upload&path=photo", StatusCode::FORBIDDEN),
+        ("write-only", "upload&path=photo", StatusCode::FORBIDDEN),
+        ("write-only", "download&path=photo", StatusCode::FORBIDDEN),
+        ("other-user", "metadata", StatusCode::NOT_FOUND),
+        ("other-app", "metadata", StatusCode::NOT_FOUND),
     ] {
-        let url =
-            format!("{base}/storage/filesystems/{id}/sync?access_token={token}&mode=metadata");
+        let url = format!("{base}/storage/filesystems/{id}/sync?access_token={token}&mode={mode}");
         let Err(WebSocketError::Http(response)) = connect_async(url).await else {
-            panic!("unexpected WebSocket handshake result for {token}");
+            panic!("unexpected WebSocket handshake result for {token} in {mode}");
         };
-        assert_eq!(response.status(), expected, "{token}");
+        assert_eq!(response.status(), expected, "{token} in {mode}");
     }
     server.abort();
 }
@@ -511,7 +513,10 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
         .await
         .expect("promote with explicitly uploaded content");
 
-    let download = ClientFrames::connect(&format!("{url}&mode=download&path={path}")).await;
+    let download = ClientFrames::connect(&format!(
+        "{base}/storage/filesystems/{id}/sync?access_token=read-only&mode=download&path={path}"
+    ))
+    .await;
     fetch_ordered_file(&clean, path, peer, download.clone(), allow_all())
         .await
         .expect("publish downloaded revision");

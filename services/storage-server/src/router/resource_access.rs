@@ -78,6 +78,9 @@ async fn resolve_access(
     let (caller, can_read, can_write) = namespace(authorization.clone(), audience)?;
     let (owner, member_role, _) =
         resolve_catalog_resource(databases, filesystems, &caller, kind, id).await?;
+    if !authorization.is_current() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     Ok(ResourceAccess {
         owner,
         member_role,
@@ -109,20 +112,6 @@ pub async fn resolve_catalog_resource(
     }
     .filter(|owner| owner.application_id == caller.application_id)
     .ok_or(missing)?;
-    let member_role = if owner.user_sub == caller.user_sub {
-        None
-    } else {
-        Some(
-            databases
-                .ok_or(missing)?
-                .catalog()
-                .grants()
-                .get(owner.application_id, kind, id, &caller.user_sub)
-                .map_err(|_| unavailable)?
-                .ok_or(missing)?
-                .role,
-        )
-    };
     let name = match kind {
         ResourceKind::Sql | ResourceKind::Kv => {
             let databases = databases.ok_or(unavailable)?;
@@ -144,7 +133,22 @@ pub async fn resolve_catalog_resource(
             .filter(|entry| !entry.deleted)
             .map(|entry| entry.resource.name),
     };
-    Ok((owner, member_role, name.ok_or(missing)?))
+    let name = name.ok_or(missing)?;
+    let member_role = if owner.user_sub == caller.user_sub {
+        None
+    } else {
+        Some(
+            databases
+                .ok_or(missing)?
+                .catalog()
+                .grants()
+                .get(owner.application_id, kind, id, &caller.user_sub)
+                .map_err(|_| unavailable)?
+                .ok_or(missing)?
+                .role,
+        )
+    };
+    Ok((owner, member_role, name))
 }
 
 pub async fn authorize_resource_action(

@@ -50,3 +50,5 @@ Storage owns domain catalogs and access decisions. ofdb owns SQL/KV persistence 
 The target public ofdb boundary is only `ofdb-sql` and `ofdb-kv`: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Services must not import internal engine or redb crates. Current dependencies are not fully migrated.
 
 One server process does not require one physical database file or one shared database host.
+
+A populated filesystem catalog with an empty owner index is not supported. Storage rejects that data at startup. It does not rebuild the index or use a legacy lookup.

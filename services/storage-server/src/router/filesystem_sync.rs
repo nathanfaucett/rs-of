@@ -46,6 +46,13 @@ enum Mode {
     Download,
 }
 
+impl Mode {
+    const fn permits(self, read: bool, write: bool) -> bool {
+        // Upload requests expose the server's current file revision to the client.
+        read && (matches!(self, Self::Download) || write)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncQuery {
@@ -57,7 +64,7 @@ pub struct SyncQuery {
 #[utoipa::path(
     get,
     path = "/storage/filesystems/{filesystem_id}/sync",
-    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems and both read and write. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.",
+    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.",
     params(
         ("filesystem_id" = String, Path, description = "Filesystem ID in the verified User/Application namespace"),
         ("Upgrade" = String, Header, description = "websocket"),
@@ -72,7 +79,7 @@ pub struct SyncQuery {
         (status = 101, description = "WebSocket connection upgraded"),
         (status = 400, description = "Invalid filesystem ID, query, or upgrade request"),
         (status = 401, description = "Invalid storage authorization"),
-        (status = 403, description = "Token does not permit both reads and writes"),
+        (status = 403, description = "Token or Resource Grant does not permit the requested mode"),
         (status = 404, description = "No live filesystem in this namespace"),
         (status = 503, description = "Filesystem Replica, catalog, or IdP unavailable")
     ),
@@ -104,6 +111,7 @@ pub async fn upgrade_file_system_sync(
             &idp,
             &access_token,
             true,
+            mode,
             state.databases.as_deref(),
             &file_systems,
             id,
@@ -114,6 +122,7 @@ pub async fn upgrade_file_system_sync(
             token: access_token,
             scope,
             subject,
+            mode,
             databases: state.databases,
             id,
             file_systems,
@@ -140,6 +149,7 @@ async fn authorize(
     idp: &IdpClient,
     token: &str,
     renew: bool,
+    mode: Mode,
     databases: Option<&DatabaseRuntime>,
     file_systems: &ScopedFileSystemRuntime<EndpointId>,
     id: FileSystemId,
@@ -151,7 +161,7 @@ async fn authorize(
             StorageAuthorizationError::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         })?;
     let (_, read, write) = namespace(auth.clone(), RESOURCE)?;
-    if !read || !write {
+    if !mode.permits(read, write) {
         return Err(StatusCode::FORBIDDEN);
     }
     let access = resolve_resource_access(
@@ -162,7 +172,7 @@ async fn authorize(
         id.as_uuid(),
     )
     .await?;
-    if !access.can_read || !access.can_write {
+    if !mode.permits(access.can_read, access.can_write) {
         return Err(StatusCode::FORBIDDEN);
     }
     Ok((access.owner, auth.subject))
@@ -173,6 +183,7 @@ struct Access {
     token: String,
     scope: ResourceOwner,
     subject: String,
+    mode: Mode,
     databases: Option<Arc<DatabaseRuntime>>,
     id: FileSystemId,
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
@@ -190,6 +201,7 @@ impl Access {
             &self.idp,
             &self.token,
             false,
+            self.mode,
             self.databases.as_deref(),
             &self.file_systems,
             self.id,

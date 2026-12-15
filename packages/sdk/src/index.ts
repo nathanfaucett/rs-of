@@ -327,7 +327,10 @@ export class ApplicationSdk {
       throw new Error("Unable to start registration");
     }
   }
-  /** Synchronize a persistent local database for the current login only. */
+  /**
+   * Synchronize a persistent local database for the current login only.
+   * Use a separate local database per Resource. The SDK does not persist this binding.
+   */
   attachSqlDatabase({
     database,
     resourceId,
