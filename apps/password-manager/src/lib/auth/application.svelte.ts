@@ -45,9 +45,12 @@ import {
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import {
   openUserIdentity,
+  readUserIdentity,
   USER_IDENTITY_SCHEMA,
+  type UserIdentityRecord,
   userIdentityDatabaseName,
   userIdentityHistoryRecords,
+  writeUserIdentity,
 } from "$lib/user-identity";
 import {
   localIdentityDatabaseNames,
@@ -356,7 +359,7 @@ async function syncDirectSettings() {
     protocol: "of/password-manager/vault",
     kind: "sql",
     store: roomId,
-    version: 1,
+    version: 2,
   };
   const session = startDirectSyncSession({
     signalingUrl,
@@ -364,7 +367,7 @@ async function syncDirectSettings() {
     identity: store.identity,
     approvals: store.approvals,
     scope,
-    onTransport: (transport, peer) => syncDirectVault(transport, peer, scope, bound.databaseName),
+    onTransport: (transport, peer) => syncDirectVault(transport, peer, scope, bound),
     onStatus: () => publishDirectStatus(),
   });
   direct = { session, store, scope, url: signalingUrl };
@@ -393,12 +396,32 @@ async function syncDirectVault(
   transport: PeerConnection,
   peer: string,
   scope: DirectSyncScope,
-  databaseName: string
+  bound: VaultSyncMode
 ) {
+  const { databaseName } = bound;
   owner = "syncing";
   publishDirectStatus();
   let database: Database | undefined;
   try {
+    const localOnly = !authenticated && !(await readSharedVaultBinding(databaseName));
+    const identity = localOnly ? await readUserIdentity(LOCAL_IDENTITY_SUBJECT) : undefined;
+    const offer = localOnly && bound.offerLocalIdentity ? identity?.record : undefined;
+    await transport.send(new TextEncoder().encode(JSON.stringify(offer ?? null)));
+    const frame = await transport.receive();
+    transport.closed.throwIfAborted();
+    if (frame.byteLength > 4096) throw new Error("Invalid Room identity frame.");
+    const received = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(frame)
+    ) as UserIdentityRecord | null;
+    if (
+      localOnly &&
+      !bound.offerLocalIdentity &&
+      !identity &&
+      !authenticated &&
+      received?.subject === LOCAL_IDENTITY_SUBJECT
+    ) {
+      await writeUserIdentity(received, false);
+    }
     database = await openVaultDatabase(databaseName);
     transport.closed.throwIfAborted();
     const { protocol, version, store } = scope;
@@ -859,7 +882,7 @@ async function startNewChain(): Promise<string> {
   const phrase = createRoomPhrase();
   const roomId = await deriveRoomId(phrase);
   await store.saveSettings({ ...store.settings, roomId });
-  await bindRoom(roomId, databaseName);
+  await bindRoom(roomId, databaseName, true);
   return phrase;
 }
 
@@ -867,15 +890,22 @@ function selectedRoomDatabase() {
   return vaultStateModule.vaultData?.vault.databaseName ?? PRIMARY_VAULT_DATABASE_NAME;
 }
 
-async function allowDirect(roomId: string) {
-  await bindRoom(roomId, mode?.databaseName ?? selectedRoomDatabase());
+async function allowDirect(roomId: string, createdHere?: true) {
+  await bindRoom(roomId, mode?.databaseName ?? selectedRoomDatabase(), createdHere);
 }
 
-async function bindRoom(roomId: string, databaseName: string) {
+async function bindRoom(roomId: string, databaseName: string, createdHere?: true) {
+  const offerLocalIdentity =
+    createdHere && !authenticated && !(await readSharedVaultBinding(databaseName));
   await deviceRuntime();
   const database = await openVaultDatabase(databaseName);
   database.close();
-  mode = await claimVaultSyncMode({ kind: "direct", roomId, databaseName });
+  mode = await claimVaultSyncMode({
+    kind: "direct",
+    roomId,
+    databaseName,
+    ...(offerLocalIdentity ? { offerLocalIdentity: true } : {}),
+  });
   await detachStorage(databaseName);
   await syncDirectSettings();
 }

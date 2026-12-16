@@ -1,6 +1,7 @@
 # 06: Owner invite flow and member management
 
 Status: ready-for-agent
+Work status: resolved
 
 **What to build:** an owner manages the members of a vault from the application. The owner invites a User by subject with a read-only or read-write role, which creates a grant in the pending state with no key material. The owner's application shows the member list with role and state. When a member submits its public key, the owner's application wraps the vault key to that public key — while the vault is unlocked, and again on later wakeups — and stores the protected key in the grant, which becomes ready. The owner can revoke a pending, keyed, ready, or claimed grant at any time. No key material ever leaves the owner's device in plaintext, and no secret is sent out of band.
 

@@ -1,6 +1,7 @@
 # 07: Member joins a shared vault and unlocks with their own password
 
 Status: ready-for-agent
+Work status: resolved
 
 **What to build:** a member accepts an invite and works on the shared vault with their own password. After sign-in, the application lists the grants addressed to the member. It ensures an identity exists, submits the member's public key into a pending grant, and waits. When the grant is ready, the application decrypts the protected key with the member's own identity private key, creates the local vault database, writes the protected key row, claims the grant, attaches the database to the shared Resource by its Resource ID, pulls the rows, and unlocks. The vault then appears in the member's selector and syncs in the background. A read-only member's write actions are denied by the server, and the application shows the denial instead of silently losing the edit. A member's password change re-wraps only their own identity key and disturbs nothing else.
 

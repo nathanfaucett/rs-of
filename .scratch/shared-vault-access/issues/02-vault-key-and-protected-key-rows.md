@@ -1,6 +1,7 @@
 # 02: Vault key and protected key rows replace the account-key envelope
 
 Status: ready-for-agent
+Work status: resolved
 
 **What to build:** a vault is created and unlocked through the new key hierarchy. Vault creation generates one random vault key, RSA-encrypts it to the owner's identity public key with the vault context prefixed, and stores the result as a protected key row next to the public vault metadata. All secret, folder, and lock-setting rows are encrypted with the vault key, as today. Unlock runs the full chain: password, derived key, identity private key, trial decrypt of the protected key rows, vault key. The owner's own password unlocks the vault, exactly as today, with no change the User can see. The old account-key envelope, the authentication proof, the per-vault keypair, and the public-key self-check are deleted in this ticket.
 

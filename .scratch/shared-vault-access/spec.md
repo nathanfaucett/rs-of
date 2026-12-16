@@ -1,6 +1,7 @@
 # Shared vault access: per-User identity keys and per-User protected vault keys
 
 Status: ready-for-agent
+Work status: resolved
 
 Extends the north-star workflow in `docs/goal.md` with vault sharing between Users. It depends on the shared Storage Resource work tracked in `shared-storage-resources` (grant routes, access resolution, member sync sessions, attach by Resource ID). It does not change the M2 or M3 qualification claims in `README.md`.
 
@@ -92,7 +93,7 @@ Compatibility decision: the project is unreleased. The vault format, the backup 
 ### Application composition
 
 - Sync attachment: one attachment per local vault database, keyed by database name in the sync status. A shared vault attaches by Resource ID; an owned vault keeps the creation-key path. Sign-out detaches every attachment and keeps every local database.
-- Direct Room binding moves from profile level to database level: a Room binds one vault database, and a signed-in profile can bind a Room to one shared vault database without stopping the server exchange for the others.
+- Direct Room binding moves from profile level to database level: a Room binds one vault database, and a signed-in profile can bind a Room to one shared vault database without stopping the server exchange for the others. A Room created while signed out for an owned vault can bootstrap the password-encrypted local identity on a mutually approved Device with no local identity. It does not transfer signed-in User identities or replace a retained identity. The vault and identity databases stay separate.
 - Encrypted backup: carries the exporting User's identity record and the protected vault key row together with the encrypted rows and the public vault metadata. Import unwraps with the password used to make the backup, on a clean profile, without the server. A restore into a profile that already has an identity adopts the backup identity only when the profile has no vaults yet.
 - The per-vault asymmetric keypair, the account-key envelope, the authentication proof, and their validation are deleted. The asymmetric self-check is replaced by a failed-decrypt-closed rule for protected rows and identity records.
 - Remove all format version constants and the tests that reject old formats.

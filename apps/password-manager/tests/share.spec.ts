@@ -313,7 +313,7 @@ test("two Users invite, claim, converge, deny, and revoke on one shared vault", 
       );
       log("clean owner signed in", restored.page.url());
       await expect(
-        restored.page.getByText("Cloud backup: Synced", { exact: true }).first()
+        restored.page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
       ).toBeVisible({ timeout: 25_000 });
       await unlockExistingVault(restored.page, passwordManagerOrigin, vaultName, masterPassword);
       await verifySecureNote(restored.page, noteName, ownerNoteMarker);

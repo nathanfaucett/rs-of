@@ -156,7 +156,7 @@ The application SDK peer store keeps a nonextractable Ed25519 device identity in
 
 On both devices, use the same sync code and approve the other device. **Create a new room** or **I have a sync code** binds one local vault database to that Room. The binding persists after restart. Use **Start a new sync chain** to move the bound vault to a different Room. Selecting a Room does not stop Storage sync for other databases. A retained database without known local provenance cannot bind to a Room. To use direct sync with that database, export an encrypted backup and import it in a new browser profile.
 
-Vault history sync starts when approved devices are online in the same Room. A Room does not transfer the separate User identity database. A clean profile can receive the vault history but cannot unlock it with the password alone. Use Storage or an encrypted backup to restore the User identity.
+Vault history sync starts when approved devices are online in the same Room. When you create a Room for an owned vault while signed out, its creator can also send the password-encrypted local identity to an approved device that has no local identity. The receiving device stores it separately from the vault and still needs the vault password. Pair only devices you trust with that encrypted identity. Rooms do not replace an existing identity or transfer signed-in User identities. Use Storage or an encrypted backup to restore those identities.
 
 ## Local development
 

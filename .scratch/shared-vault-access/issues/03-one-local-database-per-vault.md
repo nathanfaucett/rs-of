@@ -1,6 +1,7 @@
 # 03: One local database per vault
 
 Status: ready-for-agent
+Work status: resolved
 
 **What to build:** every vault lives in its own local SQL database. The database name is stable on the device and doubles as the Storage creation key for an owned vault. The database that today holds the vaults keeps its name and its creation key, so the owner's primary vault keeps its existing Resource. Every additional vault gets a vault-derived name that is also its creation key. The vault selector lists all vaults across local databases, once per vault identity, and a vault restored on a new device keeps its own local name. Deleting a vault removes only its own database. The developer reset script lists and removes the per-vault databases.
 

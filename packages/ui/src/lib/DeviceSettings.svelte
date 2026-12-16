@@ -288,7 +288,7 @@
             phrase = createRoomPhrase();
             created = phrase;
             copied = false;
-            await claimRoom(local, await deriveRoomId(phrase));
+            await claimRoom(local, await deriveRoomId(phrase), true);
         } catch (cause) {
             created = "";
             fail(
@@ -322,10 +322,10 @@
     }
 
     /** Stores the Room and turns direct sync on. Both are defaults; only errors stop it. */
-    async function claimRoom(local: PeerStore, roomId: string) {
+    async function claimRoom(local: PeerStore, roomId: string, createdHere?: true) {
         await saveSettings({ ...local.settings, roomId });
         keepPhrase(roomId, phrase);
-        await allowSync(roomId, phrase);
+        await allowSync(roomId, phrase, createdHere);
     }
 
     async function allowDirect() {

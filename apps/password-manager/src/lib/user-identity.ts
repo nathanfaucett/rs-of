@@ -80,6 +80,8 @@ async function validateRecord(record: UserIdentityRecord, subject: string): Prom
   try {
     if (
       record.subject !== subject ||
+      record.algorithm !== ALGORITHM ||
+      record.iterations !== PBKDF2_ITERATIONS ||
       fromBase64(record.salt).byteLength !== 16 ||
       fromBase64(record.nonce).byteLength !== 12 ||
       fromBase64(record.ciphertext).byteLength <= 16 ||
@@ -202,9 +204,10 @@ export function readUserIdentity(
 }
 
 /** Write one identity record, replacing any retained record for this User. */
-export async function writeUserIdentity(record: UserIdentityRecord): Promise<void> {
+export async function writeUserIdentity(record: UserIdentityRecord, replace = true): Promise<void> {
   await validateRecord(record, record.subject);
   await withIdentityDatabase(record.subject, async (database) => {
+    if (!replace && (await readRecord(database, record.subject))) return;
     await database.withSchemaTransaction(USER_IDENTITY_SCHEMA, async (transaction) => {
       await transaction.executeRaw(
         "DELETE FROM user_identity WHERE subject = ?",

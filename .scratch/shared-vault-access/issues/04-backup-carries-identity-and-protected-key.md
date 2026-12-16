@@ -1,6 +1,7 @@
 # 04: Encrypted backup carries the identity and the protected vault key
 
 Status: ready-for-agent
+Work status: resolved
 
 **What to build:** an encrypted backup of a vault carries the exporting User's identity record and their protected key row together with the encrypted rows and the public metadata. A restore on a clean browser profile needs only the password used to make the backup: the profile adopts the identity when it has no vaults yet, creates the local database, writes the rows, and unlocks. Restore still refuses to overwrite an existing vault, and a tampered protected key row or identity record is refused without any write. Backups in the old format are refused with a clear message; no migration exists.
 

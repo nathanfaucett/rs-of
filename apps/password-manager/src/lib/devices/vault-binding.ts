@@ -6,7 +6,12 @@ import { isVaultDatabaseName } from "$lib/vault/storage/vault-format";
  * server sync runs only while no Room is bound to the database. A database that already uses
  * signed-in Storage can bind to a Room; the Room claim is durable and never changes after that.
  */
-export type VaultSyncMode = Readonly<{ kind: "direct"; roomId: string; databaseName: string }>;
+export type VaultSyncMode = Readonly<{
+  kind: "direct";
+  roomId: string;
+  databaseName: string;
+  offerLocalIdentity?: true;
+}>;
 
 const databaseName = "password-manager-devices";
 const objectStore = "local";

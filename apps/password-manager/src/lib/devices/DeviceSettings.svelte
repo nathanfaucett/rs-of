@@ -27,7 +27,7 @@
 	unifiedOrigin={env["PUBLIC_UNIFIED_ORIGIN"]}
 	{copy}
 	saveSettings={saveDeviceSettings}
-	allowSync={(roomId) => application.allowDirect(roomId)}
+	allowSync={(roomId, _code, createdHere) => application.allowDirect(roomId, createdHere)}
 	notify={(message, tone) => notifications.add(message, tone)}
 	startNewChain={() => application.startNewChain()}
 />

@@ -140,7 +140,7 @@ export interface DeviceSettingsProps {
   unifiedOrigin?: string;
   copy?: DeviceSettingsCopy;
   saveSettings(settings: PeerStoreSettings): Promise<void>;
-  allowSync(roomId: string, code: string): Promise<void>;
+  allowSync(roomId: string, code: string, createdHere?: true): Promise<void>;
   /** Durable code, when the application retains it with the binding. */
   roomCode?: string;
   /** Starts a new sync chain from the binding shown at confirmation. */
