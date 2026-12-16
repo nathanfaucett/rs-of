@@ -1310,7 +1310,7 @@ test("Logger synchronizes number units and choice history with independent offli
   }
 });
 
-test("a Room claim closes another tab's in-flight Storage exchange", async ({ page }) => {
+test("a Room claim and restart leave signed-in Storage exchange stopped", async ({ page }) => {
   await createDiaryLogAndEntry(page, `before-room-${randomUUID()}`);
   await signInFromLogger(page, adminName, adminPassword);
   await page.getByRole("button", { name: "Save signaling URL" }).click();
@@ -1334,19 +1334,21 @@ test("a Room claim closes another tab's in-flight Storage exchange", async ({ pa
   const other = await page.context().newPage();
   try {
     const sessions: { received: boolean; closed: boolean }[] = [];
-    await other.routeWebSocket(/\/storage\/sync\/ws/, (client) => {
-      const exchange = { received: false, closed: false };
-      sessions.push(exchange);
-      const server = client.connectToServer();
-      // Leave a real Storage response pending so the connection cannot finish by itself.
-      server.onMessage(() => {
-        exchange.received = true;
+    const stallStorage = (target: Page) =>
+      target.routeWebSocket(/\/storage\/sync\/ws/, (client) => {
+        const exchange = { received: false, closed: false };
+        sessions.push(exchange);
+        const server = client.connectToServer();
+        // Leave a real Storage response pending so the connection cannot finish by itself.
+        server.onMessage(() => {
+          exchange.received = true;
+        });
+        client.onClose(() => {
+          exchange.closed = true;
+          server.close();
+        });
       });
-      client.onClose(() => {
-        exchange.closed = true;
-        server.close();
-      });
-    });
+    await stallStorage(other);
     await other.goto(new URL("/settings", loggerOrigin).href);
     await expect(other.getByRole("button", { name: "Sign Out", exact: true })).toBeVisible();
     await expect
@@ -1365,6 +1367,27 @@ test("a Room claim closes another tab's in-flight Storage exchange", async ({ pa
       other.getByRole("status", { name: "Cloud backup: Local only" }).first()
     ).toBeVisible();
     expect(sessions).toHaveLength(count);
+
+    await stallStorage(page);
+    const oldCode = await page.getByLabel("Sync code").inputValue();
+    await page.getByRole("button", { name: "Start a new sync chain" }).click();
+    await page.getByRole("button", { name: "Start the new sync chain" }).click();
+    const code = page.getByLabel("Sync code");
+    await expect(code).not.toHaveValue(oldCode);
+    const newCode = await code.inputValue();
+    expect(newCode.split(" ")).toHaveLength(12);
+    await expect(other.getByLabel("Sync code")).toHaveValue(newCode);
+    for (const current of [page, other]) {
+      await expect(current.getByRole("button", { name: "Sign Out", exact: true })).toBeVisible();
+      await current.bringToFront();
+      await current.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(
+        current.getByRole("status", { name: "Cloud backup: Local only" }).first()
+      ).toBeVisible();
+    }
+    await page.waitForTimeout(1500);
+    expect(sessions).toHaveLength(count);
+    expect(sessions.every(({ closed }) => closed)).toBe(true);
   } finally {
     await other.close();
   }
