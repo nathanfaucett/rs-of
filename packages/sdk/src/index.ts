@@ -88,8 +88,11 @@ export type StorageAccess = Readonly<
     | "executeSql"
     | "findSqlDatabaseByCreationKey"
     | "putResourceGrant"
+    | "listResourceGrants"
     | "listOwnedResourceGrants"
+    | "submitResourceGrantPublicKey"
     | "wrapResourceGrant"
+    | "claimResourceGrant"
     | "revokeResourceGrant"
   > & {
     openSocket(filesystemId: string, signal?: AbortSignal): Promise<StorageConnection>;
@@ -532,8 +535,19 @@ export class ApplicationSdk {
         request: PutResourceGrantRequest,
         signal?: AbortSignal
       ) => result(() => client.putResourceGrant(kind, resourceId, request, combined(signal))),
+      listResourceGrants: (kind: ResourceKind, signal?: AbortSignal) =>
+        result(() => client.listResourceGrants(kind, combined(signal))),
       listOwnedResourceGrants: (kind: ResourceKind, resourceId: string, signal?: AbortSignal) =>
         result(() => client.listOwnedResourceGrants(kind, resourceId, combined(signal))),
+      submitResourceGrantPublicKey: (
+        kind: ResourceKind,
+        resourceId: string,
+        publicKey: string,
+        signal?: AbortSignal
+      ) =>
+        result(() =>
+          client.submitResourceGrantPublicKey(kind, resourceId, publicKey, combined(signal))
+        ),
       wrapResourceGrant: (
         kind: ResourceKind,
         resourceId: string,
@@ -544,6 +558,8 @@ export class ApplicationSdk {
         result(() =>
           client.wrapResourceGrant(kind, resourceId, memberSubject, wrappedKey, combined(signal))
         ),
+      claimResourceGrant: (kind: ResourceKind, resourceId: string, signal?: AbortSignal) =>
+        result(() => client.claimResourceGrant(kind, resourceId, combined(signal))),
       revokeResourceGrant: (
         kind: ResourceKind,
         resourceId: string,

@@ -1,5 +1,6 @@
 import {
   type ApplicationSdk,
+  type ApplicationSyncStatus,
   createBrowserApplicationSdk,
   createRoomPhrase,
   type DirectSyncScope,
@@ -14,6 +15,17 @@ import {
 } from "@ofsdk/sdk";
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
+import {
+  claimedInvites,
+  claimMemberGrant,
+  type InviteView,
+  invitesNeedingKey,
+  keyedInvites,
+  listInvites,
+  readSharedVaultName,
+  submitMemberPublicKey,
+  toInviteView,
+} from "$lib/auth/invites";
 import {
   createMemberGrant,
   listMemberGrants,
@@ -32,17 +44,24 @@ import {
   type VaultSyncMode,
 } from "$lib/devices/vault-binding";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
-import { USER_IDENTITY_SCHEMA, userIdentityHistoryRecords } from "$lib/user-identity";
+import {
+  openUserIdentity,
+  USER_IDENTITY_SCHEMA,
+  userIdentityHistoryRecords,
+} from "$lib/user-identity";
 import {
   localIdentityDatabaseNames,
   localVaultDatabaseNames,
 } from "$lib/vault/storage/local-databases";
+import { readSharedVaultBinding } from "$lib/vault/storage/local-shared-vaults";
+import { openWrappedVaultKey } from "$lib/vault/storage/protected-vault-key";
 import { openIdentityDatabase, openVaultDatabase } from "$lib/vault/storage/shared-database";
 import {
   PRIMARY_VAULT_DATABASE_NAME,
   validateVaultDatabase,
   vaultHistoryRecords,
 } from "$lib/vault/storage/vault-format";
+import { joinSharedVault, listVaults, type VaultIdentity } from "$lib/vault/vault";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
 type Database = Awaited<ReturnType<typeof openVaultDatabase>>;
@@ -51,6 +70,8 @@ type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
 type Connection = {
   generation: number;
   databaseName: string;
+  /** The shared Resource this database synchronizes with, instead of its creation key. */
+  resourceId?: string;
   database?: Database;
   attachment?: Attachment;
   attaching?: Promise<void>;
@@ -82,11 +103,14 @@ let sessionCleanup: Promise<void> = Promise.resolve();
 let authenticated = $state(false);
 let sessionSubject = $state<string | undefined>(undefined);
 let statuses = $state.raw<Record<string, Status>>({});
+let syncErrors = $state.raw<Record<string, string>>({});
 let error = $state<string | null>(null);
 let logoutError = $state<string | null>(null);
 let setupUrl = $state<string | null>(null);
 let members = $state.raw<MemberScope | undefined>(undefined);
 let memberError = $state<string | null>(null);
+let invites = $state.raw<InviteView[]>([]);
+let inviteError = $state<string | null>(null);
 let stopMemberWakeups: (() => void) | undefined;
 const cleanupError =
   "Sign-out is incomplete. Check browser storage and retry sign-out. Local vaults are still available.";
@@ -113,6 +137,12 @@ function getSdk() {
     name: "Password Manager",
     onSyncStatus(next) {
       statuses = { ...statuses, [next.databaseName]: next.status };
+      const failure = syncFailure(next);
+      const nextErrors = { ...syncErrors };
+      // A denied exchange stays visible until the next one, so an edit is never silently lost.
+      if (failure) nextErrors[next.databaseName] = failure;
+      else delete nextErrors[next.databaseName];
+      syncErrors = nextErrors;
     },
   })
     .then((sdk) => {
@@ -125,6 +155,7 @@ function getSdk() {
         if (connections.size > 0) pendingReleases.push(...[...connections.values()]);
         connections.clear();
         statuses = {};
+        syncErrors = {};
         if (pendingReleases.length > 0 || (wasAuthenticated && !authenticated)) {
           sessionCleanup = (async () => {
             try {
@@ -148,14 +179,10 @@ function getSdk() {
           });
         }
         if (authenticated) {
-          for (const databaseName of localSyncDatabases()) {
-            const next: Connection = { generation, databaseName };
-            connections.set(databaseName, next);
-            statuses = { ...statuses, [databaseName]: "connecting" };
-            next.attaching = attach(sdk, next);
-          }
+          startSessionSync(sdk);
           startMemberWakeups();
           void refreshMembers();
+          void refreshInvites();
         } else {
           releaseMemberWakeups();
         }
@@ -171,10 +198,36 @@ function getSdk() {
 
 let generation = 0;
 let syncDatabases: string[] = [];
+const sharedBindings = new Map<string, string>();
 
 /** One attachment per local database: the User identity and every vault. */
 function localSyncDatabases(): string[] {
   return [...syncDatabases];
+}
+
+/** The shared vaults this device joined, so a shared database attaches by Resource ID. */
+async function readSharedResourceIds(names: readonly string[]): Promise<Map<string, string>> {
+  const bindings = new Map<string, string>();
+  for (const databaseName of names) {
+    const binding = await readSharedVaultBinding(databaseName);
+    if (binding) bindings.set(databaseName, binding.resourceId);
+  }
+  for (const [databaseName, resourceId] of bindings) sharedBindings.set(databaseName, resourceId);
+  return bindings;
+}
+
+/** Attaches every local database, with the shared Resource each shared database binds to. */
+function startSessionSync(sdk: ApplicationSdk) {
+  for (const databaseName of localSyncDatabases()) {
+    const next: Connection = {
+      generation,
+      databaseName,
+      resourceId: sharedBindings.get(databaseName),
+    };
+    connections.set(databaseName, next);
+    statuses = { ...statuses, [databaseName]: "connecting" };
+    next.attaching = attach(sdk, next);
+  }
 }
 
 /** Names the databases that synchronization carries, without opening any of them. */
@@ -182,6 +235,7 @@ async function refreshSyncDatabases(): Promise<string[]> {
   const identity = await localIdentityDatabaseNames();
   const vaults = await localVaultDatabaseNames();
   syncDatabases = [...identity, ...(vaults.length > 0 ? vaults : ["password-manager"])];
+  await readSharedResourceIds(syncDatabases);
   return syncDatabases;
 }
 
@@ -220,8 +274,10 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
       return;
     }
     current.database = database;
+    const resourceId = identity ? undefined : current.resourceId;
     current.attachment = sdk.attachSqlDatabase({
       database,
+      ...(resourceId === undefined ? {} : { resourceId }),
       records: identity ? userIdentityHistoryRecords : vaultHistoryRecords,
       validate: identity ? validateIdentityDatabase : validateVaultDatabase,
     });
@@ -248,7 +304,11 @@ async function trackDatabases() {
   ]);
   for (const databaseName of names) {
     if (busy.has(databaseName)) continue;
-    const next: Connection = { generation, databaseName };
+    const next: Connection = {
+      generation,
+      databaseName,
+      resourceId: sharedBindings.get(databaseName),
+    };
     connections.set(databaseName, next);
     statuses = { ...statuses, [databaseName]: "connecting" };
     next.attaching = attach(sdk, next);
@@ -402,15 +462,92 @@ function startMemberWakeups() {
 function releaseMemberWakeups() {
   stopMemberWakeups?.();
   members = undefined;
+  invites = [];
 }
 
 function wakeMembers() {
   if (!authenticated) return;
   void refreshMembers();
+  void refreshInvites();
 }
 
 function visibleMembers() {
   if (document.visibilityState === "visible") wakeMembers();
+}
+
+/** The server's denial for one database, kept until the next exchange reports a status. */
+function syncFailure(status: ApplicationSyncStatus): string | undefined {
+  return status.status === "error" ? status.error.message : undefined;
+}
+
+/** Lists the grants the server addresses to this User, without any password. */
+async function refreshInvites() {
+  if (!authenticated || !sessionSubject) return;
+  try {
+    invites = (await listInvites(await memberStorage(), sessionSubject)).map(toInviteView);
+    inviteError = null;
+  } catch (cause) {
+    inviteFailure(cause);
+  }
+}
+
+function inviteFailure(cause: unknown) {
+  inviteError = cause instanceof Error ? cause.message : "Could not reach the shared vaults.";
+}
+
+/**
+ * Accepts every invite this User holds: it ensures an identity, submits the public key into a
+ * pending grant, and opens every grant that carries the wrapped vault key. One User's password
+ * opens every vault the server shares with them, and no other User's password is used.
+ */
+async function acceptInvites(password: string) {
+  const subject = sessionSubject;
+  if (!authenticated || !subject) {
+    inviteError = "Sign in before you accept a shared vault.";
+    return;
+  }
+  try {
+    const storage = await memberStorage();
+    const identity = await openUserIdentity(subject, password);
+    const grants = await listInvites(storage, subject);
+    invites = grants.map(toInviteView);
+    for (const grant of invitesNeedingKey(grants)) {
+      await submitMemberPublicKey(storage, grant.resourceId, identity.record.publicKey);
+    }
+    inviteError = null;
+    const listed = await listInvites(storage, subject);
+    const localVaultIds = new Set((await listVaults()).map((vault) => vault.id));
+    const claimed = new Set<string>();
+    let joined: VaultIdentity | undefined;
+    for (const grant of keyedInvites(listed)) {
+      const wrapped = await openWrappedVaultKey(identity.privateKey, grant.wrappedKey);
+      // A wrapped key another identity owns fails closed, and this User skips that grant.
+      if (!wrapped || localVaultIds.has(wrapped.id)) continue;
+      const name = await readSharedVaultName(storage, grant.resourceId, wrapped.id);
+      const vault = await joinSharedVault({
+        vaultId: wrapped.id,
+        name,
+        createdAt: wrapped.createdAt,
+        protectedKey: grant.wrappedKey,
+        resourceId: grant.resourceId,
+        subject,
+      });
+      localVaultIds.add(vault.id);
+      if (grant.state === "ready") {
+        await claimMemberGrant(storage, grant.resourceId);
+        claimed.add(grant.resourceId);
+      }
+      joined ??= vault;
+    }
+    invites = claimedInvites(listed, claimed).map(toInviteView);
+    if (joined) {
+      await trackDatabases();
+      await connections.get(joined.databaseName)?.attaching;
+      await vaultStateModule.unlockExistingVault(password, joined);
+    }
+  } catch (cause) {
+    inviteFailure(cause);
+  }
 }
 
 /**
@@ -554,6 +691,15 @@ export const application = {
   get syncStatuses() {
     return statuses;
   },
+  get syncErrors(): Readonly<Record<string, string>> {
+    return syncErrors;
+  },
+  /** The server's denial for the unlocked vault, which the editor shows instead of losing it. */
+  get syncError(): string | null {
+    const databaseName = vaultStateModule.vaultData?.vault.databaseName;
+    if (!databaseName) return null;
+    return syncErrors[databaseName] ?? null;
+  },
   get syncStatus(): Status {
     return aggregate(statuses);
   },
@@ -578,6 +724,12 @@ export const application = {
   get memberError() {
     return memberError;
   },
+  get invites(): readonly InviteView[] {
+    return invites;
+  },
+  get inviteError() {
+    return inviteError;
+  },
   get directStatus() {
     return directStatus;
   },
@@ -589,6 +741,7 @@ export const application = {
   inviteMember,
   revokeMember,
   refreshMembers,
+  acceptInvites,
   restore,
   async signin() {
     await restore();

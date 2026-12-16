@@ -1,5 +1,6 @@
 import type { Client, Row } from "@ofsdk/sql";
 
+import { readSharedVaultBinding } from "./local-shared-vaults";
 import { dbParam, parseVaultRow, type VaultRow } from "./vault-format";
 
 export interface VaultIdentity {
@@ -8,6 +9,11 @@ export interface VaultIdentity {
   status: "ready";
   /** The local database that holds this vault. A local choice, not part of the synced identity. */
   databaseName: string;
+  /**
+   * The User identity that opens this vault with a password. A local choice, never synced.
+   * A vault this User owns opens with the local identity.
+   */
+  subject?: string;
 }
 
 /**
@@ -38,14 +44,19 @@ export class VaultRegistry {
         };
       }
     );
-    return results;
+    return Promise.all(
+      results.map(async (vault) => ({
+        ...vault,
+        subject: (await readSharedVaultBinding(databaseName))?.subject,
+      }))
+    );
   }
 
   /**
    * Find a specific vault by ID.
    * Throws if not found.
    */
-  async findVault(id: string): Promise<Omit<VaultIdentity, "databaseName">> {
+  async findVault(id: string): Promise<Omit<VaultIdentity, "databaseName" | "subject">> {
     const results = await this.client.execute(
       `SELECT id, name, created_at, status FROM vaults WHERE id = ?`,
       (row: Row) => {

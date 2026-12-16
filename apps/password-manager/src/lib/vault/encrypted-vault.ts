@@ -12,6 +12,7 @@ import {
 import { decryptLockSettings, encryptLockSettings, type LockSettings } from "./lock";
 import { type Secret, SecretSchema } from "./secrets/secret";
 import { decrypt, encrypt, normalizeVaultName } from "./storage/crypto";
+import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
 import {
   createVaultKey,
   openVaultKey,
@@ -523,8 +524,6 @@ export class VaultHandle implements VaultHandleLike {
     return this.closePromise;
   }
 }
-
-export const LOCAL_IDENTITY_SUBJECT = "local";
 
 export async function createEncryptedVault(
   database: VaultDatabase,

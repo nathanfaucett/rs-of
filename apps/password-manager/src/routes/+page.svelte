@@ -7,6 +7,7 @@ import { onMount } from "svelte";
 import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import SharedVaultInvites from "$lib/vault/components/SharedVaultInvites.svelte";
 import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 import RestoreBackup from "$lib/vault/RestoreBackup.svelte";
 import type { VaultIdentity } from "$lib/vault/vault";
@@ -149,6 +150,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                     <div><Button variant="primary" type="button" disabled={busy} onclick={showCreateVault}>Create new vault</Button></div>
                 </div>
             </Card>
+            {#if application.isAuthenticated}<SharedVaultInvites />{/if}
             <Card title="Restore & sync" description="Restore from an encrypted file, or connect to the Sync Server that has your vault. If you sign in to restore, wait for your vault to appear here before creating another one.">
                 <div class="grid gap-3">
                     {#if application.logoutError}

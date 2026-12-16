@@ -1,12 +1,9 @@
 import { Database } from "@ofsdk/sql";
 import { expect, it } from "vitest";
 import { openUserIdentity } from "../user-identity";
-import {
-  createEncryptedVault,
-  LOCAL_IDENTITY_SUBJECT,
-  unlockEncryptedVault,
-} from "./encrypted-vault";
+import { createEncryptedVault, unlockEncryptedVault } from "./encrypted-vault";
 import type { Secret } from "./secrets/secret";
+import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
 import { initializeVaultDatabase } from "./storage/shared-database";
 import { dbParam, parseText, vaultHistoryRecords } from "./storage/vault-format";
 import { localDatabase } from "./vault";

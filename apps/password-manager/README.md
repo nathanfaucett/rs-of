@@ -23,7 +23,7 @@ Use test secrets only. Do not infer production cryptographic, browser, or remote
 
 ## Local User identity API
 
-`openUserIdentity` creates or unlocks one password-protected RSA-OAEP identity per User subject. The API uses a separate local SQL database and refuses invalid identity records before decryption. `changeUserIdentityPassword` changes only the encrypted private-key envelope. The app does not call this API from the UI, attach the identity database to sync, or use it to unlock vaults yet. Existing vault data and backups need no change.
+`openUserIdentity` creates or unlocks one password-protected RSA-OAEP identity per User subject. The API uses a separate local SQL database and refuses invalid identity records before decryption. `changeUserIdentityPassword` changes only the encrypted private-key envelope. The application creates or adopts the identity when a User unlocks a vault or accepts a shared vault, and it uses that identity to unwrap the protected vault key.
 
 ## Signed-in Storage synchronization
 
@@ -33,7 +33,15 @@ The desktop sidebar and Settings show live sync status. The app configures one S
 
 Storage authorizes browser WebSocket sync in the current User/Application Resource namespace. The SDK uses the exact local Database name `password-manager` as the Storage creation key. It does not probe retired creation keys or migrate Resources. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
 
+A vault another User shared attaches by that owner's Storage Resource ID instead of a creation key, because a member has no creation key for it. The application records the Resource ID locally when the member joins, so a later sign-in attaches the same local database to the same Resource. A vault this User owns keeps its creation key.
+
 Automated real-backend Chromium acceptance starts a fresh local unified owner composition with one User and the Password Manager Application. It verifies encrypted first upload, changed remote ciphertext after edits, clean-profile restore, offline edit/deletion merge, no Device Selection request, and sign-out with no further app token exchanges or remote change. It reads SQL rows through authorized Storage operations and checks isolated server persistence for raw test secrets and the master password. This qualifies only that local Chromium workflow. A successful attach alone is not proof of synchronization. It does not qualify production password-manager behavior, other browser engines, continuous remote delivery, durable replay, or native two-Device convergence.
+
+## Shared vaults
+
+A vault owner invites another User by their sign-in subject with a read-only or read-write role, from that vault's Settings page. The invite carries no secret that a chat message can leak. The member signs in, and the application lists every grant addressed to their subject with its role and state. The member accepts with their own master password: the application creates that User's identity when none exists on the device, or adopts the synced one, and submits its public key into a pending grant. When the owner has wrapped the vault key to that public key, the member's application decrypts it with their own identity, writes the protected key row into a new local vault database, claims the grant, attaches that database to the shared Resource by Resource ID, and unlocks the vault. The shared vault then appears in the member's selector and syncs in the background. The owner's password is never used.
+
+A read-only member's write is denied by the server, and the application shows that denial instead of losing the edit. A member's password change re-wraps only their own identity key, so the vault data, the owner's access, and the other members are untouched. A revoked member's later exchange is denied, and their local copy stays usable offline, which matches the documented no-erasure policy.
 
 ## Vault format and development data
 

@@ -264,6 +264,8 @@ export async function prepareBackupRestore(
         label: payload.vault.name,
         status: "ready",
         databaseName,
+        // The exported identity record names the identity this vault opens with.
+        subject: payload.identity.subject,
       };
     },
   };

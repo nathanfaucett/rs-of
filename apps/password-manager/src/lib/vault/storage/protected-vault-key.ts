@@ -8,9 +8,48 @@ interface VaultContext {
 const RSA = { name: "RSA-OAEP" };
 const RSA_KEY = { name: "RSA-OAEP", hash: "SHA-256" };
 const KEY_BYTES = 32;
+const CONTEXT_LABEL = "password-manager/vault-key";
 
 function prefix({ id, createdAt }: VaultContext) {
-  return new TextEncoder().encode(JSON.stringify(["password-manager/vault-key", id, createdAt]));
+  return new TextEncoder().encode(JSON.stringify([CONTEXT_LABEL, id, createdAt]));
+}
+
+/** One vault a wrapped key opens, read from the wrapped key itself. */
+export interface WrappedVaultKey {
+  id: string;
+  createdAt: string;
+  vaultKey: Uint8Array<ArrayBuffer>;
+}
+
+/**
+ * The vault one wrapped key opens, read from its own context prefix. A wrapped key that another
+ * identity owns fails closed. The caller erases the returned bytes.
+ */
+export async function openWrappedVaultKey(
+  privateKey: CryptoKey,
+  ciphertext: string
+): Promise<WrappedVaultKey | undefined> {
+  let plaintext: Uint8Array<ArrayBuffer>;
+  try {
+    plaintext = new Uint8Array(
+      await crypto.subtle.decrypt(RSA, privateKey, fromBase64(ciphertext))
+    );
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === "OperationError") return;
+    throw cause;
+  }
+  try {
+    if (plaintext.length <= KEY_BYTES) return;
+    const header: unknown = JSON.parse(new TextDecoder().decode(plaintext.subarray(0, -KEY_BYTES)));
+    if (!Array.isArray(header) || header.length !== 3 || header[0] !== CONTEXT_LABEL) return;
+    const [id, createdAt] = header.slice(1) as unknown[];
+    if (typeof id !== "string" || typeof createdAt !== "string") return;
+    return { id, createdAt, vaultKey: plaintext.slice(-KEY_BYTES) };
+  } catch {
+    return;
+  } finally {
+    plaintext.fill(0);
+  }
 }
 
 /** The vault key for record encryption and decryption. The raw key stays non-extractable. */

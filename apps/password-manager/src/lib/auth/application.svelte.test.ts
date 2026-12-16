@@ -9,10 +9,15 @@ import type {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { openUserIdentity, userIdentityDatabaseName } from "$lib/user-identity";
-import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/encrypted-vault";
 import { fromBase64, toBase64 } from "$lib/vault/storage/crypto";
+import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 import { readProtectedVaultKey } from "$lib/vault/storage/protected-vault-key";
-import { dbParams, PRIMARY_VAULT_DATABASE_NAME, parseText } from "$lib/vault/storage/vault-format";
+import {
+  dbParams,
+  PRIMARY_VAULT_DATABASE_NAME,
+  parseText,
+  vaultDatabaseName,
+} from "$lib/vault/storage/vault-format";
 import { listVaults } from "$lib/vault/vault";
 import { clearStorage, getStorageClient, secureNote } from "../../test/utils";
 import { application } from "./application.svelte";
@@ -33,6 +38,7 @@ vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }
 vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
 vi.mock("$env/dynamic/public", () => ({ env: {} }));
 
+type AttachOptions = { database: { storageName: string }; resourceId?: string };
 type StoredGrant = {
   memberSubject: string;
   ownerSubject: string;
@@ -53,9 +59,11 @@ const OWNER_IDENTITY = {
   clientId: "password-manager-client",
 };
 
-/** The Storage grant routes, with the server's state machine, for the owner side only. */
+/** The Storage grant routes, with the server's state machine, for the owner and the member side. */
 function createFakeStorage() {
   const rows = new Map<string, StoredGrant>();
+  const vaultNames = new Map<string, string>();
+  let caller = OWNER_SUBJECT;
   const storage = {
     findSqlDatabaseByCreationKey: vi.fn(async (creationKey: string) =>
       creationKey === PRIMARY_VAULT_DATABASE_NAME
@@ -81,6 +89,37 @@ function createFakeStorage() {
       }
     ),
     listOwnedResourceGrants: vi.fn(async () => [...rows.values()].map((row) => ({ ...row }))),
+    listResourceGrants: vi.fn(async () => [...rows.values()].map((row) => ({ ...row }))),
+    /** The owner's SQL Resource, which a granted member reads for the public vault metadata. */
+    executeSql: vi.fn(
+      async (resourceId: string, request: { statements: { params?: unknown[] }[] }) => {
+        if (resourceId !== RESOURCE_ID) throw new Error("403 Forbidden");
+        const vaultId = request.statements[0]?.params?.[0] as { value?: string } | undefined;
+        const name = vaultId?.value === undefined ? undefined : vaultNames.get(vaultId.value);
+        return {
+          results: [
+            name === undefined
+              ? { columns: ["name"], rows: [] }
+              : { columns: ["name"], rows: [[{ type: "text", value: name }]] },
+          ],
+        };
+      }
+    ),
+    submitResourceGrantPublicKey: vi.fn(
+      async (_kind: string, resourceId: string, publicKey: string) => {
+        const row = memberRow(resourceId);
+        if (!row) throw new Error("404 Not Found");
+        if (row.state !== "pending" && row.state !== "keyed") throw new Error("409 Conflict");
+        row.publicKey = publicKey;
+        row.state = "keyed";
+      }
+    ),
+    claimResourceGrant: vi.fn(async (_kind: string, resourceId: string) => {
+      const row = memberRow(resourceId);
+      if (!row) throw new Error("404 Not Found");
+      if (row.state !== "ready") throw new Error("409 Conflict");
+      row.state = "claimed";
+    }),
     wrapResourceGrant: vi.fn(
       async (_kind: string, _resourceId: string, memberSubject: string, wrappedKey: string) => {
         const row = rows.get(memberSubject);
@@ -95,6 +134,13 @@ function createFakeStorage() {
         rows.delete(memberSubject);
       }
     ),
+    /** The grant the token subject addresses, as the server resolves it. */
+    signInAs(memberSubject: string) {
+      caller = memberSubject;
+    },
+    publishVaultName(vaultId: string, name: string) {
+      vaultNames.set(vaultId, name);
+    },
     /** The member side of the flow: ticket 07 owns it. */
     submitMemberPublicKey(memberSubject: string, publicKey: string) {
       const row = rows.get(memberSubject);
@@ -117,12 +163,25 @@ function createFakeStorage() {
         storage.findSqlDatabaseByCreationKey,
         storage.putResourceGrant,
         storage.listOwnedResourceGrants,
+        storage.listResourceGrants,
+        storage.executeSql,
+        storage.submitResourceGrantPublicKey,
         storage.wrapResourceGrant,
+        storage.claimResourceGrant,
         storage.revokeResourceGrant,
       ])
         mock.mockClear();
+      vaultNames.clear();
+      caller = OWNER_SUBJECT;
     },
   };
+
+  function memberRow(resourceId: string): StoredGrant | undefined {
+    return [...rows.values()].find(
+      (row) => row.resourceId === resourceId && row.memberSubject === caller
+    );
+  }
+
   return storage;
 }
 
@@ -132,8 +191,12 @@ function createFakeSdk(storage: ReturnType<typeof createFakeStorage>) {
   let detach: () => Promise<void> = async () => {};
   const attachments: { detach: ReturnType<typeof vi.fn> }[] = [];
 
-  function publish(status: Session["status"]) {
-    current = { status, generation: current.generation + 1, identity: OWNER_IDENTITY };
+  function publish(status: Session["status"], subject = OWNER_SUBJECT) {
+    current = {
+      status,
+      generation: current.generation + 1,
+      identity: { ...OWNER_IDENTITY, subject },
+    };
     for (const listener of listeners) listener(current);
   }
 
@@ -153,7 +216,7 @@ function createFakeSdk(storage: ReturnType<typeof createFakeStorage>) {
     async signout() {
       publish("ended");
     },
-    attachSqlDatabase: vi.fn(() => {
+    attachSqlDatabase: vi.fn((_options: AttachOptions) => {
       const attachment = { detach: vi.fn(() => detach()) };
       attachments.push(attachment);
       return attachment;
@@ -161,8 +224,8 @@ function createFakeSdk(storage: ReturnType<typeof createFakeStorage>) {
     setDetach(next: () => Promise<void>) {
       detach = next;
     },
-    authenticate() {
-      publish("authenticated");
+    authenticate(subject = OWNER_SUBJECT) {
+      publish("authenticated", subject);
     },
     attachFileSystem: vi.fn(),
     storage: () => storage,
@@ -350,14 +413,13 @@ it("locks the vault when the SDK cannot attach synchronization", async () => {
   await vaultStateModule.createVault("synthetic-attach-password", "Failed attachment vault");
   const attach = sdk.attachSqlDatabase.getMockImplementation();
   if (!attach) throw new Error("Expected the attachment mock");
-  if (!attach) throw new Error("Expected the attachment mock");
-  sdk.attachSqlDatabase.mockImplementationOnce(() => {
+  sdk.attachSqlDatabase.mockImplementationOnce((_options: AttachOptions) => {
     throw new Error("Attachment failed");
   });
   sdk.authenticate();
   await vi.waitFor(() => expect(application.syncStatus).toBe("error"));
   expect(application.isAuthenticated).toBe(true);
-  sdk.attachSqlDatabase.mockImplementation(() => attach());
+  sdk.attachSqlDatabase.mockImplementation((options: AttachOptions) => attach(options));
 
   await application.signout();
 
@@ -698,4 +760,296 @@ it("keeps the member list while the vault is locked and wraps only while it is u
   dispatchWake("pageshow");
   await vi.waitFor(() => expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(1));
   expect(application.members[0]?.state).toBe("ready");
+});
+
+/** The owner's wrap, rebuilt from the documented format, as the server carries it. */
+async function wrapVaultKeyForMember(
+  publicKey: string,
+  vaultId: string,
+  createdAt: string,
+  vaultKey: Uint8Array
+): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "spki",
+    fromBase64(publicKey),
+    { name: "RSA-OAEP", hash: "SHA-256" },
+    true,
+    ["encrypt"]
+  );
+  const header = new TextEncoder().encode(
+    JSON.stringify(["password-manager/vault-key", vaultId, createdAt])
+  );
+  const plaintext = new Uint8Array([...header, ...vaultKey]);
+  return toBase64(await crypto.subtle.encrypt({ name: "RSA-OAEP" }, key, plaintext));
+}
+
+/** The member's own protected key row, read as an independent source of truth. */
+async function readMemberVaultKeyRow(databaseName: string, vaultId: string) {
+  const opened = await getStorageClient(databaseName);
+  try {
+    const [row] = await opened.client.execute(
+      "SELECT ciphertext FROM protected_vault_keys WHERE vault_id = ?",
+      (row) => parseText(row, "ciphertext"),
+      dbParams(vaultId)
+    );
+    if (!row) throw new Error("Expected the member's protected key row");
+    return row;
+  } finally {
+    opened.close();
+  }
+}
+
+it("lists the grants addressed to the member's subject after sign-in, with role and state", async () => {
+  await vaultStateModule.init();
+  await storage.putResourceGrant("sql", RESOURCE_ID, {
+    memberSubject: MEMBER_SUBJECT,
+    role: "read-only",
+  });
+  storage.signInAs(MEMBER_SUBJECT);
+  sdk.authenticate(MEMBER_SUBJECT);
+
+  await vi.waitFor(() => expect(storage.listResourceGrants).toHaveBeenCalledWith("sql"));
+  expect(application.invites).toEqual([
+    { resourceId: RESOURCE_ID, role: "read-only", state: "pending" },
+  ]);
+  expect(application.inviteError).toBeNull();
+  expect(storage.submitResourceGrantPublicKey).not.toHaveBeenCalled();
+});
+
+it("submits the member's public key into a pending grant and creates an identity first when none exists", async () => {
+  const memberPassword = "synthetic-member-join-password";
+  const vaultId = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  const vaultKey = crypto.getRandomValues(new Uint8Array(32));
+  storage.publishVaultName(vaultId, "Family vault");
+  await storage.putResourceGrant("sql", RESOURCE_ID, {
+    memberSubject: MEMBER_SUBJECT,
+    role: "read-write",
+  });
+  storage.signInAs(MEMBER_SUBJECT);
+  sdk.authenticate(MEMBER_SUBJECT);
+  await vi.waitFor(() => expect(application.invites).toHaveLength(1));
+
+  // This device has no identity yet, so accepting the invite generates one for this User.
+  await application.acceptInvites(memberPassword);
+
+  const identity = await openUserIdentity(MEMBER_SUBJECT, memberPassword, false);
+  expect(storage.submitResourceGrantPublicKey).toHaveBeenCalledWith(
+    "sql",
+    RESOURCE_ID,
+    identity.record.publicKey
+  );
+  expect(storage.grants().map((row) => row.state)).toEqual(["keyed"]);
+  // A grant with no key material writes no local vault database and claims nothing.
+  expect(storage.claimResourceGrant).not.toHaveBeenCalled();
+  expect(await listVaults()).toEqual([]);
+  expect(application.invites).toEqual([
+    { resourceId: RESOURCE_ID, role: "read-write", state: "keyed" },
+  ]);
+  expect(application.inviteError).toBeNull();
+
+  // The owner wraps the vault key to the submitted public key.
+  await storage.wrapResourceGrant(
+    "sql",
+    RESOURCE_ID,
+    MEMBER_SUBJECT,
+    await wrapVaultKeyForMember(identity.record.publicKey, vaultId, createdAt, vaultKey)
+  );
+});
+
+it("joins a ready grant with the member's own password, claims it, and attaches by Resource ID", async () => {
+  const memberPassword = "synthetic-member-own-password";
+  const vaultId = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  const vaultKey = crypto.getRandomValues(new Uint8Array(32));
+  const databaseName = vaultDatabaseName(vaultId);
+  storage.publishVaultName(vaultId, "Family vault");
+  await storage.putResourceGrant("sql", RESOURCE_ID, {
+    memberSubject: MEMBER_SUBJECT,
+    role: "read-write",
+  });
+  storage.signInAs(MEMBER_SUBJECT);
+  sdk.authenticate(MEMBER_SUBJECT);
+  await vi.waitFor(() => expect(application.invites).toHaveLength(1));
+  await application.acceptInvites(memberPassword);
+  const identity = await openUserIdentity(MEMBER_SUBJECT, memberPassword, false);
+  await storage.wrapResourceGrant(
+    "sql",
+    RESOURCE_ID,
+    MEMBER_SUBJECT,
+    await wrapVaultKeyForMember(identity.record.publicKey, vaultId, createdAt, vaultKey)
+  );
+
+  await application.acceptInvites(memberPassword);
+
+  expect(storage.claimResourceGrant).toHaveBeenCalledWith("sql", RESOURCE_ID);
+  const [attachment] = sdk.attachSqlDatabase.mock.calls
+    .map(([options]) => options)
+    .filter((options) => options.database.storageName === databaseName);
+  if (!attachment) throw new Error("Expected an attachment for the shared vault database");
+  expect(attachment.resourceId).toBe(RESOURCE_ID);
+  expect(application.invites).toEqual([
+    { resourceId: RESOURCE_ID, role: "read-write", state: "claimed" },
+  ]);
+  expect(application.inviteError).toBeNull();
+  expect(vaultStateModule.state.status).toBe("unlocked");
+  const unlocked = vaultStateModule.vaultData;
+  if (!unlocked) throw new Error("Expected the shared vault to unlock");
+  expect(unlocked.vault.id).toBe(vaultId);
+  expect(unlocked.vault.name).toBe("Family vault");
+  expect(await listVaults()).toEqual([
+    { id: vaultId, label: "Family vault", status: "ready", databaseName, subject: MEMBER_SUBJECT },
+  ]);
+
+  const ciphertext = await readMemberVaultKeyRow(databaseName, vaultId);
+  const header = new TextEncoder().encode(
+    JSON.stringify(["password-manager/vault-key", vaultId, createdAt])
+  );
+  const plaintext = new Uint8Array(
+    await crypto.subtle.decrypt({ name: "RSA-OAEP" }, identity.privateKey, fromBase64(ciphertext))
+  );
+  expect(plaintext.slice(0, header.length)).toEqual(header);
+  expect(plaintext.slice(header.length)).toEqual(vaultKey);
+});
+
+it("adopts an identity the device already has and submits that same public key", async () => {
+  const memberPassword = "synthetic-member-adopt-password";
+  const before = await openUserIdentity(MEMBER_SUBJECT, memberPassword);
+  await storage.putResourceGrant("sql", RESOURCE_ID, {
+    memberSubject: MEMBER_SUBJECT,
+    role: "read-only",
+  });
+  storage.signInAs(MEMBER_SUBJECT);
+  sdk.authenticate(MEMBER_SUBJECT);
+  await vi.waitFor(() => expect(application.invites).toHaveLength(1));
+
+  await application.acceptInvites(memberPassword);
+
+  const after = await openUserIdentity(MEMBER_SUBJECT, memberPassword, false);
+  expect(after.record).toEqual(before.record);
+  expect(storage.submitResourceGrantPublicKey).toHaveBeenCalledWith(
+    "sql",
+    RESOURCE_ID,
+    after.record.publicKey
+  );
+  expect(application.inviteError).toBeNull();
+});
+
+/**
+ * Joins one shared vault as the member: the invite is accepted, the owner wraps the vault key to
+ * the submitted public key, and the application opens the vault with the member's own password.
+ */
+async function joinAsMember(role: ResourceMemberRole, password: string) {
+  const vaultId = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  const vaultKey = crypto.getRandomValues(new Uint8Array(32));
+  const databaseName = vaultDatabaseName(vaultId);
+  storage.publishVaultName(vaultId, "Family vault");
+  await storage.putResourceGrant("sql", RESOURCE_ID, { memberSubject: MEMBER_SUBJECT, role });
+  storage.signInAs(MEMBER_SUBJECT);
+  sdk.authenticate(MEMBER_SUBJECT);
+  await vi.waitFor(() => expect(application.invites).toHaveLength(1));
+  await application.acceptInvites(password);
+  const identity = await openUserIdentity(MEMBER_SUBJECT, password, false);
+  await storage.wrapResourceGrant(
+    "sql",
+    RESOURCE_ID,
+    MEMBER_SUBJECT,
+    await wrapVaultKeyForMember(identity.record.publicKey, vaultId, createdAt, vaultKey)
+  );
+  await application.acceptInvites(password);
+  if (!vaultStateModule.vaultData) throw new Error("Expected the shared vault to unlock");
+  return {
+    identity,
+    unlocked: vaultStateModule.vaultData.vault,
+    vault: { vaultId, createdAt, vaultKey, databaseName },
+  };
+}
+
+it("shows the server's denial for a read-only member's write and keeps the local edit", async () => {
+  const password = "synthetic-read-only-password";
+  const { unlocked, vault } = await joinAsMember("read-only", password);
+  expect(storage.grants().map((row) => row.state)).toEqual(["claimed"]);
+
+  await unlocked.encryptAndStore(secureNote("Member note"));
+
+  // The server refuses the write for a read-only member, and the exchange reports the denial.
+  if (!reportSyncStatus) throw new Error("Expected the SDK sync status callback");
+  reportSyncStatus({
+    status: "error",
+    error: new Error("Storage denied this batch: this member has read-only access"),
+    databaseName: vault.databaseName,
+  });
+
+  expect(application.syncStatuses[vault.databaseName]).toBe("error");
+  expect(application.syncError).toContain("read-only");
+  const [secret] = await unlocked.loadSecrets();
+  if (!secret) throw new Error("Expected the local edit to stay in the vault");
+  expect(await unlocked.decryptSecret(secret)).toContain("Member note");
+});
+
+it("re-wraps only the member's own identity key on a password change", async () => {
+  const password = "synthetic-member-change-password";
+  const newPassword = "synthetic-member-changed-password";
+  const { identity, unlocked, vault } = await joinAsMember("read-write", password);
+  await unlocked.encryptAndStore(secureNote("Shared note"));
+  const before = await readMemberVaultKeyRow(vault.databaseName, vault.vaultId);
+  const [grant] = storage.grants();
+  if (!grant) throw new Error("Expected the grant");
+
+  await unlocked.rewrapMasterPassword(password, newPassword);
+
+  const after = await openUserIdentity(MEMBER_SUBJECT, newPassword, false);
+  expect(after.record.publicKey).toBe(identity.record.publicKey);
+  expect(after.record.ciphertext).not.toBe(identity.record.ciphertext);
+  // The vault key row and the owner's access are untouched by a member's password change.
+  expect(await readMemberVaultKeyRow(vault.databaseName, vault.vaultId)).toBe(before);
+  expect(storage.grants()).toEqual([grant]);
+
+  await vaultStateModule.lockVault();
+  const [listed] = await listVaults();
+  if (!listed) throw new Error("Expected the joined vault");
+  await vaultStateModule.unlockExistingVault(newPassword, listed);
+  const reopened = vaultStateModule.vaultData;
+  if (!reopened) throw new Error("Expected the vault to unlock again");
+  const [secret] = await reopened.vault.loadSecrets();
+  if (!secret) throw new Error("Expected the retained secret");
+  expect(await reopened.vault.decryptSecret(secret)).toContain("Shared note");
+});
+
+it("denies a revoked member's later exchange and still unlocks the local copy offline", async () => {
+  const password = "synthetic-revoked-member-password";
+  const { unlocked, vault } = await joinAsMember("read-write", password);
+  await unlocked.encryptAndStore(secureNote("Kept note"));
+
+  await storage.revokeResourceGrant("sql", RESOURCE_ID, MEMBER_SUBJECT);
+  dispatchWake("online");
+  await vi.waitFor(() => expect(application.invites).toEqual([]));
+
+  if (!reportSyncStatus) throw new Error("Expected the SDK sync status callback");
+  reportSyncStatus({
+    status: "error",
+    error: new Error("Storage denied this exchange: this member's grant was revoked"),
+    databaseName: vault.databaseName,
+  });
+  expect(application.syncError).toContain("revoked");
+
+  await application.signout();
+  const onlineDescriptor = Object.getOwnPropertyDescriptor(navigator, "onLine");
+  Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+  const fetchRequests = vi.fn((..._args: Parameters<typeof fetch>) =>
+    Promise.reject(new TypeError("Network is offline"))
+  );
+  vi.stubGlobal("fetch", fetchRequests);
+  try {
+    const [listed] = await listVaults();
+    if (!listed) throw new Error("Expected the retained shared vault");
+    await vaultStateModule.unlockExistingVault(password, listed);
+    expect(vaultStateModule.vaultData?.vault.id).toBe(vault.vaultId);
+    expect(fetchRequests).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+    if (onlineDescriptor) Object.defineProperty(navigator, "onLine", onlineDescriptor);
+    else Reflect.deleteProperty(navigator, "onLine");
+  }
 });

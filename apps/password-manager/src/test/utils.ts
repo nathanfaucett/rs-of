@@ -1,6 +1,7 @@
-import { userIdentityDatabaseName } from "$lib/user-identity";
-import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/encrypted-vault";
-import { localVaultDatabaseNames } from "$lib/vault/storage/local-databases";
+import {
+  localIdentityDatabaseNames,
+  localVaultDatabaseNames,
+} from "$lib/vault/storage/local-databases";
 import { getVaultDatabaseClient } from "$lib/vault/storage/shared-database";
 import { listVaults, unlockVault } from "$lib/vault/vault";
 
@@ -14,12 +15,10 @@ async function deleteDatabase(name: string): Promise<void> {
 }
 
 export async function clearStorage(): Promise<void> {
-  // Delete every vault database to free quota, and the local identity DB so each test starts a clean device
+  // Delete every vault database to free quota, and every local identity database so each test starts a clean device
   const vaultNames = await localVaultDatabaseNames();
-  await Promise.all([
-    ...vaultNames.map(deleteDatabase),
-    deleteDatabase(await userIdentityDatabaseName(LOCAL_IDENTITY_SUBJECT)),
-  ]);
+  const identityNames = await localIdentityDatabaseNames();
+  await Promise.all([...vaultNames, ...identityNames].map(deleteDatabase));
 }
 
 export async function getStorageClient(databaseName: string): Promise<{

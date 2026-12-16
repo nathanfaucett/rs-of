@@ -2,12 +2,16 @@ import type { Client, Database } from "@ofsdk/sql";
 import { openUserIdentity } from "../user-identity";
 import {
   createEncryptedVault,
-  LOCAL_IDENTITY_SUBJECT,
   unlockEncryptedVault,
   type VaultDatabase,
   type VaultHandle,
 } from "./encrypted-vault";
 import { deleteLocalVaultDatabase, localVaultDatabaseNames } from "./storage/local-databases";
+import {
+  forgetSharedVault,
+  LOCAL_IDENTITY_SUBJECT,
+  recordSharedVault,
+} from "./storage/local-shared-vaults";
 import { openVaultDatabase } from "./storage/shared-database";
 import { createVaultRegistry, type VaultIdentity } from "./storage/VaultRegistry";
 import {
@@ -115,7 +119,7 @@ export async function unlockVault(password: string, identity: VaultIdentity): Pr
       localDatabase(client, true, undefined, database),
       password,
       identity.id,
-      LOCAL_IDENTITY_SUBJECT,
+      identity.subject ?? LOCAL_IDENTITY_SUBJECT,
       identity.databaseName
     );
     if (!vault) throw new Error("Vault not found");
@@ -147,11 +151,57 @@ export async function listVaults(): Promise<VaultIdentity[]> {
   return identities;
 }
 
+/** One shared vault, as the member's own identity opens it on this device. */
+export type SharedVault = Readonly<{
+  vaultId: string;
+  name: string;
+  createdAt: string;
+  /** The protected key the owner wrapped to this User's public key. */
+  protectedKey: string;
+  /** The owner's Storage Resource, which carries the shared vault's rows and its grant. */
+  resourceId: string;
+  /** This User's own identity, which unwraps the protected key. */
+  subject: string;
+}>;
+
+/**
+ * Creates the local database for a vault another User shared, with the protected key this
+ * User's identity unwraps. The vault keeps its own database, never the primary one, and it
+ * records the Resource it synchronizes with, because the member has no creation key for it.
+ */
+export async function joinSharedVault(vault: SharedVault): Promise<VaultIdentity> {
+  const databaseName = vaultDatabaseName(vault.vaultId);
+  const database = await openVaultDatabase(databaseName);
+  try {
+    await database.withSchemaTransaction(VAULT_SCHEMA, async (transaction) => {
+      await transaction.executeRaw(
+        "INSERT INTO vaults (id, name, created_at, status) VALUES (?, ?, ?, 'ready')",
+        dbParams(vault.vaultId, vault.name, vault.createdAt)
+      );
+      await transaction.executeRaw(
+        "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
+        dbParams(crypto.randomUUID(), vault.vaultId, vault.protectedKey)
+      );
+    });
+  } finally {
+    database.close();
+  }
+  await recordSharedVault(databaseName, { resourceId: vault.resourceId, subject: vault.subject });
+  return {
+    id: vault.vaultId,
+    label: vault.name,
+    status: "ready",
+    databaseName,
+    subject: vault.subject,
+  };
+}
+
 /** Deletes only this vault's local database; other local vaults and remote Resources stay. */
 export async function deleteVault(id: string): Promise<void> {
   const identities = await listVaults();
   const databaseName = identities.find((vault) => vault.id === id)?.databaseName;
   if (!databaseName) throw new Error(`Vault ${id} not found`);
+  await forgetSharedVault(databaseName);
   await deleteLocalVaultDatabase(databaseName);
 }
 
