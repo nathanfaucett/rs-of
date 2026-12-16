@@ -12,7 +12,13 @@ import {
 import { decryptLockSettings, encryptLockSettings, type LockSettings } from "./lock";
 import { type Secret, SecretSchema } from "./secrets/secret";
 import { decrypt, encrypt, normalizeVaultName } from "./storage/crypto";
-import { createProtectedVaultKey, unwrapProtectedVaultKey } from "./storage/protected-vault-key";
+import {
+  createVaultKey,
+  openVaultKey,
+  protectVaultKey,
+  readProtectedVaultKey,
+  wrapVaultKeyToMember,
+} from "./storage/protected-vault-key";
 import {
   type EncryptedRowParsers,
   PRIMARY_VAULT_DATABASE_NAME,
@@ -98,14 +104,19 @@ export class VaultHandle implements VaultHandleLike {
   private lockGeneration = 0;
   private closePromise: Promise<void> | undefined;
   private readonly pendingWrites = new Set<Promise<void>>();
+  /** The vault key bytes, kept only while the vault is unlocked, for wrapping to a member. */
+  private unlockedVaultKeyBytes: Uint8Array | undefined;
   readonly subject: string;
   readonly databaseName: string;
+  private readonly vaultCreatedAt: string;
 
   constructor(
     database: VaultDatabase,
     id: string,
     name: string,
     key: CryptoKey,
+    vaultKey: Uint8Array,
+    createdAt: string,
     subject = LOCAL_IDENTITY_SUBJECT,
     databaseName = PRIMARY_VAULT_DATABASE_NAME
   ) {
@@ -114,7 +125,9 @@ export class VaultHandle implements VaultHandleLike {
     this.databaseName = databaseName;
     if (key.extractable) throw new Error("Vault key must not be extractable.");
     this.unlockedVaultKey = key;
+    this.unlockedVaultKeyBytes = vaultKey;
     this.vaultId = id;
+    this.vaultCreatedAt = createdAt;
     this.unlockedName = name;
     this.stopCommitListener = database.onCommit?.(() => this.invalidateSnapshot());
   }
@@ -139,6 +152,21 @@ export class VaultHandle implements VaultHandleLike {
   get storage(): VaultDatabase {
     this.assertUnlocked();
     return this.database;
+  }
+
+  /**
+   * Wraps this vault's key for one member. The protected key carries the vault context, so a
+   * member cannot use it in another vault. Only ciphertext leaves the device.
+   */
+  async wrapVaultKey(memberPublicKey: string): Promise<string> {
+    this.assertUnlocked();
+    const vaultKey = this.unlockedVaultKeyBytes;
+    if (!vaultKey) throw new Error("Vault is locked.");
+    return wrapVaultKeyToMember(
+      { id: this.vaultId, createdAt: this.vaultCreatedAt },
+      memberPublicKey,
+      vaultKey
+    );
   }
 
   private assertUnlocked(generation?: number): void {
@@ -484,6 +512,8 @@ export class VaultHandle implements VaultHandleLike {
     this.stopCommitListener = undefined;
     this.invalidateSnapshot();
     this.unlockedVaultKey = undefined;
+    this.unlockedVaultKeyBytes?.fill(0);
+    this.unlockedVaultKeyBytes = undefined;
     this.unlockedName = undefined;
     const databaseClose = Promise.resolve().then(() => this.database.close());
     this.closePromise = (async () => {
@@ -505,7 +535,9 @@ export async function createEncryptedVault(
 ): Promise<VaultHandle> {
   const vaultName = normalizeVaultName(name);
   const createdAt = new Date().toISOString();
-  const { key, ciphertext } = await createProtectedVaultKey({ id, createdAt }, publicKey);
+  const vaultKey = createVaultKey();
+  const ciphertext = await protectVaultKey({ id, createdAt }, publicKey, vaultKey);
+  const key = await openVaultKey(vaultKey);
   await database.writeBatch([
     {
       sql: "INSERT INTO vaults (id, name, created_at, status) VALUES (?, ?, ?, 'ready')",
@@ -516,7 +548,16 @@ export async function createEncryptedVault(
       params: [crypto.randomUUID(), id, ciphertext],
     },
   ]);
-  return new VaultHandle(database, id, vaultName, key, LOCAL_IDENTITY_SUBJECT, databaseName);
+  return new VaultHandle(
+    database,
+    id,
+    vaultName,
+    key,
+    vaultKey,
+    createdAt,
+    LOCAL_IDENTITY_SUBJECT,
+    databaseName
+  );
 }
 
 export async function unlockEncryptedVault(
@@ -540,10 +581,25 @@ export async function unlockEncryptedVault(
     [id]
   );
   for (const { ciphertext } of protectedKeys) {
-    const key = await unwrapProtectedVaultKey(row, privateKey, ciphertext);
-    if (!key) continue;
-    await readVaultRecords(database, id, key);
-    return new VaultHandle(database, id, row.name, key, subject, databaseName);
+    const vaultKey = await readProtectedVaultKey(row, privateKey, ciphertext);
+    if (!vaultKey) continue;
+    try {
+      const key = await openVaultKey(vaultKey);
+      await readVaultRecords(database, id, key);
+      return new VaultHandle(
+        database,
+        id,
+        row.name,
+        key,
+        vaultKey,
+        row.createdAt,
+        subject,
+        databaseName
+      );
+    } catch (error) {
+      vaultKey.fill(0);
+      throw error;
+    }
   }
   throw new Error("No protected key for this User and vault.");
 }

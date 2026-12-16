@@ -1,0 +1,126 @@
+import type {
+  PutResourceGrantRequest,
+  ResourceGrantResponse,
+  ResourceGrantState,
+  ResourceKind,
+  ResourceMemberRole,
+  StorageAccess,
+} from "@ofsdk/sdk";
+
+const SQL_GRANTS: ResourceKind = "sql";
+const EMPTY_KEY = "";
+
+/** One member of a vault, as the owner's application shows it. */
+export type MemberView = {
+  subject: string;
+  role: ResourceMemberRole;
+  state: GrantStateView;
+};
+
+/**
+ * One state of a member of the owner's vault. The server deletes a revoked grant, so "revoked"
+ * is the state this application keeps for a member the owner revoked.
+ */
+export type GrantStateView = ResourceGrantState | "revoked";
+
+/** One grant row, with the member public key that needs the vault key wrapped to it. */
+export type MemberGrant = {
+  subject: string;
+  role: ResourceMemberRole;
+  state: ResourceGrantState;
+  publicKey: string;
+};
+
+export function toMemberView(grant: MemberGrant): MemberView {
+  return { subject: grant.subject, role: grant.role, state: grant.state };
+}
+
+/** The Storage Resource that carries this vault's grants, by the local database that owns it. */
+export async function memberResourceId(
+  storage: StorageAccess,
+  databaseName: string
+): Promise<string> {
+  const resource = await storage.findSqlDatabaseByCreationKey(databaseName);
+  if (!resource) {
+    throw new Error(
+      "This vault has no synchronized Resource yet. Sign in and let it sync before you invite a member."
+    );
+  }
+  return resource.id;
+}
+
+export async function listMemberGrants(
+  storage: StorageAccess,
+  resourceId: string
+): Promise<MemberGrant[]> {
+  const grants: ResourceGrantResponse[] = await storage.listOwnedResourceGrants(
+    SQL_GRANTS,
+    resourceId
+  );
+  return grants.map((grant) => ({
+    subject: grant.memberSubject,
+    role: grant.role,
+    state: grant.state,
+    publicKey: grant.publicKey,
+  }));
+}
+
+export async function createMemberGrant(
+  storage: StorageAccess,
+  resourceId: string,
+  request: PutResourceGrantRequest
+): Promise<void> {
+  await storage.putResourceGrant(SQL_GRANTS, resourceId, request);
+}
+
+export async function revokeMemberGrant(
+  storage: StorageAccess,
+  resourceId: string,
+  memberSubject: string
+): Promise<void> {
+  await storage.revokeResourceGrant(SQL_GRANTS, resourceId, memberSubject);
+}
+
+/** Grants that carry a submitted public key and still need the vault key wrapped to it. */
+export function membersToWrap(grants: readonly MemberGrant[]): MemberGrant[] {
+  return grants.filter(
+    (grant) => grant.publicKey !== EMPTY_KEY && (grant.state === "keyed" || grant.state === "ready")
+  );
+}
+
+/**
+ * Wraps the vault key for every member that needs it and stores the protected key on the grant.
+ * One member's failure does not strand the others.
+ */
+export async function wrapMemberKeys(
+  storage: StorageAccess,
+  resourceId: string,
+  grants: readonly MemberGrant[],
+  wrapVaultKey: (publicKey: string) => Promise<string>
+): Promise<{ wrapped: string[]; failure: unknown }> {
+  const wrapped: string[] = [];
+  let failure: unknown;
+  for (const grant of membersToWrap(grants)) {
+    try {
+      await storage.wrapResourceGrant(
+        SQL_GRANTS,
+        resourceId,
+        grant.subject,
+        await wrapVaultKey(grant.publicKey)
+      );
+      wrapped.push(grant.subject);
+    } catch (cause) {
+      failure ??= cause;
+    }
+  }
+  return { wrapped, failure };
+}
+
+/** The members the server still reports, plus the revoked members the server no longer lists. */
+export function mergeMembers(previous: readonly MemberView[], next: readonly MemberView[]) {
+  const retained = previous.filter(
+    (member) =>
+      member.state === "revoked" && !next.some((entry) => entry.subject === member.subject)
+  );
+  return [...next, ...retained].sort((left, right) => left.subject.localeCompare(right.subject));
+}

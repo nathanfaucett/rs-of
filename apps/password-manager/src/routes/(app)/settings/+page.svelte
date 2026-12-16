@@ -6,6 +6,7 @@ import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
 import DeviceSettings from "$lib/devices/DeviceSettings.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import MemberManagement from "$lib/vault/components/MemberManagement.svelte";
 import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
 
@@ -68,6 +69,8 @@ async function downloadBackup() {
 					<div><Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => void downloadBackup()}>{busy ? "Preparing backup…" : "Download encrypted backup"}</Button></div>
 				</div>
 			</Card>
+
+			<MemberManagement />
 
 			<Card title="Session" description="Lock the vault now. You will need your master password to unlock it again.">
 				<Button variant="danger" size="md" class="flex items-center gap-2" type="button" onclick={() => void vaultStateModule.lockVault()}>

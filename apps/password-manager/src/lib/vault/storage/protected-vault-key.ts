@@ -6,34 +6,77 @@ interface VaultContext {
 }
 
 const RSA = { name: "RSA-OAEP" };
+const RSA_KEY = { name: "RSA-OAEP", hash: "SHA-256" };
 const KEY_BYTES = 32;
 
 function prefix({ id, createdAt }: VaultContext) {
   return new TextEncoder().encode(JSON.stringify(["password-manager/vault-key", id, createdAt]));
 }
 
-function importVaultKey(raw: Uint8Array<ArrayBuffer>) {
-  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+/** The vault key for record encryption and decryption. The raw key stays non-extractable. */
+export async function openVaultKey(vaultKey: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  return crypto.subtle.importKey("raw", vaultKey, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
-export async function createProtectedVaultKey(context: VaultContext, publicKey: CryptoKey) {
+/** One random vault key. The caller keeps it only while the vault is unlocked. */
+export function createVaultKey(): Uint8Array<ArrayBuffer> {
+  return crypto.getRandomValues(new Uint8Array(KEY_BYTES));
+}
+
+/**
+ * The protected vault key: the vault key, prefixed by its vault context, encrypted to one
+ * User's public key. The context binds the protected key to this vault.
+ */
+export async function protectVaultKey(
+  context: VaultContext,
+  publicKey: CryptoKey,
+  vaultKey: Uint8Array
+): Promise<string> {
   const header = prefix(context);
-  const plaintext = new Uint8Array(header.length + KEY_BYTES);
+  const plaintext = new Uint8Array(header.length + vaultKey.length);
   plaintext.set(header);
-  const raw = crypto.getRandomValues(plaintext.subarray(header.length));
+  plaintext.set(vaultKey, header.length);
   try {
-    const ciphertext = toBase64(await crypto.subtle.encrypt(RSA, publicKey, plaintext));
-    return { key: await importVaultKey(raw), ciphertext };
+    return toBase64(await crypto.subtle.encrypt(RSA, publicKey, plaintext));
   } finally {
-    raw.fill(0);
+    plaintext.fill(0);
   }
 }
 
-export async function unwrapProtectedVaultKey(
+async function importMemberPublicKey(memberPublicKey: string): Promise<CryptoKey> {
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey("spki", fromBase64(memberPublicKey), RSA_KEY, true, [
+      "encrypt",
+    ]);
+  } catch (cause) {
+    throw new Error("The member's public key is not a valid key.", { cause });
+  }
+  if ((key.algorithm as RsaHashedKeyAlgorithm).modulusLength !== 2048) {
+    throw new Error("The member's public key is not a 2048-bit RSA key.");
+  }
+  return key;
+}
+
+/** Wraps the vault key for one member, so only that member's password unwraps it. */
+export async function wrapVaultKeyToMember(
+  context: VaultContext,
+  memberPublicKey: string,
+  vaultKey: Uint8Array
+): Promise<string> {
+  const publicKey = await importMemberPublicKey(memberPublicKey);
+  return protectVaultKey(context, publicKey, vaultKey);
+}
+
+/**
+ * The vault key bytes from one protected key row, or nothing when another User or another
+ * vault owns that row. The caller erases the returned bytes.
+ */
+export async function readProtectedVaultKey(
   context: VaultContext,
   privateKey: CryptoKey,
   ciphertext: string
-): Promise<CryptoKey | undefined> {
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
   let plaintext: Uint8Array<ArrayBuffer>;
   try {
     plaintext = new Uint8Array(
@@ -50,7 +93,7 @@ export async function unwrapProtectedVaultKey(
       !header.every((byte, index) => byte === plaintext[index])
     )
       return;
-    return await importVaultKey(plaintext.subarray(header.length));
+    return plaintext.slice(header.length);
   } finally {
     plaintext.fill(0);
   }

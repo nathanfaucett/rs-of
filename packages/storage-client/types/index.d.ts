@@ -2,6 +2,7 @@ import type { DatabaseDetailResponse, DatabaseResource, EnsureDatabaseRequest, P
 export { ResourcesResidencyApi } from "./generated/apis/ResourcesResidencyApi.js";
 export type { DatabaseDetailResponse, DatabaseResource, EnsureDatabaseRequest, PutResourceGrantRequest, ResourceGrantResponse, ResourceListEntry, SqlRequest, SqlResponse, SqlStatement, SqlValue, } from "./generated/models/index.js";
 export { ResidencyMode } from "./generated/models/ResidencyMode.js";
+export { ResourceGrantState } from "./generated/models/ResourceGrantState.js";
 export { ResourceKind } from "./generated/models/ResourceKind.js";
 export { ResourceMemberRole } from "./generated/models/ResourceMemberRole.js";
 export type { ResourceResidency } from "./generated/models/ResourceResidency.js";
@@ -117,7 +118,9 @@ export declare class StorageClient {
     listResourceGrants(kind: ResourceKind, signal?: AbortSignal): Promise<ResourceGrantResponse[]>;
     listOwnedResourceGrants(kind: ResourceKind, resourceId: string, signal?: AbortSignal): Promise<ResourceGrantResponse[]>;
     putResourceGrant(kind: ResourceKind, resourceId: string, putResourceGrantRequest: PutResourceGrantRequest, signal?: AbortSignal): Promise<void>;
-    claimResourceGrant(kind: ResourceKind, resourceId: string, wrappedKey: string, signal?: AbortSignal): Promise<void>;
+    submitResourceGrantPublicKey(kind: ResourceKind, resourceId: string, publicKey: string, signal?: AbortSignal): Promise<void>;
+    wrapResourceGrant(kind: ResourceKind, resourceId: string, memberSubject: string, wrappedKey: string, signal?: AbortSignal): Promise<void>;
+    claimResourceGrant(kind: ResourceKind, resourceId: string, signal?: AbortSignal): Promise<void>;
     revokeResourceGrant(kind: ResourceKind, resourceId: string, memberSubject: string, signal?: AbortSignal): Promise<void>;
     listSqlDatabases(signal?: AbortSignal): Promise<ResourceListEntry[]>;
     findSqlDatabaseByCreationKey(creationKey: string, signal?: AbortSignal): Promise<DatabaseResource | undefined>;

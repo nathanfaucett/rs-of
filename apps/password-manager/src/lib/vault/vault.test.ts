@@ -64,7 +64,15 @@ it("does not return decrypted data when close races in-flight reads", async () =
     "encrypt",
     "decrypt",
   ]);
-  const vault = new VaultHandle(database, id, "Lock race", key);
+  const vaultKey = crypto.getRandomValues(new Uint8Array(32));
+  const vault = new VaultHandle(
+    database,
+    id,
+    "Lock race",
+    key,
+    vaultKey,
+    "2026-01-01T00:00:00.000Z"
+  );
 
   try {
     const read = vault.loadSecrets();
@@ -118,7 +126,15 @@ it("does not start a mutation write after close wins during encryption", async (
     "encrypt",
     "decrypt",
   ]);
-  const vault = new VaultHandle(database, id, "Mutation lock race", key);
+  const vaultKey = crypto.getRandomValues(new Uint8Array(32));
+  const vault = new VaultHandle(
+    database,
+    id,
+    "Mutation lock race",
+    key,
+    vaultKey,
+    "2026-01-01T00:00:00.000Z"
+  );
 
   try {
     const mutation = vault.mutateItems({
@@ -161,7 +177,15 @@ it("waits for an accepted mutation write before close completes", async () => {
     "encrypt",
     "decrypt",
   ]);
-  const vault = new VaultHandle(database, id, "Mutation drain", key);
+  const vaultKey = crypto.getRandomValues(new Uint8Array(32));
+  const vault = new VaultHandle(
+    database,
+    id,
+    "Mutation drain",
+    key,
+    vaultKey,
+    "2026-01-01T00:00:00.000Z"
+  );
 
   try {
     const mutation = vault.mutateItems({});
@@ -407,7 +431,15 @@ it("reuses decrypted snapshots until a commit or successful write invalidates th
     "encrypt",
     "decrypt",
   ]);
-  const vault = new VaultHandle(database, id, "Cached vault", key);
+  const vaultKey = crypto.getRandomValues(new Uint8Array(32));
+  const vault = new VaultHandle(
+    database,
+    id,
+    "Cached vault",
+    key,
+    vaultKey,
+    "2026-01-01T00:00:00.000Z"
+  );
 
   try {
     expect(listeners.size).toBe(1);

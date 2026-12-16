@@ -9,7 +9,8 @@ export interface VaultHandleLike {
   /** Public vault name. This handle provides it while unlocked. */
   readonly name: string;
 
-  /** Base64-encoded SPKI account public key, if the vault has an account key envelope. */
+  /** The local database that holds this vault. A local choice, not part of the synced identity. */
+  readonly databaseName: string;
 
   /** Commit notifications for this vault's local database, while unlocked. */
   onCommit(listener: () => void): () => void;
@@ -47,10 +48,11 @@ export interface VaultHandleLike {
   /** Decrypt a secret's plaintext */
   decryptSecret(secret: Secret): Promise<string>;
 
-  /** Decrypt data encrypted with the account public key. */
-
   /** Encrypt and store a plaintext secret */
   encryptAndStore(plaintext: string): Promise<Secret>;
+
+  /** Wrap this vault's key for one member, with the vault context, while unlocked. */
+  wrapVaultKey(memberPublicKey: string): Promise<string>;
 
   /** Delete a secret */
   deleteSecret(id: string): Promise<void>;

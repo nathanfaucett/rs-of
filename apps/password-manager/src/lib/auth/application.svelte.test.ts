@@ -1,11 +1,20 @@
 // @vitest-environment playwright
 
-import type { ApplicationSdk, ApplicationSyncStatus, Session } from "@ofsdk/sdk";
+import type {
+  ApplicationSdk,
+  ApplicationSyncStatus,
+  ResourceMemberRole,
+  Session,
+} from "@ofsdk/sdk";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
-import { userIdentityDatabaseName } from "$lib/user-identity";
-import { PRIMARY_VAULT_DATABASE_NAME } from "$lib/vault/storage/vault-format";
-import { clearStorage, secureNote } from "../../test/utils";
+import { openUserIdentity, userIdentityDatabaseName } from "$lib/user-identity";
+import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/encrypted-vault";
+import { fromBase64, toBase64 } from "$lib/vault/storage/crypto";
+import { readProtectedVaultKey } from "$lib/vault/storage/protected-vault-key";
+import { dbParams, PRIMARY_VAULT_DATABASE_NAME, parseText } from "$lib/vault/storage/vault-format";
+import { listVaults } from "$lib/vault/vault";
+import { clearStorage, getStorageClient, secureNote } from "../../test/utils";
 import { application } from "./application.svelte";
 
 const sdkBoundary = vi.hoisted(() => ({ create: vi.fn() }));
@@ -24,14 +33,107 @@ vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }
 vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
 vi.mock("$env/dynamic/public", () => ({ env: {} }));
 
-function createFakeSdk() {
-  let current: Session = { status: "initializing", generation: 0 };
+type StoredGrant = {
+  memberSubject: string;
+  ownerSubject: string;
+  resourceId: string;
+  role: ResourceMemberRole;
+  publicKey: string;
+  wrappedKey: string;
+  state: "pending" | "keyed" | "ready" | "claimed";
+};
+
+const RESOURCE_ID = "2f6d0b6a-6a3c-4f2f-8a1e-9c0b1d2e3f4a";
+const OWNER_SUBJECT = "owner@unified.localhost";
+const MEMBER_SUBJECT = "member@unified.localhost";
+const OWNER_IDENTITY = {
+  issuer: "https://unified.localhost:1355",
+  subject: OWNER_SUBJECT,
+  application: "password-manager",
+  clientId: "password-manager-client",
+};
+
+/** The Storage grant routes, with the server's state machine, for the owner side only. */
+function createFakeStorage() {
+  const rows = new Map<string, StoredGrant>();
+  const storage = {
+    findSqlDatabaseByCreationKey: vi.fn(async (creationKey: string) =>
+      creationKey === PRIMARY_VAULT_DATABASE_NAME
+        ? { id: RESOURCE_ID, creationKey, name: creationKey }
+        : undefined
+    ),
+    putResourceGrant: vi.fn(
+      async (
+        _kind: string,
+        resourceId: string,
+        request: { memberSubject: string; role: ResourceMemberRole }
+      ) => {
+        if (request.memberSubject === OWNER_SUBJECT) throw new Error("400 Bad Request");
+        rows.set(request.memberSubject, {
+          memberSubject: request.memberSubject,
+          ownerSubject: OWNER_SUBJECT,
+          resourceId,
+          role: request.role,
+          publicKey: "",
+          wrappedKey: "",
+          state: "pending",
+        });
+      }
+    ),
+    listOwnedResourceGrants: vi.fn(async () => [...rows.values()].map((row) => ({ ...row }))),
+    wrapResourceGrant: vi.fn(
+      async (_kind: string, _resourceId: string, memberSubject: string, wrappedKey: string) => {
+        const row = rows.get(memberSubject);
+        if (!row) throw new Error("404 Not Found");
+        if (row.state !== "keyed" && row.state !== "ready") throw new Error("409 Conflict");
+        row.wrappedKey = wrappedKey;
+        row.state = "ready";
+      }
+    ),
+    revokeResourceGrant: vi.fn(
+      async (_kind: string, _resourceId: string, memberSubject: string) => {
+        rows.delete(memberSubject);
+      }
+    ),
+    /** The member side of the flow: ticket 07 owns it. */
+    submitMemberPublicKey(memberSubject: string, publicKey: string) {
+      const row = rows.get(memberSubject);
+      if (!row) throw new Error("404 Not Found");
+      if (row.state !== "pending" && row.state !== "keyed") throw new Error("409 Conflict");
+      row.publicKey = publicKey;
+      row.state = "keyed";
+    },
+    claimGrant(memberSubject: string) {
+      const row = rows.get(memberSubject);
+      if (row?.state !== "ready") throw new Error("409 Conflict");
+      row.state = "claimed";
+    },
+    grants() {
+      return [...rows.values()].map((row) => ({ ...row }));
+    },
+    reset() {
+      rows.clear();
+      for (const mock of [
+        storage.findSqlDatabaseByCreationKey,
+        storage.putResourceGrant,
+        storage.listOwnedResourceGrants,
+        storage.wrapResourceGrant,
+        storage.revokeResourceGrant,
+      ])
+        mock.mockClear();
+    },
+  };
+  return storage;
+}
+
+function createFakeSdk(storage: ReturnType<typeof createFakeStorage>) {
+  let current: Session = { status: "initializing", generation: 0, identity: OWNER_IDENTITY };
   const listeners = new Set<(session: Session) => void>();
   let detach: () => Promise<void> = async () => {};
   const attachments: { detach: ReturnType<typeof vi.fn> }[] = [];
 
   function publish(status: Session["status"]) {
-    current = { status, generation: current.generation + 1 };
+    current = { status, generation: current.generation + 1, identity: OWNER_IDENTITY };
     for (const listener of listeners) listener(current);
   }
 
@@ -62,13 +164,16 @@ function createFakeSdk() {
     authenticate() {
       publish("authenticated");
     },
+    attachFileSystem: vi.fn(),
+    storage: () => storage,
     attachments,
   };
 
   return sdk;
 }
 
-const sdk = createFakeSdk();
+const storage = createFakeStorage();
+const sdk = createFakeSdk(storage);
 let reportSyncStatus: ((status: ApplicationSyncStatus) => void) | undefined;
 sdkBoundary.create.mockImplementation(
   (options: { onSyncStatus?: (status: ApplicationSyncStatus) => void }) => {
@@ -94,10 +199,77 @@ afterEach(async () => {
   await vaultStateModule.lockVault();
   vaultStateModule.dispose();
   await clearStorage();
+  storage.reset();
   sdk.setDetach(async () => {});
   sdk.attachSqlDatabase.mockClear();
   sdk.attachments.length = 0;
 });
+
+async function createMemberIdentity() {
+  const pair = await crypto.subtle.generateKey(
+    {
+      name: "RSA-OAEP",
+      hash: "SHA-256",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+    },
+    true,
+    ["encrypt", "decrypt"]
+  );
+  return {
+    privateKey: pair.privateKey,
+    publicKey: toBase64(await crypto.subtle.exportKey("spki", pair.publicKey)),
+  };
+}
+
+function dispatchWake(event: "focus" | "pageshow" | "online") {
+  globalThis.dispatchEvent(new Event(event));
+}
+
+function dispatchVisibility() {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  document.dispatchEvent(new Event("visibilitychange"));
+  Reflect.deleteProperty(document, "visibilityState");
+}
+
+/** The owner's own protected vault key row, read as an independent source of truth. */
+async function readOwnerVaultKey(password: string, vaultId: string) {
+  const identity = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password, false);
+  const opened = await getStorageClient(PRIMARY_VAULT_DATABASE_NAME);
+  try {
+    const [vault] = await opened.client.execute(
+      "SELECT created_at FROM vaults WHERE id = ?",
+      (row) => parseText(row, "created_at"),
+      dbParams(vaultId)
+    );
+    const [row] = await opened.client.execute(
+      "SELECT ciphertext FROM protected_vault_keys WHERE vault_id = ?",
+      (row) => parseText(row, "ciphertext"),
+      dbParams(vaultId)
+    );
+    if (!vault || !row) throw new Error("Expected the vault and its protected key row");
+    const key = await readProtectedVaultKey(
+      { id: vaultId, createdAt: vault },
+      identity.privateKey,
+      row
+    );
+    if (!key) throw new Error("Expected the owner's vault key");
+    return { key, createdAt: vault };
+  } finally {
+    opened.close();
+  }
+}
+
+async function startSharedVault(password: string) {
+  await vaultStateModule.init();
+  await vaultStateModule.createVault(password, "Shared vault");
+  const active = vaultStateModule.vaultData;
+  if (!active) throw new Error("Expected the vault to be unlocked");
+  await active.vault.encryptAndStore(secureNote("Shared secret"));
+  sdk.authenticate();
+  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledTimes(2));
+  return active.vault;
+}
 
 it("waits for sync detach and vault lock before sign-out completes without deleting local data", async () => {
   const pendingDetach = deferred<void>();
@@ -304,4 +476,226 @@ it("retries a transient detach failure after locking and retaining local data", 
   const unlockedAgain = await vaultStateModule.unlockExistingVault(password, identity);
   expect(unlockedAgain).toBeUndefined();
   expect(vaultStateModule.vaultData?.vault.name).toBe("Detach failure vault");
+});
+
+it("invites a member subject with a role and starts the grant pending with no key material", async () => {
+  const password = "synthetic-invite-password";
+  const vault = await startSharedVault(password);
+
+  await application.inviteMember(MEMBER_SUBJECT, "read-write");
+
+  expect(storage.putResourceGrant).toHaveBeenCalledWith("sql", RESOURCE_ID, {
+    memberSubject: MEMBER_SUBJECT,
+    role: "read-write",
+  });
+  expect(storage.grants()).toEqual([
+    {
+      memberSubject: MEMBER_SUBJECT,
+      ownerSubject: OWNER_SUBJECT,
+      resourceId: RESOURCE_ID,
+      role: "read-write",
+      publicKey: "",
+      wrappedKey: "",
+      state: "pending",
+    },
+  ]);
+  expect(application.members).toEqual([
+    { subject: MEMBER_SUBJECT, role: "read-write", state: "pending" },
+  ]);
+  expect(application.memberError).toBeNull();
+  expect(vault.databaseName).toBe(PRIMARY_VAULT_DATABASE_NAME);
+});
+
+it("refuses a blank member subject and a duplicate or self invite", async () => {
+  await startSharedVault("synthetic-invite-refusal-password");
+
+  await application.inviteMember("   ", "read-only");
+  expect(application.memberError).toContain("member");
+  expect(storage.putResourceGrant).not.toHaveBeenCalled();
+
+  await application.inviteMember(OWNER_SUBJECT, "read-only");
+  expect(application.memberError).toContain("own this vault");
+  expect(storage.putResourceGrant).not.toHaveBeenCalled();
+
+  await application.inviteMember(MEMBER_SUBJECT, "read-only");
+  expect(application.memberError).toBeNull();
+  await application.inviteMember(MEMBER_SUBJECT, "read-write");
+  expect(application.memberError).toContain("Revoke");
+  expect(storage.putResourceGrant).toHaveBeenCalledTimes(1);
+});
+
+it("shows the member list with role and state, and a keyed grant is visible to the owner", async () => {
+  const password = "synthetic-member-list-password";
+  await startSharedVault(password);
+  await application.inviteMember(MEMBER_SUBJECT, "read-write");
+  const member = await createMemberIdentity();
+  storage.submitMemberPublicKey(MEMBER_SUBJECT, member.publicKey);
+
+  // No vault key is available while the vault is locked, so the keyed state stays visible.
+  await vaultStateModule.lockVault();
+  await application.refreshMembers();
+
+  expect(application.members).toEqual([
+    { subject: MEMBER_SUBJECT, role: "read-write", state: "keyed" },
+  ]);
+  expect(storage.wrapResourceGrant).not.toHaveBeenCalled();
+  expect(application.memberError).toBeNull();
+});
+
+it("wraps the vault key to the submitted public key on a wakeup and stores the protected key", async () => {
+  const password = "synthetic-wrap-password";
+  const vault = await startSharedVault(password);
+  const vaultId = vault.id;
+  await application.inviteMember(MEMBER_SUBJECT, "read-write");
+  const member = await createMemberIdentity();
+  storage.submitMemberPublicKey(MEMBER_SUBJECT, member.publicKey);
+
+  dispatchWake("focus");
+  await vi.waitFor(() => expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(1));
+
+  const [wrapCall] = storage.wrapResourceGrant.mock.calls;
+  if (!wrapCall) throw new Error("Expected the stored protected key");
+  const [kind, resourceId, memberSubject, wrappedKey] = wrapCall;
+  expect(kind).toBe("sql");
+  expect(resourceId).toBe(RESOURCE_ID);
+  expect(memberSubject).toBe(MEMBER_SUBJECT);
+  expect(application.members).toEqual([
+    { subject: MEMBER_SUBJECT, role: "read-write", state: "ready" },
+  ]);
+
+  const owner = await readOwnerVaultKey(password, vaultId);
+  const plaintext = new Uint8Array(
+    await crypto.subtle.decrypt({ name: "RSA-OAEP" }, member.privateKey, fromBase64(wrappedKey))
+  );
+  const header = JSON.parse(new TextDecoder().decode(plaintext.subarray(0, -32)));
+  expect(header).toEqual(["password-manager/vault-key", vaultId, owner.createdAt]);
+  expect(plaintext.slice(-32)).toEqual(owner.key);
+});
+
+it("wraps again on later wakeups while the grant needs it and stops after the member claims", async () => {
+  await startSharedVault("synthetic-rewrap-password");
+  await application.inviteMember(MEMBER_SUBJECT, "read-write");
+  const member = await createMemberIdentity();
+  storage.submitMemberPublicKey(MEMBER_SUBJECT, member.publicKey);
+
+  dispatchWake("focus");
+  await vi.waitFor(() => expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(1));
+
+  dispatchVisibility();
+  await vi.waitFor(() => expect(storage.listOwnedResourceGrants).toHaveBeenCalledTimes(4));
+  expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(2);
+
+  storage.claimGrant(MEMBER_SUBJECT);
+  dispatchWake("pageshow");
+  await vi.waitFor(() => expect(application.members[0]?.state).toBe("claimed"));
+
+  expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(2);
+  expect(application.memberError).toBeNull();
+});
+
+it("refuses to wrap a revoked grant and shows the revoked state", async () => {
+  await startSharedVault("synthetic-revoked-password");
+  await application.inviteMember(MEMBER_SUBJECT, "read-write");
+  const member = await createMemberIdentity();
+  storage.submitMemberPublicKey(MEMBER_SUBJECT, member.publicKey);
+  dispatchWake("focus");
+  await vi.waitFor(() => expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(1));
+  expect(application.members[0]?.state).toBe("ready");
+
+  await application.revokeMember(MEMBER_SUBJECT);
+
+  expect(storage.revokeResourceGrant).toHaveBeenCalledWith("sql", RESOURCE_ID, MEMBER_SUBJECT);
+  expect(storage.grants()).toEqual([]);
+  expect(application.members).toEqual([
+    { subject: MEMBER_SUBJECT, role: "read-write", state: "revoked" },
+  ]);
+  const listed = storage.listOwnedResourceGrants.mock.calls.length;
+  dispatchWake("focus");
+  await vi.waitFor(() =>
+    expect(storage.listOwnedResourceGrants.mock.calls.length).toBeGreaterThan(listed)
+  );
+  expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(1);
+  expect(application.members).toEqual([
+    { subject: MEMBER_SUBJECT, role: "read-write", state: "revoked" },
+  ]);
+});
+
+it("revokes a pending, keyed, ready, or claimed grant", async () => {
+  await startSharedVault("synthetic-revoke-states-password");
+  const member = await createMemberIdentity();
+  const pending = "pending@unified.localhost";
+  const keyed = "keyed@unified.localhost";
+  const ready = "ready@unified.localhost";
+  const claimed = "claimed@unified.localhost";
+
+  await application.inviteMember(pending, "read-only");
+  expect(application.members.map((entry) => entry.state)).toEqual(["pending"]);
+  await application.revokeMember(pending);
+
+  await application.inviteMember(keyed, "read-only");
+  storage.submitMemberPublicKey(keyed, member.publicKey);
+  await vaultStateModule.lockVault();
+  await application.refreshMembers();
+  expect(application.members.map((entry) => entry.state)).toEqual(["keyed", "revoked"]);
+  const [identity] = await listVaults();
+  if (!identity) throw new Error("Expected the vault identity");
+  await vaultStateModule.unlockExistingVault("synthetic-revoke-states-password", identity);
+  await application.revokeMember(keyed);
+
+  await application.inviteMember(ready, "read-only");
+  storage.submitMemberPublicKey(ready, member.publicKey);
+  dispatchWake("focus");
+  await vi.waitFor(() => expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(1));
+  expect(application.members.map((entry) => entry.state)).toEqual(["revoked", "revoked", "ready"]);
+  await application.revokeMember(ready);
+
+  await application.inviteMember(claimed, "read-write");
+  storage.submitMemberPublicKey(claimed, member.publicKey);
+  dispatchWake("focus");
+  await vi.waitFor(() => expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(2));
+  storage.claimGrant(claimed);
+  await application.refreshMembers();
+  expect(application.members.map((entry) => entry.state)).toEqual([
+    "claimed",
+    "revoked",
+    "revoked",
+    "revoked",
+  ]);
+  await application.revokeMember(claimed);
+
+  for (const subject of [pending, keyed, ready, claimed]) {
+    expect(storage.revokeResourceGrant).toHaveBeenCalledWith("sql", RESOURCE_ID, subject);
+  }
+  expect(storage.grants()).toEqual([]);
+  expect(application.members.map((entry) => entry.state)).toEqual([
+    "revoked",
+    "revoked",
+    "revoked",
+    "revoked",
+  ]);
+});
+
+it("keeps the member list while the vault is locked and wraps only while it is unlocked", async () => {
+  const password = "synthetic-locked-members-password";
+  await startSharedVault(password);
+  await application.inviteMember(MEMBER_SUBJECT, "read-only");
+  const member = await createMemberIdentity();
+  storage.submitMemberPublicKey(MEMBER_SUBJECT, member.publicKey);
+
+  await vaultStateModule.lockVault();
+  dispatchWake("focus");
+  await vi.waitFor(() => expect(storage.listOwnedResourceGrants).toHaveBeenCalledTimes(3));
+
+  expect(application.members).toEqual([
+    { subject: MEMBER_SUBJECT, role: "read-only", state: "keyed" },
+  ]);
+  expect(storage.wrapResourceGrant).not.toHaveBeenCalled();
+  expect(application.memberError).toBeNull();
+
+  const [identity] = await listVaults();
+  if (!identity) throw new Error("Expected the vault identity");
+  await vaultStateModule.unlockExistingVault(password, identity);
+  dispatchWake("pageshow");
+  await vi.waitFor(() => expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(1));
+  expect(application.members[0]?.state).toBe("ready");
 });

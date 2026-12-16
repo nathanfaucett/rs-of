@@ -8,10 +8,23 @@ import {
   getBrowserPeerStore,
   NodeSetupRequiredError,
   type PeerConnection,
+  type ResourceMemberRole,
+  type StorageAccess,
   startDirectSyncSession,
 } from "@ofsdk/sdk";
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
+import {
+  createMemberGrant,
+  listMemberGrants,
+  type MemberGrant,
+  type MemberView,
+  memberResourceId,
+  mergeMembers,
+  revokeMemberGrant,
+  toMemberView,
+  wrapMemberKeys,
+} from "$lib/auth/members";
 import {
   claimVaultSyncMode,
   readVaultSyncMode,
@@ -48,6 +61,12 @@ type Direct = {
   scope: DirectSyncScope;
   url: string;
 };
+/** The vault these member views belong to. The unlock state is not part of the scope. */
+type MemberScope = {
+  vaultId: string;
+  databaseName: string;
+  entries: MemberView[];
+};
 
 let direct = $state.raw<Direct | undefined>(undefined);
 let deviceStartup: Promise<PeerStore> | undefined;
@@ -61,10 +80,14 @@ let pendingReleases: Connection[] = [];
 const IDENTITY_DATABASE_PREFIX = "password-manager-user-identity-";
 let sessionCleanup: Promise<void> = Promise.resolve();
 let authenticated = $state(false);
+let sessionSubject = $state<string | undefined>(undefined);
 let statuses = $state.raw<Record<string, Status>>({});
 let error = $state<string | null>(null);
 let logoutError = $state<string | null>(null);
 let setupUrl = $state<string | null>(null);
+let members = $state.raw<MemberScope | undefined>(undefined);
+let memberError = $state<string | null>(null);
+let stopMemberWakeups: (() => void) | undefined;
 const cleanupError =
   "Sign-out is incomplete. Check browser storage and retry sign-out. Local vaults are still available.";
 
@@ -95,6 +118,7 @@ function getSdk() {
     .then((sdk) => {
       sdk.subscribe((session) => {
         const wasAuthenticated = authenticated;
+        sessionSubject = session.identity?.subject;
         authenticated = session.status === "authenticated";
         if (authenticated && session.generation === generation) return;
         generation = session.generation;
@@ -130,6 +154,10 @@ function getSdk() {
             statuses = { ...statuses, [databaseName]: "connecting" };
             next.attaching = attach(sdk, next);
           }
+          startMemberWakeups();
+          void refreshMembers();
+        } else {
+          releaseMemberWakeups();
         }
       });
       return sdk;
@@ -325,6 +353,167 @@ async function syncDirectVault(transport: PeerConnection, peer: string, scope: D
   publishDirectStatus();
 }
 
+const MAX_SUBJECT_LENGTH = 255;
+const WAKEUP_EVENTS = ["online", "focus", "pageshow"];
+
+function memberStorage(): Promise<StorageAccess> {
+  if (!authenticated) {
+    return Promise.reject(new Error("Sign in before you manage the vault members."));
+  }
+  return getSdk().then((sdk) => sdk.storage());
+}
+
+function readMembers(): MemberView[] {
+  const unlocked = vaultStateModule.vaultData;
+  if (!unlocked) return members?.entries ?? [];
+  return members?.vaultId === unlocked.vault.id ? members.entries : [];
+}
+
+/** The vault to manage: the unlocked one, or the one this session last listed. */
+function currentScope(): MemberScope | undefined {
+  const unlocked = vaultStateModule.vaultData;
+  if (!unlocked) return members;
+  return {
+    vaultId: unlocked.vault.id,
+    databaseName: unlocked.vault.databaseName,
+    entries: readMembers(),
+  };
+}
+
+function writeMembers(scope: MemberScope, entries: MemberView[]) {
+  members = { ...scope, entries };
+}
+
+function memberFailure(cause: unknown) {
+  memberError = cause instanceof Error ? cause.message : "Could not reach the vault members.";
+}
+
+function startMemberWakeups() {
+  if (stopMemberWakeups) return;
+  for (const event of WAKEUP_EVENTS) globalThis.addEventListener(event, wakeMembers);
+  document?.addEventListener("visibilitychange", visibleMembers);
+  stopMemberWakeups = () => {
+    for (const event of WAKEUP_EVENTS) globalThis.removeEventListener(event, wakeMembers);
+    document?.removeEventListener("visibilitychange", visibleMembers);
+    stopMemberWakeups = undefined;
+  };
+}
+
+function releaseMemberWakeups() {
+  stopMemberWakeups?.();
+  members = undefined;
+}
+
+function wakeMembers() {
+  if (!authenticated) return;
+  void refreshMembers();
+}
+
+function visibleMembers() {
+  if (document.visibilityState === "visible") wakeMembers();
+}
+
+/**
+ * Lists the vault's members and wraps the vault key to every submitted public key that still
+ * needs it, while this vault stays unlocked. The server stores only the protected key.
+ */
+async function refreshMembers() {
+  if (!authenticated) return;
+  const unlocked = vaultStateModule.vaultData;
+  const scope = currentScope();
+  if (!scope) return;
+  const vault = unlocked?.vault;
+  try {
+    const storage = await memberStorage();
+    const resourceId = await memberResourceId(storage, scope.databaseName);
+    const grants: MemberGrant[] = await listMemberGrants(storage, resourceId);
+    writeMembers(scope, mergeMembers(scope.entries, grants.map(toMemberView)));
+    let failure: unknown;
+    if (vault) {
+      const wrappedMembers = await wrapMemberKeys(storage, resourceId, grants, (publicKey) =>
+        vault.wrapVaultKey(publicKey)
+      );
+      if (wrappedMembers.wrapped.length > 0) {
+        writeMembers(
+          scope,
+          readMembers().map((member) =>
+            wrappedMembers.wrapped.includes(member.subject) ? { ...member, state: "ready" } : member
+          )
+        );
+      }
+      failure = wrappedMembers.failure;
+    }
+    memberError =
+      failure === undefined
+        ? null
+        : failure instanceof Error
+          ? failure.message
+          : "Could not wrap a member key.";
+  } catch (cause) {
+    memberFailure(cause);
+  }
+}
+
+function markRevoked(entries: readonly MemberView[], memberSubject: string): MemberView[] {
+  return entries.map((member) =>
+    member.subject === memberSubject ? { ...member, state: "revoked" } : member
+  );
+}
+
+/** One member of the vault, invited by its User subject, not by an e-mail address. */
+async function inviteMember(memberSubject: string, role: ResourceMemberRole) {
+  const subject = memberSubject.trim();
+  const scope = currentScope();
+  if (!subject) {
+    memberError = "Enter the member's User subject.";
+    return;
+  }
+  if (subject.length > MAX_SUBJECT_LENGTH) {
+    memberError = "The member's User subject is at most 255 characters.";
+    return;
+  }
+  if (subject === sessionSubject) {
+    memberError = "You already own this vault. Invite another User.";
+    return;
+  }
+  if (!scope) {
+    memberError = "Unlock the vault before you manage its members.";
+    return;
+  }
+  const granted = scope.entries.find((member) => member.subject === subject);
+  if (granted && granted.state !== "revoked") {
+    memberError = "That User already has a grant. Revoke it before you invite again.";
+    return;
+  }
+  try {
+    const storage = await memberStorage();
+    const resourceId = await memberResourceId(storage, scope.databaseName);
+    await createMemberGrant(storage, resourceId, { memberSubject: subject, role });
+    const grants = await listMemberGrants(storage, resourceId);
+    writeMembers(scope, mergeMembers(scope.entries, grants.map(toMemberView)));
+    memberError = null;
+  } catch (cause) {
+    memberFailure(cause);
+  }
+}
+
+async function revokeMember(memberSubject: string) {
+  const scope = currentScope();
+  if (!scope) {
+    memberError = "Unlock the vault before you manage its members.";
+    return;
+  }
+  try {
+    const storage = await memberStorage();
+    const resourceId = await memberResourceId(storage, scope.databaseName);
+    await revokeMemberGrant(storage, resourceId, memberSubject);
+    writeMembers(scope, markRevoked(scope.entries, memberSubject));
+    memberError = null;
+  } catch (cause) {
+    memberFailure(cause);
+  }
+}
+
 function showAuthError(cause: unknown, fallback: string) {
   if (cause instanceof NodeSetupRequiredError) {
     const { PUBLIC_NODE_SETUP_URL = "https://management.localhost:1355/setup" } = env;
@@ -380,6 +569,15 @@ export const application = {
   get syncMode() {
     return mode;
   },
+  get subject() {
+    return sessionSubject;
+  },
+  get members(): MemberView[] {
+    return readMembers();
+  },
+  get memberError() {
+    return memberError;
+  },
   get directStatus() {
     return directStatus;
   },
@@ -388,6 +586,9 @@ export const application = {
   },
   allowDirect,
   startNewChain,
+  inviteMember,
+  revokeMember,
+  refreshMembers,
   restore,
   async signin() {
     await restore();

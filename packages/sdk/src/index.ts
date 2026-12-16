@@ -9,6 +9,8 @@ import {
 import type { Database, HistoryRecord } from "@ofsdk/sql";
 import {
   type EnsureDatabaseRequest,
+  type PutResourceGrantRequest,
+  type ResourceKind,
   type SqlRequest,
   type StorageAction,
   StorageClient,
@@ -18,6 +20,15 @@ import { type SqlNamedSyncStatus, storageSqlPeer, watchSqlSync } from "./sql-syn
 import { ContextSocket } from "./storage.js";
 import { type AttachFileSystemOptions, watchStorageFileSystem } from "./storage-fs-sync.js";
 
+export type {
+  PutResourceGrantRequest,
+  ResourceGrantResponse,
+} from "@ofsdk/storage-client";
+export {
+  ResourceGrantState,
+  ResourceKind,
+  ResourceMemberRole,
+} from "@ofsdk/storage-client";
 export {
   type FileSystemPeer,
   type FileSystemPeerOptions,
@@ -42,7 +53,11 @@ export {
   watchApprovedPeers,
   watchPeerPresence,
 } from "./peer-presence.js";
-export { createRoomPhrase, deriveRoomId, normalizeRoomPhrase } from "./peer-room-id.js";
+export {
+  createRoomPhrase,
+  deriveRoomId,
+  normalizeRoomPhrase,
+} from "./peer-room-id.js";
 export {
   BrowserPeerStore,
   getBrowserPeerStore,
@@ -71,6 +86,11 @@ export type StorageAccess = Readonly<
     | "getDatabase"
     | "deleteDatabase"
     | "executeSql"
+    | "findSqlDatabaseByCreationKey"
+    | "putResourceGrant"
+    | "listOwnedResourceGrants"
+    | "wrapResourceGrant"
+    | "revokeResourceGrant"
   > & {
     openSocket(filesystemId: string, signal?: AbortSignal): Promise<StorageConnection>;
   }
@@ -504,6 +524,33 @@ export class ApplicationSdk {
         result(() => client.listFileSystems(combined(signal))),
       createFileSystem: (name?: string, signal?: AbortSignal) =>
         result(() => client.createFileSystem(name, combined(signal))),
+      findSqlDatabaseByCreationKey: (creationKey: string, signal?: AbortSignal) =>
+        result(() => client.findSqlDatabaseByCreationKey(creationKey, combined(signal))),
+      putResourceGrant: (
+        kind: ResourceKind,
+        resourceId: string,
+        request: PutResourceGrantRequest,
+        signal?: AbortSignal
+      ) => result(() => client.putResourceGrant(kind, resourceId, request, combined(signal))),
+      listOwnedResourceGrants: (kind: ResourceKind, resourceId: string, signal?: AbortSignal) =>
+        result(() => client.listOwnedResourceGrants(kind, resourceId, combined(signal))),
+      wrapResourceGrant: (
+        kind: ResourceKind,
+        resourceId: string,
+        memberSubject: string,
+        wrappedKey: string,
+        signal?: AbortSignal
+      ) =>
+        result(() =>
+          client.wrapResourceGrant(kind, resourceId, memberSubject, wrappedKey, combined(signal))
+        ),
+      revokeResourceGrant: (
+        kind: ResourceKind,
+        resourceId: string,
+        memberSubject: string,
+        signal?: AbortSignal
+      ) =>
+        result(() => client.revokeResourceGrant(kind, resourceId, memberSubject, combined(signal))),
       openSocket: async (id: string, signal?: AbortSignal) => {
         active();
         const opened = await client.openSocket(id, combined(signal)).catch((error) => {
