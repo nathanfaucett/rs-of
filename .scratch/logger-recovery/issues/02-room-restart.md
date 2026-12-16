@@ -1,6 +1,7 @@
 # 02: Recover Room restart
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
 **Blocked by:** None
 

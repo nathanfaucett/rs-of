@@ -1,6 +1,7 @@
 # 01: Recover Attachment deletion
 
 **Status:** ready-for-agent
+**Work status:** resolved
 
 **Blocked by:** None
 
