@@ -21,7 +21,7 @@ This file contains target outcomes. [README](../README.md#current-status) record
 
 A Sync Server is a Node that exposes HTTPS identity, policy, Device, and Storage APIs. It is an operational role, not a separate authority in the domain model.
 
-Storage supports cross-User grants for the SQL path. The Password Manager share and unlock flow is a target; the Storage process scenario does not qualify it.
+Storage supports cross-User grants for SQL. The [Password Manager README](../apps/password-manager/README.md#shared-vaults) describes the application flow and its qualification limits. The Storage process scenario does not qualify the application flow.
 
 ## Domain rules
 

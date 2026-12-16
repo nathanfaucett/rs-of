@@ -16,7 +16,7 @@ Resource deletion creates a Tombstone and removes local runtime/catalog availabi
 
 Grant requests use a token for the Resource kind and Application. The owner can set, list, or revoke grants on a live Resource. The caller-scoped grant list includes grants on Resources the caller owns and grants made to the caller. It does not show other members of a shared Resource. An unknown Resource and a Resource outside the caller's authorized namespace have the same denial.
 
-Setting a grant starts it in the pending state. The role applies before and after claim. Claiming a grant replaces only the caller's wrapped key and does not change its role. Claim requires a Storage write action, even if the grant role is read-only. Storage decodes the padded Base64 transport encoding and treats the bytes as opaque. Revocation deletes the grant; a later claim cannot recreate it. A learned grant removal or Resource Tombstone blocks later access at the next check. It does not erase copies already delivered or transfer ownership.
+An owner creates a grant in the pending state. The member submits its public key to make it keyed. The owner submits the wrapped vault key to make it ready, and the member accepts it to make it claimed. Claim does not replace either key or change the role. The role applies before and after claim. Claim requires a Storage write action even if the grant role is read-only. Storage decodes the padded Base64 transport encoding and treats the key bytes as opaque. Revocation deletes the grant; a later claim cannot recreate it. A learned grant removal or Resource Tombstone blocks later access at the next check. It does not erase copies already delivered or transfer ownership.
 
 ## Explicit database creation
 

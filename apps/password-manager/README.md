@@ -8,8 +8,7 @@ This Svelte application demonstrates the platform's north-star workflow. It is i
 - Core local vault operations do not require an IdP account or Storage service.
 - Search and filters work together. Select an item name to view its details, move it to an existing folder, or choose **Edit**. Details appear beside the list on desktop and below it on narrow screens. Login details show password history. **Launch** opens a valid HTTP or HTTPS website in a new tab.
 - Use **Vault**, **Trash**, and **Settings** in the desktop sidebar or mobile bottom bar. Lock the vault from the sidebar or mobile header. Sign in to sync from the vault selector or Settings if the database is not bound to direct sync.
-- Secrets, folders, and lock settings use AES-256-GCM with a fresh random 12-byte nonce per record and the in-memory Account Encryption Key. PBKDF2-SHA-512 with 600,000 iterations derives the key that unwraps the account key from the master password.
-- The account key envelope stores a base64 SPKI RSA-OAEP public key (2048-bit minimum, SHA-256) and an AES-256-GCM-encrypted PKCS#8 private key. The imported private key stays in the unlocked handle and is cleared on close.
+
 - Press Enter to create or unlock a vault. The create form shows the master-password rule before submission.
 - Vault names are not encrypted. The locked selector shows them, and a Sync Server that stores the vault can read them. Item names, folder names, passwords, and notes stay encrypted. The backup file keeps the vault name encrypted too.
 - Protected values start masked. Use **Show** to reveal one field. Changing a populated hidden custom field to another type asks before clearing its draft value. Saved secure notes also start masked in the editor. Copy feedback does not include the value. The application does not clear the clipboard automatically.
@@ -27,13 +26,11 @@ Use test secrets only. Do not infer production cryptographic, browser, or remote
 
 ## Signed-in Storage synchronization
 
-After sign-in, if the vault database is not bound to a direct Room, Password Manager attaches the same open persistent SQL `Database` to `@ofsdk/sdk`; it does not pass the database name a second time. A profile can bind a Room while it is signed in: the Room takes over the database's exchange and Storage sync for that database stops. The SDK uses the verified User/Application Storage session to upload local encrypted history, restore remote history, or merge independent histories. It then keeps the SQL exchange active in the background. Local-only vault use and encrypted-file backup restoration remain available. The application does not configure Devices, Management, Selection, or Resource placement.
+After sign-in, Password Manager gives each local vault database and each local User identity database its own `@ofsdk/sdk` Storage attachment and sync status. The SDK uses the verified User/Application Storage session to upload local encrypted history, restore remote history, or merge independent histories. The SDK runs SQL exchange in the background. Choosing a direct Room still stops Storage sync for the profile; simultaneous Room and Storage sync for different vault databases is not implemented. Local-only vault use and encrypted-file backup restoration remain available. The application does not configure Devices, Management, Selection, or Resource placement.
 
 The desktop sidebar and Settings show live sync status. The app configures one SDK-wide sync status callback and owns status display and notice policy. The vault selector has no manual connect, restore, merge, attach, or sync controls. Signing out stops exchange without deleting local vaults. If credential cleanup fails, retry sign-out without clearing browser data. Guarded first-upload, restore, merge, revision, and publication checks remain active; the application automates the workflow, not the safety checks.
 
-Storage authorizes browser WebSocket sync in the current User/Application Resource namespace. The SDK uses the exact local Database name `password-manager` as the Storage creation key. It does not probe retired creation keys or migrate Resources. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
-
-A vault another User shared attaches by that owner's Storage Resource ID instead of a creation key, because a member has no creation key for it. The application records the Resource ID locally when the member joins, so a later sign-in attaches the same local database to the same Resource. A vault this User owns keeps its creation key.
+At startup, an owned vault attaches by creation key, using its local database name. A shared vault attaches by the owner's Storage Resource ID, which the application records locally when the member joins. The SDK does not probe retired creation keys or migrate Resources. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
 
 Automated real-backend Chromium acceptance starts a fresh local unified owner composition with one User and the Password Manager Application. It verifies encrypted first upload, changed remote ciphertext after edits, clean-profile restore, offline edit/deletion merge, no Device Selection request, and sign-out with no further app token exchanges or remote change. It reads SQL rows through authorized Storage operations and checks isolated server persistence for raw test secrets and the master password. This qualifies only that local Chromium workflow. A successful attach alone is not proof of synchronization. It does not qualify production password-manager behavior, other browser engines, continuous remote delivery, durable replay, or native two-Device convergence.
 
@@ -45,7 +42,13 @@ A read-only member's write is denied by the server, and the application shows th
 
 ## Vault format and development data
 
-Every vault lives in its own local SQL database. The owner's first vault keeps the database name and Storage creation key `password-manager`; each other vault uses `password-manager-vault-<vault ID>`, which is also its creation key. Local names are a local choice, so the same vault can carry a different local name on another device. New secret, folder, and lock-setting records are encrypted with the vault key, which the master-password-derived key protects for one User identity. The app accepts only the current vault database schema. It does not migrate retired formats. Unsupported vault data and backups are refused without changes. Keep the original vault or backup and use the app version that created it.
+Every vault lives in its own local SQL database. The owner's first vault keeps the database name and Storage creation key `password-manager`; each other vault uses `password-manager-vault-<vault ID>`, which is also its creation key. Local names are a local choice, so the same vault can carry a different local name on another device.
+
+The User identity record lives in a separate database. It stores the RSA-OAEP public key and a private key encrypted with AES-256-GCM. The master password and the identity record's salt and iteration count derive that wrapping key with PBKDF2-SHA-512.
+
+Each vault has one random 256-bit vault key. Secrets, folders, and lock settings use AES-256-GCM with a fresh nonce per record. Each protected vault key row holds the vault key and its vault context encrypted to one User's public key. The row does not store the User subject. Unlock derives the wrapping key from the password, decrypts the identity private key, then uses that private key to recover the vault key from a protected row. An encrypted backup contains the exporting User's identity record, protected vault key, and vault data.
+
+The app accepts only the current vault database schema. It does not migrate retired formats. Unsupported vault data and backups are refused without changes. Keep the original vault or backup and use the app version that created it.
 
 To reset the development fixture, sign out, lock the vault, and close every other Password Manager tab for this origin. Then run this in the current app tab's browser console. The reset lists and removes every local vault database, its SQL sync journal, and its merge-candidate databases. It stops without deleting anything if pending sync recovery exists. Resolve that recovery before you retry. Type the confirmation phrase to continue. Reload the app after the reset.
 
@@ -134,7 +137,7 @@ for (const name of resetNames) {
 console.log(`Removed ${vaultNames.length} vault database(s):`, vaultNames.join(", "));
 ```
 
-This reset affects only the local vault databases. It does not delete a remote Storage Resource. Test runs use isolated browser profiles.
+This reset leaves the local User identity databases and Room settings intact. It does not delete remote Storage Resources. Use a fresh browser profile to test setup from scratch.
 
 ## Device settings
 
@@ -202,6 +205,9 @@ pnpm --filter @ofsdk/password-manager check
 pnpm --filter @ofsdk/password-manager test:offline
 pnpm --filter @ofsdk/password-manager test:extension
 pnpm --filter @ofsdk/password-manager test:sync
+pnpm --filter @ofsdk/password-manager test:share
 ```
 
 Offline checks use a production build and a real service worker. They do not replace remote synchronization qualification. Run `test:sync` with the Portless proxy running on the configured port and Playwright Chromium installed; it builds `unified-server`, starts a fresh owner composition, and exercises the public Management and Password Manager workflows. This acceptance covers Chromium only. Record failures and qualification limits in CI results rather than claiming success from unit tests.
+
+`test:share` starts its own fresh composition with two Users: the vault owner and the invited member. It drives the whole share workflow through the public application surface: the owner invites by User subject, the member submits its public key and accepts with only its own password, both Users' edits converge, a read-only member's write is refused, a revoked member's later exchange is denied while its local copy still unlocks, and the server stores encrypted key rows without the test secrets or passwords in plaintext. It runs only against the local composition in Chromium. It is not a claim of continuous delivery or wider offline convergence.

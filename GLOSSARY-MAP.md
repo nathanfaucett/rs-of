@@ -12,7 +12,7 @@
 | Context    | Vocabulary                                             | Design and contracts                                                                                                                                                                                              |
 | ---------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | IdP        | [Identity Provider](services/idp-service/GLOSSARY.md)  | [Design](services/idp-service/docs/design.md), [local security](services/idp-service/docs/local-security.md)                                                                                                      |
-| Management | [Management](services/management-service/GLOSSARY.md)  | [Policy persistence](services/management-service/README.md), [target ownership](docs/architecture.md#context-ownership)                                                                                          |
+| Management | [Management](services/management-service/GLOSSARY.md)  | [Policy persistence](services/management-service/README.md), [target ownership](docs/architecture.md#context-ownership)                                                                                           |
 | Device     | [Device](services/device-service/GLOSSARY.md)          | [Target ownership](docs/architecture.md#context-ownership)                                                                                                                                                        |
 | Storage    | [Storage](services/storage-service/GLOSSARY.md)        | [Design](services/storage-service/docs/design.md), [API](services/storage-service/docs/api.md), [security](services/storage-service/docs/security.md), [sync](services/storage-service/docs/sync-architecture.md) |
 | `ofdb`     | [Database terms](GLOSSARY.md#database-ofdb)            | [Overview](db/README.md), [design](db/design.md)                                                                                                                                                                  |
@@ -20,6 +20,8 @@
 | `offs`     | [File System terms](GLOSSARY.md#file-system-offs)      | [Overview](fs/README.md), [crate](fs/file-system/README.md)                                                                                                                                                       |
 
 Each context covers its related model, service, server, and client packages. Definitions belong in the relevant glossary. Current contracts belong in stable topic files. Commit-specific evidence belongs in CI records, not in definitions or tracked task notes.
+
+Password Manager defines [vault sharing terms](apps/password-manager/GLOSSARY.md).
 
 ## Relationships
 
