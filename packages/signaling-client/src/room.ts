@@ -22,6 +22,9 @@ function roomPeer(value: unknown): RoomPeer | undefined {
 const SYNC_ROOM_ID = /^[0-9a-f]{64}$/;
 const PAIRING_ROOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** Every signaling server serves the WebSocket endpoint at this path. */
+const SIGNALING_PATH = "/v1/ws";
+
 /**
  * A Room ID is either a private sync Room key or a one-time pairing UUID. Only the
  * pairing UUID is short, because a pairing Room holds nothing but public keys.
@@ -41,15 +44,20 @@ function validateSignalingCredentials(url: URL): void {
   }
 }
 
-export function parseSignalingUrl(value: string): URL {
+/**
+ * Parse a signaling server base URL: `wss://signal.example.com` with optional
+ * `username:password` credentials. No path, query, or fragment. The client
+ * appends the well-known WebSocket path itself.
+ */
+function parseSignalingBaseUrl(value: string): URL {
   try {
     const url = new URL(value.trim());
     if (
       (url.protocol === "wss:" ||
         (url.protocol === "ws:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) &&
+      (url.pathname === "" || url.pathname === "/") &&
       !url.search &&
-      !url.hash &&
-      ["/v1/ws", "/signaling/v1/ws"].includes(url.pathname)
+      !url.hash
     ) {
       validateSignalingCredentials(url);
       return url;
@@ -58,6 +66,30 @@ export function parseSignalingUrl(value: string): URL {
     // Do not expose configuration or message contents in errors.
   }
   throw new Error("Invalid signaling URL");
+}
+
+/** Validate a base URL and return the full WebSocket URL the Room join uses. */
+export function parseSignalingUrl(value: string): URL {
+  return new URL(SIGNALING_PATH, parseSignalingBaseUrl(value));
+}
+
+/**
+ * Verify that a signaling server answers a Room join. Used before a saved URL
+ * is trusted for pairing or sync. Joins a one-off Room and leaves at once.
+ */
+export async function checkSignalingUrl(value: string, timeoutMs = 8000): Promise<void> {
+  const base = parseSignalingBaseUrl(value);
+  const id = new Uint8Array(32);
+  crypto.getRandomValues(id);
+  const room = [...id].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const joined = await SignalingRoom.join(base.href, room, {}, controller.signal);
+    joined.close();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** One joined v1 Room. Messages are addressed to connection IDs, never to trusted keys. */

@@ -1,13 +1,63 @@
 <script lang="ts">
 import { Alert, Button, Card, Page, PageHeader } from "@ofsdk/ui";
 import { application } from "$lib/auth/application.svelte";
+import { checkNodeHealth } from "$lib/auth/node-health";
+import { normalizeNodeOrigin } from "$lib/auth/node-origin";
 import DeviceSettings from "$lib/devices/DeviceSettings.svelte";
 import { reminderService } from "$lib/reminders/reminder-service.svelte";
 import SyncStatus from "$lib/ui/SyncStatus.svelte";
 
 let accountBusy = $state(false);
 let notificationBusy = $state(false);
+let nodeOrigin = $state(application.nodeOrigin);
+let nodeOriginOverridden = $state(application.nodeOriginOverridden);
+let nodeError = $state<string | null>(null);
+let nodeSaved = $state(false);
+let nodeSaving = $state(false);
 const permission = $derived(reminderService.permission.charAt(0).toUpperCase() + reminderService.permission.slice(1));
+
+function editNodeOrigin() {
+  nodeSaved = false;
+  nodeError = null;
+}
+
+function saveNodeOrigin(event: SubmitEvent) {
+  event.preventDefault();
+  if (nodeSaving) return;
+  nodeSaving = true;
+  nodeError = null;
+  nodeSaved = false;
+  void (async () => {
+    try {
+      const normalized = normalizeNodeOrigin(nodeOrigin);
+      await checkNodeHealth(normalized);
+      application.setNodeOrigin(normalized);
+      nodeOrigin = application.nodeOrigin;
+      nodeOriginOverridden = application.nodeOriginOverridden;
+      nodeSaved = true;
+    } catch (cause) {
+      nodeError = cause instanceof Error ? cause.message : "Could not save the Node URL.";
+    } finally {
+      nodeSaving = false;
+    }
+  })();
+}
+
+function resetNodeOrigin() {
+  if (nodeSaving) return;
+  nodeSaving = true;
+  nodeError = null;
+  nodeSaved = false;
+  try {
+    application.resetNodeOrigin();
+    nodeOrigin = application.nodeOrigin;
+    nodeOriginOverridden = false;
+  } catch (cause) {
+    nodeError = cause instanceof Error ? cause.message : "Could not reset the Node URL.";
+  } finally {
+    nodeSaving = false;
+  }
+}
 
 async function signIn() {
   if (accountBusy) return;
@@ -51,6 +101,39 @@ async function toggleReminders() {
       <Card title="Sync & Account" description="Sign in only when you want to back up and synchronize your logs. Local logging always works.">
         <div class="flex flex-col gap-5">
         <SyncStatus />
+        <form class="grid gap-1 text-sm" onsubmit={saveNodeOrigin}>
+          <label for="node-origin" class="font-medium">Node URL</label>
+          <input
+            id="node-origin"
+            class="w-full rounded-md border border-border bg-background p-2 font-mono"
+            inputmode="url"
+            name="node-origin"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://unified.localhost:1355"
+            bind:value={nodeOrigin}
+            disabled={application.isAuthenticated || nodeSaving}
+            oninput={editNodeOrigin}
+            required
+          />
+          <p class="text-xs text-muted-foreground">
+            {application.isAuthenticated
+              ? "Sign out to change the Node this browser signs in to."
+              : "The Node this browser signs in to. Use it to point at another Node when sign-in is unavailable."}
+          </p>
+          {#if nodeError}<p class="text-xs text-destructive">{nodeError}</p>{/if}
+          {#if nodeSaved}<p class="text-xs text-muted-foreground">Node URL saved. Sign in to use it.</p>{/if}
+          <div class="flex flex-wrap gap-2 pt-1">
+            <Button variant="secondary" size="sm" type="submit" disabled={application.isAuthenticated || nodeSaving}>
+              {nodeSaving ? "Checking…" : "Save Node URL"}
+            </Button>
+            {#if nodeOriginOverridden}
+              <Button variant="ghost" size="sm" type="button" disabled={application.isAuthenticated || nodeSaving} onclick={resetNodeOrigin}>
+                Reset to default
+              </Button>
+            {/if}
+          </div>
+        </form>
         {#if application.error}<Alert tone="warning">{application.error}</Alert>{/if}
         {#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
         {#if application.setupUrl}

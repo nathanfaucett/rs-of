@@ -11,7 +11,7 @@ cargo build --locked --release -p signaling-server
 SIGNAL_BIND=127.0.0.1:8080 ./target/release/signaling-server
 ```
 
-Run one instance. The process serves plain HTTP on loopback by default. Set `SIGNAL_USERNAME` and `SIGNAL_PASSWORD` together to require HTTP Basic authentication before the WebSocket upgrade. Both values must be nonempty; leave both unset to allow unauthenticated upgrades. Clients then use a URL such as `wss://username:password@signal.example.com/v1/ws`, with reserved characters percent-encoded. Missing or incorrect credentials receive HTTP 401 without a socket. This is one shared service credential, not a User identity or per-Room authorization.
+Run one instance. The process serves plain HTTP on loopback by default. Set `SIGNAL_USERNAME` and `SIGNAL_PASSWORD` together to require HTTP Basic authentication before the WebSocket upgrade. Both values must be nonempty; leave both unset to allow unauthenticated upgrades. Clients are configured with the server's base URL, such as `wss://username:password@signal.example.com`, with reserved characters percent-encoded; the client appends `/v1/ws`. Missing or incorrect credentials receive HTTP 401 without a socket. This is one shared service credential, not a User identity or per-Room authorization.
 
 Terminate TLS at a trusted reverse proxy and expose only `wss://signal.example.com/v1/ws`. For example, with Caddy on the same host:
 
@@ -33,16 +33,20 @@ A Room ID is a discovery address, not authorization. Anyone with the Room ID and
 Use UTF-8 JSON objects in WebSocket text messages. The path `/v1/ws` selects the version; no subprotocol is required. Optional HTTP Basic authentication happens during the upgrade and does not change these messages. The first text message must be a join:
 
 ```json
-{"type":"join","room":"3f1d9c4e-7a2b-4e58-9c11-2d6f0a8b47e5","metadata":{"label":"Laptop"}}
+{
+  "type": "join",
+  "room": "3f1d9c4e-7a2b-4e58-9c11-2d6f0a8b47e5",
+  "metadata": { "label": "Laptop" }
+}
 ```
 
 The Room ID is either 64 lowercase hexadecimal characters or a one-time pairing UUID. Derive it on the client; do not send the phrase. Metadata must be a JSON object and is not a verified identity. A socket joins only one Room. The server sends these presence events:
 
-| Event | Fields |
-| --- | --- |
-| `joined` | `id`: fresh opaque connection ID; `peers`: current roster excluding self, in unspecified order |
-| `peer_joined` | `peer`: new roster entry |
-| `peer_left` | `id`: departed connection ID |
+| Event         | Fields                                                                                         |
+| ------------- | ---------------------------------------------------------------------------------------------- |
+| `joined`      | `id`: fresh opaque connection ID; `peers`: current roster excluding self, in unspecified order |
+| `peer_joined` | `peer`: new roster entry                                                                       |
+| `peer_left`   | `id`: departed connection ID                                                                   |
 
 Each roster entry is `{"id":"<connection-id>","metadata":{}}`. Apply the snapshot, then the deltas in receive order. Discard the roster on disconnect and join again to get a new ID.
 
@@ -50,14 +54,14 @@ Send `{"type":"send","to":"<connection-id>","payload":<JSON value>}` to another 
 
 Errors use `{"type":"error","code":"<code>"}` and never echo input:
 
-| Code | Meaning |
-| --- | --- |
-| `invalid_join` | Invalid first text message, Room ID, or metadata; disconnects |
-| `capacity` | Room limit reached or initial roster cannot fit the queue; disconnects |
-| `invalid_message` | Malformed text or unsupported operation after join |
-| `payload_too_large` | Payload exceeds its limit |
-| `unavailable` | Target is self, outside the Room, absent, or cannot accept the message |
-| `rate_limit` | Too many text messages; disconnects |
+| Code                | Meaning                                                                |
+| ------------------- | ---------------------------------------------------------------------- |
+| `invalid_join`      | Invalid first text message, Room ID, or metadata; disconnects          |
+| `capacity`          | Room limit reached or initial roster cannot fit the queue; disconnects |
+| `invalid_message`   | Malformed text or unsupported operation after join                     |
+| `payload_too_large` | Payload exceeds its limit                                              |
+| `unavailable`       | Target is self, outside the Room, absent, or cannot accept the message |
+| `rate_limit`        | Too many text messages; disconnects                                    |
 
 An upgrade with missing or incorrect required credentials gets HTTP 401 and a Basic challenge. An upgrade over the connection limit gets HTTP 503. Invalid WebSocket frames, binary messages, and oversized frames or assembled messages end the session without a JSON response. Reply to WebSocket Ping with a matching Pong; browsers do this automatically. A missing Pong, expired join deadline, or slow write ends the session. Queue overflow disconnects the recipient rather than dropping events and leaving a stale roster. On normal client close, the server flushes its Close reply within the applicable deadline. Abnormal disconnects can occur without a Close frame. Pong and Close replies use the same bounded transport buffer; it allows one maximum-size queued event, its frame header, and one control reply.
 
@@ -65,17 +69,17 @@ An upgrade with missing or incorrect required credentials gets HTTP 401 and a Ba
 
 Set positive integers within the stated maxima. Sizes are UTF-8 bytes, not character counts. Metadata and payload limits count the raw JSON value, including delimiters. Outbound queue limits count serialized JSON events, including the roster; allow enough bytes for the expected roster and largest forwarded message.
 
-| Environment variable | Default | Maximum | Applies to |
-| --- | ---: | ---: | --- |
-| `SIGNAL_BIND` | `127.0.0.1:8080` | — | Listen socket address |
-| `SIGNAL_USERNAME` | unset | — | Optional shared Basic username; set a nonempty username and password together |
-| `SIGNAL_PASSWORD` | unset | — | Optional shared Basic password; set a nonempty username and password together |
-| `SIGNAL_CONNECTIONS` | 128 | 1024 | Concurrent upgrades and sockets |
-| `SIGNAL_ROOMS` | 64 | 1024 | Live Rooms; empty Rooms are removed |
-| `SIGNAL_FRAME_BYTES` | 32768 | 65536 | Inbound frame and assembled message |
-| `SIGNAL_METADATA_BYTES` | 1024 | 4096 | Join metadata |
-| `SIGNAL_PAYLOAD_BYTES` | 16384 | 65536 | Send payload; still subject to the message limit |
-| `SIGNAL_QUEUE_BYTES` | 262144 | 1048576 | Outbound queue and its in-flight queued event per socket; also capped at 64 waiting events |
-| `SIGNAL_SENDS_PER_SECOND` | 32 | 1024 | Joined text messages per socket, including invalid requests; fixed one-second windows |
-| `SIGNAL_JOIN_MS` | 5000 | 120000 | Time from upgrade to join |
-| `SIGNAL_HEARTBEAT_MS` | 15000 | 120000 | Ping interval, Pong deadline, and timeout per write |
+| Environment variable      |          Default | Maximum | Applies to                                                                                 |
+| ------------------------- | ---------------: | ------: | ------------------------------------------------------------------------------------------ |
+| `SIGNAL_BIND`             | `127.0.0.1:8080` |       — | Listen socket address                                                                      |
+| `SIGNAL_USERNAME`         |            unset |       — | Optional shared Basic username; set a nonempty username and password together              |
+| `SIGNAL_PASSWORD`         |            unset |       — | Optional shared Basic password; set a nonempty username and password together              |
+| `SIGNAL_CONNECTIONS`      |              128 |    1024 | Concurrent upgrades and sockets                                                            |
+| `SIGNAL_ROOMS`            |               64 |    1024 | Live Rooms; empty Rooms are removed                                                        |
+| `SIGNAL_FRAME_BYTES`      |            32768 |   65536 | Inbound frame and assembled message                                                        |
+| `SIGNAL_METADATA_BYTES`   |             1024 |    4096 | Join metadata                                                                              |
+| `SIGNAL_PAYLOAD_BYTES`    |            16384 |   65536 | Send payload; still subject to the message limit                                           |
+| `SIGNAL_QUEUE_BYTES`      |           262144 | 1048576 | Outbound queue and its in-flight queued event per socket; also capped at 64 waiting events |
+| `SIGNAL_SENDS_PER_SECOND` |               32 |    1024 | Joined text messages per socket, including invalid requests; fixed one-second windows      |
+| `SIGNAL_JOIN_MS`          |             5000 |  120000 | Time from upgrade to join                                                                  |
+| `SIGNAL_HEARTBEAT_MS`     |            15000 |  120000 | Ping interval, Pong deadline, and timeout per write                                        |

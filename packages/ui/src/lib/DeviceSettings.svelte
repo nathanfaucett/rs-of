@@ -2,7 +2,6 @@
     import type { DeviceSettingsProps } from "./device-sync";
 
     export type {
-        DeviceResourceStatus,
         DeviceSettingsCopy,
         DeviceSettingsProps,
     } from "./device-sync";
@@ -17,6 +16,7 @@
     import LoaderCircle from "@lucide/svelte/icons/loader-circle";
     import RefreshCw from "@lucide/svelte/icons/refresh-cw";
     import {
+        checkSignalingUrl,
         createRoomPhrase,
         type DirectSyncSession,
         deriveRoomId,
@@ -26,7 +26,6 @@
         PeerPairing,
         pairingFragment,
         parsePairingFragment,
-        parseSignalingUrl,
         watchApprovedPeers,
         watchPeerPresence,
     } from "@ofsdk/sdk";
@@ -35,9 +34,11 @@
     import { onMount } from "svelte";
     import ConfirmDialog from "./ConfirmDialog.svelte";
     import {
+        composeSignalingUrl,
         type DevicePeer,
         type DeviceSyncStatus,
         deviceSettingsCopy,
+        splitSignalingUrl,
         unifiedSignalingUrl,
     } from "./device-sync";
     import { Button } from "./index";
@@ -49,7 +50,6 @@
         authenticated,
         directStatus,
         directSession,
-        extraStatus,
         unifiedOrigin,
         copy = deviceSettingsCopy,
         saveSettings,
@@ -71,6 +71,8 @@
         signalingUrl: "",
     });
     let url = $state("");
+    let username = $state("");
+    let password = $state("");
     let phrase = $state("");
     let created = $state("");
     let copied = $state(false);
@@ -141,7 +143,30 @@
             const loaded = await getBrowserPeerStore();
             if (lifetime.signal.aborted) return;
             store = loaded;
-            url = loaded.settings.signalingUrl || defaultSignalingUrl;
+            const stored = loaded.settings.signalingUrl;
+            if (stored) {
+                const parts = splitSignalingUrl(stored);
+                url = parts.base || stored;
+                username = parts.username;
+                password = parts.password;
+                // Rewrite a stored full endpoint from before base URLs so sync uses it too.
+                try {
+                    const normalized = composeSignalingUrl(
+                        parts.base,
+                        parts.username,
+                        parts.password,
+                    );
+                    if (normalized !== stored)
+                        void saveSettings({
+                            ...loaded.settings,
+                            signalingUrl: normalized,
+                        }).catch(() => {});
+                } catch {
+                    url = stored;
+                }
+            } else {
+                url = defaultSignalingUrl;
+            }
             unwatchSettings = loaded.watchSettings((next) => {
                 settings = next;
             });
@@ -356,45 +381,44 @@
     async function saveUrl() {
         const local = store;
         if (!local || saving) return;
+        let signaling: string;
+        try {
+            signaling = composeSignalingUrl(url, username, password);
+        } catch (cause) {
+            fail(
+                cause instanceof Error
+                    ? cause.message
+                    : "Enter a secure signaling URL.",
+            );
+            return;
+        }
         saving = true;
         try {
-            const server = signalingUrl(url);
-            await saveSettings({ ...local.settings, signalingUrl: server });
-            url = server;
+            // The server is checked before the URL is trusted for sync and pairing.
+            await checkSignalingUrl(signaling);
+        } catch {
+            fail(
+                "Could not save signaling URL. The server did not respond. Check the URL and any credentials.",
+            );
+            saving = false;
+            return;
+        }
+        try {
+            await saveSettings({ ...local.settings, signalingUrl: signaling });
+            const saved = splitSignalingUrl(signaling);
+            url = saved.base;
+            username = saved.username;
+            password = saved.password;
             note("Signaling URL saved", "success");
             await acceptPending();
         } catch (cause) {
-            fail(
-                reason(
-                    cause,
-                    [
-                        "Enter a secure signaling URL ending in /v1/ws or /signaling/v1/ws",
-                    ],
-                    "Could not save signaling URL",
-                ),
-            );
+            const detail =
+                cause instanceof Error && cause.message
+                    ? ` ${cause.message}`
+                    : "";
+            fail(`Could not save signaling URL.${detail}`);
         } finally {
             saving = false;
-        }
-    }
-
-    function reason(
-        cause: unknown,
-        known: readonly string[],
-        fallback: string,
-    ) {
-        return cause instanceof Error && known.includes(cause.message)
-            ? cause.message
-            : fallback;
-    }
-
-    function signalingUrl(value: string) {
-        try {
-            return parseSignalingUrl(value).href;
-        } catch {
-            throw new Error(
-                "Enter a secure signaling URL ending in /v1/ws or /signaling/v1/ws",
-            );
         }
     }
 
@@ -739,6 +763,29 @@
                     required
                 />
             </label>
+            <div class="grid gap-2 sm:grid-cols-2">
+                <label class="grid gap-1 text-sm">
+                    {copy.signalingUsernameLabel}
+                    <input
+                        class={field}
+                        name="signaling-username"
+                        autocomplete="off"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        bind:value={username}
+                    />
+                </label>
+                <label class="grid gap-1 text-sm">
+                    {copy.signalingPasswordLabel}
+                    <input
+                        class={field}
+                        type="password"
+                        name="signaling-password"
+                        autocomplete="off"
+                        bind:value={password}
+                    />
+                </label>
+            </div>
             <p class="text-sm text-muted-foreground">
                 {copy.signalingText}
             </p>
@@ -762,10 +809,6 @@
                     <p class="text-sm">{copy.directBound}</p>
                     <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
                         {@render resourceStatus(directStatus, syncStatusText)}
-                        {#if extraStatus}{@render resourceStatus(
-                                extraStatus.status,
-                                extraStatus.text,
-                            )}{/if}
                     </div>
                 {:else}
                     <p class="text-sm">{copy.allowText}</p>

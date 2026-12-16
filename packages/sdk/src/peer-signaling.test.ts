@@ -19,7 +19,7 @@ it.skipIf(!binary)(
     try {
       const first = await lines[Symbol.asyncIterator]().next();
       expect(first.value).toMatch(/^listening on 127\.0\.0\.1:\d+$/);
-      const url = `ws://${String(first.value).slice("listening on ".length)}/v1/ws`;
+      const url = `ws://${String(first.value).slice("listening on ".length)}`;
       const roomId = "2b".repeat(32);
       const local = "86".repeat(32);
       const remote = "d3".repeat(32);
@@ -66,7 +66,7 @@ it.skipIf(!binary)(
     try {
       const first = await lines[Symbol.asyncIterator]().next();
       expect(first.value).toMatch(/^listening on 127\.0\.0\.1:\d+$/);
-      const url = `ws://${String(first.value).slice("listening on ".length)}/v1/ws`;
+      const url = `ws://${String(first.value).slice("listening on ".length)}`;
       const roomId = "1a".repeat(32);
       const local = "75".repeat(32);
       const remote = "c2".repeat(32);

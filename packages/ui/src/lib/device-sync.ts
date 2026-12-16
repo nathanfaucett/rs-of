@@ -14,12 +14,6 @@ export type DevicePeer = Readonly<{
   attempt?: "opening" | "listening" | "live";
 }>;
 
-/** One resource status: an icon state and its short title. */
-export type DeviceResourceStatus = Readonly<{
-  status: DeviceSyncStatus;
-  text: string;
-}>;
-
 export interface DeviceSettingsCopy {
   intro: string;
   /** The Room identity: its name, create or join one with a sync code, or start a new chain. */
@@ -64,6 +58,8 @@ export interface DeviceSettingsCopy {
   /** Signaling card. Direct device sync does not work without it. */
   signalingLabel: string;
   signalingText: string;
+  signalingUsernameLabel: string;
+  signalingPasswordLabel: string;
   saveSignalingButton: string;
   syncStatus: Record<DeviceSyncStatus, string>;
 }
@@ -117,7 +113,9 @@ export const deviceSettingsCopy: DeviceSettingsCopy = {
   blockedRemoval: "Device is blocked here. Retry removal to save it.",
   signalingLabel: "Signaling URL",
   signalingText:
-    "Your devices meet here. For a protected service, use wss://username:password@host/v1/ws. The URL and credentials are saved in this browser profile.",
+    "Your devices meet here. Enter the server's base URL, without any path, for example wss://signal.example.com. The URL and credentials are only saved in this browser profile.",
+  signalingUsernameLabel: "Username (optional)",
+  signalingPasswordLabel: "Password (optional)",
   saveSignalingButton: "Save signaling URL",
   syncStatus: {
     idle: "Ready to exchange with your devices",
@@ -135,8 +133,6 @@ export interface DeviceSettingsProps {
   directStatus: DeviceSyncStatus;
   /** Live direct session, when one runs. Supplies Room presence for each device. */
   directSession?: DirectSyncSession;
-  /** Optional second resource status, reported beside the record status. */
-  extraStatus?: DeviceResourceStatus;
   unifiedOrigin?: string;
   copy?: DeviceSettingsCopy;
   saveSettings(settings: PeerStoreSettings): Promise<void>;
@@ -149,12 +145,82 @@ export interface DeviceSettingsProps {
   notify: (message: string, tone: NotificationTone) => void;
 }
 
-/** Default signaling endpoint for a Unified Node origin. */
+/** Default signaling server for a Unified Node origin, as a base URL. */
 export function unifiedSignalingUrl(origin?: string): string {
   const url = new URL(origin ?? "https://unified.localhost:1355");
   url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
-  url.pathname = "/signaling/v1/ws";
+  url.username = "";
+  url.password = "";
+  url.pathname = "/";
   url.search = "";
   url.hash = "";
-  return url.href;
+  return url.origin;
+}
+
+/** The parts of a stored signaling URL shown as separate input fields. */
+export type SignalingUrlParts = {
+  /** Base URL without credentials or a path, e.g. `wss://signal.example.com`. */
+  base: string;
+  username: string;
+  password: string;
+};
+
+function decode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Split a stored signaling URL for display. Tolerates the legacy full endpoint
+ * (`/v1/ws`, `/signaling/v1/ws`) so an upgrade can rewrite it. Anything
+ * unparseable comes back untouched for the user to fix.
+ */
+export function splitSignalingUrl(value: string): SignalingUrlParts {
+  const fresh = { base: value, username: "", password: "" };
+  try {
+    const url = new URL(value.trim());
+    const path = url.pathname.replace(/\/+$/, "");
+    if (url.search || url.hash) return fresh;
+    if (path !== "" && path !== "/v1/ws" && path !== "/signaling/v1/ws") return fresh;
+    return {
+      base: `${url.protocol}//${url.host}`,
+      username: decode(url.username),
+      password: decode(url.password),
+    };
+  } catch {
+    return fresh;
+  }
+}
+
+/**
+ * Validate the signaling fields and compose the URL to store. Throws with a
+ * user-facing message. The client appends the WebSocket path itself.
+ */
+export function composeSignalingUrl(base: string, username: string, password: string): string {
+  const value = base.trim();
+  const problem = "Enter a secure signaling URL without a path, such as wss://signal.example.com.";
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(problem);
+  }
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (!(url.protocol === "wss:" || (url.protocol === "ws:" && loopback))) {
+    throw new Error(problem);
+  }
+  if (url.pathname !== "" && url.pathname !== "/") throw new Error(problem);
+  if (url.search || url.hash) throw new Error(problem);
+  if (url.username || url.password) {
+    throw new Error("Enter credentials in the username and password fields, not in the URL.");
+  }
+  const name = username.trim();
+  if ((name === "") !== (password === "")) {
+    throw new Error("Enter both a username and a password, or neither.");
+  }
+  const auth = name ? `${encodeURIComponent(name)}:${encodeURIComponent(password)}@` : "";
+  return `${url.protocol}//${auth}${url.host}`;
 }

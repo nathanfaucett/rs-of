@@ -61,7 +61,7 @@ export const test = base.extend<{ signaling: Signaling }>({
     try {
       await use({
         get url() {
-          return `ws://${state.address}/v1/ws`;
+          return `ws://${state.address}`;
         },
         async kill() {
           const exited = state.exited;

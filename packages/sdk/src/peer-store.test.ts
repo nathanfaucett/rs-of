@@ -108,7 +108,7 @@ it("persists valid settings and emits watch initial state plus updates", async (
   );
   expect(store.settings).toEqual({ roomId: "", signalingUrl: "" });
 
-  const next = { roomId, signalingUrl: "https://signaling.example/v1/ws" };
+  const next = { roomId, signalingUrl: "https://signaling.example" };
   await store.saveSettings(next);
   expect(store.settings).toEqual(next);
   const reopened = await BrowserPeerStore.open();
@@ -117,7 +117,7 @@ it("persists valid settings and emits watch initial state plus updates", async (
 
   const protectedNext = {
     ...next,
-    signalingUrl: "wss://owner:secret@signaling.example/v1/ws",
+    signalingUrl: "wss://owner:secret@signaling.example",
   };
   await store.saveSettings(protectedNext);
   expect(store.settings).toEqual(protectedNext);

@@ -1,14 +1,16 @@
 import { expect, type Page, test } from "@playwright/test";
 
 const { DEVICES_SIGNAL_PORT = "4184" } = process.env;
-const server = `ws://127.0.0.1:${DEVICES_SIGNAL_PORT}/v1/ws`;
+const server = `ws://127.0.0.1:${DEVICES_SIGNAL_PORT}`;
+/** The client appends the WebSocket path to the saved base URL. */
+const socketUrl = `${server}/v1/ws`;
 const confirm = (page: Page) => page.getByRole("button", { name: "Confirm device", exact: true });
 
 async function saveSignalingUrl(page: Page) {
   await page.goto("/settings");
   const input = page.getByLabel("Signaling URL");
   await expect(input).toBeVisible();
-  await expect(input).toHaveValue("wss://unified.localhost:1355/signaling/v1/ws");
+  await expect(input).toHaveValue("wss://unified.localhost:1355");
   await input.fill(server);
   await page.getByRole("button", { name: "Save signaling URL" }).click();
   await expect(page.getByText("Signaling URL saved")).toBeVisible();
@@ -233,7 +235,7 @@ test("image watcher setup failure closes the real Room socket", async ({ page })
       return add.call(this, type, listener, options);
     };
   });
-  const socket = page.waitForEvent("websocket", (socket) => socket.url() === server);
+  const socket = page.waitForEvent("websocket", (socket) => socket.url() === socketUrl);
   await page.reload();
   const room = await socket;
   await expect(page.getByRole("button", { name: "Retry device sync setup" })).toBeVisible();
@@ -242,7 +244,7 @@ test("image watcher setup failure closes the real Room socket", async ({ page })
 
 test("a writer that cannot queue wakes Room reconciliation", async ({ page }) => {
   await saveSignalingUrl(page);
-  const initialSocket = page.waitForEvent("websocket", (socket) => socket.url() === server);
+  const initialSocket = page.waitForEvent("websocket", (socket) => socket.url() === socketUrl);
   const oldCode = await startSync(page);
   const room = await initialSocket;
   await page.evaluate(() => {
@@ -257,7 +259,7 @@ test("a writer that cannot queue wakes Room reconciliation", async ({ page }) =>
     });
   });
   await page.getByRole("button", { name: "Start a new sync chain" }).click();
-  const replacement = page.waitForEvent("websocket", (socket) => socket.url() === server);
+  const replacement = page.waitForEvent("websocket", (socket) => socket.url() === socketUrl);
   await page.getByRole("button", { name: "Start the new sync chain" }).click();
   await expect(
     page.getByRole("alert").filter({ hasText: /Injected writer failure/ })
@@ -404,7 +406,7 @@ devices(
     await restart.click();
     await expect(restart).toBeDisabled();
     await expect(first.getByLabel("Sync code")).toHaveValue(oldCode);
-    await tab.getByLabel("Signaling URL").fill("ws://127.0.0.1:1/v1/ws");
+    await tab.getByLabel("Signaling URL").fill(server);
     const save = tab.getByRole("button", { name: "Save signaling URL" });
     await save.click();
     await expect(save).toBeDisabled();

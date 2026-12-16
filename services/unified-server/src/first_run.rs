@@ -75,7 +75,7 @@ pub async fn serve(
     let probe = proof.clone();
     let probing = router.clone();
     let listening = Router::new()
-        .nest("/signaling", signaling_server::router()?)
+        .merge(signaling_server::router()?)
         .route(
             PROBE_PATH,
             get(move |headers: HeaderMap| async move {

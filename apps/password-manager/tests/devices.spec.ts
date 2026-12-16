@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 
 const { DEVICES_SIGNAL_PORT = "4182" } = process.env;
-const server = `ws://127.0.0.1:${DEVICES_SIGNAL_PORT}/v1/ws`;
+const server = `ws://127.0.0.1:${DEVICES_SIGNAL_PORT}`;
 const confirm = (page: Page) => page.getByRole("button", { name: "Confirm device" });
 const reject = (page: Page) => page.getByRole("button", { name: "Reject device" });
 const empty = (page: Page) => page.getByText("No approved devices");
@@ -11,7 +11,7 @@ async function settings(page: Page) {
   await page.goto("/settings");
   const input = page.getByLabel("Signaling URL");
   await expect(input).toBeVisible();
-  await expect(input).toHaveValue("wss://unified.localhost:1355/signaling/v1/ws");
+  await expect(input).toHaveValue("wss://unified.localhost:1355");
   await input.fill(server);
   await page.getByRole("button", { name: "Save signaling URL" }).click();
   await expect(page.getByText("Signaling URL saved")).toBeVisible();
@@ -56,7 +56,7 @@ async function request(first: Page, second: Page, link: string) {
 function observeRooms(page: Page) {
   const sockets: { joined: string; closed: boolean; sent: string[] }[] = [];
   page.on("websocket", (socket) => {
-    if (socket.url() !== server) return;
+    if (socket.url() !== `${server}/v1/ws`) return;
     const entry = { joined: "", closed: false, sent: [] as string[] };
     sockets.push(entry);
     socket.on("framesent", ({ payload }) => {
@@ -346,7 +346,7 @@ devices(
 devices(
   "a lost acknowledgment never lets the joining device approve",
   async ({ first, second }) => {
-    await first.routeWebSocket(server, (client) => {
+    await first.routeWebSocket(`${server}/v1/ws`, (client) => {
       const endpoint = client.connectToServer();
       client.onMessage((message) => {
         if (JSON.parse(String(message)).payload?.kind !== "accept") endpoint.send(message);
@@ -381,7 +381,7 @@ devices(
     const response = await second.evaluate(
       async ({ server, room: oneTime, target, publicKey }) => {
         async function send(roomId: string | undefined) {
-          const socket = new WebSocket(server);
+          const socket = new WebSocket(`${server}/v1/ws`);
           try {
             return await new Promise<string>((resolve, reject) => {
               socket.onerror = () => reject(new Error("Test Room disconnected"));
@@ -513,7 +513,7 @@ devices(
 
     await openVault(first, "Direct vault", password);
     // Keep the real signaling path, but hide the roster's unverified presence hint.
-    await first.routeWebSocket(server, (client) => {
+    await first.routeWebSocket(`${server}/v1/ws`, (client) => {
       const endpoint = client.connectToServer();
       endpoint.onMessage((message) => {
         const frame = JSON.parse(String(message));

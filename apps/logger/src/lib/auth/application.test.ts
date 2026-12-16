@@ -44,11 +44,22 @@ vi.mock("@ofsdk/sdk", () => {
   };
 });
 
+vi.mock("$lib/store/attachments", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("$lib/store/attachments")>();
+  return {
+    ...actual,
+    openAttachmentsFileSystem: vi.fn(async () => {
+      throw new Error("Injected attachment store failure");
+    }),
+  };
+});
+
 it("starts signed-in record sync when direct device storage cannot open", async () => {
+  const { openAttachmentsFileSystem } = await import("$lib/store/attachments");
   try {
     await application.restore();
     await expect.poll(() => sdk.attachSqlDatabase.mock.calls.length).toBe(1);
-    await expect.poll(() => application.imageSyncStatus).toBe("error");
+    await expect.poll(() => vi.mocked(openAttachmentsFileSystem).mock.calls.length).toBe(1);
     expect(application.syncMode).toBeUndefined();
     expect(sdk.attachFileSystem).not.toHaveBeenCalled();
   } finally {

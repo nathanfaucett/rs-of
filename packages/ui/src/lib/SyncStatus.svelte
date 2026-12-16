@@ -12,18 +12,16 @@
         directActive?: boolean;
         /** True when this profile is signed in to a Sync Server. */
         cloudActive?: boolean;
-        /** File content status, for applications that replicate files. */
-        files?: SyncChannelStatus;
-        filesActive?: boolean;
         /** Tighter spacing for navigation bars and sidebars. */
         compact?: boolean;
     }
 </script>
 
 <script lang="ts">
+    import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
     import CircleAlert from "@lucide/svelte/icons/circle-alert";
     import CircleCheck from "@lucide/svelte/icons/circle-check";
-    import HardDrive from "@lucide/svelte/icons/hard-drive";
+    import Cloud from "@lucide/svelte/icons/cloud";
     import LoaderCircle from "@lucide/svelte/icons/loader-circle";
 
     const {
@@ -31,8 +29,6 @@
         cloud,
         directActive = false,
         cloudActive = false,
-        files,
-        filesActive = false,
         compact = false,
     }: SyncStatusProps = $props();
 
@@ -52,27 +48,20 @@
         }
     }
 
-    /** Every channel renders the same way; only the icon state and the title differ. */
+    /** Each channel keeps its own idle icon; transient states share one spinner. */
     const channels = $derived([
         {
             label: "Direct sync",
             status: direct,
+            idleIcon: ArrowLeftRight,
             title: `Direct sync: ${text(direct, directActive ? "Waiting for devices" : "Not used")}`,
         },
         {
             label: "Cloud backup",
             status: cloud,
+            idleIcon: Cloud,
             title: `Cloud backup: ${text(cloud, cloudActive ? "Waiting for the server" : "Local only")}`,
         },
-        ...(files === undefined
-            ? []
-            : [
-                  {
-                      label: "File sync",
-                      status: files,
-                      title: `File sync: ${text(files, filesActive ? "Waiting for files" : "Local only")}`,
-                  },
-              ]),
     ]);
 </script>
 
@@ -106,7 +95,8 @@
             {:else if channel.status === "synced"}
                 <CircleCheck class="size-4 shrink-0" aria-hidden="true" />
             {:else}
-                <HardDrive
+                {@const IdleIcon = channel.idleIcon}
+                <IdleIcon
                     class="size-4 shrink-0 opacity-60"
                     aria-hidden="true"
                 />

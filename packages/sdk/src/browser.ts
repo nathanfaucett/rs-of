@@ -49,7 +49,10 @@ async function discover(nodeOrigin: string) {
     const descriptor = await response.json();
     switch (descriptor?.state) {
       case "ready":
-        return { idp: serviceBase(descriptor.idp), storage: serviceBase(descriptor.storage) };
+        return {
+          idp: serviceBase(descriptor.idp),
+          storage: serviceBase(descriptor.storage),
+        };
       case "awaiting_choice":
       case "starting":
       case "creating":
@@ -61,7 +64,9 @@ async function discover(nodeOrigin: string) {
     }
   } catch (error) {
     if (error instanceof NodeSetupRequiredError) throw error;
-    throw new Error("Node is unavailable or returned an invalid setup descriptor.");
+    throw new Error(
+      `Node at ${nodeOrigin} is unavailable or returned an invalid setup descriptor.`
+    );
   }
 }
 

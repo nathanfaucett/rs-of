@@ -1,13 +1,13 @@
 import { cva, type VariantProps } from "class-variance-authority";
 
 export const alertVariants = cva(
-  "relative flex w-full gap-2.5 rounded-lg border px-4 py-3 text-sm",
+  "relative flex w-full gap-2.5 rounded-lg border bg-card px-4 py-3 text-sm text-card-foreground",
   {
     variants: {
       tone: {
-        info: "bg-card text-card-foreground",
-        success: "border-green-500/50 text-green-600 dark:border-green-500/40 dark:text-green-400",
-        warning: "border-warning/50 text-warning",
+        info: "",
+        success: "border-green-500/50 text-green-700 dark:border-green-500/40 dark:text-green-400",
+        warning: "border-amber-500/50 text-amber-800 dark:text-amber-300",
         danger: "border-destructive/50 text-destructive",
       },
     },
@@ -20,7 +20,7 @@ export const alertIconVariants = cva("mt-0.5 size-4 shrink-0", {
     tone: {
       info: "text-foreground",
       success: "text-green-600 dark:text-green-400",
-      warning: "text-warning",
+      warning: "text-amber-700 dark:text-amber-400",
       danger: "text-destructive",
     },
   },

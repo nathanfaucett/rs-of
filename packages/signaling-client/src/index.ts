@@ -1,4 +1,5 @@
 export {
+  checkSignalingUrl,
   isRoomId,
   parseSignalingUrl,
   type RoomMessage,

@@ -7,7 +7,7 @@ const identity = {
   sign: async () => new Uint8Array(64),
 };
 const base = {
-  signalingUrl: "ws://127.0.0.1:9/v1/ws",
+  signalingUrl: "ws://127.0.0.1:9",
   roomId: "12".repeat(32),
   identity,
   approvals: new PeerApprovals(identity.publicKey),

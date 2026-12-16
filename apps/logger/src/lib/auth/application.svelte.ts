@@ -25,6 +25,12 @@ import {
 import { loggerState } from "$lib/state/logger.svelte";
 import { openAttachmentsFileSystem } from "$lib/store/attachments";
 import { loggerHistoryRecords, validateLoggerDatabase } from "$lib/store/logger";
+import {
+  clearNodeOrigin,
+  loadNodeOrigin,
+  nodeOrigin as resolveNodeOrigin,
+  saveNodeOrigin,
+} from "./node-origin";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
 type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
@@ -35,7 +41,6 @@ let activeRoom: Promise<void> | undefined;
 let roomNeedsRepair = $state(false);
 let mode = $state.raw<LoggerSyncMode | undefined>(undefined);
 let directStatus = $state<Status>("idle");
-let directImageStatus = $state<Status>("idle");
 let owner: "idle" | "syncing" | "synced" | "error" = "idle";
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
@@ -43,7 +48,6 @@ let cloudGeneration: number | undefined;
 let cloudDatabase: string | undefined;
 let authenticated = $state(false);
 let status = $state<Status>("idle");
-let imageStatus = $state<Status>("idle");
 let imageRevision = $state(0);
 let error = $state<string | null>(null);
 let logoutError = $state<string | null>(null);
@@ -51,7 +55,7 @@ let setupUrl = $state<string | null>(null);
 
 function getSdk() {
   const {
-    PUBLIC_UNIFIED_ORIGIN = "https://unified.localhost:1355",
+    PUBLIC_UNIFIED_ORIGIN,
     PUBLIC_IDP_BASE_URL: idpBaseUrl,
     PUBLIC_STORAGE_BASE_URL,
     PUBLIC_STORAGE_URL = PUBLIC_STORAGE_BASE_URL,
@@ -61,7 +65,7 @@ function getSdk() {
     PUBLIC_OIDC_SCOPES: scopes,
   } = env;
   sdkPromise ??= createBrowserApplicationSdk({
-    nodeOrigin: PUBLIC_UNIFIED_ORIGIN,
+    nodeOrigin: resolveNodeOrigin(PUBLIC_UNIFIED_ORIGIN),
     ...(idpBaseUrl === undefined ? {} : { idpBaseUrl }),
     ...(PUBLIC_STORAGE_URL === undefined ? {} : { storageBaseUrl: PUBLIC_STORAGE_URL }),
     ...(clientId === undefined ? {} : { clientId }),
@@ -116,21 +120,17 @@ async function runStorage(signal: AbortSignal) {
       validate: validateLoggerDatabase,
     });
     try {
-      imageStatus = "connecting";
       const fileSystem = await openAttachmentsFileSystem();
       signal.throwIfAborted();
       images = sdk.attachFileSystem({
         fileSystem,
-        onStatus(next) {
-          if (!signal.aborted) imageStatus = next.status;
-        },
         onSync() {
-          if (!signal.aborted) imageRevision++;
+          if (!signal.aborted) imageRevision += 1;
         },
       });
       unwatchImages = store.onChange(images.sync);
-    } catch {
-      imageStatus = "error";
+    } catch (cause) {
+      console.warn("Logger image sync is unavailable", cause);
     }
     await untilStopped(signal);
   } catch {
@@ -141,7 +141,6 @@ async function runStorage(signal: AbortSignal) {
     await Promise.allSettled([records?.detach(), images?.detach()]);
     if (signal.aborted) {
       status = "idle";
-      imageStatus = "idle";
     }
   }
 }
@@ -270,7 +269,6 @@ async function runRoom(signal: AbortSignal) {
         store: roomId,
         signal: imagesStop.signal,
         onStatus: (next) => {
-          directImageStatus = next.status === "error" ? "error" : next.status;
           // A finished round can deliver pending content, so let readers look again.
           if (next.status === "synced") imageRevision += 1;
         },
@@ -289,7 +287,6 @@ async function runRoom(signal: AbortSignal) {
     await Promise.allSettled([images?.close(), ...running]);
     direct = undefined;
     owner = "idle";
-    directImageStatus = "idle";
     publishDirectStatus();
   }
 }
@@ -361,9 +358,6 @@ export const application = {
   get syncStatus() {
     return status;
   },
-  get imageSyncStatus() {
-    return imageStatus;
-  },
   get imageRevision() {
     return imageRevision;
   },
@@ -385,8 +379,27 @@ export const application = {
   get directSession() {
     return direct;
   },
-  get directImageStatus() {
-    return directImageStatus;
+  get nodeOrigin() {
+    return resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]);
+  },
+  get nodeOriginOverridden() {
+    return loadNodeOrigin() !== undefined;
+  },
+  setNodeOrigin(value: string) {
+    if (authenticated) throw new Error("Sign out before changing the Node URL.");
+    saveNodeOrigin(value);
+    sdkPromise = undefined;
+    startup = undefined;
+    error = null;
+    setupUrl = null;
+  },
+  resetNodeOrigin() {
+    if (authenticated) throw new Error("Sign out before changing the Node URL.");
+    clearNodeOrigin();
+    sdkPromise = undefined;
+    startup = undefined;
+    error = null;
+    setupUrl = null;
   },
   allowDirect,
   startNewChain,

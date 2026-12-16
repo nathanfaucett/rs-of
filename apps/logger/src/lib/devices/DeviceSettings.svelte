@@ -1,5 +1,5 @@
 <script lang="ts" module>
-	import { type DeviceSyncStatus, deviceSettingsCopy } from "@ofsdk/ui";
+	import { deviceSettingsCopy } from "@ofsdk/ui";
 </script>
 
 <script lang="ts">
@@ -12,14 +12,6 @@
 const loggerDeviceCopy = {
 	...deviceSettingsCopy,
 	newChainText: "This leaves the current Room and stops sync with devices that stay in it. Local Logs, images, and device approvals are kept. This does not erase data on other devices.",
-};
-
-const imageStatusText: Record<DeviceSyncStatus, string> = {
-	idle: "Image files: Local only",
-	connecting: "Image files: Connecting…",
-	syncing: "Image files: Synchronizing…",
-	synced: "Image files: Synchronized",
-	error: "Image files: Sync needs attention",
 };
 </script>
 
@@ -36,9 +28,6 @@ const imageStatusText: Record<DeviceSyncStatus, string> = {
 	authenticated={application.isAuthenticated}
 	directStatus={application.directStatus}
 	directSession={application.directSession}
-	extraStatus={application.syncMode?.kind === "direct"
-		? { status: application.directImageStatus, text: imageStatusText[application.directImageStatus] }
-		: undefined}
 	unifiedOrigin={env["PUBLIC_UNIFIED_ORIGIN"]}
 	copy={loggerDeviceCopy}
 	roomCode={application.syncMode?.phrase}

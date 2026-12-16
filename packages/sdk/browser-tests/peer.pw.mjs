@@ -22,7 +22,7 @@ const test = base.extend({
       const line = (await createInterface({ input: server.stdout })[Symbol.asyncIterator]().next())
         .value;
       const password = encodeURIComponent("p@ss:word");
-      const url = `ws://owner:${password}@${line.split(" ").at(-1)}/v1/ws`;
+      const url = `ws://owner:${password}@${line.split(" ").at(-1)}`;
       const pages = await Promise.all([browser.newPage(), browser.newPage()]);
       const keys = await Promise.all(
         pages.map(async (page, i) => {

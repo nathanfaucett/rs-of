@@ -12,7 +12,7 @@ const test = base.extend({
     try {
       const { value: line } = await output[Symbol.asyncIterator]().next();
       if (!line) throw new Error("Signaling server did not start");
-      const url = `ws://${line.split(" ").at(-1)}/v1/ws`;
+      const url = `ws://${line.split(" ").at(-1)}`;
       const contexts = await Promise.all([browser.newContext(), browser.newContext()]);
       try {
         const pages = await Promise.all(contexts.map((context) => context.newPage()));

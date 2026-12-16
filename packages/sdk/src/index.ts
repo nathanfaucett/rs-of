@@ -657,7 +657,7 @@ export class ApplicationSdk {
   }
 }
 
-export { parseSignalingUrl } from "@ofsdk/signaling-client";
+export { checkSignalingUrl, parseSignalingUrl } from "@ofsdk/signaling-client";
 export {
   type BrowserApplicationSdkOptions,
   createBrowserApplicationSdk,
