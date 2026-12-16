@@ -6,12 +6,12 @@ Status: ready-for-agent
 
 **Blocked by:** 08 (Real-backend two-actor share acceptance)
 
-- [ ] The README vault-format section describes the identity record, the vault key, the protected key row, and the unlock chain, with the old envelope claims removed.
+- [x] The README vault-format section describes the identity record, the vault key, the protected key row, and the unlock chain, with the old envelope claims removed.
 - [ ] The README synchronization section describes per-database attachments, per-database Room binding, join, and revocation.
-- [ ] The README reset section matches the per-vault database layout.
-- [ ] The bootstrap guidance states the attach modes: creation key for an owned vault, Resource ID for a shared vault.
-- [ ] The password-manager vocabulary gains User identity keypair, protected vault key, and invite state, limited to domain definitions.
-- [ ] No stable document links to scratch or temporary directories, and no hand-maintained status table is added.
+- [x] The README reset section matches the per-vault database layout.
+- [x] The bootstrap guidance states the attach modes: creation key for an owned vault, Resource ID for a shared vault.
+- [x] The password-manager vocabulary gains User identity keypair, protected vault key, and invite state, limited to domain definitions.
+- [x] No stable document links to scratch or temporary directories, and no hand-maintained status table is added.
 
 ## Blocker resolved (2026-12-15)
 

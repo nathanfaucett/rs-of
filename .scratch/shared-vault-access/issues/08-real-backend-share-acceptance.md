@@ -26,4 +26,4 @@ grant, the member submits its public key, the owner wraps the vault key, and the
 
 The local Chromium run reached invite, public-key submission, wrapping, claim, and unlock with the member's password. First synchronization can reject the member's database with `History record identity collision`: join inserts a vault metadata row locally, with the same vault ID as the owner row but a different history row identity. The member could not read the owner's note. Restore the owner's metadata from its history rather than writing a competing metadata row. Convergence, read-only denial, revocation, and persistence checks remain unqualified by this run. No claim of continuous delivery or wider offline convergence.
 
-Offline and extension suites passed. The device suite passed 11 of 12 cases; the known Room-restore case from ticket 05 failed at unlock.
+Offline and extension suites passed. The device suite passed 11 of 12 cases; the known Room-restore case from ticket 05 failed at unlock. The single-User real-backend sync run did not finish within the 100-second command limit after the rebase.

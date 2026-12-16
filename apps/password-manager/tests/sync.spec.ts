@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { StorageClient } from "@ofsdk/storage-client";
+import { DatabaseOperationError, type StorageClient } from "@ofsdk/storage-client";
 import type { BrowserContext, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import {
@@ -152,9 +152,22 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
 
     await expect.poll(() => storageIdentity.subjectToken, { timeout: 30_000 }).toBeTruthy();
     const client = storageClient(page.context(), nodeOrigin, storageIdentity);
-    const resource = await client.findSqlDatabaseByCreationKey("password-manager");
-    if (!resource) throw new Error("The Password Manager Resource is not synchronized");
-    const resourceId = resource.id;
+    let resourceId: string | undefined;
+    await expect
+      .poll(
+        async () => {
+          try {
+            resourceId = (await client.findSqlDatabaseByCreationKey("password-manager"))?.id;
+            return resourceId;
+          } catch (cause) {
+            if (cause instanceof DatabaseOperationError && cause.status === 503) return;
+            throw cause;
+          }
+        },
+        { timeout: 120_000, message: "The Password Manager Resource was not created" }
+      )
+      .toBeTruthy();
+    if (!resourceId) throw new Error("Storage returned no vault Resource ID");
     const firstUpload = await waitForRemote(
       client,
       resourceId,
