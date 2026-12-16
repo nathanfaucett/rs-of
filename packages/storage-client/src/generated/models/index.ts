@@ -1,7 +1,6 @@
 /* tslint:disable */
 /* eslint-disable */
 export * from './Challenge.js';
-export * from './ClaimResourceGrantRequest.js';
 export * from './CreateResourceRequest.js';
 export * from './DatabaseDetailResponse.js';
 export * from './DatabaseFailure.js';
@@ -17,6 +16,7 @@ export * from './PutResourceGrantRequest.js';
 export * from './Registration.js';
 export * from './ResidencyMode.js';
 export * from './ResourceGrantResponse.js';
+export * from './ResourceGrantState.js';
 export * from './ResourceKind.js';
 export * from './ResourceListEntry.js';
 export * from './ResourceMemberRole.js';
@@ -37,4 +37,6 @@ export * from './SqlValueOneOf5.js';
 export * from './SqlValueOneOf6.js';
 export * from './StorageInventoryEntry.js';
 export * from './StorageInventoryResponse.js';
+export * from './SubmitResourceGrantPublicKeyRequest.js';
 export * from './VersionResponse.js';
+export * from './WrapResourceGrantRequest.js';

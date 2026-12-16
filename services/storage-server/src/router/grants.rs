@@ -6,7 +6,9 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use file_system::resource::FileSystemId;
 use of_model::{
-    id::Id, server::storage::resources::ResourceMemberRole, storage::resource_catalog::ResourceKind,
+    id::Id,
+    server::storage::resources::{ResourceGrantState, ResourceMemberRole},
+    storage::resource_catalog::ResourceKind,
 };
 use serde::{Deserialize, Serialize};
 use storage_service::{
@@ -24,13 +26,20 @@ struct PutResourceGrantRequest {
     #[schema(min_length = 1, max_length = 255)]
     member_subject: String,
     role: ResourceMemberRole,
-    /// Standard padded Base64 encoding of 1–65536 opaque bytes.
-    wrapped_key: String,
 }
 
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct ClaimResourceGrantRequest {
+struct SubmitResourceGrantPublicKeyRequest {
+    /// Standard padded Base64 encoding of 1–65536 opaque bytes.
+    public_key: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct WrapResourceGrantRequest {
+    #[schema(min_length = 1, max_length = 255)]
+    member_subject: String,
     /// Standard padded Base64 encoding of 1–65536 opaque bytes.
     wrapped_key: String,
 }
@@ -43,14 +52,17 @@ struct ResourceGrantResponse {
     owner_subject: String,
     member_subject: String,
     role: ResourceMemberRole,
+    public_key: String,
     wrapped_key: String,
-    claimed: bool,
+    state: ResourceGrantState,
 }
 
 fn routes() -> OpenApiRouter<ResourceState> {
     OpenApiRouter::new()
         .routes(routes!(list_resource_grants))
         .routes(routes!(list_owned_resource_grants, put_resource_grant))
+        .routes(routes!(submit_resource_grant_public_key))
+        .routes(routes!(wrap_resource_grant))
         .routes(routes!(claim_resource_grant))
         .routes(routes!(revoke_resource_grant))
         .layer(DefaultBodyLimit::max(128 * 1024))
@@ -190,12 +202,29 @@ fn response(owner: &ResourceOwner, resource_id: Id, grant: ResourceGrant) -> Res
             MemberRole::ReadOnly => ResourceMemberRole::ReadOnly,
             MemberRole::ReadWrite => ResourceMemberRole::ReadWrite,
         },
+        public_key: STANDARD.encode(grant.public_key),
         wrapped_key: STANDARD.encode(grant.wrapped_key),
-        claimed: grant.state == GrantState::Claimed,
+        state: match grant.state {
+            GrantState::Pending => ResourceGrantState::Pending,
+            GrantState::Keyed => ResourceGrantState::Keyed,
+            GrantState::Ready => ResourceGrantState::Ready,
+            GrantState::Claimed => ResourceGrantState::Claimed,
+        },
     }
 }
 
-fn wrapped_key(value: &str) -> Result<Vec<u8>, StatusCode> {
+fn grant_subject(subject: &str, caller: &str) -> Result<String, StatusCode> {
+    if subject == caller
+        || matches!(subject.trim(), "" | "." | "..")
+        || subject.len() > 255
+        || subject.chars().any(char::is_control)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(subject.to_string())
+}
+
+fn opaque_key(value: &str) -> Result<Vec<u8>, StatusCode> {
     if value.is_empty() || value.len() > MAX_WRAPPED_KEY_BYTES.div_ceil(3) * 4 {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -289,7 +318,7 @@ async fn list_owned_resource_grants(
 
 #[utoipa::path(put, path = "/storage/grants/{kind}/{resource_id}",
     params(("kind" = ResourceKind, Path), ("resource_id" = String, Path, format = Uuid)), request_body = PutResourceGrantRequest,
-    responses((status = 204, description = "Grant stored as pending"), (status = 400), (status = 401), (status = 403), (status = 404),
+    responses((status = 204, description = "Grant stored as pending with no key material"), (status = 400), (status = 401), (status = 403), (status = 404),
         (status = 413), (status = 415), (status = 422), (status = 503)), security(("authorization" = [])), tag = "resource-grants")]
 async fn put_resource_grant(
     State(state): State<ResourceState>,
@@ -299,25 +328,19 @@ async fn put_resource_grant(
 ) -> Result<StatusCode, StatusCode> {
     let scope = require_owner(&state, &headers, kind, id, true).await?;
     let Json(request) = request.map_err(|error| error.status())?;
-    if request.member_subject == scope.user_sub
-        || matches!(request.member_subject.trim(), "" | "." | "..")
-        || request.member_subject.len() > 255
-        || request.member_subject.chars().any(char::is_control)
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
     store(&state)?
         .put(
             scope.application_id,
             kind,
             id,
             &ResourceGrant {
-                member_subject: request.member_subject,
+                member_subject: grant_subject(&request.member_subject, &scope.user_sub)?,
                 role: match request.role {
                     ResourceMemberRole::ReadOnly => MemberRole::ReadOnly,
                     ResourceMemberRole::ReadWrite => MemberRole::ReadWrite,
                 },
-                wrapped_key: wrapped_key(&request.wrapped_key)?,
+                public_key: Vec::new(),
+                wrapped_key: Vec::new(),
                 state: GrantState::Pending,
             },
         )
@@ -325,15 +348,15 @@ async fn put_resource_grant(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(put, path = "/storage/grants/{kind}/{resource_id}/claim",
-    params(("kind" = ResourceKind, Path), ("resource_id" = String, Path, format = Uuid)), request_body = ClaimResourceGrantRequest,
-    responses((status = 204, description = "Caller’s grant key replaced without changing its role"), (status = 400), (status = 401), (status = 403),
-        (status = 404), (status = 413), (status = 415), (status = 422), (status = 503)), security(("authorization" = [])), tag = "resource-grants")]
-async fn claim_resource_grant(
+#[utoipa::path(put, path = "/storage/grants/{kind}/{resource_id}/public-key",
+    params(("kind" = ResourceKind, Path), ("resource_id" = String, Path, format = Uuid)), request_body = SubmitResourceGrantPublicKeyRequest,
+    responses((status = 204, description = "Member public key bound to the caller's grant"), (status = 400), (status = 401), (status = 403), (status = 404),
+        (status = 409), (status = 413), (status = 415), (status = 422), (status = 503)), security(("authorization" = [])), tag = "resource-grants")]
+async fn submit_resource_grant_public_key(
     State(state): State<ResourceState>,
     headers: HeaderMap,
     Path((kind, id)): Path<(ResourceKind, Id)>,
-    request: Result<Json<ClaimResourceGrantRequest>, JsonRejection>,
+    request: Result<Json<SubmitResourceGrantPublicKeyRequest>, JsonRejection>,
 ) -> Result<StatusCode, StatusCode> {
     let scope = caller(&state, &headers, kind, true).await?;
     let grants = store(&state)?;
@@ -349,16 +372,82 @@ async fn claim_resource_grant(
     }
     let Json(request) = request.map_err(|error| error.status())?;
     if !grants
-        .claim(
+        .submit_public_key(
             scope.application_id,
             kind,
             id,
             &scope.user_sub,
-            wrapped_key(&request.wrapped_key)?,
+            opaque_key(&request.public_key)?,
         )
         .map_err(unavailable)?
     {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(put, path = "/storage/grants/{kind}/{resource_id}/wrapped-key",
+    params(("kind" = ResourceKind, Path), ("resource_id" = String, Path, format = Uuid)), request_body = WrapResourceGrantRequest,
+    responses((status = 204, description = "Wrapped vault key stored on the grant"), (status = 400), (status = 401), (status = 403), (status = 404),
+        (status = 409), (status = 413), (status = 415), (status = 422), (status = 503)), security(("authorization" = [])), tag = "resource-grants")]
+async fn wrap_resource_grant(
+    State(state): State<ResourceState>,
+    headers: HeaderMap,
+    Path((kind, id)): Path<(ResourceKind, Id)>,
+    request: Result<Json<WrapResourceGrantRequest>, JsonRejection>,
+) -> Result<StatusCode, StatusCode> {
+    let scope = require_owner(&state, &headers, kind, id, true).await?;
+    let Json(request) = request.map_err(|error| error.status())?;
+    let member = grant_subject(&request.member_subject, &scope.user_sub)?;
+    let grants = store(&state)?;
+    if grants
+        .get(scope.application_id, kind, id, &member)
+        .map_err(unavailable)?
+        .is_none()
+    {
         return Err(StatusCode::NOT_FOUND);
+    }
+    if !grants
+        .wrap(
+            scope.application_id,
+            kind,
+            id,
+            &member,
+            opaque_key(&request.wrapped_key)?,
+        )
+        .map_err(unavailable)?
+    {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(put, path = "/storage/grants/{kind}/{resource_id}/claim",
+    params(("kind" = ResourceKind, Path), ("resource_id" = String, Path, format = Uuid)),
+    responses((status = 204, description = "Caller's ready grant claimed"), (status = 401), (status = 403), (status = 404),
+        (status = 409), (status = 503)), security(("authorization" = [])), tag = "resource-grants")]
+async fn claim_resource_grant(
+    State(state): State<ResourceState>,
+    headers: HeaderMap,
+    Path((kind, id)): Path<(ResourceKind, Id)>,
+) -> Result<StatusCode, StatusCode> {
+    let scope = caller(&state, &headers, kind, true).await?;
+    let grants = store(&state)?;
+    if grants
+        .get(scope.application_id, kind, id, &scope.user_sub)
+        .map_err(unavailable)?
+        .is_none()
+        || live_owner(&state, kind, id, scope.application_id)
+            .await?
+            .is_none()
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    if !grants
+        .claim(scope.application_id, kind, id, &scope.user_sub)
+        .map_err(unavailable)?
+    {
+        return Err(StatusCode::CONFLICT);
     }
     Ok(StatusCode::NO_CONTENT)
 }

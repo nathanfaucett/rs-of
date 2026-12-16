@@ -19,22 +19,14 @@ pub struct PutResourceGrantRequest {
     pub member_subject: String,
     #[serde(rename = "role")]
     pub role: models::ResourceMemberRole,
-    /// Standard padded Base64 encoding of 1–65536 opaque bytes.
-    #[serde(rename = "wrappedKey")]
-    pub wrapped_key: String,
 }
 
 impl PutResourceGrantRequest {
     #[must_use]
-    pub const fn new(
-        member_subject: String,
-        role: models::ResourceMemberRole,
-        wrapped_key: String,
-    ) -> Self {
+    pub const fn new(member_subject: String, role: models::ResourceMemberRole) -> Self {
         Self {
             member_subject,
             role,
-            wrapped_key,
         }
     }
 }

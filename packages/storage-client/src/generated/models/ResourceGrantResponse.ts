@@ -20,6 +20,13 @@ import {
     ResourceMemberRoleToJSON,
     ResourceMemberRoleToJSONTyped,
 } from './ResourceMemberRole.js';
+import type { ResourceGrantState } from './ResourceGrantState.js';
+import {
+    ResourceGrantStateFromJSON,
+    ResourceGrantStateFromJSONTyped,
+    ResourceGrantStateToJSON,
+    ResourceGrantStateToJSONTyped,
+} from './ResourceGrantState.js';
 
 /**
  * 
@@ -27,10 +34,6 @@ import {
  * @interface ResourceGrantResponse
  */
 export interface ResourceGrantResponse {
-    /**
-     * 
-     */
-    claimed: boolean;
     /**
      * 
      */
@@ -42,11 +45,19 @@ export interface ResourceGrantResponse {
     /**
      * 
      */
+    publicKey: string;
+    /**
+     * 
+     */
     resourceId: string;
     /**
      * 
      */
     role: ResourceMemberRole;
+    /**
+     * 
+     */
+    state: ResourceGrantState;
     /**
      * 
      */
@@ -59,11 +70,12 @@ export interface ResourceGrantResponse {
  * Check if a given object implements the ResourceGrantResponse interface.
  */
 export function instanceOfResourceGrantResponse(value: object): value is ResourceGrantResponse {
-    if (!('claimed' in value) || value['claimed'] === undefined) return false;
     if (!('memberSubject' in value) || value['memberSubject'] === undefined) return false;
     if (!('ownerSubject' in value) || value['ownerSubject'] === undefined) return false;
+    if (!('publicKey' in value) || value['publicKey'] === undefined) return false;
     if (!('resourceId' in value) || value['resourceId'] === undefined) return false;
     if (!('role' in value) || value['role'] === undefined) return false;
+    if (!('state' in value) || value['state'] === undefined) return false;
     if (!('wrappedKey' in value) || value['wrappedKey'] === undefined) return false;
     return true;
 }
@@ -78,11 +90,12 @@ export function ResourceGrantResponseFromJSONTyped(json: any, ignoreDiscriminato
     }
     return {
         
-        'claimed': json['claimed'],
         'memberSubject': json['memberSubject'],
         'ownerSubject': json['ownerSubject'],
+        'publicKey': json['publicKey'],
         'resourceId': json['resourceId'],
         'role': ResourceMemberRoleFromJSON(json['role']),
+        'state': ResourceGrantStateFromJSON(json['state']),
         'wrappedKey': json['wrappedKey'],
     };
 }
@@ -98,11 +111,12 @@ export function ResourceGrantResponseToJSONTyped(value?: ResourceGrantResponse |
 
     return {
         
-        'claimed': value['claimed'],
         'memberSubject': value['memberSubject'],
         'ownerSubject': value['ownerSubject'],
+        'publicKey': value['publicKey'],
         'resourceId': value['resourceId'],
         'role': ResourceMemberRoleToJSON(value['role']),
+        'state': ResourceGrantStateToJSON(value['state']),
         'wrappedKey': value['wrappedKey'],
     };
 }

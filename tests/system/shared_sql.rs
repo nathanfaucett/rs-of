@@ -205,11 +205,7 @@ async fn grant(owner: &Configuration, id: &str, member: &str, role: ResourceMemb
         grants::PutResourceGrantParams {
             kind: ResourceKind::Sql,
             resource_id: id.into(),
-            put_resource_grant_request: PutResourceGrantRequest::new(
-                member.into(),
-                role,
-                "AQ==".into(),
-            ),
+            put_resource_grant_request: PutResourceGrantRequest::new(member.into(), role),
         },
     )
     .await

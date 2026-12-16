@@ -43,7 +43,10 @@ it("reports the Storage upload integrity error while waiting for a receipt", asy
   const receipt = frames.receive();
   socket.readyState = 3;
   socket.dispatchEvent(
-    Object.assign(new Event("close"), { code: 1007, reason: "content digest mismatch" })
+    Object.assign(new Event("close"), {
+      code: 1007,
+      reason: "content digest mismatch",
+    })
   );
   await expect(receipt).rejects.toThrow("content digest mismatch");
   expect(frames.canApply()).toBe(false);
@@ -76,7 +79,7 @@ describe("StorageClient", () => {
       bearerToken: () => "user-token",
       fetch,
     });
-    await client.claimResourceGrant("filesystem", "resource-id", "AP8=");
+    await client.claimResourceGrant("filesystem", "resource-id");
     const [exchange, resource] = fetch.mock.calls;
     const body = new URLSearchParams(String(exchange?.[1]?.body));
     expect(body.get("resource")).toBe("storage:filesystems");
@@ -89,7 +92,37 @@ describe("StorageClient", () => {
     expect(resource?.[1]).toMatchObject({
       method: "PUT",
       headers: { Authorization: "Bearer grant-token" },
-      body: JSON.stringify({ wrappedKey: "AP8=" }),
+      body: undefined,
+    });
+  });
+
+  it("submits the member public key and wraps the grant through the generated client", async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ access_token: "grant-token" }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ access_token: "owner-token" }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const client = new StorageClient({
+      idpBaseUrl: "https://idp.example/idp",
+      storageBaseUrl: "https://storage.example/storage",
+      clientId: "example-client",
+      bearerToken: () => "user-token",
+      fetch,
+    });
+    await client.submitResourceGrantPublicKey("sql", "resource-id", "AQQ=");
+    await client.wrapResourceGrant("sql", "resource-id", "member", "AQI=");
+    const [, submit, , wrap] = fetch.mock.calls;
+    expect(submit?.[0]).toBe("https://storage.example/storage/grants/sql/resource-id/public-key");
+    expect(submit?.[1]).toMatchObject({
+      method: "PUT",
+      body: JSON.stringify({ publicKey: "AQQ=" }),
+    });
+    expect(wrap?.[0]).toBe("https://storage.example/storage/grants/sql/resource-id/wrapped-key");
+    expect(wrap?.[1]).toMatchObject({
+      method: "PUT",
+      headers: { Authorization: "Bearer owner-token" },
+      body: JSON.stringify({ memberSubject: "member", wrappedKey: "AQI=" }),
     });
   });
 

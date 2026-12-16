@@ -148,9 +148,11 @@ async fn owner_manages_grants_and_members_only_see_and_claim_their_own() {
     let resource = format!("{all}/{}", db.id);
     let unknown = format!("{all}/{}", Id::now_v7());
     let claim = format!("{resource}/claim");
+    let public_key = format!("{resource}/public-key");
+    let wrapped_key = format!("{resource}/wrapped-key");
     let revoke = format!("{resource}/members/alice");
     let no_body = Value::Null;
-    let grant = |member, role| json!({"memberSubject": member, "role": role, "wrappedKey": "AP8="});
+    let grant = |member, role| json!({"memberSubject": member, "role": role});
     assert_eq!(
         call(&app, "PUT", &resource, "owner", grant("alice", "read-only"))
             .await
@@ -162,6 +164,18 @@ async fn owner_manages_grants_and_members_only_see_and_claim_their_own() {
             .await
             .0,
         StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &resource,
+            "owner",
+            grant("owner", "read-write")
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
     );
     for token in ["alice", "stranger", "foreign"] {
         let denied = call(&app, "GET", &resource, token, no_body.clone()).await;
@@ -182,6 +196,11 @@ async fn owner_manages_grants_and_members_only_see_and_claim_their_own() {
     let (status, grants) = call(&app, "GET", &resource, "owner", no_body.clone()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(grants.as_array().expect("owner grants").len(), 2);
+    for member in grants.as_array().expect("owner grants") {
+        assert_eq!(member["state"], "pending");
+        assert_eq!(member["publicKey"], "");
+        assert_eq!(member["wrappedKey"], "");
+    }
     assert_eq!(
         call(&app, "GET", all, "owner", no_body.clone()).await.1,
         grants
@@ -197,38 +216,127 @@ async fn owner_manages_grants_and_members_only_see_and_claim_their_own() {
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        call(
-            &app,
-            "PUT",
-            &claim,
-            "alice-reader",
-            json!({"wrappedKey":"AQI="})
-        )
-        .await
-        .0,
+        call(&app, "PUT", &claim, "alice-reader", no_body.clone())
+            .await
+            .0,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        call(&app, "PUT", &claim, "alice", json!({"wrappedKey":"?"}))
+        call(&app, "PUT", &claim, "alice", no_body.clone()).await.0,
+        StatusCode::CONFLICT,
+        "a pending grant is not ready to claim"
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &wrapped_key,
+            "owner",
+            json!({"memberSubject":"alice", "wrappedKey":"AQI="})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT,
+        "the member submits no public key yet"
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &public_key,
+            "stranger",
+            json!({"publicKey":"AQQ="})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&app, "PUT", &public_key, "alice", json!({"publicKey":"?"}))
             .await
             .0,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        call(&app, "PUT", &claim, "alice", json!({"wrappedKey":"AQI="}))
-            .await
-            .0,
+        call(
+            &app,
+            "PUT",
+            &public_key,
+            "alice",
+            json!({"publicKey":"AQQ="})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &wrapped_key,
+            "owner",
+            json!({"memberSubject":"bob", "wrappedKey":"AQI="})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT,
+        "bob submitted no public key"
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &wrapped_key,
+            "owner",
+            json!({"memberSubject":"stranger", "wrappedKey":"AQI="})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &wrapped_key,
+            "owner",
+            json!({"memberSubject":"alice", "wrappedKey":"AQI="})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &public_key,
+            "alice",
+            json!({"publicKey":"AQQ="})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT,
+        "a ready grant keeps its key material"
+    );
+    assert_eq!(
+        call(&app, "PUT", &claim, "alice", no_body.clone()).await.0,
         StatusCode::NO_CONTENT
     );
     let (status, own) = call(&app, "GET", all, "alice", no_body.clone()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         own,
-        json!([{"ownerSubject":"owner", "resourceId":db.id, "memberSubject":"alice", "role":"read-only", "wrappedKey":"AQI=", "claimed":true}])
+        json!([{"ownerSubject":"owner", "resourceId":db.id, "memberSubject":"alice", "role":"read-only", "publicKey":"AQQ=", "wrappedKey":"AQI=", "state":"claimed"}])
     );
     assert_eq!(
         call(&app, "GET", all, "bob", no_body.clone()).await.1[0]["wrappedKey"],
-        "AP8="
+        ""
+    );
+    assert_eq!(
+        call(&app, "PUT", &claim, "alice", no_body.clone()).await.0,
+        StatusCode::CONFLICT,
+        "a claimed grant cannot claim again"
     );
     assert_eq!(
         call(&app, "DELETE", &revoke, "owner", no_body.clone())
@@ -236,11 +344,12 @@ async fn owner_manages_grants_and_members_only_see_and_claim_their_own() {
             .0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(call(&app, "GET", all, "alice", no_body).await.1, json!([]));
     assert_eq!(
-        call(&app, "PUT", &claim, "alice", json!({"wrappedKey":"AQI="}))
-            .await
-            .0,
+        call(&app, "GET", all, "alice", no_body.clone()).await.1,
+        json!([])
+    );
+    assert_eq!(
+        call(&app, "PUT", &claim, "alice", no_body).await.0,
         StatusCode::NOT_FOUND
     );
     drop(app);
@@ -325,7 +434,7 @@ async fn kv_and_filesystem_member_access() {
                 "PUT",
                 &grant,
                 &owner,
-                json!({"memberSubject":"member","role":"read-only","wrappedKey":"AP8="})
+                json!({"memberSubject":"member","role":"read-only"})
             )
             .await
             .0,

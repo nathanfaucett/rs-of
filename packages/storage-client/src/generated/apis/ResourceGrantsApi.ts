@@ -14,11 +14,6 @@
 
 import * as runtime from '../runtime.js';
 import {
-    type ClaimResourceGrantRequest,
-    ClaimResourceGrantRequestFromJSON,
-    ClaimResourceGrantRequestToJSON,
-} from '../models/ClaimResourceGrantRequest.js';
-import {
     type PutResourceGrantRequest,
     PutResourceGrantRequestFromJSON,
     PutResourceGrantRequestToJSON,
@@ -33,8 +28,18 @@ import {
     ResourceKindFromJSON,
     ResourceKindToJSON,
 } from '../models/ResourceKind.js';
+import {
+    type SubmitResourceGrantPublicKeyRequest,
+    SubmitResourceGrantPublicKeyRequestFromJSON,
+    SubmitResourceGrantPublicKeyRequestToJSON,
+} from '../models/SubmitResourceGrantPublicKeyRequest.js';
+import {
+    type WrapResourceGrantRequest,
+    WrapResourceGrantRequestFromJSON,
+    WrapResourceGrantRequestToJSON,
+} from '../models/WrapResourceGrantRequest.js';
 
-export interface ClaimResourceGrantOperationRequest {
+export interface ClaimResourceGrantRequest {
     /**
      * 
      */
@@ -43,10 +48,6 @@ export interface ClaimResourceGrantOperationRequest {
      * 
      */
     resourceId: string;
-    /**
-     * 
-     */
-    claimResourceGrantRequest: ClaimResourceGrantRequest;
 }
 
 export interface ListOwnedResourceGrantsRequest {
@@ -97,6 +98,36 @@ export interface RevokeResourceGrantRequest {
     memberSubject: string;
 }
 
+export interface SubmitResourceGrantPublicKeyOperationRequest {
+    /**
+     * 
+     */
+    kind: ResourceKind;
+    /**
+     * 
+     */
+    resourceId: string;
+    /**
+     * 
+     */
+    submitResourceGrantPublicKeyRequest: SubmitResourceGrantPublicKeyRequest;
+}
+
+export interface WrapResourceGrantOperationRequest {
+    /**
+     * 
+     */
+    kind: ResourceKind;
+    /**
+     * 
+     */
+    resourceId: string;
+    /**
+     * 
+     */
+    wrapResourceGrantRequest: WrapResourceGrantRequest;
+}
+
 /**
  * ResourceGrantsApi - interface
  * 
@@ -108,26 +139,24 @@ export interface ResourceGrantsApiInterface {
      * Creates request options for claimResourceGrant without sending the request
      * @param {ResourceKind} kind 
      * @param {string} resourceId 
-     * @param {ClaimResourceGrantRequest} claimResourceGrantRequest 
      * @throws {RequiredError}
      * @memberof ResourceGrantsApiInterface
      */
-    claimResourceGrantRequestOpts(requestParameters: ClaimResourceGrantOperationRequest): Promise<runtime.RequestOpts>;
+    claimResourceGrantRequestOpts(requestParameters: ClaimResourceGrantRequest): Promise<runtime.RequestOpts>;
 
     /**
      * 
      * @param {ResourceKind} kind 
      * @param {string} resourceId 
-     * @param {ClaimResourceGrantRequest} claimResourceGrantRequest 
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof ResourceGrantsApiInterface
      */
-    claimResourceGrantRaw(requestParameters: ClaimResourceGrantOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+    claimResourceGrantRaw(requestParameters: ClaimResourceGrantRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
      */
-    claimResourceGrant(requestParameters: ClaimResourceGrantOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+    claimResourceGrant(requestParameters: ClaimResourceGrantRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
     /**
      * Creates request options for listOwnedResourceGrants without sending the request
@@ -223,6 +252,56 @@ export interface ResourceGrantsApiInterface {
      */
     revokeResourceGrant(requestParameters: RevokeResourceGrantRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
+    /**
+     * Creates request options for submitResourceGrantPublicKey without sending the request
+     * @param {ResourceKind} kind 
+     * @param {string} resourceId 
+     * @param {SubmitResourceGrantPublicKeyRequest} submitResourceGrantPublicKeyRequest 
+     * @throws {RequiredError}
+     * @memberof ResourceGrantsApiInterface
+     */
+    submitResourceGrantPublicKeyRequestOpts(requestParameters: SubmitResourceGrantPublicKeyOperationRequest): Promise<runtime.RequestOpts>;
+
+    /**
+     * 
+     * @param {ResourceKind} kind 
+     * @param {string} resourceId 
+     * @param {SubmitResourceGrantPublicKeyRequest} submitResourceGrantPublicKeyRequest 
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ResourceGrantsApiInterface
+     */
+    submitResourceGrantPublicKeyRaw(requestParameters: SubmitResourceGrantPublicKeyOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+
+    /**
+     */
+    submitResourceGrantPublicKey(requestParameters: SubmitResourceGrantPublicKeyOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+
+    /**
+     * Creates request options for wrapResourceGrant without sending the request
+     * @param {ResourceKind} kind 
+     * @param {string} resourceId 
+     * @param {WrapResourceGrantRequest} wrapResourceGrantRequest 
+     * @throws {RequiredError}
+     * @memberof ResourceGrantsApiInterface
+     */
+    wrapResourceGrantRequestOpts(requestParameters: WrapResourceGrantOperationRequest): Promise<runtime.RequestOpts>;
+
+    /**
+     * 
+     * @param {ResourceKind} kind 
+     * @param {string} resourceId 
+     * @param {WrapResourceGrantRequest} wrapResourceGrantRequest 
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ResourceGrantsApiInterface
+     */
+    wrapResourceGrantRaw(requestParameters: WrapResourceGrantOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+
+    /**
+     */
+    wrapResourceGrant(requestParameters: WrapResourceGrantOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+
 }
 
 /**
@@ -233,7 +312,7 @@ export class ResourceGrantsApi extends runtime.BaseAPI implements ResourceGrants
     /**
      * Creates request options for claimResourceGrant without sending the request
      */
-    async claimResourceGrantRequestOpts(requestParameters: ClaimResourceGrantOperationRequest): Promise<runtime.RequestOpts> {
+    async claimResourceGrantRequestOpts(requestParameters: ClaimResourceGrantRequest): Promise<runtime.RequestOpts> {
         if (requestParameters['kind'] == null) {
             throw new runtime.RequiredError(
                 'kind',
@@ -248,18 +327,9 @@ export class ResourceGrantsApi extends runtime.BaseAPI implements ResourceGrants
             );
         }
 
-        if (requestParameters['claimResourceGrantRequest'] == null) {
-            throw new runtime.RequiredError(
-                'claimResourceGrantRequest',
-                'Required parameter "claimResourceGrantRequest" was null or undefined when calling claimResourceGrant().'
-            );
-        }
-
         const queryParameters: any = {};
 
         const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
 
         if (this.configuration && this.configuration.accessToken) {
             const token = this.configuration.accessToken;
@@ -279,13 +349,12 @@ export class ResourceGrantsApi extends runtime.BaseAPI implements ResourceGrants
             method: 'PUT',
             headers: headerParameters,
             query: queryParameters,
-            body: ClaimResourceGrantRequestToJSON(requestParameters['claimResourceGrantRequest']),
         };
     }
 
     /**
      */
-    async claimResourceGrantRaw(requestParameters: ClaimResourceGrantOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+    async claimResourceGrantRaw(requestParameters: ClaimResourceGrantRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.claimResourceGrantRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
@@ -294,7 +363,7 @@ export class ResourceGrantsApi extends runtime.BaseAPI implements ResourceGrants
 
     /**
      */
-    async claimResourceGrant(requestParameters: ClaimResourceGrantOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+    async claimResourceGrant(requestParameters: ClaimResourceGrantRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.claimResourceGrantRaw(requestParameters, initOverrides);
     }
 
@@ -540,6 +609,142 @@ export class ResourceGrantsApi extends runtime.BaseAPI implements ResourceGrants
      */
     async revokeResourceGrant(requestParameters: RevokeResourceGrantRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.revokeResourceGrantRaw(requestParameters, initOverrides);
+    }
+
+    /**
+     * Creates request options for submitResourceGrantPublicKey without sending the request
+     */
+    async submitResourceGrantPublicKeyRequestOpts(requestParameters: SubmitResourceGrantPublicKeyOperationRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['kind'] == null) {
+            throw new runtime.RequiredError(
+                'kind',
+                'Required parameter "kind" was null or undefined when calling submitResourceGrantPublicKey().'
+            );
+        }
+
+        if (requestParameters['resourceId'] == null) {
+            throw new runtime.RequiredError(
+                'resourceId',
+                'Required parameter "resourceId" was null or undefined when calling submitResourceGrantPublicKey().'
+            );
+        }
+
+        if (requestParameters['submitResourceGrantPublicKeyRequest'] == null) {
+            throw new runtime.RequiredError(
+                'submitResourceGrantPublicKeyRequest',
+                'Required parameter "submitResourceGrantPublicKeyRequest" was null or undefined when calling submitResourceGrantPublicKey().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("authorization", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/grants/{kind}/{resource_id}/public-key`;
+        urlPath = urlPath.replace('{kind}', encodeURIComponent(String(requestParameters['kind'])));
+        urlPath = urlPath.replace('{resource_id}', encodeURIComponent(String(requestParameters['resourceId'])));
+
+        return {
+            path: urlPath,
+            method: 'PUT',
+            headers: headerParameters,
+            query: queryParameters,
+            body: SubmitResourceGrantPublicKeyRequestToJSON(requestParameters['submitResourceGrantPublicKeyRequest']),
+        };
+    }
+
+    /**
+     */
+    async submitResourceGrantPublicKeyRaw(requestParameters: SubmitResourceGrantPublicKeyOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        const requestOptions = await this.submitResourceGrantPublicKeyRequestOpts(requestParameters);
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.VoidApiResponse(response);
+    }
+
+    /**
+     */
+    async submitResourceGrantPublicKey(requestParameters: SubmitResourceGrantPublicKeyOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.submitResourceGrantPublicKeyRaw(requestParameters, initOverrides);
+    }
+
+    /**
+     * Creates request options for wrapResourceGrant without sending the request
+     */
+    async wrapResourceGrantRequestOpts(requestParameters: WrapResourceGrantOperationRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['kind'] == null) {
+            throw new runtime.RequiredError(
+                'kind',
+                'Required parameter "kind" was null or undefined when calling wrapResourceGrant().'
+            );
+        }
+
+        if (requestParameters['resourceId'] == null) {
+            throw new runtime.RequiredError(
+                'resourceId',
+                'Required parameter "resourceId" was null or undefined when calling wrapResourceGrant().'
+            );
+        }
+
+        if (requestParameters['wrapResourceGrantRequest'] == null) {
+            throw new runtime.RequiredError(
+                'wrapResourceGrantRequest',
+                'Required parameter "wrapResourceGrantRequest" was null or undefined when calling wrapResourceGrant().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("authorization", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/grants/{kind}/{resource_id}/wrapped-key`;
+        urlPath = urlPath.replace('{kind}', encodeURIComponent(String(requestParameters['kind'])));
+        urlPath = urlPath.replace('{resource_id}', encodeURIComponent(String(requestParameters['resourceId'])));
+
+        return {
+            path: urlPath,
+            method: 'PUT',
+            headers: headerParameters,
+            query: queryParameters,
+            body: WrapResourceGrantRequestToJSON(requestParameters['wrapResourceGrantRequest']),
+        };
+    }
+
+    /**
+     */
+    async wrapResourceGrantRaw(requestParameters: WrapResourceGrantOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        const requestOptions = await this.wrapResourceGrantRequestOpts(requestParameters);
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.VoidApiResponse(response);
+    }
+
+    /**
+     */
+    async wrapResourceGrant(requestParameters: WrapResourceGrantOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.wrapResourceGrantRaw(requestParameters, initOverrides);
     }
 
 }

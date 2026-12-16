@@ -13,15 +13,15 @@ use alloc::string::String;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClaimResourceGrantRequest {
+pub struct SubmitResourceGrantPublicKeyRequest {
     /// Standard padded Base64 encoding of 1–65536 opaque bytes.
-    #[serde(rename = "wrappedKey")]
-    pub wrapped_key: String,
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
 }
 
-impl ClaimResourceGrantRequest {
+impl SubmitResourceGrantPublicKeyRequest {
     #[must_use]
-    pub const fn new(wrapped_key: String) -> Self {
-        Self { wrapped_key }
+    pub const fn new(public_key: String) -> Self {
+        Self { public_key }
     }
 }

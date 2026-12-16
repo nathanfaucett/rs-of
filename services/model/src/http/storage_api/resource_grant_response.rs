@@ -15,16 +15,18 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceGrantResponse {
-    #[serde(rename = "claimed")]
-    pub claimed: bool,
     #[serde(rename = "memberSubject")]
     pub member_subject: String,
     #[serde(rename = "ownerSubject")]
     pub owner_subject: String,
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
     #[serde(rename = "resourceId")]
     pub resource_id: uuid::Uuid,
     #[serde(rename = "role")]
     pub role: models::ResourceMemberRole,
+    #[serde(rename = "state")]
+    pub state: models::ResourceGrantState,
     #[serde(rename = "wrappedKey")]
     pub wrapped_key: String,
 }
@@ -32,19 +34,21 @@ pub struct ResourceGrantResponse {
 impl ResourceGrantResponse {
     #[must_use]
     pub const fn new(
-        claimed: bool,
         member_subject: String,
         owner_subject: String,
+        public_key: String,
         resource_id: uuid::Uuid,
         role: models::ResourceMemberRole,
+        state: models::ResourceGrantState,
         wrapped_key: String,
     ) -> Self {
         Self {
-            claimed,
             member_subject,
             owner_subject,
+            public_key,
             resource_id,
             role,
+            state,
             wrapped_key,
         }
     }

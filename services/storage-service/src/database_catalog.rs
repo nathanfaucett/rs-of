@@ -510,8 +510,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn grants_round_trip_replace_and_revoke() {
+    #[tokio::test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "One grant lifecycle establishes every invite state transition"
+    )]
+    async fn grants_move_through_the_invite_states_then_revoke() {
         use crate::{GrantState, MemberRole, ResourceGrant};
 
         let root = env::temp_dir().join(format!("resource-grants-{}", Id::now_v7()));
@@ -520,35 +524,81 @@ mod tests {
         let mut grant = ResourceGrant {
             member_subject: "member".into(),
             role: MemberRole::ReadOnly,
-            wrapped_key: vec![0, 255, 128],
+            public_key: Vec::new(),
+            wrapped_key: Vec::new(),
             state: GrantState::Pending,
+        };
+        let other = ResourceGrant {
+            member_subject: "other-member".into(),
+            ..grant.clone()
         };
         let catalog = DatabaseCatalog::new(root.clone()).expect("catalog opens");
         let grants = catalog.grants();
         grants
             .put(application, ResourceKind::Sql, id, &grant)
             .expect("store grant");
-        let other = ResourceGrant {
-            member_subject: "other-member".into(),
-            ..grant.clone()
-        };
         grants
             .put(application, ResourceKind::Sql, id, &other)
             .expect("store other member");
-        grant.wrapped_key.clear();
+        assert!(
+            !grants
+                .wrap(application, ResourceKind::Sql, id, "member", vec![8])
+                .expect("wrap pending grant"),
+            "a pending grant carries no public key to wrap to"
+        );
+        assert!(
+            !grants
+                .claim(application, ResourceKind::Sql, id, "member")
+                .expect("claim pending grant"),
+            "a pending grant is not ready to claim"
+        );
         assert_eq!(
             grants
-                .put(application, ResourceKind::Sql, id, &grant)
-                .expect_err("reject empty key")
+                .submit_public_key(application, ResourceKind::Sql, id, "member", Vec::new())
+                .expect_err("reject empty public key")
                 .kind(),
             ErrorKind::InvalidInput
         );
-        grant.wrapped_key = vec![255, 0];
+        assert!(
+            grants
+                .submit_public_key(application, ResourceKind::Sql, id, "member", vec![7])
+                .expect("submit public key"),
+            "the member binds its public key to its own grant"
+        );
+        assert_eq!(
+            grants
+                .wrap(application, ResourceKind::Sql, id, "member", Vec::new())
+                .expect_err("reject empty wrapped key")
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        assert!(
+            grants
+                .wrap(application, ResourceKind::Sql, id, "member", vec![8])
+                .expect("wrap vault key"),
+            "the owner stores the wrapped vault key on the keyed grant"
+        );
+        assert!(
+            !grants
+                .submit_public_key(application, ResourceKind::Sql, id, "member", vec![7])
+                .expect("submit on ready grant"),
+            "a ready grant keeps its key material"
+        );
+        assert!(
+            grants
+                .claim(application, ResourceKind::Sql, id, "member")
+                .expect("claim ready grant"),
+            "the member accepts the ready grant"
+        );
+        assert!(
+            !grants
+                .claim(application, ResourceKind::Sql, id, "member")
+                .expect("claim twice"),
+            "a claimed grant cannot claim again"
+        );
+        grant.public_key = vec![7];
+        grant.wrapped_key = vec![8];
         grant.state = GrantState::Claimed;
-        grant.role = MemberRole::ReadWrite;
-        grants
-            .put(application, ResourceKind::Sql, id, &grant)
-            .expect("replace grant");
         drop(grants);
         drop(catalog);
         let catalog = DatabaseCatalog::new(root.clone()).expect("catalog reopens");

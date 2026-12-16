@@ -438,8 +438,9 @@ async fn sql_members_share_the_owner_copy_but_cannot_delete_it() {
                 &ResourceGrant {
                     member_subject: subject.into(),
                     role,
+                    public_key: vec![1],
                     wrapped_key: vec![1],
-                    state: GrantState::Pending,
+                    state: GrantState::Ready,
                 },
             )
             .expect("seed grant");

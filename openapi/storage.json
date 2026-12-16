@@ -18,16 +18,6 @@
         "required": ["operation", "recipient", "registration", "challenge"],
         "type": "object"
       },
-      "ClaimResourceGrantRequest": {
-        "properties": {
-          "wrappedKey": {
-            "description": "Standard padded Base64 encoding of 1–65536 opaque bytes.",
-            "type": "string"
-          }
-        },
-        "required": ["wrappedKey"],
-        "type": "object"
-      },
       "CreateResourceRequest": {
         "properties": {
           "name": {
@@ -224,13 +214,9 @@
           },
           "role": {
             "$ref": "#/components/schemas/ResourceMemberRole"
-          },
-          "wrappedKey": {
-            "description": "Standard padded Base64 encoding of 1–65536 opaque bytes.",
-            "type": "string"
           }
         },
-        "required": ["memberSubject", "role", "wrappedKey"],
+        "required": ["memberSubject", "role"],
         "type": "object"
       },
       "Registration": {
@@ -256,13 +242,13 @@
       },
       "ResourceGrantResponse": {
         "properties": {
-          "claimed": {
-            "type": "boolean"
-          },
           "memberSubject": {
             "type": "string"
           },
           "ownerSubject": {
+            "type": "string"
+          },
+          "publicKey": {
             "type": "string"
           },
           "resourceId": {
@@ -271,6 +257,9 @@
           },
           "role": {
             "$ref": "#/components/schemas/ResourceMemberRole"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ResourceGrantState"
           },
           "wrappedKey": {
             "type": "string"
@@ -281,10 +270,15 @@
           "ownerSubject",
           "memberSubject",
           "role",
+          "publicKey",
           "wrappedKey",
-          "claimed"
+          "state"
         ],
         "type": "object"
+      },
+      "ResourceGrantState": {
+        "enum": ["pending", "keyed", "ready", "claimed"],
+        "type": "string"
       },
       "ResourceKind": {
         "enum": ["sql", "kv", "filesystem"],
@@ -580,6 +574,16 @@
         "required": ["items", "offset", "limit", "hasMore"],
         "type": "object"
       },
+      "SubmitResourceGrantPublicKeyRequest": {
+        "properties": {
+          "publicKey": {
+            "description": "Standard padded Base64 encoding of 1–65536 opaque bytes.",
+            "type": "string"
+          }
+        },
+        "required": ["publicKey"],
+        "type": "object"
+      },
       "VersionResponse": {
         "properties": {
           "build": {
@@ -600,6 +604,21 @@
           }
         },
         "required": ["name", "version", "build"],
+        "type": "object"
+      },
+      "WrapResourceGrantRequest": {
+        "properties": {
+          "memberSubject": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "wrappedKey": {
+            "description": "Standard padded Base64 encoding of 1–65536 opaque bytes.",
+            "type": "string"
+          }
+        },
+        "required": ["memberSubject", "wrappedKey"],
         "type": "object"
       }
     },
@@ -1759,7 +1778,7 @@
         },
         "responses": {
           "204": {
-            "description": "Grant stored as pending"
+            "description": "Grant stored as pending with no key material"
           },
           "400": {
             "description": ""
@@ -1816,22 +1835,9 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ClaimResourceGrantRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "204": {
-            "description": "Caller’s grant key replaced without changing its role"
-          },
-          "400": {
-            "description": ""
+            "description": "Caller's ready grant claimed"
           },
           "401": {
             "description": ""
@@ -1842,13 +1848,7 @@
           "404": {
             "description": ""
           },
-          "413": {
-            "description": ""
-          },
-          "415": {
-            "description": ""
-          },
-          "422": {
+          "409": {
             "description": ""
           },
           "503": {
@@ -1904,6 +1904,150 @@
             "description": ""
           },
           "404": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resource-grants"]
+      }
+    },
+    "/grants/{kind}/{resource_id}/public-key": {
+      "put": {
+        "operationId": "submit_resource_grant_public_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceKind"
+            }
+          },
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitResourceGrantPublicKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Member public key bound to the caller's grant"
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "413": {
+            "description": ""
+          },
+          "415": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resource-grants"]
+      }
+    },
+    "/grants/{kind}/{resource_id}/wrapped-key": {
+      "put": {
+        "operationId": "wrap_resource_grant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceKind"
+            }
+          },
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WrapResourceGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Wrapped vault key stored on the grant"
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "413": {
+            "description": ""
+          },
+          "415": {
+            "description": ""
+          },
+          "422": {
             "description": ""
           },
           "503": {

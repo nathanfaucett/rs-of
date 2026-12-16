@@ -69,6 +69,24 @@ pub enum ResourceMemberRole {
     ReadWrite,
 }
 
+// Invite lifecycle of one grant.
+//
+// `pending`: the owner granted a subject and a role with no key material.
+// `keyed`: the member submitted its public key into its own grant.
+// `ready`: the owner stored the wrapped vault key for the member.
+// `claimed`: the member accepted and completed the flow.
+//
+// Revocation deletes the grant from every state.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum ResourceGrantState {
+    Pending,
+    Keyed,
+    Ready,
+    Claimed,
+}
+
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]

@@ -460,8 +460,9 @@ fn grant_member(fixture: &Fixture, role: MemberRole) {
             &ResourceGrant {
                 member_subject: "bob".into(),
                 role,
+                public_key: vec![1],
                 wrapped_key: vec![1],
-                state: GrantState::Pending,
+                state: GrantState::Ready,
             },
         )
         .expect("grant Resource access");

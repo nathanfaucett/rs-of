@@ -37,6 +37,7 @@ export type {
   SqlValue,
 } from "./generated/models/index.js";
 export { ResidencyMode } from "./generated/models/ResidencyMode.js";
+export { ResourceGrantState } from "./generated/models/ResourceGrantState.js";
 export { ResourceKind } from "./generated/models/ResourceKind.js";
 export { ResourceMemberRole } from "./generated/models/ResourceMemberRole.js";
 export type { ResourceResidency } from "./generated/models/ResourceResidency.js";
@@ -227,18 +228,53 @@ export class StorageClient {
     );
   }
 
-  async claimResourceGrant(
+  async submitResourceGrantPublicKey(
     kind: ResourceKind,
     resourceId: string,
+    publicKey: string,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const api = await this.grants(kind, "write", signal);
+    return databaseResult(
+      api.submitResourceGrantPublicKey(
+        {
+          kind,
+          resourceId,
+          submitResourceGrantPublicKeyRequest: { publicKey },
+        },
+        signal ? { signal } : undefined
+      )
+    );
+  }
+
+  async wrapResourceGrant(
+    kind: ResourceKind,
+    resourceId: string,
+    memberSubject: string,
     wrappedKey: string,
     signal?: AbortSignal
   ): Promise<void> {
     const api = await this.grants(kind, "write", signal);
     return databaseResult(
-      api.claimResourceGrant(
-        { kind, resourceId, claimResourceGrantRequest: { wrappedKey } },
+      api.wrapResourceGrant(
+        {
+          kind,
+          resourceId,
+          wrapResourceGrantRequest: { memberSubject, wrappedKey },
+        },
         signal ? { signal } : undefined
       )
+    );
+  }
+
+  async claimResourceGrant(
+    kind: ResourceKind,
+    resourceId: string,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const api = await this.grants(kind, "write", signal);
+    return databaseResult(
+      api.claimResourceGrant({ kind, resourceId }, signal ? { signal } : undefined)
     );
   }
 

@@ -35,10 +35,6 @@ export interface PutResourceGrantRequest {
      * 
      */
     role: ResourceMemberRole;
-    /**
-     * Standard padded Base64 encoding of 1–65536 opaque bytes.
-     */
-    wrappedKey: string;
 }
 
 
@@ -49,7 +45,6 @@ export interface PutResourceGrantRequest {
 export function instanceOfPutResourceGrantRequest(value: object): value is PutResourceGrantRequest {
     if (!('memberSubject' in value) || value['memberSubject'] === undefined) return false;
     if (!('role' in value) || value['role'] === undefined) return false;
-    if (!('wrappedKey' in value) || value['wrappedKey'] === undefined) return false;
     return true;
 }
 
@@ -65,7 +60,6 @@ export function PutResourceGrantRequestFromJSONTyped(json: any, ignoreDiscrimina
         
         'memberSubject': json['memberSubject'],
         'role': ResourceMemberRoleFromJSON(json['role']),
-        'wrappedKey': json['wrappedKey'],
     };
 }
 
@@ -82,7 +76,6 @@ export function PutResourceGrantRequestToJSONTyped(value?: PutResourceGrantReque
         
         'memberSubject': value['memberSubject'],
         'role': ResourceMemberRoleToJSON(value['role']),
-        'wrappedKey': value['wrappedKey'],
     };
 }
 

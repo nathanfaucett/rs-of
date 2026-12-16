@@ -15,12 +15,10 @@ Status: ready-for-agent
 - [ ] The existing offline, device, and extension acceptance specs still pass.
 - [ ] The recorded qualification limits are explicit: local composition only, Chromium only, no claim of continuous delivery or offline convergence beyond the tested path.
 
-## Blocker (recorded 2026-12-15)
+## Blocker resolved (2026-12-15)
 
-Blocked by the Storage Resource grant contract. `shared-storage-resources` tickets 01-09 are
-closed, so grant routes, access resolution, member sync sessions, attach by Resource ID, and the
-shared inventory exist. The grant contract still holds one opaque `wrappedKey` and a two-state
-machine (`Pending`, `Claimed`). This spec's two-phase invite needs the four states (pending,
-keyed, ready, claimed) and a member public-key field, so a member's public key can be bound to
-its token subject before the owner wraps the vault key. No application code in this ticket range
-can start before that contract change lands.
+The Storage Resource grant contract change is on the `shared-vault-access` integration branch.
+The contract carries the four grant states (`pending`, `keyed`, `ready`, `claimed`) and a member
+`publicKey` field, with separate member-key and wrapped-key routes: the owner creates a pending
+grant, the member submits its public key, the owner wraps the vault key, and the member claims.
+This ticket stays blocked by 06 and 07 until the two application flows land.

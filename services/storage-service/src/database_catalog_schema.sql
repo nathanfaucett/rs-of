@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS resource_grants (
     resource_id UUID NOT NULL,
     member_subject TEXT NOT NULL,
     can_write BOOLEAN NOT NULL,
+    public_key BLOB NOT NULL,
     wrapped_key BLOB NOT NULL,
-    claimed BOOLEAN NOT NULL
+    state TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS resource_grants_member ON resource_grants (application_id, kind, resource_id, member_subject);

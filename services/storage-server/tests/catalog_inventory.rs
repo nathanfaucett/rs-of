@@ -337,8 +337,9 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
             &ResourceGrant {
                 member_subject: selected.user.clone(),
                 role: MemberRole::ReadOnly,
+                public_key: vec![1],
                 wrapped_key: vec![1],
-                state: GrantState::Pending,
+                state: GrantState::Ready,
             },
         )
         .expect("share SQL Resource");
@@ -383,8 +384,9 @@ async fn management_inventory_is_pair_scoped_paginated_and_metadata_only() {
                 &ResourceGrant {
                     member_subject: selected.user.clone(),
                     role: MemberRole::ReadWrite,
+                    public_key: vec![1],
                     wrapped_key: vec![1],
-                    state: GrantState::Pending,
+                    state: GrantState::Ready,
                 },
             )
             .expect("share Resource for caller listing");
