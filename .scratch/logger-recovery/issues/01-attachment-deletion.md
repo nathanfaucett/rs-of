@@ -9,9 +9,9 @@ Implement the Attachment deletion contract in the parent recovery specification 
 
 ## Acceptance
 
-- [ ] All Attachment deletion acceptance checks in the recovery specification pass.
-- [ ] Logger history tickets 03 and 05 can be verified without suppressing cleanup errors.
-- [ ] Focused tests and applicable browser and synchronization tests pass.
+- [ ] All Attachment deletion acceptance checks in the recovery specification pass. See the record limit: concurrent edits to two scalar fields of one Entry still conflict as one row, and the Logger-side two-image late-delivery profile test is not added.
+- [x] Logger history tickets 03 and 05 can be verified without suppressing cleanup errors.
+- [x] Focused tests and applicable browser and synchronization tests pass.
 
 ## Comments
 

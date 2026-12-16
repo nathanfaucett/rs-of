@@ -7,14 +7,14 @@
 **Status:** ready-for-agent
 **Work status:** resolved
 
-- [ ] Each Log card shows the Entry count and the date of the most recent Entry; an empty Log reads as empty rather than showing a broken date.
-- [ ] Rename is reachable from the Log card menu and saves immediately or through a small form.
-- [ ] Renaming from the card updates the card, the sidebar, and the Log's history header.
-- [ ] Delete is reachable from the same menu and confirms in the shared confirmation dialog, naming the Log and its record count.
-- [ ] Deleting a Log removes its Entries, Summaries, and Attachment content.
-- [ ] Declining the confirmation leaves the Log and its records intact and closes the dialog.
-- [ ] The card menu is keyboard reachable and closes on Escape or an outside tap.
-- [ ] The empty state still offers the create actions when no Log exists.
+- [x] Each Log card shows the Entry count and the date of the most recent Entry; an empty Log reads as empty rather than showing a broken date.
+- [x] Rename is reachable from the Log card menu and saves immediately or through a small form.
+- [x] Renaming from the card updates the card, the sidebar, and the Log's history header.
+- [x] Delete is reachable from the same menu and confirms in the shared confirmation dialog, naming the Log and its record count.
+- [x] Deleting a Log removes its Entries, Summaries, and Attachment content.
+- [x] Declining the confirmation leaves the Log and its records intact and closes the dialog.
+- [x] The card menu is keyboard reachable and closes on Escape or an outside tap.
+- [x] The empty state still offers the create actions when no Log exists.
 
 
 ## Comments

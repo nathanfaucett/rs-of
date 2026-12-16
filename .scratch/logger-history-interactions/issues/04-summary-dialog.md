@@ -7,11 +7,11 @@
 **Status:** ready-for-agent
 **Work status:** resolved
 
-- [ ] The group header action opens a Summary dialog for creating a Summary at that group's first instant.
-- [ ] Editing a Summary opens the same dialog with the Summary's current time and text.
-- [ ] The dialog shows the existing Summary values when opened from a Summary card.
-- [ ] Delete on a Summary uses the shared confirmation dialog and leaves the group unchanged when declined.
-- [ ] Saving a new or edited Summary closes the dialog and refreshes the group behind it.
-- [ ] The inline "New Summary" Card and the inline "Delete this summary?" pair no longer render anywhere.
-- [ ] Summary text always renders in full in its card, with no reveal toggle.
-- [ ] Escape, the close control, and the backdrop close the dialog without saving.
+- [x] The group header action opens a Summary dialog for creating a Summary at that group's first instant.
+- [x] Editing a Summary opens the same dialog with the Summary's current time and text.
+- [x] The dialog shows the existing Summary values when opened from a Summary card.
+- [x] Delete on a Summary uses the shared confirmation dialog and leaves the group unchanged when declined.
+- [x] Saving a new or edited Summary closes the dialog and refreshes the group behind it.
+- [x] The inline "New Summary" Card and the inline "Delete this summary?" pair no longer render anywhere.
+- [x] Summary text always renders in full in its card, with no reveal toggle.
+- [x] Escape, the close control, and the backdrop close the dialog without saving.

@@ -7,13 +7,13 @@
 **Status:** ready-for-agent
 **Work status:** resolved
 
-- [ ] The details dialog exposes Edit and Delete actions alongside the record's values.
-- [ ] Edit opens the existing Entry editor inside the dialog; saving refreshes the record and closes the dialog.
-- [ ] Delete opens a confirmation dialog that names the affected record, has a danger-styled confirm action and a decline action, and closes on Escape or the backdrop with no change to the record.
-- [ ] Confirming deletion removes the Entry, its history position, and its referenced Attachment content.
-- [ ] The inline "Delete this entry?" confirm/cancel pair no longer renders anywhere in the history.
-- [ ] The confirmation dialog's focus handling matches the other dialogs: focus moves in on open and returns to the invoking control on close.
-- [ ] A delete that fails shows a recoverable error and leaves the record in place.
+- [x] The details dialog exposes Edit and Delete actions alongside the record's values.
+- [x] Edit opens the existing Entry editor inside the dialog; saving refreshes the record and closes the dialog.
+- [x] Delete opens a confirmation dialog that names the affected record, has a danger-styled confirm action and a decline action, and closes on Escape or the backdrop with no change to the record.
+- [x] Confirming deletion removes the Entry, its history position, and its referenced Attachment content.
+- [x] The inline "Delete this entry?" confirm/cancel pair no longer renders anywhere in the history.
+- [x] The confirmation dialog's focus handling matches the other dialogs: focus moves in on open and returns to the invoking control on close.
+- [x] A delete that fails shows a recoverable error and leaves the record in place.
 
 
 ## Comments

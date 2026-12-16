@@ -9,9 +9,9 @@ Implement the Room restart contract in the parent recovery specification. Define
 
 ## Acceptance
 
-- [ ] All Room restart acceptance checks in the recovery specification pass.
-- [ ] Logger history ticket 08 can be verified on both sides of the commit point.
-- [ ] Focused tests and applicable browser and real Device synchronization tests pass.
+- [ ] All Room restart acceptance checks in the recovery specification pass. See the record limit: a restart combined with a signed-in Storage exchange is not covered end to end.
+- [x] Logger history ticket 08 can be verified on both sides of the commit point.
+- [x] Focused tests and applicable browser and real Device synchronization tests pass.
 
 ## Comments
 
