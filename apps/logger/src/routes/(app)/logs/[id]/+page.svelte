@@ -20,6 +20,7 @@ import {
   timeLabelFor,
 } from "$lib/domain";
 import { reminderService } from "$lib/reminders/reminder-service.svelte";
+import { addEntry } from "$lib/state/add-entry.svelte";
 import { LogController } from "$lib/state/logger.svelte";
 import AttachmentImage from "$lib/ui/AttachmentImage.svelte";
 import EntryDetailsDialog from "$lib/ui/EntryDetailsDialog.svelte";
@@ -85,13 +86,23 @@ function openSummaryDetails(summary: Summary) {
 
 /** Entry dialog state: open flag for creating an Entry from the history header. */
 let entryDialogOpen = $state(false);
+const logId = $derived(page.params.id ?? "");
+
+/** The mobile bottom bar posts this request; open the same dialog for this Log. */
+$effect(() => {
+  const request = addEntry.request;
+  if (request === 0 || addEntry.logId !== logId) return;
+  entryDialogOpen = true;
+  addEntry.consume();
+});
 
 /** Details dialog state: the Entry being read, if any. */
 let detailsOpen = $state(false);
 let detailsEntryId = $state<string | undefined>(undefined);
 
 function openEntryDialog() {
-  entryDialogOpen = true;
+  const log = controller?.log;
+  if (log) addEntry.show(log.id);
 }
 
 function openEntryDetails(entry: Entry) {
@@ -221,7 +232,7 @@ function entryInstantLabel(instant: string): string {
             <Settings class="size-4" aria-hidden="true" />
             Log Settings
           </a>
-          <Button variant="primary" size="md" type="button" onclick={() => openEntryDialog()}>
+          <Button variant="primary" size="md" class="hidden sm:inline-flex" type="button" onclick={() => openEntryDialog()}>
             <Plus class="size-4" aria-hidden="true" />
             Add Entry
           </Button>
