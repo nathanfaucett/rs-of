@@ -1053,3 +1053,58 @@ it("denies a revoked member's later exchange and still unlocks the local copy of
     else Reflect.deleteProperty(navigator, "onLine");
   }
 });
+
+it("claims a re-invited grant for a vault this device already holds", async () => {
+  const password = "synthetic-re-invited-password";
+  const { identity, vault } = await joinAsMember("read-only", password);
+  expect(storage.grants().map((row) => row.state)).toEqual(["claimed"]);
+
+  await storage.revokeResourceGrant("sql", RESOURCE_ID, MEMBER_SUBJECT);
+  dispatchWake("online");
+  await vi.waitFor(() => expect(application.invites).toEqual([]));
+
+  await storage.putResourceGrant("sql", RESOURCE_ID, {
+    memberSubject: MEMBER_SUBJECT,
+    role: "read-write",
+  });
+  dispatchWake("online");
+  await vi.waitFor(() =>
+    expect(application.invites).toEqual([
+      { resourceId: RESOURCE_ID, role: "read-write", state: "pending" },
+    ])
+  );
+
+  await application.acceptInvites(password);
+  expect(storage.grants().map((row) => row.state)).toEqual(["keyed"]);
+
+  await storage.wrapResourceGrant(
+    "sql",
+    RESOURCE_ID,
+    MEMBER_SUBJECT,
+    await wrapVaultKeyForMember(
+      identity.record.publicKey,
+      vault.vaultId,
+      vault.createdAt,
+      vault.vaultKey
+    )
+  );
+  await vaultStateModule.lockVault();
+  await application.acceptInvites(password);
+
+  expect(storage.grants().map((row) => row.state)).toEqual(["claimed"]);
+  expect(application.invites).toEqual([
+    { resourceId: RESOURCE_ID, role: "read-write", state: "claimed" },
+  ]);
+  // The re-invite reopens the held vault instead of writing a second local database.
+  expect(await listVaults()).toEqual([
+    {
+      id: vault.vaultId,
+      label: "Family vault",
+      status: "ready",
+      databaseName: vault.databaseName,
+      subject: MEMBER_SUBJECT,
+    },
+  ]);
+  expect(vaultStateModule.state.status).toBe("unlocked");
+  expect(vaultStateModule.vaultData?.vault.id).toBe(vault.vaultId);
+});

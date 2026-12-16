@@ -1,0 +1,581 @@
+import { randomUUID } from "node:crypto";
+import type { StorageClient } from "@ofsdk/storage-client";
+import type { Browser, BrowserContext, Page, Response } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import {
+  assertEnvelope,
+  type CapturedStorageIdentity,
+  captureStorageIdentity,
+  changedSecretCiphertext,
+  createUser,
+  createVaultAndRecords,
+  persistenceFiles,
+  type RemoteSnapshot,
+  readRemote,
+  setUpInstallation,
+  signInFromPasswordManager,
+  storageClient,
+  text,
+  unlockExistingVault,
+  verifyLoginPassword,
+  verifySecureNote,
+} from "./real-backend.js";
+import {
+  managementOrigin,
+  memberEmail,
+  memberUsername,
+  nodeOrigin,
+  ownerUsername,
+  passwordManagerOrigin,
+  shareDataRoot,
+} from "./share-test-config.js";
+
+type StoredClient = { key: string; value: string; clientId: string };
+
+type Profile = {
+  context: BrowserContext;
+  page: Page;
+  identity: CapturedStorageIdentity;
+  failures: string[];
+};
+
+const READ_ONLY = "Read only";
+const READ_WRITE = "Read and write";
+
+const shareStartedAt = Date.now();
+
+function log(label: string, detail: unknown) {
+  const rendered = typeof detail === "string" ? detail : JSON.stringify(detail);
+  const elapsed = ((Date.now() - shareStartedAt) / 1000).toFixed(1);
+  console.log(`[share +${elapsed}s] ${label}: ${rendered}`);
+}
+
+async function wake(page: Page) {
+  await page.bringToFront();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("pageshow"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+}
+
+async function closeDetails(page: Page) {
+  const close = page.getByRole("button", { name: "Close details", exact: true });
+  if (await close.count()) await close.click();
+}
+
+async function bodyText(page: Page): Promise<string> {
+  return (await page.locator("body").innerText()).replace(/\s+/g, " ");
+}
+
+async function openProfile(browser: Browser, seed?: StoredClient): Promise<Profile> {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  if (seed) {
+    await context.addInitScript((stored: StoredClient) => {
+      localStorage.setItem(stored.key, stored.value);
+    }, seed);
+  }
+  const page = await context.newPage();
+  const identity = captureStorageIdentity(page, nodeOrigin, []);
+  identity.clientId = seed?.clientId;
+  const failures: string[] = [];
+  page.on("pageerror", (error) => failures.push(`pageerror: ${error.message}`));
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    const location = message.location();
+    failures.push(`console: ${message.text()}${location ? ` at ${location.url}` : ""}`);
+  });
+  return { context, page, identity, failures };
+}
+
+/**
+ * The OIDC Client the owner's sign-in registered. Only the Installation administrator may register
+ * a Client, so the member's device adopts the registered Client exactly as the application stores it.
+ */
+async function readRegisteredClient(page: Page): Promise<StoredClient> {
+  const stored = await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.endsWith(":client")) continue;
+      const value = localStorage.getItem(key);
+      if (!value) continue;
+      try {
+        const parsed = JSON.parse(value) as { clientId?: unknown; issuer?: unknown };
+        if (typeof parsed.clientId === "string" && typeof parsed.issuer === "string") {
+          return { key, value, clientId: parsed.clientId };
+        }
+      } catch {}
+    }
+    return null;
+  });
+  if (!stored) throw new Error("The owner's sign-in did not register an application Client");
+  return stored;
+}
+
+/** The Storage client for one signed-in profile, once its application has exchanged a token. */
+async function storageClientFor(profile: Profile): Promise<StorageClient> {
+  await expect.poll(() => profile.identity.subjectToken, { timeout: 60_000 }).toBeTruthy();
+  return storageClient(profile.context, nodeOrigin, profile.identity);
+}
+
+/** The member's own sign-in subject, which the owner types into the invite form. */
+async function readSubject(page: Page): Promise<string> {
+  let subject: string | undefined;
+  const listener = async (response: Response) => {
+    if (subject) return;
+    const url = new URL(response.url());
+    if (url.origin !== new URL(nodeOrigin).origin) return;
+    if (!url.pathname.endsWith("/userinfo")) return;
+    if (response.status() !== 200) return;
+    const parsed = (await response.json()) as { sub?: unknown };
+    if (typeof parsed.sub === "string" && parsed.sub) subject = parsed.sub;
+  };
+  page.on("response", listener);
+  try {
+    await page.reload();
+    await expect.poll(async () => subject, { timeout: 60_000 }).toBeTruthy();
+  } finally {
+    page.off("response", listener);
+  }
+  if (!subject) throw new Error("The member's IdP did not report a userinfo subject");
+  return subject;
+}
+
+async function createSecureNote(page: Page, name: string, note: string) {
+  await page.getByRole("button", { name: "New item" }).click();
+  await page.getByRole("menuitem", { name: "New secure note" }).click();
+  await page.getByLabel("Name", { exact: true }).fill(name);
+  await page.getByLabel("Notes", { exact: true }).fill(note);
+  await page.getByRole("button", { name: "Create item", exact: true }).click();
+  await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+}
+
+async function editSecureNote(page: Page, name: string, note: string) {
+  await closeDetails(page);
+  await page.getByRole("button", { name, exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).last().click();
+  await expect(page.getByLabel("Notes", { exact: true })).toBeVisible();
+  await page.getByLabel("Notes", { exact: true }).fill(note);
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+}
+
+/** Opens one note and waits for its text, so a note still in flight on the wire is not missed. */
+async function verifySecureNoteEventually(page: Page, noteName: string, note: string) {
+  await expect
+    .poll(
+      async () => {
+        await closeDetails(page);
+        await page.getByRole("button", { name: noteName, exact: true }).click();
+        const show = page.getByRole("button", { name: "Show Notes", exact: true });
+        if (await show.count()) await show.click();
+        return (await bodyText(page)).includes(note);
+      },
+      { timeout: 120_000, message: `The note ${noteName} did not show its text` }
+    )
+    .toBe(true);
+  await closeDetails(page);
+}
+
+/**
+ * Waits for one member state. This application refreshes its member list only on its wakeup
+ * events, so the wait wakes the profile until the server-side state reaches the view.
+ */
+async function showMemberState(profile: Profile, roleAndState: string) {
+  await expect
+    .poll(
+      async () => {
+        await wake(profile.page);
+        return (await profile.page.getByText(roleAndState, { exact: true }).count()) > 0;
+      },
+      {
+        timeout: 180_000,
+        intervals: [2000, 5000, 10_000],
+        message: `The member state ${roleAndState} did not appear`,
+      }
+    )
+    .toBe(true);
+}
+
+async function openVaultView(page: Page) {
+  await page.getByRole("link", { name: "Vault", exact: true }).click();
+  await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`);
+}
+
+test("two Users invite, claim, converge, deny, and revoke on one shared vault", async ({
+  browser,
+}) => {
+  test.setTimeout(420_000);
+  const ownerPassword = `owner-signin-${randomUUID()}`;
+  const memberPassword = `member-signin-${randomUUID()}`;
+  const masterPassword = `vault-master-${randomUUID()}`;
+  const memberMasterPassword = `member-master-${randomUUID()}`;
+  const ownerLoginMarker = `owner-login-${randomUUID()}`;
+  const ownerNoteMarker = `owner-note-${randomUUID()}`;
+  const memberNoteName = `Member note ${randomUUID()}`;
+  const memberNoteMarker = `member-note-${randomUUID()}`;
+  const convergedNoteMarker = `owner-note-edit-${randomUUID()}`;
+  const deniedNoteName = `Read only note ${randomUUID()}`;
+  const deniedNoteMarker = `read-only-note-${randomUUID()}`;
+  const contexts: BrowserContext[] = [];
+  let owner: Profile | undefined;
+  let member: Profile | undefined;
+
+  try {
+    log("installation", "one local unified composition with the owner and the member");
+    owner = await openProfile(browser);
+    const ownerProfile: Profile = owner;
+    contexts.push(owner.context);
+    await setUpInstallation(
+      ownerProfile.page,
+      managementOrigin,
+      shareDataRoot,
+      ownerUsername,
+      ownerPassword
+    );
+    await createUser(
+      ownerProfile.page,
+      managementOrigin,
+      memberUsername,
+      memberEmail,
+      memberPassword
+    );
+
+    log("vault", "the owner creates a vault with items before it signs in");
+    const { vaultName, loginName, noteName } = await createVaultAndRecords(
+      ownerProfile.page,
+      passwordManagerOrigin,
+      masterPassword,
+      [ownerLoginMarker, ownerNoteMarker]
+    );
+
+    log("sign-in", "the owner signs in first and registers the application Client");
+    await ownerProfile.page.goto(passwordManagerOrigin);
+    await signInFromPasswordManager(
+      ownerProfile.page,
+      passwordManagerOrigin,
+      ownerUsername,
+      ownerPassword
+    );
+    const ownerClient = await storageClientFor(ownerProfile);
+    let resource: Awaited<ReturnType<typeof ownerClient.findSqlDatabaseByCreationKey>>;
+    await expect
+      .poll(
+        async () => {
+          try {
+            resource = await ownerClient.findSqlDatabaseByCreationKey("password-manager");
+          } catch {
+            return false;
+          }
+          return resource !== undefined;
+        },
+        {
+          timeout: 120_000,
+          intervals: [500, 1000, 3000],
+          message: "The owner's vault did not become a Storage Resource",
+        }
+      )
+      .toBe(true);
+    if (!resource) throw new Error("The owner's vault did not become a Storage Resource");
+    const resourceId = resource.id;
+    let firstUpload: RemoteSnapshot | undefined;
+    await expect
+      .poll(
+        async () => {
+          try {
+            const snapshot = await readRemote(ownerClient, resourceId);
+            if (snapshot.secrets.length < 2) return false;
+            firstUpload = snapshot;
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        {
+          timeout: 180_000,
+          intervals: [500, 1000, 3000],
+          message: "The owner's vault did not reach Storage",
+        }
+      )
+      .toBe(true);
+    if (!firstUpload) throw new Error("Storage returned no owner Resource");
+    expect(firstUpload.vaults.map((row) => text(row, "name"))).toEqual([vaultName]);
+    log("owner vault synced", { resourceId, secrets: firstUpload.secrets.length });
+
+    log("member sign-in", "the member adopts the registered Client and consents only");
+    member = await openProfile(browser, await readRegisteredClient(ownerProfile.page));
+    const memberProfile: Profile = member;
+    contexts.push(member.context);
+    await memberProfile.page.goto(passwordManagerOrigin);
+    await signInFromPasswordManager(
+      memberProfile.page,
+      passwordManagerOrigin,
+      memberUsername,
+      memberPassword
+    );
+    const memberSubject = await readSubject(memberProfile.page);
+    log("member subject", memberSubject);
+
+    await unlockExistingVault(ownerProfile.page, passwordManagerOrigin, vaultName, masterPassword);
+    await ownerProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
+    await expect(ownerProfile.page).toHaveURL(`${passwordManagerOrigin}/settings`);
+    await ownerProfile.page.getByLabel("Lock after inactivity").selectOption("30");
+    await ownerProfile.page.getByRole("button", { name: "Save lock settings" }).click();
+    await expect(ownerProfile.page.getByText("Lock settings saved.")).toBeVisible();
+
+    log("invite", "the owner invites the member read-write");
+    await ownerProfile.page.getByLabel("Member User subject").fill(memberSubject);
+    await ownerProfile.page.getByLabel("Role").selectOption("read-write");
+    await ownerProfile.page.getByRole("button", { name: "Invite member" }).click();
+    await expect(ownerProfile.page.getByText(memberSubject, { exact: true })).toBeVisible();
+    await showMemberState(ownerProfile, `${READ_WRITE} · Invite sent`);
+
+    log("submit", "the member submits its public key into the pending grant");
+    await wake(memberProfile.page);
+    await expect(memberProfile.page.getByText("Shared vaults")).toBeVisible({ timeout: 90_000 });
+    await expect(
+      memberProfile.page.getByText(`${READ_WRITE} · Waiting for the owner to share the vault key`)
+    ).toBeVisible();
+    await expect(memberProfile.page.getByText(`Resource: ${resourceId}`)).toBeVisible();
+    await memberProfile.page.getByLabel("Your master password").fill(memberMasterPassword);
+    await memberProfile.page.getByRole("button", { name: "Accept vault" }).click();
+
+    await expect(memberProfile.page.getByLabel("Your master password")).toHaveValue("");
+    log("wrap", "the unlocked owner application wraps the vault key on the wakeup");
+    await wake(ownerProfile.page);
+    await showMemberState(ownerProfile, `${READ_WRITE} · Vault key shared`);
+
+    log("claim", "the member claims the ready grant with only its own password");
+    await wake(memberProfile.page);
+    await expect(
+      memberProfile.page.getByText(`${READ_WRITE} · Ready to open with your password`)
+    ).toBeVisible({ timeout: 90_000 });
+    await memberProfile.page.getByLabel("Your master password").fill(memberMasterPassword);
+    await memberProfile.page.getByRole("button", { name: "Accept vault" }).click();
+    await expect(memberProfile.page).toHaveURL(`${passwordManagerOrigin}/vault`, {
+      timeout: 60_000,
+    });
+    log("member unlock", "the shared vault opened with the member's own password");
+    await verifySecureNoteEventually(memberProfile.page, noteName, ownerNoteMarker);
+    await verifyLoginPassword(memberProfile.page, loginName, ownerLoginMarker);
+
+    log("convergence", "both Users' edits converge after a wakeup");
+    await createSecureNote(memberProfile.page, memberNoteName, memberNoteMarker);
+    let afterMemberNote: RemoteSnapshot | undefined;
+    await expect
+      .poll(
+        async () => {
+          const snapshot = await readRemote(ownerClient, resourceId);
+          if (snapshot.secrets.length <= (firstUpload?.secrets.length ?? 0)) return false;
+          afterMemberNote = snapshot;
+          return true;
+        },
+        {
+          timeout: 180_000,
+          intervals: [1000, 3000],
+          message: "The member's new item did not reach the shared Resource",
+        }
+      )
+      .toBe(true);
+    if (!afterMemberNote)
+      throw new Error("The member's new item did not reach the shared Resource");
+
+    await wake(ownerProfile.page);
+    await openVaultView(ownerProfile.page);
+    await verifySecureNoteEventually(ownerProfile.page, memberNoteName, memberNoteMarker);
+    await verifyLoginPassword(ownerProfile.page, loginName, ownerLoginMarker);
+
+    const beforeOwnerEdit = await readRemote(ownerClient, resourceId);
+    await editSecureNote(ownerProfile.page, noteName, convergedNoteMarker);
+    await expect
+      .poll(
+        async () => {
+          const snapshot = await readRemote(ownerClient, resourceId);
+          return changedSecretCiphertext(beforeOwnerEdit, snapshot);
+        },
+        {
+          timeout: 180_000,
+          intervals: [1000, 3000],
+          message: "The owner's note edit did not change the shared Resource",
+        }
+      )
+      .toBe(true);
+    await wake(memberProfile.page);
+    await verifySecureNoteEventually(memberProfile.page, noteName, convergedNoteMarker);
+    await verifySecureNoteEventually(memberProfile.page, memberNoteName, memberNoteMarker);
+    log("converged note rows", { secrets: afterMemberNote.secrets.length });
+
+    log("revoke", "the owner revokes the read-write grant");
+    const memberClient = await storageClientFor(memberProfile);
+    await memberClient.executeSql(
+      resourceId,
+      { statements: [{ sql: "SELECT id FROM vaults", params: [] }] },
+      ["read"]
+    );
+    await ownerProfile.page.getByRole("button", { name: "Revoke" }).click();
+    await showMemberState(ownerProfile, `${READ_WRITE} · Revoked`);
+    await wake(memberProfile.page);
+    await expect
+      .poll(
+        async () => {
+          try {
+            await memberClient.executeSql(
+              resourceId,
+              { statements: [{ sql: "SELECT id FROM vaults", params: [] }] },
+              ["read"]
+            );
+            return false;
+          } catch (cause) {
+            const status = (cause as { status?: number }).status;
+            return status === 403 || status === 404;
+          }
+        },
+        {
+          timeout: 120_000,
+          intervals: [1000, 3000, 10_000],
+          message: "The revoked member kept server access",
+        }
+      )
+      .toBe(true);
+
+    log("offline copy", "the revoked member's local copy still unlocks offline");
+    await memberProfile.page.goto(passwordManagerOrigin);
+    await member.context.setOffline(true);
+    await unlockExistingVault(
+      memberProfile.page,
+      passwordManagerOrigin,
+      vaultName,
+      memberMasterPassword
+    );
+    await verifySecureNote(memberProfile.page, noteName, convergedNoteMarker);
+    await member.context.setOffline(false);
+    await wake(memberProfile.page);
+    await expect(memberProfile.page.getByText("The server refused this change")).toBeVisible({
+      timeout: 120_000,
+    });
+    await memberProfile.page.goto(passwordManagerOrigin);
+
+    log("re-invite", "the owner invites the revoked member again with the read-only role");
+    await ownerProfile.page.getByLabel("Member User subject").fill(memberSubject);
+    await ownerProfile.page.getByLabel("Role").selectOption("read-only");
+    await ownerProfile.page.getByRole("button", { name: "Invite member" }).click();
+    await showMemberState(ownerProfile, `${READ_ONLY} · Invite sent`);
+
+    log("re-claim", "the member re-submits and claims the read-only grant");
+    await wake(memberProfile.page);
+    await expect(
+      memberProfile.page.getByText(`${READ_ONLY} · Waiting for the owner to share the vault key`)
+    ).toBeVisible({ timeout: 90_000 });
+    await memberProfile.page.getByLabel("Your master password").fill(memberMasterPassword);
+    await memberProfile.page.getByRole("button", { name: "Accept vault" }).click();
+    await expect(memberProfile.page.getByLabel("Your master password")).toHaveValue("");
+    await wake(ownerProfile.page);
+    await showMemberState(ownerProfile, `${READ_ONLY} · Vault key shared`);
+    await wake(memberProfile.page);
+    await expect(
+      memberProfile.page.getByText(`${READ_ONLY} · Ready to open with your password`)
+    ).toBeVisible({ timeout: 90_000 });
+    await memberProfile.page.getByLabel("Your master password").fill(memberMasterPassword);
+    await memberProfile.page.getByRole("button", { name: "Accept vault" }).click();
+    await expect(memberProfile.page).toHaveURL(`${passwordManagerOrigin}/vault`, {
+      timeout: 60_000,
+    });
+    await wake(ownerProfile.page);
+    await showMemberState(ownerProfile, `${READ_ONLY} · Joined`);
+
+    log("read-only denial", "the member's write attempt is refused and the vault stays correct");
+    const beforeDeniedWrite = await readRemote(ownerClient, resourceId);
+    await createSecureNote(memberProfile.page, deniedNoteName, deniedNoteMarker);
+    await expect(memberProfile.page.getByText("The server refused this change")).toBeVisible({
+      timeout: 150_000,
+    });
+    await verifySecureNote(memberProfile.page, deniedNoteName, deniedNoteMarker);
+    const afterDeniedWrite = await readRemote(ownerClient, resourceId);
+    expect(afterDeniedWrite.secrets.length, "The refused member edit reached the server").toBe(
+      beforeDeniedWrite.secrets.length
+    );
+    expect(
+      JSON.stringify(afterDeniedWrite.secrets),
+      "The refused member edit changed the server rows"
+    ).toBe(JSON.stringify(beforeDeniedWrite.secrets));
+    await wake(ownerProfile.page);
+    await openVaultView(ownerProfile.page);
+    await expect(
+      ownerProfile.page.getByRole("button", { name: deniedNoteName, exact: true })
+    ).toHaveCount(0);
+    await verifyLoginPassword(ownerProfile.page, loginName, ownerLoginMarker);
+    await verifySecureNoteEventually(ownerProfile.page, noteName, convergedNoteMarker);
+
+    log("server boundary", "the server keeps no raw secret, vault key, or password");
+    let finalSnapshot: RemoteSnapshot | undefined;
+    await expect
+      .poll(
+        async () => {
+          finalSnapshot = await readRemote(ownerClient, resourceId);
+          return finalSnapshot.protectedKeys.length >= 2;
+        },
+        {
+          timeout: 120_000,
+          intervals: [1000, 3000],
+          message: "The member's protected key row did not reach the server",
+        }
+      )
+      .toBe(true);
+    if (!finalSnapshot) throw new Error("Storage returned no final Resource");
+    for (const row of finalSnapshot.secrets) {
+      assertEnvelope(text(row, "ciphertext"), text(row, "nonce"));
+    }
+    // Every protected vault key row is one opaque RSA-2048 block: the server keeps no vault key.
+    expect(finalSnapshot.protectedKeys).toHaveLength(2);
+    for (const row of finalSnapshot.protectedKeys) {
+      expect(Buffer.from(text(row, "ciphertext"), "base64").byteLength).toBe(256);
+    }
+
+    const grants = await ownerClient.listOwnedResourceGrants("sql", resourceId);
+    expect(grants).toHaveLength(1);
+    const [grant] = grants;
+    if (!grant) throw new Error("The read-only grant is not on the server");
+    expect(grant.memberSubject).toBe(memberSubject);
+    expect(grant.role).toBe("read-only");
+    expect(grant.state).toBe("claimed");
+    expect(Buffer.from(grant.wrappedKey, "base64").byteLength).toBe(256);
+
+    const secrets = [
+      ownerLoginMarker,
+      ownerNoteMarker,
+      memberNoteMarker,
+      convergedNoteMarker,
+      deniedNoteMarker,
+      masterPassword,
+      memberMasterPassword,
+      ownerPassword,
+      memberPassword,
+      loginName,
+      noteName,
+    ];
+    const remoteText = JSON.stringify(finalSnapshot);
+    for (const secret of secrets) expect(remoteText).not.toContain(secret);
+    const persisted = await persistenceFiles(shareDataRoot);
+    expect(persisted.length).toBeGreaterThan(0);
+    for (const file of persisted) {
+      for (const secret of secrets) {
+        expect(
+          file.includes(Buffer.from(secret)),
+          `The server persistence holds the raw text ${secret.slice(0, 12)}`
+        ).toBe(false);
+      }
+    }
+  } catch (cause) {
+    if (owner) {
+      log("owner page failures", owner.failures);
+      log("owner page", await bodyText(owner.page));
+    }
+    if (member) {
+      log("member page failures", member.failures);
+      log("member page", await bodyText(member.page));
+    }
+    log("share failure", cause instanceof Error ? cause.message : String(cause));
+    throw cause;
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});

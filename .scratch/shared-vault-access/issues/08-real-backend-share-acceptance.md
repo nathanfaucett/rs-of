@@ -6,14 +6,14 @@ Status: ready-for-agent
 
 **Blocked by:** 06 (Owner invite flow and member management), 07 (Member joins a shared vault), and the shared Storage Resource plan's member sync sessions (04 there) and shared inventory (06 there).
 
-- [ ] The acceptance spec runs two browser profiles with two Users against one local unified composition.
-- [ ] The owner invites, the member submits and accepts, and the member unlocks with only its own password.
+- [x] The acceptance spec runs two browser profiles with two Users against one local unified composition.
+- [x] The owner invites, the member submits and accepts, and the member unlocks with only its own password.
 - [ ] Edits from both Users converge after each wakeup or reconnect.
 - [ ] A read-only member's write attempt is denied and the vault stays correct for both Users.
 - [ ] A revoked member's later exchange is denied, and the member's local copy still unlocks offline.
 - [ ] The spec reads server rows through authorized Storage operations and finds no raw test secret, vault key, or password in the server persistence.
 - [ ] The existing offline, device, and extension acceptance specs still pass.
-- [ ] The recorded qualification limits are explicit: local composition only, Chromium only, no claim of continuous delivery or offline convergence beyond the tested path.
+- [x] The recorded qualification limits are explicit: local composition only, Chromium only, no claim of continuous delivery or offline convergence beyond the tested path.
 
 ## Blocker resolved (2026-12-15)
 
@@ -21,4 +21,9 @@ The Storage Resource grant contract change is on the `shared-vault-access` integ
 The contract carries the four grant states (`pending`, `keyed`, `ready`, `claimed`) and a member
 `publicKey` field, with separate member-key and wrapped-key routes: the owner creates a pending
 grant, the member submits its public key, the owner wraps the vault key, and the member claims.
-This ticket stays blocked by 06 and 07 until the two application flows land.
+
+## Qualification limits
+
+The local Chromium run reached invite, public-key submission, wrapping, claim, and unlock with the member's password. First synchronization can reject the member's database with `History record identity collision`: join inserts a vault metadata row locally, with the same vault ID as the owner row but a different history row identity. The member could not read the owner's note. Restore the owner's metadata from its history rather than writing a competing metadata row. Convergence, read-only denial, revocation, and persistence checks remain unqualified by this run. No claim of continuous delivery or wider offline convergence.
+
+Offline and extension suites passed. The device suite passed 11 of 12 cases; the known Room-restore case from ticket 05 failed at unlock.

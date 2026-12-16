@@ -1,158 +1,32 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { StorageClient } from "@ofsdk/storage-client";
+import type { StorageClient } from "@ofsdk/storage-client";
+import type { BrowserContext, Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import {
-  type APIRequestContext,
-  type Browser,
-  type BrowserContext,
-  expect,
-  type Page,
-  test,
-} from "@playwright/test";
+  assertEnvelope,
+  captureStorageIdentity,
+  changedSecretCiphertext,
+  createSignedInProfile,
+  createVaultAndRecords,
+  editLoginPassword,
+  persistenceFiles,
+  type RemoteSnapshot,
+  readRemote,
+  setUpInstallation,
+  signInFromPasswordManager,
+  snapshotFingerprint,
+  storageClient,
+  text,
+  unlockExistingVault,
+  verifyLoginPassword,
+  verifySecureNote,
+} from "./real-backend.js";
 import {
   dataRoot,
   managementOrigin,
   nodeOrigin,
   passwordManagerOrigin,
 } from "./sync-test-config.js";
-
-type CapturedStorageIdentity = {
-  clientId?: string;
-  subjectToken?: string;
-  exchangeCount: number;
-};
-type SqlCell = { type: string; value?: unknown };
-type SqlRow = Record<string, SqlCell>;
-type RemoteSnapshot = {
-  resourceId: string;
-  vaults: SqlRow[];
-  secrets: SqlRow[];
-  folders: SqlRow[];
-  lockSettings: SqlRow[];
-};
-
-const storageAudience = "storage:databases";
-
-function captureStorageIdentity(page: Page, selectionRequests: string[]): CapturedStorageIdentity {
-  const identity: CapturedStorageIdentity = { exchangeCount: 0 };
-  page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (/\/devices\/[^/]+\/selection(?:\/|$)/.test(url.pathname)) {
-      selectionRequests.push(`${request.method()} ${url.pathname}`);
-    }
-    if (url.origin !== new URL(nodeOrigin).origin || !url.pathname.endsWith("/idp/oauth2/token"))
-      return;
-    const body = request.postData();
-    if (!body) return;
-    const values = new URLSearchParams(body);
-    if (values.get("grant_type") !== "urn:ietf:params:oauth:grant-type:token-exchange") return;
-    identity.exchangeCount++;
-    if (values.get("resource") !== storageAudience) return;
-    identity.clientId = values.get("client_id") ?? undefined;
-    identity.subjectToken = values.get("subject_token") ?? undefined;
-  });
-  return identity;
-}
-
-function fetchThroughBrowserContext(request: APIRequestContext): typeof fetch {
-  return async (input, init) => {
-    const body = init?.body;
-    const headers = new Headers(init?.headers);
-    const data =
-      typeof body === "string"
-        ? body
-        : body instanceof URLSearchParams
-          ? body.toString()
-          : body instanceof Uint8Array
-            ? Buffer.from(body)
-            : undefined;
-    if (body instanceof URLSearchParams && !headers.has("content-type")) {
-      headers.set("content-type", "application/x-www-form-urlencoded;charset=UTF-8");
-    }
-    const response = await request.fetch(String(input), {
-      method: init?.method,
-      headers: Object.fromEntries(headers.entries()),
-      data,
-      timeout: 30_000,
-    });
-    const responseBody = await response.body();
-    return new Response(responseBody.byteLength > 0 ? responseBody.toString("utf8") : null, {
-      status: response.status(),
-      statusText: response.statusText(),
-      headers: response.headers(),
-    });
-  };
-}
-
-function storageClient(context: BrowserContext, identity: CapturedStorageIdentity): StorageClient {
-  if (!identity.clientId || !identity.subjectToken) {
-    throw new Error("Password Manager did not request a Storage database token");
-  }
-  return new StorageClient({
-    idpBaseUrl: `${nodeOrigin}/idp`,
-    storageBaseUrl: `${nodeOrigin}/storage`,
-    clientId: identity.clientId,
-    bearerToken: () => identity.subjectToken as string,
-    fetch: fetchThroughBrowserContext(context.request),
-  });
-}
-
-function sqlRows(result: { columns: string[]; rows: unknown[][] }): SqlRow[] {
-  return result.rows.map((row) =>
-    Object.fromEntries(result.columns.map((column, index) => [column, row[index] as SqlCell]))
-  );
-}
-
-async function readRemote(client: StorageClient): Promise<RemoteSnapshot | undefined> {
-  const resource = await client.findSqlDatabaseByCreationKey("password-manager");
-  if (!resource) return undefined;
-  const result = await client.executeSql(
-    resource.id,
-    {
-      statements: [
-        {
-          sql: "SELECT id, name, salt, iv, created_at, authentication, status FROM vaults",
-          params: [],
-        },
-        {
-          sql: "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM secrets",
-          params: [],
-        },
-        {
-          sql: "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders",
-          params: [],
-        },
-        { sql: "SELECT vault_id, ciphertext, nonce, updated_at FROM lock_settings", params: [] },
-      ],
-    },
-    ["read"]
-  );
-  const [vaults, secrets, folders, lockSettings] = result.results;
-  if (!vaults || !secrets || !folders || !lockSettings) {
-    throw new Error("Storage returned an incomplete Password Manager SQL snapshot");
-  }
-  return {
-    resourceId: resource.id,
-    vaults: sqlRows(vaults),
-    secrets: sqlRows(secrets),
-    folders: sqlRows(folders),
-    lockSettings: sqlRows(lockSettings),
-  };
-}
-
-function text(row: SqlRow, column: string): string {
-  const cell = row[column];
-  if (cell?.type !== "text" || typeof cell.value !== "string") {
-    throw new Error(`Expected remote SQL text column ${column}`);
-  }
-  return cell.value;
-}
-
-function assertEnvelope(ciphertext: string, nonce: string) {
-  expect(Buffer.from(ciphertext, "base64").byteLength).toBeGreaterThanOrEqual(16);
-  expect(Buffer.from(nonce, "base64").byteLength).toBe(12);
-}
 
 function assertEncryptedSnapshot(snapshot: RemoteSnapshot, markers: string[]) {
   expect(snapshot.vaults).toHaveLength(1);
@@ -166,35 +40,14 @@ function assertEncryptedSnapshot(snapshot: RemoteSnapshot, markers: string[]) {
   for (const row of snapshot.lockSettings) {
     assertEnvelope(text(row, "ciphertext"), text(row, "nonce"));
   }
-  const vault = snapshot.vaults[0];
-  if (!vault) throw new Error("Storage returned no Password Manager vault row");
-  const authentication = JSON.parse(text(vault, "authentication")) as {
-    version?: number;
-    ciphertext?: string;
-    nonce?: string;
-    accountKeyEnvelope?: unknown;
-  };
-  expect(authentication.version).toBe(2);
-  expect(authentication.accountKeyEnvelope).toBeDefined();
-  assertEnvelope(authentication.ciphertext ?? "", authentication.nonce ?? "");
+  // Every protected vault key row is one opaque RSA-2048 block: the server keeps no vault key.
+  expect(snapshot.protectedKeys).toHaveLength(1);
+  for (const row of snapshot.protectedKeys) {
+    expect(Buffer.from(text(row, "ciphertext"), "base64").byteLength).toBe(256);
+  }
 
   const remoteText = JSON.stringify(snapshot);
   for (const marker of markers) expect(remoteText).not.toContain(marker);
-}
-
-async function persistenceFiles(directory: string): Promise<Buffer[]> {
-  const entries = await readdir(directory, { withFileTypes: true });
-  const nested = await Promise.all(
-    entries.map(async (entry) => {
-      const path = join(directory, entry.name);
-      return entry.isDirectory()
-        ? persistenceFiles(path)
-        : entry.isFile()
-          ? [await readFile(path)]
-          : [];
-    })
-  );
-  return nested.flat();
 }
 
 function persistenceFingerprint(files: Buffer[]): string {
@@ -204,202 +57,6 @@ function persistenceFingerprint(files: Buffer[]): string {
     hash.update(file);
   }
   return hash.digest("hex");
-}
-
-async function setUpInstallation(page: Page, username: string, password: string) {
-  const setupCode = (await readFile(join(dataRoot, "node-admission/state"), "utf8")).trim();
-  if (!setupCode) throw new Error("The fresh Node did not write its protected setup code");
-
-  await page.goto(`${managementOrigin}/setup`);
-  await page.getByText("Start a new Installation", { exact: true }).click();
-  await page.getByLabel("Node setup code").fill(setupCode);
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(page).toHaveURL(`${managementOrigin}/setup/installation`);
-  await page.locator('input[autocomplete="username"]').fill(username);
-  await page.locator('input[autocomplete="new-password"]').fill(password);
-  await page.getByRole("button", { name: "Create", exact: true }).click();
-  await expect(page).toHaveURL(`${managementOrigin}/signin`, { timeout: 120_000 });
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  try {
-    await expect(page).toHaveURL(`${managementOrigin}/`, { timeout: 30_000 });
-  } catch (cause) {
-    const pageText = (await page.locator("body").innerText()).trim();
-    throw new Error(`Management sign-in did not complete at ${page.url()}: ${pageText}`, { cause });
-  }
-}
-
-async function createVaultAndRecords(
-  page: Page,
-  masterPassword: string,
-  markers: readonly [string, string]
-) {
-  const [secretMarker, noteMarker] = markers;
-  const vaultName = `Acceptance vault ${randomUUID()}`;
-  const loginName = `Encrypted login ${randomUUID()}`;
-  const noteName = `Encrypted note ${randomUUID()}`;
-
-  await page.goto(passwordManagerOrigin);
-  await page.getByRole("button", { name: "Create new vault" }).click();
-  await page.getByLabel("Vault name").fill(vaultName);
-  await page.getByLabel("Master password", { exact: true }).fill(masterPassword);
-  await page.getByLabel("Confirm password").fill(masterPassword);
-  await page.getByRole("button", { name: "Create vault", exact: true }).click();
-  await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`);
-
-  await page.getByRole("button", { name: "New item" }).click();
-  await page.getByRole("menuitem", { name: "New login" }).click();
-  await page.getByLabel("Name", { exact: true }).fill(loginName);
-  await page.getByLabel("Username", { exact: true }).fill(`user-${randomUUID()}`);
-  await page.getByLabel("Password", { exact: true }).fill(secretMarker);
-  await page.getByLabel("Confirm password", { exact: true }).fill(secretMarker);
-  await page.getByRole("button", { name: "Create item", exact: true }).click();
-  await expect(page.getByRole("button", { name: loginName, exact: true })).toBeVisible();
-
-  await page.getByRole("button", { name: "New item" }).click();
-  await page.getByRole("menuitem", { name: "New secure note" }).click();
-  await page.getByLabel("Name", { exact: true }).fill(noteName);
-  await page.getByLabel("Notes", { exact: true }).fill(noteMarker);
-  await page.getByRole("button", { name: "Create item", exact: true }).click();
-  await expect(page.getByRole("button", { name: noteName, exact: true })).toBeVisible();
-  return { vaultName, loginName, noteName };
-}
-
-async function signInFromPasswordManager(page: Page, usernameValue: string, passwordValue: string) {
-  if (new URL(page.url()).pathname !== "/") await page.goto(passwordManagerOrigin);
-  await page.getByRole("link", { name: "Sign in to sync" }).click();
-  await page.waitForURL(`${passwordManagerOrigin}/login`, { timeout: 30_000 });
-  const loginUrl = page.url();
-  await page.getByRole("button", { name: "Sign in with IdP", exact: true }).click();
-  await page.waitForURL((url) => url.href !== loginUrl, { timeout: 60_000 });
-
-  for (let step = 0; step < 5 && new URL(page.url()).origin !== passwordManagerOrigin; step++) {
-    const next = await Promise.race([
-      page
-        .getByLabel("Username", { exact: true })
-        .waitFor({ state: "visible", timeout: 60_000 })
-        .then(() => "credentials" as const)
-        .catch(() => null),
-      page
-        .getByRole("button", { name: /^Accept$/i })
-        .waitFor({ state: "visible", timeout: 60_000 })
-        .then(() => "registration" as const)
-        .catch(() => null),
-      page
-        .getByRole("button", { name: /^Allow$/i })
-        .waitFor({ state: "visible", timeout: 60_000 })
-        .then(() => "consent" as const)
-        .catch(() => null),
-      page
-        .waitForURL((url) => url.origin === passwordManagerOrigin, { timeout: 60_000 })
-        .then(() => "returned" as const)
-        .catch(() => null),
-    ]);
-
-    if (next === "returned") break;
-    if (!next) throw new Error(`IdP sign-in stopped at ${page.url()}`);
-    const priorUrl = page.url();
-    if (next === "credentials") {
-      await page.getByLabel("Username", { exact: true }).fill(usernameValue);
-      await page.getByLabel("Password", { exact: true }).fill(passwordValue);
-      await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    } else {
-      await page
-        .getByRole("button", { name: next === "registration" ? /^Accept$/i : /^Allow$/i })
-        .click();
-    }
-    await page.waitForURL((url) => url.href !== priorUrl, { timeout: 60_000 });
-  }
-
-  await expect(page).toHaveURL(passwordManagerOrigin, { timeout: 60_000 });
-  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
-}
-
-function changedSecretCiphertext(before: RemoteSnapshot, after: RemoteSnapshot): boolean {
-  const previous = new Map(before.secrets.map((row) => [text(row, "id"), text(row, "ciphertext")]));
-  return after.secrets.some((row) => {
-    const prior = previous.get(text(row, "id"));
-    return prior !== undefined && prior !== text(row, "ciphertext");
-  });
-}
-
-function snapshotFingerprint(snapshot: RemoteSnapshot): string {
-  const rows = [snapshot.vaults, snapshot.secrets, snapshot.folders, snapshot.lockSettings].map(
-    (table) => table.map((row) => JSON.stringify(row)).sort()
-  );
-  return JSON.stringify(rows);
-}
-
-async function waitForRemote(
-  client: StorageClient,
-  predicate: (snapshot: RemoteSnapshot) => boolean,
-  outcome: string
-): Promise<RemoteSnapshot> {
-  let latest: RemoteSnapshot | undefined;
-  let lastState = "No authorized read completed";
-  try {
-    await expect
-      .poll(
-        async () => {
-          try {
-            latest = await readRemote(client);
-            if (!latest) {
-              lastState = "The Password Manager Resource is not visible";
-              return false;
-            }
-            lastState = `Resource ${latest.resourceId} has ${latest.secrets.length} secret rows`;
-            return predicate(latest);
-          } catch (cause) {
-            lastState = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
-            return false;
-          }
-        },
-        { timeout: 180_000, intervals: [250, 500, 1000] }
-      )
-      .toBe(true);
-  } catch (cause) {
-    throw new Error(`${outcome}. Last authorized read: ${lastState}`, { cause });
-  }
-  if (!latest) throw new Error(`${outcome}: Storage returned no Resource`);
-  return latest;
-}
-
-async function createSignedInProfile(
-  browser: Browser,
-  username: string,
-  password: string,
-  selectionRequests: string[],
-  contexts: BrowserContext[]
-) {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
-  contexts.push(context);
-  const page = await context.newPage();
-  const identity = captureStorageIdentity(page, selectionRequests);
-  await page.goto(passwordManagerOrigin);
-  await signInFromPasswordManager(page, username, password);
-  await expect.poll(() => identity.subjectToken, { timeout: 30_000 }).toBeTruthy();
-  return { context, page, client: storageClient(context, identity), identity };
-}
-
-async function unlockExistingVault(page: Page, vaultName: string, masterPassword: string) {
-  const vault = page.getByRole("button", { name: vaultName, exact: true });
-  await expect(vault).toHaveCount(1, { timeout: 60_000 });
-  await vault.click();
-  await page.getByLabel("Master password", { exact: true }).fill(masterPassword);
-  await page.getByRole("button", { name: "Unlock", exact: true }).click();
-  await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`);
-}
-
-async function editLoginPassword(page: Page, loginName: string, newPassword: string) {
-  await page.getByRole("button", { name: loginName, exact: true }).click();
-  await page.getByRole("button", { name: "Edit", exact: true }).last().click();
-  await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
-  await page.getByLabel("Password", { exact: true }).fill(newPassword);
-  await page.getByLabel("Confirm password", { exact: true }).fill(newPassword);
-  await page.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`);
-  await expect(page.getByRole("button", { name: loginName, exact: true })).toBeVisible();
 }
 
 async function warmLoginEditor(page: Page, loginName: string) {
@@ -419,19 +76,6 @@ async function moveItemToTrash(page: Page, itemName: string) {
   await expect(page.getByRole("button", { name: itemName, exact: true })).toHaveCount(0);
 }
 
-async function verifyLoginPassword(page: Page, loginName: string, password: string) {
-  await page.getByRole("button", { name: loginName, exact: true }).click();
-  await page.getByRole("button", { name: "Show Password", exact: true }).click();
-  await expect(page.getByText(password, { exact: true })).toBeVisible();
-}
-
-async function verifySecureNote(page: Page, noteName: string, note: string) {
-  await page.getByRole("button", { name: "Close details", exact: true }).click();
-  await page.getByRole("button", { name: noteName, exact: true }).click();
-  await page.getByRole("button", { name: "Show Notes", exact: true }).click();
-  await expect(page.getByText(note, { exact: true })).toBeVisible();
-}
-
 async function verifyMergedVault(
   page: Page,
   vaultName: string,
@@ -440,11 +84,42 @@ async function verifyMergedVault(
   loginPassword: string,
   noteName: string
 ) {
-  await unlockExistingVault(page, vaultName, masterPassword);
+  await unlockExistingVault(page, passwordManagerOrigin, vaultName, masterPassword);
   await expect(page.getByRole("button", { name: noteName, exact: true })).toHaveCount(0);
   await verifyLoginPassword(page, loginName, loginPassword);
   await page.getByRole("link", { name: "Trash", exact: true }).click();
   await expect(page.getByRole("listitem").filter({ hasText: noteName })).toBeVisible();
+}
+
+async function waitForRemote(
+  client: StorageClient,
+  resourceId: string,
+  predicate: (snapshot: RemoteSnapshot) => boolean,
+  outcome: string
+): Promise<RemoteSnapshot> {
+  let latest: RemoteSnapshot | undefined;
+  let lastState = "No authorized read completed";
+  try {
+    await expect
+      .poll(
+        async () => {
+          try {
+            latest = await readRemote(client, resourceId);
+            lastState = `Resource ${latest.resourceId} has ${latest.secrets.length} secret rows`;
+            return predicate(latest);
+          } catch (cause) {
+            lastState = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
+            return false;
+          }
+        },
+        { timeout: 180_000, intervals: [250, 500, 1000] }
+      )
+      .toBe(true);
+  } catch (cause) {
+    throw new Error(`${outcome}. Last authorized read: ${lastState}`, { cause });
+  }
+  if (!latest) throw new Error(`${outcome}: Storage returned no Resource`);
+  return latest;
 }
 
 test("Password Manager synchronizes, restores, and merges encrypted vault history with a real Node", async ({
@@ -461,22 +136,28 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     `offline-edit-marker-${randomUUID()}`,
   ] as const;
   const selectionRequests: string[] = [];
-  const storageIdentity = captureStorageIdentity(page, selectionRequests);
+  const storageIdentity = captureStorageIdentity(page, nodeOrigin, selectionRequests);
   const contexts: BrowserContext[] = [];
 
   try {
-    await setUpInstallation(page, adminName, adminPassword);
-    const { vaultName, loginName, noteName } = await createVaultAndRecords(page, masterPassword, [
-      markers[0],
-      markers[1],
-    ]);
+    await setUpInstallation(page, managementOrigin, dataRoot, adminName, adminPassword);
+    const { vaultName, loginName, noteName } = await createVaultAndRecords(
+      page,
+      passwordManagerOrigin,
+      masterPassword,
+      [markers[0], markers[1]]
+    );
     const persistenceBeforeSync = persistenceFingerprint(await persistenceFiles(dataRoot));
-    await signInFromPasswordManager(page, adminName, adminPassword);
+    await signInFromPasswordManager(page, passwordManagerOrigin, adminName, adminPassword);
 
     await expect.poll(() => storageIdentity.subjectToken, { timeout: 30_000 }).toBeTruthy();
-    const client = storageClient(page.context(), storageIdentity);
+    const client = storageClient(page.context(), nodeOrigin, storageIdentity);
+    const resource = await client.findSqlDatabaseByCreationKey("password-manager");
+    if (!resource) throw new Error("The Password Manager Resource is not synchronized");
+    const resourceId = resource.id;
     const firstUpload = await waitForRemote(
       client,
+      resourceId,
       (snapshot) => snapshot.secrets.length >= 2,
       "Storage did not expose the uploaded vault"
     );
@@ -497,15 +178,16 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
       }
     }
 
-    await unlockExistingVault(page, vaultName, masterPassword);
-    await editLoginPassword(page, loginName, markers[2]);
+    await unlockExistingVault(page, passwordManagerOrigin, vaultName, masterPassword);
+    await editLoginPassword(page, passwordManagerOrigin, loginName, markers[2]);
     const onlineEdit = await waitForRemote(
       client,
+      resourceId,
       (snapshot) => changedSecretCiphertext(firstUpload, snapshot),
       "The later Password Manager edit did not change remote ciphertext"
     );
     await expect(page.getByText("Cloud backup: Synced", { exact: true }).first()).toBeVisible();
-    expect(onlineEdit.resourceId).toBe(firstUpload.resourceId);
+    expect(onlineEdit.resourceId).toBe(resourceId);
     assertEncryptedSnapshot(onlineEdit, privateMarkers);
 
     await page.goto(passwordManagerOrigin);
@@ -516,26 +198,25 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     await page.waitForTimeout(1500);
     expect(storageIdentity.exchangeCount).toBe(exchangesAfterSignOut);
 
-    const beforeSignedOutEdit = await readRemote(client);
-    if (!beforeSignedOutEdit) throw new Error("The signed-out Resource disappeared");
-    await unlockExistingVault(page, vaultName, masterPassword);
-    await editLoginPassword(page, loginName, markers[3]);
+    const beforeSignedOutEdit = await readRemote(client, resourceId);
+    await unlockExistingVault(page, passwordManagerOrigin, vaultName, masterPassword);
+    await editLoginPassword(page, passwordManagerOrigin, loginName, markers[3]);
     await page.waitForTimeout(1500);
-    const afterSignedOutEdit = await readRemote(client);
-    if (!afterSignedOutEdit) throw new Error("The signed-out Resource disappeared");
+    const afterSignedOutEdit = await readRemote(client, resourceId);
     expect(snapshotFingerprint(afterSignedOutEdit)).toBe(snapshotFingerprint(beforeSignedOutEdit));
     expect(storageIdentity.exchangeCount).toBe(exchangesAfterSignOut);
 
-    await signInFromPasswordManager(page, adminName, adminPassword);
+    await signInFromPasswordManager(page, passwordManagerOrigin, adminName, adminPassword);
     await expect
       .poll(() => storageIdentity.exchangeCount, { timeout: 30_000 })
       .toBeGreaterThan(exchangesAfterSignOut);
     const signedInAgain = await waitForRemote(
       client,
+      resourceId,
       (snapshot) => changedSecretCiphertext(afterSignedOutEdit, snapshot),
       "The signed-out local edit did not synchronize after sign-in"
     );
-    expect(signedInAgain.resourceId).toBe(firstUpload.resourceId);
+    expect(signedInAgain.resourceId).toBe(resourceId);
     assertEncryptedSnapshot(signedInAgain, privateMarkers);
 
     const resources = await client.listSqlDatabases();
@@ -543,37 +224,40 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
       resources
         .filter((resource) => resource.name === "password-manager")
         .map((resource) => resource.id)
-    ).toEqual([firstUpload.resourceId]);
+    ).toEqual([resourceId]);
 
     const profileA = await createSignedInProfile(
       browser,
+      passwordManagerOrigin,
+      nodeOrigin,
       adminName,
       adminPassword,
       selectionRequests,
       contexts
     );
 
-    await unlockExistingVault(profileA.page, vaultName, masterPassword);
+    await unlockExistingVault(profileA.page, passwordManagerOrigin, vaultName, masterPassword);
     await verifyLoginPassword(profileA.page, loginName, markers[3]);
     await verifySecureNote(profileA.page, noteName, markers[1]);
     await warmLoginEditor(profileA.page, loginName);
 
     const profileB = await createSignedInProfile(
       browser,
+      passwordManagerOrigin,
+      nodeOrigin,
       adminName,
       adminPassword,
       selectionRequests,
       contexts
     );
 
-    await unlockExistingVault(profileB.page, vaultName, masterPassword);
+    await unlockExistingVault(profileB.page, passwordManagerOrigin, vaultName, masterPassword);
     await verifyLoginPassword(profileB.page, loginName, markers[3]);
     await verifySecureNote(profileB.page, noteName, markers[1]);
 
-    const branchBase = await readRemote(client);
-    if (!branchBase) throw new Error("The synchronized Resource disappeared before offline edits");
+    const branchBase = await readRemote(client, resourceId);
     await profileA.context.setOffline(true);
-    await editLoginPassword(profileA.page, loginName, markers[2]);
+    await editLoginPassword(profileA.page, passwordManagerOrigin, loginName, markers[2]);
     await profileB.context.setOffline(true);
     await moveItemToTrash(profileB.page, noteName);
 
@@ -581,6 +265,7 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     await profileA.page.reload();
     const afterBranchA = await waitForRemote(
       client,
+      resourceId,
       (snapshot) => changedSecretCiphertext(branchBase, snapshot),
       "The first independent offline edit did not reach Storage"
     );
@@ -590,14 +275,17 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     await profileB.page.reload();
     const afterBranchB = await waitForRemote(
       client,
+      resourceId,
       (snapshot) => changedSecretCiphertext(afterBranchA, snapshot),
       "The independent offline deletion did not merge into Storage"
     );
-    expect(afterBranchB.resourceId).toBe(firstUpload.resourceId);
+    expect(afterBranchB.resourceId).toBe(resourceId);
     assertEncryptedSnapshot(afterBranchB, privateMarkers);
 
     const restored = await createSignedInProfile(
       browser,
+      passwordManagerOrigin,
+      nodeOrigin,
       adminName,
       adminPassword,
       selectionRequests,
@@ -605,7 +293,8 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     );
     const restoredSnapshot = await waitForRemote(
       restored.client,
-      (snapshot) => snapshot.resourceId === firstUpload.resourceId && snapshot.secrets.length >= 2,
+      resourceId,
+      (snapshot) => snapshot.secrets.length >= 2,
       "A clean browser profile did not read the merged Resource"
     );
     assertEncryptedSnapshot(restoredSnapshot, privateMarkers);

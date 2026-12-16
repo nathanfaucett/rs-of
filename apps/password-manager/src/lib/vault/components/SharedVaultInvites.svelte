@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { ResourceMemberRole } from "@ofsdk/sdk";
-	import { Alert, Button, Card, FormField, Input } from "@ofsdk/ui";
+	import { Alert, Button, Card, FormField, inputVariants } from "@ofsdk/ui";
 	import { application } from "$lib/auth/application.svelte";
 	import type { InviteView } from "$lib/auth/invites";
 
@@ -33,11 +33,11 @@
 {#if application.invites.length > 0}
 	<Card
 		title="Shared vaults"
-		description="Another User shared a vault with you. Accept it with your own password. The owner's password is never used, and the server stores only encrypted key material."
+		description="Another User shared a vault with you. Accept it with your own password. The owner's password is never used. The server stores the vault key only in encrypted form."
 	>
 		<div class="grid gap-3">
 			{#if application.inviteError}<Alert tone="danger">{application.inviteError}</Alert>{/if}
-			            <ul class="grid gap-2">
+			<ul class="grid gap-2">
 				{#each application.invites as invite (invite.resourceId)}
 					<li class="rounded-lg border border-border px-3 py-2">
 						<p class="text-sm font-medium">A vault another User shared with you</p>
@@ -57,14 +57,17 @@
 						void accept();
 					}}
 				>
-					<FormField id="invite-password" label="Your master password" required>
-						<Input
-							id="invite-password"
-							bind:value={password}
-							type="password"
-							autocomplete="current-password"
-							disabled={busy}
-						/>
+					<FormField label="Your master password" required>
+						{#snippet children(control)}
+							<input
+								{...control}
+								class={inputVariants()}
+								bind:value={password}
+								type="password"
+								autocomplete="current-password"
+								disabled={busy}
+							/>
+						{/snippet}
 					</FormField>
 					<Button variant="primary" size="md" type="submit" disabled={busy || !password}>
 						{busy ? "Working…" : "Accept vault"}

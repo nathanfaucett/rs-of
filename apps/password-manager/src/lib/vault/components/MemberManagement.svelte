@@ -50,7 +50,7 @@
 
 <Card
 	title="Vault members"
-	description="Invite a User by their sign-in subject. The invite carries no secret that can leak in a message, and the server stores only encrypted key material."
+	description="Invite a User by their sign-in subject. The invite contains no secret. The server stores the vault key only in encrypted form."
 >
 	<div class="grid gap-3">
 		{#if application.memberError}<Alert tone="danger">{application.memberError}</Alert>{/if}
@@ -64,22 +64,26 @@
 					void invite();
 				}}
 			>
-				<FormField id="member-subject" label="Member User subject" required>
-					<Input
-						id="member-subject"
-						bind:value={subject}
-						autocomplete="off"
-						spellcheck={false}
-						placeholder="user@unified.localhost"
-						disabled={busy}
-					/>
+				<FormField label="Member User subject" required>
+					{#snippet children(control)}
+						<Input
+							{...control}
+							bind:value={subject}
+							autocomplete="off"
+							spellcheck={false}
+							placeholder="User subject ID"
+							disabled={busy}
+						/>
+					{/snippet}
 				</FormField>
-				<FormField id="member-role" label="Role">
-					<Select id="member-role" bind:value={role} disabled={busy}>
-						{#each roles as entry (entry.value)}
-							<option value={entry.value}>{entry.label}</option>
-						{/each}
-					</Select>
+				<FormField label="Role">
+					{#snippet children(control)}
+						<Select {...control} bind:value={role} disabled={busy}>
+							{#each roles as entry (entry.value)}
+								<option value={entry.value}>{entry.label}</option>
+							{/each}
+						</Select>
+					{/snippet}
 				</FormField>
 				<Button variant="primary" size="md" type="submit" disabled={busy || !subject.trim()}>
 					{busy ? "Working…" : "Invite member"}

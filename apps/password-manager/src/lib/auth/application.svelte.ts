@@ -150,7 +150,7 @@ function getSdk() {
         const wasAuthenticated = authenticated;
         sessionSubject = session.identity?.subject;
         authenticated = session.status === "authenticated";
-        if (authenticated && session.generation === generation) return;
+        if (authenticated && wasAuthenticated && session.generation === generation) return;
         generation = session.generation;
         if (connections.size > 0) pendingReleases.push(...[...connections.values()]);
         connections.clear();
@@ -516,23 +516,26 @@ async function acceptInvites(password: string) {
     }
     inviteError = null;
     const listed = await listInvites(storage, subject);
-    const localVaultIds = new Set((await listVaults()).map((vault) => vault.id));
+    const localVaults = await listVaults();
     const claimed = new Set<string>();
     let joined: VaultIdentity | undefined;
     for (const grant of keyedInvites(listed)) {
       const wrapped = await openWrappedVaultKey(identity.privateKey, grant.wrappedKey);
       // A wrapped key another identity owns fails closed, and this User skips that grant.
-      if (!wrapped || localVaultIds.has(wrapped.id)) continue;
-      const name = await readSharedVaultName(storage, grant.resourceId, wrapped.id);
-      const vault = await joinSharedVault({
-        vaultId: wrapped.id,
-        name,
-        createdAt: wrapped.createdAt,
-        protectedKey: grant.wrappedKey,
-        resourceId: grant.resourceId,
-        subject,
-      });
-      localVaultIds.add(vault.id);
+      if (!wrapped) continue;
+      wrapped.vaultKey.fill(0);
+      // A grant re-invited after a revocation reopens the vault this device already holds.
+      const held = localVaults.find((vault) => vault.id === wrapped.id);
+      const vault =
+        held ??
+        (await joinSharedVault({
+          vaultId: wrapped.id,
+          name: await readSharedVaultName(storage, grant.resourceId, wrapped.id),
+          createdAt: wrapped.createdAt,
+          protectedKey: grant.wrappedKey,
+          resourceId: grant.resourceId,
+          subject,
+        }));
       if (grant.state === "ready") {
         await claimMemberGrant(storage, grant.resourceId);
         claimed.add(grant.resourceId);

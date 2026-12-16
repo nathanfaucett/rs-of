@@ -19,4 +19,7 @@ The Storage Resource grant contract change is on the `shared-vault-access` integ
 The contract carries the four grant states (`pending`, `keyed`, `ready`, `claimed`) and a member
 `publicKey` field, with separate member-key and wrapped-key routes: the owner creates a pending
 grant, the member submits its public key, the owner wraps the vault key, and the member claims.
-This ticket stays blocked by 08 until the two-actor acceptance run passes.
+
+## Qualification limits
+
+The README and glossary describe the implemented key hierarchy, per-database Storage attachments, startup binding modes, and local reset. They distinguish the current profile-level Room behavior from the per-database Room target. Full sharing qualification still depends on ticket 08.
