@@ -58,9 +58,22 @@ export default defineConfig(({ command, mode, isPreview }) => {
           start_url: base,
           icons: [
             {
-              src: "icon256x256.png",
-              sizes: "256x256",
+              src: "icon192x192.png",
+              sizes: "192x192",
               type: "image/png",
+              purpose: "any",
+            },
+            {
+              src: "icon512x512.png",
+              sizes: "512x512",
+              type: "image/png",
+              purpose: "any",
+            },
+            {
+              src: "icon-maskable-512x512.png",
+              sizes: "512x512",
+              type: "image/png",
+              purpose: "maskable",
             },
           ],
         },

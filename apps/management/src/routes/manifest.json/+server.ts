@@ -1,10 +1,9 @@
 import { json } from "@sveltejs/kit";
 import { resolve } from "$app/paths";
-import icon256x256 from "$lib/assets/icon256x256.png";
 
 export const prerender = true;
 
-export async function GET() {
+async function GET() {
   return json({
     name: "Local",
     short_name: "local",
@@ -13,9 +12,22 @@ export async function GET() {
     manifest_version: 3,
     icons: [
       {
-        src: icon256x256,
-        sizes: "256x256",
+        src: resolve("/icon192x192.png"),
+        sizes: "192x192",
         type: "image/png",
+        purpose: "any",
+      },
+      {
+        src: resolve("/icon512x512.png"),
+        sizes: "512x512",
+        type: "image/png",
+        purpose: "any",
+      },
+      {
+        src: resolve("/icon-maskable-512x512.png"),
+        sizes: "512x512",
+        type: "image/png",
+        purpose: "maskable",
       },
     ],
     id: `${resolve("/")}?source=pwa`,
