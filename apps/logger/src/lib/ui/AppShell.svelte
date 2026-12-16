@@ -7,6 +7,7 @@ import { buttonVariants, cn } from "@ofsdk/ui";
 import { onMount, type Snippet } from "svelte";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
+import { addEntry } from "$lib/state/add-entry.svelte";
 import { createLogDialog } from "$lib/state/create-log-dialog.svelte";
 import { loggerState } from "$lib/state/logger.svelte";
 import CreateLogDialog from "./CreateLogDialog.svelte";
@@ -20,6 +21,13 @@ onMount(() => {
 
 const onHome = $derived(page.url.pathname === resolve("/"));
 const onSettings = $derived(page.url.pathname === resolve("/settings"));
+const logsPrefix = resolve("/logs/");
+/** The Log history, not its settings page: only there does the bar add an Entry. */
+const onLogHistory = $derived(
+  page.url.pathname.startsWith(logsPrefix) &&
+    !page.url.pathname.slice(logsPrefix.length).includes("/")
+);
+const logId = $derived(page.params.id);
 
 function navClass(active: boolean, mobile = false) {
   return cn(
@@ -105,10 +113,17 @@ function navClass(active: boolean, mobile = false) {
         <LayoutList class="size-5" aria-hidden="true" />
         Logs
       </a>
-      <button class={navClass(false, true)} type="button" onclick={() => createLogDialog.show()}>
-        <Plus class="size-5" aria-hidden="true" />
-        New Log
-      </button>
+      {#if onLogHistory && logId}
+        <button class={navClass(false, true)} type="button" onclick={() => addEntry.show(logId)}>
+          <Plus class="size-5" aria-hidden="true" />
+          Add Entry
+        </button>
+      {:else}
+        <button class={navClass(false, true)} type="button" onclick={() => createLogDialog.show()}>
+          <Plus class="size-5" aria-hidden="true" />
+          New Log
+        </button>
+      {/if}
       <a class={navClass(onSettings, true)} href={resolve("/settings")} aria-current={onSettings ? "page" : undefined}>
         <Settings class="size-5" aria-hidden="true" />
         Settings

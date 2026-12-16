@@ -126,17 +126,39 @@ function setCaption(id: string, caption: string) {
     onchange={(event) => void addFiles(event.currentTarget.files, event.currentTarget)}
     {disabled}
   />
-  <div class="flex flex-wrap items-center gap-2">
-    <Button variant="secondary" size="icon" type="button" title="Take photo" aria-label="Take photo" {disabled} onclick={() => cameraInput?.click()}>
-      <Camera class="size-4" aria-hidden="true" />
+  <!-- Both paths stay full-width labeled targets: a small icon button is hard to hit on a phone. -->
+  <div class="grid grid-cols-2 gap-2">
+    <Button
+      variant="secondary"
+      size="lg"
+      class="min-h-12 w-full"
+      type="button"
+      title="Take photo"
+      aria-label="Take photo"
+      {disabled}
+      onclick={() => cameraInput?.click()}
+    >
+      <Camera class="size-5" aria-hidden="true" />
+      Take photo
     </Button>
-    <Button variant="secondary" size="icon" type="button" title="Add image" aria-label="Add image" {disabled} onclick={() => fileInput?.click()}>
-      <ImagePlus class="size-4" aria-hidden="true" />
+    <Button
+      variant="secondary"
+      size="lg"
+      class="min-h-12 w-full"
+      type="button"
+      title="Add image"
+      aria-label="Add image"
+      {disabled}
+      onclick={() => fileInput?.click()}
+    >
+      <ImagePlus class="size-5" aria-hidden="true" />
+      Add image
     </Button>
-    <span class="text-xs text-muted-foreground">
-      {attachmentIds.length} of {config.maxCount} image{config.maxCount === 1 ? "" : "s"} · at most {maxAttachmentsPerField} per Entry, {maxImageBytes / (1024 * 1024)} MiB each
-    </span>
   </div>
+  <span class="text-xs text-muted-foreground">
+    {attachmentIds.length} of {config.maxCount} image{config.maxCount === 1 ? "" : "s"} · at most
+    {maxAttachmentsPerField} per Entry, {maxImageBytes / (1024 * 1024)} MiB each
+  </span>
   {#if error}<p class="text-xs text-red-500" role="alert">{error}</p>{/if}
   <ul class="flex flex-col gap-2">
     {#each attachmentIds as id (id)}
