@@ -49,34 +49,32 @@
 					</li>
 				{/each}
 			</ul>
-			{#if application.invites.some((invite) => invite.state !== "claimed")}
-				<form
-					class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"
-					onsubmit={(event) => {
-						event.preventDefault();
-						void accept();
-					}}
-				>
-					<FormField label="Your master password" required>
-						{#snippet children(control)}
-							<input
-								{...control}
-								class={inputVariants()}
-								bind:value={password}
-								type="password"
-								autocomplete="current-password"
-								disabled={busy}
-							/>
-						{/snippet}
-					</FormField>
-					<Button variant="primary" size="md" type="submit" disabled={busy || !password}>
-						{busy ? "Working…" : "Accept vault"}
-					</Button>
-				</form>
-				<p class="text-sm text-muted-foreground">
-					This password also unlocks every other vault you own on this device.
-				</p>
-			{/if}
+			<form
+				class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"
+				onsubmit={(event) => {
+					event.preventDefault();
+					void accept();
+				}}
+			>
+				<FormField label="Your master password" required>
+					{#snippet children(control)}
+						<input
+							{...control}
+							class={inputVariants()}
+							bind:value={password}
+							type="password"
+							autocomplete="current-password"
+							disabled={busy}
+						/>
+					{/snippet}
+				</FormField>
+				<Button variant="primary" size="md" type="submit" disabled={busy || !password}>
+					{busy ? "Working…" : "Accept vault"}
+				</Button>
+			</form>
+			<p class="text-sm text-muted-foreground">
+				This password also unlocks every other vault you own on this device.
+			</p>
 		</div>
 	</Card>
 {/if}

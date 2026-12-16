@@ -1,5 +1,6 @@
 import { Database } from "@ofsdk/sql";
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
+import { clearStorage } from "../../test/utils";
 import { openUserIdentity } from "../user-identity";
 import { createEncryptedVault, unlockEncryptedVault } from "./encrypted-vault";
 import type { Secret } from "./secrets/secret";
@@ -7,6 +8,8 @@ import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
 import { initializeVaultDatabase } from "./storage/shared-database";
 import { dbParam, parseText, vaultHistoryRecords } from "./storage/vault-format";
 import { localDatabase } from "./vault";
+
+afterEach(clearStorage);
 
 it("stages independent same-name Vaults with their original encrypted records and deletions", async () => {
   const names = [`left-${crypto.randomUUID()}`, `right-${crypto.randomUUID()}`];

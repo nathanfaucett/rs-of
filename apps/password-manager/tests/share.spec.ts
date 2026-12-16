@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { StorageClient } from "@ofsdk/storage-client";
-import type { Browser, BrowserContext, Page, Response } from "@playwright/test";
+import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import {
   assertEnvelope,
@@ -118,26 +118,16 @@ async function storageClientFor(profile: Profile): Promise<StorageClient> {
 }
 
 /** The member's own sign-in subject, which the owner types into the invite form. */
-async function readSubject(page: Page): Promise<string> {
-  let subject: string | undefined;
-  const listener = async (response: Response) => {
-    if (subject) return;
-    const url = new URL(response.url());
-    if (url.origin !== new URL(nodeOrigin).origin) return;
-    if (!url.pathname.endsWith("/userinfo")) return;
-    if (response.status() !== 200) return;
-    const parsed = (await response.json()) as { sub?: unknown };
-    if (typeof parsed.sub === "string" && parsed.sub) subject = parsed.sub;
-  };
-  page.on("response", listener);
-  try {
-    await page.reload();
-    await expect.poll(async () => subject, { timeout: 60_000 }).toBeTruthy();
-  } finally {
-    page.off("response", listener);
-  }
-  if (!subject) throw new Error("The member's IdP did not report a userinfo subject");
-  return subject;
+async function readSubject(profile: Profile): Promise<string> {
+  await expect.poll(() => profile.identity.subjectToken, { timeout: 30_000 }).toBeTruthy();
+  const response = await profile.context.request.get(`${nodeOrigin}/idp/userinfo`, {
+    headers: { authorization: `Bearer ${profile.identity.subjectToken}` },
+  });
+  expect(response.ok()).toBe(true);
+  const { sub } = (await response.json()) as { sub?: unknown };
+  if (typeof sub !== "string" || !sub)
+    throw new Error("The member's IdP did not report a userinfo subject");
+  return sub;
 }
 
 async function createSecureNote(page: Page, name: string, note: string) {
@@ -153,8 +143,16 @@ async function editSecureNote(page: Page, name: string, note: string) {
   await closeDetails(page);
   await page.getByRole("button", { name, exact: true }).click();
   await page.getByRole("button", { name: "Edit", exact: true }).last().click();
-  await expect(page.getByLabel("Notes", { exact: true })).toBeVisible();
-  await page.getByLabel("Notes", { exact: true }).fill(note);
+  const form = page
+    .locator("form")
+    .filter({ has: page.getByRole("button", { name: "Save changes", exact: true }) });
+  const notes = form.getByRole("textbox", { name: "Notes", exact: true });
+  await expect(async () => {
+    const show = form.getByRole("button", { name: "Show Notes", exact: true });
+    if (await show.isVisible()) await show.click();
+    await expect(notes).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 15_000 });
+  await notes.fill(note);
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
 }
@@ -301,8 +299,36 @@ test("two Users invite, claim, converge, deny, and revoke on one shared vault", 
     expect(firstUpload.vaults.map((row) => text(row, "name"))).toEqual([vaultName]);
     log("owner vault synced", { resourceId, secrets: firstUpload.secrets.length });
 
+    const registeredClient = await readRegisteredClient(ownerProfile.page);
+    log("clean owner device", "the same User restores and unlocks with the same password");
+    const restored = await openProfile(browser, registeredClient);
+    contexts.push(restored.context);
+    await restored.page.goto(passwordManagerOrigin, { timeout: 15_000 });
+    try {
+      await signInFromPasswordManager(
+        restored.page,
+        passwordManagerOrigin,
+        ownerUsername,
+        ownerPassword
+      );
+      log("clean owner signed in", restored.page.url());
+      await expect(
+        restored.page.getByText("Cloud backup: Synced", { exact: true }).first()
+      ).toBeVisible({ timeout: 25_000 });
+      await unlockExistingVault(restored.page, passwordManagerOrigin, vaultName, masterPassword);
+      await verifySecureNote(restored.page, noteName, ownerNoteMarker);
+    } catch (cause) {
+      log("restore failure", {
+        url: restored.page.url(),
+        failures: restored.failures,
+        page: await bodyText(restored.page),
+      });
+      throw cause;
+    }
+    await restored.context.close();
+
     log("member sign-in", "the member adopts the registered Client and consents only");
-    member = await openProfile(browser, await readRegisteredClient(ownerProfile.page));
+    member = await openProfile(browser, registeredClient);
     const memberProfile: Profile = member;
     contexts.push(member.context);
     await memberProfile.page.goto(passwordManagerOrigin);
@@ -312,7 +338,7 @@ test("two Users invite, claim, converge, deny, and revoke on one shared vault", 
       memberUsername,
       memberPassword
     );
-    const memberSubject = await readSubject(memberProfile.page);
+    const memberSubject = await readSubject(memberProfile);
     log("member subject", memberSubject);
 
     await unlockExistingVault(ownerProfile.page, passwordManagerOrigin, vaultName, masterPassword);
@@ -411,6 +437,7 @@ test("two Users invite, claim, converge, deny, and revoke on one shared vault", 
       { statements: [{ sql: "SELECT id FROM vaults", params: [] }] },
       ["read"]
     );
+    await ownerProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
     await ownerProfile.page.getByRole("button", { name: "Revoke" }).click();
     await showMemberState(ownerProfile, `${READ_WRITE} · Revoked`);
     await wake(memberProfile.page);
@@ -437,9 +464,15 @@ test("two Users invite, claim, converge, deny, and revoke on one shared vault", 
       )
       .toBe(true);
 
+    await expect(memberProfile.page.getByText("The server refused this change")).toBeVisible({
+      timeout: 20_000,
+    });
     log("offline copy", "the revoked member's local copy still unlocks offline");
-    await memberProfile.page.goto(passwordManagerOrigin);
     await member.context.setOffline(true);
+    await memberProfile.page
+      .getByRole("button", { name: "Lock vault", exact: true })
+      .filter({ visible: true })
+      .click();
     await unlockExistingVault(
       memberProfile.page,
       passwordManagerOrigin,
@@ -448,11 +481,10 @@ test("two Users invite, claim, converge, deny, and revoke on one shared vault", 
     );
     await verifySecureNote(memberProfile.page, noteName, convergedNoteMarker);
     await member.context.setOffline(false);
-    await wake(memberProfile.page);
-    await expect(memberProfile.page.getByText("The server refused this change")).toBeVisible({
-      timeout: 120_000,
-    });
-    await memberProfile.page.goto(passwordManagerOrigin);
+    await memberProfile.page
+      .getByRole("button", { name: "Lock vault", exact: true })
+      .filter({ visible: true })
+      .click();
 
     log("re-invite", "the owner invites the revoked member again with the read-only role");
     await ownerProfile.page.getByLabel("Member User subject").fill(memberSubject);
@@ -524,8 +556,7 @@ test("two Users invite, claim, converge, deny, and revoke on one shared vault", 
     for (const row of finalSnapshot.secrets) {
       assertEnvelope(text(row, "ciphertext"), text(row, "nonce"));
     }
-    // Every protected vault key row is one opaque RSA-2048 block: the server keeps no vault key.
-    expect(finalSnapshot.protectedKeys).toHaveLength(2);
+    // Each protected vault key is one opaque RSA-2048 block. Re-invites can add new envelopes.
     for (const row of finalSnapshot.protectedKeys) {
       expect(Buffer.from(text(row, "ciphertext"), "base64").byteLength).toBe(256);
     }
@@ -537,6 +568,9 @@ test("two Users invite, claim, converge, deny, and revoke on one shared vault", 
     expect(grant.memberSubject).toBe(memberSubject);
     expect(grant.role).toBe("read-only");
     expect(grant.state).toBe("claimed");
+    expect(finalSnapshot.protectedKeys.map((row) => text(row, "ciphertext"))).toContain(
+      grant.wrappedKey
+    );
     expect(Buffer.from(grant.wrappedKey, "base64").byteLength).toBe(256);
 
     const secrets = [
@@ -554,9 +588,28 @@ test("two Users invite, claim, converge, deny, and revoke on one shared vault", 
     ];
     const remoteText = JSON.stringify(finalSnapshot);
     for (const secret of secrets) expect(remoteText).not.toContain(secret);
+    const rawVaultKey = Buffer.from(
+      await memberProfile.page.evaluate(
+        async ({ subject, password, ciphertext }) => {
+          const identityModule = "/src/lib/user-identity.ts";
+          const keyModule = "/src/lib/vault/storage/protected-vault-key.ts";
+          const { openUserIdentity } = await import(identityModule);
+          const { openWrappedVaultKey } = await import(keyModule);
+          const { privateKey } = await openUserIdentity(subject, password, false);
+          const opened = await openWrappedVaultKey(privateKey, ciphertext);
+          if (!opened) throw new Error("The test member could not unwrap its vault key");
+          return Array.from(opened.vaultKey as Uint8Array);
+        },
+        { subject: memberSubject, password: memberMasterPassword, ciphertext: grant.wrappedKey }
+      )
+    );
+    expect(rawVaultKey.byteLength).toBe(32);
+    const serializedKeys = [rawVaultKey.toString("base64"), rawVaultKey.toString("hex")];
+    for (const key of serializedKeys) expect(remoteText.includes(key)).toBe(false);
     const persisted = await persistenceFiles(shareDataRoot);
     expect(persisted.length).toBeGreaterThan(0);
     for (const file of persisted) {
+      expect([rawVaultKey, ...serializedKeys].some((key) => file.includes(key))).toBe(false);
       for (const secret of secrets) {
         expect(
           file.includes(Buffer.from(secret)),

@@ -22,7 +22,6 @@ import {
   invitesNeedingKey,
   keyedInvites,
   listInvites,
-  readSharedVaultName,
   submitMemberPublicKey,
   toInviteView,
 } from "$lib/auth/invites";
@@ -47,13 +46,17 @@ import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import {
   openUserIdentity,
   USER_IDENTITY_SCHEMA,
+  userIdentityDatabaseName,
   userIdentityHistoryRecords,
 } from "$lib/user-identity";
 import {
   localIdentityDatabaseNames,
   localVaultDatabaseNames,
 } from "$lib/vault/storage/local-databases";
-import { readSharedVaultBinding } from "$lib/vault/storage/local-shared-vaults";
+import {
+  LOCAL_IDENTITY_SUBJECT,
+  readSharedVaultBinding,
+} from "$lib/vault/storage/local-shared-vaults";
 import { openWrappedVaultKey } from "$lib/vault/storage/protected-vault-key";
 import { openIdentityDatabase, openVaultDatabase } from "$lib/vault/storage/shared-database";
 import {
@@ -97,6 +100,7 @@ let owner: "idle" | "syncing" | "synced" | "error" = "idle";
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
 const connections = new Map<string, Connection>();
+const joinExchanges = new Map<string, () => void>();
 let pendingReleases: Connection[] = [];
 const IDENTITY_DATABASE_PREFIX = "password-manager-user-identity-";
 let sessionCleanup: Promise<void> = Promise.resolve();
@@ -143,6 +147,9 @@ function getSdk() {
       if (failure) nextErrors[next.databaseName] = failure;
       else delete nextErrors[next.databaseName];
       syncErrors = nextErrors;
+      if (next.status === "synced" || next.status === "idle" || next.status === "error") {
+        joinExchanges.get(next.databaseName)?.();
+      }
     },
   })
     .then((sdk) => {
@@ -179,7 +186,7 @@ function getSdk() {
           });
         }
         if (authenticated) {
-          startSessionSync(sdk);
+          void refreshVaultSync();
           startMemberWakeups();
           void refreshMembers();
           void refreshInvites();
@@ -197,13 +204,7 @@ function getSdk() {
 }
 
 let generation = 0;
-let syncDatabases: string[] = [];
 const sharedBindings = new Map<string, string>();
-
-/** One attachment per local database: the User identity and every vault. */
-function localSyncDatabases(): string[] {
-  return [...syncDatabases];
-}
 
 /** The shared vaults this device joined, so a shared database attaches by Resource ID. */
 async function readSharedResourceIds(names: readonly string[]): Promise<Map<string, string>> {
@@ -216,27 +217,14 @@ async function readSharedResourceIds(names: readonly string[]): Promise<Map<stri
   return bindings;
 }
 
-/** Attaches every local database, with the shared Resource each shared database binds to. */
-function startSessionSync(sdk: ApplicationSdk) {
-  for (const databaseName of localSyncDatabases()) {
-    const next: Connection = {
-      generation,
-      databaseName,
-      resourceId: sharedBindings.get(databaseName),
-    };
-    connections.set(databaseName, next);
-    statuses = { ...statuses, [databaseName]: "connecting" };
-    next.attaching = attach(sdk, next);
-  }
-}
-
 /** Names the databases that synchronization carries, without opening any of them. */
 async function refreshSyncDatabases(): Promise<string[]> {
-  const identity = await localIdentityDatabaseNames();
+  const identity = new Set(await localIdentityDatabaseNames());
+  identity.add(await userIdentityDatabaseName(LOCAL_IDENTITY_SUBJECT));
   const vaults = await localVaultDatabaseNames();
-  syncDatabases = [...identity, ...(vaults.length > 0 ? vaults : ["password-manager"])];
-  await readSharedResourceIds(syncDatabases);
-  return syncDatabases;
+  const names = [...identity, ...(vaults.length > 0 ? vaults : [PRIMARY_VAULT_DATABASE_NAME])];
+  await readSharedResourceIds(names);
+  return names;
 }
 
 function isIdentityDatabase(name: string): boolean {
@@ -250,6 +238,7 @@ async function validateIdentityDatabase(database: Database): Promise<void> {
 }
 
 async function release(previous: Connection) {
+  joinExchanges.get(previous.databaseName)?.();
   try {
     await previous.attaching;
     await previous.attachment?.detach();
@@ -285,6 +274,7 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
     if (connections.get(databaseName) === current) {
       statuses = { ...statuses, [databaseName]: "error" };
     }
+    joinExchanges.get(databaseName)?.();
     if (current.database === database) current.database = undefined;
     database?.close();
   }
@@ -295,15 +285,17 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
  * A database already attached or still detaching gets no second attachment.
  */
 async function trackDatabases() {
-  const names = await refreshSyncDatabases();
   if (!authenticated || !sdkPromise) return;
+  const currentGeneration = generation;
   const sdk = await sdkPromise;
+  const names = await refreshSyncDatabases();
+  if (!authenticated || generation !== currentGeneration) return;
   const busy = new Set([
     ...connections.keys(),
     ...pendingReleases.map(({ databaseName }) => databaseName),
   ]);
   for (const databaseName of names) {
-    if (busy.has(databaseName)) continue;
+    if (busy.has(databaseName) || databaseName === mode?.databaseName) continue;
     const next: Connection = {
       generation,
       databaseName,
@@ -312,6 +304,15 @@ async function trackDatabases() {
     connections.set(databaseName, next);
     statuses = { ...statuses, [databaseName]: "connecting" };
     next.attaching = attach(sdk, next);
+  }
+}
+
+/** Refresh attachments after a vault is created or imported. */
+async function refreshVaultSync() {
+  try {
+    await trackDatabases();
+  } catch (cause) {
+    showAuthError(cause, "Could not start sync.");
   }
 }
 
@@ -331,7 +332,6 @@ function deviceRuntime() {
 
 async function loadSyncMode() {
   mode = await readVaultSyncMode();
-  await refreshSyncDatabases();
   if (mode?.kind === "direct") await deviceRuntime();
   await syncDirectSettings();
   return mode;
@@ -364,7 +364,7 @@ async function syncDirectSettings() {
     identity: store.identity,
     approvals: store.approvals,
     scope,
-    onTransport: (transport, peer) => syncDirectVault(transport, peer, scope),
+    onTransport: (transport, peer) => syncDirectVault(transport, peer, scope, bound.databaseName),
     onStatus: () => publishDirectStatus(),
   });
   direct = { session, store, scope, url: signalingUrl };
@@ -389,12 +389,17 @@ function publishDirectStatus() {
 }
 
 /** Hands one admitted transport to the validated SQL replica workflow. */
-async function syncDirectVault(transport: PeerConnection, peer: string, scope: DirectSyncScope) {
+async function syncDirectVault(
+  transport: PeerConnection,
+  peer: string,
+  scope: DirectSyncScope,
+  databaseName: string
+) {
   owner = "syncing";
   publishDirectStatus();
   let database: Database | undefined;
   try {
-    database = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
+    database = await openVaultDatabase(databaseName);
     transport.closed.throwIfAborted();
     const { protocol, version, store } = scope;
     await database.syncDirectReplica(transport, {
@@ -525,20 +530,31 @@ async function acceptInvites(password: string) {
       if (!wrapped) continue;
       wrapped.vaultKey.fill(0);
       // A grant re-invited after a revocation reopens the vault this device already holds.
-      const held = localVaults.find((vault) => vault.id === wrapped.id);
-      const vault =
-        held ??
-        (await joinSharedVault({
-          vaultId: wrapped.id,
-          name: await readSharedVaultName(storage, grant.resourceId, wrapped.id),
-          createdAt: wrapped.createdAt,
-          protectedKey: grant.wrappedKey,
-          resourceId: grant.resourceId,
-          subject,
-        }));
+      let vault = localVaults.find((entry) => entry.id === wrapped.id && entry.subject === subject);
+      const databaseName = await joinSharedVault(wrapped.id, grant.resourceId, subject);
       if (grant.state === "ready") {
         await claimMemberGrant(storage, grant.resourceId);
         claimed.add(grant.resourceId);
+      }
+      if (!vault) {
+        const exchange = Promise.withResolvers<void>();
+        joinExchanges.set(databaseName, exchange.resolve);
+        try {
+          if (connections.has(databaseName)) globalThis.dispatchEvent(new Event("online"));
+          await trackDatabases();
+          if (!connections.has(databaseName)) throw new Error("Could not attach the shared vault.");
+          await exchange.promise;
+          if (sessionSubject !== subject) return;
+          vault = (await listVaults()).find(
+            (entry) => entry.databaseName === databaseName && entry.id === wrapped.id
+          );
+          if (!vault)
+            throw new Error(
+              syncErrors[databaseName] ?? "The shared vault is not on the server yet."
+            );
+        } finally {
+          joinExchanges.delete(databaseName);
+        }
       }
       joined ??= vault;
     }
@@ -557,11 +573,19 @@ async function acceptInvites(password: string) {
  * Lists the vault's members and wraps the vault key to every submitted public key that still
  * needs it, while this vault stays unlocked. The server stores only the protected key.
  */
-async function refreshMembers() {
+let memberRefresh: Promise<void> | undefined;
+function refreshMembers() {
+  memberRefresh ??= readAndWrapMembers().finally(() => {
+    memberRefresh = undefined;
+  });
+  return memberRefresh;
+}
+
+async function readAndWrapMembers() {
   if (!authenticated) return;
   const unlocked = vaultStateModule.vaultData;
   const scope = currentScope();
-  if (!scope) return;
+  if (!scope || sharedBindings.has(scope.databaseName)) return;
   const vault = unlocked?.vault;
   try {
     const storage = await memberStorage();
@@ -570,8 +594,12 @@ async function refreshMembers() {
     writeMembers(scope, mergeMembers(scope.entries, grants.map(toMemberView)));
     let failure: unknown;
     if (vault) {
-      const wrappedMembers = await wrapMemberKeys(storage, resourceId, grants, (publicKey) =>
-        vault.wrapVaultKey(publicKey)
+      const wrappedMembers = await wrapMemberKeys(
+        storage,
+        resourceId,
+        scope.vaultId,
+        grants,
+        (publicKey) => vault.wrapVaultKey(publicKey)
       );
       if (wrappedMembers.wrapped.length > 0) {
         writeMembers(
@@ -669,7 +697,6 @@ function restore() {
   startup ??= (async () => {
     await loadSyncMode();
     await trackDatabases();
-    if (mode?.kind === "direct") return;
     const sdk = await getSdk();
     try {
       await sdk.restore();
@@ -744,22 +771,23 @@ export const application = {
   inviteMember,
   revokeMember,
   refreshMembers,
+  refreshVaultSync,
   acceptInvites,
   restore,
   async signin() {
     await restore();
-    if (mode?.kind === "direct" || logoutError || authenticated || !sdkPromise) return;
+    if (logoutError || authenticated || !sdkPromise) return;
     error = null;
     setupUrl = null;
     try {
-      if ((await loadSyncMode())?.kind !== "direct") await (await getSdk()).signin();
+      await loadSyncMode();
+      await (await getSdk()).signin();
     } catch (cause) {
       showAuthError(cause, "Could not start sign-in.");
     }
   },
   async handleSigninCallback(url: URL) {
     await loadSyncMode();
-    if (mode?.kind === "direct") throw new Error("This vault database uses direct sync.");
     await (await getSdk()).handleSigninCallback(url);
     startup = Promise.resolve();
   },
@@ -811,52 +839,44 @@ function aggregate(values: Record<string, Status>): Status {
           : "idle";
 }
 
-/** Stops Storage exchange for this profile's data when that data binds to a direct Room. */
-async function detachStorage() {
-  for (const stale of [...connections.values()]) {
-    connections.delete(stale.databaseName);
-    const next = { ...statuses };
-    delete next[stale.databaseName];
-    statuses = next;
-    try {
-      await release(stale);
-    } finally {
-      pendingReleases = pendingReleases.filter((entry) => entry !== stale);
-    }
-  }
+/** A Room replaces Storage exchange for the selected database only. */
+async function detachStorage(databaseName: string) {
+  const stale = connections.get(databaseName);
+  if (!stale) return;
+  connections.delete(databaseName);
+  const next = { ...statuses };
+  delete next[databaseName];
+  statuses = next;
+  pendingReleases.push(stale);
+  await release(stale);
+  pendingReleases = pendingReleases.filter((entry) => entry !== stale);
 }
 
-/**
- * Leaves the bound Room and starts a new sync chain. The durable Room claim is released
- * first, so this vault database binds to the new Room instead of the old one.
- */
 async function startNewChain(): Promise<string> {
-  await deviceRuntime();
-  // A Room replaces Storage exchange for this profile's data; direct sync is never disabled.
-  await detachStorage();
-  await releaseVaultSyncMode();
+  const databaseName = mode?.databaseName ?? selectedRoomDatabase();
   const store = await deviceRuntime();
+  await releaseVaultSyncMode();
   const phrase = createRoomPhrase();
   const roomId = await deriveRoomId(phrase);
   await store.saveSettings({ ...store.settings, roomId });
-  mode = await claimVaultSyncMode({ kind: "direct", roomId });
-  if (mode.kind !== "direct" || mode.roomId !== roomId) {
-    throw new Error("This vault database already uses another sync scope.");
-  }
-  await syncDirectSettings();
+  await bindRoom(roomId, databaseName);
   return phrase;
 }
 
+function selectedRoomDatabase() {
+  return vaultStateModule.vaultData?.vault.databaseName ?? PRIMARY_VAULT_DATABASE_NAME;
+}
+
 async function allowDirect(roomId: string) {
+  await bindRoom(roomId, mode?.databaseName ?? selectedRoomDatabase());
+}
+
+async function bindRoom(roomId: string, databaseName: string) {
   await deviceRuntime();
-  // A Room replaces Storage exchange for this profile's data; direct sync is never disabled.
-  await detachStorage();
-  const database = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
+  const database = await openVaultDatabase(databaseName);
   database.close();
-  mode = await claimVaultSyncMode({ kind: "direct", roomId });
-  if (mode.kind !== "direct" || mode.roomId !== roomId) {
-    throw new Error("This vault database already uses another sync scope.");
-  }
+  mode = await claimVaultSyncMode({ kind: "direct", roomId, databaseName });
+  await detachStorage(databaseName);
   await syncDirectSettings();
 }
 

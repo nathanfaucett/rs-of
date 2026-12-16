@@ -39,14 +39,11 @@ onMount(() => {
         {#if application.setupUrl}
           <a class={buttonVariants({ variant: "secondary", size: "md" })} href={application.setupUrl}>Open Node setup</a>
         {/if}
-        {#if application.syncMode?.kind === "direct"}
-          <p>This vault database uses direct sync, not signed-in Storage.</p>
-          <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/settings")}>Open Device settings</a>
-        {:else if application.logoutError}
+        {#if application.logoutError}
           <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/")}>Return to the vault selector to retry sign-out</a>
         {:else}
           <p class="text-sm text-muted-foreground">Use your server account on the next screen. You still need your vault master password to unlock any restored vault.</p>
-          <p class="text-sm text-muted-foreground">Signing in sets this browser profile to use server sync, not direct device sync. Signing out stops sync but does not change that choice.</p>
+          <p class="text-sm text-muted-foreground">Signing in starts server sync for vaults not bound to a Room. Signing out stops server sync without changing the Room.</p>
           <div>
             <Button variant="primary" size="md" class="w-full" type="button" disabled={busy} onclick={handleLogin}>
               {busy ? "Redirecting…" : "Sign in with IdP"}

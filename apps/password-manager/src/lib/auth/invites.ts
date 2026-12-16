@@ -51,28 +51,6 @@ export async function claimMemberGrant(storage: StorageAccess, resourceId: strin
   await storage.claimResourceGrant(SQL_GRANTS, resourceId);
 }
 
-/** The public vault name, which the shared Resource carries outside the encrypted rows. */
-export async function readSharedVaultName(
-  storage: StorageAccess,
-  resourceId: string,
-  vaultId: string
-): Promise<string> {
-  const response = await storage.executeSql(
-    resourceId,
-    {
-      statements: [
-        { sql: "SELECT name FROM vaults WHERE id = ?", params: [{ type: "text", value: vaultId }] },
-      ],
-    },
-    ["read"]
-  );
-  const cell = response.results[0]?.rows[0]?.[0];
-  if (!cell || (cell.type !== "text" && cell.type !== "uuid") || !cell.value) {
-    throw new Error("This shared vault is not on the server yet. Wait for the owner to sync it.");
-  }
-  return cell.value;
-}
-
 /** Grants that still need this User's public key before the owner can wrap the vault key. */
 export function invitesNeedingKey(grants: readonly InviteGrant[]): InviteGrant[] {
   return grants.filter((grant) => grant.state === "pending");

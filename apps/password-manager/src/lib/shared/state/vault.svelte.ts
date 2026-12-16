@@ -3,7 +3,7 @@ import { resolve } from "$app/paths";
 import { createInactivityLock, type LockSettings } from "$lib/vault/lock";
 import { localVaultDatabaseNames } from "$lib/vault/storage/local-databases";
 import { openVaultDatabase } from "$lib/vault/storage/shared-database";
-import { VAULT_SCHEMA } from "$lib/vault/storage/vault-format";
+import { PRIMARY_VAULT_DATABASE_NAME } from "$lib/vault/storage/vault-format";
 import type { VaultHandleLike } from "$lib/vault/types";
 import {
   createVault as createVaultHandle,
@@ -181,10 +181,11 @@ async function refreshVaultSelector() {
 
 /** Every local vault database reports its own commits; no database spans two vaults. */
 async function openCommitDatabases() {
-  for (const databaseName of await localVaultDatabaseNames()) {
+  const names = new Set([PRIMARY_VAULT_DATABASE_NAME, ...(await localVaultDatabaseNames())]);
+  for (const databaseName of names) {
     if (commitDatabases.has(databaseName)) continue;
     const database = await openVaultDatabase(databaseName);
-    if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) continue;
+    // A pristine database must report the first remote restore too.
     commitDatabases.set(databaseName, database);
     stopCommitListeners.push(database.onCommit(refreshAfterCommit));
   }

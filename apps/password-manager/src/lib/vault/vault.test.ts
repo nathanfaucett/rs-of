@@ -2,12 +2,10 @@
 
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { clearStorage, getStorageClient, secureNote, unlockVaultById } from "../../test/utils";
-import { openUserIdentity } from "../user-identity";
 import { type VaultDatabase, VaultHandle } from "./encrypted-vault";
 import type { Secret } from "./secrets/secret";
 import { fromBase64 } from "./storage/crypto";
 import { readSharedVaultBinding } from "./storage/local-shared-vaults";
-import { protectVaultKey } from "./storage/protected-vault-key";
 import { openVaultDatabase } from "./storage/shared-database";
 import {
   PRIMARY_VAULT_DATABASE_NAME,
@@ -15,7 +13,7 @@ import {
   sharedEncryptedRows,
   vaultDatabaseName,
 } from "./storage/vault-format";
-import { createVault, deleteVault, joinSharedVault, listVaults, unlockVault } from "./vault";
+import { createVault, deleteVault, joinSharedVault, listVaults } from "./vault";
 
 afterEach(async () => {
   await clearStorage();
@@ -544,43 +542,21 @@ it("gives each vault its own local database and deletes only that database", asy
   }
 }, 20000);
 
-it("opens a vault another User shared with the member's own identity and keeps its binding", async () => {
-  const memberSubject = crypto.randomUUID();
-  const memberPassword = "shared-vault-member-password";
+it("binds a shared vault without writing local SQL history, even on retry", async () => {
+  const subject = crypto.randomUUID();
   const vaultId = crypto.randomUUID();
-  const createdAt = new Date().toISOString();
-  const vaultKey = crypto.getRandomValues(new Uint8Array(32));
   const resourceId = crypto.randomUUID();
-  const { publicKey } = await openUserIdentity(memberSubject, memberPassword);
-  const protectedKey = await protectVaultKey({ id: vaultId, createdAt }, publicKey, vaultKey);
-  const joined = await joinSharedVault({
-    vaultId,
-    name: "Shared vault",
-    createdAt,
-    protectedKey,
-    resourceId,
-    subject: memberSubject,
-  });
-
-  // A fresh list is a device that just started: it reports the recorded identity and binding.
-  const [listed] = await listVaults();
-  if (!listed) throw new Error("Expected the shared vault identity");
-  expect(listed.id).toBe(vaultId);
-  expect(listed.subject).toBe(memberSubject);
-  expect(await readSharedVaultBinding(joined.databaseName)).toEqual({
-    resourceId,
-    subject: memberSubject,
-  });
-
-  const reopened = await unlockVault(memberPassword, listed);
+  const databaseName = await joinSharedVault(vaultId, resourceId, subject);
+  await expect(joinSharedVault(vaultId, resourceId, subject)).resolves.toBe(databaseName);
+  await expect(joinSharedVault(vaultId, crypto.randomUUID(), subject)).rejects.toThrow(
+    "already bound"
+  );
+  expect(await readSharedVaultBinding(databaseName)).toEqual({ resourceId, subject });
+  expect(await listVaults()).toEqual([]);
+  const database = await openVaultDatabase(databaseName);
   try {
-    expect(reopened.id).toBe(vaultId);
-    expect(reopened.subject).toBe(memberSubject);
-    await expect(unlockVault("another-users-password", listed)).rejects.toThrow("Wrong password");
+    expect(await database.initialRestoreIsEligible()).toBe(true);
   } finally {
-    await reopened.close();
+    database.close();
   }
-
-  await deleteVault(vaultId);
-  expect(await readSharedVaultBinding(joined.databaseName)).toBeUndefined();
 }, 20000);

@@ -140,12 +140,13 @@ export function watchSqlSync(
       while (pending && active()) {
         pending = false;
         try {
-          report({ status: established ? "syncing" : "connecting" });
+          const first = established === undefined;
+          report({ status: first ? "connecting" : "syncing" });
           established = await database.syncReplica(peer, {
             ...options,
             established,
           });
-          if (!pending) report({ status: established ? "synced" : "idle" });
+          if (first || !pending) report({ status: established ? "synced" : "idle" });
         } catch (cause) {
           report({
             status: "error",

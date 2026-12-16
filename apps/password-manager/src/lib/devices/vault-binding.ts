@@ -1,11 +1,12 @@
 import { getBrowserPeerStore, type PeerStoreSettings } from "@ofsdk/sdk";
+import { isVaultDatabaseName } from "$lib/vault/storage/vault-format";
 
 /**
  * One durable sync scope per vault database. Direct device sync runs only in the bound Room, and
  * server sync runs only while no Room is bound to the database. A database that already uses
  * signed-in Storage can bind to a Room; the Room claim is durable and never changes after that.
  */
-export type VaultSyncMode = Readonly<{ kind: "direct"; roomId: string }>;
+export type VaultSyncMode = Readonly<{ kind: "direct"; roomId: string; databaseName: string }>;
 
 const databaseName = "password-manager-devices";
 const objectStore = "local";
@@ -35,7 +36,6 @@ function committed(tx: IDBTransaction): Promise<void> {
   });
 }
 
-/** Records from before direct sync, including the removed `storage` mode, hold no Room. */
 function parseMode(value: unknown): VaultSyncMode | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value === "object" && "kind" in value) {
@@ -43,11 +43,13 @@ function parseMode(value: unknown): VaultSyncMode | undefined {
       value.kind === "direct" &&
       "roomId" in value &&
       typeof value.roomId === "string" &&
-      /^[0-9a-f]{64}$/.test(value.roomId)
+      /^[0-9a-f]{64}$/.test(value.roomId) &&
+      "databaseName" in value &&
+      typeof value.databaseName === "string" &&
+      isVaultDatabaseName(value.databaseName)
     ) {
-      return { kind: "direct", roomId: value.roomId };
+      return { kind: "direct", roomId: value.roomId, databaseName: value.databaseName };
     }
-    if (value.kind === "storage") return undefined;
     throw new Error("Could not read vault sync mode.");
   }
   throw new Error("Could not read vault sync mode.");
@@ -60,11 +62,11 @@ export async function readVaultSyncMode(): Promise<VaultSyncMode | undefined> {
   );
 }
 
-export async function recordPristineVault(): Promise<void> {
+export async function recordPristineVault(vaultDatabase: string): Promise<void> {
   const db = await openDatabase();
   const tx = db.transaction(objectStore, "readwrite");
   const done = committed(tx);
-  tx.objectStore(objectStore).put(true, "vaultKnownPristine");
+  tx.objectStore(objectStore).put(true, `vaultKnownPristine:${vaultDatabase}`);
   await done;
 }
 
@@ -75,7 +77,7 @@ export async function claimVaultSyncMode(mode: VaultSyncMode): Promise<VaultSync
   const done = committed(tx);
   const store = tx.objectStore(objectStore);
   const saved = store.get("vaultSyncMode");
-  const pristine = store.get("vaultKnownPristine");
+  const pristine = store.get(`vaultKnownPristine:${mode.databaseName}`);
   let selected: VaultSyncMode | undefined;
   let failure = "Select a Room and save the signaling URL first.";
   // The last issued request completes after the earlier ones in the same transaction.
@@ -87,7 +89,10 @@ export async function claimVaultSyncMode(mode: VaultSyncMode): Promise<VaultSync
       return;
     }
     if (selected) {
-      if (selected.roomId !== mode.roomId) failure = rebinding;
+      if (selected.roomId !== mode.roomId || selected.databaseName !== mode.databaseName) {
+        selected = undefined;
+        failure = rebinding;
+      }
       return;
     }
     if (pristine.result !== true) {

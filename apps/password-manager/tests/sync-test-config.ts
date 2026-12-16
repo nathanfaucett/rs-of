@@ -24,3 +24,12 @@ export const nodeOrigin = appOrigin("unified");
 export const managementOrigin = appOrigin("management");
 export const passwordManagerOrigin = appOrigin("password-manager");
 export const dataRoot = resolve(repositoryRoot, ".tmp/password-manager-real-sync");
+
+export const syncAppEnvDir = resolve(repositoryRoot, ".tmp/password-manager-real-sync-env");
+export const syncAppEnv = [
+  `PUBLIC_UNIFIED_ORIGIN=${nodeOrigin}`,
+  `PUBLIC_IDP_BASE_URL=${nodeOrigin}/idp`,
+  `PUBLIC_DEVICE_BASE_URL=${nodeOrigin}/device`,
+  `PUBLIC_STORAGE_BASE_URL=${nodeOrigin}/storage`,
+  `PUBLIC_STORAGE_URL=${nodeOrigin}/storage`,
+].join("\n");

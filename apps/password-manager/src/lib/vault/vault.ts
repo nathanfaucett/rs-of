@@ -100,8 +100,8 @@ export async function createVault(password: string, name: string): Promise<Vault
   const database = await openVaultDatabase(databaseName);
   const client = database.client();
   const vaultDatabase = localDatabase(client, true, database);
-  const { publicKey } = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password);
   try {
+    const { publicKey } = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password);
     return await createEncryptedVault(vaultDatabase, name, id, publicKey, databaseName);
   } catch (error) {
     await vaultDatabase.close();
@@ -151,49 +151,13 @@ export async function listVaults(): Promise<VaultIdentity[]> {
   return identities;
 }
 
-/** One shared vault, as the member's own identity opens it on this device. */
-export type SharedVault = Readonly<{
-  vaultId: string;
-  name: string;
-  createdAt: string;
-  /** The protected key the owner wrapped to this User's public key. */
-  protectedKey: string;
-  /** The owner's Storage Resource, which carries the shared vault's rows and its grant. */
-  resourceId: string;
-  /** This User's own identity, which unwraps the protected key. */
-  subject: string;
-}>;
-
-/**
- * Creates the local database for a vault another User shared, with the protected key this
- * User's identity unwraps. The vault keeps its own database, never the primary one, and it
- * records the Resource it synchronizes with, because the member has no creation key for it.
- */
-export async function joinSharedVault(vault: SharedVault): Promise<VaultIdentity> {
-  const databaseName = vaultDatabaseName(vault.vaultId);
+/** Bind before opening the database so even an interrupted join resumes by Resource ID. */
+export async function joinSharedVault(vaultId: string, resourceId: string, subject: string) {
+  const databaseName = vaultDatabaseName(vaultId);
+  await recordSharedVault(databaseName, { resourceId, subject });
   const database = await openVaultDatabase(databaseName);
-  try {
-    await database.withSchemaTransaction(VAULT_SCHEMA, async (transaction) => {
-      await transaction.executeRaw(
-        "INSERT INTO vaults (id, name, created_at, status) VALUES (?, ?, ?, 'ready')",
-        dbParams(vault.vaultId, vault.name, vault.createdAt)
-      );
-      await transaction.executeRaw(
-        "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
-        dbParams(crypto.randomUUID(), vault.vaultId, vault.protectedKey)
-      );
-    });
-  } finally {
-    database.close();
-  }
-  await recordSharedVault(databaseName, { resourceId: vault.resourceId, subject: vault.subject });
-  return {
-    id: vault.vaultId,
-    label: vault.name,
-    status: "ready",
-    databaseName,
-    subject: vault.subject,
-  };
+  database.close();
+  return databaseName;
 }
 
 /** Deletes only this vault's local database; other local vaults and remote Resources stay. */

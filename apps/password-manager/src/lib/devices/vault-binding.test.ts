@@ -10,6 +10,7 @@ import {
 } from "./vault-binding";
 
 const deviceStore = "password-manager-devices";
+const databaseName = "password-manager";
 const roomA = "a".repeat(64);
 const roomB = "b".repeat(64);
 const signaling = "wss://signaling.test/v1/ws";
@@ -39,19 +40,15 @@ async function withBindingStore(write: (store: IDBObjectStore) => void): Promise
   }
 }
 
-async function writeRecord(value: unknown): Promise<void> {
-  await withBindingStore((store) => store.put(value, "vaultSyncMode"));
-}
-
 async function clearRecords(): Promise<void> {
   await withBindingStore((store) => store.clear());
 }
 
 async function claim(roomId: string) {
   const store = await getBrowserPeerStore();
-  await recordPristineVault();
+  await recordPristineVault(databaseName);
   await saveDeviceSettings({ ...store.settings, roomId, signalingUrl: signaling });
-  return claimVaultSyncMode({ kind: "direct", roomId });
+  return claimVaultSyncMode({ kind: "direct", roomId, databaseName });
 }
 
 beforeEach(async () => {
@@ -63,18 +60,25 @@ afterEach(async () => {
 });
 
 it("binds a vault database that already used server sync to a Room", async () => {
-  await writeRecord({ kind: "storage" });
   await expect(readVaultSyncMode()).resolves.toBeUndefined();
 
   const claimed = await claim(roomA);
-  expect(claimed).toEqual({ kind: "direct", roomId: roomA });
-  await expect(readVaultSyncMode()).resolves.toEqual({ kind: "direct", roomId: roomA });
+  expect(claimed).toEqual({ kind: "direct", roomId: roomA, databaseName });
+  await expect(readVaultSyncMode()).resolves.toEqual({
+    kind: "direct",
+    roomId: roomA,
+    databaseName,
+  });
 });
 
 it("keeps the first Room and refuses every rebinding", async () => {
   await claim(roomA);
   await expect(claim(roomB)).rejects.toThrow(/already bound to another Room/);
-  await expect(readVaultSyncMode()).resolves.toEqual({ kind: "direct", roomId: roomA });
+  await expect(readVaultSyncMode()).resolves.toEqual({
+    kind: "direct",
+    roomId: roomA,
+    databaseName,
+  });
 
   const store = await getBrowserPeerStore();
   const otherRoom: PeerStoreSettings = { ...store.settings, roomId: roomB };
@@ -87,7 +91,7 @@ it("keeps the first Room and refuses every rebinding", async () => {
 it("refuses a Room for a retained database without local provenance", async () => {
   const store = await getBrowserPeerStore();
   await saveDeviceSettings({ ...store.settings, roomId: roomA, signalingUrl: signaling });
-  await expect(claimVaultSyncMode({ kind: "direct", roomId: roomA })).rejects.toThrow(
+  await expect(claimVaultSyncMode({ kind: "direct", roomId: roomA, databaseName })).rejects.toThrow(
     /unknown sync history/
   );
   await expect(readVaultSyncMode()).resolves.toBeUndefined();

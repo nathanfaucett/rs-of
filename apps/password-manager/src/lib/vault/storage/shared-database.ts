@@ -5,18 +5,10 @@ import { PRIMARY_VAULT_DATABASE_NAME, VAULT_SCHEMA } from "./vault-format";
 const RESET_MESSAGE =
   "Unsupported Password Manager vault format. Keep your data and backups. To start over, reset Password Manager site data or use a new browser profile. There is no migration.";
 
-let provenance: Promise<void> | undefined;
-
-function recordProvenance(database: Database) {
-  provenance ??= (async () => {
-    if ((await database.initialRestoreIsEligible()) && !(await database.initialRestoreTag())) {
-      await recordPristineVault();
-    }
-  })().catch(() => {
-    // Local use and Storage do not require direct-sync provenance.
-    provenance = undefined;
-  });
-  return provenance;
+async function recordProvenance(database: Database, name: string) {
+  if ((await database.initialRestoreIsEligible()) && !(await database.initialRestoreTag())) {
+    await recordPristineVault(name);
+  }
 }
 
 export async function openVaultDatabase(name: string): Promise<Database> {
@@ -28,7 +20,9 @@ export async function openVaultDatabase(name: string): Promise<Database> {
       if (!(cause instanceof SqlError) || cause.kind !== "unsupported") throw cause;
       throw new Error(RESET_MESSAGE, { cause });
     }
-    await recordProvenance(database);
+    await recordProvenance(database, name).catch(() => {
+      // Local use and Storage do not require direct-sync provenance.
+    });
     return database;
   } catch (error) {
     database.close();

@@ -41,16 +41,30 @@ function parse(value: unknown): SharedVaultBinding | undefined {
   return { resourceId: record["resourceId"], subject: record["subject"] };
 }
 
-/** Records how one local database binds to a shared Resource, after its rows are written. */
+/** Records how one local database binds to a shared Resource. */
 export async function recordSharedVault(
   databaseName: string,
   binding: SharedVaultBinding
 ): Promise<void> {
   const db = await openDatabase();
-  const tx = db.transaction(objectStore, "readwrite");
-  const done = committed(tx);
-  tx.objectStore(objectStore).put(binding, databaseName);
-  await done;
+  try {
+    const tx = db.transaction(objectStore, "readwrite");
+    const done = committed(tx);
+    const store = tx.objectStore(objectStore);
+    const saved = store.get(databaseName);
+    let conflict = false;
+    saved.onsuccess = () => {
+      const existing = parse(saved.result);
+      conflict =
+        existing !== undefined &&
+        (existing.resourceId !== binding.resourceId || existing.subject !== binding.subject);
+      if (!existing) store.put(binding, databaseName);
+    };
+    await done;
+    if (conflict) throw new Error("This vault is already bound to another Resource or User.");
+  } finally {
+    db.close();
+  }
 }
 
 /** The binding for one local database, or nothing when this User owns its vault. */

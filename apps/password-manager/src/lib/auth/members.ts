@@ -83,9 +83,7 @@ export async function revokeMemberGrant(
 
 /** Grants that carry a submitted public key and still need the vault key wrapped to it. */
 export function membersToWrap(grants: readonly MemberGrant[]): MemberGrant[] {
-  return grants.filter(
-    (grant) => grant.publicKey !== EMPTY_KEY && (grant.state === "keyed" || grant.state === "ready")
-  );
+  return grants.filter((grant) => grant.publicKey !== EMPTY_KEY && grant.state === "keyed");
 }
 
 /**
@@ -95,6 +93,7 @@ export function membersToWrap(grants: readonly MemberGrant[]): MemberGrant[] {
 export async function wrapMemberKeys(
   storage: StorageAccess,
   resourceId: string,
+  vaultId: string,
   grants: readonly MemberGrant[],
   wrapVaultKey: (publicKey: string) => Promise<string>
 ): Promise<{ wrapped: string[]; failure: unknown }> {
@@ -102,12 +101,24 @@ export async function wrapMemberKeys(
   let failure: unknown;
   for (const grant of membersToWrap(grants)) {
     try {
-      await storage.wrapResourceGrant(
-        SQL_GRANTS,
+      const ciphertext = await wrapVaultKey(grant.publicKey);
+      // Publish as the owner before making the invite ready, so read-only members can restore it.
+      await storage.executeSql(
         resourceId,
-        grant.subject,
-        await wrapVaultKey(grant.publicKey)
+        {
+          statements: [
+            {
+              sql: "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
+              params: [crypto.randomUUID(), vaultId, ciphertext].map((value) => ({
+                type: "text",
+                value,
+              })),
+            },
+          ],
+        },
+        ["write"]
       );
+      await storage.wrapResourceGrant(SQL_GRANTS, resourceId, grant.subject, ciphertext);
       wrapped.push(grant.subject);
     } catch (cause) {
       failure ??= cause;

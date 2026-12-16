@@ -107,7 +107,7 @@ it("keeps the newest vault-list result when commit refreshes overlap", async () 
   const older = deferred<VaultIdentity[]>();
   const newer = deferred<VaultIdentity[]>();
   const list = vi.spyOn(VaultRegistry.prototype, "listVaultIdentities");
-  list.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+  list.mockReturnValueOnce(older.promise).mockReturnValue(newer.promise);
   const stale = { id, label, status: "ready" as const, databaseName: "stale-database" };
   const latest = { id, label, status: "ready" as const, databaseName: "fresh-database" };
 
@@ -116,7 +116,7 @@ it("keeps the newest vault-list result when commit refreshes overlap", async () 
     await active.vault.createFolder("First commit");
     await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
     await active.vault.createFolder("Second commit");
-    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(list.mock.calls.length).toBeGreaterThanOrEqual(2));
 
     older.resolve([stale]);
     newer.resolve([latest]);

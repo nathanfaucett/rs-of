@@ -557,30 +557,15 @@ devices(
   }
 );
 
-devices(
-  "Room consent survives restart and precludes Storage sign-in or Room changes",
-  async ({ first }) => {
-    await settings(first);
-    await start(first);
-    await first.reload();
-    await expect(first.getByText("Direct sync is bound to this Room.")).toBeVisible();
-    await expect(first.getByRole("button", { name: "Create a new room" })).toBeHidden();
-    await first.addInitScript(() => {
-      const exportKey = SubtleCrypto.prototype.exportKey;
-      SubtleCrypto.prototype.exportKey = function (
-        this: SubtleCrypto,
-        format: KeyFormat,
-        key: CryptoKey
-      ) {
-        if (key.algorithm.name === "Ed25519") return Promise.reject(new Error("Key unavailable"));
-        return Reflect.apply(exportKey, this, [format, key]);
-      } as typeof exportKey;
-    });
-    await first.goto("/login");
-    await expect(first.getByRole("link", { name: "Open Device settings" })).toBeVisible();
-    await expect(first.getByRole("button", { name: "Sign in with IdP" })).toBeHidden();
-  }
-);
+devices("Room consent survives restart without blocking Storage sign-in", async ({ first }) => {
+  await settings(first);
+  await start(first);
+  await first.reload();
+  await expect(first.getByText("Direct sync is bound to this Room.")).toBeVisible();
+  await expect(first.getByRole("button", { name: "Create a new room" })).toBeHidden();
+  await first.goto("/login");
+  await expect(first.getByRole("button", { name: "Sign in with IdP" })).toBeVisible();
+});
 
 devices(
   "a retained vault without provenance stays local and cannot bind to a Room",
@@ -601,7 +586,7 @@ devices(
           request.onsuccess = () => {
             const db = request.result;
             const tx = db.transaction("local", "readwrite");
-            tx.objectStore("local").delete("vaultKnownPristine");
+            tx.objectStore("local").delete("vaultKnownPristine:password-manager");
             tx.oncomplete = () => {
               db.close();
               resolve();

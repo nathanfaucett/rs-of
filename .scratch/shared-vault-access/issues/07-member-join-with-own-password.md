@@ -37,8 +37,9 @@ The member side of the shared vault flow in the password-manager application.
 surface (`invites`, `inviteError`, `acceptInvites`, `syncError`, `syncErrors`). The member's own
 subject comes from the signed-in session, and `acceptInvites` opens or creates that User's identity
 with the member's password, submits the public key into a pending grant, decrypts a ready grant's
-wrapped vault key, writes the local vault database and its protected key row through
-`joinSharedVault`, claims the grant, and unlocks. `openWrappedVaultKey` reads the vault context out
+wrapped vault key, records the Resource binding through `joinSharedVault`, and claims the grant.
+The pristine local database restores the owner’s SQL history, including the owner-published
+protected row and vault metadata, before unlock. `openWrappedVaultKey` reads the vault context out
 of the wrapped key itself, so a wrapped key another identity owns fails closed.
 `$lib/vault/storage/local-shared-vaults.ts` records, per local database, the shared Resource ID and
 the User identity that opens it, because a member has no creation key for the shared Resource and a
@@ -53,6 +54,4 @@ covers the durable binding, the member-side unlock, and a wrong password failing
 
 ## Qualification limits:
 
-Browser coverage is Chromium-only; the mocked-SDK suite proves the application's own behavior with
-a fabricated Storage server, so the real-backend two-actor share workflow and the read-only and
-revoked exchanges against a live server stay unqualified until a later acceptance spec runs.
+Browser coverage is Chromium-only. Ticket 08 qualifies the two-actor handshake, read-only denial, and revoked exchange against the local unified server.

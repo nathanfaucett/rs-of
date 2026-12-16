@@ -64,6 +64,7 @@ async function createVault() {
     const pwd = password;
     try {
         await vaultStateModule.createVault(pwd, vaultName.trim());
+        void application.refreshVaultSync();
         password = "";
         confirmPassword = "";
         vaultName = "";
@@ -115,6 +116,7 @@ function showCreateVault() {
 
 async function restored(identity: VaultIdentity) {
     await vaultStateModule.showVaultSelector();
+    void application.refreshVaultSync();
     notice = `Restore verified. ID: ${identity.id}. Unlock the vault and check the data before discarding the backup.`;
 }
 const title = $derived(vaultStateModule.state.status === "create-vault" ? "Create vault | Password Manager"
@@ -155,8 +157,6 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                 <div class="grid gap-3">
                     {#if application.logoutError}
                         <Button variant="secondary" size="md" type="button" disabled={signingOut} onclick={signOut}>Retry sign-out</Button>
-                    {:else if application.syncMode?.kind === "direct"}
-                        <p class="text-sm">This vault database uses direct sync. Open Device settings to sync.</p>
                     {:else if !application.isAuthenticated}
                         <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/login")}>Sign in to sync</a>
                     {:else}
