@@ -14,4 +14,12 @@ Implement the Attachment deletion contract in the parent recovery specification 
 
 ## Comments
 
-Work in progress: SQL deletion intents and File System path retirement exist in the working tree, but automatic cleanup is deliberately blocked. Entry values are stored as one JSON value, so a concurrent image removal and unrelated field edit cannot yet merge safely. A per-field representation and real two-profile SQL and File System synchronization tests are needed before enabling retirement. The File System protocol change also requires a compatibility decision and full validation.
+Resolved. Image membership moved out of the Entry row into the `attachments` row's immutable `field_id`, so removing an image writes no Entry row at all. A concurrent edit to a different field therefore survives, and no stale whole-Entry write can restore a removed image. Removal wins: a row another replica kept for an intended id is deleted, then its immutable path is retired through the File System owner, and only a retired path clears the intent.
+
+Proven by focused store tests with real browser storage: pre-commit failure leaves the record and image, retry resumes after reopen, removal wins over a kept reference, and a concurrent Entry deletion versus Attachment edit merges across real SQL sync. Also proven: an unrelated Entry edit survives another replica's image removal. The real-Node sync suite passes (6 tests) and the offline, device, and history suites pass.
+
+Qualification limits, recorded not hidden:
+
+- Two scalar fields edited concurrently inside one Entry still conflict as one row, as before this change. Only the removal-versus-edit case is guaranteed.
+- A File System marker needs metadata protocol v4. Peers on an older protocol cannot exchange markers, and a Replica holding markers must not be opened by an older binary.
+- The persisted format changed: `attachments` gained a required `field_id`, so an older local database cannot be opened by this build. The project is unreleased, so there is no migration; fresh storage is required.

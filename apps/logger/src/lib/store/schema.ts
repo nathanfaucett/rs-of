@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS attachments (
   id TEXT PRIMARY KEY,
   log_id TEXT NOT NULL,
   entry_id TEXT,
+  field_id TEXT NOT NULL,
   path TEXT NOT NULL UNIQUE,
   media_type TEXT NOT NULL,
   size_bytes INTEGER NOT NULL,
@@ -103,7 +104,7 @@ export const loggerHistoryRecords: HistoryRecord[] = [
   {
     table: "attachments",
     identity: "id",
-    stable: ["log_id", "created_at", "path"],
+    stable: ["log_id", "field_id", "created_at", "path"],
     envelope: ["entry_id", "media_type", "size_bytes", "width", "height", "caption"],
   },
   {
@@ -211,6 +212,7 @@ export function decodeAttachment(row: Row): Attachment {
       entryId && entryId.type !== "null"
         ? expectText(row, "entry_id", "attachments.entry_id")
         : null,
+    fieldId: expectText(row, "field_id", "attachments.field_id"),
     path: expectText(row, "path", "attachments.path"),
     mediaType: expectText(row, "media_type", "attachments.media_type"),
     sizeBytes: expectInteger(row, "size_bytes", "attachments.size_bytes"),
@@ -309,6 +311,7 @@ export async function validateLoggerDatabase(database: Database): Promise<void> 
     for (const attachment of attachments) {
       if (
         !/^[\w-]+$/.test(attachment.id) ||
+        !/^[\w-]+$/.test(attachment.fieldId) ||
         attachment.path !== attachmentPath(attachment.id, attachment.mediaType)
       )
         throw new Error("Invalid Logger attachment path.");

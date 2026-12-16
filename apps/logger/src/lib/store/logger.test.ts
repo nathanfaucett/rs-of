@@ -2,7 +2,7 @@ import { Database, Transaction } from "@ofsdk/sql";
 import { expect, it, vi } from "vitest";
 import { attachmentPath } from "$lib/domain/attachment";
 import { getTemplate, instantiateTemplate } from "$lib/domain/templates";
-import { openAttachmentsFileSystem } from "./attachments";
+import { openAttachmentsFileSystem, readAttachmentContent } from "./attachments";
 import { LoggerStore } from "./logger";
 import { LOGGER_SCHEMA, loggerHistoryRecords, validateLoggerDatabase } from "./schema";
 
@@ -29,6 +29,7 @@ async function fixture(store: LoggerStore) {
           id,
           logId: log.id,
           entryId: null,
+          fieldId: image.id,
           path,
           mediaType: "image/webp",
           sizeBytes: 1,
@@ -44,115 +45,128 @@ async function fixture(store: LoggerStore) {
   return { log, entry, id, path };
 }
 
-it("retains intents for edits and deletes after reopen without touching unrelated images", async () => {
-  let store = await LoggerStore.open();
+it("retains removal intents until cleanup completes, without touching unrelated images", async () => {
+  const store = await LoggerStore.open();
   try {
     const edited = await fixture(store);
     const deleted = await fixture(store);
     const removedLog = await fixture(store);
     const unrelated = await fixture(store);
     await store.updateEntry(edited.entry.id, { occurredAt, values: {}, newAttachments: [] });
-    await (await openAttachmentsFileSystem()).delete(deleted.path);
     await store.deleteEntry(deleted.entry.id);
     await store.deleteEntry(deleted.entry.id);
     await store.deleteLog(removedLog.log.id);
-    store.close();
-    store = await LoggerStore.open();
-    await validateLoggerDatabase(store.database);
     const intents = await store.listAttachmentDeletionIntents();
     for (const { id, path } of [edited, deleted, removedLog]) {
       expect(intents.filter((intent) => intent.id === id)).toEqual([{ id, path }]);
       expect(await store.getAttachment(id)).toBeUndefined();
     }
+    expect(intents.some(({ id }) => id === unrelated.id)).toBe(false);
+
+    await store.retryAttachmentDeletions();
+    expect(await store.listAttachmentDeletionIntents()).toHaveLength(0);
+    expect(await readAttachmentContent(edited.path)).toBeUndefined();
+    expect(await readAttachmentContent(deleted.path)).toBeUndefined();
+    expect(await readAttachmentContent(removedLog.path)).toBeUndefined();
     expect((await store.getEntry(edited.entry.id))?.values).toEqual({});
     expect(await store.getEntry(deleted.entry.id)).toBeUndefined();
     expect(await store.getLog(removedLog.log.id)).toBeUndefined();
-    expect(intents.some(({ id }) => id === unrelated.id)).toBe(false);
     expect(await store.readAttachment(unrelated.id)).toBeDefined();
+    await validateLoggerDatabase(store.database);
   } finally {
     store.close();
   }
 });
 
-it("blocks retirement after reopen and retains image bytes and intent", async () => {
+it("completes pending cleanup after reopen", async () => {
   let store = await LoggerStore.open();
   try {
     const removed = await fixture(store);
     await store.deleteEntry(removed.entry.id);
-    store.close();
-    store = await LoggerStore.open();
-    await expect(store.retryAttachmentDeletions()).rejects.toThrow("Image cleanup is pending");
     expect(await store.listAttachmentDeletionIntents()).toContainEqual({
       id: removed.id,
       path: removed.path,
     });
-    expect(await (await openAttachmentsFileSystem()).read(removed.path)).toEqual(
-      new Uint8Array([42])
-    );
+    store.close();
+    // Reopening resumes the image half of the committed removal.
+    store = await LoggerStore.open();
+    expect(await store.listAttachmentDeletionIntents()).toHaveLength(0);
+    expect(await readAttachmentContent(removed.path)).toBeUndefined();
+    expect(await store.getAttachment(removed.id)).toBeUndefined();
   } finally {
     store.close();
   }
 });
 
-it("does not retire an attachment that remains live", async () => {
+it("removal wins over a reference another replica kept", async () => {
   const store = await LoggerStore.open();
   try {
-    const live = await fixture(store);
+    const { entry, id, path } = await fixture(store);
     const client = store.database.client();
     try {
+      // A replica that did not see the removal edits the same Attachment.
+      await client.executeRaw("UPDATE attachments SET caption = ? WHERE id = ?", [
+        { type: "text", value: "offline edit" },
+        { type: "text", value: id },
+      ]);
       await client.executeRaw("INSERT INTO attachment_deletion_intents (id, path) VALUES (?, ?)", [
-        { type: "text", value: live.id },
-        { type: "text", value: live.path },
+        { type: "text", value: id },
+        { type: "text", value: path },
       ]);
     } finally {
       client.close();
     }
-    await expect(store.retryAttachmentDeletions()).rejects.toThrow("Image cleanup is pending");
-    expect(await store.readAttachment(live.id)).toBeDefined();
+    await store.retryAttachmentDeletions();
+    expect(await store.getAttachment(id)).toBeUndefined();
+    expect(await store.listAttachmentDeletionIntents()).toHaveLength(0);
+    expect(await readAttachmentContent(path)).toBeUndefined();
+    expect((await store.getEntry(entry.id))?.values).toEqual({});
   } finally {
     store.close();
   }
 });
 
-it("keeps retirement blocked across concurrent deletion and edit through SQL sync", async () => {
+/** Exchange the two Databases both ways through the real direct-replica seam. */
+async function exchange(store: LoggerStore, remote: Database, scope: string): Promise<void> {
+  const abort = new AbortController();
+  const pipes = [new TransformStream<Uint8Array>(), new TransformStream<Uint8Array>()] as const;
+  await Promise.all(
+    [store.database, remote].map(async (db, index) => {
+      const writer = (index ? pipes[1] : pipes[0]).writable.getWriter();
+      const reader = (index ? pipes[0] : pipes[1]).readable.getReader();
+      await db.syncDirectReplica(
+        {
+          role: index ? "responder" : "initiator",
+          closed: abort.signal,
+          close: () => abort.abort(),
+          canApply: () => !abort.signal.aborted,
+          async send(frame) {
+            void writer.write(frame.slice()).catch(() => abort.abort());
+          },
+          async receive() {
+            const { value } = await reader.read();
+            if (!value) throw new Error("Sync closed.");
+            return value;
+          },
+        },
+        {
+          scope,
+          peerKey: index ? "local" : "remote",
+          records: loggerHistoryRecords,
+          validate: validateLoggerDatabase,
+        }
+      );
+    })
+  );
+}
+
+it("completes cleanup across a concurrent Entry deletion and edit through SQL sync", async () => {
   const store = await LoggerStore.open();
   const remote = await Database.open(`logger-conflict-${crypto.randomUUID()}`);
   try {
     await remote.withSchemaTransaction(LOGGER_SCHEMA, async () => {});
     const removed = await fixture(store);
-    async function sync() {
-      const abort = new AbortController();
-      const pipes = [new TransformStream<Uint8Array>(), new TransformStream<Uint8Array>()] as const;
-      await Promise.all(
-        [store.database, remote].map(async (db, index) => {
-          const writer = (index ? pipes[1] : pipes[0]).writable.getWriter();
-          const reader = (index ? pipes[0] : pipes[1]).readable.getReader();
-          await db.syncDirectReplica(
-            {
-              role: index ? "responder" : "initiator",
-              closed: abort.signal,
-              close: () => abort.abort(),
-              canApply: () => !abort.signal.aborted,
-              async send(frame) {
-                void writer.write(frame.slice()).catch(() => abort.abort());
-              },
-              async receive() {
-                const { value } = await reader.read();
-                if (!value) throw new Error("Sync closed.");
-                return value;
-              },
-            },
-            {
-              scope: "logger-conflict-test",
-              peerKey: index ? "local" : "remote",
-              records: loggerHistoryRecords,
-              validate: validateLoggerDatabase,
-            }
-          );
-        })
-      );
-    }
-    await sync();
+    await exchange(store, remote, "logger-delete-edit");
     await store.deleteEntry(removed.entry.id);
     const other = remote.client();
     try {
@@ -163,13 +177,9 @@ it("keeps retirement blocked across concurrent deletion and edit through SQL syn
     } finally {
       other.close();
     }
-    await sync();
+    await exchange(store, remote, "logger-delete-edit");
     expect(await store.getEntry(removed.entry.id)).toBeUndefined();
     expect(await store.getAttachment(removed.id)).toBeUndefined();
-    expect(await store.listAttachmentDeletionIntents()).toContainEqual({
-      id: removed.id,
-      path: removed.path,
-    });
     const merged = remote.client();
     try {
       expect(
@@ -192,10 +202,95 @@ it("keeps retirement blocked across concurrent deletion and edit through SQL syn
     } finally {
       merged.close();
     }
-    await expect(store.retryAttachmentDeletions()).rejects.toThrow("Image cleanup is pending");
-    expect(await (await openAttachmentsFileSystem()).read(removed.path)).toEqual(
-      new Uint8Array([42])
-    );
+    await store.retryAttachmentDeletions();
+    expect(await store.listAttachmentDeletionIntents()).toHaveLength(0);
+    expect(await readAttachmentContent(removed.path)).toBeUndefined();
+  } finally {
+    remote.close();
+    store.close();
+  }
+}, 30000);
+
+it("keeps an unrelated Entry edit when another replica removes an image", async () => {
+  const store = await LoggerStore.open();
+  const remote = await Database.open(`logger-merge-${crypto.randomUUID()}`);
+  try {
+    await remote.withSchemaTransaction(LOGGER_SCHEMA, async () => {});
+    const { log } = await fixture(store);
+    const fields = await store.getFields(log.id);
+    const text = fields.find((field) => field.kind === "multilineText");
+    const image = fields.find((field) => field.kind === "image");
+    if (!text || !image) throw new Error("The Diary template needs a text and an image field.");
+    const firstText = { kind: "multilineText" as const, text: "first replica" };
+    const id = crypto.randomUUID();
+    const path = attachmentPath(id, "image/webp");
+    const entry = await store.createEntry(log.id, {
+      occurredAt,
+      values: { [text.id]: firstText, [image.id]: { kind: "image", attachmentIds: [id] } },
+      newAttachments: [
+        {
+          attachment: {
+            id,
+            logId: log.id,
+            entryId: null,
+            fieldId: image.id,
+            path,
+            mediaType: "image/webp",
+            sizeBytes: 1,
+            width: null,
+            height: null,
+            caption: null,
+            createdAt: occurredAt,
+          },
+          bytes: new Uint8Array([42]),
+        },
+      ],
+    });
+    await exchange(store, remote, "logger-remove-image");
+
+    // One replica removes only the image, so it writes no Entry row at all.
+    await store.updateEntry(entry.id, {
+      occurredAt,
+      values: { [text.id]: firstText, [image.id]: { kind: "image", attachmentIds: [] } },
+      newAttachments: [],
+    });
+    // The other replica edits the unrelated text field of the same Entry.
+    const other = remote.client();
+    try {
+      await other.executeRaw("UPDATE entries SET values = ? WHERE id = ?", [
+        {
+          type: "text",
+          value: JSON.stringify({ [text.id]: { kind: "multilineText", text: "offline edit" } }),
+        },
+        { type: "text", value: entry.id },
+      ]);
+    } finally {
+      other.close();
+    }
+    await exchange(store, remote, "logger-remove-image");
+
+    const merged = await store.getEntry(entry.id);
+    expect(merged).toBeDefined();
+    if (!merged) throw new Error("The Entry disappeared.");
+    expect(merged.values[text.id]).toEqual({ kind: "multilineText", text: "offline edit" });
+    for (const value of Object.values(merged.values)) {
+      if (value.kind === "image") expect(value.attachmentIds).not.toContain(id);
+    }
+    expect(await store.getAttachment(id)).toBeUndefined();
+    expect(await store.listAttachmentDeletionIntents()).toContainEqual({ id, path });
+    // The other replica reaches the same merged state.
+    const mirrored = remote.client();
+    try {
+      expect(
+        await mirrored.execute("SELECT * FROM attachments WHERE id = ?", (row) => row, [
+          { type: "text", value: id },
+        ])
+      ).toHaveLength(0);
+    } finally {
+      mirrored.close();
+    }
+    await store.retryAttachmentDeletions();
+    expect(await readAttachmentContent(path)).toBeUndefined();
   } finally {
     remote.close();
     store.close();

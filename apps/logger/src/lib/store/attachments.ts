@@ -84,9 +84,10 @@ export interface NewAttachment {
   bytes: Uint8Array;
 }
 
-/** Prepare (but do not persist) an attachment for an Entry draft. */
+/** Prepare (but do not persist) an attachment for one image field of an Entry draft. */
 export async function prepareAttachment(
   logId: string,
+  fieldId: string,
   entryId: string | null,
   file: File,
   caption: string,
@@ -98,6 +99,7 @@ export async function prepareAttachment(
     id,
     logId,
     entryId,
+    fieldId,
     path: attachmentPath(id, image.mediaType),
     mediaType: image.mediaType,
     sizeBytes: image.sizeBytes,
@@ -126,12 +128,13 @@ export async function readAttachmentContent(path: string): Promise<Uint8Array | 
   }
 }
 
-export async function deleteAttachmentContent(path: string): Promise<void> {
-  try {
-    await (await openAttachmentsFileSystem()).delete(path);
-  } catch {
-    // Already gone; deletion is idempotent.
-  }
+/**
+ * Permanently retire an immutable path. Unlike `delete`, this keeps durable
+ * evidence when the bytes never arrived, so a late Delivery cannot restore the
+ * content of a removed Attachment. Failures propagate.
+ */
+export async function retireAttachmentPath(path: string): Promise<void> {
+  await (await openAttachmentsFileSystem()).retireFile(path);
 }
 
 export async function hasAttachmentContent(path: string): Promise<boolean> {

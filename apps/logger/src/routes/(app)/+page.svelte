@@ -119,6 +119,15 @@ async function confirmDelete() {
 
   {#if loggerState.error}
     <Alert tone="danger">{loggerState.error} Reload Logger to try again.</Alert>
+  {:else if loggerState.pendingImageCleanup > 0}
+    <Alert tone="warning">
+      Removing image content for {loggerState.pendingImageCleanup} removed
+      {loggerState.pendingImageCleanup === 1 ? "image" : "images"}. This finishes on its own. Reload
+      Logger if it does not.
+      <button type="button" class="underline" onclick={() => void loggerState.retryImageCleanup()}>
+        Try again
+      </button>
+    </Alert>
   {:else if !loggerState.ready}
     <p class="py-16 text-center text-sm text-muted-foreground" role="status">Loading your logs…</p>
   {:else if loggerState.logs.length === 0}

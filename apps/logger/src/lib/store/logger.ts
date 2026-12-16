@@ -21,7 +21,12 @@ import { type Field, validateFieldDefinition } from "$lib/domain/fields";
 import { newId } from "$lib/domain/ids";
 import { type Log, validateLog } from "$lib/domain/log";
 
-import { type NewAttachment, readAttachmentContent, writeAttachmentContent } from "./attachments";
+import {
+  type NewAttachment,
+  readAttachmentContent,
+  retireAttachmentPath,
+  writeAttachmentContent,
+} from "./attachments";
 import {
   type AttachmentDeletionIntent,
   decodeAttachment,
@@ -37,6 +42,31 @@ import {
 const text = (value: string): SqlValue => ({ type: "text", value });
 const int = (value: number): SqlValue => ({ type: "integer", value: String(value) });
 const nil = (): SqlValue => ({ type: "null" });
+
+/**
+ * Image membership lives in `attachments` rows, never in the Entry row. Only
+ * scalar values are stored on the Entry, so removing an image cannot rewrite
+ * the Entry that a Concurrent edit also changed.
+ */
+function scalarValues(values: EntryValues): EntryValues {
+  const scalars: EntryValues = {};
+  for (const [fieldId, value] of Object.entries(values)) {
+    if (value.kind !== "image") scalars[fieldId] = value;
+  }
+  return scalars;
+}
+
+/** Restore each image field's value from the Entry's live Attachment rows. */
+function withImageValues(
+  scalars: EntryValues,
+  idsByField: Map<string, string[]> | undefined
+): EntryValues {
+  const values: EntryValues = { ...scalars };
+  for (const [fieldId, attachmentIds] of idsByField ?? []) {
+    values[fieldId] = { kind: "image", attachmentIds };
+  }
+  return values;
+}
 
 /** An Entry being created or edited, before persistence. */
 export interface EntryDraft {
@@ -92,7 +122,10 @@ export class LoggerStore {
     const database = await Database.open(LOGGER_DATABASE_NAME);
     try {
       await database.withSchemaTransaction(LOGGER_SCHEMA, async () => {});
-      return new LoggerStore(database, database.client());
+      const store = new LoggerStore(database, database.client());
+      // Resume the image half of removals committed before the last stop.
+      await store.retryAttachmentDeletions().catch(() => {});
+      return store;
     } catch (error) {
       database.close();
       throw error;
@@ -339,19 +372,58 @@ export class LoggerStore {
 
   // --- Entries ---------------------------------------------------------------
 
+  /**
+   * Entries with their values assembled. Image membership is a row in
+   * `attachments`, never a value inside the Entry row, so removing an image
+   * never rewrites the Entry and a Concurrent edit cannot relive it.
+   */
   async listEntries(logId: string): Promise<Entry[]> {
-    return this.client.execute(
+    const rows = await this.client.execute(
       "SELECT * FROM entries WHERE log_id = ? ORDER BY occurred_at DESC, created_at DESC, id DESC",
       decodeEntry,
       [text(logId)]
     );
+    return this.assembleEntries(rows);
   }
 
   async getEntry(entryId: string): Promise<Entry | undefined> {
     const rows = await this.client.execute("SELECT * FROM entries WHERE id = ?", decodeEntry, [
       text(entryId),
     ]);
-    return rows[0];
+    const [entry] = await this.assembleEntries(rows);
+    return entry;
+  }
+
+  /** Fill in each Entry's image values from its live Attachment rows. */
+  private async assembleEntries(rows: Entry[]): Promise<Entry[]> {
+    if (rows.length === 0) return rows;
+    const live = await this.liveAttachmentIds();
+    return rows.map((entry) => ({
+      ...entry,
+      values: withImageValues(entry.values, live.get(entry.id)),
+    }));
+  }
+
+  /** Live Attachment ids per Entry id and image field id. */
+  private async liveAttachmentIds(): Promise<Map<string, Map<string, string[]>>> {
+    const rows = await this.client.execute(
+      `SELECT entry_id, field_id, id FROM attachments
+       WHERE entry_id IS NOT NULL
+         AND id NOT IN (SELECT id FROM attachment_deletion_intents)
+       ORDER BY created_at ASC, id ASC`,
+      (row) => row
+    );
+    const byEntry = new Map<string, Map<string, string[]>>();
+    for (const row of rows) {
+      const entryId = row["entry_id"];
+      const fieldId = row["field_id"];
+      const id = row["id"];
+      if (entryId?.type !== "text" || fieldId?.type !== "text" || id?.type !== "text") continue;
+      const fields = byEntry.get(entryId.value) ?? new Map<string, string[]>();
+      byEntry.set(entryId.value, fields);
+      fields.set(fieldId.value, [...(fields.get(fieldId.value) ?? []), id.value]);
+    }
+    return byEntry;
   }
 
   async listAttachmentsForEntry(entryId: string): Promise<Attachment[]> {
@@ -370,13 +442,60 @@ export class LoggerStore {
     );
   }
 
-  /** Retirement is blocked until late SQL references can be resolved safely. */
+  /** Number of removal intents whose image content is not yet retired. */
+  async pendingAttachmentDeletions(): Promise<number> {
+    const rows = await this.client.execute(
+      "SELECT id FROM attachment_deletion_intents",
+      (row) => row["id"]
+    );
+    return rows.length;
+  }
+
+  /**
+   * Complete the image half of a committed removal. Removal wins: a row that a
+   * Concurrent replica kept for an intended id is removed, then the immutable
+   * path is retired, and only a retired path clears its intent. A failure keeps
+   * the intent and is reported, so retry is possible and never silent.
+   */
   async retryAttachmentDeletions(): Promise<void> {
-    if ((await this.listAttachmentDeletionIntents()).length > 0) {
-      throw new Error(
-        "Image cleanup is pending: safe reconciliation with offline Devices is not supported."
-      );
+    const intents = await this.listAttachmentDeletionIntents();
+    if (intents.length === 0) return;
+    const failures: string[] = [];
+    for (const intent of intents) {
+      try {
+        await this.retireAttachment(intent);
+      } catch (cause) {
+        failures.push(intent.path, cause instanceof Error ? cause.message : String(cause));
+      }
     }
+    if (failures.length > 0)
+      throw new Error(
+        `Image cleanup is incomplete: ${failures.join(" ")} Reload Logger to try again.`
+      );
+  }
+
+  private async retireAttachment(intent: AttachmentDeletionIntent): Promise<void> {
+    const tx = await this.client.transaction();
+    try {
+      const kept = await tx.execute("SELECT id FROM attachments WHERE id = ?", (row) => row["id"], [
+        text(intent.id),
+      ]);
+      if (kept.length > 0) {
+        // A Concurrent replica re-published the reference; removal still wins.
+        await tx.executeRaw("DELETE FROM attachments WHERE id = ?", [text(intent.id)]);
+      }
+      await tx.executeRaw("DELETE FROM attachment_deletion_intents WHERE id = ?", [
+        text(intent.id),
+      ]);
+      await tx.commit();
+    } catch (error) {
+      await tx.rollback().catch(() => {});
+      throw error;
+    } finally {
+      tx.close();
+    }
+    // The intent is gone, so no live reference can exist for this immutable path.
+    await retireAttachmentPath(intent.path);
   }
 
   async getAttachment(attachmentId: string): Promise<Attachment | undefined> {
@@ -436,10 +555,16 @@ export class LoggerStore {
     }
     const attachmentCounts: Record<string, number> = {};
     const referencedIds = new Set<string>();
+    const fieldOfAttachment = new Map<string, string>();
     for (const [fieldId, value] of Object.entries(draft.values)) {
-      if (value.kind === "image") {
-        attachmentCounts[fieldId] = value.attachmentIds.length;
-        for (const id of value.attachmentIds) referencedIds.add(id);
+      if (value.kind !== "image") continue;
+      attachmentCounts[fieldId] = value.attachmentIds.length;
+      for (const id of value.attachmentIds) {
+        referencedIds.add(id);
+        const previous = fieldOfAttachment.get(id);
+        if (previous && previous !== fieldId)
+          throw new Error("An image belongs to one image field only.");
+        fieldOfAttachment.set(id, fieldId);
       }
     }
     const issues = validateEntry(fields, draft.values, attachmentCounts, existing?.values);
@@ -464,6 +589,8 @@ export class LoggerStore {
       if (!/^[\w-]+$/.test(id) || path !== attachmentPath(id, mediaType)) {
         throw new Error("Invalid Logger attachment path.");
       }
+      if (item.attachment.fieldId !== fieldOfAttachment.get(id))
+        throw new Error(`Attachment "${id}" does not belong to the image field that lists it.`);
       if (!referencedIds.has(item.attachment.id)) {
         throw new Error(`Attachment "${item.attachment.id}" is not referenced by any image field.`);
       }
@@ -503,33 +630,41 @@ export class LoggerStore {
         await insertAttachment(tx, { ...attachment, entryId: entry.id });
         await writeAttachmentContent(attachment, bytes);
       }
-      if (existing) {
-        await tx.executeRaw(
-          "UPDATE entries SET occurred_at = ?, values = ?, updated_at = ? WHERE id = ?",
-          [
-            text(entry.occurredAt),
-            text(JSON.stringify(entry.values)),
-            text(entry.updatedAt),
-            text(entry.id),
-          ]
-        );
-        for (const attachment of existingAttachments) {
-          if (referencedIds.has(attachment.id)) continue;
-          await retainAttachmentDeletion(tx, attachment);
-          await tx.executeRaw("DELETE FROM attachments WHERE id = ?", [text(attachment.id)]);
-        }
-      } else {
+      // Removing an image writes no Entry row: its reference is the Attachment
+      // row. A Concurrent edit to a different field therefore survives, and the
+      // removed image cannot come back through a stale whole-Entry write.
+      const nextScalars = scalarValues(draft.values);
+      const entryChanged =
+        existing === null ||
+        existing.occurredAt !== draft.occurredAt ||
+        JSON.stringify(scalarValues(existing.values)) !== JSON.stringify(nextScalars);
+      if (!existing) {
         await tx.executeRaw(
           "INSERT INTO entries (id, log_id, occurred_at, values, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
           [
             text(entry.id),
             text(entry.logId),
             text(entry.occurredAt),
-            text(JSON.stringify(entry.values)),
+            text(JSON.stringify(nextScalars)),
             text(entry.createdAt),
             text(entry.updatedAt),
           ]
         );
+      } else if (entryChanged) {
+        await tx.executeRaw(
+          "UPDATE entries SET occurred_at = ?, values = ?, updated_at = ? WHERE id = ?",
+          [
+            text(entry.occurredAt),
+            text(JSON.stringify(nextScalars)),
+            text(entry.updatedAt),
+            text(entry.id),
+          ]
+        );
+      }
+      for (const attachment of existingAttachments) {
+        if (referencedIds.has(attachment.id)) continue;
+        await retainAttachmentDeletion(tx, attachment);
+        await tx.executeRaw("DELETE FROM attachments WHERE id = ?", [text(attachment.id)]);
       }
     } catch (error) {
       await tx.rollback().catch(() => {});
@@ -648,7 +783,7 @@ export class LoggerStore {
   /** One read model for the history view: Log, fields, and all its records. */
   async readHistory(logId: string): Promise<LogHistory> {
     const log = await this.requireLog(logId);
-    const [fields, entries, summaries, attachments] = await Promise.all([
+    const [fields, entries, summaries, attachments, intents] = await Promise.all([
       this.getFields(logId),
       this.listEntries(logId),
       this.listSummaries(logId),
@@ -657,8 +792,17 @@ export class LoggerStore {
         decodeAttachment,
         [text(logId)]
       ),
+      this.listAttachmentDeletionIntents(),
     ]);
-    return { log, fields, entries, summaries, attachments };
+    const removed = new Set(intents.map(({ id }) => id));
+    return {
+      log,
+      fields,
+      entries,
+      summaries,
+      // A removed Attachment is never live, even while its row waits to be merged.
+      attachments: attachments.filter(({ id }) => !removed.has(id)),
+    };
   }
 }
 
@@ -722,11 +866,12 @@ async function insertAttachment(
   attachment: Attachment
 ): Promise<void> {
   await tx.executeRaw(
-    "INSERT INTO attachments (id, log_id, entry_id, path, media_type, size_bytes, width, height, caption, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO attachments (id, log_id, entry_id, field_id, path, media_type, size_bytes, width, height, caption, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
       text(attachment.id),
       text(attachment.logId),
       attachment.entryId ? text(attachment.entryId) : nil(),
+      text(attachment.fieldId),
       text(attachment.path),
       text(attachment.mediaType),
       int(attachment.sizeBytes),

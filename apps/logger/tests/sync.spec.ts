@@ -261,8 +261,13 @@ async function addEntry(page: Page, occurredAt: string, marker: string) {
   await expect(page.getByText(marker, { exact: true })).toBeVisible();
 }
 
-async function editEntryText(page: Page, marker: string) {
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
+async function editEntryText(page: Page, marker: string, from?: string) {
+  // A record opens its details dialog first; Edit lives inside it.
+  await page
+    .getByRole("button", { name: new RegExp(from ?? marker) })
+    .first()
+    .click();
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
   await page.getByLabel("Entry", { exact: true }).fill(marker);
   await page.getByRole("button", { name: "Save Changes" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -270,15 +275,21 @@ async function editEntryText(page: Page, marker: string) {
   await expect(page.getByText(marker, { exact: true })).toBeVisible();
 }
 
-async function warmEntryRoutes(page: Page) {
+async function warmEntryRoutes(page: Page, text: string) {
   // Dev-mode SvelteKit lazy-loads route chunks from the dev server, which an
   // offline context cannot reach. Pre-visit the edit and new-entry routes so
   // offline client-side navigation stays in memory (same trick as the
   // password-manager sync suite's warmLoginEditor).
-  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await page
+    .getByRole("button", { name: new RegExp(text) })
+    .first()
+    .click();
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
   await expect(page.getByLabel("Entry", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByRole("button", { name: "Add Entry" }).click();
   await expect(page.getByLabel("Date & Time")).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -420,66 +431,6 @@ test.beforeAll(async ({ browser }) => {
   }
 });
 
-test("a Room claim closes another tab's in-flight Storage exchange", async ({ page }) => {
-  await createDiaryLogAndEntry(page, `before-room-${randomUUID()}`);
-  await signInFromLogger(page, adminName, adminPassword);
-  await page.getByRole("button", { name: "Save signaling URL" }).click();
-  await expect(page.getByText("Signaling URL saved")).toBeVisible();
-  // Leave a selected Room unbound so the final click only claims it, without saving settings first.
-  await page.evaluate(() => {
-    const put = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function (value, key) {
-      const request = put.call(this, value, key);
-      if (key === "loggerSyncMode") {
-        IDBObjectStore.prototype.put = put;
-        this.transaction.abort();
-      }
-      return request;
-    };
-  });
-  await page.getByRole("button", { name: "Create a new room" }).click();
-  const allow = page.getByRole("button", { name: "Allow direct sync" });
-  await expect(allow).toBeEnabled();
-
-  const other = await page.context().newPage();
-  try {
-    const sessions: { received: boolean; closed: boolean }[] = [];
-    await other.routeWebSocket(/\/storage\/sync\/ws/, (client) => {
-      const exchange = { received: false, closed: false };
-      sessions.push(exchange);
-      const server = client.connectToServer();
-      // Leave a real Storage response pending so the connection cannot finish by itself.
-      server.onMessage(() => {
-        exchange.received = true;
-      });
-      client.onClose(() => {
-        exchange.closed = true;
-        server.close();
-      });
-    });
-    await other.goto(new URL("/settings", loggerOrigin).href);
-    await expect(other.getByRole("button", { name: "Sign Out", exact: true })).toBeVisible();
-    await expect
-      .poll(() => sessions.some(({ received, closed }) => received && !closed), {
-        timeout: 60_000,
-      })
-      .toBe(true);
-    await allow.click();
-    await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible();
-    await expect(other.getByText("Direct sync is bound to this Room.")).toBeVisible();
-    await expect.poll(() => sessions.every(({ closed }) => closed)).toBe(true);
-    const count = sessions.length;
-    await other.bringToFront();
-    await other.evaluate(() => window.dispatchEvent(new Event("online")));
-    await expect(
-      other.getByRole("status", { name: "Cloud backup: Local only" }).first()
-    ).toBeVisible();
-    expect(sessions).toHaveLength(count);
-  } finally {
-    await other.close();
-  }
-});
-
 test("Logger synchronizes, restores, and merges log history with a real Node", async ({
   browser,
   page,
@@ -540,18 +491,20 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
 
     await expect.poll(() => storageIdentity.subjectToken, { timeout: 30_000 }).toBeTruthy();
     const client = storageClient(page.context(), storageIdentity);
+    // Earlier tests in this serial suite also write to the shared Storage
+    // Resource, so this wait is marker-based rather than an exact row count.
     const firstUpload = await waitForRemote(
       client,
       (snapshot) =>
-        snapshot.logs.length === 1 &&
-        snapshot.entries.length === 1 &&
+        snapshot.logs.length >= 1 &&
         entryTexts(snapshot).some((values) => values.includes(markers[0])),
       "Storage did not expose the uploaded Logger database"
     );
-    await expect(page.getByText("Cloud backup: Backed up", { exact: true }).first()).toBeVisible({
+    await expect(page.getByText("Cloud backup: Synced", { exact: true }).first()).toBeVisible({
       timeout: 30_000,
     });
-    expect(text(firstUpload.logs[0] ?? {}, "name")).toBe("Diary");
+    const uploadedLog = firstUpload.logs.find((log) => text(log, "name") === "Diary");
+    expect(uploadedLog, "Storage did not expose the uploaded Log").toBeDefined();
 
     const firstPersistence = await persistenceFiles(dataRoot);
     expect(firstPersistence.length).toBeGreaterThan(0);
@@ -560,7 +513,7 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     // firstUpload read above already asserted the marker in remote rows.
 
     await openDiaryLog(page);
-    await editEntryText(page, markers[1]);
+    await editEntryText(page, markers[1], markers[0]);
     let onlineEdit: RemoteSnapshot;
     try {
       onlineEdit = await waitForRemote(
@@ -582,7 +535,7 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     await page.goto(`${loggerOrigin}/settings`);
     await page.waitForLoadState("networkidle");
     try {
-      await expect(page.getByText("Cloud backup: Backed up", { exact: true }).first()).toBeVisible({
+      await expect(page.getByText("Cloud backup: Synced", { exact: true }).first()).toBeVisible({
         timeout: 60_000,
       });
     } catch (cause) {
@@ -607,7 +560,7 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     const beforeSignedOutEdit = await readRemote(client);
     if (!beforeSignedOutEdit) throw new Error("The signed-out Resource disappeared");
     await openDiaryLog(page);
-    await editEntryText(page, markers[2]);
+    await editEntryText(page, markers[2], markers[1]);
     await page.waitForTimeout(1500);
     const afterSignedOutEdit = await readRemote(client);
     if (!afterSignedOutEdit) throw new Error("The signed-out Resource disappeared");
@@ -641,7 +594,7 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     );
     await openDiaryLog(profileA.page);
     await expect(profileA.page.getByText(markers[2], { exact: true })).toBeVisible();
-    await warmEntryRoutes(profileA.page);
+    await warmEntryRoutes(profileA.page, markers[2]);
 
     const profileB = await createSignedInProfile(
       browser,
@@ -652,12 +605,12 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     );
     await openDiaryLog(profileB.page);
     await expect(profileB.page.getByText(markers[2], { exact: true })).toBeVisible();
-    await warmEntryRoutes(profileB.page);
+    await warmEntryRoutes(profileB.page, markers[2]);
 
     const branchBase = await readRemote(client);
     if (!branchBase) throw new Error("The synchronized Resource disappeared before offline edits");
     await profileA.context.setOffline(true);
-    await editEntryText(profileA.page, markers[3]);
+    await editEntryText(profileA.page, markers[3], markers[2]);
     await profileB.context.setOffline(true);
     await addEntry(profileB.page, "2026-06-16T08:00", markers[4]);
 
@@ -782,11 +735,21 @@ test("Logger restores a photo after the source browser closes and merges offline
     await expect(page.getByRole("dialog")).toHaveCount(0);
     const sourceImage = page.getByRole("img", { name: "Attachment", exact: true });
     await expect(sourceImage).toBeVisible();
-    const digest = (image: typeof sourceImage) =>
-      image.evaluate(async (img: HTMLImageElement) => {
-        const bytes = await (await fetch(img.src)).arrayBuffer();
-        return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
-      });
+    // Re-rendering an Attachment replaces its object URL, so a read that lands
+    // between the revoke and the replacement fails once. Retry on a fresh node.
+    const digest = async (image: typeof sourceImage) => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await image.evaluate(async (img: HTMLImageElement) => {
+            const bytes = await (await fetch(img.src)).arrayBuffer();
+            return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+          });
+        } catch (cause) {
+          if (attempt === 2) throw cause;
+        }
+      }
+      throw new Error("Could not read the rendered image bytes.");
+    };
     const sourceDigest = await digest(sourceImage);
     const summary = "Meal history before sign-in";
     await addSyncSummary(page, summary, "2026-06-15T12:30");
@@ -1194,10 +1157,17 @@ test("Logger synchronizes number units and choice history with independent offli
     await expect(target.getByRole("heading", { name: "Sync fields", exact: true })).toBeVisible();
   }
 
-  async function warmFieldsRoutes(target: Page) {
-    await target.getByRole("button", { name: "Edit", exact: true }).first().click();
+  async function warmFieldsRoutes(target: Page, marker: string) {
+    // A record opens its details dialog first; Edit lives inside it.
+    await target
+      .getByRole("button", { name: new RegExp(marker) })
+      .first()
+      .click();
+    await target.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
     await expect(target.getByLabel("Marker", { exact: true }).first()).toBeVisible();
     await target.getByRole("button", { name: "Cancel", exact: true }).click();
+    await target.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+    await expect(target.getByRole("dialog")).toHaveCount(0);
     await target.getByRole("button", { name: "Add Entry" }).click();
     await expect(target.getByLabel("Marker", { exact: true }).first()).toBeVisible();
     await target.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -1208,10 +1178,8 @@ test("Logger synchronizes number units and choice history with independent offli
     return target
       .locator("section")
       .filter({ has: target.getByText(marker, { exact: true }) })
-      .locator("div")
-      .filter({ hasText: marker })
-      .filter({ has: target.getByRole("button", { name: "Edit", exact: true }) })
-      .last();
+      .getByRole("button", { name: new RegExp(marker) })
+      .first();
   }
 
   try {
@@ -1253,7 +1221,7 @@ test("Logger synchronizes number units and choice history with independent offli
       "Storage did not expose the configured number and choice Entries"
     );
     expect(uploaded.fields.some((field) => text(field, "label") === "Mood")).toBe(true);
-    await expect(page.getByText("Cloud backup: Backed up", { exact: true }).first()).toBeVisible({
+    await expect(page.getByText("Cloud backup: Synced", { exact: true }).first()).toBeVisible({
       timeout: 120_000,
     });
 
@@ -1275,13 +1243,14 @@ test("Logger synchronizes number units and choice history with independent offli
     await openSyncFieldsLog(page);
     await expect(page.getByText(markers.first, { exact: true })).toBeVisible();
     await expect(page.getByText(markers.second, { exact: true })).toBeVisible();
-    await warmFieldsRoutes(page);
-    await warmFieldsRoutes(restored.page);
+    await warmFieldsRoutes(page, markers.first);
+    await warmFieldsRoutes(restored.page, markers.second);
     await sourceContext.setOffline(true);
     await restored.context.setOffline(true);
 
     const sourceCard = entryCard(page, markers.first);
-    await sourceCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await sourceCard.click();
+    await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
     await page.getByLabel("Marker", { exact: true }).fill(markers.firstEdited);
     await page.getByLabel("Count", { exact: true }).fill("3");
     await page
@@ -1293,7 +1262,8 @@ test("Logger synchronizes number units and choice history with independent offli
     await expect(page.getByText("2.50 km", { exact: true })).toBeVisible();
 
     const restoredCard = entryCard(restored.page, markers.second);
-    await restoredCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await restoredCard.click();
+    await restored.page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
     await restored.page.getByLabel("Marker", { exact: true }).fill(markers.secondEdited);
     await restored.page.getByLabel("Distance", { exact: true }).fill("1.25");
     await restored.page.getByRole("checkbox", { name: "Walk", exact: true }).check();
@@ -1337,5 +1307,65 @@ test("Logger synchronizes number units and choice history with independent offli
     expect(selectionRequests).toEqual([]);
   } finally {
     await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});
+
+test("a Room claim closes another tab's in-flight Storage exchange", async ({ page }) => {
+  await createDiaryLogAndEntry(page, `before-room-${randomUUID()}`);
+  await signInFromLogger(page, adminName, adminPassword);
+  await page.getByRole("button", { name: "Save signaling URL" }).click();
+  await expect(page.getByText("Signaling URL saved")).toBeVisible();
+  // Leave a selected Room unbound so the final click only claims it, without saving settings first.
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      const request = put.call(this, value, key);
+      if (key === "loggerSyncMode") {
+        IDBObjectStore.prototype.put = put;
+        this.transaction.abort();
+      }
+      return request;
+    };
+  });
+  await page.getByRole("button", { name: "Create a new room" }).click();
+  const allow = page.getByRole("button", { name: "Allow direct sync" });
+  await expect(allow).toBeEnabled();
+
+  const other = await page.context().newPage();
+  try {
+    const sessions: { received: boolean; closed: boolean }[] = [];
+    await other.routeWebSocket(/\/storage\/sync\/ws/, (client) => {
+      const exchange = { received: false, closed: false };
+      sessions.push(exchange);
+      const server = client.connectToServer();
+      // Leave a real Storage response pending so the connection cannot finish by itself.
+      server.onMessage(() => {
+        exchange.received = true;
+      });
+      client.onClose(() => {
+        exchange.closed = true;
+        server.close();
+      });
+    });
+    await other.goto(new URL("/settings", loggerOrigin).href);
+    await expect(other.getByRole("button", { name: "Sign Out", exact: true })).toBeVisible();
+    await expect
+      .poll(() => sessions.some(({ received, closed }) => received && !closed), {
+        timeout: 60_000,
+      })
+      .toBe(true);
+    await allow.click();
+    await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible();
+    await expect(other.getByText("Direct sync is bound to this Room.")).toBeVisible();
+    await expect.poll(() => sessions.every(({ closed }) => closed)).toBe(true);
+    const count = sessions.length;
+    await other.bringToFront();
+    await other.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(
+      other.getByRole("status", { name: "Cloud backup: Local only" }).first()
+    ).toBeVisible();
+    expect(sessions).toHaveLength(count);
+  } finally {
+    await other.close();
   }
 });

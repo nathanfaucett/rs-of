@@ -64,7 +64,14 @@ async function addFiles(files: FileList | null, input: HTMLInputElement | undefi
       break;
     }
     try {
-      const prepared = await prepareAttachment(logId, entryId, file, "", new Date().toISOString());
+      const prepared = await prepareAttachment(
+        logId,
+        field.id,
+        entryId,
+        file,
+        "",
+        new Date().toISOString()
+      );
       previews = new Map(previews).set(
         prepared.attachment.id,
         URL.createObjectURL(new Blob([prepared.bytes.buffer as ArrayBuffer], { type: prepared.attachment.mediaType }))

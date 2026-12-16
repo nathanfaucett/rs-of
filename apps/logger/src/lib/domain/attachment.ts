@@ -7,6 +7,11 @@ export interface Attachment {
   id: string;
   logId: string;
   entryId: string | null;
+  /**
+   * The image field this Attachment belongs to. Immutable: removal of the
+   * Attachment row is the reference, so a Concurrent edit cannot relive it.
+   */
+  fieldId: string;
   /** File System path of the immutable content, e.g. attachments/<id>.webp */
   path: string;
   mediaType: string;
@@ -28,6 +33,7 @@ export function attachmentPath(id: string, mediaType: string): string {
 export function validateAttachment(attachment: Attachment): string[] {
   const issues: string[] = [];
   if (!attachment.id) issues.push("Attachment needs a stable id.");
+  if (!attachment.fieldId) issues.push("Attachment needs its image field.");
   if (!attachment.logId) issues.push("Attachment needs a Log id.");
   if (!attachment.path.startsWith(`${attachmentsDir}/`))
     issues.push("Attachment path must live under attachments/.");

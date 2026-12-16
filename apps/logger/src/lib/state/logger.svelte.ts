@@ -33,6 +33,8 @@ class LoggerState {
   /** Entry totals per Log id, for the logs list. */
   logStats = $state<Map<string, LogStats>>(new Map());
   groupingOverrides = $state<Record<string, Grouping | undefined>>({});
+  /** Removals whose image content is not yet retired. */
+  pendingImageCleanup = $state(0);
 
   private startup: Promise<LoggerStore> | undefined;
   private unsubscribe: (() => void) | undefined;
@@ -58,6 +60,7 @@ class LoggerState {
     }
     this.store = store;
     this.logStats = await store.logStats();
+    this.pendingImageCleanup = await store.pendingAttachmentDeletions();
     this.unsubscribe = store.onChange(() => void this.refresh());
     this.ready = true;
     this.error = null;
@@ -80,7 +83,24 @@ class LoggerState {
     if (!this.store) return;
     this.logs = await this.store.listLogs();
     this.logStats = await this.store.logStats();
+    this.pendingImageCleanup = await this.store.pendingAttachmentDeletions();
     for (const listener of this.listeners) listener();
+  }
+
+  /**
+   * Resume the image half of removals. Called after a sync exchange, because a
+   * removal committed on another device arrives with its intent.
+   */
+  async retryImageCleanup(): Promise<void> {
+    if (!this.store) return;
+    try {
+      await this.store.retryAttachmentDeletions();
+      this.error = null;
+    } catch (cause) {
+      this.error = message(cause, "Image cleanup is incomplete. Reload Logger to try again.");
+    } finally {
+      await this.refresh();
+    }
   }
 
   stop(): void {

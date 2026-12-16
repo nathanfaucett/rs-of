@@ -14,4 +14,11 @@ Implement the Room restart contract in the parent recovery specification. Define
 
 ## Comments
 
-Work in progress: the working tree includes a durable binding commit and cross-tab coordination. Focused Device tests passed during development. Signed-in Storage synchronization against a real Unified Node, interrupted exchanges, and a final independent review remain required before closing this ticket.
+Resolved for the interaction and coordination contract. One IndexedDB transaction commits the binding and its code; a failure before it keeps the old binding, and a failure after it keeps the new code and recovers on reload. Storage and direct exchanges share one cross-tab boundary, a failed writer wakes reconciliation, and the first Room claim stores its code so other tabs can show it.
+
+Proven by the device suite: two tabs cannot commit conflicting transitions, a stale confirmation cannot replace a committed Room, a restart waits for a real exchange boundary and syncs only in the new Room, commit failure differs from settings-repair failure, and the committed code survives a peer-store failure.
+
+Qualification limits, recorded not hidden:
+
+- A restart specifically combined with a signed-in Storage exchange is not covered end to end. The equivalent Room-claim path is covered by the real-Node sync suite.
+- Cross-tab isolation stops exchanges at the commit boundary; it does not stop a peer that is mid-write outside that boundary.
