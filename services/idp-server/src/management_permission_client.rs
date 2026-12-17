@@ -34,13 +34,16 @@ pub struct ManagementPermissionClient {
 }
 
 impl ManagementPermissionClient {
-    /// Creates a new management permission client from configuration.
+    /// Validates a remote evaluator configuration before any client is built.
+    ///
+    /// Runtime construction rejects an invalid configuration before it touches the
+    /// host credential store, so the rejection reason survives a host without one.
     ///
     /// # Errors
     ///
     /// Returns an error if the configuration is invalid (non-HTTPS URI, missing credentials, etc.).
-    pub fn new(config: &ManagementPermissionConfig) -> io::Result<Self> {
-        let mut base = Url::parse(&config.api_base_uri).map_err(|_err| invalid_configuration())?;
+    pub fn validate(config: &ManagementPermissionConfig) -> io::Result<()> {
+        let base = Url::parse(&config.api_base_uri).map_err(|_err| invalid_configuration())?;
         if base.scheme() != "https"
             || base.host().is_none()
             || !base.username().is_empty()
@@ -52,6 +55,18 @@ impl ManagementPermissionClient {
         {
             return Err(invalid_configuration());
         }
+        Ok(())
+    }
+
+    /// Creates a new management permission client from configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration is invalid (non-HTTPS URI, missing credentials, etc.).
+    pub fn new(config: &ManagementPermissionConfig) -> io::Result<Self> {
+        Self::validate(config)?;
+        let mut base =
+            Url::parse(&config.api_base_uri).expect("configuration URL passed validation");
         base.set_path(&format!("{}/", base.path().trim_end_matches('/')));
         Ok(Self {
             base,

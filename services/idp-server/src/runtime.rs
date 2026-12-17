@@ -140,6 +140,12 @@ pub async fn build_state(
             "remote Management evaluation and a local Management data directory are mutually exclusive",
         ));
     }
+    if local_permissions.is_none()
+        && config.management_data_dir.is_none()
+        && let Some(remote) = config.management_permissions.as_ref()
+    {
+        ManagementPermissionClient::validate(remote)?;
+    }
     let keys = PrivateKeyKeyringRepo::new(&config.oauth2.issuer).map_err(io::Error::other)?;
     build_state_with_keys(
         config,

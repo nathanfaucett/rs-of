@@ -12,19 +12,19 @@ export async function GET() {
     manifest_version: 3,
     icons: [
       {
-        src: resolve("/icon192x192.png"),
+        src: `${resolve("/")}icon192x192.png`,
         sizes: "192x192",
         type: "image/png",
         purpose: "any",
       },
       {
-        src: resolve("/icon512x512.png"),
+        src: `${resolve("/")}icon512x512.png`,
         sizes: "512x512",
         type: "image/png",
         purpose: "any",
       },
       {
-        src: resolve("/icon-maskable-512x512.png"),
+        src: `${resolve("/")}icon-maskable-512x512.png`,
         sizes: "512x512",
         type: "image/png",
         purpose: "maskable",

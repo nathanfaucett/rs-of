@@ -65,11 +65,10 @@
     ]);
 </script>
 
-<div
-    class="flex items-center"
+<fieldset
+    class="m-0 flex items-center border-0 p-0"
     class:gap-3={!compact}
     class:gap-2={compact}
-    role="group"
     aria-label="Sync status"
 >
     {#each channels as channel (channel.label)}
@@ -103,4 +102,4 @@
             {/if}
         </span>
     {/each}
-</div>
+</fieldset>

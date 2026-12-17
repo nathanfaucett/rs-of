@@ -164,7 +164,7 @@ pub async fn claim_resource_grant(
     let uri_str = format!(
         "{}/grants/{kind}/{resource_id}/claim",
         configuration.base_path,
-        kind = params.kind.to_string(),
+        kind = params.kind,
         resource_id = crate::apis::urlencode(params.resource_id)
     );
     let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);
@@ -204,7 +204,7 @@ pub async fn list_owned_resource_grants(
     let uri_str = format!(
         "{}/grants/{kind}/{resource_id}",
         configuration.base_path,
-        kind = params.kind.to_string(),
+        kind = params.kind,
         resource_id = crate::apis::urlencode(params.resource_id)
     );
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
@@ -261,7 +261,7 @@ pub async fn list_resource_grants(
     let uri_str = format!(
         "{}/grants/{kind}",
         configuration.base_path,
-        kind = params.kind.to_string()
+        kind = params.kind
     );
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
@@ -317,7 +317,7 @@ pub async fn put_resource_grant(
     let uri_str = format!(
         "{}/grants/{kind}/{resource_id}",
         configuration.base_path,
-        kind = params.kind.to_string(),
+        kind = params.kind,
         resource_id = crate::apis::urlencode(params.resource_id)
     );
     let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);
@@ -358,7 +358,7 @@ pub async fn revoke_resource_grant(
     let uri_str = format!(
         "{}/grants/{kind}/{resource_id}/members/{member_subject}",
         configuration.base_path,
-        kind = params.kind.to_string(),
+        kind = params.kind,
         resource_id = crate::apis::urlencode(params.resource_id),
         member_subject = crate::apis::urlencode(params.member_subject)
     );
@@ -401,7 +401,7 @@ pub async fn submit_resource_grant_public_key(
     let uri_str = format!(
         "{}/grants/{kind}/{resource_id}/public-key",
         configuration.base_path,
-        kind = params.kind.to_string(),
+        kind = params.kind,
         resource_id = crate::apis::urlencode(params.resource_id)
     );
     let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);
@@ -442,7 +442,7 @@ pub async fn wrap_resource_grant(
     let uri_str = format!(
         "{}/grants/{kind}/{resource_id}/wrapped-key",
         configuration.base_path,
-        kind = params.kind.to_string(),
+        kind = params.kind,
         resource_id = crate::apis::urlencode(params.resource_id)
     );
     let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);

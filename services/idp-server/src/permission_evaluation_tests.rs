@@ -37,7 +37,7 @@ use tower::ServiceExt;
 use crate::{
     config::{app_config::AppConfig, management_permission_config::ManagementPermissionConfig},
     management_permission_client::ManagementPermissionClient,
-    owner_test_fixture::{owner_fixture, user_token},
+    owner_test_fixture::{TestStore, owner_fixture, user_token},
     router::state::RouterState,
 };
 
@@ -447,6 +447,8 @@ async fn local_permission_http_remains_offline_and_does_not_fallback() {
 async fn permission_runtime_rejects_remote_database_configuration_before_opening_it() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
     let fixture = owner_fixture().await;
+    // The runtime opens the host keyring, so pin a test store to stay host independent.
+    keyring_core::set_default_store(TestStore::new());
     let directory = fixture.root.join("must-not-open");
     let mut configuration = AppConfig {
         data_dir: fixture.root.to_string_lossy().into_owned(),
