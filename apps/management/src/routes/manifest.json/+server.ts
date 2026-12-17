@@ -3,7 +3,7 @@ import { resolve } from "$app/paths";
 
 export const prerender = true;
 
-async function GET() {
+export async function GET() {
   return json({
     name: "Local",
     short_name: "local",
