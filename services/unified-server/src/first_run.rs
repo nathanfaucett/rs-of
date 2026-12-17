@@ -6,7 +6,7 @@
 use std::{
     fs::read_dir,
     io,
-    net::Ipv4Addr,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -41,12 +41,20 @@ use tower::ServiceExt;
 const DATABASE: &str = "unified.redb";
 const PROBE_PATH: &str = "/.well-known/unified-setup-probe";
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum ProxyMode {
+    Portless,
+    Direct,
+}
+
 pub async fn serve(
     root: PathBuf,
     ui_origin: String,
     public_origin: String,
     app_origins: Vec<String>,
+    host: IpAddr,
     port: u16,
+    mode: ProxyMode,
     shutdown: CancellationToken,
 ) -> io::Result<()> {
     let url = Url::parse(&public_origin).map_err(io::Error::other)?;
@@ -55,20 +63,18 @@ pub async fn serve(
     for app_origin in &app_origins {
         server_common::setup_origin(app_origin)?;
     }
-    if url.scheme() != "https"
-        || !url
+    if mode == ProxyMode::Portless
+        && !url
             .host_str()
             .is_some_and(|host| host.ends_with(".localhost"))
-        || !ui_origin.starts_with("https://")
-        || app_origins
-            .iter()
-            .any(|origin| !origin.starts_with("https://"))
     {
-        return Err(io::Error::other("setup requires local Portless HTTPS"));
+        return Err(io::Error::other(
+            "Portless setup requires a local HTTPS origin",
+        ));
     }
     let root = setup_files::absolute(&root)?;
     validate_root(&root)?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let listener = TcpListener::bind((host, port)).await?;
     let client = LocalTls::verification_client()?;
     let proof = random_capability()?;
     let (published, router) = watch::channel::<Option<Router>>(None);
@@ -110,9 +116,16 @@ pub async fn serve(
             .with_graceful_shutdown(stop.cancelled_owned())
             .await
     });
-    let verified = tokio::select! {
-        result = verify_proxy(&client, &public_origin, &proof) => result,
-        () = shutdown.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "setup stopped")),
+    let verified = match mode {
+        ProxyMode::Portless => {
+            tokio::select! {
+                result = verify_proxy(&client, &public_origin, &proof) => result,
+                () = shutdown.cancelled() => {
+                    Err(io::Error::new(io::ErrorKind::Interrupted, "setup stopped"))
+                },
+            }
+        }
+        ProxyMode::Direct => Ok(()),
     };
     let result = async {
         verified?;

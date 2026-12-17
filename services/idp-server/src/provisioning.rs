@@ -22,7 +22,9 @@ use of_model::idp::contract::oauth2_client_auth::OAuth2ClientAuth;
 use of_model::idp::contract::token_request::TokenRequest;
 use ofdb_sql::Database;
 
-use crate::{config::app_config::AppConfig, runtime::identity_client};
+use crate::{
+    config::app_config::AppConfig, private_keys::private_key_repo, runtime::identity_client,
+};
 
 /// Opens, initializes, or validates the local Identity schema without migration.
 pub async fn open_local_identity_database(directory: &Path) -> io::Result<Arc<Database>> {
@@ -97,19 +99,13 @@ impl OwnerProvisioner {
                 "injected identity owner and remote SQL are mutually exclusive",
             ));
         }
-        Ok(Self::with_database(
-            config,
-            engine,
-            PrivateKeyKeyringRepo::new(&config.oauth2.issuer).map_err(io::Error::other)?,
-        ))
+        let keys = private_key_repo(config)?;
+        Ok(Self::with_database(config, engine, keys))
     }
 
     pub async fn open(config: &AppConfig) -> io::Result<Self> {
-        Self::open_with_private_keys(
-            config,
-            PrivateKeyKeyringRepo::new(&config.oauth2.issuer).map_err(io::Error::other)?,
-        )
-        .await
+        let keys = private_key_repo(config)?;
+        Self::open_with_private_keys(config, keys).await
     }
 }
 

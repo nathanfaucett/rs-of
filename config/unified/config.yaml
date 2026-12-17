@@ -1,0 +1,10 @@
+server:
+  host: 0.0.0.0
+  port: 8080
+data_dir: /app/data
+log_level: info
+# Set these or override them with PUBLIC_BASE_URL, UI_PUBLIC_URI, and APP_ORIGINS.
+# They must be exact HTTPS origins without a path.
+public_base_url: ""
+ui_public_uri: ""
+app_origins: []

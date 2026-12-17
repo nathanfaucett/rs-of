@@ -146,7 +146,7 @@ pub async fn build_state(
     {
         ManagementPermissionClient::validate(remote)?;
     }
-    let keys = PrivateKeyKeyringRepo::new(&config.oauth2.issuer).map_err(io::Error::other)?;
+    let keys = crate::private_keys::private_key_repo(config)?;
     build_state_with_keys(
         config,
         engine,

@@ -98,6 +98,7 @@ pub use startup::prepare_setup;
 
 mod management_owner;
 mod management_permission_client;
+mod private_keys;
 
 mod node_provisioning;
 #[cfg(test)]

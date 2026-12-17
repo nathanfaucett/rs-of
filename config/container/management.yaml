@@ -1,0 +1,13 @@
+server:
+  host: 0.0.0.0
+  port: 3001
+  setup_ui_origin: https://management.example.com
+data_dir: /app/data
+# Replace with public HTTPS origins and service credentials before real use.
+# Requires SERVER_IDP_OAUTH_CLIENT_ID, SERVER_IDP_OAUTH_CLIENT_SECRET, and
+# SERVER_IDP_SERVICE_AUDIENCE at startup.
+api_public_uri: https://management.example.com
+idp_api_base: https://idp.example.com
+storage_api_base: https://storage.example.com
+expected_issuer: https://idp.example.com
+storage_audience: example-storage

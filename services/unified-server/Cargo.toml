@@ -106,6 +106,9 @@ tokio = { version = "1.52", default-features = false, features = [
 ] }
 tokio-util = { version = "0.7", default-features = false, features = [] }
 
+# Configuration
+config = { version = "0.15", default-features = false, features = ["yaml"] }
+
 # Logging
 env_logger = { version = "0.10", default-features = false, features = [
 ], optional = true }

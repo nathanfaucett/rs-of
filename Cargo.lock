@@ -8296,6 +8296,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "cli",
+ "config",
  "device-server",
  "device-service",
  "env_logger 0.10.2",

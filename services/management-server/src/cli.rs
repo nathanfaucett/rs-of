@@ -7,7 +7,7 @@ use std::{io, net::IpAddr, path::Path, sync::Arc};
 use clap::Parser;
 use cli::{args::CliArgs, shutdown_signal::shutdown_signal};
 use device_service::hosted_control_plane::HostedControlPlane;
-use server_common::portless::{bind_addr, public_base_url};
+use server_common::{port_override, public_base_url};
 use tokio_util::sync::CancellationToken;
 
 use crate::{config::app_config::AppConfig, provisioning::identity_client, runtime::build_router};
@@ -63,18 +63,13 @@ pub async fn run() -> io::Result<()> {
         None => control,
     };
 
-    // Check for public base URL (set by portless via PORTLESS_URL or manually via PUBLIC_BASE_URL)
-    let has_public_base = public_base_url().is_some();
-    let portless_port = std::env::var("PORT")
-        .ok()
-        .and_then(|p| p.parse::<u16>().ok());
+    // PUBLIC_BASE_URL advertises the origin; PORT overrides the configured port.
+    // Neither moves the listener off the configured host.
+    let port_env = port_override()?;
     if let Some(base_url) = public_base_url() {
         config.api_public_uri = base_url.trim_end_matches('/').to_string();
-        config.server.host = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
-        if let Some(port) = portless_port {
-            config.server.port = port;
-        }
-    } else if let Some(port) = portless_port {
+    }
+    if let Some(port) = port_env {
         config.server.port = port;
     }
 
@@ -94,15 +89,11 @@ pub async fn run() -> io::Result<()> {
 
     let shutdown = CancellationToken::new();
     let signal = tokio::spawn(shutdown_signal(shutdown.clone()));
-    let addr = if has_public_base {
-        bind_addr()
-    } else {
-        (
-            host.unwrap_or(config.server.host),
-            port.unwrap_or(config.server.port),
-        )
-            .into()
-    };
+    let addr = (
+        host.unwrap_or(config.server.host),
+        port.unwrap_or(config.server.port),
+    )
+        .into();
     let result = server_common::serve::serve(router, addr, shutdown).await;
     signal.abort();
     result

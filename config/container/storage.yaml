@@ -1,0 +1,13 @@
+server:
+  host: 0.0.0.0
+  port: 3002
+  setup_ui_origin: https://management.example.com
+data_dir: /app/data
+# Create this directory inside mounted volumes too (empty volume at /app/data hides it).
+replica_root: /app/data/replicas
+# Replace with public HTTPS origins and service credentials before real use.
+# Requires STORAGE_IDP_OAUTH_CLIENT_ID, STORAGE_IDP_OAUTH_CLIENT_SECRET, and
+# STORAGE_IDP_SERVICE_AUDIENCE at startup.
+api_public_uri: https://storage.example.com
+idp_api_base_uri: https://idp.example.com
+idp_issuer_uri: https://idp.example.com

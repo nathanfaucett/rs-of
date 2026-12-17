@@ -20,6 +20,9 @@ pub struct AppConfig {
     pub oauth2: OAuth2Config,
     pub password: PasswordConfig,
     pub key_namespace: String,
+    /// Keeps issuer private keys in `<data_dir>/idp-keys.redb` instead of the OS credential
+    /// store. Configurable as `LIDP_LOCAL_PRIVATE_KEYS`.
+    pub local_private_keys: bool,
     pub control_plane_uri: Option<String>,
     pub log_level: String,
     pub ui_public_uri: String,
@@ -81,6 +84,7 @@ impl Default for AppConfig {
             oauth2: OAuth2Config::default(),
             password: PasswordConfig::default(),
             key_namespace: "lidp".to_string(),
+            local_private_keys: false,
             control_plane_uri: None,
             log_level: "info".to_string(),
             ui_public_uri: "https://lidp.localhost:1355".to_string(),

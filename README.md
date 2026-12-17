@@ -96,6 +96,32 @@ Apps and packages import the generated output of their workspace dependencies (`
 
 GitHub Pages publishes both apps and their downloads at `https://nathanfaucett.github.io/rs-of/`. The Pages root lists each app from its `apps/<app>/pages.json`; see [docs/pages.md](docs/pages.md).
 
+## Container images
+
+CI builds these images after the CI jobs pass. It pushes to GHCR only from the `main` branch and tags them `main` and `sha-<commit>`:
+
+- `ghcr.io/nathanfaucett/rs-of/unified-server`
+- `ghcr.io/nathanfaucett/rs-of/idp-server`
+- `ghcr.io/nathanfaucett/rs-of/management-server`
+- `ghcr.io/nathanfaucett/rs-of/device-server`
+- `ghcr.io/nathanfaucett/rs-of/storage-server`
+- `ghcr.io/nathanfaucett/rs-of/signaling-server`
+
+Pull requests build the images without pushing them.
+
+No image uses Portless. Put a deployment TLS proxy in front of them; exact HTTPS origins come from the environment or the mounted config. `PORT` overrides the configured port in every image.
+
+```bash
+docker run --rm -p 8080:8080 \
+  -e PUBLIC_BASE_URL=https://node.example.com \
+  -e UI_PUBLIC_URI=https://management.example.com \
+  -e APP_ORIGINS=https://password-manager.example.com \
+  -v of-node:/app/data \
+  ghcr.io/nathanfaucett/rs-of/unified-server:main
+```
+
+The independent server images read `/app/config.yaml`; mount your deployment configuration over it. `PUBLIC_BASE_URL` overrides the advertised origin (`api_public_uri`); it never changes the listener address. The IdP image sets `local_private_keys: true` by default: issuer keys live in `/app/data/idp-keys.redb` so the image boots without a platform credential store. Remove the flag to use the OS credential store instead. The signaling image listens on `0.0.0.0:8080` by default (`PORT` to change, or set `SIGNAL_BIND=host:port` for full control). The built-in configs are starting points, not deployment-ready identities or secrets.
+
 ## Documentation
 
 - [Goal, north-star workflow, and milestones](docs/goal.md)

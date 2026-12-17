@@ -17,6 +17,8 @@ mod runtime;
 #[path = "../tests/support/seeded_fixture.rs"]
 mod seeded_fixture;
 #[cfg(all(unix, feature = "cli", feature = "independent-contracts"))]
+mod serve_config;
+#[cfg(all(unix, feature = "cli", feature = "independent-contracts"))]
 mod setup_store;
 
 #[cfg(feature = "cli")]

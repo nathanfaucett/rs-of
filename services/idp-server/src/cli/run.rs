@@ -1,4 +1,3 @@
-use std::env;
 use std::io;
 #[cfg(feature = "completions")]
 use std::io::stdout;
@@ -14,10 +13,7 @@ use clap::Parser;
 use clap_complete::Shell;
 
 use cli::{args::CliArgs, shutdown_signal::shutdown_signal};
-use server_common::{
-    portless::{bind_addr, public_base_url},
-    serve::serve,
-};
+use server_common::{port_override, public_base_url, serve::serve};
 
 use env_logger::Env;
 
@@ -138,22 +134,18 @@ pub async fn run() -> io::Result<()> {
     let mut app_config =
         Arc::new(AppConfig::try_from(Path::new(&args.config)).map_err(io::Error::other)?);
 
-    // Check for public base URL (set by portless via PORTLESS_URL or manually via PUBLIC_BASE_URL)
+    // PUBLIC_BASE_URL advertises the origin; PORT overrides the configured port.
+    // Neither moves the listener off the configured host.
     let has_public_base = public_base_url().is_some();
-    // Override port from PORT env var (set by portless)
-    let portless_port = env::var("PORT").ok().and_then(|p| p.parse::<u16>().ok());
-    if let Some(base_url) = public_base_url() {
+    let port_env = port_override()?;
+    if has_public_base || port_env.is_some() {
         let mut config = Arc::try_unwrap(app_config).unwrap_or_else(|arc| (*arc).clone());
-        config.api_public_uri = base_url.trim_end_matches('/').to_string();
-        config.server.host = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        if let Some(port) = portless_port {
+        if let Some(base_url) = public_base_url() {
+            config.api_public_uri = base_url.trim_end_matches('/').to_string();
+        }
+        if let Some(port) = port_env {
             config.server.port = port;
         }
-        app_config = Arc::new(config);
-    } else if let Some(port) = portless_port {
-        // Even without public base URL, respect PORT env var
-        let mut config = Arc::try_unwrap(app_config).unwrap_or_else(|arc| (*arc).clone());
-        config.server.port = port;
         app_config = Arc::new(config);
     }
 
@@ -210,14 +202,10 @@ pub async fn run() -> io::Result<()> {
         .layer(CompressionLayer::new().gzip(app_config.server.gzip));
 
     let run_serve = |host: Option<IpAddr>, port: Option<u16>| {
-        let addr = if public_base_url().is_some() {
-            bind_addr()
-        } else {
-            SocketAddr::from((
-                host.unwrap_or(app_config.server.host),
-                port.unwrap_or(app_config.server.port),
-            ))
-        };
+        let addr = SocketAddr::from((
+            host.unwrap_or(app_config.server.host),
+            port.unwrap_or(app_config.server.port),
+        ));
         spawn(serve(router, addr, cancellation_token.clone()))
     };
 

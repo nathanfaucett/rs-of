@@ -1,16 +1,21 @@
-use std::io;
 #[cfg(any(
     feature = "test-fixtures",
     all(unix, feature = "independent-contracts")
 ))]
-use std::{env, path::PathBuf};
+use std::env;
 #[cfg(feature = "test-fixtures")]
 use std::{
     fs,
     net::{Ipv4Addr, SocketAddr},
 };
+use std::{
+    io,
+    net::{IpAddr, Ipv4Addr},
+    path::{Path, PathBuf},
+};
 
 use clap::{Parser, Subcommand};
+use cli::args::CliArgs;
 #[cfg(any(
     feature = "test-fixtures",
     all(unix, feature = "independent-contracts")
@@ -27,26 +32,32 @@ use tokio::spawn;
 ))]
 use tokio_util::sync::CancellationToken;
 
-#[cfg(all(unix, feature = "independent-contracts"))]
-use crate::first_run::serve as serve_first_run;
 #[cfg(feature = "test-fixtures")]
 use crate::{SeedConfig, UnifiedConfig, serve_seeded};
+#[cfg(all(unix, feature = "independent-contracts"))]
+use crate::{
+    first_run::{ProxyMode, serve as serve_first_run},
+    serve_config::ServeConfig,
+};
 
-#[derive(Parser)]
-#[command(version, about = "Unified Node server")]
+#[derive(Subcommand)]
 #[cfg_attr(
     feature = "test-fixtures",
     command(
         long_about = "Unified Node server. Do not expose seeded credentials to untrusted networks."
     )
 )]
-struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Subcommand)]
 enum Command {
+    #[cfg(all(unix, feature = "independent-contracts"))]
+    /// Serve the unified Node over HTTP using a config file and environment overrides.
+    Serve {
+        /// Override the configured listen host.
+        #[arg(long, short = 'H')]
+        host: Option<IpAddr>,
+        /// Override the configured port and PORT.
+        #[arg(long, short = 'p')]
+        port: Option<u16>,
+    },
     /// Start the explicit seeded development fixture.
     #[cfg(feature = "test-fixtures")]
     Seeded {
@@ -90,13 +101,39 @@ enum Command {
     Unavailable,
 }
 
+type Args = CliArgs<Command>;
+
 /// Runs the local unified server command.
 ///
 /// # Errors
 /// Returns an error for seed input, configuration, startup, or serving failure.
 pub async fn run() -> io::Result<()> {
     let args = Args::parse();
-    match args.command {
+    match args.command.unwrap_or_else(default_command) {
+        #[cfg(all(unix, feature = "independent-contracts"))]
+        Command::Serve { host, port } => {
+            let config = ServeConfig::load(Path::new(&args.config))?;
+            let host = host.unwrap_or(config.server.host);
+            let port = port.unwrap_or(config.server.port);
+            let public_base_url = config.public_base_url;
+            let ui_public_uri = config.ui_public_uri;
+            let app_origins = config.app_origins;
+            let data_dir = config.data_dir;
+            let log_level = config.log_level.clone();
+            with_shutdown(&log_level, |shutdown| {
+                serve_first_run(
+                    data_dir,
+                    ui_public_uri,
+                    public_base_url,
+                    app_origins,
+                    host,
+                    port,
+                    ProxyMode::Direct,
+                    shutdown,
+                )
+            })
+            .await
+        }
         #[cfg(feature = "test-fixtures")]
         Command::Seeded {
             data_dir,
@@ -124,8 +161,17 @@ pub async fn run() -> io::Result<()> {
             }
             let origin = origin.map_or_else(|| portless_app(&public_origin, "management"), Ok)?;
             let app_origins = browser_app_origins(&public_origin, app_origins)?;
-            with_shutdown(|shutdown| {
-                serve_first_run(data_dir, origin, public_origin, app_origins, port, shutdown)
+            with_shutdown("warn", |shutdown| {
+                serve_first_run(
+                    data_dir,
+                    origin,
+                    public_origin,
+                    app_origins,
+                    Ipv4Addr::LOCALHOST.into(),
+                    port,
+                    ProxyMode::Portless,
+                    shutdown,
+                )
             })
             .await
         }
@@ -189,7 +235,27 @@ async fn run_seeded(
         join_origin,
         seed,
     };
-    with_shutdown(|shutdown| serve_seeded(config, shutdown)).await
+    with_shutdown("warn", |shutdown| serve_seeded(config, shutdown)).await
+}
+
+#[cfg(all(unix, feature = "independent-contracts"))]
+const fn default_command() -> Command {
+    Command::Serve {
+        host: None,
+        port: None,
+    }
+}
+
+#[cfg(not(all(unix, feature = "independent-contracts")))]
+fn default_command() -> Command {
+    #[cfg(not(any(
+        feature = "test-fixtures",
+        feature = "completions",
+        all(unix, feature = "independent-contracts")
+    )))]
+    return Command::Unavailable;
+    #[cfg(any(feature = "test-fixtures", feature = "completions"))]
+    unreachable!("non-unix unified server has no default command")
 }
 
 #[cfg(any(
@@ -197,9 +263,10 @@ async fn run_seeded(
     all(unix, feature = "independent-contracts")
 ))]
 async fn with_shutdown<F: Future<Output = io::Result<()>>>(
+    default_log: &str,
     run: impl FnOnce(CancellationToken) -> F,
 ) -> io::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default_log)).init();
     let cancellation = CancellationToken::new();
     let signal = spawn(shutdown_signal(cancellation.clone()));
     let result = run(cancellation).await;

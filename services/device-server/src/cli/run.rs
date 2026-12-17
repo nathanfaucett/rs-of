@@ -28,7 +28,7 @@ use std::{
 
 use clap::Parser;
 use cli::{CliArgs, shutdown_signal};
-use server_common::{bind_addr, public_base_url, serve};
+use server_common::{port_override, public_base_url, serve};
 
 use env_logger::Env;
 
@@ -93,23 +93,18 @@ pub async fn run() -> io::Result<()> {
         }
     });
 
-    // Check for public base URL (set by portless via PORTLESS_URL or manually via PUBLIC_BASE_URL)
+    // PUBLIC_BASE_URL advertises the origin; PORT overrides the configured port.
+    // Neither moves the listener off the configured host.
     let has_public_base = public_base_url().is_some();
-    let portless_port = std::env::var("PORT")
-        .ok()
-        .and_then(|p| p.parse::<u16>().ok());
-    if has_public_base {
-        let base_url = public_base_url().expect("public base URL must be set");
+    let port_env = port_override()?;
+    if has_public_base || port_env.is_some() {
         let mut config = Arc::try_unwrap(app_config).unwrap_or_else(|arc| (*arc).clone());
-        config.api_public_uri = base_url.trim_end_matches('/').to_string();
-        config.server.host = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1));
-        if let Some(port) = portless_port {
+        if let Some(base_url) = public_base_url() {
+            config.api_public_uri = base_url.trim_end_matches('/').to_string();
+        }
+        if let Some(port) = port_env {
             config.server.port = port;
         }
-        app_config = Arc::new(config);
-    } else if let Some(port) = portless_port {
-        let mut config = Arc::try_unwrap(app_config).unwrap_or_else(|arc| (*arc).clone());
-        config.server.port = port;
         app_config = Arc::new(config);
     }
 
@@ -162,14 +157,10 @@ pub async fn run() -> io::Result<()> {
         .layer(CompressionLayer::new().gzip(app_config.server.gzip));
 
     let run_serve = |host: Option<IpAddr>, port: Option<u16>| {
-        let addr = if has_public_base {
-            bind_addr()
-        } else {
-            SocketAddr::from((
-                host.unwrap_or(app_config.server.host),
-                port.unwrap_or(app_config.server.port),
-            ))
-        };
+        let addr = SocketAddr::from((
+            host.unwrap_or(app_config.server.host),
+            port.unwrap_or(app_config.server.port),
+        ));
 
         Ok::<_, io::Error>(spawn(serve(router, addr, cancellation_token.clone())))
     };
