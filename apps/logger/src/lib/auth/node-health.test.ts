@@ -32,11 +32,22 @@ describe("checkNodeHealth", () => {
 
   it("rejects when IdP does not answer", async () => {
     stubFetch({ "/idp/health": "error", "/storage/health": 200 });
-    await expect(checkNodeHealth("https://node.example.com")).rejects.toThrow(/idp\/health/);
+    await expect(checkNodeHealth("https://node.example.com")).rejects.toThrow(
+      /did not answer \/idp\/health/
+    );
   });
 
-  it("rejects when Storage reports an error status", async () => {
+  it("reports the status when Storage answers with an error", async () => {
     stubFetch({ "/idp/health": 200, "/storage/health": 503 });
-    await expect(checkNodeHealth("https://node.example.com")).rejects.toThrow(/storage\/health/);
+    await expect(checkNodeHealth("https://node.example.com")).rejects.toThrow(
+      /answered 503 for \/storage\/health/
+    );
+  });
+
+  it("names both checkpoints when neither is answered", async () => {
+    stubFetch({});
+    await expect(checkNodeHealth("https://node.example.com")).rejects.toThrow(
+      /did not answer \/idp\/health and \/storage\/health/
+    );
   });
 });

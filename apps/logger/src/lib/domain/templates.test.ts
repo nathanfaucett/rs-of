@@ -63,6 +63,7 @@ describe("built-in templates", () => {
         "Snack (pm)",
         "Dinner",
         "Snack (evening)",
+        "Late night",
       ]);
     }
     // The label is derived, so only the photo field can block a save.

@@ -36,12 +36,20 @@ import {
   toMemberView,
   wrapMemberKeys,
 } from "$lib/auth/members";
+import { checkNodeHealth } from "$lib/auth/node-health";
+import {
+  clearNodeOrigin,
+  loadNodeOrigin,
+  nodeOrigin as resolveNodeOrigin,
+  saveNodeOrigin,
+} from "$lib/auth/node-origin";
 import {
   claimVaultSyncMode,
   readVaultSyncMode,
   releaseVaultSyncMode,
   type VaultSyncMode,
 } from "$lib/devices/vault-binding";
+import { notifications } from "$lib/shared/state/notifications.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import {
   openUserIdentity,
@@ -124,7 +132,7 @@ const cleanupError =
 
 function getSdk() {
   const {
-    PUBLIC_UNIFIED_ORIGIN = "https://unified.localhost:1355",
+    PUBLIC_UNIFIED_ORIGIN,
     PUBLIC_IDP_BASE_URL: idpBaseUrl,
     PUBLIC_STORAGE_BASE_URL,
     PUBLIC_STORAGE_URL = PUBLIC_STORAGE_BASE_URL,
@@ -134,7 +142,7 @@ function getSdk() {
     PUBLIC_OIDC_SCOPES: scopes,
   } = env;
   sdkPromise ??= createBrowserApplicationSdk({
-    nodeOrigin: PUBLIC_UNIFIED_ORIGIN,
+    nodeOrigin: resolveNodeOrigin(PUBLIC_UNIFIED_ORIGIN),
     ...(idpBaseUrl === undefined ? {} : { idpBaseUrl }),
     ...(PUBLIC_STORAGE_URL === undefined ? {} : { storageBaseUrl: PUBLIC_STORAGE_URL }),
     ...(clientId === undefined ? {} : { clientId }),
@@ -722,6 +730,17 @@ function restore() {
     await trackDatabases();
     const sdk = await getSdk();
     try {
+      await checkNodeHealth(resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]));
+    } catch (cause) {
+      // Local vaults stay usable; report the Node once, without blocking startup.
+      notifications.add(
+        cause instanceof Error
+          ? cause.message
+          : "Could not reach the Node this browser signs in to.",
+        "error"
+      );
+    }
+    try {
       await sdk.restore();
     } catch (cause) {
       if (sdk.session.status === "ended") {
@@ -788,6 +807,28 @@ export const application = {
   },
   get directSession() {
     return direct?.session;
+  },
+  get nodeOrigin() {
+    return resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]);
+  },
+  get nodeOriginOverridden() {
+    return loadNodeOrigin() !== undefined;
+  },
+  setNodeOrigin(value: string) {
+    if (authenticated) throw new Error("Sign out before changing the Node URL.");
+    saveNodeOrigin(value);
+    sdkPromise = undefined;
+    startup = undefined;
+    error = null;
+    setupUrl = null;
+  },
+  resetNodeOrigin() {
+    if (authenticated) throw new Error("Sign out before changing the Node URL.");
+    clearNodeOrigin();
+    sdkPromise = undefined;
+    startup = undefined;
+    error = null;
+    setupUrl = null;
   },
   allowDirect,
   startNewChain,

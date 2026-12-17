@@ -56,7 +56,7 @@ enum Command {
         port: u16,
         #[arg(long)]
         origin: Option<String>,
-        /// Allow this exact browser app origin (repeatable); defaults to the Portless password-manager app.
+        /// Allow this exact browser app origin (repeatable); defaults to the Portless browser applications.
         #[arg(long = "app-origin", value_name = "ORIGIN")]
         app_origins: Vec<String>,
         /// Also allow this exact browser origin to run the seeded Join flow.
@@ -75,7 +75,7 @@ enum Command {
         data_dir: PathBuf,
         #[arg(long)]
         origin: Option<String>,
-        /// Allow this exact browser app origin (repeatable); defaults to the Portless password-manager app.
+        /// Allow this exact browser app origin (repeatable); defaults to the Portless browser applications.
         #[arg(long = "app-origin", value_name = "ORIGIN")]
         app_origins: Vec<String>,
     },
@@ -123,11 +123,7 @@ pub async fn run() -> io::Result<()> {
                 return Err(io::Error::other("setup public URL must match PORTLESS_URL"));
             }
             let origin = origin.map_or_else(|| portless_app(&public_origin, "management"), Ok)?;
-            let app_origins = if app_origins.is_empty() {
-                vec![portless_app(&public_origin, "password-manager")?]
-            } else {
-                app_origins
-            };
+            let app_origins = browser_app_origins(&public_origin, app_origins)?;
             with_shutdown(|shutdown| {
                 serve_first_run(data_dir, origin, public_origin, app_origins, port, shutdown)
             })
@@ -176,7 +172,7 @@ async fn run_seeded(
     };
     let origin = origin.unwrap_or_else(|| fixture_origin("management"));
     let app_origins = if app_origins.is_empty() {
-        vec![fixture_origin("password-manager")]
+        BROWSER_APPS.map(fixture_origin).to_vec()
     } else {
         app_origins
     };
@@ -215,6 +211,28 @@ async fn with_shutdown<F: Future<Output = io::Result<()>>>(
     feature = "test-fixtures",
     all(unix, feature = "independent-contracts")
 ))]
+/** Browser application names whose Portless origins the Node allows by default. */
+#[cfg(any(
+    feature = "test-fixtures",
+    all(unix, feature = "independent-contracts")
+))]
+const BROWSER_APPS: [&str; 2] = ["password-manager", "logger"];
+
+/// The browser origins this Node allows, or the caller's exact origins.
+#[cfg(any(
+    feature = "test-fixtures",
+    all(unix, feature = "independent-contracts")
+))]
+fn browser_app_origins(base: &str, given: Vec<String>) -> io::Result<Vec<String>> {
+    if !given.is_empty() {
+        return Ok(given);
+    }
+    BROWSER_APPS
+        .iter()
+        .map(|app| portless_app(base, app))
+        .collect()
+}
+
 fn portless_app(base: &str, app: &str) -> io::Result<String> {
     let mut url = reqwest::Url::parse(base).map_err(io::Error::other)?;
     let prefix = match url.host_str() {
@@ -230,4 +248,47 @@ fn portless_app(base: &str, app: &str) -> io::Result<String> {
     let host = format!("{prefix}{app}.localhost");
     url.set_host(Some(&host)).map_err(io::Error::other)?;
     Ok(url.origin().ascii_serialization())
+}
+
+#[cfg(any(
+    feature = "test-fixtures",
+    all(unix, feature = "independent-contracts")
+))]
+#[cfg(test)]
+mod tests {
+    use super::browser_app_origins;
+
+    #[test]
+    fn default_browser_app_origins_cover_every_local_app() {
+        let origins = browser_app_origins("https://unified.localhost:1357", Vec::new())
+            .expect("default browser origins");
+        assert_eq!(
+            origins,
+            vec![
+                "https://password-manager.localhost:1357".to_string(),
+                "https://logger.localhost:1357".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn default_browser_app_origins_keep_a_worktree_prefix() {
+        let origins = browser_app_origins("https://quiet.unified.localhost:1357", Vec::new())
+            .expect("prefixed browser origins");
+        assert_eq!(
+            origins,
+            vec![
+                "https://quiet.password-manager.localhost:1357".to_string(),
+                "https://quiet.logger.localhost:1357".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn given_browser_app_origins_win() {
+        let given = vec!["https://logger.example.test".to_string()];
+        let origins = browser_app_origins("https://unified.localhost:1357", given.clone())
+            .expect("given origins");
+        assert_eq!(origins, given);
+    }
 }

@@ -604,7 +604,8 @@ devices(
     await expect(first.getByText(/This vault has unknown sync history/)).toBeVisible();
     await expect(first.getByRole("button", { name: "Allow direct sync" })).toBeVisible();
     await openVault(first, "Retained vault", "retained vault password");
-    await first.goto("/");
+    // Sync sign-in lives in Settings, not on the vault selector.
+    await first.goto("/settings");
     await expect(first.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
   }
 );

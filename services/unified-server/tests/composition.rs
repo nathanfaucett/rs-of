@@ -108,6 +108,7 @@ async fn portless_server_restarts_with_retained_state() {
         for origin in [
             "https://management.localhost:1355",
             "https://password-manager.localhost:1355",
+            "https://logger.localhost:1355",
         ] {
             let response = client
                 .request(

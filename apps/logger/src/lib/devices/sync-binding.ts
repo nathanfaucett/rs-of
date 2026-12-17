@@ -179,6 +179,19 @@ export async function restartLoggerSyncMode(
   }
 }
 
+/** Removes the Room binding, so this profile can claim a Room again. */
+export async function clearLoggerSyncMode(): Promise<void> {
+  const db = await openDatabase();
+  try {
+    const tx = db.transaction(objectStore, "readwrite", { durability: "strict" });
+    const done = committed(tx);
+    tx.objectStore(objectStore).delete("loggerSyncMode");
+    await done;
+  } finally {
+    db.close();
+  }
+}
+
 /** Saves device settings. A Room that direct Logger sync already uses cannot change. */
 export async function saveDeviceSettings(settings: PeerStoreSettings): Promise<void> {
   const bound = await readLoggerSyncMode();

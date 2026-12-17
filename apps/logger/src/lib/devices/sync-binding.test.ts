@@ -4,6 +4,7 @@ import { deriveRoomId, getBrowserPeerStore, type PeerStoreSettings } from "@ofsd
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   claimLoggerSyncMode,
+  clearLoggerSyncMode,
   readLoggerSyncMode,
   restartLoggerSyncMode,
   saveDeviceSettings,
@@ -142,6 +143,19 @@ it("keeps the old binding when the new code is invalid", async () => {
     /Invalid Room phrase/
   );
   await expect(readLoggerSyncMode()).resolves.toEqual(previous);
+});
+
+it("clears the Room binding so a claim can select a Room again", async () => {
+  const previous = await seedOldClaim();
+  await clearLoggerSyncMode();
+  await expect(readLoggerSyncMode()).resolves.toBeUndefined();
+  await expect(restartLoggerSyncMode(previous, phrase)).rejects.toThrow(/binding changed/);
+
+  const store = await getBrowserPeerStore();
+  await store.saveSettings({ roomId: phraseRoom, signalingUrl: signaling });
+  await expect(claimLoggerSyncMode(phraseRoom, phrase)).resolves.toMatchObject({
+    roomId: phraseRoom,
+  });
 });
 
 it("keeps the first Room and refuses every rebinding", async () => {

@@ -221,7 +221,8 @@ export async function signInFromPasswordManager(
   usernameValue: string,
   passwordValue: string
 ) {
-  if (new URL(page.url()).pathname !== "/") await page.goto(origin);
+  // Sync sign-in lives in Settings; the vault selector only links there.
+  if (new URL(page.url()).pathname !== "/settings") await page.goto(`${origin}/settings`);
   await page.getByRole("link", { name: "Sign in to sync" }).click();
   await page.waitForURL(`${origin}/login`, { timeout: 30_000 });
   const loginUrl = page.url();

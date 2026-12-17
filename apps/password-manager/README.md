@@ -7,7 +7,7 @@ This Svelte application demonstrates the platform's north-star workflow. It is i
 - Vaults use the browser `@ofsdk/sql` package and IndexedDB.
 - Core local vault operations do not require an IdP account or Storage service.
 - Search and filters work together. Select an item name to view its details, move it to an existing folder, or choose **Edit**. Details appear beside the list on desktop and below it on narrow screens. Login details show password history. **Launch** opens a valid HTTP or HTTPS website in a new tab.
-- Use **Vault**, **Trash**, and **Settings** in the desktop sidebar or mobile bottom bar. Lock the vault from the sidebar or mobile header. Sign in to sync from the vault selector or Settings if the database is not bound to direct sync.
+- Use **Vault**, **Generate**, **Trash**, and **Settings** in the desktop sidebar or mobile bottom bar. **Generate** makes a password without an unlocked vault and keeps nothing. Lock the vault from the sidebar or mobile header. Sign in to sync from Settings when the database is not bound to direct sync.
 
 - Press Enter to create or unlock a vault. The create form shows the master-password rule before submission.
 - Vault names are not encrypted. The locked selector shows them, and a Sync Server that stores the vault can read them. Item names, folder names, passwords, and notes stay encrypted. The backup file keeps the vault name encrypted too.
@@ -15,6 +15,7 @@ This Svelte application demonstrates the platform's north-star workflow. It is i
 - A confirmed inactivity timeout save starts a new deadline for the unlocked vault. Unlock loads the saved setting from the encrypted vault. Returning to the vault selector with the browser Back button ends the unlocked session.
 - Leaving a dirty item draft asks for confirmation. Locking does not ask: it clears the decrypted view and discards unsaved edits. A save already written to local storage can still be present after unlock.
 - Browser local storage is not an encrypted backup. Keep a separate encrypted backup and verify recovery in a clean browser profile.
+- **Settings → Sync Server** holds the **Node URL** for this browser, the sign-in and sign-out actions, and the device settings. The Node URL is checked against the Node health endpoints before it is saved, and the same check runs when the app restores its sign-in on load and reports a notification when the Node does not answer.
 - To back up an unlocked vault, use **Download encrypted backup** in Settings. To import a current encrypted backup, use **Restore encrypted backup** in the selector and enter the password used to make it. Restore does not overwrite an existing vault.
 - Items stay in Trash until you restore them or confirm permanent deletion. There is no automatic deletion. Permanent deletion does not change existing backups.
 
@@ -141,7 +142,7 @@ This reset leaves the local User identity databases and Room settings intact. It
 
 ## Device settings
 
-Open **Settings → Devices**, or **Device settings** from the vault selector. No account or unlocked vault is required. Use the same Password Manager HTTPS origin on both devices, and use a different browser profile or browser for the second Device. Tabs in one browser profile share one Device identity and cannot pair with each other.
+Open **Settings → Devices**. No account or unlocked vault is required. Use the same Password Manager HTTPS origin on both devices, and use a different browser profile or browser for the second Device. Tabs in one browser profile share one Device identity and cannot pair with each other.
 
 - Under **Your room**, choose **Create a new room**. This creates a private 12-word sync code, saves it on this device, and binds the open vault database to the Room. If no vault is open, the Room binds the primary vault database. Give the code to your other device, or share an invitation link or QR code. The code stays on your devices; the signaling service sees only the Room ID.
 - On the other device, choose **I have a sync code**, enter the same 12 words, and choose **Join this room**. Scanning an invitation link adopts the same code without typing it. Only the device that created the invitation compares the fingerprint and approves the new device. Invitations expire after five minutes; create a new one after a disconnect.

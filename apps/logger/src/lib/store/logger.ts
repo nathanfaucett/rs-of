@@ -540,6 +540,22 @@ export class LoggerStore {
   }
 
   /**
+   * Caption text of an Entry's images: its notes, in field order. An explicit
+   * caption on an Attachment wins; this only fills what has none.
+   */
+  private captionText(fields: Field[], values: EntryValues): string {
+    const parts: string[] = [];
+    for (const field of fields) {
+      const value = values[field.id];
+      if (value === undefined) continue;
+      if (value.kind !== "shortText" && value.kind !== "multilineText") continue;
+      const note = value.text.trim();
+      if (note) parts.push(note);
+    }
+    return parts.join("\n").trim();
+  }
+
+  /**
    * Validate a draft, write new image bytes to the File System, then publish
    * Attachment metadata and the Entry through one SQL transaction. Failed
    * writes remain because another replica may publish the same path.
@@ -572,6 +588,8 @@ export class LoggerStore {
     if (messages.length > 0) throw new Error(messages.join(" "));
 
     const now = new Date().toISOString();
+    // Notes are the caption of the Entry's images when the image has none yet.
+    const noteCaption = this.captionText(fields, draft.values);
     const entry: Entry = {
       id: existing?.id ?? newId(),
       logId,
@@ -627,7 +645,11 @@ export class LoggerStore {
           params
         );
         if (live.length || intents.length) throw new Error("Attachment identity cannot be reused.");
-        await insertAttachment(tx, { ...attachment, entryId: entry.id });
+        await insertAttachment(tx, {
+          ...attachment,
+          entryId: entry.id,
+          caption: attachment.caption?.trim() || noteCaption || null,
+        });
         await writeAttachmentContent(attachment, bytes);
       }
       // Removing an image writes no Entry row: its reference is the Attachment
@@ -660,6 +682,17 @@ export class LoggerStore {
             text(entry.id),
           ]
         );
+      }
+      // Records saved before notes became captions still read their image caption.
+      if (noteCaption) {
+        for (const attachment of existingAttachments) {
+          if (!referencedIds.has(attachment.id)) continue;
+          if (attachment.caption?.trim()) continue;
+          await tx.executeRaw("UPDATE attachments SET caption = ? WHERE id = ?", [
+            text(noteCaption),
+            text(attachment.id),
+          ]);
+        }
       }
       for (const attachment of existingAttachments) {
         if (referencedIds.has(attachment.id)) continue;

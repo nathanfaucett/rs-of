@@ -14,13 +14,15 @@
     } from "$lib/common/state/managementClient.svelte";
     import { notifications } from "$lib/common/state/notifications.svelte";
     import {
+        configuredServiceUrl,
         discoverServices,
         localNodeOrigin,
         normalizeOrigin,
         type ServiceApiUrls,
         type ServiceDiscovery,
+        type ServiceOwner,
         serviceOwners,
-        serviceUrlFromOrigin,
+        validateServiceApiUrl,
     } from "$lib/common/state/serviceApi";
     import {
         getStorageApiUrl,
@@ -33,6 +35,20 @@
     }
 
     let { onSaved = () => {} }: Props = $props();
+
+    const serviceLabels: Record<ServiceOwner, string> = {
+        idp: m.env_config_idp_url(),
+        management: m.env_config_management_url(),
+        device: "Device API URL",
+        storage: "Storage API URL",
+    };
+
+    const servicePlaceholders: Record<ServiceOwner, string> = {
+        idp: "https://node.example:3444/idp",
+        management: "https://node.example:3444/management",
+        device: "https://node.example:3444/device",
+        storage: "https://node.example:3444/storage",
+    };
 
     function configuredOrigin(): string {
         for (const configured of [
@@ -49,95 +65,115 @@
         return localNodeOrigin;
     }
 
-    function originAddresses(input: string): ServiceApiUrls | undefined {
-        try {
-            const origin = normalizeOrigin(input);
-            return Object.fromEntries(
-                serviceOwners.map((owner) => [
-                    owner,
-                    serviceUrlFromOrigin(origin, owner),
-                ]),
-            ) as ServiceApiUrls;
-        } catch {
-            return undefined;
-        }
+    type Addresses = Record<ServiceOwner, string>;
+
+    function storedAddresses(): Addresses {
+        return {
+            idp: getIdpApiUrl() ?? "",
+            management: getManagementApiUrl() ?? "",
+            device: getDeviceApiUrl() ?? "",
+            storage: getStorageApiUrl() ?? "",
+        };
     }
 
-    let serviceBase = $state(configuredOrigin());
+    let origin = $state(configuredOrigin());
+    let addresses = $state<Addresses>(storedAddresses());
     let discovery = $state.raw<ServiceDiscovery>();
     let discoveryError = $state("");
     let discovering = $state(false);
-    const addresses = $derived.by(() => {
-        if (discovery?.kind === "unified") return discovery.urls;
-        return (
-            originAddresses(serviceBase) ?? {
-                idp: getIdpApiUrl() ?? "",
-                management: getManagementApiUrl() ?? "",
-                device: getDeviceApiUrl() ?? "",
-                storage: getStorageApiUrl() ?? "",
-            }
-        );
-    });
+    let saving = $state(false);
 
-    function clearDiscovery() {
+    /** Editing one address drops the unified fill; that service keeps its own value. */
+    function editAddress(): void {
         discovery = undefined;
         discoveryError = "";
     }
 
-    async function detect(): Promise<boolean> {
-        if (discovering) return false;
-        clearDiscovery();
+    function editOrigin(value: string): void {
+        origin = value;
+        discovery = undefined;
+        discoveryError = "";
+    }
+
+    async function fillFromOrigin(): Promise<boolean> {
+        let unified: string;
+        try {
+            unified = normalizeOrigin(origin);
+        } catch {
+            discoveryError =
+                "Enter a server origin such as https://node.example or localhost:5173. Do not add a path.";
+            return false;
+        }
         discovering = true;
         try {
-            try {
-                serviceBase = normalizeOrigin(serviceBase);
-            } catch {
+            const detected = await discoverServices(unified);
+            if (detected?.kind !== "unified") {
                 discoveryError =
-                    "Enter a server origin such as https://node.example or localhost:5173. Do not add a path.";
-                return false;
-            }
-            const detected = await discoverServices(serviceBase);
-            if (!detected) {
-                discoveryError =
-                    "No supported unified /version endpoints were found at this origin.";
-                return false;
-            }
-            if (detected.kind !== "unified") {
-                discoveryError =
-                    "Enter a unified Node origin. Separate services are not supported here.";
+                    detected === null
+                        ? "No supported service /version endpoints were found at this origin."
+                        : "This origin answers for one service only. Enter each service address below.";
                 return false;
             }
             discovery = detected;
+            addresses = { ...detected.urls };
             return true;
         } finally {
             discovering = false;
         }
     }
 
-    async function onSubmit(event: SubmitEvent) {
+    async function onSubmit(event: SubmitEvent): Promise<void> {
         event.preventDefault();
-        if (discovering) return;
-        if (!(await detect())) {
-            notifications.add(m.errors_message_invalid(), "error");
-            return;
+        if (saving) return;
+        saving = true;
+        try {
+            const problems: Partial<Record<ServiceOwner, string>> = {};
+            const resolved = {} as ServiceApiUrls;
+            for (const owner of serviceOwners) {
+                try {
+                    const base = configuredServiceUrl(addresses[owner], owner);
+                    if (!base) {
+                        problems[owner] = "Enter this service address.";
+                        continue;
+                    }
+                    if (!(await validateServiceApiUrl(base, owner))) {
+                        problems[owner] =
+                            "This address does not answer as this service.";
+                        continue;
+                    }
+                    resolved[owner] = base;
+                } catch {
+                    problems[owner] =
+                        "Enter a valid HTTPS or loopback HTTP service address, without a path.";
+                }
+            }
+            const failed = serviceOwners.filter((owner) => problems[owner]);
+            if (failed.length > 0) {
+                notifications.add(
+                    `Check the ${failed.map((owner) => serviceLabels[owner]).join(", ")} address${
+                        failed.length === 1 ? "" : "es"
+                    }.`,
+                    "error",
+                );
+                return;
+            }
+            setStorageApiUrl(resolved.storage);
+            setIdpApiUrl(resolved.idp);
+            setDeviceApiUrl(resolved.device);
+            setManagementApiUrl(resolved.management);
+            addresses = { ...resolved };
+            discovery = { kind: "unified", urls: resolved };
+            onSaved();
+        } finally {
+            saving = false;
         }
-        if (discovery?.kind !== "unified") {
-            notifications.add(m.errors_message_invalid(), "error");
-            return;
-        }
-
-        setStorageApiUrl(discovery.urls.storage);
-        setIdpApiUrl(discovery.urls.idp);
-        setDeviceApiUrl(discovery.urls.device);
-        setManagementApiUrl(discovery.urls.management);
-        onSaved();
     }
 </script>
 
 <form onsubmit={onSubmit} class="flex flex-col gap-4">
     <FormField
         label="Server origin"
-        description="Enter your Node origin. Use HTTPS. Plain HTTP is allowed only on loopback. Do not add a path."
+        description="One Node origin fills every service address below. Use HTTPS. Plain HTTP is allowed only on loopback. Do not add a path."
     >
         {#snippet children({
             id,
@@ -151,8 +187,8 @@
                 type="text"
                 aria-label="Server origin"
                 placeholder="https://node.example:3444"
-                bind:value={serviceBase}
-                oninput={clearDiscovery}
+                bind:value={origin}
+                oninput={(event) => editOrigin(event.currentTarget.value)}
             />
         {/snippet}
     </FormField>
@@ -160,33 +196,54 @@
         variant="secondary"
         size="md"
         type="button"
-        onclick={() => void detect()}
-        disabled={discovering || !serviceBase.trim()}
+        onclick={() => void fillFromOrigin()}
+        disabled={discovering || saving || !origin.trim()}
     >
-        {discovering ? "Checking services…" : "Detect services"}
+        {discovering ? "Checking services…" : "Set all service addresses"}
     </Button>
-    {#if discovery}
+    {#if discovery?.kind === "unified"}
         <Alert tone="success">
-            Unified services detected. Save this server connection.
+            All four service addresses come from this Node origin.
         </Alert>
     {/if}
     {#if discoveryError}<Alert tone="danger">{discoveryError}</Alert>{/if}
+
     <div class="border-t border-border pt-4">
         <h3 class="text-sm font-semibold">Service addresses</h3>
         <p class="mt-1 text-sm text-muted-foreground">
-            The app adds the fixed IdP, Management, Device, and Storage paths.
+            Each service can use its own address, or keep the addresses from one
+            Node origin.
         </p>
-        <ul class="mt-2 grid gap-1 text-sm">
-            <li>{m.env_config_idp_url()}: <code>{addresses.idp}</code></li>
-            <li>
-                {m.env_config_management_url()}:
-                <code>{addresses.management}</code>
-            </li>
-            <li>Device API URL: <code>{addresses.device}</code></li>
-            <li>Storage API URL: <code>{addresses.storage}</code></li>
-        </ul>
+        <div class="mt-3 grid gap-3">
+            {#each serviceOwners as owner (owner)}
+                <FormField
+                    label={serviceLabels[owner]}
+                    description={discovery?.kind === "unified"
+                        ? "From the Node origin above."
+                        : "The app checks this address against its service /version endpoint."}
+                >
+                    {#snippet children({ id, "aria-describedby": describedby })}
+                        <Input
+                            {id}
+                            aria-describedby={describedby}
+                            type="text"
+                            aria-label={serviceLabels[owner]}
+                            placeholder={servicePlaceholders[owner]}
+                            bind:value={addresses[owner]}
+                            disabled={saving}
+                            oninput={() => editAddress()}
+                        />
+                    {/snippet}
+                </FormField>
+            {/each}
+        </div>
     </div>
-    <Button variant="primary" size="md" type="submit">
-        {m.env_config_save()}
+    <Button
+        variant="primary"
+        size="md"
+        type="submit"
+        disabled={saving || discovering}
+    >
+        {saving ? "Checking…" : m.env_config_save()}
     </Button>
 </form>

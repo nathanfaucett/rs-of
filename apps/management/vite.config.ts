@@ -73,7 +73,8 @@ export default defineConfig(({ command, mode, isPreview }) => {
           short_name: "Management",
           description: "Identity and access management",
           theme_color: "#f5f6f8",
-          background_color: "#f5f6f8",
+          // A transparent splash background shows no solid block behind the app icon.
+          background_color: "transparent",
           display: "standalone",
           scope: base,
           start_url: base,

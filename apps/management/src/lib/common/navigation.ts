@@ -9,7 +9,11 @@ import type { Component } from "svelte";
 type NavigationLink<Path extends string> = {
   label: string;
   path: Path;
-  icon: Component<{ size: number; class?: string; "aria-hidden": "true" }>;
+  icon: Component<{
+    class?: string;
+    size?: number;
+    "aria-hidden"?: "true" | boolean;
+  }>;
   mobileLabel?: string;
 };
 

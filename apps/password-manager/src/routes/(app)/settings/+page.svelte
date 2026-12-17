@@ -4,6 +4,8 @@ import { Alert, Button, buttonVariants, Card, PageHeader } from "@ofsdk/ui";
 
 import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
+import { checkNodeHealth } from "$lib/auth/node-health";
+import { normalizeNodeOrigin } from "$lib/auth/node-origin";
 import DeviceSettings from "$lib/devices/DeviceSettings.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import MemberManagement from "$lib/vault/components/MemberManagement.svelte";
@@ -14,6 +16,49 @@ let error = $state("");
 let notice = $state("");
 let busy = $state(false);
 let signingOut = $state(false);
+let nodeOrigin = $state(application.nodeOrigin);
+let nodeOverridden = $state(application.nodeOriginOverridden);
+let nodeError = $state<string | null>(null);
+let nodeSaved = $state(false);
+let nodeSaving = $state(false);
+
+function saveNodeOrigin(event: SubmitEvent) {
+	event.preventDefault();
+	if (nodeSaving) return;
+	nodeSaving = true;
+	nodeError = null;
+	nodeSaved = false;
+	void (async () => {
+		try {
+			const normalized = normalizeNodeOrigin(nodeOrigin);
+			await checkNodeHealth(normalized);
+			application.setNodeOrigin(normalized);
+			nodeOrigin = application.nodeOrigin;
+			nodeOverridden = application.nodeOriginOverridden;
+			nodeSaved = true;
+		} catch (cause) {
+			nodeError = cause instanceof Error ? cause.message : "Could not save the Node URL.";
+		} finally {
+			nodeSaving = false;
+		}
+	})();
+}
+
+function resetNodeOrigin() {
+	if (nodeSaving) return;
+	nodeSaving = true;
+	nodeError = null;
+	nodeSaved = false;
+	try {
+		application.resetNodeOrigin();
+		nodeOrigin = application.nodeOrigin;
+		nodeOverridden = false;
+	} catch (cause) {
+		nodeError = cause instanceof Error ? cause.message : "Could not reset the Node URL.";
+	} finally {
+		nodeSaving = false;
+	}
+}
 
 async function signOut() {
 	signingOut = true;
@@ -82,13 +127,48 @@ async function downloadBackup() {
 			<div><a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/")}>Back to vault selector</a></div>
 		{/if}
 		<Card title="Sync Server" description="Optional. Sign in to sync encrypted vault data with your server. Your master password stays local.">
-			<SyncStatus />
-			{#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
-			{#if application.isAuthenticated || application.logoutError}
-				<Button variant="secondary" disabled={signingOut} onclick={signOut}>{signingOut ? "Signing out…" : application.logoutError ? "Retry sign-out" : "Sign out"}</Button>
-			{:else}
-				<a class={buttonVariants({ variant: "secondary" })} href={resolve("/login")}>Sign in to sync</a>
-			{/if}
+			<div class="grid gap-3">
+				<SyncStatus />
+				<form class="grid gap-1 text-sm" onsubmit={saveNodeOrigin}>
+					<label class="font-medium" for="node-origin">Node URL</label>
+					<input
+						id="node-origin"
+						class="w-full rounded-md border border-border bg-background p-2 font-mono"
+						inputmode="url"
+						name="node-origin"
+						autocomplete="off"
+						spellcheck="false"
+						placeholder="https://unified.localhost:1355"
+						bind:value={nodeOrigin}
+						disabled={application.isAuthenticated || nodeSaving}
+						oninput={() => { nodeSaved = false; nodeError = null; }}
+						required
+					/>
+					<p class="text-xs text-muted-foreground">
+						{application.isAuthenticated
+							? "Sign out to change the Node this browser signs in to."
+							: "The Node this browser signs in to. Use it to point at another Node when sign-in is unavailable."}
+					</p>
+					{#if nodeError}<p class="text-xs text-destructive">{nodeError}</p>{/if}
+					{#if nodeSaved}<p class="text-xs text-muted-foreground">Node URL saved. Sign in to use it.</p>{/if}
+					<div class="flex flex-wrap gap-2 pt-1">
+						<Button variant="secondary" size="sm" type="submit" disabled={application.isAuthenticated || nodeSaving}>
+							{nodeSaving ? "Checking…" : "Save Node URL"}
+						</Button>
+						{#if nodeOverridden}
+							<Button variant="ghost" size="sm" type="button" disabled={application.isAuthenticated || nodeSaving} onclick={resetNodeOrigin}>
+								Reset to default
+							</Button>
+						{/if}
+					</div>
+				</form>
+				{#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
+				{#if application.isAuthenticated || application.logoutError}
+					<Button variant="secondary" disabled={signingOut} onclick={signOut}>{signingOut ? "Signing out…" : application.logoutError ? "Retry sign-out" : "Sign out"}</Button>
+				{:else}
+					<a class={buttonVariants({ variant: "secondary" })} href={resolve("/login")}>Sign in to sync</a>
+				{/if}
+			</div>
 		</Card>
 		<Card><DeviceSettings /></Card>
 	</div>

@@ -14,8 +14,10 @@ import {
 } from "@ofsdk/sdk";
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
+import { checkNodeHealth } from "$lib/auth/node-health";
 import {
   claimLoggerSyncMode,
+  clearLoggerSyncMode,
   type LoggerSyncMode,
   loggerRoomLock,
   readLoggerSyncMode,
@@ -23,6 +25,7 @@ import {
   saveDeviceSettings,
 } from "$lib/devices/sync-binding";
 import { loggerState } from "$lib/state/logger.svelte";
+import { notifications } from "$lib/state/notifications.svelte";
 import { openAttachmentsFileSystem } from "$lib/store/attachments";
 import { loggerHistoryRecords, validateLoggerDatabase } from "$lib/store/logger";
 import {
@@ -336,6 +339,17 @@ function restore() {
     if (await loadSyncMode()) return;
     const sdk = await getSdk();
     try {
+      await checkNodeHealth(resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]));
+    } catch (cause) {
+      // Local records stay usable; report the Node once, without blocking startup.
+      notifications.add(
+        cause instanceof Error
+          ? cause.message
+          : "Could not reach the Node this browser signs in to.",
+        "error"
+      );
+    }
+    try {
       await sdk.restore();
     } catch (cause) {
       if (sdk.session.status === "ended") {
@@ -403,6 +417,7 @@ export const application = {
   },
   allowDirect,
   startNewChain,
+  resetSyncChain,
   retryRoom,
   get roomNeedsRepair() {
     return roomNeedsRepair;
@@ -445,13 +460,27 @@ export const application = {
 };
 
 /** A committed restart succeeds even if derived settings need repair. */
-async function startNewChain(expected: LoggerSyncMode | undefined): Promise<undefined> {
+async function startNewChain(expected: LoggerSyncMode | undefined): Promise<string | undefined> {
   if (!expected) throw new Error("Bind Logger to this Room first.");
   const phrase = createRoomPhrase();
   await changeRoomSettings(async () => {
     mode = await restartLoggerSyncMode(expected, phrase);
   });
-  return undefined;
+  return phrase;
+}
+
+/** Leaves the Room binding, so this profile can claim a Room again. */
+async function resetSyncChain(expected: LoggerSyncMode | undefined): Promise<void> {
+  if (!expected) throw new Error("Bind Logger to this Room first.");
+  await changeRoomSettings(async () => {
+    await clearLoggerSyncMode();
+  });
+  roomRun?.abort();
+  roomRun = undefined;
+  direct = undefined;
+  mode = undefined;
+  roomNeedsRepair = false;
+  retryRoom();
 }
 
 async function allowDirect(roomId: string, code: string) {

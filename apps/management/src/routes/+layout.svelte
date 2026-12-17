@@ -14,8 +14,10 @@
     import type { RouteId } from "$app/types";
     import favicon from "$lib/assets/favicon.svg";
 
+    import SettingsDialog from "$lib/common/components/SettingsDialog.svelte";
     import { createdClients } from "$lib/common/state/createdClients.svelte";
     import { notifications } from "$lib/common/state/notifications.svelte";
+    import { settingsDialog } from "$lib/common/state/settingsDialog.svelte";
     import { handleDeepLink } from "$lib/common/util/handleDeepLink";
     import type { LayoutProps } from "./$types";
 
@@ -124,19 +126,20 @@
                 </span>
                 OF Management
             </a>
-            <a
-                href={resolve("/config")}
+            <button
+                type="button"
                 aria-current={settings ? "page" : undefined}
                 class={[
-                    "flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium no-underline",
+                    "flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm font-medium",
                     settings
                         ? "bg-accent text-accent-foreground"
                         : "text-muted-foreground hover:bg-accent hover:text-foreground",
                 ]}
+                onclick={() => settingsDialog.show()}
             >
                 <Settings size={17} aria-hidden="true" />
                 Settings
-            </a>
+            </button>
         </div>
     </header>
     <main
@@ -150,4 +153,5 @@
     {@render children()}
 {/if}
 
+<SettingsDialog />
 <Notifications {notifications} />

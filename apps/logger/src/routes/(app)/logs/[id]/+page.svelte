@@ -3,8 +3,9 @@ import CalendarPlus from "@lucide/svelte/icons/calendar-plus";
 import ChevronRight from "@lucide/svelte/icons/chevron-right";
 import Plus from "@lucide/svelte/icons/plus";
 import Settings from "@lucide/svelte/icons/settings";
+import Trash2 from "@lucide/svelte/icons/trash-2";
 import Undo2 from "@lucide/svelte/icons/undo-2";
-import { Alert, Button, buttonVariants, Card, Page, PageHeader, Select } from "@ofsdk/ui";
+import { Alert, Button, buttonVariants, Card, ConfirmDialog, Page, PageHeader, Select } from "@ofsdk/ui";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import {
@@ -100,6 +101,15 @@ $effect(() => {
 let detailsOpen = $state(false);
 let detailsEntryId = $state<string | undefined>(undefined);
 
+/** Direct removal state: the Entry the confirmation names, if any. */
+let deleteOpen = $state(false);
+let deleteEntryId = $state<string | undefined>(undefined);
+let deleting = $state(false);
+let deleteError = $state<string | null>(null);
+const deleteEntryRecord = $derived(
+  deleteEntryId ? (controller?.entriesById.get(deleteEntryId) ?? null) : null
+);
+
 function openEntryDialog() {
   const log = controller?.log;
   if (log) addEntry.show(log.id);
@@ -108,6 +118,27 @@ function openEntryDialog() {
 function openEntryDetails(entry: Entry) {
   detailsEntryId = entry.id;
   detailsOpen = true;
+}
+
+function requestDeleteEntry(entry: Entry) {
+  deleteEntryId = entry.id;
+  deleteError = null;
+  deleteOpen = true;
+}
+
+async function confirmDeleteEntry() {
+  const entryId = deleteEntryId;
+  if (!controller || !entryId || deleting) return;
+  deleting = true;
+  deleteError = null;
+  try {
+    await controller.deleteEntry(entryId);
+    deleteOpen = false;
+  } catch (cause) {
+    deleteError = cause instanceof Error ? cause.message : "Could not delete this entry.";
+  } finally {
+    deleting = false;
+  }
 }
 
 /** Time-based label of an Entry, when the Log has a time-label field. */
@@ -155,8 +186,12 @@ function entryImageIds(entry: Entry): string[] {
 interface ImageTile {
   attachment: Attachment;
   entry: Entry;
-  /** The last image of an Entry carries the note toggle and the open notes. */
+  /** The last image of an Entry carries the remaining values. */
   last: boolean;
+  /** Caption of the image, when one is stored. */
+  caption: string;
+  /** Notes of the Entry, shown as the image caption when none is stored. */
+  note: string;
 }
 
 /** One tile per image of the group; every grouping shows its tiles in a single grid. */
@@ -174,13 +209,32 @@ function groupTiles(group: HistoryGroup): ImageTile[] {
       const attachment = attachments.get(id);
       if (attachment) found.push(attachment);
     }
+    const note = entryNoteText(entry);
     for (let index = 0; index < found.length; index += 1) {
       const attachment = found[index];
       if (!attachment) continue;
-      tiles.push({ attachment, entry, last: index === found.length - 1 });
+      tiles.push({
+        attachment,
+        entry,
+        last: index === found.length - 1,
+        caption: attachment.caption?.trim() ?? "",
+        note,
+      });
     }
   }
   return tiles;
+}
+
+/** The Entry's notes text: the caption of its images when no caption is stored. */
+function entryNoteText(entry: Entry): string {
+  const parts: string[] = [];
+  for (const field of fields) {
+    const value = entry.values[field.id];
+    if (value?.kind !== "shortText" && value?.kind !== "multilineText") continue;
+    const note = value.text.trim();
+    if (note) parts.push(note);
+  }
+  return parts.join("\n").trim();
 }
 
 /** Plain-text summary of an Entry's values, for the tile's accessible name. */
@@ -282,6 +336,18 @@ function entryInstantLabel(instant: string): string {
         <div class="text-muted-foreground">{@render entryTime(entry)}</div>
       {/snippet}
 
+      {#snippet entryActions(entry: Entry)}
+        <Button
+          variant="ghost"
+          size="icon"
+          title="Delete entry"
+          aria-label="Delete entry"
+          onclick={() => requestDeleteEntry(entry)}
+        >
+          <Trash2 class="size-4" aria-hidden="true" />
+        </Button>
+      {/snippet}
+
       {#snippet entryBody(entry: Entry)}
         <button
           type="button"
@@ -319,8 +385,11 @@ function entryInstantLabel(instant: string): string {
                   <AttachmentImage attachment={tile.attachment} {readAttachment} layout="grid" />
                   <span class="text-xs font-medium text-foreground">{entryInstantLabel(tile.entry.occurredAt)}</span>
                   {#if label}<span class="text-xs text-muted-foreground">{label}</span>{/if}
-                  {#if tile.attachment.caption}
-                    <span class="break-words text-xs text-muted-foreground">{tile.attachment.caption}</span>
+                  {#if tile.caption}
+                    <p class="mb-0 break-words text-xs text-muted-foreground">{tile.caption}</p>
+                  {/if}
+                  {#if tile.note}
+                    <p class="mb-0 break-words text-xs text-muted-foreground">{tile.note}</p>
                   {/if}
                   {#if tile.last}
                     <EntryValues
@@ -329,9 +398,13 @@ function entryInstantLabel(instant: string): string {
                       attachments={attachmentsById}
                       {readAttachment}
                       withImages={false}
+                      skipText={tile.note}
                     />
                   {/if}
                 </button>
+                <div class="flex justify-end">
+                  {@render entryActions(tile.entry)}
+                </div>
               </li>
             {/each}
           </ul>
@@ -387,9 +460,17 @@ function entryInstantLabel(instant: string): string {
           <!-- Every grouping puts the images of its group in one grid, so an Entry with images is not a row. -->
           {#if entry && (!grouped || entryImageIds(entry).length === 0)}
             {#if dayGrouped}
-              <article class="border-t border-border pt-4 first:border-t-0 first:pt-0">{@render entryBody(entry)}</article>
+              <article class="flex items-start justify-between gap-2 border-t border-border pt-4 first:border-t-0 first:pt-0">
+                <div class="min-w-0 flex-1">{@render entryBody(entry)}</div>
+                {@render entryActions(entry)}
+              </article>
             {:else}
-              <Card>{@render entryBody(entry)}</Card>
+              <Card>
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0 flex-1">{@render entryBody(entry)}</div>
+                  {@render entryActions(entry)}
+                </div>
+              </Card>
             {/if}
           {/if}
         {:else}
@@ -426,6 +507,24 @@ function entryInstantLabel(instant: string): string {
 
       {#if controller}
         <EntryDialog bind:open={entryDialogOpen} {controller} entry={null} />
+        <ConfirmDialog
+          bind:open={deleteOpen}
+          title="Delete this entry?"
+          description={deleteEntryRecord
+            ? `${entrySummaryText(deleteEntryRecord) || "Entry"} · ${formatInstant(log.timeZone, deleteEntryRecord.occurredAt)}`
+            : undefined}
+          confirmLabel="Delete entry"
+          busy={deleting}
+          onconfirm={() => void confirmDeleteEntry()}
+          onclose={() => {
+            deleteError = null;
+          }}
+        >
+          {#snippet details()}
+            <p class="text-sm text-muted-foreground">Deleting removes this entry and its images.</p>
+            {#if deleteError}<Alert tone="danger">{deleteError}</Alert>{/if}
+          {/snippet}
+        </ConfirmDialog>
         <EntryDetailsDialog
           bind:open={detailsOpen}
           {controller}

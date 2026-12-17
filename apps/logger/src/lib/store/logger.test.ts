@@ -45,6 +45,60 @@ async function fixture(store: LoggerStore) {
   return { log, entry, id, path };
 }
 
+it("fills an image caption from the Entry notes when the image has none", async () => {
+  const store = await LoggerStore.open();
+  try {
+    const template = getTemplate("meals");
+    if (!template) throw new Error("Missing Meals template.");
+    const draft = instantiateTemplate(template, occurredAt, "UTC");
+    const { log, fields } = await store.createLog(
+      draft.log,
+      draft.fields.map((field) => ({ ...field, required: false }))
+    );
+    const photo = fields.find((field) => field.kind === "image");
+    const notes = fields.find((field) => field.label === "Notes");
+    if (!photo || !notes) throw new Error("Meals template needs a photo and a notes field.");
+    const id = crypto.randomUUID();
+    const values = {
+      [photo.id]: { kind: "image" as const, attachmentIds: [id] },
+      [notes.id]: { kind: "shortText" as const, text: "Oats and berries" },
+    };
+    const entry = await store.createEntry(log.id, {
+      occurredAt,
+      values,
+      newAttachments: [
+        {
+          attachment: {
+            id,
+            logId: log.id,
+            entryId: null,
+            fieldId: photo.id,
+            path: attachmentPath(id, "image/webp"),
+            mediaType: "image/webp",
+            sizeBytes: 1,
+            width: null,
+            height: null,
+            caption: null,
+            createdAt: occurredAt,
+          },
+          bytes: new Uint8Array([7]),
+        },
+      ],
+    });
+    expect((await store.readAttachment(id))?.attachment.caption).toBe("Oats and berries");
+
+    // An edit keeps the stored caption, so a later note never rewrites an image caption.
+    await store.updateEntry(entry.id, {
+      occurredAt,
+      values: { ...values, [notes.id]: { kind: "shortText" as const, text: "Porridge" } },
+      newAttachments: [],
+    });
+    expect((await store.readAttachment(id))?.attachment.caption).toBe("Oats and berries");
+  } finally {
+    store.close();
+  }
+});
+
 it("retains removal intents until cleanup completes, without touching unrelated images", async () => {
   const store = await LoggerStore.open();
   try {

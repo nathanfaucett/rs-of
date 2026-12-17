@@ -8,7 +8,6 @@ import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SharedVaultInvites from "$lib/vault/components/SharedVaultInvites.svelte";
-import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 import RestoreBackup from "$lib/vault/RestoreBackup.svelte";
 import type { VaultIdentity } from "$lib/vault/vault";
 
@@ -20,7 +19,6 @@ let vaultName = $state("");
 let error = $state("");
 let busy = $state(false);
 let notice = $state("");
-let signingOut = $state(false);
 
 onMount(() => {
     if (vaultStateModule.state.status === "unlocked") {
@@ -29,17 +27,6 @@ onMount(() => {
         void vaultStateModule.init();
     }
 });
-
-async function signOut() {
-    if (signingOut) return;
-    signingOut = true;
-    error = "";
-    try {
-        await application.signout();
-    } finally {
-        signingOut = false;
-    }
-}
 
 async function createVault() {
     if (busy) return;
@@ -153,18 +140,11 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                 </div>
             </Card>
             {#if application.isAuthenticated}<SharedVaultInvites />{/if}
-            <Card title="Restore & sync" description="Restore from an encrypted file, or connect to the Sync Server that has your vault. If you sign in to restore, wait for your vault to appear here before creating another one.">
+            <Card title="Restore & sync" description="Restore from an encrypted file, or set up sync in Settings. A Sync Server or a device Room brings your vault to this browser.">
                 <div class="grid gap-3">
-                    {#if application.logoutError}
-                        <Button variant="secondary" size="md" type="button" disabled={signingOut} onclick={signOut}>Retry sign-out</Button>
-                    {:else if !application.isAuthenticated}
-                        <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/login")}>Sign in to sync</a>
-                    {:else}
-                        <SyncStatus />
-                        <Button variant="secondary" size="md" type="button" disabled={signingOut} onclick={signOut}>Sign out</Button>
-                    {/if}
-                    <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/settings")}>Device settings</a>
+                    {#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
                     <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => { notice = ""; vaultStateModule.state = { status: "restore-vault" }; }}>Restore encrypted backup</Button>
+                    <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/settings")}>Sync and device settings</a>
                 </div>
             </Card>
         </Page>

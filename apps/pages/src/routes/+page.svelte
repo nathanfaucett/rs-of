@@ -92,20 +92,25 @@
                             Open web app
                         </a>
                     {/if}
-                    {#each app.downloads as download (download.href)}
-                        <a
-                            class={buttonVariants({
-                                variant: "secondary",
-                                size: "md",
-                            })}
-                            href={siteUrl(download.href)}
-                        >
-                            Download {downloadLabel(download)}
-                        </a>
-                    {/each}
                 {/snippet}
 
-                <p class="mb-0 text-sm text-muted-foreground">{app.summary}</p>
+                <p class="mb-4 text-sm text-muted-foreground">{app.summary}</p>
+
+                {#if app.downloads.length > 0}
+                    <div class="flex flex-wrap items-center gap-2 border-t border-border pt-4">
+                        {#each app.downloads as download (download.href)}
+                            <a
+                                class={buttonVariants({
+                                    variant: "secondary",
+                                    size: "md",
+                                })}
+                                href={siteUrl(download.href)}
+                            >
+                                Download {downloadLabel(download)}
+                            </a>
+                        {/each}
+                    </div>
+                {/if}
             </Card>
         {/each}
     {/if}

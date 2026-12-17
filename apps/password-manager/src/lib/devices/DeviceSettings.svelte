@@ -12,7 +12,6 @@
 <script lang="ts">
 	import { DeviceSettings } from "@ofsdk/ui";
 	import { resolve } from "$app/paths";
-	import { env } from "$env/dynamic/public";
 	import { application } from "$lib/auth/application.svelte";
 	import { notifications } from "$lib/shared/state/notifications.svelte";
 	import { saveDeviceSettings } from "./vault-binding";
@@ -24,7 +23,7 @@
 	authenticated={application.isAuthenticated}
 	directStatus={application.directStatus}
 	directSession={application.directSession}
-	unifiedOrigin={env["PUBLIC_UNIFIED_ORIGIN"]}
+	unifiedOrigin={application.nodeOrigin}
 	{copy}
 	saveSettings={saveDeviceSettings}
 	allowSync={(roomId, _code, createdHere) => application.allowDirect(roomId, createdHere)}

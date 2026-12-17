@@ -143,6 +143,29 @@ describe("timeLabelFor", () => {
     expect(timeLabelFor(field, "America/New_York", "2026-06-15T03:00:00.000Z")).toBe("Dinner");
   });
 
+  it("gives a late-night meal its own slot", () => {
+    const meals = makeField({
+      kind: "timeLabel",
+      config: {
+        kind: "timeLabel",
+        timeLabel: {
+          slots: [
+            { label: "Breakfast", from: "07:00" },
+            { label: "Dinner", from: "18:00" },
+            { label: "Snack (evening)", from: "21:00" },
+            { label: "Late night", from: "23:00" },
+          ],
+        },
+      },
+    });
+    // 03:30 UTC is 23:30 in New York; 05:30 UTC is 01:30, after midnight.
+    expect(timeLabelFor(meals, "America/New_York", "2026-06-16T03:30:00.000Z")).toBe("Late night");
+    expect(timeLabelFor(meals, "America/New_York", "2026-06-16T05:30:00.000Z")).toBe("Late night");
+    expect(timeLabelFor(meals, "America/New_York", "2026-06-16T02:30:00.000Z")).toBe(
+      "Snack (evening)"
+    );
+  });
+
   it("returns nothing without slots or with an unusable instant", () => {
     const empty = makeField({
       kind: "timeLabel",

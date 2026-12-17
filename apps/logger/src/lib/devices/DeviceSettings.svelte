@@ -12,6 +12,7 @@
 const loggerDeviceCopy = {
 	...deviceSettingsCopy,
 	newChainText: "This leaves the current Room and stops sync with devices that stay in it. Local Logs, images, and device approvals are kept. This does not erase data on other devices.",
+	resetChainText: "This removes the Room binding from this browser profile. You can create a Room or join one with a sync code again. Local Logs, images, device approvals, and the data on every device stay as they are.",
 };
 </script>
 
@@ -35,4 +36,5 @@ const loggerDeviceCopy = {
 	allowSync={application.allowDirect}
 	notify={(message, tone) => notifications.add(message, tone)}
 	startNewChain={application.startNewChain}
+	resetSyncChain={application.resetSyncChain}
 />

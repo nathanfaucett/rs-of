@@ -10,6 +10,7 @@ const sdk = vi.hoisted(() => ({
 
 vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
 vi.mock("$env/dynamic/public", () => ({ env: {} }));
+vi.mock("./node-health", () => ({ checkNodeHealth: vi.fn(async () => {}) }));
 
 vi.mock("@ofsdk/sdk", () => {
   const unexpected = () => {

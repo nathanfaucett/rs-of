@@ -20,6 +20,7 @@ let {
   readAttachment,
   withImages = true,
   enlargeImages = false,
+  skipText = "",
   class: className = "",
 }: {
   entry: Entry;
@@ -29,6 +30,8 @@ let {
   /** An image grid already shows the images, so a tile's values can skip them. */
   withImages?: boolean;
   enlargeImages?: boolean;
+  /** Text the image caption already shows, so a tile's list does not repeat it. */
+  skipText?: string;
   class?: string;
 } = $props();
 </script>
@@ -36,7 +39,9 @@ let {
 <dl class={cn("flex flex-col gap-4", className)}>
   {#each fields as field (field.id)}
     {@const value = entry.values[field.id]}
-    {#if value !== undefined && (withImages || value.kind !== "image")}
+    {@const text = entryValueText(field, value)}
+    <!-- An empty value, such as unused notes, stays out of the record. -->
+    {#if value !== undefined && text !== "" && text !== skipText && (withImages || value.kind !== "image")}
       <div>
         <dt class="text-xs font-medium text-muted-foreground">{field.label}{field.archived ? " (archived)" : ""}</dt>
         <dd class="mt-1">

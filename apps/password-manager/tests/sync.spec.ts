@@ -210,6 +210,7 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     await page.goto(passwordManagerOrigin);
     await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.goto(`${passwordManagerOrigin}/settings`);
     await expect(page.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
     const exchangesAfterSignOut = storageIdentity.exchangeCount;
     await page.waitForTimeout(1500);

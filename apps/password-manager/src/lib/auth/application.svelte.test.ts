@@ -42,6 +42,7 @@ vi.mock("@ofsdk/sdk", () => ({
 vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
 vi.mock("$env/dynamic/public", () => ({ env: {} }));
+vi.mock("./node-health", () => ({ checkNodeHealth: vi.fn(async () => {}) }));
 
 type AttachOptions = { database: Database; resourceId?: string };
 type StoredGrant = {

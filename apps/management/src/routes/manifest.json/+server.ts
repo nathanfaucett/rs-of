@@ -34,7 +34,7 @@ export async function GET() {
     start_url: `${resolve("/")}?source=pwa`,
     scope: resolve("/"),
     display: "standalone",
-    background_color: "white",
+    background_color: "transparent",
     theme_color: "white",
   });
 }

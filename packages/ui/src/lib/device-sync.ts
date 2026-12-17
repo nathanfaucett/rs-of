@@ -24,6 +24,10 @@ export interface DeviceSettingsCopy {
   newChainButton: string;
   newChainText: string;
   newChainConfirm: string;
+  /** Removes the Room binding so this profile can claim a Room again. */
+  resetChainButton: string;
+  resetChainText: string;
+  resetChainConfirm: string;
   joinButton: string;
   joinLabel: string;
   joinSubmit: string;
@@ -78,6 +82,10 @@ export const deviceSettingsCopy: DeviceSettingsCopy = {
   newChainText:
     "Starting a new sync chain leaves this Room and its approved devices. The next Room starts empty, and this profile's data sync moves to it.",
   newChainConfirm: "Start the new sync chain",
+  resetChainButton: "Reset sync chain",
+  resetChainText:
+    "This removes the Room binding from this browser profile. You can create a Room or join one with a sync code again. Data on every device, including this one, stays as it is.",
+  resetChainConfirm: "Remove the Room binding",
   joinButton: "I have a sync code",
   joinLabel: "Sync code",
   joinSubmit: "Join this room",
@@ -141,6 +149,8 @@ export interface DeviceSettingsProps {
   roomCode?: string;
   /** Starts a new sync chain from the binding shown at confirmation. */
   startNewChain(expected: DeviceSyncMode | undefined): Promise<string | undefined>;
+  /** Removes the Room binding, when the application can claim a Room again. */
+  resetSyncChain?: (expected: DeviceSyncMode | undefined) => Promise<void>;
   /** Reports a temporary message through the app's top-level popup system. */
   notify: (message: string, tone: NotificationTone) => void;
 }

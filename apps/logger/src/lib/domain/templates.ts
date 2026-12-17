@@ -124,6 +124,8 @@ const meals: TemplateDefinition = {
             { label: "Snack (pm)", from: "15:00" },
             { label: "Dinner", from: "18:00" },
             { label: "Snack (evening)", from: "21:00" },
+            // A late-night snack and one after midnight are both late-night food.
+            { label: "Late night", from: "23:00" },
           ],
           "The meal name comes from the time of the entry."
         ),

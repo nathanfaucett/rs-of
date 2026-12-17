@@ -26,7 +26,8 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `node --input-type=module -e 'import { rm } from "node:fs/promises"; await rm(".tmp/logger-real-sync", { recursive: true, force: true });' && exec ${repositoryRoot}/node_modules/.bin/portless run --name unified --app-port ${nodePort} target/debug/unified-server setup --data-dir .tmp/logger-real-sync --app-origin ${loggerOrigin}`,
+      // The Node allows every local browser application origin by default.
+      command: `node --input-type=module -e 'import { rm } from "node:fs/promises"; await rm(".tmp/logger-real-sync", { recursive: true, force: true });' && exec ${repositoryRoot}/node_modules/.bin/portless run --name unified --app-port ${nodePort} target/debug/unified-server setup --data-dir .tmp/logger-real-sync`,
       cwd: repositoryRoot,
       url: `http://127.0.0.1:${nodePort}/setup/node`,
       timeout: 300_000,

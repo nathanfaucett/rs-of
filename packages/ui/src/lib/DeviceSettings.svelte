@@ -56,6 +56,7 @@
         allowSync,
         roomCode,
         startNewChain,
+        resetSyncChain,
         notify,
     }: DeviceSettingsProps = $props();
 
@@ -78,6 +79,7 @@
     let copied = $state(false);
     let entering = $state(false);
     let newChain = $state(false);
+    let resetChain = $state(false);
     let restartFrom: typeof mode;
     let link = $state("");
     let qr = $state("");
@@ -292,6 +294,26 @@
                 cause instanceof Error
                     ? cause.message
                     : "Could not start a new sync chain",
+            );
+        } finally {
+            saving = false;
+        }
+    }
+
+    /** Removes the Room binding; this profile can claim a Room again. */
+    async function resetSyncChainNow(): Promise<void> {
+        if (saving || !resetSyncChain) return;
+        saving = true;
+        try {
+            await resetSyncChain(restartFrom);
+            newChain = false;
+            resetChain = false;
+            note("The Room binding is removed from this browser profile.");
+        } catch (cause) {
+            fail(
+                cause instanceof Error
+                    ? cause.message
+                    : "Could not reset the sync chain",
             );
         } finally {
             saving = false;
@@ -845,6 +867,29 @@
                         onconfirm={() => void newSyncChain()}
                     />
                 </div>
+                {#if resetSyncChain}
+                    <div class="grid gap-2 border-t border-border pt-4">
+                        <Button
+                            variant="danger"
+                            type="button"
+                            disabled={saving || starting || !!pairing}
+                            onclick={() => {
+                                restartFrom = mode;
+                                resetChain = true;
+                            }}
+                        >
+                            {copy.resetChainButton}
+                        </Button>
+                        <ConfirmDialog
+                            bind:open={resetChain}
+                            title={copy.resetChainButton}
+                            description={copy.resetChainText}
+                            confirmLabel={copy.resetChainConfirm}
+                            busy={saving}
+                            onconfirm={() => void resetSyncChainNow()}
+                        />
+                    </div>
+                {/if}
                 {@render codeCard()}
             </div>
 

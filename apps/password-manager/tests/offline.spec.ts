@@ -34,7 +34,7 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sync and device settings" })).toBeVisible();
   await page.getByRole("button", { name: "Create new vault" }).click();
   await page.getByLabel("Vault name").fill("Offline vault");
   await page.getByLabel("Master password", { exact: true }).fill(password);
@@ -51,7 +51,7 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await expect(page).toHaveURL("/");
 
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
-  await expect(page.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sync and device settings" })).toBeVisible();
   await expect(page.getByText("Offline note", { exact: true })).toBeHidden();
   await page.getByRole("button", { name: "Offline vault", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Unlock vault: Offline vault" })).toBeVisible();
