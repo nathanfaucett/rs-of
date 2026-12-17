@@ -1,5 +1,15 @@
 use axum::{Router, extract::Request, http::StatusCode, response::IntoResponse};
 use tower::ServiceExt;
+use tower_http::cors::CorsLayer;
+
+/// Node browser policy: every origin, method, and header reaches the Node API.
+///
+/// Browser applications run on any host, including public hosting, so origin
+/// allowlists do not decide access. Authorization stays on capability and token
+/// checks, not on the request origin.
+pub fn node_cors() -> CorsLayer {
+    CorsLayer::very_permissive().allow_private_network(true)
+}
 
 /// Routes each request to its owner prefix.
 ///

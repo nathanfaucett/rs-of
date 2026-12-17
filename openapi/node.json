@@ -209,9 +209,6 @@
           "401": {
             "description": "Protected Node code missing or invalid"
           },
-          "403": {
-            "description": "Browser origin not allowed"
-          },
           "409": {
             "description": "A different choice is already retained"
           },
@@ -250,9 +247,6 @@
           "401": {
             "description": "Protected Node code missing or invalid"
           },
-          "403": {
-            "description": "Browser origin not allowed"
-          },
           "409": {
             "description": "Create conflicts with retained setup"
           },
@@ -287,9 +281,6 @@
           },
           "401": {
             "description": "Protected Node code missing or invalid"
-          },
-          "403": {
-            "description": "Browser origin not allowed"
           },
           "409": {
             "description": "No matching incomplete Create operation"
@@ -326,9 +317,6 @@
           "401": {
             "description": "Protected Node code missing or invalid"
           },
-          "403": {
-            "description": "Browser origin not allowed"
-          },
           "503": {
             "description": "Setup unavailable"
           }
@@ -354,9 +342,6 @@
               }
             },
             "description": "Server-sent message events. Each data field is a JSON setup descriptor. Sends the current snapshot, then pushes startup and Create changes. Join approval is read through the status endpoint."
-          },
-          "403": {
-            "description": "Browser origin not allowed"
           },
           "503": {
             "description": "The Node setup runtime is unavailable"

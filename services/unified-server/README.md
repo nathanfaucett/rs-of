@@ -13,7 +13,7 @@ Keep the data root and HTTPS origins unchanged on restart. `node-admission/state
 
 There is no in-place migration from the previous split-database layout, lock-file layout, other earlier setup formats, or seeded roots. The server rejects them without modification. Preserve the old root and use `just unified --data-dir <fresh-private-path>` for a new Node.
 
-The [Node setup contract](../../openapi/node.json) publishes IdP and Storage bases only after the Node verifies Create or verifies the selected Installation’s owner evidence and records verified Device approval. The local Node permits Password Manager to read the descriptor. After Join, the existing Installation must permit the exact Password Manager origin on its IdP and Storage APIs. Password Manager uses the published IdP and Storage bases independently. See [Password Manager automatic synchronization](../../apps/password-manager/README.md#automatic-synchronization) for the application workflow and limits.
+The [Node setup contract](../../openapi/node.json) publishes IdP and Storage bases only after the Node verifies Create or verifies the selected Installation’s owner evidence and records verified Device approval. The Node answers every browser origin with every method and header. Any host, including a public site such as GitHub Pages, can read the descriptor, read the events, and post the setup calls. The protected Node code and the OAuth tokens decide access, not the requesting origin. After Join, Password Manager uses the published IdP and Storage bases of the existing Installation independently. See [Password Manager automatic synchronization](../../apps/password-manager/README.md#automatic-synchronization) for the application workflow and limits.
 
 ## Peer signaling
 

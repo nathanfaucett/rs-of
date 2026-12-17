@@ -157,7 +157,7 @@ pub async fn serve(
                     }
                     jobs.spawn(create.run(NodeRuntime {
                         replica_storage: device_config.replica_storage,
-                        root: root.clone(), base: public_origin, ui: ui_origin, apps: app_origins, client, database,
+                        root: root.clone(), base: public_origin, ui: ui_origin, client, database,
                     }, commands, shutdown.clone()));
                 }
                 Choice::Join => {

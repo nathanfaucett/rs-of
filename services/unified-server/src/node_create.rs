@@ -267,7 +267,6 @@ fn no_store(result: Result<impl IntoResponse, StatusCode>) -> Response {
         (status = 202, description = "Create accepted; observe Node setup events for completion"),
         (status = 400, description = "Invalid administrator details"),
         (status = 401, description = "Protected Node code missing or invalid"),
-        (status = 403, description = "Browser origin not allowed"),
         (status = 409, description = "Create conflicts with retained setup"),
         (status = 503, description = "Setup unavailable")
     ))]
@@ -290,7 +289,6 @@ pub async fn create(
         (status = 200, body = CreateRecovery, description = "Exact retained Create details, without credentials"),
         (status = 204, description = "No Create operation is retained"),
         (status = 401, description = "Protected Node code missing or invalid"),
-        (status = 403, description = "Browser origin not allowed"),
         (status = 503, description = "Setup unavailable")
     ))]
 pub async fn recover(State(node): State<NodeCreate>, headers: HeaderMap) -> Response {
@@ -316,7 +314,6 @@ pub async fn recover(State(node): State<NodeCreate>, headers: HeaderMap) -> Resp
     security(("node_setup_code" = [])), responses(
         (status = 204, description = "Cancellation signaled; retained state is not rolled back"),
         (status = 401, description = "Protected Node code missing or invalid"),
-        (status = 403, description = "Browser origin not allowed"),
         (status = 409, description = "No matching incomplete Create operation"),
         (status = 503, description = "Setup unavailable")
     ))]

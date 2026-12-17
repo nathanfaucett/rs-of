@@ -25,7 +25,7 @@ mod setup_store;
 pub use cli::run;
 #[cfg(all(unix, feature = "cli", feature = "independent-contracts"))]
 pub use node_setup::node_setup_openapi;
-pub use runtime::compose_router;
+pub use runtime::{compose_router, node_cors};
 #[cfg(feature = "test-fixtures")]
 pub use seeded_fixture::{
     SeedConfig, SeedUser, UnifiedConfig, compose_seeded_router, serve_seeded,

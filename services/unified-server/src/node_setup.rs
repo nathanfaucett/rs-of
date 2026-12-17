@@ -7,8 +7,7 @@ use std::{convert::Infallible, io, path::Path, sync::Arc};
 use axum::{
     Json, Router,
     extract::State,
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
-    middleware,
+    http::{HeaderMap, StatusCode, header},
     response::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
@@ -16,11 +15,10 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use server_common::{SetupAdmission, SetupAdmissionError, setup_origin, setup_origin_guard};
+use server_common::{SetupAdmission, SetupAdmissionError};
 use setup::join::JoinHost;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-use tower_http::cors::CorsLayer;
 use utoipa::{
     OpenApi, ToSchema,
     openapi::{
@@ -30,6 +28,7 @@ use utoipa::{
 };
 
 use crate::{
+    node_cors,
     node_create::{self, CancelRequest, CreateRecovery, CreateRequest},
     setup_store::SetupStore,
 };
@@ -50,8 +49,6 @@ pub struct NodeSetup {
     status: watch::Sender<Descriptor>,
     join: watch::Sender<Option<Arc<JoinHost>>>,
     binding: String,
-    ui: HeaderValue,
-    apps: Vec<HeaderValue>,
     shutdown: CancellationToken,
 }
 
@@ -127,11 +124,6 @@ impl NodeSetup {
             status: watch::Sender::new(initial),
             join: watch::Sender::new(None),
             binding,
-            ui: setup_origin(ui)?,
-            apps: apps
-                .iter()
-                .map(|app| setup_origin(app))
-                .collect::<io::Result<Vec<_>>>()?,
             shutdown,
         })
     }
@@ -166,42 +158,19 @@ impl NodeSetup {
     }
 
     pub fn router(&self, create: Router) -> Router {
-        let mut reads_origins = vec![self.ui.clone()];
-        reads_origins.extend(self.apps.iter().cloned());
         let reads = Router::new()
             .route("/setup/node", get(describe))
             .with_state(self.clone())
-            .layer(
-                CorsLayer::new()
-                    .allow_origin(reads_origins)
-                    .allow_methods([Method::GET]),
-            );
+            .layer(node_cors());
         let events = Router::new()
             .route("/setup/node/events", get(events))
             .with_state(self.clone())
-            .layer(
-                CorsLayer::new()
-                    .allow_origin(self.ui.clone())
-                    .allow_methods([Method::GET]),
-            )
-            .layer(middleware::from_fn_with_state(
-                self.ui.clone(),
-                setup_origin_guard,
-            ));
+            .layer(node_cors());
         let writes = Router::new()
             .route("/setup/node/choice", post(select))
             .with_state(self.clone())
             .merge(create)
-            .layer(
-                CorsLayer::new()
-                    .allow_origin(self.ui.clone())
-                    .allow_methods([Method::POST])
-                    .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]),
-            )
-            .layer(middleware::from_fn_with_state(
-                self.ui.clone(),
-                setup_origin_guard,
-            ));
+            .layer(node_cors());
         reads.merge(events).merge(writes)
     }
 
@@ -241,7 +210,6 @@ async fn describe(State(node): State<NodeSetup>) -> Response {
 
 #[utoipa::path(get, path = "/setup/node/events", operation_id = "node_setup_events", responses(
     (status = 200, content_type = "text/event-stream", body = Descriptor, description = "Server-sent message events. Each data field is a JSON setup descriptor. Sends the current snapshot, then pushes startup and Create changes. Join approval is read through the status endpoint."),
-    (status = 403, description = "Browser origin not allowed"),
     (status = 503, description = "The Node setup runtime is unavailable")
 ))]
 async fn events(State(node): State<NodeSetup>) -> Response {
@@ -282,7 +250,6 @@ fn choice_intent(choice: Choice, binding: &str) -> String {
     security(("node_setup_code" = [])), responses(
         (status = 204, description = "Choice is retained; this does not mean setup is complete"),
         (status = 401, description = "Protected Node code missing or invalid"),
-        (status = 403, description = "Browser origin not allowed"),
         (status = 409, description = "A different choice is already retained"),
         (status = 503, description = "Protected retained state is unavailable")
     )
@@ -350,7 +317,7 @@ mod tests {
 
     use axum::{
         body::{Body, HttpBody},
-        http::{HeaderMap, Request},
+        http::{HeaderMap, Request, StatusCode},
     };
     use db::EmbeddedDatabase;
     use tokio::time::timeout;
@@ -397,15 +364,12 @@ mod tests {
                 .body(Body::empty())
                 .expect("setup events request")
         };
-        assert_eq!(
-            router
-                .clone()
-                .oneshot(get("https://other.test"))
-                .await
-                .expect("events response")
-                .status(),
-            403
-        );
+        let other = router
+            .clone()
+            .oneshot(get("https://other.test"))
+            .await
+            .expect("events response");
+        assert_eq!(other.headers()["content-type"], "text/event-stream");
         let response = router
             .oneshot(get("https://app.test"))
             .await
@@ -423,6 +387,60 @@ mod tests {
         );
         stop.cancel();
         assert!(next_event(&mut body).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn setup_routes_answer_any_browser_origin() {
+        let root = tempfile::Builder::new()
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir()
+            .expect("private Node root");
+        let database = EmbeddedDatabase::open(root.path())
+            .await
+            .expect("Node database");
+        let store = SetupStore::open(&database).await.expect("setup store");
+        let stop = CancellationToken::new();
+        let node = NodeSetup::open(
+            root.path(),
+            "https://app.test",
+            &["https://pm.test".to_string()],
+            "https://node.test",
+            store,
+            stop.clone(),
+        )
+        .expect("Node setup");
+        let router = node.router(Router::new());
+        let origin = "https://nathanfaucett.github.io";
+        let read = router
+            .clone()
+            .oneshot(
+                Request::get("/setup/node")
+                    .header("origin", origin)
+                    .body(Body::empty())
+                    .expect("descriptor request"),
+            )
+            .await
+            .expect("descriptor response");
+        assert_eq!(read.status(), StatusCode::OK);
+        assert_eq!(read.headers()["access-control-allow-origin"], origin);
+        let preflight = router
+            .oneshot(
+                Request::options("/setup/node/choice")
+                    .header("origin", origin)
+                    .header("access-control-request-method", "POST")
+                    .header("access-control-request-headers", "authorization")
+                    .body(Body::empty())
+                    .expect("preflight request"),
+            )
+            .await
+            .expect("preflight response");
+        assert_eq!(preflight.status(), StatusCode::OK);
+        assert_eq!(preflight.headers()["access-control-allow-origin"], origin);
+        assert_eq!(
+            preflight.headers()["access-control-allow-headers"],
+            "authorization"
+        );
+        stop.cancel();
     }
 
     #[tokio::test]

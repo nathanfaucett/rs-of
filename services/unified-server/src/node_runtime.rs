@@ -7,7 +7,7 @@
 )]
 use std::{io, path::Path, sync::Arc};
 
-use axum::{Router, http::HeaderValue};
+use axum::Router;
 use db::EmbeddedDatabase;
 use device_service::{
     DeviceIdentity, DeviceRepo, HostedControlPlane, ReplicaStorage, ofdb::DbDeviceRepo,
@@ -17,10 +17,9 @@ use of_model::id::Id;
 use serde::{Deserialize, Serialize};
 use server_common::{ServerConfig, random_capability};
 use tokio_util::sync::CancellationToken;
-use tower_http::cors::{Any, CorsLayer};
 
 use crate::{
-    compose_router,
+    compose_router, node_cors,
     node_idp::{NodeIdp, STORAGE_SYNC_AUDIENCE, build_node_idp},
 };
 
@@ -63,7 +62,6 @@ pub struct NodeRuntime {
     pub replica_storage: ReplicaStorage,
     pub base: String,
     pub ui: String,
-    pub apps: Vec<String>,
     pub client: reqwest::Client,
     pub database: EmbeddedDatabase,
 }
@@ -259,26 +257,12 @@ impl NodeRuntime {
             shutdown.child_token(),
         )?;
         storage.set_policy_changes(self.database.database.sync_changes()?);
-        let ui = server_common::setup_origin(&self.ui)?;
-        let mut apps = Vec::with_capacity(self.apps.len());
-        for app in &self.apps {
-            apps.push(server_common::setup_origin(app)?);
-        }
-        let cors = |origins: Vec<HeaderValue>| {
-            CorsLayer::new()
-                .allow_origin(origins)
-                .allow_methods(Any)
-                .allow_headers(Any)
-                .allow_private_network(true)
-        };
-        let mut browser_origins = vec![ui.clone()];
-        browser_origins.append(&mut apps);
         Ok((
             compose_router(
-                idp.layer(cors(browser_origins.clone())),
-                management.layer(cors(vec![ui.clone()])),
-                device.layer(cors(vec![ui])),
-                storage.router().layer(cors(browser_origins)),
+                idp.layer(node_cors()),
+                management.layer(node_cors()),
+                device.layer(node_cors()),
+                storage.router().layer(node_cors()),
             ),
             storage,
         ))

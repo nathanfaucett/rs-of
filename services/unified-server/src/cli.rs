@@ -86,7 +86,7 @@ enum Command {
         data_dir: PathBuf,
         #[arg(long)]
         origin: Option<String>,
-        /// Allow this exact browser app origin (repeatable); defaults to the Portless browser applications.
+        /// Record this exact browser app origin in the retained Node choice (repeatable); defaults to the Portless browser applications.
         #[arg(long = "app-origin", value_name = "ORIGIN")]
         app_origins: Vec<String>,
     },
