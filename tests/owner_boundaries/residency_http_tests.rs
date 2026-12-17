@@ -181,6 +181,8 @@ async fn public_residency_read_reports_durable_mode_after_native_reopen() {
         reqwest::StatusCode::NO_CONTENT
     );
     fixture.storage_listener.stop().await;
+    // The previous runtime owns the dedicated identity file; release it before the reopen.
+    drop(fixture.files);
     fixture.files = Arc::new(
         ScopedFileSystemRuntime::new(
             fixture._directory.0.join("files"),
@@ -305,6 +307,8 @@ async fn overlapping_residency_puts_serialize_only_the_exact_copy_and_reopen_con
         serde_json::json!({"mode":"full"})
     );
     fixture.storage_listener.stop().await;
+    // The previous runtime owns the dedicated identity file; release it before the reopen.
+    drop(fixture.files);
     fixture.files = Arc::new(
         ScopedFileSystemRuntime::new(
             fixture._directory.0.join("files"),
