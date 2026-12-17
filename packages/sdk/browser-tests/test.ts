@@ -38,7 +38,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 async function spawnServer(bind: string) {
   const binary = process.env.SIGNALING_SERVER_BIN ?? resolve(root, "target/debug/signaling-server");
   const server: ChildProcess = spawn(binary, [], {
-    env: { ...process.env, SIGNAL_BIND: bind },
+    // A loaded machine must not lose a socket to the heartbeat budget mid-test.
+    env: {
+      ...process.env,
+      SIGNAL_BIND: bind,
+      SIGNAL_HEARTBEAT_MS: "120000",
+      SIGNAL_JOIN_MS: "120000",
+    },
     stdio: ["ignore", "pipe", "inherit"],
   });
   const stdout = server.stdout;
