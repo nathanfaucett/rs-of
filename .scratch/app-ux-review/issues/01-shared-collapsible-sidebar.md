@@ -1,4 +1,5 @@
 Status: needs-triage
+Work status: resolved — implemented and merged to main in 71f89fee
 
 # 01 Shared collapsible sidebar
 
