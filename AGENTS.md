@@ -53,6 +53,12 @@ Use the multi-context layout rooted at `GLOSSARY-MAP.md`. See `docs/agents/domai
 - Use `expect("clear invariant message")` instead of `unwrap()`.
 - Follow `rustfmt` and Clippy. Do not add comments that restate code.
 
+## Web conventions
+
+- Tailwind reads class names from source text. A class name that a variable or a template builds at run time never reaches the scanner, so its CSS is never generated and the element silently loses its style. Write every class name as a literal.
+  - Wrong: `{breakpoint}:flex-row` inside a `class` attribute, `` `text-${tone}-600` ``, `` `p-${pad}` ``.
+  - Right: a value chooses between whole class names, for example `const shellRow = breakpoint === "lg" ? "lg:flex-row" : "md:flex-row";`.
+
 ## Documentation
 
 - Keep glossaries limited to domain definitions.
