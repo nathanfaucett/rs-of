@@ -323,15 +323,13 @@ impl DatabaseProtocolHandler {
                     .databases
                     .open_selected(&scope, id)?
                     .ok_or_else(|| io::Error::other("selected SQL resource missing"))?;
-                sql.exchange_resource_history(
-                    &mut transport,
-                    &SessionConfig::default(),
-                    role,
-                    || check_apply(authorize.clone(), self.cancellation_token.clone()),
-                )
-                .await
-                .map(|_| ())
-                .map_err(sql_sync_error)
+                sql.history_session()
+                    .exchange(&mut transport, &SessionConfig::default(), role, || {
+                        check_apply(authorize.clone(), self.cancellation_token.clone())
+                    })
+                    .await
+                    .map(|_| ())
+                    .map_err(sql_sync_error)
             }
             DatabaseKind::Kv => {
                 let kv = self

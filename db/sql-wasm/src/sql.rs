@@ -87,11 +87,11 @@ impl SqlDatabase {
         can_apply: js_sys::Function,
     ) -> Result<crate::sql_history::SqlHistoryResult, crate::sql_history::JsSqlHistoryError> {
         self.database
-            .exchange_resource_history_memory_checked(
+            .history_session().exchange(
                 transport,
                 &ofdb_sql::history::SessionConfig::default(),
                 role.into(),
-                || check_history_apply(&can_apply),
+                || core::future::ready(check_history_apply(&can_apply)),
             )
             .await
             .map_err(crate::sql_history::JsSqlHistoryError::from)

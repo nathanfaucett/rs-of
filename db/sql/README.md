@@ -147,15 +147,15 @@ With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscript
 
 ### History sessions
 
-History sessions require `validated-history` (included by `wasm` and `native-stage`). SQL wire **v7** is incompatible with earlier versions. `Database::exchange_resource_history` uses file staging for dedicated replicas and bounded memory staging for other native stores; `Database::exchange_resource_history_memory` uses bounded memory staging on `wasm32-unknown-unknown`. Checked variants recheck caller admission before apply. Use a fresh transport after interruption and reconcile again; earlier complete apply batches can remain committed.
+History sessions require `validated-history` (included by `wasm` and `native-stage`). SQL wire **v7** is incompatible with earlier versions. `Database::history_session().exchange(...)` uses file staging for dedicated Replicas and bounded memory staging for other stores, including browsers. It checks caller admission before applying history. On native Redb, `serve_pull` on the same interface delivers a read-only snapshot and returns its exact revision. The caller authorizes admission and supplies a transport that checks each read and send. Use a fresh transport after interruption and reconcile again; earlier complete apply batches can remain committed.
 
 ```rust,ignore
 let mut peer_changes = database.sync_changes()?;
-database.exchange_resource_history_memory_checked(
+database.history_session().exchange(
     &mut transport,
     &SessionConfig::default(),
     SyncRole::Initiator,
-    || Ok(()), // use real caller admission/cancellation
+    || async { Ok(()) }, // use real caller admission/cancellation
 ).await?;
 let events = peer_changes.events();
 ```
@@ -213,7 +213,7 @@ test harness used 16 MiB. No default-stack guarantee is claimed.
 
 ### Browser checked synchronization
 
-Add `validated-history` to `indexeddb` to use `Database::exchange_resource_history_memory` for a broad SQL history v7 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol, native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
+Add `validated-history` to `indexeddb` to use `Database::history_session().exchange(...)` for a broad SQL history v7 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol, native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
 
 Sessions reuse bounded memory staging (`SessionConfig::max_session_bytes`, default
 64 MiB) and existing checked atomic apply. File stage types and stage-directory
@@ -237,7 +237,7 @@ Selected logical work does not make IndexedDB I/O selective: each engine transac
 still materializes the entire physical database snapshot. Bounded sync staging is
 not a bound on that O(database-size) snapshot cost.
 
-`exchange_resource_history_memory` uses bounded memory staging without a Tokio
+`HistorySession::exchange` uses bounded memory staging without a Tokio
 runtime. Transports, peer selection, authorization, and remote wakeups remain
 caller-owned. SQL and KV share the same subscription type and can merge their
 committed-change streams. No task, transport, peer selection, or authorization is
