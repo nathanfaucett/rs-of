@@ -11,13 +11,24 @@ import type { Log, LogHistoryDefaults } from "./log";
 import type { ReminderSchedule } from "./schedule";
 import { browserTimeZone } from "./time";
 
+export type TemplateConfiguration = Readonly<Record<string, string>>;
+
+export interface TemplateConfigurationChoice {
+  id: string;
+  label: string;
+  options: readonly { id: string; label: string }[];
+  defaultOptionId: string;
+}
+
 export interface TemplateDefinition {
   id: string;
   name: string;
   description: string;
+  configuration?: readonly TemplateConfigurationChoice[];
   build(
     now: string,
-    timeZone: string
+    timeZone: string,
+    configuration?: TemplateConfiguration
   ): {
     log: Omit<Log, "id" | "fields">;
     fields: Omit<Field, "id" | "logId" | "createdAt" | "updatedAt">[];
@@ -44,6 +55,36 @@ function numberField(
   helpText = ""
 ): Omit<Field, "id" | "logId" | "createdAt" | "updatedAt"> {
   return { kind: "number", label, helpText, required, order, archived: false, config };
+}
+
+function singleSelectField(
+  label: string,
+  order: number,
+  options: readonly { id: string; label: string }[],
+  helpText = ""
+): Omit<Field, "id" | "logId" | "createdAt" | "updatedAt"> {
+  return {
+    kind: "singleSelect",
+    label,
+    helpText,
+    required: false,
+    order,
+    archived: false,
+    config: {
+      kind: "singleSelect",
+      options: options.map((option) => ({ ...option, archived: false })),
+    },
+  };
+}
+
+function selectedOptionId(
+  choice: TemplateConfigurationChoice,
+  selected: TemplateConfiguration | undefined
+): string {
+  const selectedId = selected?.[choice.id];
+  return choice.options.some((option) => option.id === selectedId)
+    ? (selectedId ?? choice.defaultOptionId)
+    : choice.defaultOptionId;
 }
 
 function imageField(
@@ -259,12 +300,149 @@ const bowelMovements: TemplateDefinition = {
   },
 };
 
+const patientConfiguration: TemplateConfigurationChoice = {
+  id: "patient",
+  label: "Patient",
+  options: [{ id: "baby", label: "Baby" }],
+  defaultOptionId: "baby",
+};
+
+const sickTracker: TemplateDefinition = {
+  id: "sick-tracker",
+  name: "Sick Tracker",
+  description: "Track fever care, medicine, diapers, liquids, food, and notes for a baby.",
+  configuration: [patientConfiguration],
+  build(now, timeZone, configuration) {
+    const patient = selectedOptionId(patientConfiguration, configuration);
+    if (patient !== "baby") throw new Error(`Unsupported Sick Tracker patient "${patient}".`);
+    return {
+      log: {
+        name: "Sick Baby",
+        timeZone,
+        history: { grouping: "day", firstWeekday: 1 } satisfies LogHistoryDefaults,
+        schedule: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      fields: [
+        numberField(
+          "Temperature",
+          0,
+          {
+            kind: "number",
+            number: {
+              mode: "decimal",
+              unit: {
+                kind: "selectable",
+                defaultUnitId: "fahrenheit",
+                units: [
+                  { id: "fahrenheit", label: "Fahrenheit", symbol: "°F" },
+                  { id: "celsius", label: "Celsius", symbol: "°C" },
+                ],
+              },
+            },
+          },
+          false
+        ),
+        singleSelectField("Temp taken", 1, [
+          { id: "rectal", label: "Rectal" },
+          { id: "armpit", label: "Armpit" },
+          { id: "forehead", label: "Forehead" },
+          { id: "ear", label: "Ear" },
+        ]),
+        singleSelectField(
+          "Medicine",
+          2,
+          [
+            { id: "acetaminophen", label: "Acetaminophen (Tylenol)" },
+            { id: "ibuprofen", label: "Ibuprofen (Advil, Motrin)" },
+            { id: "other", label: "Other" },
+          ],
+          "Use Notes for details about another medicine."
+        ),
+        numberField(
+          "Dose",
+          3,
+          {
+            kind: "number",
+            number: {
+              mode: "decimal",
+              unit: {
+                kind: "selectable",
+                defaultUnitId: "milligrams",
+                units: [
+                  { id: "milligrams", label: "Milligrams", symbol: "mg" },
+                  { id: "milliliters", label: "Milliliters", symbol: "mL" },
+                ],
+              },
+            },
+          },
+          false
+        ),
+        numberField(
+          "Diapers",
+          4,
+          {
+            kind: "number",
+            number: {
+              mode: "integer",
+              min: 0,
+              step: 1,
+              unit: {
+                kind: "fixed",
+                unit: { id: "diapers", label: "diapers", symbol: "diapers" },
+              },
+            },
+          },
+          false
+        ),
+        numberField(
+          "Liquids",
+          5,
+          {
+            kind: "number",
+            number: {
+              mode: "decimal",
+              unit: {
+                kind: "selectable",
+                defaultUnitId: "milliliters",
+                units: [
+                  { id: "milliliters", label: "Milliliters", symbol: "mL" },
+                  { id: "fluid-ounces", label: "Fluid ounces", symbol: "fl oz" },
+                ],
+              },
+            },
+          },
+          false
+        ),
+        singleSelectField("Liquid type", 6, [
+          { id: "breast-milk", label: "Breast milk" },
+          { id: "formula", label: "Formula" },
+          { id: "water", label: "Water" },
+          { id: "other", label: "Other" },
+        ]),
+        {
+          kind: "boolean",
+          label: "Ate food?",
+          helpText: "",
+          required: false,
+          order: 7,
+          archived: false,
+          config: { kind: "boolean", defaultValue: false },
+        },
+        textField("Notes", "shortText", false, 8),
+      ],
+    };
+  },
+};
+
 export const templates: readonly TemplateDefinition[] = [
   diary,
   meals,
   walks,
   kickCounts,
   bowelMovements,
+  sickTracker,
 ];
 
 export function getTemplate(id: string): TemplateDefinition | undefined {
@@ -279,9 +457,10 @@ export function getTemplate(id: string): TemplateDefinition | undefined {
 export function instantiateTemplate(
   template: TemplateDefinition,
   now: string,
-  timeZone: string = browserTimeZone()
+  timeZone: string = browserTimeZone(),
+  configuration?: TemplateConfiguration
 ): { log: Omit<Log, "id"> & { id: string }; fields: Field[] } {
-  const { log, fields } = template.build(now, timeZone);
+  const { log, fields } = template.build(now, timeZone, configuration);
   const logId = newId();
   const fieldCopies: Field[] = fields.map((field) => {
     const id = newId();

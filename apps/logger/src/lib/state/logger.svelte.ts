@@ -16,6 +16,7 @@ import {
   type Log,
   type ReminderSchedule,
   type Summary,
+  type TemplateConfiguration,
   templates,
 } from "$lib/domain";
 import type { NewAttachment } from "$lib/store/attachments";
@@ -108,12 +109,15 @@ class LoggerState {
     this.unsubscribe = undefined;
   }
 
-  async createLogFromTemplate(templateId: string): Promise<Log> {
+  async createLogFromTemplate(
+    templateId: string,
+    configuration?: TemplateConfiguration
+  ): Promise<Log> {
     await this.start();
     const template = getTemplate(templateId);
     if (!template) throw new Error(`Unknown Template "${templateId}".`);
     const now = new Date().toISOString();
-    const { log, fields } = instantiateTemplate(template, now, browserTimeZone());
+    const { log, fields } = instantiateTemplate(template, now, browserTimeZone(), configuration);
     const created = await this.requireStore().createLog(log, fields);
     await this.refresh();
     return created.log;

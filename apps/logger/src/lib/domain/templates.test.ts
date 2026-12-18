@@ -12,15 +12,184 @@ function mustGetTemplate(id: string): TemplateDefinition {
   return template;
 }
 
+function mustGetField(fields: readonly Field[], label: string): Field {
+  const field = fields.find((entry) => entry.label === label);
+  if (!field) throw new Error(`Missing field "${label}".`);
+  return field;
+}
+
 describe("built-in templates", () => {
-  it("exposes all five templates", () => {
+  it("exposes all six templates", () => {
     expect(templates.map((template) => template.id).sort()).toEqual([
       "bowel-movements",
       "diary",
       "kick-counts",
       "meals",
+      "sick-tracker",
       "walks",
     ]);
+  });
+
+  it("builds a complete, independent Sick Baby Log with deterministic configuration", () => {
+    const template = mustGetTemplate("sick-tracker");
+    expect(template.configuration).toEqual([
+      {
+        id: "patient",
+        label: "Patient",
+        defaultOptionId: "baby",
+        options: [{ id: "baby", label: "Baby" }],
+      },
+    ]);
+
+    const { log, fields } = instantiateTemplate(template, now, "UTC");
+    const fallback = instantiateTemplate(template, now, "UTC", { patient: "unknown" });
+    expect(log.name).toBe("Sick Baby");
+    expect(fallback.log.name).toBe("Sick Baby");
+    expect(log.history).toEqual({ grouping: "day", firstWeekday: 1 });
+    expect(log.schedule).toBeNull();
+    expect(validateLog(log, fields)).toEqual([]);
+    expect(fields.map((field) => field.label)).toEqual([
+      "Temperature",
+      "Temp taken",
+      "Medicine",
+      "Dose",
+      "Diapers",
+      "Liquids",
+      "Liquid type",
+      "Ate food?",
+      "Notes",
+    ]);
+    expect(fields.every((field) => !field.required)).toBe(true);
+    expect(validateEntry(fields, {})).toEqual({});
+
+    const temperature = mustGetField(fields, "Temperature");
+    expect(temperature.kind).toBe("number");
+    if (temperature.config.kind === "number") {
+      expect(temperature.config.number.mode).toBe("decimal");
+      expect(temperature.config.number.unit.kind).toBe("selectable");
+      if (temperature.config.number.unit.kind === "selectable") {
+        expect(
+          temperature.config.number.unit.units.map((unit) => [unit.label, unit.symbol])
+        ).toEqual([
+          ["Fahrenheit", "°F"],
+          ["Celsius", "°C"],
+        ]);
+      }
+    }
+
+    const tempTaken = mustGetField(fields, "Temp taken");
+    expect(tempTaken.config.kind).toBe("singleSelect");
+    if (tempTaken.config.kind === "singleSelect") {
+      expect(tempTaken.config.options.map((option) => option.label)).toEqual([
+        "Rectal",
+        "Armpit",
+        "Forehead",
+        "Ear",
+      ]);
+    }
+
+    const medicine = mustGetField(fields, "Medicine");
+    expect(medicine.config.kind).toBe("singleSelect");
+    if (medicine.config.kind === "singleSelect") {
+      expect(medicine.config.options.map((option) => option.label)).toEqual([
+        "Acetaminophen (Tylenol)",
+        "Ibuprofen (Advil, Motrin)",
+        "Other",
+      ]);
+    }
+
+    const dose = mustGetField(fields, "Dose");
+    if (dose.config.kind === "number" && dose.config.number.unit.kind === "selectable") {
+      expect(dose.config.number.mode).toBe("decimal");
+      expect(dose.config.number.unit.units.map((unit) => [unit.label, unit.symbol])).toEqual([
+        ["Milligrams", "mg"],
+        ["Milliliters", "mL"],
+      ]);
+    } else {
+      throw new Error("Dose must have selectable units.");
+    }
+
+    const diapers = mustGetField(fields, "Diapers");
+    if (diapers.config.kind === "number" && diapers.config.number.unit.kind === "fixed") {
+      expect(diapers.config.number.mode).toBe("integer");
+      expect(diapers.config.number.min).toBe(0);
+      expect(diapers.config.number.unit.unit.label).toBe("diapers");
+      expect(
+        validateEntry(fields, {
+          [diapers.id]: {
+            kind: "number",
+            amount: "-1",
+            unitId: diapers.config.number.unit.unit.id,
+          },
+        })[diapers.id]
+      ).toContain("Must be at least 0.");
+      expect(
+        validateEntry(fields, {
+          [diapers.id]: {
+            kind: "number",
+            amount: "1.5",
+            unitId: diapers.config.number.unit.unit.id,
+          },
+        })[diapers.id]
+      ).toContain("This field only accepts whole numbers.");
+    } else {
+      throw new Error("Diapers must be an integer with a fixed unit.");
+    }
+
+    const liquids = mustGetField(fields, "Liquids");
+    if (liquids.config.kind === "number" && liquids.config.number.unit.kind === "selectable") {
+      expect(liquids.config.number.mode).toBe("decimal");
+      expect(liquids.config.number.unit.units.map((unit) => [unit.label, unit.symbol])).toEqual([
+        ["Milliliters", "mL"],
+        ["Fluid ounces", "fl oz"],
+      ]);
+    } else {
+      throw new Error("Liquids must have selectable units.");
+    }
+
+    const liquidType = mustGetField(fields, "Liquid type");
+    if (liquidType.config.kind === "singleSelect") {
+      expect(liquidType.config.options.map((option) => option.label)).toEqual([
+        "Breast milk",
+        "Formula",
+        "Water",
+        "Other",
+      ]);
+    } else {
+      throw new Error("Liquid type must be a single choice.");
+    }
+
+    expect(mustGetField(fields, "Ate food?").config).toEqual({
+      kind: "boolean",
+      defaultValue: false,
+    });
+    expect(mustGetField(fields, "Notes").kind).toBe("shortText");
+
+    const nestedIds = (instances: typeof fields) =>
+      instances.flatMap((field) => {
+        if (field.config.kind === "singleSelect" || field.config.kind === "multiSelect") {
+          return field.config.options.map((option) => option.id);
+        }
+        if (field.config.kind === "number") {
+          const unit = field.config.number.unit;
+          if (unit.kind === "fixed") return [unit.unit.id];
+          if (unit.kind === "selectable") return unit.units.map((entry) => entry.id);
+        }
+        return [];
+      });
+    expect(fallback.log.id).not.toBe(log.id);
+    expect(new Set([...fields, ...fallback.fields].map((field) => field.id)).size).toBe(
+      fields.length * 2
+    );
+    expect(new Set([...nestedIds(fields), ...nestedIds(fallback.fields)]).size).toBe(
+      nestedIds(fields).length * 2
+    );
+
+    log.name = "Changed";
+    mustGetField(fields, "Temperature").label = "Changed";
+    const fresh = instantiateTemplate(template, now, "UTC");
+    expect(fresh.log.name).toBe("Sick Baby");
+    expect(mustGetField(fresh.fields, "Temperature").label).toBe("Temperature");
   });
 
   it("every template instantiates into a valid independent Log", () => {

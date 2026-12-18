@@ -57,7 +57,106 @@ test.beforeEach(async ({ page, context }) => {
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
-  await expect(page.getByText("Local only", { exact: true }).first()).toBeVisible();
+  await expect(
+    page.getByRole("status", { name: "Cloud backup: Local only", exact: true }).first()
+  ).toBeVisible();
+});
+
+test("Sick Baby supports configuration, partial Entries, editing, and offline history", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "New Log" }).click();
+  const createDialog = page.getByRole("dialog", { name: "Create a Log" });
+  await expect(createDialog.getByRole("button", { name: /^Sick Tracker/ })).toContainText(
+    "Temperature"
+  );
+  await createDialog.getByRole("button", { name: /^Sick Tracker/ }).click();
+  const patient = createDialog.getByRole("combobox", { name: "Patient", exact: true });
+  await expect(patient).toHaveValue("baby");
+  await expect(patient.getByRole("option")).toHaveText(["Baby"]);
+  for (const label of [
+    "Temperature",
+    "Temp taken",
+    "Medicine",
+    "Dose",
+    "Diapers",
+    "Liquids",
+    "Liquid type",
+    "Ate food?",
+    "Notes",
+  ]) {
+    await expect(createDialog.getByText(label, { exact: true })).toBeVisible();
+  }
+  await createDialog.getByRole("button", { name: "All templates" }).click();
+  await createDialog.getByRole("button", { name: /^Sick Tracker/ }).click();
+  await expect(patient).toHaveValue("baby");
+  await createDialog.getByRole("button", { name: "Create Sick Baby" }).click();
+  await expect(page.getByRole("heading", { name: "Sick Baby", exact: true })).toBeVisible();
+
+  await newEntry(page, "2026-06-08T08:00");
+  await page
+    .getByRole("combobox", { name: "Medicine", exact: true })
+    .selectOption({ label: "Acetaminophen (Tylenol)" });
+  await page.getByLabel("Dose", { exact: true }).fill("120");
+  await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText("120 mg", { exact: true })).toBeVisible();
+
+  await newEntry(page, "2026-06-08T12:30");
+  await page.getByLabel("Temperature", { exact: true }).fill("101.2");
+  await page
+    .getByRole("combobox", { name: "Temp taken", exact: true })
+    .selectOption({ label: "Rectal" });
+  await page.getByLabel("Diapers", { exact: true }).fill("2");
+  await page.getByLabel("Liquids", { exact: true }).fill("90");
+  await page
+    .getByRole("combobox", { name: "Liquid type", exact: true })
+    .selectOption({ label: "Formula" });
+  await page.getByLabel("Ate food?", { exact: true }).click();
+  await page.getByLabel("Notes", { exact: true }).fill("Care check");
+  await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  const day = dayCard(page, "Mon, Jun 8, 2026");
+  await expect(day).toBeVisible();
+  for (const text of [
+    "120 mg",
+    "Acetaminophen (Tylenol)",
+    "101.2 °F",
+    "Rectal",
+    "2 diapers",
+    "90 mL",
+    "Formula",
+    "Care check",
+  ]) {
+    await expect(day.getByText(text, { exact: true })).toBeVisible();
+  }
+
+  await openEntry(page, "Acetaminophen");
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
+  await expect(page.getByLabel("Dose", { exact: true })).toHaveValue("120");
+  await page.getByLabel("Dose", { exact: true }).fill("160");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(day.getByText("160 mg", { exact: true })).toBeVisible();
+
+  await openEntry(page, "Care check");
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
+  await expect(page.getByLabel("Temperature", { exact: true })).toHaveValue("101.2");
+  await expect(page.getByLabel("Diapers", { exact: true })).toHaveValue("2");
+  await expect(page.getByLabel("Ate food?", { exact: true })).toBeChecked();
+  await page.getByLabel("Temperature", { exact: true }).fill("100.8");
+  await page.getByLabel("Diapers", { exact: true }).fill("3");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  const reloadedDay = dayCard(page, "Mon, Jun 8, 2026");
+  await expect(reloadedDay.getByText("160 mg", { exact: true })).toBeVisible();
+  await expect(reloadedDay.getByText("100.8 °F", { exact: true })).toBeVisible();
+  await expect(reloadedDay.getByText("3 diapers", { exact: true })).toBeVisible();
+  await expect(reloadedDay.getByText("Care check", { exact: true })).toBeVisible();
 });
 
 test("temporary grouping survives history navigation but resets on reload", async ({ page }) => {
@@ -107,7 +206,9 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
     await expect(page.getByRole("dialog")).toHaveCount(0);
     // Wait for the history page, then read the note of that day card.
     await expect(page.getByRole("heading", { name: "Meals", exact: true })).toBeVisible();
-    await expect(page.getByText(note, { exact: true }).locator("xpath=self::p")).toBeVisible();
+    await expect(
+      page.getByText(note, { exact: true }).locator("xpath=self::p").last()
+    ).toBeVisible();
   }
 
   const summary = "More fruit this week";
@@ -145,7 +246,7 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
     if (older) {
       await expect(dayCard(owner, older).getByRole("listitem")).toHaveCount(1);
       await expect(
-        dayCard(owner, older).getByText("Sunday lunch").locator("xpath=self::p")
+        dayCard(owner, older).getByText("Sunday lunch").locator("xpath=self::p").last()
       ).toBeVisible();
     }
   };
@@ -159,6 +260,7 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
       historyGroup(page, older ?? recent)
         .getByText("Sunday lunch")
         .locator("xpath=self::p")
+        .last()
     ).toBeVisible();
   };
 
@@ -243,7 +345,7 @@ test("Meals keeps repeated and unscheduled Entries and a Summary across offline 
     reopened.getByRole("heading", { name: "Mon, Jun 8, 2026", exact: true })
   ).toBeVisible();
   await expect(
-    reopened.getByText("Oatmeal", { exact: true }).locator("xpath=self::p")
+    reopened.getByText("Oatmeal", { exact: true }).locator("xpath=self::p").last()
   ).toBeVisible();
   await expect(reopened.getByText(edited, { exact: true })).toHaveCount(0);
 });

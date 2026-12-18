@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-Work status: open
+Work status: resolved
 
 ## Scope
 
@@ -36,12 +36,12 @@ Work status: open
 
 ## Acceptance checks
 
-- [ ] The Create a Log workflow offers Sick Tracker, shows the Baby configuration and matching field preview, and creates a Log named "Sick Baby". Existing Templates without configuration behave as before.
-- [ ] The created Baby Log contains exactly the Fields, options, units, and optional behavior listed above.
-- [ ] A dose-only Entry and a care-check Entry can be saved without filling unrelated Fields. Their values remain editable and visible in day-grouped history after an offline production-build reload.
-- [ ] Domain tests cover default and invalid configuration fallback, valid independent Log instantiation, and Template immutability.
-- [ ] Logger type checking, linting, domain tests, and the affected production-build offline Chromium tests pass.
-- [ ] Current Logger documentation describes the implemented behavior without linking to tracker files.
+- [x] The Create a Log workflow offers Sick Tracker, shows the Baby configuration and matching field preview, and creates a Log named "Sick Baby". Existing Templates without configuration behave as before.
+- [x] The created Baby Log contains exactly the Fields, options, units, and optional behavior listed above.
+- [x] A dose-only Entry and a care-check Entry can be saved without filling unrelated Fields. Their values remain editable and visible in day-grouped history after an offline production-build reload.
+- [x] Domain tests cover default and invalid configuration fallback, valid independent Log instantiation, and Template immutability.
+- [x] Logger type checking, linting, domain tests, and the affected production-build offline Chromium tests pass.
+- [x] Current Logger documentation describes the implemented behavior without linking to tracker files.
 
 ## Dependencies
 
@@ -50,5 +50,13 @@ Work status: open
 
 ## Current evidence or qualification limits
 
-- This ticket is an approved design only. No implementation or validation exists yet.
-- Acceptance qualifies the local offline Chromium workflow only. It does not add or qualify native, WAN, or signed-in Storage behavior.
+- Implemented generic select-style Template configuration, the Baby Sick Tracker variant, current Logger documentation, focused domain coverage, and offline Chromium coverage. Child and Adult remain ticket 02 work. No persistence, API, OpenAPI, or wire-protocol changes were made.
+- Validation ran from `/home/nathan/code/rust/aicacia/worktrees/of/fawn-cobble/of` against `../of-sick-tracker-01`:
+  - `pnpm --dir ../of-sick-tracker-01 packages:prepare` — passed; 16 package builds successful (Turbo cache).
+  - `pnpm --dir ../of-sick-tracker-01/apps/logger check` — passed; 0 errors and 0 warnings.
+  - `pnpm --dir ../of-sick-tracker-01/apps/logger lint` — passed; 87 files checked.
+  - `pnpm --dir ../of-sick-tracker-01/apps/logger exec vitest run src/lib/domain/templates.test.ts` — passed; 1 file, 9 tests.
+  - `pnpm --dir ../of-sick-tracker-01/apps/logger test` — passed; 10 files, 90 tests.
+  - `pnpm --dir ../of-sick-tracker-01/apps/logger test:offline` — production build passed; 30 Chromium tests passed.
+  - `pnpm --dir ../of-sick-tracker-01/apps/logger test:history` — production build passed; 5 Chromium tests passed and 1 skipped (the mobile-only no-scroll test on the desktop project).
+- Acceptance qualifies the local offline Chromium workflow for Sick Baby only. It does not add or qualify Child, Adult, native, WAN, or signed-in Storage behavior.

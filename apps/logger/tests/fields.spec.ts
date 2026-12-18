@@ -159,8 +159,8 @@ test("choice fields keep option and field history through archive and replacemen
   await expect(page.getByText("Walk outside, Read", { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "Log Settings" }).click();
-  const moodEditor = page.locator("fieldset").first();
-  const activitiesEditor = page.locator("fieldset").nth(1);
+  const moodEditor = page.getByRole("main").locator("fieldset").first();
+  const activitiesEditor = page.getByRole("main").locator("fieldset").nth(1);
   await moodEditor.getByLabel("Label", { exact: true }).fill("Feeling");
   await activitiesEditor.getByLabel("Option label").first().fill("Walking");
   await activitiesEditor.getByRole("checkbox", { name: "Archived" }).nth(1).check();
@@ -211,6 +211,7 @@ test("choice fields keep option and field history through archive and replacemen
 
   await page.getByRole("link", { name: "Log Settings" }).click();
   await page
+    .getByRole("main")
     .locator("fieldset")
     .first()
     .getByRole("button", { name: "Archive (keeps history)" })
@@ -346,8 +347,8 @@ test("field configuration changes keep stable identities and historical values",
   await expect(page.getByText("Original note", { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "Log Settings" }).click();
-  const first = page.locator("fieldset").first();
-  const second = page.locator("fieldset").nth(1);
+  const first = page.getByRole("main").locator("fieldset").first();
+  const second = page.getByRole("main").locator("fieldset").nth(1);
   await first.getByLabel("Label", { exact: true }).fill("Area");
   await first.getByLabel("Help text").fill("Where the event happened");
   await first.getByLabel("Default value", { exact: true }).fill("New default");

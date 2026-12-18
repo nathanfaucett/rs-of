@@ -45,7 +45,9 @@ test("a user can create a Log and Entries fully offline and reload from the serv
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
-  await expect(page.getByText("Local only", { exact: true }).first()).toBeVisible();
+  await expect(
+    page.getByRole("status", { name: "Cloud backup: Local only", exact: true }).first()
+  ).toBeVisible();
 
   // Create a Log from a built-in template while offline.
   await page.getByRole("button", { name: "New Log" }).click();
