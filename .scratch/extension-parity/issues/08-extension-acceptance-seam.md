@@ -1,5 +1,5 @@
 Status: ready-for-agent
-Work status: open
+Work status: resolved
 
 # 08 — Extension acceptance seam in CI
 
@@ -47,3 +47,14 @@ build.
 - CI today builds the extension but never loads it. The current suite has two checks and runs
   locally only.
 - The qualification is limited to Chromium, real unpacked extension, local fixture pages.
+
+## Comments
+
+- 2026-12-18: Harness and CI wiring landed on the integration branch (`0bd5d451`). The suite
+  keeps the two earlier checks and adds checks for the fixture login pages, the deferred
+  fields, the autocomplete hints, the strict Content Security Policy page, a modified copy
+  of the built extension, the background service worker target, and a second extension
+  page. The CI job `extension-acceptance` builds the extension and runs the suite with no
+  Sync Server and no network beyond loopback. The proof that the suite fails when the worker
+  or the content script is removed lands with 01 (worker) and 03 (content script), which add
+  the cases that exercise them.
