@@ -64,6 +64,10 @@
 
     const shownItems = $derived(items.filter((item) => item.visible !== false));
     const rails = $derived(collapsed ? "w-16" : "w-64");
+    // Static literals only: Tailwind cannot generate a class from an interpolated value.
+    const shellRow = $derived(
+        breakpoint === "lg" ? "lg:flex-row" : "md:flex-row",
+    );
     const tooltip =
         "pointer-events-none absolute left-full top-1/2 z-20 ml-2 hidden -translate-y-1/2 whitespace-nowrap rounded-md border border-border bg-popover px-2 py-1 text-xs font-normal text-popover-foreground shadow-md group-hover:block group-focus-visible:block";
 
@@ -93,7 +97,10 @@
 </a>
 
 <div
-    class="flex h-dvh min-h-0 w-full flex-col bg-background text-foreground {breakpoint}:flex-row"
+    class={cn(
+        "flex h-dvh min-h-0 w-full flex-col bg-background text-foreground",
+        shellRow,
+    )}
 >
     <aside
         class={cn(
