@@ -34,7 +34,10 @@ export type OidcClientOptions = {
   projectOwnedPasswordLogin?: boolean;
   clientConfig: OidcClientConfig;
   disableNativeRequests?: boolean;
-  storage?: "local" | "memory";
+  storage?:
+    | "local"
+    | "memory"
+    | Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
   fetch?: Fetch;
 };
 
@@ -117,6 +120,7 @@ export class OidcClient<
   private readonly nativeFetch: NativeFetch;
   private readonly fetch: Fetch;
   private readonly memoryOnly: boolean;
+  private readonly storage: OidcClientOptions["storage"];
   private tokenResponse: OidcTokenResponse | null = null;
   private issuedClient: { clientId: string; issuer: string } | undefined;
   private sessionGeneration = 0;
@@ -156,6 +160,7 @@ export class OidcClient<
     );
     this.pkceStoragePrefix = `${PKCE_STORAGE_PREFIX}:${namespace}`;
     this.tokenStoragePrefix = `${TOKEN_STORAGE_PREFIX}:${namespace}`;
+    this.storage = options.storage;
     this.memoryOnly = options.storage === "memory";
 
     this.disableNativeRequests = options.disableNativeRequests ?? false;
@@ -207,7 +212,11 @@ export class OidcClient<
       throw new Error("Discovery does not match the configured owner endpoint");
   }
 
-  private getStorage(): Storage | null {
+  private getStorage(): Pick<
+    Storage,
+    "getItem" | "setItem" | "removeItem" | "key" | "length"
+  > | null {
+    if (typeof this.storage === "object") return this.storage;
     if (this.memoryOnly || typeof window === "undefined") {
       return null;
     }
@@ -750,7 +759,13 @@ export class OidcClient<
     }
 
     const expected = new URL(this.getRedirectUri());
-    if (url.origin !== expected.origin || url.pathname !== expected.pathname)
+    if (
+      url.protocol !== expected.protocol ||
+      url.host !== expected.host ||
+      url.username ||
+      url.password ||
+      url.pathname !== expected.pathname
+    )
       throw new OidcClientError("INVALID_STATE", "Callback destination does not match");
     const queryParams = url.searchParams;
     const hashParams = this.getHashParams(url);

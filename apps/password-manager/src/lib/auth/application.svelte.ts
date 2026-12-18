@@ -49,33 +49,29 @@ import {
   releaseVaultSyncMode,
   type VaultSyncMode,
 } from "$lib/devices/vault-binding";
+import { listenToWorker, sendRequest } from "$lib/extension/client";
+import { isExtension } from "$lib/shared/runtime";
 import { notifications } from "$lib/shared/state/notifications.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import {
   openUserIdentity,
   readUserIdentity,
-  USER_IDENTITY_SCHEMA,
   type UserIdentityRecord,
-  userIdentityDatabaseName,
-  userIdentityHistoryRecords,
   writeUserIdentity,
 } from "$lib/user-identity";
-import {
-  localIdentityDatabaseNames,
-  localVaultDatabaseNames,
-} from "$lib/vault/storage/local-databases";
 import {
   LOCAL_IDENTITY_SUBJECT,
   readSharedVaultBinding,
 } from "$lib/vault/storage/local-shared-vaults";
 import { openWrappedVaultKey } from "$lib/vault/storage/protected-vault-key";
-import { openIdentityDatabase, openVaultDatabase } from "$lib/vault/storage/shared-database";
+import { openVaultDatabase } from "$lib/vault/storage/shared-database";
 import {
   PRIMARY_VAULT_DATABASE_NAME,
   validateVaultDatabase,
   vaultHistoryRecords,
 } from "$lib/vault/storage/vault-format";
 import { joinSharedVault, listVaults, type VaultIdentity } from "$lib/vault/vault";
+import { openSyncDatabase, syncDatabaseNames } from "./sync-databases";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
 type Database = Awaited<ReturnType<typeof openVaultDatabase>>;
@@ -113,11 +109,19 @@ let startup: Promise<void> | undefined;
 const connections = new Map<string, Connection>();
 const joinExchanges = new Map<string, () => void>();
 let pendingReleases: Connection[] = [];
-const IDENTITY_DATABASE_PREFIX = "password-manager-user-identity-";
 let sessionCleanup: Promise<void> = Promise.resolve();
 let authenticated = $state(false);
+let workerAuthenticated = $state(false);
+let workerListening = false;
+
+async function readWorkerSync() {
+  const status = await sendRequest({ type: "sync:status" });
+  workerAuthenticated = status.signedIn;
+  statuses = status.statuses;
+  syncErrors = status.errors;
+}
 let sessionSubject = $state<string | undefined>(undefined);
-let statuses = $state.raw<Record<string, Status>>({});
+let statuses = $state.raw<Record<string, string>>({});
 let syncErrors = $state.raw<Record<string, string>>({});
 let error = $state<string | null>(null);
 let logoutError = $state<string | null>(null);
@@ -230,22 +234,9 @@ async function readSharedResourceIds(names: readonly string[]): Promise<Map<stri
 
 /** Names the databases that synchronization carries, without opening any of them. */
 async function refreshSyncDatabases(): Promise<string[]> {
-  const identity = new Set(await localIdentityDatabaseNames());
-  identity.add(await userIdentityDatabaseName(LOCAL_IDENTITY_SUBJECT));
-  const vaults = await localVaultDatabaseNames();
-  const names = [...identity, ...(vaults.length > 0 ? vaults : [PRIMARY_VAULT_DATABASE_NAME])];
+  const names = await syncDatabaseNames();
   await readSharedResourceIds(names);
   return names;
-}
-
-function isIdentityDatabase(name: string): boolean {
-  return name.startsWith(IDENTITY_DATABASE_PREFIX);
-}
-
-async function validateIdentityDatabase(database: Database): Promise<void> {
-  if (!(await database.isSchemaInitialized(USER_IDENTITY_SCHEMA))) {
-    throw new Error("This database is not a Password Manager User identity.");
-  }
 }
 
 async function release(previous: Connection) {
@@ -262,24 +253,20 @@ async function release(previous: Connection) {
 async function attach(sdk: ApplicationSdk, current: Connection) {
   const { databaseName } = current;
   statuses = { ...statuses, [databaseName]: "connecting" };
-  const identity = isIdentityDatabase(databaseName);
   let database: Database | undefined;
   try {
     if (connections.get(databaseName) !== current) return;
-    database = identity
-      ? await openIdentityDatabase(databaseName)
-      : await openVaultDatabase(databaseName);
+    const options = await openSyncDatabase(databaseName);
+    database = options.database;
     if (connections.get(databaseName) !== current) {
       database.close();
       return;
     }
     current.database = database;
-    const resourceId = identity ? undefined : current.resourceId;
+    const resourceId = current.resourceId;
     current.attachment = sdk.attachSqlDatabase({
-      database,
+      ...options,
       ...(resourceId === undefined ? {} : { resourceId }),
-      records: identity ? userIdentityHistoryRecords : vaultHistoryRecords,
-      validate: identity ? validateIdentityDatabase : validateVaultDatabase,
     });
   } catch {
     if (connections.get(databaseName) === current) {
@@ -321,7 +308,10 @@ async function trackDatabases() {
 /** Refresh attachments after a vault is created or imported. */
 async function refreshVaultSync() {
   try {
-    await trackDatabases();
+    if (isExtension) {
+      await sendRequest({ type: "sync:wake" });
+      await readWorkerSync();
+    } else await trackDatabases();
   } catch (cause) {
     showAuthError(cause, "Could not start sync.");
   }
@@ -413,7 +403,8 @@ async function syncDirectVault(
   publishDirectStatus();
   let database: Database | undefined;
   try {
-    const localOnly = !authenticated && !(await readSharedVaultBinding(databaseName));
+    const localOnly =
+      !authenticated && !workerAuthenticated && !(await readSharedVaultBinding(databaseName));
     const identity = localOnly ? await readUserIdentity(LOCAL_IDENTITY_SUBJECT) : undefined;
     const offer = localOnly && bound.offerLocalIdentity ? identity?.record : undefined;
     await transport.send(new TextEncoder().encode(JSON.stringify(offer ?? null)));
@@ -428,6 +419,7 @@ async function syncDirectVault(
       !bound.offerLocalIdentity &&
       !identity &&
       !authenticated &&
+      !workerAuthenticated &&
       received?.subject === LOCAL_IDENTITY_SUBJECT
     ) {
       await writeUserIdentity(received, false);
@@ -728,6 +720,17 @@ function showAuthError(cause: unknown, fallback: string) {
 
 function restore() {
   startup ??= (async () => {
+    if (isExtension) {
+      if (!workerListening) {
+        workerListening = true;
+        listenToWorker((notice) => {
+          if (notice.type === "sync:changed") void readWorkerSync().catch(() => {});
+        });
+      }
+      await refreshVaultSync();
+      await loadSyncMode();
+      return;
+    }
     await loadSyncMode();
     await trackDatabases();
     const sdk = await getSdk();
@@ -761,6 +764,9 @@ function restore() {
 export const application = {
   get isAuthenticated() {
     return authenticated;
+  },
+  get isSignedIn() {
+    return isExtension ? workerAuthenticated : authenticated;
   },
   get syncStatuses() {
     return statuses;
@@ -817,7 +823,8 @@ export const application = {
     return loadNodeOrigin() !== undefined;
   },
   setNodeOrigin(value: string) {
-    if (authenticated) throw new Error("Sign out before changing the Node URL.");
+    if (authenticated || workerAuthenticated)
+      throw new Error("Sign out before changing the Node URL.");
     saveNodeOrigin(value);
     sdkPromise = undefined;
     startup = undefined;
@@ -825,7 +832,8 @@ export const application = {
     setupUrl = null;
   },
   resetNodeOrigin() {
-    if (authenticated) throw new Error("Sign out before changing the Node URL.");
+    if (authenticated || workerAuthenticated)
+      throw new Error("Sign out before changing the Node URL.");
     clearNodeOrigin();
     sdkPromise = undefined;
     startup = undefined;
@@ -843,6 +851,18 @@ export const application = {
   restore,
   async signin() {
     await restore();
+    if (isExtension) {
+      error = null;
+      try {
+        await sendRequest({
+          type: "sync:signin",
+          node: resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]),
+        });
+      } catch (cause) {
+        showAuthError(cause, "Could not start sign-in.");
+      }
+      return;
+    }
     if (logoutError || authenticated || !sdkPromise) return;
     error = null;
     setupUrl = null;
@@ -854,11 +874,24 @@ export const application = {
     }
   },
   async handleSigninCallback(url: URL) {
+    if (isExtension) throw new Error("Use the extension sign-in callback.");
     await loadSyncMode();
     await (await getSdk()).handleSigninCallback(url);
     startup = Promise.resolve();
   },
   async signout() {
+    if (isExtension) {
+      try {
+        await sendRequest({ type: "sync:signout" });
+        await vaultStateModule.showVaultSelector();
+        await readWorkerSync();
+        logoutError = null;
+        error = null;
+      } catch {
+        logoutError = cleanupError;
+      }
+      return;
+    }
     let failed = false;
     const retry = [...pendingReleases];
     try {
@@ -893,7 +926,7 @@ export const application = {
   },
 };
 
-function aggregate(values: Record<string, Status>): Status {
+function aggregate(values: Record<string, string>): Status {
   const statuses = Object.values(values);
   return statuses.includes("error")
     ? "error"
@@ -940,6 +973,7 @@ async function resetSyncChain(): Promise<void> {
   const store = await deviceRuntime();
   await store.saveSettings({ ...store.settings, roomId: "" });
   await loadSyncMode();
+  if (isExtension) await refreshVaultSync();
 }
 
 async function allowDirect(roomId: string, createdHere?: true) {
@@ -948,7 +982,10 @@ async function allowDirect(roomId: string, createdHere?: true) {
 
 async function bindRoom(roomId: string, databaseName: string, createdHere?: true) {
   const offerLocalIdentity =
-    createdHere && !authenticated && !(await readSharedVaultBinding(databaseName));
+    createdHere &&
+    !authenticated &&
+    !workerAuthenticated &&
+    !(await readSharedVaultBinding(databaseName));
   await deviceRuntime();
   const database = await openVaultDatabase(databaseName);
   database.close();
@@ -958,7 +995,8 @@ async function bindRoom(roomId: string, databaseName: string, createdHere?: true
     databaseName,
     ...(offerLocalIdentity ? { offerLocalIdentity: true } : {}),
   });
-  await detachStorage(databaseName);
+  if (isExtension) await sendRequest({ type: "sync:wake" });
+  else await detachStorage(databaseName);
   await syncDirectSettings();
 }
 

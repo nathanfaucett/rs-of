@@ -1,4 +1,4 @@
-import { ApplicationSdk, type ApplicationSyncStatus } from "./index.js";
+import { ApplicationSdk, type ApplicationSyncStatus, type SdkOptions } from "./index.js";
 
 export type BrowserApplicationSdkOptions = {
   nodeOrigin: string;
@@ -8,6 +8,7 @@ export type BrowserApplicationSdkOptions = {
   applicationUri?: string;
   redirectUri: string;
   name: string;
+  oidcStorage?: SdkOptions["oidcStorage"];
   scopes?: string;
   onSyncStatus?: (status: ApplicationSyncStatus) => void;
 };
@@ -81,9 +82,22 @@ export async function createBrowserApplicationSdk({
   name,
   scopes = "openid profile email storage",
   onSyncStatus,
+  oidcStorage,
 }: BrowserApplicationSdkOptions): Promise<ApplicationSdk> {
   const redirect = new URL(redirectUri);
-  serviceBase(redirect.origin);
+  if (
+    !(
+      redirect.protocol === "chrome-extension:" &&
+      /^[a-p]{32}$/.test(redirect.host) &&
+      !redirect.username &&
+      !redirect.password &&
+      !redirect.search &&
+      !redirect.hash &&
+      redirect.pathname === "/callback.html"
+    )
+  ) {
+    serviceBase(redirect.origin);
+  }
   const selected =
     idpBaseUrl === undefined || storageBaseUrl === undefined
       ? await discover(nodeOrigin)
@@ -93,6 +107,7 @@ export async function createBrowserApplicationSdk({
     idpBaseUrl: serviceBase(idpBaseUrl ?? selected?.idp),
     storageBaseUrl: serviceBase(storageBaseUrl ?? selected?.storage),
     disableNativeRequests: true,
+    ...(oidcStorage === undefined ? {} : { oidcStorage }),
     ...(onSyncStatus === undefined ? {} : { onSyncStatus }),
     client: {
       ...fixed,

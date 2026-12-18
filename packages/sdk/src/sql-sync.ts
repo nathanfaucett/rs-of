@@ -122,7 +122,7 @@ export function watchSqlSync(
     signal: AbortSignal;
     onStatus: (status: SqlNamedSyncStatus) => void;
   }
-): { close(): Promise<void> } {
+): { close(): Promise<void>; sync(): void } {
   const { signal, onStatus } = options;
   const events = ["online", "focus", "pageshow"];
   const document = globalThis.document;
@@ -187,6 +187,7 @@ export function watchSqlSync(
   }
 
   return {
+    sync: wake,
     close() {
       stop();
       return running ?? Promise.resolve();

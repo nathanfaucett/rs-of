@@ -10,7 +10,7 @@
 <DeviceSettings
 	settingsPath={resolve("/settings")}
 	mode={application.syncMode}
-	authenticated={application.isAuthenticated}
+	authenticated={application.isSignedIn}
 	directStatus={application.directStatus}
 	directSession={application.directSession}
 	unifiedOrigin={env["PUBLIC_UNIFIED_ORIGIN"]}

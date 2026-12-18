@@ -15,6 +15,7 @@ import {
   type PageAction,
   SaveOfferLifetimeMs,
 } from "./protocol";
+import { completeSignIn, signOut, startSignIn, syncState, wakeSync } from "./sync";
 
 /**
  * The Manifest V3 background service worker of module type. It owns one vault
@@ -113,7 +114,9 @@ async function runPageAction(
 export function startExtensionWorker(): void {
   // A commit in any local vault database refreshes the popup list and snapshot.
   session.subscribeToCommits(notifySessionChange);
+  chrome.runtime.onStartup.addListener(() => void wakeSync());
   chrome.alarms.onAlarm.addListener(({ name }) => {
+    void wakeSync();
     if (!inactivity.check() && name === LockAlarm && inactivity.deadline() !== null) {
       scheduleLockAlarm();
     }
@@ -187,10 +190,21 @@ async function answer(message: unknown, sender: chrome.runtime.MessageSender) {
   }
   try {
     if (isAutofill(request)) {
-      return await autofill(request, sender);
+      const response = await autofill(request, sender);
+      if (request.type === "autofill:saveConfirm") void wakeSync();
+      return response;
     }
     if (!isExtensionPageSender(sender, chrome.runtime.id)) throw new Error(MessageRefusedError);
-    return await operate(request);
+    if (
+      request.type === "sync:callback" &&
+      (sender.frameId !== 0 ||
+        sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL("callback.html"))
+    ) {
+      throw new Error(MessageRefusedError);
+    }
+    const response = await operate(request);
+    if (!request.type.startsWith("sync:")) void wakeSync();
+    return response;
   } catch (error) {
     return encodeFailure(
       request.type.startsWith("autofill:") ? new Error(MessageRefusedError) : error
@@ -356,6 +370,24 @@ async function operate(
   await session.start();
   inactivity.check();
   switch (request.type) {
+    case "sync:status":
+      return respond(request.type, syncState());
+    case "sync:wake":
+      await wakeSync();
+      return respond(request.type, {});
+    case "sync:signin":
+      await startSignIn(request.node);
+      return respond(request.type, {});
+    case "sync:callback":
+      await completeSignIn(request.url);
+      return respond(request.type, {});
+    case "sync:signout":
+      try {
+        await signOut();
+      } finally {
+        await lockSession();
+      }
+      return respond(request.type, {});
     case "session:activity":
       inactivity.activity();
       return respond(request.type, { unlocked: session.handle() !== null });

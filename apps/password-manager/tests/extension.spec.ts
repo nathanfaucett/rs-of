@@ -49,6 +49,19 @@ test("the extension page renders the vault selector without offline setup errors
   }
 });
 
+test("Sync Server sign-in is reachable before creating a vault", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  const { context, popup } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await popup.getByRole("link", { name: "Sync and device settings" }).click();
+    await expect(popup.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
+    await expect(popup.getByLabel("Sync Server URL")).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
 test("a vault can be created, used, and unlocked in the extension", async ({
   browserName: _browserName,
 }, testInfo) => {
@@ -269,6 +282,7 @@ test("the worker limits top-frame content scripts to matching requests for their
     const probe = await page.locator("html").getAttribute("data-content-probe");
     expect(JSON.parse(probe ?? "{}")).toEqual({
       statusRefused: true,
+      syncRefused: true,
       wrongUrlRefused: true,
       wrongOriginRefused: true,
       unknownItemRefused: true,

@@ -1,5 +1,5 @@
 Status: ready-for-agent
-Work status: open
+Work status: resolved
 
 # 06 — Sign-in and Storage sync from the extension
 

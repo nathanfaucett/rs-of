@@ -85,6 +85,11 @@ const saveOffer = v.variant("kind", [
 ]);
 
 const requestSchemas = [
+  v.strictObject({ type: v.literal("sync:status") }),
+  v.strictObject({ type: v.literal("sync:wake") }),
+  v.strictObject({ type: v.literal("sync:signin"), node: v.pipe(v.string(), v.maxLength(2048)) }),
+  v.strictObject({ type: v.literal("sync:callback"), url: v.pipe(v.string(), v.maxLength(8192)) }),
+  v.strictObject({ type: v.literal("sync:signout") }),
   v.strictObject({
     type: v.literal("autofill:saveOffer"),
     pageUrl,
@@ -170,6 +175,7 @@ export type ExtensionRequest = v.InferOutput<typeof RequestSchema>;
 /** One-way messages from the worker to every extension surface. */
 export const NoticeSchema = v.variant("type", [
   v.strictObject({ type: v.literal("session:changed") }),
+  v.strictObject({ type: v.literal("sync:changed") }),
 ]);
 export type ExtensionNotice = v.InferOutput<typeof NoticeSchema>;
 
@@ -185,6 +191,16 @@ export const PageActionSchema = v.variant("type", [
 export type PageAction = v.InferOutput<typeof PageActionSchema>;
 
 const responseSchemas = [
+  v.strictObject({
+    type: v.literal("sync:status"),
+    signedIn: v.boolean(),
+    statuses: v.record(v.string(), v.string()),
+    errors: v.record(v.string(), v.string()),
+  }),
+  v.strictObject({ type: v.literal("sync:wake") }),
+  v.strictObject({ type: v.literal("sync:signin") }),
+  v.strictObject({ type: v.literal("sync:callback") }),
+  v.strictObject({ type: v.literal("sync:signout") }),
   v.strictObject({ type: v.literal("popup:fill") }),
   v.strictObject({ type: v.literal("session:activity"), unlocked: v.boolean() }),
   v.strictObject({ type: v.literal("autofill:saveOffer"), offer: v.nullable(saveOffer) }),

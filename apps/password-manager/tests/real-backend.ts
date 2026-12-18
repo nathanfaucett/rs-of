@@ -22,7 +22,7 @@ export type RemoteSnapshot = {
 };
 
 export function captureStorageIdentity(
-  page: Page,
+  page: Page | BrowserContext,
   nodeOrigin: string,
   selectionRequests: string[]
 ): CapturedStorageIdentity {
@@ -226,7 +226,21 @@ export async function signInFromPasswordManager(
   await page.getByRole("button", { name: "Sign in to sync" }).click();
   await page.waitForURL((url) => url.origin !== origin, { timeout: 60_000 });
 
-  for (let step = 0; step < 5 && new URL(page.url()).origin !== origin; step++) {
+  await completeAuthorization(page, origin, usernameValue, passwordValue);
+  await expect(page).toHaveURL(origin, { timeout: 60_000 });
+  await page.getByRole("link", { name: "Sync and device settings" }).click();
+  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+  await page.goto(origin);
+}
+
+export async function completeAuthorization(
+  page: Page,
+  origin: string,
+  usernameValue: string,
+  passwordValue: string
+) {
+  const returnedToApp = (url: URL) => `${url.protocol}//${url.host}` === origin;
+  for (let step = 0; step < 5 && !returnedToApp(new URL(page.url())); step++) {
     const next = await Promise.race([
       page
         .getByLabel("Username", { exact: true })
@@ -244,7 +258,7 @@ export async function signInFromPasswordManager(
         .then(() => "consent" as const)
         .catch(() => null),
       page
-        .waitForURL((url) => url.origin === origin, { timeout: 60_000 })
+        .waitForURL(returnedToApp, { timeout: 60_000 })
         .then(() => "returned" as const)
         .catch(() => null),
     ]);
@@ -263,9 +277,6 @@ export async function signInFromPasswordManager(
     }
     await page.waitForURL((url) => url.href !== priorUrl, { timeout: 60_000 });
   }
-
-  await expect(page).toHaveURL(origin, { timeout: 60_000 });
-  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
 }
 
 export async function createVaultAndRecords(
@@ -285,7 +296,7 @@ export async function createVaultAndRecords(
   await page.getByLabel("Master password", { exact: true }).fill(masterPassword);
   await page.getByLabel("Confirm password").fill(masterPassword);
   await page.getByRole("button", { name: "Create vault", exact: true }).click();
-  await expect(page).toHaveURL(`${origin}/vault`);
+  await expect(page).toHaveURL(new URL("/vault", origin).href);
 
   await page.getByRole("button", { name: "New item" }).click();
   await page.getByRole("menuitem", { name: "New login" }).click();
@@ -335,7 +346,7 @@ export async function unlockExistingVault(
   await vault.click();
   await page.getByLabel("Master password", { exact: true }).fill(masterPassword);
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
-  await expect(page).toHaveURL(`${origin}/vault`);
+  await expect(page).toHaveURL(new URL("/vault", origin).href);
 }
 
 export async function editLoginPassword(
@@ -350,7 +361,7 @@ export async function editLoginPassword(
   await page.getByLabel("Password", { exact: true }).fill(newPassword);
   await page.getByLabel("Confirm password", { exact: true }).fill(newPassword);
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(page).toHaveURL(`${origin}/vault`);
+  await expect(page).toHaveURL(new URL("/vault", origin).href);
   await expect(page.getByRole("button", { name: loginName, exact: true })).toBeVisible();
 }
 
@@ -381,4 +392,35 @@ export async function persistenceFiles(directory: string): Promise<Buffer[]> {
     })
   );
   return nested.flat();
+}
+
+export async function waitForRemote(
+  client: StorageClient,
+  resourceId: string,
+  predicate: (snapshot: RemoteSnapshot) => boolean,
+  outcome: string
+): Promise<RemoteSnapshot> {
+  let latest: RemoteSnapshot | undefined;
+  let lastState = "No authorized read completed";
+  try {
+    await expect
+      .poll(
+        async () => {
+          try {
+            latest = await readRemote(client, resourceId);
+            lastState = `Resource ${latest.resourceId} has ${latest.secrets.length} secret rows`;
+            return predicate(latest);
+          } catch (cause) {
+            lastState = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
+            return false;
+          }
+        },
+        { timeout: 180_000, intervals: [250, 500, 1000] }
+      )
+      .toBe(true);
+  } catch (cause) {
+    throw new Error(`${outcome}. Last authorized read: ${lastState}`, { cause });
+  }
+  if (!latest) throw new Error(`${outcome}: Storage returned no Resource`);
+  return latest;
 }

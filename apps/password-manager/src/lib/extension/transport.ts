@@ -141,7 +141,9 @@ export function workerVaultTransport(): VaultTransport {
     handle: () => handle,
     onCommit(listener) {
       listeners.add(listener);
-      stopWorkerNotices ??= listenToWorker(() => void resync().catch(() => {}));
+      stopWorkerNotices ??= listenToWorker((notice) => {
+        if (notice.type === "session:changed") void resync().catch(() => {});
+      });
       return () => {
         listeners.delete(listener);
         if (listeners.size === 0 && stopWorkerNotices) {

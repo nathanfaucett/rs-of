@@ -9,6 +9,7 @@ declare namespace chrome {
     function setBadgeText(details: { tabId: number; text: string }): Promise<void>;
   }
   namespace tabs {
+    function create(options: { url: string }): Promise<unknown>;
     function query(queryInfo: {
       url?: string;
       active?: boolean;
@@ -77,6 +78,8 @@ declare namespace chrome {
   }
   namespace runtime {
     const onInstalled: { addListener(listener: () => void): void };
+    function getURL(path: string): string;
+    const onStartup: { addListener(listener: () => void): void };
     const onSuspend: { addListener(listener: () => void): void };
     /** The extension identifier, which every sender check compares against. */
     const id: string;

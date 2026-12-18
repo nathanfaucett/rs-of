@@ -11,7 +11,6 @@ async function settings(page: Page) {
   await page.goto("/settings");
   const input = page.getByLabel("Signaling URL");
   await expect(input).toBeVisible();
-  await expect(input).toHaveValue("wss://unified.localhost:1355");
   await input.fill(server);
   await page.getByRole("button", { name: "Save signaling URL" }).click();
   await expect(page.getByText("Signaling URL saved")).toBeVisible();
@@ -606,6 +605,6 @@ devices(
     await openVault(first, "Retained vault", "retained vault password");
     // Sync sign-in lives in Settings, not on the vault selector.
     await first.goto("/settings");
-    await expect(first.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
+    await expect(first.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
   }
 );

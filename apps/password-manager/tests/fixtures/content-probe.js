@@ -6,6 +6,8 @@ const fields = {
 const itemId = "00000000-0000-4000-8000-000000000000";
 void Promise.all([
   chrome.runtime.sendMessage({ type: "session:status" }),
+  chrome.runtime.sendMessage({ type: "sync:status" }),
+  chrome.runtime.sendMessage({ type: "sync:signout" }),
   chrome.runtime.sendMessage({
     type: "autofill:matches",
     pageUrl: `${location.origin}/elsewhere`,
@@ -24,12 +26,13 @@ void Promise.all([
     password: "fixture-password",
   }),
 ]).then((answers) => {
-  const [status, wrongUrl, unknownItem, matches, wrongOrigin] =
+  const [status, syncStatus, signout, wrongUrl, unknownItem, matches, wrongOrigin] =
     /** @type {{ok?: boolean, type?: string, locked?: boolean, items?: unknown[]}[]} */ (answers);
   document.documentElement.setAttribute(
     "data-content-probe",
     JSON.stringify({
       statusRefused: status?.ok === false,
+      syncRefused: syncStatus?.ok === false && signout?.ok === false,
       wrongUrlRefused: wrongUrl?.ok === false,
       wrongOriginRefused: wrongOrigin?.ok === false,
       unknownItemRefused: unknownItem?.ok === false,

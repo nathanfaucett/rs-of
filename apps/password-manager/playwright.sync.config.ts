@@ -14,7 +14,7 @@ const portlessEnv = { PORTLESS_PORT: process.env.PORTLESS_PORT ?? "1355" };
 
 export default defineConfig({
   testDir: "tests",
-  testMatch: "sync.spec.ts",
+  testMatch: process.env.OF_EXTENSION_SYNC === "1" ? "extension-sync.spec.ts" : "sync.spec.ts",
   outputDir: "../../.tmp/password-manager-real-sync-results",
 
   fullyParallel: false,

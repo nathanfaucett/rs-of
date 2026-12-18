@@ -7,6 +7,7 @@ import { application } from "$lib/auth/application.svelte";
 import { checkNodeHealth } from "$lib/auth/node-health";
 import { normalizeNodeOrigin } from "$lib/auth/node-origin";
 import DeviceSettings from "$lib/devices/DeviceSettings.svelte";
+import { isExtension } from "$lib/shared/runtime";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import MemberManagement from "$lib/vault/components/MemberManagement.svelte";
 import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
@@ -136,7 +137,7 @@ async function downloadBackup() {
 			<div class="grid gap-3">
 				<SyncStatus />
 				<form class="grid gap-1 text-sm" onsubmit={saveNodeOrigin}>
-					<label class="font-medium" for="node-origin">Node URL</label>
+					<label class="font-medium" for="node-origin">{isExtension ? "Sync Server URL" : "Node URL"}</label>
 					<input
 						id="node-origin"
 						class="w-full rounded-md border border-border bg-background p-2 font-mono"
@@ -146,30 +147,39 @@ async function downloadBackup() {
 						spellcheck="false"
 						placeholder="https://unified.localhost:1355"
 						bind:value={nodeOrigin}
-						disabled={application.isAuthenticated || nodeSaving}
+						disabled={application.isSignedIn || nodeSaving}
 						oninput={() => { nodeSaved = false; nodeError = null; }}
 						required
 					/>
 					<p class="text-xs text-muted-foreground">
-						{application.isAuthenticated
+						{application.isSignedIn
 							? "Sign out to change the Node this browser signs in to."
 							: "The Node this browser signs in to. Use it to point at another Node when sign-in is unavailable."}
 					</p>
 					{#if nodeError}<p class="text-xs text-destructive">{nodeError}</p>{/if}
 					{#if nodeSaved}<p class="text-xs text-muted-foreground">Node URL saved. Sign in to use it.</p>{/if}
 					<div class="flex flex-wrap gap-2 pt-1">
-						<Button variant="secondary" size="sm" type="submit" disabled={application.isAuthenticated || nodeSaving}>
+						<Button variant="secondary" size="sm" type="submit" disabled={application.isSignedIn || nodeSaving}>
 							{nodeSaving ? "Checking…" : "Save Node URL"}
 						</Button>
 						{#if nodeOverridden}
-							<Button variant="ghost" size="sm" type="button" disabled={application.isAuthenticated || nodeSaving} onclick={resetNodeOrigin}>
+							<Button variant="ghost" size="sm" type="button" disabled={application.isSignedIn || nodeSaving} onclick={resetNodeOrigin}>
 								Reset to default
 							</Button>
 						{/if}
 					</div>
 				</form>
+				{#if isExtension && application.error}<Alert tone="danger">{application.error}</Alert>{/if}
+				{#if isExtension && application.isSignedIn}
+					<p role="status">Storage sync: {application.syncStatus}</p>
+				{/if}
+				{#if isExtension}
+					{#each Object.entries(application.syncErrors) as [database, failure] (database)}
+						<Alert tone="danger">{failure}</Alert>
+					{/each}
+				{/if}
 				{#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
-				{#if application.isAuthenticated || application.logoutError}
+				{#if application.isSignedIn || application.logoutError}
 					<Button variant="secondary" disabled={signingOut} onclick={signOut}>{signingOut ? "Signing out…" : application.logoutError ? "Retry sign-out" : "Sign out"}</Button>
 				{:else}
 					<Button variant="secondary" disabled={signingIn} onclick={signIn}>{signingIn ? "Redirecting…" : "Sign in to sync"}</Button>

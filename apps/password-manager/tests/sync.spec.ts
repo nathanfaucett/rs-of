@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { DatabaseOperationError, type StorageClient } from "@ofsdk/storage-client";
+import { DatabaseOperationError } from "@ofsdk/storage-client";
 import type { BrowserContext, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import {
@@ -20,6 +20,7 @@ import {
   unlockExistingVault,
   verifyLoginPassword,
   verifySecureNote,
+  waitForRemote,
 } from "./real-backend.js";
 import {
   dataRoot,
@@ -91,37 +92,6 @@ async function verifyMergedVault(
   await expect(page.getByRole("listitem").filter({ hasText: noteName })).toBeVisible();
 }
 
-async function waitForRemote(
-  client: StorageClient,
-  resourceId: string,
-  predicate: (snapshot: RemoteSnapshot) => boolean,
-  outcome: string
-): Promise<RemoteSnapshot> {
-  let latest: RemoteSnapshot | undefined;
-  let lastState = "No authorized read completed";
-  try {
-    await expect
-      .poll(
-        async () => {
-          try {
-            latest = await readRemote(client, resourceId);
-            lastState = `Resource ${latest.resourceId} has ${latest.secrets.length} secret rows`;
-            return predicate(latest);
-          } catch (cause) {
-            lastState = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
-            return false;
-          }
-        },
-        { timeout: 180_000, intervals: [250, 500, 1000] }
-      )
-      .toBe(true);
-  } catch (cause) {
-    throw new Error(`${outcome}. Last authorized read: ${lastState}`, { cause });
-  }
-  if (!latest) throw new Error(`${outcome}: Storage returned no Resource`);
-  return latest;
-}
-
 test("Password Manager synchronizes, restores, and merges encrypted vault history with a real Node", async ({
   browser,
   page,
@@ -174,6 +144,7 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
       (snapshot) => snapshot.secrets.length >= 2,
       "Storage did not expose the uploaded vault"
     );
+    await unlockExistingVault(page, passwordManagerOrigin, vaultName, masterPassword);
     await expect(
       page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
     ).toBeVisible({
@@ -193,7 +164,6 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
       }
     }
 
-    await unlockExistingVault(page, passwordManagerOrigin, vaultName, masterPassword);
     await editLoginPassword(page, passwordManagerOrigin, loginName, markers[2]);
     const onlineEdit = await waitForRemote(
       client,
@@ -207,16 +177,16 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     expect(onlineEdit.resourceId).toBe(resourceId);
     assertEncryptedSnapshot(onlineEdit, privateMarkers);
 
-    await page.goto(passwordManagerOrigin);
+    await page.goto(`${passwordManagerOrigin}/settings`);
     await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
-    await page.goto(`${passwordManagerOrigin}/settings`);
-    await expect(page.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
     const exchangesAfterSignOut = storageIdentity.exchangeCount;
     await page.waitForTimeout(1500);
     expect(storageIdentity.exchangeCount).toBe(exchangesAfterSignOut);
 
     const beforeSignedOutEdit = await readRemote(client, resourceId);
+    await page.goto(passwordManagerOrigin);
     await unlockExistingVault(page, passwordManagerOrigin, vaultName, masterPassword);
     await editLoginPassword(page, passwordManagerOrigin, loginName, markers[3]);
     await page.waitForTimeout(1500);

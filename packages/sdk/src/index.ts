@@ -110,6 +110,7 @@ export type SdkOptions = {
   fetch?: OidcClientOptions["fetch"];
   disableNativeRequests?: boolean;
   projectOwned?: boolean;
+  oidcStorage?: OidcClientOptions["storage"];
   onSyncStatus?: (status: ApplicationSyncStatus) => void;
 };
 export type Identity = Readonly<{
@@ -143,7 +144,7 @@ export class ApplicationSdk {
     if (this.#oidc.isStoredTokenEvent(event)) this.#checkStoredLogin();
   };
   constructor(options: SdkOptions) {
-    const { onSyncStatus, ...configuration } = options;
+    const { onSyncStatus, oidcStorage, ...configuration } = options;
     this.#options = {
       ...structuredClone({ ...configuration, fetch: undefined }),
       ...(onSyncStatus === undefined ? {} : { onSyncStatus }),
@@ -158,7 +159,7 @@ export class ApplicationSdk {
         ...this.#options.client,
         authority: options.idpBaseUrl,
       },
-      storage: "local",
+      storage: oidcStorage ?? "local",
       ...(options.fetch ? { fetch: options.fetch } : {}),
       disableNativeRequests: options.disableNativeRequests ?? false,
     });
@@ -361,6 +362,7 @@ export class ApplicationSdk {
     validate = async () => {},
   }: AttachSqlDatabaseOptions): {
     detach(): Promise<void>;
+    sync(): void;
   } {
     this.#active();
     const { identity } = this.#session;
@@ -427,6 +429,9 @@ export class ApplicationSdk {
       });
     let closing: Promise<void> | undefined;
     return {
+      sync() {
+        void started.then((watch) => watch?.sync());
+      },
       detach() {
         controller.abort();
         closing ??= started.then((watch) => watch?.close());
