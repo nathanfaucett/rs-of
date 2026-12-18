@@ -121,5 +121,10 @@ pub use repo::PrivateKeyRepo;
 pub use repo::RepoError;
 pub use repo::RepoResult;
 pub use repo::UserRepo;
-pub use security_sync::{PUBLIC_IDENTITY_POLICY_TABLES, public_security_tables};
+pub use security_sync::PUBLIC_IDENTITY_POLICY_TABLES;
+
+#[cfg(feature = "ofdb")]
+mod idp_history;
+#[cfg(feature = "ofdb")]
+pub use idp_history::IdpHistory;
 pub use util::{encrypt_password, generate_random_string};

@@ -1,4 +1,3 @@
-#[cfg(feature = "ofdb")]
 use std::{
     io::ErrorKind,
     sync::Arc,
@@ -7,6 +6,7 @@ use std::{
 
 use ofdb_sql::Database;
 
+use idp_service::IdpHistory;
 use idp_service::{ofdb::DbUserRepo, password_config::PasswordConfig, repo::user_repo::UserRepo};
 use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets, protocol::Router};
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
@@ -15,15 +15,11 @@ use of_model::id::Id;
 use ofdb_sql::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    device_repo::DeviceRepo,
-    ofdb::DbDeviceRepo,
-    security_policy::SecurityContext,
-    security_protocol::{
-        SecurityProtocol,
-        test_fixtures::{insert_device, native_handler, sql},
-    },
+use crate::installation_security::{
+    SecurityContext, SecurityProtocol,
+    test_fixtures::{insert_device, native_handler, sql},
 };
+use device_service::{DeviceRepo, ofdb::DbDeviceRepo};
 
 const INSTALLATION: &str = "https://installation.example";
 
@@ -73,7 +69,7 @@ async fn exchange_history() {
         sql(&idp, &format!("INSERT INTO users (id, handle, name, created_at, updated_at) VALUES (CAST('{actor}' AS UUID), 'administrator', 'Administrator', 1, 1)")).await;
         let management =
             Arc::new(Database::open(root.join("a-management.redb")).expect("seed Management"));
-        crate::ofdb::schema::up(&management)
+        device_service::ofdb::schema::up(&management)
             .await
             .expect("Management schemas");
         let member_a = insert_device(&management, server_a.endpoint().id(), "node").await;
@@ -138,7 +134,7 @@ async fn exchange_history() {
     let cancellation = CancellationToken::new();
     let protocol_a = SecurityProtocol::new(
         server_a.clone(),
-        idp_a.clone(),
+        IdpHistory::new(idp_a.clone()),
         management_a.clone(),
         idp_a.clone(),
         INSTALLATION.into(),
@@ -146,7 +142,7 @@ async fn exchange_history() {
     );
     let protocol_b = SecurityProtocol::new(
         server_b.clone(),
-        idp_b.clone(),
+        IdpHistory::new(idp_b.clone()),
         management_b.clone(),
         idp_b.clone(),
         INSTALLATION.into(),

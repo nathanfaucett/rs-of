@@ -1,4 +1,3 @@
-#[cfg(feature = "ofdb")]
 use std::{
     io,
     path::PathBuf,
@@ -15,6 +14,7 @@ use db::DatabaseTransport;
 
 use ofdb_sql::Row;
 
+use idp_service::IdpHistory;
 use iroh::{
     Endpoint,
     address_lookup::MemoryLookup,
@@ -29,11 +29,10 @@ use ofdb_sql::history::SyncMessage;
 use ofdb_sql::{SessionConfig, SyncRole, SyncTransport};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    security_policy::{SecurityContext, SecurityHistory},
-    security_protocol::{
-        SecurityProtocol,
-        test_fixtures::{StreamPanics, insert_device, native_handler, sql},
+use crate::installation_security::{
+    SecurityContext, SecurityProtocol,
+    test_fixtures::{
+        IDP_WIRE_TABLES, StreamPanics, insert_device, native_handler, sql, wire_sessions,
     },
 };
 
@@ -211,7 +210,7 @@ impl Pair {
             let management = Arc::new(
                 Database::open(root.join("baseline-management.redb")).expect("open local policy"),
             );
-            crate::ofdb::schema::up(&management)
+            device_service::ofdb::schema::up(&management)
                 .await
                 .expect("declare Management schema");
             let member_a = insert_device(&management, a.endpoint().id(), "node").await;
@@ -251,7 +250,7 @@ impl Pair {
         let cancellation = CancellationToken::new();
         let protocol_a = SecurityProtocol::new(
             a.clone(),
-            idp_a.clone(),
+            IdpHistory::new(idp_a.clone()),
             management_a.clone(),
             idp_a.clone(),
             INSTALLATION.into(),
@@ -259,7 +258,7 @@ impl Pair {
         );
         let protocol_b = SecurityProtocol::new(
             b.clone(),
-            idp_b.clone(),
+            IdpHistory::new(idp_b.clone()),
             management_b.clone(),
             idp_b.clone(),
             INSTALLATION.into(),
@@ -331,17 +330,13 @@ impl Pair {
                         serde_json::from_value(handshake["context"].clone())
                             .map_err(io::Error::other)?;
                     // A deliberately unvalidated peer proves that the production sender prevents disclosure itself.
-                    for history in context.histories() {
-                        let database = match history {
-                            SecurityHistory::Idp | SecurityHistory::IdentityPolicy => &idp,
-                            SecurityHistory::Devices => &management,
-                        };
+                    for (database, tables) in wire_sessions(context, &idp, &management) {
                         database
                             .exchange_history(
                                 &mut transport,
                                 &SessionConfig::default(),
                                 SyncRole::Responder,
-                                &history.tables(),
+                                tables,
                                 |_, _, _| Ok(()),
                                 |_| Ok(()),
                                 || async { Ok(()) },
@@ -469,7 +464,7 @@ async fn sync_fixture_context(a: &Database, b: &Database, context: SecurityConte
     impl SyncTransport for Channel {
         type Error = &'static str;
         fn send(&mut self, frame: Vec<u8>) -> impl Future<Output = Result<(), Self::Error>> {
-            std::future::ready(self.sender.send(frame).map_err(|_| "closed fixture"))
+            std::future::ready(self.sender.send(frame).map_err(|_closed| "closed fixture"))
         }
         async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
             self.receiver.recv().await.ok_or("closed fixture")
@@ -486,8 +481,8 @@ async fn sync_fixture_context(a: &Database, b: &Database, context: SecurityConte
         receiver: a_rx,
     };
     let tables = match context {
-        SecurityContext::Idp => SecurityHistory::Idp.tables(),
-        SecurityContext::Device => crate::security_sync::PUBLIC_DEVICE_TABLES.to_vec(),
+        SecurityContext::Idp => IDP_WIRE_TABLES.to_vec(),
+        SecurityContext::Device => device_service::PUBLIC_DEVICE_TABLES.to_vec(),
     };
     let config = SessionConfig::default();
     let (a, b) = tokio::join!(
@@ -543,17 +538,13 @@ async fn unvalidated_initiate_context(
         recovery: pair.recovery.clone(),
     };
     let mut total = ofdb_sql::history::SyncResult::default();
-    for history in context.histories() {
-        let database = match history {
-            SecurityHistory::Idp | SecurityHistory::IdentityPolicy => &pair.idp_a,
-            SecurityHistory::Devices => &pair.management_a,
-        };
+    for (database, tables) in wire_sessions(context, &pair.idp_a, &pair.management_a) {
         let result = database
             .exchange_history(
                 &mut transport,
                 &SessionConfig::default(),
                 SyncRole::Initiator,
-                &history.tables(),
+                tables,
                 |_, _, _| Ok(()),
                 |_| Ok(()),
                 || async { Ok(()) },

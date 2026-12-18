@@ -1,7 +1,7 @@
-#[cfg(feature = "ofdb")]
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use db::DatabaseTransport;
+use idp_service::IdpHistory;
 use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets};
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
 use management_service::ofdb::{DbPermissionRepo, DbRoleRepo};
@@ -13,7 +13,7 @@ use ofdb_sql::history::SyncMessage;
 use ofdb_sql::{SessionConfig, SyncRole, SyncTransport};
 use tokio_util::sync::CancellationToken;
 
-use super::test_fixtures::{insert_device, sql};
+use super::test_fixtures::{insert_device, sql, wire_sessions};
 use super::{
     AuthorizedSecurityTransport, Handshake, Response, SECURITY_STREAM_KIND, SecurityContext,
     SecurityProtocol,
@@ -29,6 +29,8 @@ struct Fixture {
     peer_member: Id,
     actor: Id,
     payload: Id,
+    source_idp: Arc<Database>,
+    source_management: Arc<Database>,
     peer_idp: Arc<Database>,
     peer_management: Arc<Database>,
 }
@@ -71,7 +73,7 @@ impl Fixture {
             let management = Arc::new(
                 Database::open(root.join("source-management.redb")).expect("native Management"),
             );
-            crate::ofdb::schema::up(&management)
+            device_service::ofdb::schema::up(&management)
                 .await
                 .expect("Management schema");
             let member = insert_device(&management, source.endpoint().id(), "node").await;
@@ -100,9 +102,9 @@ impl Fixture {
         sql(&idp, &format!("INSERT INTO users (id, handle, name, created_at, updated_at) VALUES (CAST('{payload}' AS UUID), 'outbound-payload', 'Outbound Payload', 1, 1)")).await;
         let source = SecurityProtocol::new(
             source,
-            idp.clone(),
-            management,
-            idp,
+            IdpHistory::new(Arc::clone(&idp)),
+            Arc::clone(&management),
+            Arc::clone(&idp),
             INSTALLATION.into(),
             CancellationToken::new(),
         );
@@ -114,6 +116,8 @@ impl Fixture {
             peer_member,
             actor,
             payload,
+            source_idp: idp,
+            source_management: management,
             peer_idp,
             peer_management,
         }
@@ -165,10 +169,10 @@ impl SyncTransport for GatedPeer<'_> {
             match self.revoke {
                 Revoke::Keep => {}
                 Revoke::Restriction => {
-                    sql(&self.fixture.source.management, &format!("UPDATE devices SET admin_allowed = false WHERE id = CAST('{}' AS UUID)", self.fixture.peer_member)).await;
+                    sql(&self.fixture.source_management, &format!("UPDATE devices SET admin_allowed = false WHERE id = CAST('{}' AS UUID)", self.fixture.peer_member)).await;
                 }
                 Revoke::Device => {
-                    sql(&self.fixture.source.management, &format!("UPDATE devices SET state = 2, revoked_at = 2 WHERE id = CAST('{}' AS UUID)", self.fixture.peer_member)).await;
+                    sql(&self.fixture.source_management, &format!("UPDATE devices SET state = 2, revoked_at = 2 WHERE id = CAST('{}' AS UUID)", self.fixture.peer_member)).await;
                 }
                 Revoke::Cancel => self.fixture.source.cancellation.cancel(),
             }
@@ -305,22 +309,15 @@ async fn peer_exchange(
             SyncRole::Initiator
         };
         let mut peer_result = Ok(ofdb_sql::history::SyncResult::default());
-        for (_, name, tables) in fixture.source.sessions(context) {
-            let database = match context {
-                SecurityContext::Idp => &fixture.peer_idp,
-                SecurityContext::Device
-                    if name == crate::security_policy::SecurityHistory::IdentityPolicy =>
-                {
-                    &fixture.peer_idp
-                }
-                SecurityContext::Device => &fixture.peer_management,
-            };
+        for (database, tables) in
+            wire_sessions(context, &fixture.peer_idp, &fixture.peer_management)
+        {
             peer_result = database
                 .exchange_history(
                     &mut transport,
                     &SessionConfig::default(),
                     peer_role,
-                    &tables,
+                    tables,
                     |_, _, _| Ok(()),
                     |_| Ok(()),
                     || async { Ok(()) },
@@ -349,8 +346,8 @@ async fn learned_device_restriction_blocks_next_security_disclosure_on_existing_
             for role in [SyncRole::Initiator, SyncRole::Responder] {
                 let fixture = Fixture::new().await;
                 let (source_database, peer_database, table) = match context {
-                    SecurityContext::Idp => (&fixture.source.idp, &fixture.peer_idp, "users"),
-                    SecurityContext::Device => (&fixture.source.idp, &fixture.peer_idp, "roles"),
+                    SecurityContext::Idp => (&fixture.source_idp, &fixture.peer_idp, "users"),
+                    SecurityContext::Device => (&fixture.source_idp, &fixture.peer_idp, "roles"),
                 };
                 let query = format!(
                     "SELECT * FROM {table} WHERE id = CAST('{}' AS UUID)",
@@ -361,7 +358,10 @@ async fn learned_device_restriction_blocks_next_security_disclosure_on_existing_
                     !before.is_empty(),
                     "actual source-only payload awaits disclosure"
                 );
-                assert_eq!(sql(peer_database, &query).await[0].rows, [] as [ofdb_sql::Row; 0]);
+                assert_eq!(
+                    sql(peer_database, &query).await[0].rows,
+                    [] as [ofdb_sql::Row; 0]
+                );
                 let (result, learned, frames) =
                     peer_exchange(&fixture, context, role, Revoke::Restriction).await;
                 assert!(learned, "peer restriction changes after admitted Hello");
@@ -402,7 +402,7 @@ async fn learned_device_revocation_restriction_and_cancellation_deny_outbound() 
                 eprintln!("checking outbound denial: {role:?}/{revoke:?}");
                 let fixture = Fixture::new().await;
                 let before = sql(
-                    &fixture.source.idp,
+                    &fixture.source_idp,
                     &format!(
                         "SELECT * FROM users WHERE id = CAST('{}' AS UUID)",
                         fixture.payload
@@ -424,7 +424,7 @@ async fn learned_device_revocation_restriction_and_cancellation_deny_outbound() 
                 assert!(frames.is_empty(), "no outbound frames after learned denial");
                 assert_eq!(
                     sql(
-                        &fixture.source.idp,
+                        &fixture.source_idp,
                         &format!(
                             "SELECT * FROM users WHERE id = CAST('{}' AS UUID)",
                             fixture.payload
@@ -443,7 +443,8 @@ async fn learned_device_revocation_restriction_and_cancellation_deny_outbound() 
                         )
                     )
                     .await[0]
-                        .rows, [] as [ofdb_sql::Row; 0]
+                        .rows,
+                    [] as [ofdb_sql::Row; 0]
                 );
                 fixture.close().await;
             }
@@ -460,8 +461,8 @@ async fn currently_authorized_security_payloads_exchange_on_both_roles_and_conte
             for role in [SyncRole::Initiator, SyncRole::Responder] {
                 let fixture = Fixture::new().await;
                 let (source, peer, table) = match context {
-                    SecurityContext::Idp => (&fixture.source.idp, &fixture.peer_idp, "users"),
-                    SecurityContext::Device => (&fixture.source.idp, &fixture.peer_idp, "roles"),
+                    SecurityContext::Idp => (&fixture.source_idp, &fixture.peer_idp, "users"),
+                    SecurityContext::Device => (&fixture.source_idp, &fixture.peer_idp, "roles"),
                 };
                 let query = format!(
                     "SELECT * FROM {table} WHERE id = CAST('{}' AS UUID)",
@@ -534,7 +535,7 @@ async fn admitted_security_write_finishes_then_next_write_denies() {
             let (send, recv) = source.open_bi().await.expect("outbound write stream");
             let admitted = Arc::new(tokio::sync::Notify::new());
             let release = Arc::new(tokio::sync::Notify::new());
-            let before = sql(&fixture.source.management, "SELECT * FROM devices").await[0]
+            let before = sql(&fixture.source_management, "SELECT * FROM devices").await[0]
                 .rows
                 .clone();
             let writer = async {
@@ -567,7 +568,7 @@ async fn admitted_security_write_finishes_then_next_write_denies() {
                 admitted.notified().await;
                 match revoke {
                     Revoke::Restriction => {
-                        sql(&fixture.source.management, &format!("UPDATE devices SET admin_allowed = false WHERE id = CAST('{}' AS UUID)", fixture.peer_member)).await;
+                        sql(&fixture.source_management, &format!("UPDATE devices SET admin_allowed = false WHERE id = CAST('{}' AS UUID)", fixture.peer_member)).await;
                     }
                     Revoke::Cancel => fixture.source.cancellation.cancel(),
                     _ => unreachable!("only Device restriction/cancellation in this fixture"),
@@ -591,7 +592,7 @@ async fn admitted_security_write_finishes_then_next_write_denies() {
             match revoke {
                 Revoke::Restriction => assert_eq!(
                     sql(
-                        &fixture.source.management,
+                        &fixture.source_management,
                         &format!(
                             "SELECT admin_allowed FROM devices WHERE id = CAST('{}' AS UUID)",
                             fixture.peer_member
@@ -603,7 +604,7 @@ async fn admitted_security_write_finishes_then_next_write_denies() {
                     vec![ofdb_sql::Value::Bool(false)]
                 ),
                 Revoke::Cancel => assert_eq!(
-                    sql(&fixture.source.management, "SELECT * FROM devices").await[0].rows,
+                    sql(&fixture.source_management, "SELECT * FROM devices").await[0].rows,
                     before
                 ),
                 _ => unreachable!("only Device restriction/cancellation in this fixture"),
@@ -619,8 +620,8 @@ async fn admitted_security_write_finishes_then_next_write_denies() {
 async fn identity_policy_history_grant_and_policy_deletion_reach_an_existing_peer() {
     let fixture = Fixture::new().await;
     let service = ManagementService::new(
-        DbPermissionRepo::new(fixture.source.idp.client()),
-        DbRoleRepo::new(fixture.source.idp.client()),
+        DbPermissionRepo::new(fixture.source_idp.client()),
+        DbRoleRepo::new(fixture.source_idp.client()),
     );
 
     let role = service

@@ -1,11 +1,15 @@
-use std::{io, any::{Any}, panic::{AssertUnwindSafe}, sync::{Arc, Mutex}};
+use std::{
+    any::Any,
+    io,
+    panic::AssertUnwindSafe,
+    sync::{Arc, Mutex},
+};
 
 use ofdb_sql::Database;
 
-use ofdb_sql::SqlTranslator;
 use futures_util::FutureExt;
 use of_model::id::Id;
-
+use ofdb_sql::SqlTranslator;
 
 pub(super) async fn sql(database: &Database, statement: &str) -> Vec<ofdb_sql::QueryResult> {
     database
@@ -162,4 +166,37 @@ async fn stream_panic_survives_task_shutdown() {
         .expect("stream panic captured before shutdown");
     streams.shutdown().await;
     panics.check();
+}
+
+// The test peer uses the v1 table lists independently of the production adapters.
+pub(super) const IDP_WIRE_TABLES: &[&str] = &[
+    "users",
+    "applications",
+    "clients",
+    "keys",
+    "oauth2_user_consents",
+    "oauth2_authorization_codes",
+    "oauth2_refresh_tokens",
+];
+const POLICY_WIRE_TABLES: &[&str] = &[
+    "roles",
+    "permissions",
+    "role_permissions",
+    "application_user_roles",
+    "administrator_provisioning",
+];
+const DEVICE_WIRE_TABLES: &[&str] = &["devices"];
+
+pub(super) fn wire_sessions<'a>(
+    context: super::SecurityContext,
+    idp_and_policy: &'a Database,
+    devices: &'a Database,
+) -> Vec<(&'a Database, &'static [&'static str])> {
+    match context {
+        super::SecurityContext::Idp => vec![(idp_and_policy, IDP_WIRE_TABLES)],
+        super::SecurityContext::Device => vec![
+            (idp_and_policy, POLICY_WIRE_TABLES),
+            (devices, DEVICE_WIRE_TABLES),
+        ],
+    }
 }

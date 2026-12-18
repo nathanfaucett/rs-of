@@ -54,6 +54,7 @@ ofdb-kv = { path = "../../db/kv", default-features = false, features = [
 ], optional = true }
 ofdb-sql = { path = "../../db/sql", default-features = false, optional = true, features = [
     "redb",
+    "native-stage",
     "sql",
 ] }
 

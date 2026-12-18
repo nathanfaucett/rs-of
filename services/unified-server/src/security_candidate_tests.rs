@@ -1,20 +1,17 @@
-#[cfg(feature = "ofdb")]
 use std::{sync::Arc, time::Duration};
 
-#[cfg(feature = "ofdb")]
 use ofdb_sql::Database;
 
 use ofdb_sql::Row;
 
+use super::Pair;
+use crate::installation_security::{
+    SecurityContext,
+    test_fixtures::{insert_device, sql},
+};
+use device_service::{DeviceRepo, ofdb::DbDeviceRepo};
 use of_model::id::Id;
 use ofdb_sql::Value;
-use super::Pair;
-use crate::{
-    device_repo::DeviceRepo,
-    ofdb::DbDeviceRepo,
-    security_policy::SecurityContext,
-    security_protocol::test_fixtures::{insert_device, sql},
-};
 
 async fn seed_device(database: &Database) -> Id {
     let endpoint = iroh::SecretKey::generate().public();
@@ -71,7 +68,7 @@ async fn approved_devices_reject_conflicted_public_device_bindings() {
         }
         let fork = Database::open(pair.root.join("device-binding-fork.redb"))
             .expect("independent Device contender");
-        crate::ofdb::schema::up(&fork).await.expect("public schema");
+        device_service::ofdb::schema::up(&fork).await.expect("public schema");
         super::sync_fixture_context(&pair.management_a, &fork, SecurityContext::Device).await;
         for (column, member) in &bindings {
             for database in [pair.management_a.as_ref(), &fork] {

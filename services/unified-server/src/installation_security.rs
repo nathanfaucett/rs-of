@@ -1,22 +1,42 @@
 use core::fmt;
+use std::{io, sync::Arc};
 
-#[cfg(feature = "ofdb")]
-use crate::security_policy::SecurityContext;
-use std::io;
-use std::sync::Arc;
-
-use crate::security_policy::{SecurityHistory, SecuritySync};
 use db::DatabaseTransport;
+use device_service::{
+    ofdb::DbDeviceRepo,
+    security_policy::{SecurityHistory, SecuritySync},
+};
+use idp_service::IdpHistory;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh_chain::Server;
 use of_model::id::Id;
-use ofdb_sql::Database;
-use ofdb_sql::history::SyncTransport;
-use ofdb_sql::{SessionConfig, SyncError, SyncResult, SyncRole};
+use of_model::idp::contract::permission_evaluation::{IdentityAction, IdentityResource};
+use ofdb_sql::{Database, SessionConfig, SyncError, SyncResult, SyncRole, SyncTransport};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::ofdb::DbDeviceRepo;
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityContext {
+    Idp,
+    Device,
+}
+
+impl SecurityContext {
+    #[must_use]
+    pub const fn permission(self) -> (IdentityAction, IdentityResource) {
+        match self {
+            Self::Idp => (
+                IdentityAction::IdpSecuritySync,
+                IdentityResource::IdpSecurity,
+            ),
+            Self::Device => (
+                IdentityAction::ManagementSecuritySync,
+                IdentityResource::ManagementSecurity,
+            ),
+        }
+    }
+}
 
 const SECURITY_STREAM_KIND: u8 = 3;
 
@@ -39,7 +59,7 @@ enum Response {
 #[derive(Clone)]
 pub struct SecurityProtocol {
     server: Server,
-    idp: Arc<Database>,
+    idp: IdpHistory,
     management: Arc<Database>,
     policy: Arc<Database>,
     device_repo: DbDeviceRepo,
@@ -61,7 +81,7 @@ impl SecurityProtocol {
     #[must_use]
     pub fn new(
         server: Server,
-        idp: Arc<Database>,
+        idp: IdpHistory,
         management: Arc<Database>,
         policy: Arc<Database>,
         installation: String,
@@ -83,22 +103,11 @@ impl SecurityProtocol {
         SecuritySync::new(&self.device_repo)
     }
 
-    fn sessions(
-        &self,
-        context: SecurityContext,
-    ) -> Vec<(&Arc<Database>, SecurityHistory, Vec<&'static str>)> {
-        context
-            .histories()
-            .iter()
-            .map(|history| {
-                let database = match history {
-                    SecurityHistory::Idp => &self.idp,
-                    SecurityHistory::IdentityPolicy => &self.policy,
-                    SecurityHistory::Devices => &self.management,
-                };
-                (database, *history, history.tables())
-            })
-            .collect()
+    fn device_histories(&self) -> [(&Database, SecurityHistory); 2] {
+        [
+            (&self.policy, SecurityHistory::IdentityPolicy),
+            (&self.management, SecurityHistory::Devices),
+        ]
     }
 
     /// # Errors
@@ -203,8 +212,13 @@ impl SecurityProtocol {
     ///
     /// Returns an error when a security history schema is unavailable or unreviewed.
     pub async fn validate_local_schema(&self, context: SecurityContext) -> io::Result<()> {
-        for (database, history, tables) in self.sessions(context) {
-            history.validate_schema(&database.client(), &tables).await?;
+        if context == SecurityContext::Idp {
+            return self.idp.validate_schema().await;
+        }
+        for (database, history) in self.device_histories() {
+            history
+                .validate_schema(&database.client(), &history.tables())
+                .await?;
         }
         Ok(())
     }
@@ -268,13 +282,25 @@ impl SecurityProtocol {
             member,
             context,
         };
-        for (database, history, tables) in self.sessions(context) {
+        let check = || async {
+            self.authorize(connection, member, context)
+                .await
+                .map_err(|error| error.to_string())
+        };
+        if context == SecurityContext::Idp {
+            return self
+                .idp
+                .exchange(&mut authorized, role, check)
+                .await
+                .map_err(exchange_error);
+        }
+        for (database, history) in self.device_histories() {
             let result = database
                 .exchange_history(
                     &mut authorized,
                     &SessionConfig::default(),
                     role,
-                    &tables,
+                    &history.tables(),
                     |table, column, value| {
                         history.validate_value(table, column, value, &self.installation)
                     },
@@ -283,18 +309,10 @@ impl SecurityProtocol {
                             .validate_candidate(view, &bindings)
                             .map_err(|e| e.to_string())
                     },
-                    || async {
-                        self.authorize(connection, member, context)
-                            .await
-                            .map_err(|error| error.to_string())
-                    },
+                    check,
                 )
                 .await
-                .map_err(|error| match error {
-                    SyncError::PreApply(reason) => denied(reason),
-                    SyncError::Transport(error) => error,
-                    error => io::Error::other(error.to_string()),
-                })?;
+                .map_err(exchange_error)?;
             accumulate(&mut total, &result);
         }
         Ok(total)
@@ -345,6 +363,14 @@ impl<T: SyncTransport<Error = io::Error> + Send> SyncTransport
     }
 }
 
+fn exchange_error(error: SyncError<io::Error>) -> io::Error {
+    match error {
+        SyncError::PreApply(reason) => denied(reason),
+        SyncError::Transport(error) => error,
+        error => io::Error::other(error.to_string()),
+    }
+}
+
 fn denied(reason: impl fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, reason.to_string())
 }
@@ -359,24 +385,47 @@ const fn accumulate(total: &mut SyncResult, result: &SyncResult) {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::absolute_paths,
+    reason = "Keep the existing native stream fixture self-contained"
+)]
 mod test_fixtures {
     include!("security_protocol_test_fixtures.rs");
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::absolute_paths,
+    clippy::clone_on_ref_ptr,
+    clippy::large_futures,
+    clippy::similar_names,
+    clippy::too_many_lines,
+    reason = "Keep the existing end-to-end history scenario together"
+)]
 mod sync_tests {
-    #![allow(
-        clippy::similar_names,
-        reason = "test code with similar variable names for clarity"
-    )]
     include!("security_sync_tests.rs");
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::absolute_paths,
+    clippy::clone_on_ref_ptr,
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "Keep the existing native authorization scenarios together"
+)]
 mod outbound_tests {
     include!("security_outbound_tests.rs");
 }
+
 #[cfg(test)]
+#[allow(
+    clippy::absolute_paths,
+    clippy::clone_on_ref_ptr,
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "Keep the existing wire-protocol and recovery scenarios together"
+)]
 mod history_tests {
     include!("security_history_tests.rs");
 }

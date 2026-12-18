@@ -13,6 +13,12 @@ mod node_runtime;
 #[cfg(all(unix, feature = "cli", feature = "independent-contracts"))]
 mod node_setup;
 mod runtime;
+
+/// Installation security history coordination over the DATA transport.
+pub mod installation_security;
+
+#[cfg(test)]
+mod security_protocol_contract_tests;
 #[cfg(feature = "test-fixtures")]
 #[path = "../tests/support/seeded_fixture.rs"]
 mod seeded_fixture;

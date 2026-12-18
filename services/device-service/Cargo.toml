@@ -18,19 +18,15 @@ default = []
 utoipa = ["std", "dep:utoipa", "of-model/utoipa"]
 
 ofdb = [
-    "dep:log",
-
     "dep:of-idp-client",
     "std",
     "dep:db",
-    "db/network",
     "of-model/std",
     "idp-service/ofdb",
 
     "dep:ofdb-sql",
     "dep:ofdb-kv",
     "dep:tokio",
-    "dep:tokio-util",
 ]
 
 std = [
@@ -56,7 +52,7 @@ utoipa = { version = "5.5", default-features = false, features = [
 # Internal
 of-idp-client = { path = "../idp-client", default-features = false, optional = true }
 db = { package = "of-db", path = "../db", default-features = false, features = [
-    "network",
+    "ofdb",
 ], optional = true }
 of-model = { path = "../model", default-features = false, features = ["std"] }
 idp-service = { path = "../idp-service", default-features = false, features = [
@@ -67,11 +63,6 @@ iroh-chain = { path = "../../net/iroh-chain", default-features = false, features
 
 
 uuid = { version = "1.29", default-features = false, features = ["v5"] }
-
-# Protocol diagnostics
-log = { version = "0.4", default-features = false, features = [
-    "std",
-], optional = true }
 
 # Error Handling
 thiserror = { version = "2.0", default-features = false, features = [] }
@@ -116,11 +107,8 @@ tokio = { version = "1.52", default-features = false, features = [
     "rt-multi-thread",
     "time",
 ], optional = true }
-tokio-util = { version = "0.7", default-features = false, optional = true }
 
 [dev-dependencies]
-management-service = { path = "../management-service", default-features = false, features = ["ofdb"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
 of-model = { path = "../model", default-features = false, features = ["std"] }
 ofdb-kv = { path = "../../db/kv", default-features = false, features = [
     "redb",
@@ -131,9 +119,6 @@ tokio = { version = "1.4", default-features = false, features = [
     "macros",
     "rt",
 ] }
-
-# Security wire assertions
-postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true

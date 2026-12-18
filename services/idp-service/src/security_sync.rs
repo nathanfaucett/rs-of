@@ -1,5 +1,5 @@
 #[cfg(not(feature = "std"))]
-use alloc::{string::String, vec::Vec};
+use alloc::string::String;
 
 use of_model::{id::Id, idp::contract::jwk_public::JwkPublic};
 
@@ -322,20 +322,88 @@ pub const PUBLIC_IDENTITY_POLICY_TABLES: &[PublicSecurityTable] = &[
     PublicSecurityTable::AdministratorProvisioning,
 ];
 
-#[must_use]
-pub fn public_security_tables() -> Vec<PublicSecurityTable> {
+pub const IDP_TABLES: &[PublicSecurityTable] = {
     use PublicSecurityTable as T;
-    let mut tables = alloc::vec![
+    &[
         T::Users,
         T::Applications,
         T::Clients,
         T::Keys,
         T::Consents,
         T::AuthorizationCodes,
-        T::RefreshTokens
-    ];
-    tables.extend_from_slice(PUBLIC_IDENTITY_POLICY_TABLES);
-    tables
+        T::RefreshTokens,
+    ]
+};
+
+#[cfg(test)]
+pub fn public_security_tables() -> impl Iterator<Item = PublicSecurityTable> {
+    IDP_TABLES
+        .iter()
+        .chain(PUBLIC_IDENTITY_POLICY_TABLES)
+        .copied()
+}
+
+#[cfg(feature = "ofdb")]
+/// Validate the existing Management policy history projection.
+///
+/// # Errors
+///
+/// Returns an error for a non-public candidate.
+pub fn validate_identity_policy_candidate(
+    view: &ofdb_sql::SyncCandidateView,
+) -> Result<(), String> {
+    validate_candidate(PUBLIC_IDENTITY_POLICY_TABLES, view)
+}
+
+#[cfg(feature = "ofdb")]
+pub fn validate_candidate(
+    tables: &[PublicSecurityTable],
+    view: &ofdb_sql::SyncCandidateView,
+) -> Result<(), String> {
+    for table in &view.tables {
+        let public = tables
+            .iter()
+            .find(|public| public.name() == table.name)
+            .ok_or_else(invalid)?;
+        if table.columns.len() != public.columns().len()
+            || table
+                .columns
+                .iter()
+                .any(|column| !public.columns().contains(&column.as_str()))
+        {
+            return Err(invalid());
+        }
+        for row in &table.rows {
+            if row.deleted {
+                continue;
+            }
+            if row.row.values.len() != table.columns.len() {
+                return Err(invalid());
+            }
+            for (column, value) in table.columns.iter().zip(&row.row.values) {
+                if !public.permits_historical_value(column, value) {
+                    return Err(format!(
+                        "invalid public security historical value: {}.{column}",
+                        table.name
+                    ));
+                }
+            }
+            for (column, values) in &row.conflicts {
+                if values
+                    .iter()
+                    .any(|value| !public.permits_historical_value(column, value))
+                {
+                    return Err("invalid public security historical value".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "ofdb")]
+fn invalid() -> String {
+    "invalid public security candidate".into()
 }
 
 #[cfg(test)]

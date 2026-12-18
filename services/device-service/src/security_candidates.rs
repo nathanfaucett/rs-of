@@ -1,5 +1,3 @@
-#[cfg(feature = "ofdb")]
-use idp_service::security_sync::public_security_tables;
 use of_model::id::Id;
 use ofdb_sql::Value;
 use ofdb_sql::{SyncCandidateView, SyncRowView as CandidateRow, SyncTableView as CandidateTable};
@@ -10,51 +8,6 @@ use crate::security_sync::public_device_columns;
 pub struct PeerBinding {
     pub member: Id,
     pub endpoint: String,
-}
-
-/// # Errors
-///
-/// Returns an error when a candidate contains an invalid public security value.
-pub fn validate(view: &SyncCandidateView) -> Result<(), String> {
-    for table in &view.tables {
-        let public = public_security_tables()
-            .into_iter()
-            .find(|public| public.name() == table.name)
-            .ok_or_else(invalid)?;
-        if table.columns.len() != public.columns().len()
-            || table
-                .columns
-                .iter()
-                .any(|column| !public.columns().contains(&column.as_str()))
-        {
-            return Err(invalid());
-        }
-        for row in &table.rows {
-            if row.deleted {
-                continue;
-            }
-            if row.row.values.len() != table.columns.len() {
-                return Err(invalid());
-            }
-            for (column, value) in table.columns.iter().zip(&row.row.values) {
-                if !public.permits_historical_value(column, value) {
-                    return Err(format!(
-                        "invalid public security historical value: {}.{column}",
-                        table.name
-                    ));
-                }
-            }
-            for (column, values) in &row.conflicts {
-                if values
-                    .iter()
-                    .any(|value| !public.permits_historical_value(column, value))
-                {
-                    return Err("invalid public security historical value".into());
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 fn field<'a>(table: &CandidateTable, row: &'a CandidateRow, column: &str) -> Option<&'a Value> {

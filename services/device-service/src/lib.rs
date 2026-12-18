@@ -130,9 +130,3 @@ mod sync_validation_direction;
 pub mod security_policy;
 mod security_sync;
 pub use security_sync::{PUBLIC_DEVICE_TABLES, permits_device_table, public_device_columns};
-
-#[cfg(all(test, feature = "ofdb"))]
-mod security_protocol_contract_tests;
-
-#[cfg(feature = "ofdb")]
-pub mod security_protocol;

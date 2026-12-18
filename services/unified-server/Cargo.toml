@@ -59,8 +59,9 @@ management-service = { path = "../management-service", default-features = false,
     "ofdb",
 ] }
 db = { package = "of-db", path = "../db", default-features = false, features = [
-    "native",
+    "network",
 ] }
+ofdb-sql = { path = "../../db/sql", default-features = false, features = ["native-stage"] }
 idp-server = { path = "../idp-server", default-features = false }
 management-server = { path = "../management-server", default-features = false }
 server-common = { path = "../server-common", default-features = false }
@@ -110,6 +111,7 @@ tokio-util = { version = "0.7", default-features = false, features = [] }
 config = { version = "0.15", default-features = false, features = ["yaml"] }
 
 # Logging
+log = { version = "0.4", default-features = false }
 env_logger = { version = "0.10", default-features = false, features = [
 ], optional = true }
 
@@ -128,6 +130,7 @@ utoipa = { version = "5.5", default-features = false, features = [
 ], optional = true }
 
 [dev-dependencies]
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 # Process fixtures
 base64 = { version = "0.22", default-features = false, features = ["std"] }
 tempfile = { version = "3.27", default-features = false }

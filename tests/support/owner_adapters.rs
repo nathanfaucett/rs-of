@@ -56,17 +56,3 @@ pub fn build_control_plane(
             },
         ))
 }
-
-pub fn attach_security(
-    protocol: device_service::security_protocol::SecurityProtocol,
-    handler: storage_server::DataProtocolHandler,
-) -> storage_server::DataProtocolHandler {
-    handler.with_additional_stream(move |kind, connection, send, recv| {
-        let protocol = protocol.clone();
-        async move {
-            protocol
-                .accept_data_stream(kind, connection, send, recv)
-                .await
-        }
-    })
-}
