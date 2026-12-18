@@ -70,7 +70,7 @@ pub async fn require_identity_permission_for_audience(
             .await
             .map_err(|_| ErrorResponse::new(ErrorCode::TemporarilyUnavailable))?
     } else if let Some(remote) = state.management_permissions.as_ref() {
-        remote.evaluate(state, &request).await?
+        remote.evaluate(&request).await?
     } else {
         return Err(ErrorResponse::new(ErrorCode::AccessDenied)
             .with_description("Management permission evaluation is not configured"));

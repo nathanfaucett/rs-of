@@ -98,6 +98,7 @@ pub use startup::prepare_setup;
 
 mod management_owner;
 mod management_permission_client;
+mod native_oauth2_service;
 mod private_keys;
 
 mod node_provisioning;
@@ -133,7 +134,9 @@ pub use independent_create::{run_owner_setup, serve_independent_create};
 #[cfg(all(unix, feature = "independent"))]
 pub use independent_reset::reset_independent;
 pub use management_owner::{active_management_user, authorize_management_bearer};
-pub use management_permission_client::ManagementPermissionClient;
+pub use management_permission_client::{
+    ManagementPermissionClient, PermissionToken, PermissionTokenFuture, PermissionTokenIssuer,
+};
 
 pub use node_provisioning::validate_metadata_root;
 pub use provisioning::{OwnerProvisioner, ensure_initial_signer, open_local_identity_database};

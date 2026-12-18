@@ -1,28 +1,10 @@
 use std::sync::Arc;
 
 use device_service::{DeviceIdentity, HostedControlPlane, ofdb::DbDeviceRepo};
-use idp_service::{
-    oauth2::service::OAuth2Service,
-    ofdb::{
-        DbApplicationRepo, DbClientRepo, DbKeyRepo, DbOAuth2AuthorizationCodeRepo,
-        DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo,
-    },
-    repo::PrivateKeyKeyringRepo,
-};
 use management_service::LocalPermissions;
 
 use crate::management_permission_client::ManagementPermissionClient;
-
-pub(super) type NativeOAuth2Service = OAuth2Service<
-    DbApplicationRepo,
-    DbClientRepo,
-    DbOAuth2AuthorizationCodeRepo,
-    DbOAuth2RefreshTokenRepo,
-    DbUserRepo,
-    DbOAuth2UserConsentRepo,
-    DbKeyRepo,
-    PrivateKeyKeyringRepo,
->;
+use crate::native_oauth2_service::NativeOAuth2Service;
 
 pub type NativeDeviceRepo = DbDeviceRepo;
 
