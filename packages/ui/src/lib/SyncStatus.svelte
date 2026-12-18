@@ -1,7 +1,7 @@
 <script lang="ts" module>
     /** One synchronization channel shared by every application. */
     export type SyncChannelStatus =
-        "idle" | "connecting" | "syncing" | "synced" | "error";
+        "idle" | "connecting" | "signaling" | "syncing" | "synced" | "error";
 
     export interface SyncStatusProps {
         /** Device-to-device Room exchange status. */
@@ -37,6 +37,8 @@
         switch (status) {
             case "error":
                 return "Needs attention";
+            case "signaling":
+                return "Signaling server unreachable";
             case "connecting":
                 return "Connecting…";
             case "syncing":
@@ -48,6 +50,9 @@
         }
     }
 
+    /** Both failure states use the same alert icon. */
+    const stopped = (status: SyncChannelStatus) =>
+        status === "error" || status === "signaling";
     /** Each channel keeps its own idle icon; transient states share one spinner. */
     const channels = $derived([
         {
@@ -74,9 +79,9 @@
     {#each channels as channel (channel.label)}
         <span
             class="flex size-6 items-center justify-center rounded-full"
-            class:text-destructive={channel.status === "error"}
+            class:text-destructive={stopped(channel.status)}
             class:text-primary={channel.status === "synced"}
-            class:text-muted-foreground={channel.status !== "error" &&
+            class:text-muted-foreground={!stopped(channel.status) &&
                 channel.status !== "synced"}
             role="status"
             title={channel.title}
@@ -89,7 +94,7 @@
                     class="size-4 shrink-0 animate-spin"
                     aria-hidden="true"
                 />
-            {:else if channel.status === "error"}
+            {:else if stopped(channel.status)}
                 <CircleAlert class="size-4 shrink-0" aria-hidden="true" />
             {:else if channel.status === "synced"}
                 <CircleCheck class="size-4 shrink-0" aria-hidden="true" />

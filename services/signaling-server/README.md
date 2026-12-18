@@ -11,6 +11,14 @@ cargo build --locked --release -p signaling-server
 SIGNAL_BIND=127.0.0.1:8080 ./target/release/signaling-server
 ```
 
+Run it in a container with the [compose example](../../docker-compose.separate.yml) from the repository root:
+
+```sh
+docker compose -f docker-compose.separate.yml up -d signal
+```
+
+The unified Node serves the same `/v1/ws` endpoint on the Node origin, so it needs no separate signaling process; see the [Unified endpoint](../unified-server/README.md#peer-signaling).
+
 Run one instance. The process serves plain HTTP on loopback by default. Set `SIGNAL_USERNAME` and `SIGNAL_PASSWORD` together to require HTTP Basic authentication before the WebSocket upgrade. Both values must be nonempty; leave both unset to allow unauthenticated upgrades. Clients are configured with the server's base URL, such as `wss://username:password@signal.example.com`, with reserved characters percent-encoded; the client appends `/v1/ws`. Missing or incorrect credentials receive HTTP 401 without a socket. This is one shared service credential, not a User identity or per-Room authorization.
 
 Terminate TLS at a trusted reverse proxy and expose only `wss://signal.example.com/v1/ws`. For example, with Caddy on the same host:

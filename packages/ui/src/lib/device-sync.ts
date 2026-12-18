@@ -4,7 +4,7 @@ import type { NotificationTone } from "./Notification.svelte";
 /** The Room this browser profile's data synchronizes in. */
 export type DeviceSyncMode = Readonly<{ kind: "direct"; roomId: string }>;
 
-export type DeviceSyncStatus = "idle" | "connecting" | "syncing" | "synced" | "error";
+export type DeviceSyncStatus = "idle" | "connecting" | "syncing" | "synced" | "error" | "signaling";
 
 /** One approved device in the list, with its unverified discovery hints. */
 export type DevicePeer = Readonly<{
@@ -65,6 +65,9 @@ export interface DeviceSettingsCopy {
   signalingUsernameLabel: string;
   signalingPasswordLabel: string;
   saveSignalingButton: string;
+  /** Shown when the signaling server does not answer a Room join check. */
+  signalingUnreachable: string;
+  /** One text per direct-sync status shown on the bound Room card. */
   syncStatus: Record<DeviceSyncStatus, string>;
 }
 
@@ -125,9 +128,13 @@ export const deviceSettingsCopy: DeviceSettingsCopy = {
   signalingUsernameLabel: "Username (optional)",
   signalingPasswordLabel: "Password (optional)",
   saveSignalingButton: "Save signaling URL",
+  signalingUnreachable:
+    "The signaling server did not answer. Rooms meet there, so check the URL and the server, then retry.",
   syncStatus: {
     idle: "Ready to exchange with your devices",
     connecting: "Connecting to your Room…",
+    signaling:
+      "The signaling server is not reachable. Rooms need it, so device sync waits for it. Local data is still available.",
     syncing: "Synchronizing…",
     synced: "Direct sync complete",
     error: "Direct sync needs attention. Local data is still available.",
@@ -155,9 +162,14 @@ export interface DeviceSettingsProps {
   notify: (message: string, tone: NotificationTone) => void;
 }
 
-/** Default signaling server for a Unified Node origin, as a base URL. */
+/**
+ * Suggested signaling server for a configured Unified Node origin, as a base
+ * URL. A build with no configured origin suggests no local address; the person
+ * enters the URL of their own signaling server.
+ */
 export function unifiedSignalingUrl(origin?: string): string {
-  const url = new URL(origin ?? "https://unified.localhost:1355");
+  if (!origin) return "";
+  const url = new URL(origin);
   url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
   url.username = "";
   url.password = "";

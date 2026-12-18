@@ -2,14 +2,18 @@ import { describe, expect, it } from "vitest";
 import { composeSignalingUrl, splitSignalingUrl, unifiedSignalingUrl } from "./device-sync";
 
 describe("unifiedSignalingUrl", () => {
-  it("returns the base URL for the default and custom origins", () => {
-    expect(unifiedSignalingUrl(undefined)).toBe("wss://unified.localhost:1355");
+  it("returns the base URL for configured origins", () => {
     expect(unifiedSignalingUrl("https://unified.localhost:1355")).toBe(
       "wss://unified.localhost:1355"
     );
     expect(unifiedSignalingUrl("http://unified.localhost:1355")).toBe(
       "ws://unified.localhost:1355"
     );
+  });
+
+  it("suggests nothing without a configured origin", () => {
+    expect(unifiedSignalingUrl(undefined)).toBe("");
+    expect(unifiedSignalingUrl("")).toBe("");
   });
 });
 

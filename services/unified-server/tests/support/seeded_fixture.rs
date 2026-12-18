@@ -7,10 +7,9 @@ use axum::{
     middleware::{self, Next},
 };
 use db::adapters::EmbeddedDatabase;
-use reqwest::{Client, Url, redirect::Policy};
+use reqwest::{Client, redirect::Policy};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use tower_http::cors::{Any, CorsLayer};
 
 use crate::compose_router;
 
@@ -22,8 +21,6 @@ pub struct UnifiedConfig {
     pub public_base_url: Option<String>,
     pub data_dir: PathBuf,
     pub origin: String,
-    pub app_origins: Vec<String>,
-    pub join_origin: Option<String>,
     pub seed: Option<SeedConfig>,
 }
 
@@ -49,24 +46,6 @@ fn base_url(config: &UnifiedConfig) -> String {
         .to_owned()
 }
 
-fn frontend_origin(value: &str) -> io::Result<Url> {
-    let origin = Url::parse(value).map_err(io::Error::other)?;
-    if !matches!(origin.scheme(), "http" | "https")
-        || origin.host_str().is_none()
-        || !origin.username().is_empty()
-        || origin.password().is_some()
-        || origin.query().is_some()
-        || origin.fragment().is_some()
-        || origin.path() != "/"
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "origin must be an HTTP origin without a path, credentials, query, or fragment",
-        ));
-    }
-    Ok(origin)
-}
-
 /// Builds the four-owner seeded fixture over one retained database.
 ///
 /// # Errors
@@ -78,24 +57,6 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
             "the seeded fixture requires a fixed loopback address",
         ));
     }
-    let origin = frontend_origin(&config.origin)?;
-    let app_origins = if config.app_origins.is_empty() {
-        let mut default_app = origin.clone();
-        default_app
-            .set_port(Some(5174))
-            .map_err(|()| io::Error::other("invalid frontend port"))?;
-        vec![default_app]
-    } else {
-        config
-            .app_origins
-            .iter()
-            .map(|app| frontend_origin(app))
-            .collect::<io::Result<Vec<_>>>()?
-    };
-    let seed_app_origins = app_origins
-        .iter()
-        .map(|app| app.to_string())
-        .collect::<Vec<_>>();
     let http_client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
@@ -121,10 +82,9 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
             &config.data_dir,
             &idp_base,
             &config.origin,
-            &seed_app_origins
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
+            // The IdP fixture picks its own browser application origin; the Node
+            // never learns where a browser application is served.
+            &[],
             Some(Arc::new(shared_database.clone())),
             Some(shared_db.storage.clone()),
             &config.seed.as_ref().map_or_default(|seed| {
@@ -165,20 +125,6 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
         management_application_id,
     )
     .await?;
-    let app_origin: HeaderValue = origin
-        .origin()
-        .ascii_serialization()
-        .parse()
-        .map_err(io::Error::other)?;
-    let mut app_origin_headers = Vec::with_capacity(app_origins.len());
-    for app in &app_origins {
-        app_origin_headers.push(
-            app.origin()
-                .ascii_serialization()
-                .parse()
-                .map_err(io::Error::other)?,
-        );
-    }
     let fixture = HeaderName::from_static("x-of-seeded-fixture");
     let idp = idp.layer(middleware::from_fn({
         let fixture = fixture.clone();
@@ -196,23 +142,8 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
             }
         }
     }));
-    let mut browser_origins = vec![app_origin];
-    browser_origins.append(&mut app_origin_headers);
-    if let Some(join_origin) = &config.join_origin {
-        browser_origins.push(
-            frontend_origin(join_origin)?
-                .origin()
-                .ascii_serialization()
-                .parse()
-                .map_err(io::Error::other)?,
-        );
-    }
-    let cors = CorsLayer::new()
-        .allow_origin(browser_origins)
-        .allow_methods(Any)
-        .allow_headers(Any)
-        .expose_headers([fixture])
-        .allow_private_network(true);
+    // The seeded composition answers every browser origin, like the real Node.
+    let cors = crate::node_cors().expose_headers([fixture]);
     // The seeded composition has no Create journals. Publish only its configured owner bases.
     let bases =
         serde_json::json!({"issuer": idp_base, "device": device_base, "storage": storage_base});
@@ -260,8 +191,6 @@ mod tests {
             public_base_url: Some("https://unified.localhost:1355/".into()),
             data_dir: ".data".into(),
             origin: "http://localhost:5173".into(),
-            app_origins: vec![],
-            join_origin: None,
             seed: None,
         };
         assert_eq!(base_url(&config), "https://unified.localhost:1355");

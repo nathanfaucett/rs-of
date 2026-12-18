@@ -51,7 +51,6 @@ pub async fn serve(
     root: PathBuf,
     ui_origin: String,
     public_origin: String,
-    app_origins: Vec<String>,
     host: IpAddr,
     port: u16,
     mode: ProxyMode,
@@ -60,9 +59,6 @@ pub async fn serve(
     let url = Url::parse(&public_origin).map_err(io::Error::other)?;
     server_common::setup_origin(&public_origin)?;
     server_common::setup_origin(&ui_origin)?;
-    for app_origin in &app_origins {
-        server_common::setup_origin(app_origin)?;
-    }
     if mode == ProxyMode::Portless
         && !url
             .host_str()
@@ -133,7 +129,7 @@ pub async fn serve(
         let result = async {
             let database = open_database(&root).await?;
             let store = SetupStore::open(&database).await?;
-            let node = NodeSetup::open(&root, &ui_origin, &app_origins, &public_origin, store.clone(), shutdown.clone())?;
+            let node = NodeSetup::open(&root, &ui_origin, &public_origin, store.clone(), shutdown.clone())?;
             let mut selection = node.choice();
             published.send_replace(Some(node.router(Router::new())));
             let choice = tokio::select! {

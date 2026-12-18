@@ -15,7 +15,6 @@ pub struct ServeConfig {
     pub log_level: String,
     pub public_base_url: String,
     pub ui_public_uri: String,
-    pub app_origins: Vec<String>,
 }
 
 impl Default for ServeConfig {
@@ -26,7 +25,6 @@ impl Default for ServeConfig {
             log_level: "info".to_string(),
             public_base_url: String::new(),
             ui_public_uri: String::new(),
-            app_origins: Vec::new(),
         }
     }
 }
@@ -50,14 +48,6 @@ impl ServeConfig {
         if let Ok(value) = env::var("UI_PUBLIC_URI") {
             config.ui_public_uri = value;
         }
-        if let Ok(value) = env::var("APP_ORIGINS") {
-            config.app_origins = value
-                .split(',')
-                .map(str::trim)
-                .filter(|origin| !origin.is_empty())
-                .map(ToOwned::to_owned)
-                .collect();
-        }
 
         config.validate()?;
         Ok(config)
@@ -66,9 +56,6 @@ impl ServeConfig {
     fn validate(&self) -> io::Result<()> {
         validate_base_url("public_base_url", &self.public_base_url)?;
         validate_base_url("ui_public_uri", &self.ui_public_uri)?;
-        for origin in &self.app_origins {
-            validate_origin("app_origins", origin)?;
-        }
         if self.data_dir.as_os_str().is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

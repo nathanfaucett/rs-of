@@ -17,7 +17,7 @@ The [Node setup contract](../../openapi/node.json) publishes IdP and Storage bas
 
 ## Peer signaling
 
-Password Manager Settings defaults the signaling URL to `wss://unified.localhost:1355` when no URL is stored; the client appends the `/v1/ws` path. If Portless uses a worktree prefix or a different port, use the Unified origin that Portless prints. Set the same trusted URL on both devices. Signaling does not require Node setup or sign-in. The [signaling authentication, limits, and wire protocol](../signaling-server/README.md) are the same as for the standalone process, including optional `SIGNAL_USERNAME` and `SIGNAL_PASSWORD`. `SIGNAL_BIND` does not apply to Unified.
+The Node serves the peer signaling endpoint at `/v1/ws` on the Node origin, with no separate signaling service. An application build that names this Node suggests that origin as the signaling URL; a build without a configured Node origin suggests nothing and the person enters their own. The client appends the `/v1/ws` path itself. Set the same trusted URL on both devices. Signaling does not require Node setup or sign-in. The [signaling authentication, limits, and wire protocol](../signaling-server/README.md) are the same as for the standalone process, including optional `SIGNAL_USERNAME` and `SIGNAL_PASSWORD`. `SIGNAL_BIND` does not apply to Unified.
 
 ## Device-local Replica storage
 

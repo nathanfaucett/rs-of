@@ -1,0 +1,124 @@
+# Independent services with the shared ofdb SQL servers. Plain HTTP: put your own
+# TLS proxy (traefik, Caddy, nginx) in front and point the origins at it.
+#
+#   docker compose -f docker-compose.separate.yml up -d
+#
+# Services reach each other by service name over the compose network. The images
+# serve already-provisioned state; run the owner setup ceremony from
+# config/README.md before you use this composition. `PUBLIC_BASE_URL` advertises
+# the loopback origin and skips the first-run ceremony; it never moves the
+# listener.
+
+name: of-separate
+
+services:
+  # The IdP and Management share identity.redb; the Device service shares
+  # devices.redb. Dockerfile.server builds the ofdb SQL server image.
+  db-identity:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+      args:
+        SERVER: sql
+    restart: unless-stopped
+    environment:
+      OFDB_DATA: /data/identity.redb
+    volumes:
+      - db-identity:/data
+
+  db-devices:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+      args:
+        SERVER: sql
+    restart: unless-stopped
+    environment:
+      OFDB_DATA: /data/devices.redb
+    volumes:
+      - db-devices:/data
+
+  idp:
+    image: ghcr.io/nathanfaucett/rs-of/idp-server:main
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      PUBLIC_BASE_URL: http://127.0.0.1:3000
+    volumes:
+      - ./docker/separate/idp.yaml:/app/config.yaml:ro
+      - idp-data:/app/data
+    depends_on:
+      - db-identity
+
+  management:
+    image: ghcr.io/nathanfaucett/rs-of/management-server:main
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      PUBLIC_BASE_URL: http://127.0.0.1:3001
+      # From the owner setup ceremony; see config/README.md.
+      SERVER_IDP_OAUTH_CLIENT_ID: ""
+      SERVER_IDP_OAUTH_CLIENT_SECRET: ""
+      SERVER_IDP_OAUTH_SERVICE_AUDIENCE: http://127.0.0.1:3000
+    volumes:
+      - ./docker/separate/management.yaml:/app/config.yaml:ro
+      - management-data:/app/data
+    depends_on:
+      - db-identity
+      - idp
+
+  device:
+    image: ghcr.io/nathanfaucett/rs-of/device-server:main
+    restart: unless-stopped
+    ports:
+      - "3003:3003"
+    environment:
+      PUBLIC_BASE_URL: http://127.0.0.1:3003
+      # From the owner setup ceremony; see config/README.md.
+      SERVER_IDP_OAUTH_CLIENT_ID: ""
+      SERVER_IDP_OAUTH_CLIENT_SECRET: ""
+    volumes:
+      - ./docker/separate/device.yaml:/app/config.yaml:ro
+      # Device and Storage share one Replica root, so they share this volume.
+      - node-data:/app/data
+    depends_on:
+      - db-devices
+      - db-identity
+
+  storage:
+    image: ghcr.io/nathanfaucett/rs-of/storage-server:main
+    restart: unless-stopped
+    ports:
+      - "3002:3002"
+    environment:
+      PUBLIC_BASE_URL: http://127.0.0.1:3002
+      # From the owner setup ceremony; see config/README.md.
+      STORAGE_IDP_OAUTH_CLIENT_ID: ""
+      STORAGE_IDP_OAUTH_CLIENT_SECRET: ""
+      STORAGE_IDP_OAUTH_SERVICE_AUDIENCE: http://127.0.0.1:3000
+    volumes:
+      - ./docker/separate/storage.yaml:/app/config.yaml:ro
+      # The image creates /app/data/replicas, which an explicit replica_root needs.
+      - node-data:/app/data
+    depends_on:
+      - device
+
+  # Standalone signaling server, reached at ws://127.0.0.1:8080 from a browser on
+  # this machine. Stop it to watch the applications report that Rooms cannot
+  # meet: `docker compose -f docker-compose.separate.yml stop signal`
+  signal:
+    image: ghcr.io/nathanfaucett/rs-of/signaling-server:main
+    restart: unless-stopped
+    environment:
+      SIGNAL_BIND: 0.0.0.0:8080
+    ports:
+      - "8080:8080"
+
+volumes:
+  db-identity:
+  db-devices:
+  idp-data:
+  management-data:
+  node-data:

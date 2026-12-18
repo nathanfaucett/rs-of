@@ -152,8 +152,6 @@ async fn smoke() {
                 &port.to_string(),
                 "--origin",
                 "http://localhost:5173",
-                "--app-origin",
-                "http://localhost:5174",
             ]);
         command.arg("--seed").arg(seed.path());
         let mut server = Server(

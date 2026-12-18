@@ -161,6 +161,18 @@ test("wakes on online events after room loss", async ({ browser, signaling }) =>
     .toBe("joined");
 });
 
+test("reports the signaling server as unreachable when no server answers", async ({ browser }) => {
+  const { page } = await openPeerPage(browser, {
+    url: "ws://127.0.0.1:9",
+    kill: async () => {},
+    restart: async () => {},
+  });
+  // A long backoff keeps the reported state stable, because nothing ever answers.
+  await startSession(page, "aa".repeat(32), { initialDelayMs: 60_000, maxDelayMs: 60_000 });
+  await expect.poll(() => page.evaluate(() => window.syncStatus?.signaling)).toBe("unreachable");
+  await expect.poll(() => page.evaluate(() => window.syncStatus?.state)).toBe("joining");
+});
+
 test("runs at most one attempt per approved peer", async ({ browser, signaling }) => {
   const a = await openPeerPage(browser, signaling);
   const b = await openPeerPage(browser, signaling);

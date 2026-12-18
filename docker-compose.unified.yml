@@ -1,0 +1,29 @@
+# One unified Node. Plain HTTP: put your own TLS proxy (traefik, Caddy, nginx) in
+# front and point the origins at it.
+#
+#   docker compose -f docker-compose.unified.yml up -d
+#
+# The unified image has no deployable origins until PUBLIC_BASE_URL and
+# UI_PUBLIC_URI are set. Use your own proxy hostnames there. The Node also serves
+# peer signaling at /v1/ws on the same origin, so no separate signaling service is
+# needed. Stop this Node to watch the applications report that Rooms cannot meet:
+#   docker compose -f docker-compose.unified.yml stop unified
+
+name: of-unified
+
+services:
+  unified:
+    image: ghcr.io/nathanfaucett/rs-of/unified-server:main
+    restart: unless-stopped
+    environment:
+      # Exact HTTPS origins without a path, from your own TLS proxy. They never
+      # change the listener.
+      PUBLIC_BASE_URL: https://unified.example.com
+      UI_PUBLIC_URI: https://management.example.com
+    ports:
+      - "8080:8080"
+    volumes:
+      - unified-data:/app/data
+
+volumes:
+  unified-data:

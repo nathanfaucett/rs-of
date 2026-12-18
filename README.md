@@ -29,6 +29,8 @@ The [signaling server](services/signaling-server/README.md) provides transient R
 
 The [application SDK](packages/sdk/direct-peer-transport.md) opens a browser transport only after mutual approval. Its direct-sync session manager owns Room join, reconnect, and per-peer attempts; the application supplies the sync scope and receives each opened transport in a callback. Local Chromium QR pairing covers [Password Manager direct vault sync](apps/password-manager/README.md#device-settings) and [Logger direct Log record and image sync](apps/logger/README.md#device-settings). Established SQL, KV, and File System owner workflows have separate coverage. Native, WAN, and signed-in Storage workflows are not qualified by this device test.
 
+A Room meets only on a signaling server, so the applications report one that does not answer: the suggested URL is empty unless a build names a Unified Node, and a session whose join fails shows that the signaling server is unreachable instead of connecting forever.
+
 ## Local backend
 
 Prerequisites are defined by `rust-toolchain.toml`, `Cargo.toml`, and `.nvmrc`. Install `just` and pnpm 12.4.1 for the full development workflow.
@@ -109,18 +111,33 @@ CI builds these images after the CI jobs pass. It pushes to GHCR only from the `
 
 Pull requests build the images without pushing them.
 
-No image uses Portless. Put a deployment TLS proxy in front of them; exact HTTPS origins come from the environment or the mounted config. `PORT` overrides the configured port in every image.
+No image uses Portless. Put your own TLS proxy (traefik, Caddy, nginx) in front of them; exact HTTPS origins come from the environment or the mounted config. `PORT` overrides the configured port in every image.
 
 ```bash
 docker run --rm -p 8080:8080 \
   -e PUBLIC_BASE_URL=https://node.example.com \
   -e UI_PUBLIC_URI=https://management.example.com \
-  -e APP_ORIGINS=https://password-manager.example.com \
   -v of-node:/app/data \
   ghcr.io/nathanfaucett/rs-of/unified-server:main
 ```
 
 The independent server images read `/app/config.yaml`; mount your deployment configuration over it. `PUBLIC_BASE_URL` overrides the advertised origin (`api_public_uri`); it never changes the listener address. The IdP image sets `local_private_keys: true` by default: issuer keys live in `/app/data/idp-keys.redb` so the image boots without a platform credential store. Remove the flag to use the OS credential store instead. The signaling image listens on `0.0.0.0:8080` by default (`PORT` to change, or set `SIGNAL_BIND=host:port` for full control). The built-in configs are starting points, not deployment-ready identities or secrets.
+
+### Compose examples
+
+Two compositions run the images as they run in production, over plain HTTP:
+
+- `docker-compose.separate.yml` runs the independent services. The IdP and Management share one redb file and the Device service shares another, so two ofdb SQL servers serve them; the configurations live in `docker/separate/` and call each other by compose service name.
+- `docker-compose.unified.yml` runs one unified Node, which also serves peer signaling at `/v1/ws`.
+
+```sh
+docker compose -f docker-compose.separate.yml up -d   # independent services
+docker compose -f docker-compose.unified.yml up -d     # one unified Node
+```
+
+Run one composition at a time. Each service publishes the port its own configuration binds, so stop anything else that uses 3000 to 3003, 8080, or 8081. The independent services serve already-provisioned state: run the owner setup ceremony from [config/README.md](config/README.md) before you use that composition. A browser reaches the unified Node at `http://127.0.0.1:8080`, the independent services at `http://127.0.0.1:3000` to `3003`, and standalone signaling at `ws://127.0.0.1:8080`. The browser applications are not in these images, so run them from this checkout and enter those URLs in Settings.
+
+To see the signaling failure, stop the standalone service and reload **Settings → Devices**: `docker compose -f docker-compose.separate.yml stop signal`. The page reports that the signaling server is unreachable, because a Room cannot meet without it.
 
 ## Documentation
 

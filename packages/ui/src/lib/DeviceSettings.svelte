@@ -421,9 +421,7 @@
             // The server is checked before the URL is trusted for sync and pairing.
             await checkSignalingUrl(signaling);
         } catch {
-            fail(
-                "Could not save signaling URL. The server did not respond. Check the URL and any credentials.",
-            );
+            fail(copy.signalingUnreachable);
             saving = false;
             return;
         }
@@ -512,6 +510,14 @@
         const controller = new AbortController();
         attempt = controller;
         try {
+            try {
+                // A Room joins on the signaling server, so prove it answers first.
+                await checkSignalingUrl(activeSignalingUrl);
+            } catch {
+                if (!controller.signal.aborted) fail(copy.signalingUnreachable);
+                return;
+            }
+            if (controller.signal.aborted) return;
             const options = {
                 signalingUrl: activeSignalingUrl,
                 phrase: invitation?.phrase ?? roomCode ?? phrase,

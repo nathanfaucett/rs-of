@@ -36,7 +36,7 @@ import {
 } from "./node-origin";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
-type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
+type Status = "idle" | "connecting" | "syncing" | "synced" | "error" | "signaling";
 let direct = $state.raw<DirectSyncSession | undefined>(undefined);
 let roomEvents: BroadcastChannel | undefined;
 let roomRun: AbortController | undefined;
@@ -297,7 +297,13 @@ async function runRoom(signal: AbortSignal) {
 /** Reports the last exchange outcome; the session keeps one attempt per approved Peer. */
 function publishDirectStatus() {
   const current = direct;
-  directStatus = !current ? "idle" : current.status.state === "joining" ? "connecting" : owner;
+  directStatus = !current
+    ? "idle"
+    : current.status.signaling === "unreachable"
+      ? "signaling"
+      : current.status.state === "joining"
+        ? "connecting"
+        : owner;
 }
 
 /** Hands one admitted transport to the validated SQL history workflow. */

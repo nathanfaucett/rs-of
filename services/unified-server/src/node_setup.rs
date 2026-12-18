@@ -84,16 +84,15 @@ impl NodeSetup {
     pub fn open(
         root: &Path,
         ui: &str,
-        apps: &[String],
         base: &str,
         store: SetupStore,
         shutdown: CancellationToken,
     ) -> io::Result<Self> {
         let path = root.join(ADMISSION);
         let admission = Arc::new(SetupAdmission::open_with_history(&path, Arc::new(store))?);
-        let mut binding_parts = vec![base, ui];
-        binding_parts.extend(apps.iter().map(String::as_str));
-        let binding = binding_parts.join(" ");
+        // Only the origins this Node owns bind the retained choice. Where a browser
+        // application is served is the application's own business.
+        let binding = [base, ui].join(" ");
         let retained = admission.host_intent().map_err(io::Error::other)?;
         let choice = match retained.as_deref() {
             None => None,
@@ -351,7 +350,6 @@ mod tests {
         let node = NodeSetup::open(
             root.path(),
             "https://app.test",
-            &["https://pm.test".to_string()],
             "https://node.test",
             store,
             stop.clone(),
@@ -403,7 +401,6 @@ mod tests {
         let node = NodeSetup::open(
             root.path(),
             "https://app.test",
-            &["https://pm.test".to_string()],
             "https://node.test",
             store,
             stop.clone(),
@@ -457,7 +454,6 @@ mod tests {
         let node = NodeSetup::open(
             root.path(),
             "https://app.test",
-            &["https://pm.test".to_string()],
             "https://node.test",
             store.clone(),
             stop.clone(),
@@ -474,10 +470,7 @@ mod tests {
         node.admission
             .bind(
                 &headers,
-                &choice_intent(
-                    Choice::Create,
-                    "https://node.test https://app.test https://pm.test",
-                ),
+                &choice_intent(Choice::Create, "https://node.test https://app.test"),
             )
             .expect("bind Create choice");
         node.retire(Choice::Create).expect("retire Create");
@@ -487,7 +480,6 @@ mod tests {
         let node = NodeSetup::open(
             root.path(),
             "https://app.test",
-            &["https://pm.test".to_string()],
             "https://node.test",
             store,
             stop,

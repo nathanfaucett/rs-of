@@ -80,7 +80,7 @@ import { joinSharedVault, listVaults, type VaultIdentity } from "$lib/vault/vaul
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
 type Database = Awaited<ReturnType<typeof openVaultDatabase>>;
 type PeerStore = Awaited<ReturnType<typeof getBrowserPeerStore>>;
-type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
+type Status = "idle" | "connecting" | "syncing" | "synced" | "error" | "signaling";
 type Connection = {
   generation: number;
   databaseName: string;
@@ -394,9 +394,11 @@ function publishDirectStatus() {
   const current = direct;
   directStatus = !current
     ? "idle"
-    : current.session.status.state === "joining"
-      ? "connecting"
-      : owner;
+    : current.session.status.signaling === "unreachable"
+      ? "signaling"
+      : current.session.status.state === "joining"
+        ? "connecting"
+        : owner;
 }
 
 /** Hands one admitted transport to the validated SQL replica workflow. */

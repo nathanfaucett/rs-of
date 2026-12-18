@@ -18,8 +18,12 @@ export type DirectSyncPeerStatus = Readonly<{
   attempt?: "opening" | "listening" | "live";
 }>;
 
+export type DirectSyncSignaling = "connecting" | "unreachable";
+
 export type DirectSyncStatus = Readonly<{
   state: "joining" | "joined" | "stopped";
+  /** Whether the current Room join reached the signaling server. */
+  signaling: DirectSyncSignaling;
   peers: readonly DirectSyncPeerStatus[];
 }>;
 
@@ -75,6 +79,7 @@ class DirectSyncSessionManager implements DirectSyncSession {
   readonly #attempts = new Map<string, Attempt>();
   readonly #watchers = new Set<(status: DirectSyncStatus) => void>();
   #room: SignalingRoom | undefined;
+  #signaling: DirectSyncSignaling = "connecting";
   #unwatchRoom: (() => void) | undefined;
   #unwatchAcl: (() => void) | undefined;
   #joining: Promise<void> | undefined;
@@ -157,6 +162,7 @@ class DirectSyncSessionManager implements DirectSyncSession {
             return;
           }
           this.#room = room;
+          this.#signaling = "connecting";
           this.#delay = this.#initialDelay;
           this.#unwatchRoom = room.watch(() => this.#wake());
           room.closed.addEventListener("abort", () => this.#lost(), { once: true });
@@ -165,6 +171,9 @@ class DirectSyncSessionManager implements DirectSyncSession {
           return;
         } catch {
           if (this.#stop.signal.aborted || this.#room) return;
+          // The Room needs the signaling server, so report the failure at once.
+          this.#signaling = "unreachable";
+          this.#publish();
           await new Promise<void>((resolve) => {
             const done = () => {
               clearTimeout(timer);
@@ -295,7 +304,7 @@ class DirectSyncSessionManager implements DirectSyncSession {
               : ("listening" as const),
       };
     });
-    return Object.freeze({ state, peers: Object.freeze(peers) });
+    return Object.freeze({ state, signaling: this.#signaling, peers: Object.freeze(peers) });
   }
 
   #publish(): void {

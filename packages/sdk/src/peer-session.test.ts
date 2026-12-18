@@ -41,3 +41,19 @@ it("stops a session that never joined and reports the stopped status", () => {
   session.stop();
   expect(seen).toEqual(["stopped"]);
 });
+
+it("reports the signaling server as unreachable when the Room join fails", async () => {
+  // Nothing answers on the discard port, so the first join fails at once.
+  const session = startDirectSyncSession(base);
+  const seen: string[] = [];
+  const unwatch = session.watch((status) => seen.push(status.signaling));
+  const deadline = Date.now() + 5000;
+  while (session.status.signaling !== "unreachable" && Date.now() < deadline) {
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  unwatch();
+  const reported = session.status.signaling;
+  session.stop();
+  expect(reported).toBe("unreachable");
+  expect(seen).toContain("connecting");
+});

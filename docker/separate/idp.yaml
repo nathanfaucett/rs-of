@@ -1,0 +1,18 @@
+server:
+  host: 0.0.0.0
+  port: 3000
+data_dir: /app/data
+# Container default: keep issuer keys in /app/data/idp-keys.redb so the image
+# boots without a platform credential store.
+local_private_keys: true
+# The origin that serves the sign-in UI; run the management application from this
+# checkout at that address.
+ui_public_uri: http://localhost:5173
+# PUBLIC_BASE_URL overrides api_public_uri; it is the advertised IdP origin.
+oauth2:
+  issuer: http://127.0.0.1:3000
+# The IdP and Management share identity.redb through the ofdb SQL server.
+identity_database:
+  endpoint: http://db-identity:8081
+  deadline_ms: 10000
+log_level: info
