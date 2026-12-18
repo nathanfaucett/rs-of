@@ -29,7 +29,12 @@ unsubscribe();
 await endpoint.close();
 ```
 
-Await `endpoint.ready` before reading `endpoint.id` or `endpoint.peers`.
+Await `endpoint.ready` before reading `endpoint.id`, `endpoint.peers`, or
+`endpoint.mesh`. If initialization fails, `ready` rejects and Mesh is not
+available. Close the Endpoint to stop new operations. Endpoint and Mesh
+operations reject with `ClosedError` after close starts, even on a Mesh that
+was obtained earlier. If close interrupts successful initialization, `ready`
+rejects with `ClosedError`. `close()` waits for shutdown and can be called again.
 
 ## Build and checks
 
@@ -40,11 +45,13 @@ pnpm install --frozen-lockfile
 pnpm --filter @ofsdk/net run build
 pnpm --filter @ofsdk/net run check
 pnpm --filter @ofsdk/net run lint
+pnpm exec playwright install chromium
+pnpm --filter @ofsdk/net run test
 ```
 
 `build` builds the WASM module and TypeScript output. The generated `pkg/`,
-`esm/`, and `types/` directories are not tracked. This package has no `test`
-script.
+`esm/`, and `types/` directories are not tracked. The Chromium tests use real WASM and local mesh
+delivery. They do not test WAN connectivity.
 
 ## Related
 

@@ -8,15 +8,21 @@ import { loadWasm } from "./wasm.js";
 
 /** A browser mesh endpoint. */
 export class Endpoint {
-  /** Resolves when the endpoint is connected and ready. */
+  /** Resolves when the endpoint is connected and ready to use. */
   readonly ready: Promise<void>;
 
-  /** Mesh communication handle (broadcast, send, onMessage, openStream). */
-  readonly mesh: Mesh;
+  /** Mesh communication handle. Await `ready` first. */
+  get mesh(): Mesh {
+    this.assertNotClosed();
+    if (!this.meshHandle) throw new NotReadyError();
+    return this.meshHandle;
+  }
+
+  private meshHandle?: Mesh;
 
   private server!: WasmWebServer;
-  private closed: boolean = false;
-  private readyResolved: boolean = false;
+  private closing?: Promise<void>;
+  private initializing: boolean = true;
 
   private pendingListeners: Array<() => void> = [];
   private pendingPeerAdds: EndpointId[] = [];
@@ -24,39 +30,53 @@ export class Endpoint {
   private pendingPairingEnabled: boolean | null = null;
 
   constructor(options: EndpointOptions = {}) {
-    this.ready = this.init(options).then(() => {
-      this.readyResolved = true;
-      this.flushPending();
-    });
-    // Prevent unhandled rejection if init fails
+    this.ready = this.init(options);
+    // Callers can observe the failure through ready without an unhandled rejection.
     this.ready.catch(() => {});
-
-    this.mesh = new Mesh(this.server, this.ready, () => this.closed);
   }
 
   private async init(options: EndpointOptions): Promise<void> {
-    const { WebServer } = await loadWasm();
-    this.server = await WebServer.create(options.secretKey ?? null, options.relayUrls ?? []);
+    try {
+      const { WebServer } = await loadWasm();
+      this.assertNotClosed();
+      const server = await WebServer.create(options.secretKey ?? null, options.relayUrls ?? []);
+      try {
+        this.assertNotClosed();
+        this.server = server;
+        this.flushPending();
+        this.meshHandle = new Mesh(server, () => this.closing !== undefined);
+      } catch (error) {
+        await server.close();
+        throw error;
+      }
+    } finally {
+      this.initializing = false;
+      this.pendingListeners = [];
+      this.pendingPeerAdds = [];
+      this.pendingPeerRemoves = [];
+      this.pendingPairingEnabled = null;
+    }
   }
 
   private assertNotClosed(): void {
-    if (this.closed) throw new ClosedError();
+    if (this.closing !== undefined) throw new ClosedError();
   }
 
   private assertReady(): void {
-    if (!this.readyResolved) throw new NotReadyError();
+    if (!this.meshHandle) throw new NotReadyError();
+  }
+
+  private assertConfigurable(): void {
+    this.assertNotClosed();
+    if (!this.initializing) this.assertReady();
   }
 
   private flushPending(): void {
     for (const fn of this.pendingListeners) fn();
-    this.pendingListeners = [];
     for (const id of this.pendingPeerAdds) this.server.add_peer(id);
-    this.pendingPeerAdds = [];
     for (const id of this.pendingPeerRemoves) this.server.remove_peer(id);
-    this.pendingPeerRemoves = [];
     if (this.pendingPairingEnabled !== null) {
       this.server.set_pairing_enabled(this.pendingPairingEnabled);
-      this.pendingPairingEnabled = null;
     }
   }
 
@@ -79,8 +99,8 @@ export class Endpoint {
   }
 
   addPeer(id: EndpointId): void {
-    this.assertNotClosed();
-    if (this.readyResolved) {
+    this.assertConfigurable();
+    if (this.meshHandle) {
       this.server.add_peer(id);
     } else {
       this.pendingPeerAdds.push(id);
@@ -88,8 +108,8 @@ export class Endpoint {
   }
 
   removePeer(id: EndpointId): void {
-    this.assertNotClosed();
-    if (this.readyResolved) {
+    this.assertConfigurable();
+    if (this.meshHandle) {
       this.server.remove_peer(id);
     } else {
       this.pendingPeerRemoves.push(id);
@@ -100,8 +120,8 @@ export class Endpoint {
 
   /** Enable or disable accepting pairing offers. */
   set pairingEnabled(enabled: boolean) {
-    this.assertNotClosed();
-    if (this.readyResolved) {
+    this.assertConfigurable();
+    if (this.meshHandle) {
       this.server.set_pairing_enabled(enabled);
     } else {
       this.pendingPairingEnabled = enabled;
@@ -112,39 +132,48 @@ export class Endpoint {
   async pair(to: EndpointId, payload: Uint8Array): Promise<Uint8Array> {
     this.assertNotClosed();
     await this.ready;
+    this.assertNotClosed();
     return this.server.send_pairing_offer(to, payload);
   }
 
   /** Listen for incoming pairing offers. Returns an unsubscribe function. */
   onPairingOffer(listener: (offer: PairingOffer) => void): Unsubscribe {
-    this.assertNotClosed();
+    this.assertConfigurable();
     const register = () => {
       const handle = this.server.subscribe_pairing_offers((offerHandle, remote, payload) => {
         listener({
           remote: remote as EndpointId,
           payload,
-          reply: (replyPayload) => this.server.reply_to_pairing_offer(offerHandle, replyPayload),
+          reply: async (replyPayload) => {
+            this.assertNotClosed();
+            await this.server.reply_to_pairing_offer(offerHandle, replyPayload);
+          },
         });
       });
-      return () => this.server.unsubscribe_pairing_offers(handle);
+      return () => {
+        if (!this.closing) this.server.unsubscribe_pairing_offers(handle);
+      };
     };
-    if (this.readyResolved) return register();
-    const unsubscribe = () => {};
+    if (this.meshHandle) return register();
+    let active = true;
+    let unsubscribe: Unsubscribe | undefined;
     this.pendingListeners.push(() => {
-      Object.assign(unsubscribe, register());
+      if (active) unsubscribe = register();
     });
-    return unsubscribe;
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }
 
   // lifecycle ────────────────────────────────────────────────────────────────
 
-  async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    this.pendingListeners = [];
-    this.pendingPeerAdds = [];
-    this.pendingPeerRemoves = [];
-    this.pendingPairingEnabled = null;
-    if (this.server) await this.server.close();
+  /** Prevent new operations and wait for endpoint shutdown. */
+  close(): Promise<void> {
+    this.closing ??= this.ready.then(
+      () => this.server.close(),
+      () => {}
+    );
+    return this.closing;
   }
 }
