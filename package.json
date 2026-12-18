@@ -5,7 +5,7 @@
   "packageManager": "pnpm@12.23.0",
   "scripts": {
     "test": "CI=1 pnpm -r --workspace-concurrency=1 run test",
-    "test:browser": "CI=1 pnpm --filter @ofsdk/sql --filter @ofsdk/kv --filter @ofsdk/sdk --workspace-concurrency=1 run test",
+    "test:browser": "CI=1 pnpm --filter @ofsdk/sql --filter @ofsdk/kv --filter @ofsdk/net --filter @ofsdk/sdk --workspace-concurrency=1 run test",
     "check": "pnpm -r run check",
     "packages:prepare": "pnpm exec turbo run build --filter=./packages/*",
     "frontend:prepare": "pnpm packages:prepare && pnpm --filter @ofsdk/management --filter @ofsdk/password-manager --filter @ofsdk/logger --filter @ofsdk/pages run prepare",

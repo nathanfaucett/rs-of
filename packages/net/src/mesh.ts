@@ -2,28 +2,27 @@
 
 import { Stream } from "./stream.js";
 import type { EndpointId, Message, Unsubscribe } from "./types.js";
+import { ClosedError } from "./types.js";
 import type { WasmWebServer } from "./wasm.js";
 
 /** Mesh communication handle. Obtain via `endpoint.mesh`. */
 export class Mesh {
   private readonly server: WasmWebServer;
-  private readonly ready: Promise<void>;
   private readonly closed: () => boolean;
 
-  constructor(server: WasmWebServer, ready: Promise<void>, closed: () => boolean) {
+  /** @internal Use Endpoint.mesh instead. */
+  constructor(server: WasmWebServer, closed: () => boolean) {
     this.server = server;
-    this.ready = ready;
     this.closed = closed;
   }
 
   private assertNotClosed(): void {
-    if (this.closed()) throw new Error("endpoint is closed");
+    if (this.closed()) throw new ClosedError();
   }
 
   /** Broadcast to all peers in the mesh. */
   async broadcast(payload: Uint8Array): Promise<void> {
     this.assertNotClosed();
-    await this.ready;
     await this.server.broadcast(payload);
   }
 
@@ -35,7 +34,6 @@ export class Mesh {
    */
   async send(to: EndpointId, payload: Uint8Array): Promise<void> {
     this.assertNotClosed();
-    await this.ready;
     await this.server.send(to, payload);
   }
 
@@ -47,24 +45,21 @@ export class Mesh {
    */
   onMessage(listener: (msg: Message) => void): Unsubscribe {
     this.assertNotClosed();
-    const register = () => {
-      const handle = this.server.subscribe_messages((source, destination, payload) => {
-        listener({
-          source: source as EndpointId,
-          destination: destination === null ? null : (destination as EndpointId),
-          payload,
-        });
+    const handle = this.server.subscribe_messages((source, destination, payload) => {
+      listener({
+        source: source as EndpointId,
+        destination: destination === null ? null : (destination as EndpointId),
+        payload,
       });
-      return () => this.server.unsubscribe_messages(handle);
+    });
+    return () => {
+      if (!this.closed()) this.server.unsubscribe_messages(handle);
     };
-    // Note: we don't buffer here because Mesh is only available after ready
-    return register();
   }
 
   /** Open a bidirectional byte stream to a peer. */
   async openStream(to: EndpointId): Promise<Stream> {
     this.assertNotClosed();
-    await this.ready;
     return new Stream(await this.server.open_stream(to));
   }
 }

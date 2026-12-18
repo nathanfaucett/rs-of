@@ -2,6 +2,13 @@
   "extends": "//",
   "files": {
     "ignoreUnknown": true,
-    "includes": ["src/**/*", "biome.json", "package.json", "tsconfig.json"]
+    "includes": [
+      "src/**/*",
+      "browser-tests/**/*",
+      "playwright.config.ts",
+      "biome.json",
+      "package.json",
+      "tsconfig.json"
+    ]
   }
 }
