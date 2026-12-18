@@ -439,7 +439,7 @@ async fn request(
 async fn ensure_database(router: &Router, token: &str, creation_key: &str) -> String {
     let (status, body) = request(
         router,
-        "POST",
+        "PUT",
         "/storage/databases/ensure",
         token,
         Some(json!({ "creationKey": creation_key, "name": creation_key })),

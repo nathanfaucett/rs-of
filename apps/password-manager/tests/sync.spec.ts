@@ -207,7 +207,7 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     expect(signedInAgain.resourceId).toBe(resourceId);
     assertEncryptedSnapshot(signedInAgain, privateMarkers);
 
-    const resources = await client.listSqlDatabases();
+    const resources = await client.listDatabases();
     expect(
       resources
         .filter((resource) => resource.name === "password-manager")

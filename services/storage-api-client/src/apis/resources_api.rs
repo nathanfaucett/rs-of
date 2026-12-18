@@ -314,7 +314,7 @@ pub enum UpgradeFileSystemSyncError {
 pub async fn create_database(
     configuration: &configuration::Configuration,
     params: CreateDatabaseParams,
-) -> Result<models::DatabaseResource, Error<CreateDatabaseError>> {
+) -> Result<models::ResourceSummary, Error<CreateDatabaseError>> {
     let uri_str = format!("{}/databases", configuration.base_path);
     let mut req_builder = configuration
         .client
@@ -346,11 +346,11 @@ pub async fn create_database(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DatabaseResource`",
+                "Received `text/plain` content type response that cannot be converted to `models::ResourceSummary`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DatabaseResource`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::ResourceSummary`"
                 ))))
             }
         }
@@ -369,7 +369,7 @@ pub async fn create_database(
 pub async fn create_file_system(
     configuration: &configuration::Configuration,
     params: CreateFileSystemParams,
-) -> Result<models::FileSystemResourceResponse, Error<CreateFileSystemError>> {
+) -> Result<models::ResourceSummary, Error<CreateFileSystemError>> {
     let uri_str = format!("{}/filesystems", configuration.base_path);
     let mut req_builder = configuration
         .client
@@ -401,11 +401,11 @@ pub async fn create_file_system(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::FileSystemResourceResponse`",
+                "Received `text/plain` content type response that cannot be converted to `models::ResourceSummary`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::FileSystemResourceResponse`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::ResourceSummary`"
                 ))))
             }
         }
@@ -424,8 +424,8 @@ pub async fn create_file_system(
 pub async fn create_kv(
     configuration: &configuration::Configuration,
     params: CreateKvParams,
-) -> Result<models::DatabaseResource, Error<CreateKvError>> {
-    let uri_str = format!("{}/kv/create", configuration.base_path);
+) -> Result<models::ResourceSummary, Error<CreateKvError>> {
+    let uri_str = format!("{}/kv", configuration.base_path);
     let mut req_builder = configuration
         .client
         .request(reqwest::Method::POST, &uri_str);
@@ -456,11 +456,11 @@ pub async fn create_kv(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DatabaseResource`",
+                "Received `text/plain` content type response that cannot be converted to `models::ResourceSummary`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DatabaseResource`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::ResourceSummary`"
                 ))))
             }
         }
@@ -603,11 +603,9 @@ pub async fn delete_kv(
 pub async fn ensure_database(
     configuration: &configuration::Configuration,
     params: EnsureDatabaseParams,
-) -> Result<models::DatabaseResource, Error<EnsureDatabaseError>> {
+) -> Result<models::ResourceSummary, Error<EnsureDatabaseError>> {
     let uri_str = format!("{}/databases/ensure", configuration.base_path);
-    let mut req_builder = configuration
-        .client
-        .request(reqwest::Method::POST, &uri_str);
+    let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
         req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
@@ -635,11 +633,11 @@ pub async fn ensure_database(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DatabaseResource`",
+                "Received `text/plain` content type response that cannot be converted to `models::ResourceSummary`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DatabaseResource`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::ResourceSummary`"
                 ))))
             }
         }
@@ -658,7 +656,7 @@ pub async fn ensure_database(
 pub async fn ensure_file_system_by_name(
     configuration: &configuration::Configuration,
     params: EnsureFileSystemByNameParams,
-) -> Result<models::FileSystemResourceResponse, Error<EnsureFileSystemByNameError>> {
+) -> Result<models::ResourceSummary, Error<EnsureFileSystemByNameError>> {
     let uri_str = format!("{}/filesystems/by-name", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);
 
@@ -688,11 +686,11 @@ pub async fn ensure_file_system_by_name(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::FileSystemResourceResponse`",
+                "Received `text/plain` content type response that cannot be converted to `models::ResourceSummary`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::FileSystemResourceResponse`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::ResourceSummary`"
                 ))))
             }
         }
@@ -711,7 +709,7 @@ pub async fn ensure_file_system_by_name(
 pub async fn get_database(
     configuration: &configuration::Configuration,
     params: GetDatabaseParams,
-) -> Result<models::DatabaseDetailResponse, Error<GetDatabaseError>> {
+) -> Result<models::ResourceDetail, Error<GetDatabaseError>> {
     let uri_str = format!(
         "{}/databases/{database_id}",
         configuration.base_path,
@@ -744,11 +742,11 @@ pub async fn get_database(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DatabaseDetailResponse`",
+                "Received `text/plain` content type response that cannot be converted to `models::ResourceDetail`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DatabaseDetailResponse`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::ResourceDetail`"
                 ))))
             }
         }
@@ -767,7 +765,7 @@ pub async fn get_database(
 pub async fn get_database_by_creation_key(
     configuration: &configuration::Configuration,
     params: GetDatabaseByCreationKeyParams,
-) -> Result<models::DatabaseResource, Error<GetDatabaseByCreationKeyError>> {
+) -> Result<models::ResourceSummary, Error<GetDatabaseByCreationKeyError>> {
     let uri_str = format!("{}/databases/by-creation-key", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
@@ -797,11 +795,11 @@ pub async fn get_database_by_creation_key(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DatabaseResource`",
+                "Received `text/plain` content type response that cannot be converted to `models::ResourceSummary`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DatabaseResource`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::ResourceSummary`"
                 ))))
             }
         }
@@ -820,7 +818,7 @@ pub async fn get_database_by_creation_key(
 pub async fn get_file_system(
     configuration: &configuration::Configuration,
     params: GetFileSystemParams,
-) -> Result<models::FileSystemDetailResponse, Error<GetFileSystemError>> {
+) -> Result<models::ResourceDetail, Error<GetFileSystemError>> {
     let uri_str = format!(
         "{}/filesystems/{filesystem_id}",
         configuration.base_path,
@@ -853,11 +851,11 @@ pub async fn get_file_system(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::FileSystemDetailResponse`",
+                "Received `text/plain` content type response that cannot be converted to `models::ResourceDetail`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::FileSystemDetailResponse`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::ResourceDetail`"
                 ))))
             }
         }
@@ -876,7 +874,7 @@ pub async fn get_file_system(
 pub async fn get_kv(
     configuration: &configuration::Configuration,
     params: GetKvParams,
-) -> Result<models::DatabaseDetailResponse, Error<GetKvError>> {
+) -> Result<models::ResourceDetail, Error<GetKvError>> {
     let uri_str = format!(
         "{}/kv/{id}",
         configuration.base_path,
@@ -909,11 +907,11 @@ pub async fn get_kv(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DatabaseDetailResponse`",
+                "Received `text/plain` content type response that cannot be converted to `models::ResourceDetail`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DatabaseDetailResponse`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::ResourceDetail`"
                 ))))
             }
         }

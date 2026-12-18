@@ -16,9 +16,9 @@ import { mapValues } from '../runtime.js';
 /**
  * 
  * @export
- * @interface DatabaseDetailResponse
+ * @interface ResourceDetail
  */
-export interface DatabaseDetailResponse {
+export interface ResourceDetail {
     /**
      * 
      */
@@ -34,19 +34,19 @@ export interface DatabaseDetailResponse {
 }
 
 /**
- * Check if a given object implements the DatabaseDetailResponse interface.
+ * Check if a given object implements the ResourceDetail interface.
  */
-export function instanceOfDatabaseDetailResponse(value: object): value is DatabaseDetailResponse {
+export function instanceOfResourceDetail(value: object): value is ResourceDetail {
     if (!('applicationId' in value) || value['applicationId'] === undefined) return false;
     if (!('id' in value) || value['id'] === undefined) return false;
     return true;
 }
 
-export function DatabaseDetailResponseFromJSON(json: any): DatabaseDetailResponse {
-    return DatabaseDetailResponseFromJSONTyped(json, false);
+export function ResourceDetailFromJSON(json: any): ResourceDetail {
+    return ResourceDetailFromJSONTyped(json, false);
 }
 
-export function DatabaseDetailResponseFromJSONTyped(json: any, ignoreDiscriminator: boolean): DatabaseDetailResponse {
+export function ResourceDetailFromJSONTyped(json: any, ignoreDiscriminator: boolean): ResourceDetail {
     if (json == null) {
         return json;
     }
@@ -58,11 +58,11 @@ export function DatabaseDetailResponseFromJSONTyped(json: any, ignoreDiscriminat
     };
 }
 
-export function DatabaseDetailResponseToJSON(json: any): DatabaseDetailResponse {
-    return DatabaseDetailResponseToJSONTyped(json, false);
+export function ResourceDetailToJSON(json: any): ResourceDetail {
+    return ResourceDetailToJSONTyped(json, false);
 }
 
-export function DatabaseDetailResponseToJSONTyped(value?: DatabaseDetailResponse | null, ignoreDiscriminator: boolean = false): any {
+export function ResourceDetailToJSONTyped(value?: ResourceDetail | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

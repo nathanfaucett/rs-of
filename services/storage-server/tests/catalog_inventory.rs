@@ -587,7 +587,7 @@ async fn kv_catalog_routes_require_kv_audience_and_keep_sql_separate() {
             .expect("KV body");
         serde_json::from_slice::<Value>(&body).expect("KV JSON")
     };
-    let create = send("POST", "/storage/kv/create".into(), "kv")
+    let create = send("POST", "/storage/kv".into(), "kv")
         .await
         .expect("create response");
     assert_eq!(create.status(), StatusCode::CREATED);

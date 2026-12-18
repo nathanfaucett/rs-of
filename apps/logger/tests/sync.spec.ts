@@ -580,7 +580,7 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     );
     expect(signedInAgain.resourceId).toBe(firstUpload.resourceId);
 
-    const resources = await client.listSqlDatabases();
+    const resources = await client.listDatabases();
     expect(
       resources.filter((resource) => resource.name === "logger").map((resource) => resource.id)
     ).toEqual([firstUpload.resourceId]);

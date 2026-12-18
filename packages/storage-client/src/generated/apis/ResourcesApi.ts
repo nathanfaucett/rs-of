@@ -19,40 +19,30 @@ import {
     CreateResourceRequestToJSON,
 } from '../models/CreateResourceRequest.js';
 import {
-    type DatabaseDetailResponse,
-    DatabaseDetailResponseFromJSON,
-    DatabaseDetailResponseToJSON,
-} from '../models/DatabaseDetailResponse.js';
-import {
     type DatabaseFailure,
     DatabaseFailureFromJSON,
     DatabaseFailureToJSON,
 } from '../models/DatabaseFailure.js';
-import {
-    type DatabaseResource,
-    DatabaseResourceFromJSON,
-    DatabaseResourceToJSON,
-} from '../models/DatabaseResource.js';
 import {
     type EnsureDatabaseRequest,
     EnsureDatabaseRequestFromJSON,
     EnsureDatabaseRequestToJSON,
 } from '../models/EnsureDatabaseRequest.js';
 import {
-    type FileSystemDetailResponse,
-    FileSystemDetailResponseFromJSON,
-    FileSystemDetailResponseToJSON,
-} from '../models/FileSystemDetailResponse.js';
-import {
-    type FileSystemResourceResponse,
-    FileSystemResourceResponseFromJSON,
-    FileSystemResourceResponseToJSON,
-} from '../models/FileSystemResourceResponse.js';
+    type ResourceDetail,
+    ResourceDetailFromJSON,
+    ResourceDetailToJSON,
+} from '../models/ResourceDetail.js';
 import {
     type ResourceListEntry,
     ResourceListEntryFromJSON,
     ResourceListEntryToJSON,
 } from '../models/ResourceListEntry.js';
+import {
+    type ResourceSummary,
+    ResourceSummaryFromJSON,
+    ResourceSummaryToJSON,
+} from '../models/ResourceSummary.js';
 import {
     type StorageInventoryResponse,
     StorageInventoryResponseFromJSON,
@@ -219,11 +209,11 @@ export interface ResourcesApiInterface {
      * @throws {RequiredError}
      * @memberof ResourcesApiInterface
      */
-    createDatabaseRaw(requestParameters: CreateDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseResource>>;
+    createDatabaseRaw(requestParameters: CreateDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceSummary>>;
 
     /**
      */
-    createDatabase(requestParameters: CreateDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseResource>;
+    createDatabase(requestParameters: CreateDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceSummary>;
 
     /**
      * Creates request options for createFileSystem without sending the request
@@ -240,11 +230,11 @@ export interface ResourcesApiInterface {
      * @throws {RequiredError}
      * @memberof ResourcesApiInterface
      */
-    createFileSystemRaw(requestParameters: CreateFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<FileSystemResourceResponse>>;
+    createFileSystemRaw(requestParameters: CreateFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceSummary>>;
 
     /**
      */
-    createFileSystem(requestParameters: CreateFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<FileSystemResourceResponse>;
+    createFileSystem(requestParameters: CreateFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceSummary>;
 
     /**
      * Creates request options for createKv without sending the request
@@ -261,11 +251,11 @@ export interface ResourcesApiInterface {
      * @throws {RequiredError}
      * @memberof ResourcesApiInterface
      */
-    createKvRaw(requestParameters: CreateKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseResource>>;
+    createKvRaw(requestParameters: CreateKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceSummary>>;
 
     /**
      */
-    createKv(requestParameters: CreateKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseResource>;
+    createKv(requestParameters: CreateKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceSummary>;
 
     /**
      * Creates request options for deleteDatabase without sending the request
@@ -346,13 +336,13 @@ export interface ResourcesApiInterface {
      * @throws {RequiredError}
      * @memberof ResourcesApiInterface
      */
-    ensureDatabaseRaw(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseResource>>;
+    ensureDatabaseRaw(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceSummary>>;
 
     /**
      * # Errors  Returns an error if the authorization fails, the caller lacks write permission, the request is malformed, the creation key is invalid, or the database service is unavailable.
      * Ensures a database exists, creating it if necessary.
      */
-    ensureDatabase(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseResource>;
+    ensureDatabase(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceSummary>;
 
     /**
      * Creates request options for ensureFileSystemByName without sending the request
@@ -369,11 +359,11 @@ export interface ResourcesApiInterface {
      * @throws {RequiredError}
      * @memberof ResourcesApiInterface
      */
-    ensureFileSystemByNameRaw(requestParameters: EnsureFileSystemByNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<FileSystemResourceResponse>>;
+    ensureFileSystemByNameRaw(requestParameters: EnsureFileSystemByNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceSummary>>;
 
     /**
      */
-    ensureFileSystemByName(requestParameters: EnsureFileSystemByNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<FileSystemResourceResponse>;
+    ensureFileSystemByName(requestParameters: EnsureFileSystemByNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceSummary>;
 
     /**
      * Creates request options for getDatabase without sending the request
@@ -390,11 +380,11 @@ export interface ResourcesApiInterface {
      * @throws {RequiredError}
      * @memberof ResourcesApiInterface
      */
-    getDatabaseRaw(requestParameters: GetDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseDetailResponse>>;
+    getDatabaseRaw(requestParameters: GetDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceDetail>>;
 
     /**
      */
-    getDatabase(requestParameters: GetDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseDetailResponse>;
+    getDatabase(requestParameters: GetDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceDetail>;
 
     /**
      * Creates request options for getDatabaseByCreationKey without sending the request
@@ -411,11 +401,11 @@ export interface ResourcesApiInterface {
      * @throws {RequiredError}
      * @memberof ResourcesApiInterface
      */
-    getDatabaseByCreationKeyRaw(requestParameters: GetDatabaseByCreationKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseResource>>;
+    getDatabaseByCreationKeyRaw(requestParameters: GetDatabaseByCreationKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceSummary>>;
 
     /**
      */
-    getDatabaseByCreationKey(requestParameters: GetDatabaseByCreationKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseResource>;
+    getDatabaseByCreationKey(requestParameters: GetDatabaseByCreationKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceSummary>;
 
     /**
      * Creates request options for getFileSystem without sending the request
@@ -432,11 +422,11 @@ export interface ResourcesApiInterface {
      * @throws {RequiredError}
      * @memberof ResourcesApiInterface
      */
-    getFileSystemRaw(requestParameters: GetFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<FileSystemDetailResponse>>;
+    getFileSystemRaw(requestParameters: GetFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceDetail>>;
 
     /**
      */
-    getFileSystem(requestParameters: GetFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<FileSystemDetailResponse>;
+    getFileSystem(requestParameters: GetFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceDetail>;
 
     /**
      * Creates request options for getKv without sending the request
@@ -453,11 +443,11 @@ export interface ResourcesApiInterface {
      * @throws {RequiredError}
      * @memberof ResourcesApiInterface
      */
-    getKvRaw(requestParameters: GetKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseDetailResponse>>;
+    getKvRaw(requestParameters: GetKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceDetail>>;
 
     /**
      */
-    getKv(requestParameters: GetKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseDetailResponse>;
+    getKv(requestParameters: GetKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceDetail>;
 
     /**
      * Creates request options for listDatabases without sending the request
@@ -625,16 +615,16 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
 
     /**
      */
-    async createDatabaseRaw(requestParameters: CreateDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseResource>> {
+    async createDatabaseRaw(requestParameters: CreateDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceSummary>> {
         const requestOptions = await this.createDatabaseRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => DatabaseResourceFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => ResourceSummaryFromJSON(jsonValue));
     }
 
     /**
      */
-    async createDatabase(requestParameters: CreateDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseResource> {
+    async createDatabase(requestParameters: CreateDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceSummary> {
         const response = await this.createDatabaseRaw(requestParameters, initOverrides);
         return await response.value();
     }
@@ -678,16 +668,16 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
 
     /**
      */
-    async createFileSystemRaw(requestParameters: CreateFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<FileSystemResourceResponse>> {
+    async createFileSystemRaw(requestParameters: CreateFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceSummary>> {
         const requestOptions = await this.createFileSystemRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => FileSystemResourceResponseFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => ResourceSummaryFromJSON(jsonValue));
     }
 
     /**
      */
-    async createFileSystem(requestParameters: CreateFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<FileSystemResourceResponse> {
+    async createFileSystem(requestParameters: CreateFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceSummary> {
         const response = await this.createFileSystemRaw(requestParameters, initOverrides);
         return await response.value();
     }
@@ -718,7 +708,7 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
             }
         }
 
-        let urlPath = `/kv/create`;
+        let urlPath = `/kv`;
 
         return {
             path: urlPath,
@@ -731,16 +721,16 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
 
     /**
      */
-    async createKvRaw(requestParameters: CreateKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseResource>> {
+    async createKvRaw(requestParameters: CreateKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceSummary>> {
         const requestOptions = await this.createKvRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => DatabaseResourceFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => ResourceSummaryFromJSON(jsonValue));
     }
 
     /**
      */
-    async createKv(requestParameters: CreateKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseResource> {
+    async createKv(requestParameters: CreateKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceSummary> {
         const response = await this.createKvRaw(requestParameters, initOverrides);
         return await response.value();
     }
@@ -925,7 +915,7 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
 
         return {
             path: urlPath,
-            method: 'POST',
+            method: 'PUT',
             headers: headerParameters,
             query: queryParameters,
             body: EnsureDatabaseRequestToJSON(requestParameters['ensureDatabaseRequest']),
@@ -936,18 +926,18 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
      * # Errors  Returns an error if the authorization fails, the caller lacks write permission, the request is malformed, the creation key is invalid, or the database service is unavailable.
      * Ensures a database exists, creating it if necessary.
      */
-    async ensureDatabaseRaw(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseResource>> {
+    async ensureDatabaseRaw(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceSummary>> {
         const requestOptions = await this.ensureDatabaseRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => DatabaseResourceFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => ResourceSummaryFromJSON(jsonValue));
     }
 
     /**
      * # Errors  Returns an error if the authorization fails, the caller lacks write permission, the request is malformed, the creation key is invalid, or the database service is unavailable.
      * Ensures a database exists, creating it if necessary.
      */
-    async ensureDatabase(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseResource> {
+    async ensureDatabase(requestParameters: EnsureDatabaseOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceSummary> {
         const response = await this.ensureDatabaseRaw(requestParameters, initOverrides);
         return await response.value();
     }
@@ -991,16 +981,16 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
 
     /**
      */
-    async ensureFileSystemByNameRaw(requestParameters: EnsureFileSystemByNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<FileSystemResourceResponse>> {
+    async ensureFileSystemByNameRaw(requestParameters: EnsureFileSystemByNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceSummary>> {
         const requestOptions = await this.ensureFileSystemByNameRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => FileSystemResourceResponseFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => ResourceSummaryFromJSON(jsonValue));
     }
 
     /**
      */
-    async ensureFileSystemByName(requestParameters: EnsureFileSystemByNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<FileSystemResourceResponse> {
+    async ensureFileSystemByName(requestParameters: EnsureFileSystemByNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceSummary> {
         const response = await this.ensureFileSystemByNameRaw(requestParameters, initOverrides);
         return await response.value();
     }
@@ -1042,16 +1032,16 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
 
     /**
      */
-    async getDatabaseRaw(requestParameters: GetDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseDetailResponse>> {
+    async getDatabaseRaw(requestParameters: GetDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceDetail>> {
         const requestOptions = await this.getDatabaseRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => DatabaseDetailResponseFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => ResourceDetailFromJSON(jsonValue));
     }
 
     /**
      */
-    async getDatabase(requestParameters: GetDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseDetailResponse> {
+    async getDatabase(requestParameters: GetDatabaseRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceDetail> {
         const response = await this.getDatabaseRaw(requestParameters, initOverrides);
         return await response.value();
     }
@@ -1096,16 +1086,16 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
 
     /**
      */
-    async getDatabaseByCreationKeyRaw(requestParameters: GetDatabaseByCreationKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseResource>> {
+    async getDatabaseByCreationKeyRaw(requestParameters: GetDatabaseByCreationKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceSummary>> {
         const requestOptions = await this.getDatabaseByCreationKeyRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => DatabaseResourceFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => ResourceSummaryFromJSON(jsonValue));
     }
 
     /**
      */
-    async getDatabaseByCreationKey(requestParameters: GetDatabaseByCreationKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseResource> {
+    async getDatabaseByCreationKey(requestParameters: GetDatabaseByCreationKeyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceSummary> {
         const response = await this.getDatabaseByCreationKeyRaw(requestParameters, initOverrides);
         return await response.value();
     }
@@ -1147,16 +1137,16 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
 
     /**
      */
-    async getFileSystemRaw(requestParameters: GetFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<FileSystemDetailResponse>> {
+    async getFileSystemRaw(requestParameters: GetFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceDetail>> {
         const requestOptions = await this.getFileSystemRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => FileSystemDetailResponseFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => ResourceDetailFromJSON(jsonValue));
     }
 
     /**
      */
-    async getFileSystem(requestParameters: GetFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<FileSystemDetailResponse> {
+    async getFileSystem(requestParameters: GetFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceDetail> {
         const response = await this.getFileSystemRaw(requestParameters, initOverrides);
         return await response.value();
     }
@@ -1198,16 +1188,16 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
 
     /**
      */
-    async getKvRaw(requestParameters: GetKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DatabaseDetailResponse>> {
+    async getKvRaw(requestParameters: GetKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ResourceDetail>> {
         const requestOptions = await this.getKvRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => DatabaseDetailResponseFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => ResourceDetailFromJSON(jsonValue));
     }
 
     /**
      */
-    async getKv(requestParameters: GetKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DatabaseDetailResponse> {
+    async getKv(requestParameters: GetKvRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceDetail> {
         const response = await this.getKvRaw(requestParameters, initOverrides);
         return await response.value();
     }

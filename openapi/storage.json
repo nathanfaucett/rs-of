@@ -26,21 +26,6 @@
         },
         "type": "object"
       },
-      "DatabaseDetailResponse": {
-        "properties": {
-          "applicationId": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": ["string", "null"]
-          }
-        },
-        "required": ["id", "applicationId"],
-        "type": "object"
-      },
       "DatabaseFailure": {
         "properties": {
           "code": {
@@ -48,18 +33,6 @@
           }
         },
         "required": ["code"],
-        "type": "object"
-      },
-      "DatabaseResource": {
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": ["string", "null"]
-          }
-        },
-        "required": ["id"],
         "type": "object"
       },
       "EnsureDatabaseRequest": {
@@ -76,33 +49,6 @@
           }
         },
         "required": ["creationKey"],
-        "type": "object"
-      },
-      "FileSystemDetailResponse": {
-        "properties": {
-          "applicationId": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": ["string", "null"]
-          }
-        },
-        "required": ["id", "applicationId"],
-        "type": "object"
-      },
-      "FileSystemResourceResponse": {
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": ["string", "null"]
-          }
-        },
-        "required": ["id"],
         "type": "object"
       },
       "IndependentCreateIntent": {
@@ -240,6 +186,21 @@
         "enum": ["full", "passthrough"],
         "type": "string"
       },
+      "ResourceDetail": {
+        "properties": {
+          "applicationId": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["id", "applicationId"],
+        "type": "object"
+      },
       "ResourceGrantResponse": {
         "properties": {
           "memberSubject": {
@@ -321,6 +282,18 @@
           }
         },
         "required": ["mode"],
+        "type": "object"
+      },
+      "ResourceSummary": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["id"],
         "type": "object"
       },
       "Selection": {
@@ -847,7 +820,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DatabaseResource"
+                  "$ref": "#/components/schemas/ResourceSummary"
                 }
               }
             },
@@ -890,7 +863,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DatabaseResource"
+                  "$ref": "#/components/schemas/ResourceSummary"
                 }
               }
             },
@@ -921,7 +894,7 @@
       }
     },
     "/databases/ensure": {
-      "post": {
+      "put": {
         "description": "# Errors\n\nReturns an error if the authorization fails, the caller lacks write permission,\nthe request is malformed, the creation key is invalid, or the database service is unavailable.",
         "operationId": "ensure_database",
         "requestBody": {
@@ -939,7 +912,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DatabaseResource"
+                  "$ref": "#/components/schemas/ResourceSummary"
                 }
               }
             },
@@ -1091,7 +1064,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DatabaseDetailResponse"
+                  "$ref": "#/components/schemas/ResourceDetail"
                 }
               }
             },
@@ -1283,7 +1256,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/FileSystemResourceResponse"
+                  "$ref": "#/components/schemas/ResourceSummary"
                 }
               }
             },
@@ -1326,7 +1299,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/FileSystemResourceResponse"
+                  "$ref": "#/components/schemas/ResourceSummary"
                 }
               }
             },
@@ -1412,7 +1385,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/FileSystemDetailResponse"
+                  "$ref": "#/components/schemas/ResourceDetail"
                 }
               }
             },
@@ -2112,9 +2085,7 @@
           }
         ],
         "tags": ["resources"]
-      }
-    },
-    "/kv/create": {
+      },
       "post": {
         "operationId": "create_kv",
         "requestBody": {
@@ -2132,7 +2103,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DatabaseResource"
+                  "$ref": "#/components/schemas/ResourceSummary"
                 }
               }
             },
@@ -2212,7 +2183,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DatabaseDetailResponse"
+                  "$ref": "#/components/schemas/ResourceDetail"
                 }
               }
             },

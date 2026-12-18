@@ -2,15 +2,14 @@
 
 The package contains the existing WebSocket client and a generated REST owner client under `src/generated`. `ResourcesResidencyApi`, `StorageOwnerConfiguration`, and `ResidencyMode` expose authorized whole-filesystem Full/Passthrough controls. They do not grant access or establish content/cleanup readiness.
 
-Regenerate from the actual composed Storage OpenAPI listener:
+Regenerate the Storage contract and both owner clients from the repository root:
 
 ```sh
-OPENAPI_SPEC_URL=https://localhost:PORT/storage/openapi.json pnpm run openapi
+pnpm openapi:export
+pnpm openapi storage
 ```
 
-Use the verified listener's literal URL and its normally approved CA trust. Do not bypass certificate validation. A saved, unmodified document fetched from that listener can also be supplied as the input path for reproducible offline generation.
-
-The existing shared generator checks both Residency operations before atomically replacing only `src/generated`; failure preserves prior generated and handwritten sources. `openapitools.json` pins the generator. Never edit generated TypeScript by hand. Build with `pnpm build`; run focused client tests with `pnpm exec vitest run src/residency.test.ts src/index.test.ts`.
+Build with `pnpm build` and test with `pnpm test` in this package.
 
 ## Authenticated application SQL
 
@@ -25,7 +24,7 @@ tokens. Service-base prefixes are retained and AbortSignals reach both requests.
 There are no resource defaults, implicit creation, schemas, mutation retries or
 Device selection in this package. The SDK adds captured-session lifecycle guards.
 
-Public wire types (`EnsureDatabaseRequest`, `DatabaseResource`, `SqlRequest`,
+Public wire types (`EnsureDatabaseRequest`, `ResourceSummary`, `ResourceDetail`, `SqlRequest`,
 `SqlStatement`, `SqlValue`, `SqlResult` via generated exports, and `SqlResponse`)
 are generated from `openapi/storage.json`, alongside the Rust Storage owner client.
 Tagged integers are decimal strings, preserving i64 values beyond JS safe integers;
@@ -36,10 +35,11 @@ and [SDK SQL usage](../sdk/README.md#explicit-sql-capability).
 
 ## Remote file operations and replication
 
-Use `StorageClient` to list, create, or open a remote filesystem. Its file
-WebSocket reads and writes files on Storage. It does not replicate a local
-`@ofsdk/file-system` filesystem. Remote KV catalog calls reject as unsupported;
-use `@ofsdk/kv` for local KV operations.
+Use `listFileSystems`, `createFileSystem`, or `ensureFileSystem` for catalog
+operations. Use `openSocket` with the Resource ID to read and write files on
+Storage. This socket does not replicate a local `@ofsdk/file-system` filesystem.
+KV catalog operations do not open a content or sync session; use `@ofsdk/kv`
+for local KV operations.
 
 For offline-first File System replication use [`ApplicationSdk.attachFileSystem`](../sdk/README.md#signed-in-file-system-sync), not the remote file operations socket. Browser SQL replication uses a separate WebSocket protocol and the
 [`ApplicationSdk.attachSqlDatabase`](../sdk/README.md#named-sql-sync) lifecycle. See the

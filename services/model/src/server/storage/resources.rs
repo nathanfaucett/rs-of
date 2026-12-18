@@ -1,11 +1,14 @@
 #[cfg(not(feature = "std"))]
-use alloc::{string::String, vec::Vec};
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
 
 use serde::Deserialize;
 use serde::Serialize;
 
 use crate::id::Id;
-use crate::storage::database_resource::DatabaseId;
+use crate::storage::database_resource::DatabaseResource;
 use crate::storage::resource_catalog::ResourceKind;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -27,17 +30,25 @@ pub struct EnsureDatabaseRequest {
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
-pub struct FileSystemResourceResponse {
+pub struct ResourceSummary {
     pub id: String,
     pub name: Option<String>,
+}
+
+impl From<DatabaseResource> for ResourceSummary {
+    fn from(resource: DatabaseResource) -> Self {
+        Self {
+            id: resource.id.to_string(),
+            name: resource.name,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
-pub struct DatabaseDetailResponse {
-    #[cfg_attr(feature = "utoipa", schema(value_type = String))]
-    pub id: DatabaseId,
+pub struct ResourceDetail {
+    pub id: String,
     pub name: Option<String>,
     pub application_id: String,
 }
@@ -122,13 +133,4 @@ pub struct StorageInventoryResponse {
     pub offset: u32,
     pub limit: u32,
     pub has_more: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct FileSystemDetailResponse {
-    pub id: String,
-    pub name: Option<String>,
-    pub application_id: String,
 }

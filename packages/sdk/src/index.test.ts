@@ -737,9 +737,7 @@ it("attaches the exact File System root, then waits for the Storage metadata rec
   try {
     await vi.waitFor(() => expect(socket(0).sent).toEqual([Uint8Array.of(1, 9)]));
     expect(service).toHaveBeenCalledWith(
-      expect.objectContaining({
-        href: "https://files.test/storage/filesystems/by-name",
-      }),
+      "https://files.test/storage/filesystems/by-name",
       expect.objectContaining({
         method: "PUT",
         body: '{"name":"Diary images"}',

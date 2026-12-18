@@ -11,13 +11,13 @@ import { ResourceGrantsApi } from "./generated/apis/ResourceGrantsApi.js";
 import { ResourcesApi } from "./generated/apis/ResourcesApi.js";
 import { ResourcesSqlApi } from "./generated/apis/ResourcesSqlApi.js";
 import type {
-  DatabaseDetailResponse,
-  DatabaseResource,
   EnsureDatabaseRequest,
   PutResourceGrantRequest,
+  ResourceDetail,
   ResourceGrantResponse,
   ResourceKind,
   ResourceListEntry,
+  ResourceSummary,
   SqlRequest,
   SqlResponse,
 } from "./generated/models/index.js";
@@ -25,12 +25,12 @@ import { Configuration, FetchError, querystring, ResponseError } from "./generat
 
 export { ResourcesResidencyApi } from "./generated/apis/ResourcesResidencyApi.js";
 export type {
-  DatabaseDetailResponse,
-  DatabaseResource,
   EnsureDatabaseRequest,
   PutResourceGrantRequest,
+  ResourceDetail,
   ResourceGrantResponse,
   ResourceListEntry,
+  ResourceSummary,
   SqlRequest,
   SqlResponse,
   SqlStatement,
@@ -114,33 +114,6 @@ export type StorageResponse =
       type: "error";
       code: "invalidRequest" | "operationFailed" | "contentUnavailable";
     };
-
-export type FileSystemResource = { id: string; name: string | null };
-
-/** Filesystem handle for remote file operations, not local replication. */
-export class FilesystemHandle {
-  private readonly storageClient: StorageClient;
-  private readonly filesystemId: string;
-
-  constructor(
-    storageClient: StorageClient,
-    filesystemId: string,
-    _storeIdentity: { storeId: string; replicaId: string }
-  ) {
-    this.storageClient = storageClient;
-    this.filesystemId = filesystemId;
-  }
-
-  /** Open a WebSocket connection for file operations */
-  async openSocket(signal?: AbortSignal): Promise<StorageSocket> {
-    return this.storageClient.openSocket(this.filesystemId, signal);
-  }
-
-  /** Get the filesystem ID */
-  get id(): string {
-    return this.filesystemId;
-  }
-}
 
 type FetchFunction = (input: URL | RequestInfo, init?: RequestInit) => Promise<Response>;
 
@@ -290,16 +263,10 @@ export class StorageClient {
     );
   }
 
-  async listSqlDatabases(signal?: AbortSignal): Promise<ResourceListEntry[]> {
-    const token = await this.exchangeToken(["read"], signal, "storage:databases");
-    signal?.throwIfAborted();
-    return databaseResult(this.resources(token).listDatabases(signal ? { signal } : undefined));
-  }
-
   async findSqlDatabaseByCreationKey(
     creationKey: string,
     signal?: AbortSignal
-  ): Promise<DatabaseResource | undefined> {
+  ): Promise<ResourceSummary | undefined> {
     const token = await this.exchangeToken(["read"], signal, "storage:databases");
     signal?.throwIfAborted();
     try {
@@ -315,7 +282,7 @@ export class StorageClient {
     }
   }
 
-  async createKvStore(name?: string, signal?: AbortSignal): Promise<DatabaseResource> {
+  async createKvStore(name?: string, signal?: AbortSignal): Promise<ResourceSummary> {
     const token = await this.exchangeToken(["write"], signal, "storage:kv");
     signal?.throwIfAborted();
     return databaseResult(
@@ -327,7 +294,7 @@ export class StorageClient {
   }
 
   /** Read KV catalog metadata without opening a content or sync session. */
-  async openKvStore(storeId: string, signal?: AbortSignal): Promise<DatabaseDetailResponse> {
+  async openKvStore(storeId: string, signal?: AbortSignal): Promise<ResourceDetail> {
     const token = await this.exchangeToken(["read"], signal, "storage:kv");
     signal?.throwIfAborted();
     return databaseResult(
@@ -349,33 +316,10 @@ export class StorageClient {
     );
   }
 
-  // Filesystem methods
-  async createFilesystem(name?: string): Promise<FilesystemHandle> {
-    const token = await this.exchangeToken(["write"], undefined);
-    const resource = await this.resources(token).createFileSystem(
-      { createResourceRequest: { name: name ?? null } },
-      undefined
-    );
-    return new FilesystemHandle(this, resource.id, {
-      storeId: resource.id,
-      replicaId: crypto.randomUUID(),
-    });
-  }
-
-  async openFilesystem(filesystemId: string): Promise<FilesystemHandle> {
-    const token = await this.exchangeToken(["read"], undefined);
-    const resource = await this.resources(token).getFileSystem({ filesystemId }, undefined);
-    return new FilesystemHandle(this, resource.id, {
-      storeId: resource.id,
-      replicaId: crypto.randomUUID(),
-    });
-  }
-
-  // Existing methods
   async ensureDatabase(
     request: EnsureDatabaseRequest,
     signal?: AbortSignal
-  ): Promise<DatabaseResource> {
+  ): Promise<ResourceSummary> {
     const token = await this.exchangeToken(["write"], signal, "storage:databases");
     signal?.throwIfAborted();
     return databaseResult(
@@ -386,7 +330,7 @@ export class StorageClient {
     );
   }
 
-  async createDatabase(name?: string, signal?: AbortSignal): Promise<DatabaseResource> {
+  async createDatabase(name?: string, signal?: AbortSignal): Promise<ResourceSummary> {
     const token = await this.exchangeToken(["write"], signal, "storage:databases");
     signal?.throwIfAborted();
     return databaseResult(
@@ -403,7 +347,7 @@ export class StorageClient {
     return databaseResult(this.resources(token).listDatabases(signal ? { signal } : undefined));
   }
 
-  async getDatabase(databaseId: string, signal?: AbortSignal): Promise<DatabaseDetailResponse> {
+  async getDatabase(databaseId: string, signal?: AbortSignal): Promise<ResourceDetail> {
     const token = await this.exchangeToken(["read"], signal, "storage:databases");
     signal?.throwIfAborted();
     return databaseResult(
@@ -433,7 +377,7 @@ export class StorageClient {
     );
   }
 
-  async listFileSystems(signal?: AbortSignal): Promise<(ResourceListEntry & FileSystemResource)[]> {
+  async listFileSystems(signal?: AbortSignal): Promise<ResourceListEntry[]> {
     const token = await this.exchangeToken(["read"], signal);
     signal?.throwIfAborted();
     return (
@@ -447,7 +391,7 @@ export class StorageClient {
     ).map((resource) => ({ ...resource, name: resource.name ?? null }));
   }
 
-  async createFileSystem(name?: string, signal?: AbortSignal): Promise<FileSystemResource> {
+  async createFileSystem(name?: string, signal?: AbortSignal): Promise<ResourceSummary> {
     const token = await this.exchangeToken(["write"], signal);
     signal?.throwIfAborted();
     const resource = await this.resources(token)
@@ -463,35 +407,22 @@ export class StorageClient {
     return { id: resource.id, name: resource.name ?? null };
   }
 
-  async ensureFileSystem(name: string, signal: AbortSignal): Promise<{ id: string; name: string }> {
+  async ensureFileSystem(name: string, signal: AbortSignal): Promise<ResourceSummary> {
     const token = await this.exchangeToken(["write"], signal);
     signal.throwIfAborted();
-    const response = await (this.options.fetch ?? fetch)(
-      parseUrl(this.options.storageBaseUrl, "/filesystems/by-name"),
-      {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ name }),
-        credentials: "omit",
-        redirect: "error",
-        signal,
-      }
-    );
-    if (!response.ok) throw new Error(`File System lookup failed: ${response.status}`);
-    const resource: unknown = await response.json().catch(() => undefined);
+    const response = await this.resources(token)
+      .ensureFileSystemByNameRaw(
+        { createResourceRequest: { name } },
+        { credentials: "omit", redirect: "error", signal }
+      )
+      .catch((error) => {
+        if (error instanceof ResponseError)
+          throw new Error(`File System lookup failed: ${error.response.status}`);
+        throw error;
+      });
+    const resource = await response.value().catch(() => undefined);
     signal.throwIfAborted();
-    if (
-      !resource ||
-      typeof resource !== "object" ||
-      !("id" in resource) ||
-      typeof resource.id !== "string" ||
-      !resource.id ||
-      !("name" in resource) ||
-      resource.name !== name
-    )
+    if (!resource || typeof resource.id !== "string" || !resource.id || resource.name !== name)
       throw new Error("Invalid named File System response");
     return { id: resource.id, name };
   }

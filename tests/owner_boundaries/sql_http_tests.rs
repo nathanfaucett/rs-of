@@ -17,7 +17,7 @@ use crate::support::native::Fixture;
 
 async fn ensure(f: &Fixture, token: &str, key: &str) -> reqwest::Response {
     f.http
-        .post(format!(
+        .put(format!(
             "{}/storage/databases/ensure",
             f.storage_listener.base
         ))
@@ -304,7 +304,7 @@ async fn disconnected_nodes_derive_the_same_identity_and_learned_tombstones_win(
         .expect("first identity");
     let response = f
         .http
-        .post(format!("{}/storage/databases/ensure", other.base))
+        .put(format!("{}/storage/databases/ensure", other.base))
         .bearer_auth(&token)
         .json(&json!({"creationKey":"offline-key", "name":"Different label"}))
         .send()
@@ -319,7 +319,7 @@ async fn disconnected_nodes_derive_the_same_identity_and_learned_tombstones_win(
         .expect("locally learned remote tombstone");
     let response = f
         .http
-        .post(format!("{}/storage/databases/ensure", other.base))
+        .put(format!("{}/storage/databases/ensure", other.base))
         .bearer_auth(&token)
         .json(&json!({"creationKey":"offline-key"}))
         .send()
@@ -357,7 +357,7 @@ async fn sql_bounds_and_unknown_fields_reject_without_partial_writes() {
     assert_eq!(oversized.status(), 413);
     let spoof = f
         .http
-        .post(format!(
+        .put(format!(
             "{}/storage/databases/ensure",
             f.storage_listener.base
         ))

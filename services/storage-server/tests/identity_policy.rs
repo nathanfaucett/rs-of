@@ -304,7 +304,7 @@ async fn initializing_creation_key_is_unavailable_only_in_the_owner_namespace() 
     let ensure = || {
         app.clone().oneshot(
             Request::builder()
-                .method(Method::POST)
+                .method(Method::PUT)
                 .uri("/storage/databases/ensure")
                 .header(AUTHORIZATION, "Bearer owner")
                 .header("content-type", "application/json")
@@ -417,7 +417,7 @@ async fn sql_members_share_the_owner_copy_but_cannot_delete_it() {
     };
     let ensure = |subject| {
         send(
-            Method::POST,
+            Method::PUT,
             "/storage/databases/ensure".into(),
             subject,
             serde_json::json!({"creationKey": "vault"}),

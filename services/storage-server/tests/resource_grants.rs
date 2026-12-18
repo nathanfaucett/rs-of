@@ -411,7 +411,7 @@ async fn kv_and_filesystem_member_access() {
     let addr = listener.local_addr().expect("test address");
     let server = tokio::spawn(axum::serve(listener, app.clone()).into_future());
     for (kind, collection, create) in [
-        ("kv", "kv", "/storage/kv/create"),
+        ("kv", "kv", "/storage/kv"),
         ("filesystem", "filesystems", "/storage/filesystems"),
     ] {
         let owner = format!("owner:{collection}");

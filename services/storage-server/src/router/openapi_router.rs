@@ -22,8 +22,8 @@ use super::selections::{__path_create_selection, __path_delete_selection, __path
 use super::storage_socket::__path_upgrade_socket;
 use of_model::server::storage::residency::{ResidencyMode, ResourceResidency};
 use of_model::server::storage::resources::{
-    CreateResourceRequest, DatabaseDetailResponse, FileSystemDetailResponse,
-    FileSystemResourceResponse, StorageInventoryEntry, StorageInventoryResponse,
+    CreateResourceRequest, ResourceDetail, ResourceSummary, StorageInventoryEntry,
+    StorageInventoryResponse,
 };
 
 #[derive(OpenApi)]
@@ -56,12 +56,11 @@ use of_model::server::storage::resources::{
     ),
     components(schemas(
         CreateResourceRequest,
-        DatabaseDetailResponse,
+        ResourceDetail,
         StorageInventoryEntry,
         of_model::storage::resource_catalog::ResourceKind,
         StorageInventoryResponse,
-        FileSystemResourceResponse,
-        FileSystemDetailResponse,
+        ResourceSummary,
         of_model::server::storage::selection::Selection,
         of_model::server::storage::selection::SelectionListResponse,
         ResidencyMode,
@@ -217,10 +216,25 @@ mod tests {
     }
 
     #[test]
+    fn catalog_documents_one_http_operation_per_goal() {
+        let document = serde_json::to_value(api_document()).expect("Storage contract");
+        let paths = &document["paths"];
+        for collection in ["/storage/databases", "/storage/kv", "/storage/filesystems"] {
+            assert!(paths[collection]["post"].is_object(), "{collection}");
+        }
+        for ensure in ["/storage/databases/ensure", "/storage/filesystems/by-name"] {
+            assert!(paths[ensure]["put"].is_object(), "{ensure}");
+            assert!(paths[ensure]["post"].is_null(), "{ensure}");
+        }
+        assert!(paths["/storage/kv/create"].is_null());
+    }
+
+    #[test]
     fn documents_storage_routes() {
         let document = api_document();
         for path in [
             "/storage/databases",
+            "/storage/databases/ensure",
             "/storage/databases/{database_id}",
             "/storage/catalog/resources",
             "/storage/grants/{kind}",
@@ -229,7 +243,6 @@ mod tests {
             "/storage/grants/{kind}/{resource_id}/members/{member_subject}",
             "/storage/selections",
             "/storage/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}",
-            "/storage/kv/create",
             "/storage/kv",
             "/storage/kv/{id}",
             "/storage/filesystems",
