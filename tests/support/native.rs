@@ -352,7 +352,6 @@ impl Fixture {
                 runtime.clone(),
                 devices,
                 "http://127.0.0.1:1",
-                "http://127.0.0.1:1",
                 &config.oauth2.issuer,
             )
             .expect("bound Device owner"),

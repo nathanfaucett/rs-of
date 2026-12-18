@@ -119,9 +119,8 @@ impl Fixture {
         let idp_calls = Arc::new(AtomicUsize::new(0));
         let inspections = Arc::clone(&idp_calls);
         let lookups = Arc::clone(&idp_calls);
-        let control = HostedControlPlane::new_with_services(
+        let control = HostedControlPlane::new_with_issuer(
             "http://127.0.0.1:1/idp",
-            "http://127.0.0.1:1/storage",
             "https://installation.example",
         )
         .expect("unreachable remote owners")

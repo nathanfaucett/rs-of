@@ -107,7 +107,6 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
         &config.data_dir.join("management"),
         port,
         &idp_base,
-        &storage_base,
         Some(Arc::new(shared_db.database.clone())),
         Some(http_client.clone()),
     )

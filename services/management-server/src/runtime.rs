@@ -19,12 +19,11 @@ pub async fn build_local_router(
     data_dir: &std::path::Path,
     _port: u16,
     idp_base: &str,
-    storage_base: &str,
     db: Option<Arc<SqlDatabase>>,
     http_client: Option<reqwest::Client>,
 ) -> std::io::Result<Router> {
     let client = local_client(data_dir, db).await?;
-    let control = HostedControlPlane::new_with_services(idp_base, storage_base, idp_base)
+    let control = HostedControlPlane::new_with_issuer(idp_base, idp_base)
         .and_then(|control| {
             control.with_idp_service_client(
                 "01a22309-c40d-7249-b58f-a3d2c2ee94af",

@@ -77,19 +77,15 @@ mod tests {
         )
         .expect("parse public keys");
         let state = fixture.state.clone();
-        let control = HostedControlPlane::new_with_services(
-            "http://127.0.0.1:1",
-            "http://127.0.0.1:1",
-            &fixture.issuer,
-        )
-        .expect("unused HTTP endpoints")
-        .with_local_idp(
-            move |token| {
-                let state = state.clone();
-                async move { authorize_management_bearer(&state, &token).await }
-            },
-            |_| async { Ok(()) },
-        );
+        let control = HostedControlPlane::new_with_issuer("http://127.0.0.1:1", &fixture.issuer)
+            .expect("unused HTTP endpoints")
+            .with_local_idp(
+                move |token| {
+                    let state = state.clone();
+                    async move { authorize_management_bearer(&state, &token).await }
+                },
+                |_| async { Ok(()) },
+            );
         let (claims, application_id) = control
             .validate_actor_token(&token)
             .await

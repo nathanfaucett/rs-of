@@ -173,12 +173,8 @@ fn state(engine: Arc<ofdb_sql::Database>) -> RouterState {
             DbRoleRepo::new(engine.client()),
         )),
         Arc::new(
-            HostedControlPlane::new_with_services(
-                "http://127.0.0.1",
-                "http://127.0.0.1",
-                "https://installation.example",
-            )
-            .expect("construct unused control plane"),
+            HostedControlPlane::new_with_issuer("http://127.0.0.1", "https://installation.example")
+                .expect("construct unused control plane"),
         ),
     )
 }

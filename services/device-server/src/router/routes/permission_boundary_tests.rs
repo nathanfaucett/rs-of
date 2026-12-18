@@ -39,12 +39,8 @@ fn state(engine: Arc<ofdb_sql::Database>) -> RouterState {
             DbRoleRepo::new(engine.client()),
         )),
         Arc::new(
-            HostedControlPlane::new_with_services(
-                "http://127.0.0.1",
-                "http://127.0.0.1",
-                "https://installation.example",
-            )
-            .expect("construct control plane"),
+            HostedControlPlane::new_with_issuer("http://127.0.0.1", "https://installation.example")
+                .expect("construct control plane"),
         ),
         "storage-api",
     )
@@ -103,7 +99,7 @@ async fn restriction_api_updates_installation_device_with_separate_management_gr
     });
     let url = format!("http://{address}");
     state.control_plane = Arc::new(
-        HostedControlPlane::new_with_services(&url, &url, "https://installation.example")
+        HostedControlPlane::new_with_issuer(&url, "https://installation.example")
             .expect("control plane")
             .with_idp_service_client("lookup", "secret", "idp-services")
             .expect("scoped IdP lookup")

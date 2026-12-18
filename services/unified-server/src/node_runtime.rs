@@ -184,7 +184,7 @@ impl NodeRuntime {
         .map_err(io::Error::other)?;
         let network = server.endpoint().clone();
         let plane = Arc::new(
-            HostedControlPlane::new_with_services(&idp_base, &storage_base, &idp_base)
+            HostedControlPlane::new_with_issuer(&idp_base, &idp_base)
                 .and_then(|plane| {
                     plane.with_idp_service_client(
                         record.clients[control].0.to_string(),

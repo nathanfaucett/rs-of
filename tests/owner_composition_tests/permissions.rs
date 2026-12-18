@@ -258,7 +258,7 @@ async fn independent_permission_management_https_child() {
         )
         .await
         .expect("production independent IdP runtime without local Management policy");
-        let control_plane = HostedControlPlane::new_with_services(&idp_base, &idp_base, &issuer)
+        let control_plane = HostedControlPlane::new_with_issuer(&idp_base, &issuer)
             .expect("independent Management IdP binding")
             .with_idp_service_client("management-idp", "management-idp-secret", "idp-services")
             .expect("distinct introspection relationship")
