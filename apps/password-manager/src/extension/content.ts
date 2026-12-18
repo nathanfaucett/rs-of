@@ -1,4 +1,5 @@
 import { sendRequest } from "$lib/extension/client";
+import { SaveOfferLifetimeMs } from "$lib/extension/protocol";
 import { detectLoginForms, type LoginForm } from "./login-form";
 
 const menus = new Map<HTMLFormElement, { fields: LoginForm; host: HTMLElement }>();
@@ -9,7 +10,8 @@ sheet.replaceSync(`
     border: 1px solid ButtonText; border-radius: .4rem; background: Canvas;
     color: CanvasText; font: 14px system-ui, sans-serif; }
   div:not([hidden]) { display: grid; gap: .35rem; }
-  button { font: inherit; cursor: pointer; }
+  button, input, select { font: inherit; }
+  button { cursor: pointer; }
 `);
 
 function button(label: string, action: () => void): HTMLButtonElement {
@@ -62,6 +64,151 @@ function canSubmit(form: HTMLFormElement): boolean {
     form.getAttribute("method")?.toLowerCase() === "post" &&
     (!target || target === "_self")
   );
+}
+
+let closeSave = () => {};
+let submitIntent: { form: HTMLFormElement; submitter?: HTMLElement } | undefined;
+
+function noteSubmitIntent(event: MouseEvent | KeyboardEvent): void {
+  if (!event.isTrusted || !(event.target instanceof Element)) return;
+  const control = event.target.closest("button, input");
+  if (
+    !(control instanceof HTMLButtonElement || control instanceof HTMLInputElement) ||
+    !control.form
+  )
+    return;
+  if (event.type === "click" && control.type !== "submit" && control.type !== "image") return;
+  if (event instanceof KeyboardEvent && (event.key !== "Enter" || event.repeat)) return;
+  const intent = { form: control.form, submitter: event.type === "click" ? control : undefined };
+  submitIntent = intent;
+  // requestSubmit() also produces a trusted submit event. Require a recent real gesture on this form.
+  setTimeout(() => {
+    if (submitIntent === intent) submitIntent = undefined;
+  }, 0);
+}
+
+function offerSave(event: SubmitEvent): void {
+  const intent = submitIntent;
+  if (
+    !event.isTrusted ||
+    !intent ||
+    intent.form !== event.target ||
+    (intent.submitter && intent.submitter !== event.submitter) ||
+    !navigator.userActivation.isActive ||
+    document.visibilityState !== "visible"
+  )
+    return;
+  submitIntent = undefined;
+  const fields = detectLoginForms(document).find(({ form }) => form === event.target);
+  if (!fields?.username?.name || !fields.password.name) return;
+  const { username, password, form } = fields;
+  if (
+    !username.autocomplete.toLowerCase().split(/\s+/).includes("username") &&
+    !/user|login|email/i.test(`${username.name} ${username.id}`)
+  )
+    return;
+  const submitter = event.submitter;
+  const target =
+    submitter?.getAttribute("formtarget") ??
+    form.getAttribute("target") ??
+    document.querySelector("base[target]")?.getAttribute("target");
+  const action = URL.parse(
+    (submitter?.getAttribute("formaction") ?? form.getAttribute("action")) || location.href,
+    document.baseURI
+  );
+  if (
+    !/^https?:$/.test(location.protocol) ||
+    action?.origin !== location.origin ||
+    action.username ||
+    action.password ||
+    (target && target.toLowerCase() !== "_self") ||
+    (submitter?.getAttribute("formmethod") ?? form.getAttribute("method"))?.toLowerCase() !==
+      "post" ||
+    !username.value.trim() ||
+    !password.value
+  )
+    return;
+
+  closeSave();
+  const pageUrl = location.href;
+  const host = document.createElement("of-password-manager-save");
+  const root = host.attachShadow({ mode: "closed", delegatesFocus: true });
+  root.adoptedStyleSheets = [sheet];
+  const box = document.createElement("section");
+  root.append(box);
+  let token: string | undefined;
+  let closed = false;
+  const timer = setTimeout(close, SaveOfferLifetimeMs);
+  function discard(value: string) {
+    void sendRequest({ type: "autofill:saveDiscard", pageUrl, token: value }).catch(() => {});
+  }
+  function close() {
+    closed = true;
+    clearTimeout(timer);
+    if (token) discard(token);
+    token = undefined;
+    host.remove();
+    if (closeSave === close) closeSave = () => {};
+  }
+  closeSave = close;
+  const account = username.value;
+  void sendRequest({
+    type: "autofill:saveOffer",
+    pageUrl,
+    fields: { username: describe(username), password: describe(password) },
+    username: account,
+    password: password.value,
+  })
+    .then(({ offer }) => {
+      if (!offer) return close();
+      token = offer.token;
+      if (closed || location.href !== pageUrl) return close();
+      const title = document.createElement("strong");
+      const update = offer.kind === "update";
+      const actionLabel = { new: "Save login", update: "Update login" }[offer.kind];
+      title.textContent = `Password Manager — ${actionLabel}`;
+      const accountLabel = document.createElement("span");
+      accountLabel.textContent = `${location.origin} — ${account}`;
+      box.append(title, accountLabel);
+      const name = document.createElement("input");
+      name.maxLength = 256;
+      name.value = location.hostname;
+      const folder = document.createElement("select");
+      if (offer.kind === "new") {
+        const nameLabel = document.createElement("label");
+        const folderLabel = document.createElement("label");
+        nameLabel.append("Item name ", name);
+        folderLabel.append("Folder ", folder);
+        folder.add(new Option("No folder", ""));
+        for (const entry of offer.folders) folder.add(new Option(entry.name, entry.id));
+        box.append(nameLabel, folderLabel);
+      }
+      const confirm = button(actionLabel, () => {
+        if (closed || !host.isConnected || location.href !== pageUrl || !token) return close();
+        if (!update && !name.value.trim()) return name.focus();
+        const acceptedToken = token;
+        token = undefined;
+        box.textContent = "Saving…";
+        void sendRequest({
+          type: "autofill:saveConfirm",
+          pageUrl,
+          token: acceptedToken,
+          choice: update ? null : { name: name.value.trim(), folderId: folder.value || null },
+        }).then(
+          () => finish(update ? "Login updated." : "Login saved."),
+          () => finish("Save could not be confirmed. Check the vault before trying again.")
+        );
+      });
+      function finish(message: string) {
+        if (closed || location.href !== pageUrl) return close();
+        box.setAttribute("role", "status");
+        box.textContent = message;
+        setTimeout(close, 3000);
+      }
+      box.append(confirm, button("Not now", close));
+      document.documentElement.append(host);
+    })
+    .catch(close);
 }
 
 function mount(fields: LoginForm): HTMLElement {
@@ -187,6 +334,17 @@ if (window === window.top) {
   });
   refresh();
   refreshBadge();
+  window.addEventListener("click", noteSubmitIntent, true);
+  window.addEventListener("keydown", noteSubmitIntent, true);
+  window.addEventListener("submit", offerSave, true);
+  window.addEventListener("pagehide", () => closeSave());
+  // Chrome's Navigation API also reports same-document pushState and replaceState.
+  (window as Window & { navigation?: EventTarget }).navigation?.addEventListener(
+    "navigate",
+    (event) => {
+      if (event.isTrusted) closeSave();
+    }
+  );
   window.addEventListener("focus", refreshBadge);
   window.addEventListener("popstate", refreshBadge);
 }

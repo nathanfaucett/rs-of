@@ -1,5 +1,5 @@
 Status: ready-for-agent
-Work status: open
+Work status: resolved
 
 # 03 — Content script form detection and fill
 

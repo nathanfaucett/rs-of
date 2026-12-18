@@ -1,5 +1,5 @@
 Status: ready-for-agent
-Work status: open
+Work status: resolved
 
 # 04 — Save and update bar
 
@@ -45,6 +45,6 @@ item changes, the extension offers an update and keeps the old password in the i
 
 ## Current evidence or qualification limits
 
-- A capture depends on the page's form submit behavior. Pages that submit by script without
-  a form are not covered, and the documentation must not claim otherwise.
-- The claim is limited to Chromium and local fixture pages.
+- Local Chromium acceptance covers an explicit save with a name and folder, refusal, encrypted backup and vault reopen, password update with history, and isolation from unrelated vault items.
+- The save bar needs a trusted user submit of a detected same-origin POST login form and stays in the submitting document. The extension does not stop navigation or carry pending offers across it. A submit does not prove that the site accepted the login.
+- The claim is limited to local Chromium fixtures. Sites that navigate during login, logins without a form submit, real-world sites, and other browsers are not qualified.

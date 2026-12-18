@@ -31,8 +31,27 @@ function secureNote(name: string): Secret {
   };
 }
 
+const submit = {
+  type: "autofill:saveOffer",
+  pageUrl: "https://example.test/login",
+  fields: {
+    username: { type: "text", id: "user", name: "user", autocomplete: "username" },
+    password: { type: "password", id: "pass", name: "pass", autocomplete: "current-password" },
+  },
+  username: "fixture-user",
+  password: "fixture-password",
+};
+const confirm = {
+  type: "autofill:saveConfirm",
+  pageUrl: submit.pageUrl,
+  token: secretId,
+  choice: null,
+};
+
 /** One valid message per request kind, so a valid form is covered. */
 const validRequests: Array<{ name: string; message: unknown }> = [
+  { name: "save offer", message: submit },
+  { name: "save confirmation", message: confirm },
   { name: "session status", message: { type: "session:status" } },
   {
     name: "vault create",
@@ -92,6 +111,19 @@ const validRequests: Array<{ name: string; message: unknown }> = [
 ];
 
 const refusedRequests: Array<{ name: string; message: unknown }> = [
+  {
+    name: "save offer without user field",
+    message: { ...submit, fields: { ...submit.fields, username: null } },
+  },
+  {
+    name: "save offer without password field",
+    message: { ...submit, fields: { ...submit.fields, password: submit.fields.username } },
+  },
+  { name: "oversized submitted password", message: { ...submit, password: "x".repeat(4097) } },
+  {
+    name: "save confirmation carrying credentials",
+    message: { ...confirm, password: submit.password },
+  },
   { name: "no message", message: undefined },
   { name: "no type", message: { password: "master password", name: "Local vault" } },
   { name: "unknown type", message: { type: "vault:signIn" } },

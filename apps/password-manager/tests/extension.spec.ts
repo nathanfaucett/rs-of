@@ -270,6 +270,7 @@ test("the worker limits top-frame content scripts to matching requests for their
     expect(JSON.parse(probe ?? "{}")).toEqual({
       statusRefused: true,
       wrongUrlRefused: true,
+      wrongOriginRefused: true,
       unknownItemRefused: true,
       valid: true,
     });
@@ -421,6 +422,139 @@ test("the in-page menu matches and fills only after a choice, including under st
     await page.reload();
     await menu.press("Enter", { timeout: 5000 });
     await expect.poll(accessibleNames).toContain("Unlock your vault in the extension popup.");
+  } finally {
+    await context.close();
+    await fixtures.stop();
+  }
+});
+
+test("a trusted same-document submit saves only on confirmation and keeps update history", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(120000);
+  const fixtures = await startFixtureServer();
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  const username = "save-fixture-user";
+  const original = "save-fixture-password";
+  const changed = "changed-fixture-password";
+  try {
+    await createVaultInPopup(popup, "Save vault");
+    await popup.getByRole("button", { name: "New folder" }).click();
+    await popup.getByLabel("Folder name").fill("Fixture folder");
+    await popup.getByRole("button", { name: "Save folder" }).click();
+    await popup.getByRole("link", { name: "New login" }).click();
+    await popup.getByLabel("Name", { exact: true }).fill("Unrelated vault item");
+    await popup.getByLabel("Password", { exact: true }).fill("unrelated-fixture-password");
+    await popup.getByLabel("Confirm password", { exact: true }).fill("unrelated-fixture-password");
+    await popup.getByRole("button", { name: "Create item" }).click();
+    await expect(popup.getByText("Unrelated vault item", { exact: true }).first()).toBeVisible();
+
+    const { page } = await openFixturePage(context, fixtures.origin, "/login");
+    const cdp = await context.newCDPSession(page);
+    const accessibleNames = async () =>
+      (await cdp.send("Accessibility.getFullAXTree")).nodes.map((node) => node.name?.value);
+    const form = page.locator("#login");
+    const bar = page.locator("of-password-manager-save");
+    const signIn = page.getByRole("button", { name: "Sign in", exact: true });
+    await form.evaluate((element) => {
+      element.addEventListener("submit", (event) => event.preventDefault());
+      const other = document.createElement("form");
+      other.method = "post";
+      other.innerHTML =
+        '<input name="password" type="password" value="unrelated-form-password"><button>Other submit</button>';
+      other.addEventListener("submit", (event) => event.preventDefault());
+      const trigger = document.createElement("button");
+      trigger.textContent = "Scripted submit";
+      trigger.addEventListener("click", () => (element as HTMLFormElement).requestSubmit());
+      element.after(other, trigger);
+    });
+    await page.getByLabel("Username", { exact: true }).fill(username);
+    await page.getByLabel("Password", { exact: true }).fill(original);
+    await form.evaluate((element) =>
+      element.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }))
+    );
+    await page.getByRole("button", { name: "Other submit" }).click();
+    await page.getByRole("button", { name: "Scripted submit" }).click();
+    await signIn.evaluate((button) => button.setAttribute("formaction", "http://localhost:1/"));
+    await signIn.click();
+    await expect(bar).not.toBeAttached();
+    await signIn.evaluate((button) => button.removeAttribute("formaction"));
+
+    await signIn.click();
+    await expect(bar).toBeVisible();
+    expect(await bar.evaluate((host) => host.shadowRoot)).toBeNull();
+    expect(await accessibleNames()).not.toContain("Unrelated vault item");
+    await bar.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await expect(bar).not.toBeAttached();
+
+    await signIn.click();
+    await expect(bar).toBeVisible();
+    await page.evaluate(() => history.pushState(null, "", "?next"));
+    await expect(bar).not.toBeAttached();
+    await page.evaluate(() => history.back());
+    await expect(page).toHaveURL(`${fixtures.origin}/login`);
+    await expect(bar).not.toBeAttached();
+    const empty = await openExtensionPage(context, extensionId);
+    await expect(empty.page.getByText(username, { exact: true })).toHaveCount(0);
+    await empty.page.close();
+
+    await signIn.click();
+    await expect(bar).toBeVisible();
+    await bar.focus();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.type("Saved fixture login");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await expect.poll(accessibleNames).toContain("Login saved.");
+
+    const unlocked = await openExtensionPage(context, extensionId);
+    const vault = unlocked.page;
+    await expect(vault.getByText("Saved fixture login", { exact: true }).first()).toBeVisible();
+    await vault.getByRole("button", { name: "Lock vault" }).click();
+    await unlockVaultInPopup(vault, "Save vault");
+    await vault.getByText("Saved fixture login", { exact: true }).first().click();
+    await expect(vault.getByText(username, { exact: true }).last()).toBeVisible();
+    await expect(vault.locator("#move-destination option:checked")).toHaveText("Fixture folder");
+    await vault.getByRole("button", { name: "Show Password", exact: true }).click();
+    await expect(vault.getByText(original, { exact: true })).toBeVisible();
+
+    await page.getByLabel("Password", { exact: true }).fill(changed);
+    await signIn.click();
+    await expect.poll(accessibleNames).toContain("Update login");
+    await bar.press("Enter");
+    await expect.poll(accessibleNames).toContain("Login updated.");
+    const latest = await openExtensionPage(context, extensionId);
+    await latest.page.getByText("Saved fixture login", { exact: true }).first().click();
+    await latest.page.getByRole("button", { name: "Show Password", exact: true }).click();
+    await expect(latest.page.getByText(changed, { exact: true })).toBeVisible();
+    await latest.page.getByRole("button", { name: "Show History password 1" }).click();
+    await expect(latest.page.getByText(original, { exact: true })).toBeVisible();
+
+    await latest.page.getByRole("link", { name: "Settings", exact: true }).click();
+    const download = latest.page.waitForEvent("download");
+    await latest.page.getByRole("button", { name: "Download encrypted backup" }).click();
+    const path = await (await download).path();
+    const backup = await readFile(path, "utf8");
+    for (const value of [username, original, changed, "unrelated-form-password"])
+      expect(backup).not.toContain(value);
+    const rows = JSON.parse(backup).secrets as { ciphertext: string; nonce: string }[];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(Buffer.from(row.ciphertext, "base64").length).toBeGreaterThan(16);
+      expect(Buffer.from(row.nonce, "base64").length).toBe(12);
+    }
+
+    await page.goto(`${fixtures.origin}/login`);
+    await page.getByLabel("Username", { exact: true }).fill("navigation-fixture-user");
+    await page.getByLabel("Password", { exact: true }).fill(original);
+    await Promise.all([page.waitForNavigation(), signIn.click()]);
+    await expect(bar).not.toBeAttached();
+    expect(await page.content()).not.toContain("Unrelated vault item");
   } finally {
     await context.close();
     await fixtures.stop();

@@ -73,7 +73,32 @@ const field = v.strictObject({
 const fields = v.strictObject({ username: v.nullable(field), password: field });
 const summary = v.strictObject({ id: uuid(), name: v.string(), username: v.nullable(v.string()) });
 
+export const SaveOfferLifetimeMs = 30_000;
+const saveText = (max: number) => v.pipe(v.string(), v.minLength(1), v.maxLength(max));
+const submittedFields = v.pipe(
+  v.strictObject({ username: field, password: field }),
+  v.check(({ username, password }) => username.type !== "password" && password.type === "password")
+);
+const saveOffer = v.variant("kind", [
+  v.strictObject({ kind: v.literal("new"), token: uuid(), folders: v.array(folder) }),
+  v.strictObject({ kind: v.literal("update"), token: uuid() }),
+]);
+
 const requestSchemas = [
+  v.strictObject({
+    type: v.literal("autofill:saveOffer"),
+    pageUrl,
+    fields: submittedFields,
+    username: saveText(1024),
+    password: saveText(4096),
+  }),
+  v.strictObject({
+    type: v.literal("autofill:saveConfirm"),
+    pageUrl,
+    token: uuid(),
+    choice: v.nullable(v.strictObject({ name: saveText(256), folderId: v.nullable(uuid()) })),
+  }),
+  v.strictObject({ type: v.literal("autofill:saveDiscard"), pageUrl, token: uuid() }),
   v.strictObject({ type: v.literal("autofill:matches"), pageUrl, fields: v.nullable(fields) }),
   v.strictObject({ type: v.literal("autofill:fill"), pageUrl, fields, itemId: uuid() }),
   v.strictObject({ type: v.literal("session:status") }),
@@ -141,6 +166,9 @@ export const NoticeSchema = v.variant("type", [
 export type ExtensionNotice = v.InferOutput<typeof NoticeSchema>;
 
 const responseSchemas = [
+  v.strictObject({ type: v.literal("autofill:saveOffer"), offer: v.nullable(saveOffer) }),
+  v.strictObject({ type: v.literal("autofill:saveConfirm") }),
+  v.strictObject({ type: v.literal("autofill:saveDiscard") }),
   v.strictObject({
     type: v.literal("autofill:matches"),
     locked: v.boolean(),

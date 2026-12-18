@@ -13,6 +13,12 @@ declare namespace chrome {
       url?: string;
     }): Promise<NonNullable<runtime.MessageSender["tab"]>[]>;
     function get(tabId: number): Promise<NonNullable<runtime.MessageSender["tab"]>>;
+    const onUpdated: {
+      addListener(
+        listener: (tabId: number, change: { status?: string; url?: string }) => void
+      ): void;
+    };
+    const onRemoved: { addListener(listener: (tabId: number) => void): void };
   }
   namespace runtime {
     /** The extension identifier, which every sender check compares against. */
@@ -30,6 +36,8 @@ declare namespace chrome {
       /** The tab of a content script sender. */
       tab?: { id?: number; url?: string; pendingUrl?: string };
       frameId?: number;
+      documentId?: string;
+      documentLifecycle?: string;
       origin?: string;
     }
 

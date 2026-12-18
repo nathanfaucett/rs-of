@@ -13,14 +13,25 @@ void Promise.all([
   }),
   chrome.runtime.sendMessage({ type: "autofill:fill", pageUrl: location.href, itemId, fields }),
   chrome.runtime.sendMessage({ type: "autofill:matches", pageUrl: location.href, fields }),
+  chrome.runtime.sendMessage({
+    type: "autofill:saveOffer",
+    pageUrl: `https://example.invalid${location.pathname}`,
+    fields: {
+      ...fields,
+      username: { type: "text", id: "user", name: "user", autocomplete: "username" },
+    },
+    username: "fixture-user",
+    password: "fixture-password",
+  }),
 ]).then((answers) => {
-  const [status, wrongUrl, unknownItem, matches] =
+  const [status, wrongUrl, unknownItem, matches, wrongOrigin] =
     /** @type {{ok?: boolean, type?: string, locked?: boolean, items?: unknown[]}[]} */ (answers);
   document.documentElement.setAttribute(
     "data-content-probe",
     JSON.stringify({
       statusRefused: status?.ok === false,
       wrongUrlRefused: wrongUrl?.ok === false,
+      wrongOriginRefused: wrongOrigin?.ok === false,
       unknownItemRefused: unknownItem?.ok === false,
       valid:
         matches?.type === "autofill:matches" &&

@@ -1,5 +1,5 @@
 Status: ready-for-agent
-Work status: open
+Work status: resolved
 
 # 02 — Autofill match engine
 
@@ -44,7 +44,5 @@ expression, and never.
 
 ## Current evidence or qualification limits
 
-- The item schema already carries URI rules with match types. The rules exist only as data;
-  the matching code is new.
-- Tests stay in the unit seam. No real site is tested, so this says nothing about
-  real-world site forms.
+- The unit suite covers URI rules and ranking. Unpacked Chromium acceptance covers a matching
+  menu and a non-matching menu on loopback pages. No real-world site is qualified.
