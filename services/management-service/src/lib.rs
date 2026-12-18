@@ -11,6 +11,8 @@ pub use ofdb_sql as db_sql;
 #[cfg(feature = "ofdb")]
 mod local_permissions;
 #[cfg(feature = "ofdb")]
+mod management_history;
+#[cfg(feature = "ofdb")]
 pub mod ofdb;
 pub mod permission_repo;
 pub mod role_repo;
@@ -18,6 +20,8 @@ pub mod service;
 
 #[cfg(feature = "ofdb")]
 pub use local_permissions::LocalPermissions;
+#[cfg(feature = "ofdb")]
+pub use management_history::ManagementHistory;
 pub use of_model::management_error::{ManagementError, ManagementResult};
 #[cfg(feature = "ofdb")]
 pub use ofdb::provision_initial_administrator;
