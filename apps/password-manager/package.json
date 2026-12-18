@@ -60,6 +60,8 @@
     "@ofsdk/ui": "workspace:*",
     "qr-scanner": "^1.4.2",
     "qrcode": "^1.5.4",
+    "re2js": "^2.11.0",
+    "tldts": "^7.4.19",
     "valibot": "^1.4.2"
   }
 }
