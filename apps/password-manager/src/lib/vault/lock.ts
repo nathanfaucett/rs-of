@@ -93,6 +93,7 @@ export function createInactivityLock(onlock: () => void, timeProvider: () => num
       schedule();
     },
     check,
+    deadline: () => deadline,
     activity() {
       if (deadline === null || check()) return;
       deadline = timeProvider() + duration;

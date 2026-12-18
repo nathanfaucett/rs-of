@@ -560,3 +560,210 @@ test("a trusted same-document submit saves only on confirmation and keeps update
     await fixtures.stop();
   }
 });
+
+test("popup search fills the active matching tab but refuses the wrong URL", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  const fixtures = await startFixtureServer();
+  const { context, popup } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await createVaultInPopup(popup, "Quick fill vault");
+    await popup.getByRole("link", { name: "New login" }).click();
+    await popup.getByLabel("Name", { exact: true }).fill("Quick fixture account");
+    await popup.getByLabel("Username", { exact: true }).fill("quick-user");
+    await popup.getByLabel("Password", { exact: true }).fill("quick-password");
+    await popup.getByLabel("Confirm password", { exact: true }).fill("quick-password");
+    await popup.getByRole("button", { name: "Add website" }).click();
+    await popup.getByLabel("Website 1", { exact: true }).fill(`${fixtures.origin}/login`);
+    await popup.getByLabel("Match rule 1").selectOption("exact");
+    await popup.getByRole("button", { name: "Create item" }).click();
+    await popup.getByRole("searchbox", { name: "Search items" }).fill("QUICK-USER");
+    const fill = popup.getByRole("button", { name: "Fill: Quick fixture account" });
+    const { page } = await openFixturePage(context, fixtures.origin, "/csp-login");
+    await page.bringToFront();
+    // Playwright's extension page stands in for the popup; the fixture tab stays active.
+    await fill.click();
+    await expect(popup.getByText("Login not filled.", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
+    await page.goto(`${fixtures.origin}/login`);
+    await expect(page.locator("of-password-manager-fill")).toBeVisible();
+    await fill.click();
+    await expect(page.getByLabel("Username", { exact: true })).toHaveValue("quick-user");
+    await expect(page.getByLabel("Password", { exact: true })).toHaveValue("quick-password");
+
+    // Site code can navigate while the extension dispatches the username input event.
+    await page.getByLabel("Password", { exact: true }).clear();
+    await page.getByLabel("Username", { exact: true }).evaluate((field) => {
+      field.addEventListener(
+        "input",
+        () => {
+          history.pushState(null, "", "/different");
+          history.replaceState(null, "", "/login");
+        },
+        { once: true }
+      );
+    });
+    await fill.click();
+    await expect(popup.getByText("Login not filled.", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
+  } finally {
+    await context.close();
+    await fixtures.stop();
+  }
+});
+
+test("the worker locks at the inactivity deadline and the fill menu asks to unlock", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(100_000);
+  const fixtures = await startFixtureServer();
+  const { context, popup } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await createVaultInPopup(popup, "Timed vault");
+    const { page } = await openFixturePage(context, fixtures.origin, "/login");
+    await expect(page.locator("of-password-manager-fill")).toBeVisible();
+    const cdp = await context.newCDPSession(page);
+    const version = await cdp.send("Browser.getVersion");
+    console.log(`Extension lock acceptance: ${version.product}`);
+    await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup.getByLabel("Lock after inactivity").selectOption("1");
+    await popup.getByRole("button", { name: "Save lock settings" }).click();
+    await expect(popup.getByText("Lock settings saved.")).toBeVisible();
+    // Passive status requests prevent idle eviction in this test only; they must not extend the deadline.
+    const status = () =>
+      popup.evaluate(async () => {
+        const result = await chrome.runtime.sendMessage({ type: "session:status" });
+        return (result as { unlocked: object | null }).unlocked !== null;
+      });
+    expect(await status()).toBe(true);
+    const started = Date.now();
+    await expect.poll(status, { intervals: [10_000], timeout: 72_000 }).toBe(false);
+    console.log(`Timed lock observed after ${Date.now() - started} ms (10 s polling)`);
+    await expect(popup.getByRole("button", { name: "Timed vault", exact: true })).toBeVisible();
+    await page.bringToFront();
+    await page.locator("of-password-manager-fill").press("Enter");
+    await expect
+      .poll(async () =>
+        (await cdp.send("Accessibility.getFullAXTree")).nodes.map((node) => node.name?.value)
+      )
+      .toContain("Unlock your vault in the extension popup.");
+  } finally {
+    await context.close();
+    await fixtures.stop();
+  }
+});
+
+test("worker termination ends a browser-session unlock without a wake alarm", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(75_000);
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await createVaultInPopup(popup, "Eviction vault");
+    await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup.getByLabel("Lock after inactivity").selectOption("0");
+    await popup.getByRole("button", { name: "Save lock settings" }).click();
+    await expect(popup.getByText("Lock settings saved.")).toBeVisible();
+    const worker = await backgroundWorker(context, extensionId);
+    expect(await worker.evaluate(() => chrome.alarms.getAll())).toEqual([]);
+    const workers = await context.newPage();
+    await workers.goto("chrome://serviceworker-internals/");
+    await expect(
+      workers.getByText(`chrome-extension://${extensionId}/background.js`, { exact: true })
+    ).toBeVisible();
+    await workers.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(workers.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+    await popup.goto(extensionUrl(extensionId));
+    await expect(popup.getByRole("button", { name: "Eviction vault", exact: true })).toBeVisible();
+    await unlockVaultInPopup(popup, "Eviction vault");
+  } finally {
+    await context.close();
+  }
+});
+
+test("generator actions fill the selected field at the chosen length", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  // Headless Chromium does not expose the native menu. Capture only the browser
+  // event delivery; the installed worker, tab messaging and page writes are real.
+  const { extensionPath, extensionId } = await prepareModifiedExtension(
+    testInfo,
+    {
+      backgroundWorkerFile: "event-worker.js",
+      backgroundWorkerModule: true,
+    },
+    {
+      "event-worker.js": `import './capture-events.js'; import './background.js';`,
+      "capture-events.js": `
+      for (const [name, event] of Object.entries({ menu: chrome.contextMenus.onClicked, command: chrome.commands.onCommand })) {
+        const add = event.addListener.bind(event);
+        event.addListener = listener => { add(listener); globalThis[name] = listener; };
+      }
+      chrome.contextMenus.create = new Proxy(chrome.contextMenus.create, {
+        apply(fn, receiver, args) { globalThis.menuEntry = args[0]; return Reflect.apply(fn, receiver, args); }
+      });`,
+    }
+  );
+  const fixtures = await startFixtureServer();
+  const { context, popup } = await launchExtension(testInfo.outputPath("profile"), {
+    extensionPath,
+  });
+  try {
+    await createVaultInPopup(popup, "Generator vault");
+    await popup.getByRole("link", { name: "Generate", exact: true }).click();
+    await popup.getByLabel("Length", { exact: true }).fill("27");
+    await popup.getByRole("button", { name: "Use this length for browser fill" }).click();
+    await expect(popup.getByText("Browser fill length saved.")).toBeVisible();
+    await popup.getByRole("complementary").getByRole("button", { name: "Lock vault" }).click();
+    await expect(popup.getByRole("button", { name: "Generator vault", exact: true })).toBeVisible();
+    const { page } = await openFixturePage(context, fixtures.origin, "/login");
+    await expect(page.locator("of-password-manager-fill")).toBeVisible();
+    const password = page.getByLabel("Password", { exact: true });
+    const username = page.getByLabel("Username", { exact: true });
+    await password.click();
+    await password.click({ button: "right" });
+    await page.keyboard.press("Escape");
+    // The context action must use the right-click target, not the focused input.
+    await username.focus();
+    const worker = await backgroundWorker(context, extensionId);
+    await worker.evaluate(async (url) => {
+      const tab = (await chrome.tabs.query({})).find((entry) => entry.url === url);
+      const probe = globalThis as unknown as {
+        menuEntry: { id: string; title: string };
+        menu: (info: object, tab: object) => void;
+        command: (command: string, tab: object) => void;
+      };
+      if (!tab || probe.menuEntry.title !== "Generate password")
+        throw new Error("Menu not registered.");
+      probe.menu({ menuItemId: probe.menuEntry.id, pageUrl: url, frameId: 0, editable: true }, tab);
+    }, page.url());
+    await expect(password).toHaveValue(/^.{27}$/);
+    await expect(username).toHaveValue("");
+    await password.focus();
+    await password.fill("");
+    const command = (id: string) =>
+      worker.evaluate(
+        async ({ url, id }) => {
+          const tab = (await chrome.tabs.query({})).find((entry) => entry.url === url);
+          const { command } = globalThis as unknown as {
+            command: (id: string, tab: object) => void;
+          };
+          if (!tab) throw new Error("Fixture tab not found.");
+          command(id, tab);
+        },
+        { url: page.url(), id }
+      );
+    await command("generate-password");
+    await expect(password).toHaveValue(/^.{27}$/);
+    await command("fill-menu");
+    const cdp = await context.newCDPSession(page);
+    await expect
+      .poll(async () =>
+        (await cdp.send("Accessibility.getFullAXTree")).nodes.map((node) => node.name?.value)
+      )
+      .toContain("Unlock your vault in the extension popup.");
+  } finally {
+    await context.close();
+    await fixtures.stop();
+  }
+});

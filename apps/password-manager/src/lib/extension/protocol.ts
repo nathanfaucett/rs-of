@@ -100,7 +100,15 @@ const requestSchemas = [
   }),
   v.strictObject({ type: v.literal("autofill:saveDiscard"), pageUrl, token: uuid() }),
   v.strictObject({ type: v.literal("autofill:matches"), pageUrl, fields: v.nullable(fields) }),
-  v.strictObject({ type: v.literal("autofill:fill"), pageUrl, fields, itemId: uuid() }),
+  v.strictObject({
+    type: v.literal("autofill:fill"),
+    pageUrl,
+    fields,
+    itemId: uuid(),
+    quick: v.optional(v.literal(true)),
+  }),
+  v.strictObject({ type: v.literal("popup:fill"), itemId: uuid() }),
+  v.strictObject({ type: v.literal("session:activity") }),
   v.strictObject({ type: v.literal("session:status") }),
   v.strictObject({
     type: v.literal("vault:create"),
@@ -165,7 +173,20 @@ export const NoticeSchema = v.variant("type", [
 ]);
 export type ExtensionNotice = v.InferOutput<typeof NoticeSchema>;
 
+export const PageActionSchema = v.variant("type", [
+  v.strictObject({ type: v.literal("page:fill"), pageUrl, itemId: uuid() }),
+  v.strictObject({ type: v.literal("page:menu"), pageUrl }),
+  v.strictObject({
+    type: v.literal("page:generate"),
+    pageUrl,
+    target: v.picklist(["focused", "context"]),
+  }),
+]);
+export type PageAction = v.InferOutput<typeof PageActionSchema>;
+
 const responseSchemas = [
+  v.strictObject({ type: v.literal("popup:fill") }),
+  v.strictObject({ type: v.literal("session:activity"), unlocked: v.boolean() }),
   v.strictObject({ type: v.literal("autofill:saveOffer"), offer: v.nullable(saveOffer) }),
   v.strictObject({ type: v.literal("autofill:saveConfirm") }),
   v.strictObject({ type: v.literal("autofill:saveDiscard") }),

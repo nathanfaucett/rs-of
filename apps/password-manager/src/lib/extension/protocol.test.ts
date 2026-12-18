@@ -53,6 +53,8 @@ const validRequests: Array<{ name: string; message: unknown }> = [
   { name: "save offer", message: submit },
   { name: "save confirmation", message: confirm },
   { name: "session status", message: { type: "session:status" } },
+  { name: "session activity", message: { type: "session:activity" } },
+  { name: "popup fill", message: { type: "popup:fill", itemId: secretId } },
   {
     name: "vault create",
     message: { type: "vault:create", password: "master password", name: "Local vault" },
@@ -111,6 +113,10 @@ const validRequests: Array<{ name: string; message: unknown }> = [
 ];
 
 const refusedRequests: Array<{ name: string; message: unknown }> = [
+  {
+    name: "popup fill with a caller-supplied URL",
+    message: { type: "popup:fill", itemId: secretId, pageUrl: submit.pageUrl },
+  },
   {
     name: "save offer without user field",
     message: { ...submit, fields: { ...submit.fields, username: null } },
@@ -207,6 +213,8 @@ describe("sender identity", () => {
 
 describe("response messages", () => {
   const validResponses: Array<{ name: string; message: unknown }> = [
+    { name: "session activity", message: { type: "session:activity", unlocked: false } },
+    { name: "popup fill", message: { type: "popup:fill" } },
     {
       name: "session status",
       message: {

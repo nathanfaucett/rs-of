@@ -21,6 +21,7 @@ export const defaultCharacterSets: readonly CharacterSet[] = [
 export const minimumPasswordLength = 8;
 export const maximumPasswordLength = 128;
 export const defaultPasswordLength = 20;
+export const GeneratorLengthKey = "generatorLength";
 
 const moduloLimit = 2 ** 32;
 

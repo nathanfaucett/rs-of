@@ -4,6 +4,7 @@ import { Alert, Button, FormField, Select } from "@ofsdk/ui";
 
 import { onDestroy } from "svelte";
 import { parse } from "valibot";
+import { isExtension } from "$lib/shared/runtime";
 import { LOCK_TIMEOUT_OPTIONS, type LockSettings, LockSettingsSchema } from "./lock";
 
 let { settings, onsave }: {
@@ -44,7 +45,9 @@ async function save() {
 <div class="flex flex-col gap-4">
     <FormField
         label="Lock after inactivity"
-        description="Saving applies the timeout now and stores it in this encrypted vault. Reload requires your master password.">
+        description={isExtension
+            ? "Saving applies the timeout now. Chromium can stop the worker and lock the vault sooner."
+            : "Saving applies the timeout now and stores it in this encrypted vault. Reload requires your master password."}>
         {#snippet children({ id, "aria-describedby": describedby, "aria-invalid": invalid })}
             <Select
                 {id}
@@ -54,7 +57,7 @@ async function save() {
                 onchange={(event) => selected = Number(event.currentTarget.value)}
                 disabled={busy}>
                 {#each LOCK_TIMEOUT_OPTIONS as opt (opt.value)}
-                    <option value={opt.value}>{opt.label}</option>
+                    <option value={opt.value}>{isExtension && opt.value === 0 ? "Browser session (lock when the worker stops)" : opt.label}</option>
                 {/each}
             </Select>
         {/snippet}

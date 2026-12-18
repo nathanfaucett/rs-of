@@ -1,6 +1,7 @@
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { type VaultSessionStatus, vaultTransport } from "$lib/extension/transport";
+import { isExtension } from "$lib/shared/runtime";
 import { createInactivityLock, DEFAULT_LOCK_SETTINGS, type LockSettings } from "$lib/vault/lock";
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { VaultIdentity } from "$lib/vault/vault";
@@ -59,7 +60,7 @@ function activate(status: VaultSessionStatus) {
     if (session === owner && vaultState.status === "unlocked") void lockVault();
   });
   vaultState = { status: "unlocked", vault, lockSettings: settings, inactivity };
-  inactivity.start(settings);
+  if (!isExtension) inactivity.start(settings);
 }
 
 async function createVault(password: string, name: string) {
@@ -89,7 +90,7 @@ async function saveLockSettings(settings: LockSettings): Promise<boolean> {
   }
   if (!confirmed || vaultState !== current || current.inactivity.check()) return false;
 
-  current.inactivity.start(confirmed);
+  if (!isExtension) current.inactivity.start(confirmed);
   current.lockSettings = confirmed;
   return true;
 }
@@ -150,6 +151,13 @@ async function refreshVaultSelector() {
 
 /** Clears the snapshot cache and refreshes the selector after a commit. */
 function refreshAfterCommit() {
+  if (isExtension && vaultState.status === "unlocked" && !transport.status().unlocked) {
+    ++session;
+    retireVault();
+    vaultState = { status: "select-vault", vaults: transport.status().vaults };
+    void goto(resolve("/"));
+    return;
+  }
   if (vaultState.status === "unlocked") vaultState.vault.invalidateItemsCache();
   for (const listener of commitListeners) listener();
   void refreshVaultSelector().catch((cause: unknown) => {
@@ -220,6 +228,7 @@ export const vaultStateModule = {
   },
   init,
   watchSessionCommits,
+  checkSession: (activity = false) => transport.checkSession?.(activity),
   refreshVaults: () => transport.refreshVaults(),
   prepareRestore: (password: string, backup: string) => transport.prepareRestore(password, backup),
   confirmRestore: () => transport.confirmRestore(),

@@ -16,7 +16,17 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["storage", "unlimitedStorage", "tabs"],
+  "permissions": ["storage", "unlimitedStorage", "tabs", "alarms", "contextMenus", "webNavigation"],
+  "commands": {
+    "fill-menu": {
+      "suggested_key": { "default": "Alt+Shift+L" },
+      "description": "Open the Password Manager fill menu"
+    },
+    "generate-password": {
+      "suggested_key": { "default": "Alt+Shift+G" },
+      "description": "Generate a password in the focused field"
+    }
+  },
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],

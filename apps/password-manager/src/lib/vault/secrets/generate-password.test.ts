@@ -44,6 +44,10 @@ describe("generatePassword", () => {
     expect(password).toMatch(/[^a-zA-Z0-9]/);
   });
 
+  it.each([8, 20, 128])("generates exactly %i characters", (length) => {
+    expect(generatePassword(length)).toHaveLength(length);
+  });
+
   it("rejects a length that is not a whole number in range", () => {
     expect(() => generatePassword(minimumPasswordLength - 1)).toThrow(/length/);
     expect(() => generatePassword(maximumPasswordLength + 1)).toThrow(/length/);

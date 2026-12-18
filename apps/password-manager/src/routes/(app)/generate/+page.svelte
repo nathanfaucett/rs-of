@@ -2,10 +2,13 @@
 	import { KeyRound, RefreshCw } from "@lucide/svelte";
 	import { Button, Card, Checkbox, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 	import { onDestroy } from "svelte";
+	import { isExtension } from "$lib/shared/runtime";
 	import PasswordInput from "$lib/vault/secrets/components/PasswordInput.svelte";
 	import {
 		type CharacterSet,
 		defaultCharacterSets,
+		defaultPasswordLength,
+		GeneratorLengthKey,
 		generatePassword,
 		maximumPasswordLength,
 		minimumPasswordLength,
@@ -19,15 +22,26 @@
 		{ value: "symbols", label: "Symbols (!@#$…)" },
 	];
 
-	let length = $state(20);
+	let length = $state(defaultPasswordLength);
 	let sets = $state<CharacterSet[]>([...defaultCharacterSets]);
 	let password = $state("");
 	let failure = $state("");
+	let browserFillNotice = $state("");
+
+	async function saveBrowserFillLength() {
+		try {
+			await chrome.storage.local.set({ [GeneratorLengthKey]: length });
+			browserFillNotice = "Browser fill length saved.";
+		} catch {
+			browserFillNotice = "Could not save the browser fill length.";
+		}
+	}
 
 	/** Keeps the length inside its range, so a blank field never blocks a draw. */
 	function editLength(value: string) {
 		const parsed = Number.parseInt(value, 10);
 		if (Number.isNaN(parsed)) return;
+		browserFillNotice = "";
 		length = Math.min(maximumPasswordLength, Math.max(minimumPasswordLength, parsed));
 	}
 
@@ -94,6 +108,10 @@
 						/>
 					{/snippet}
 				</FormField>
+				{#if isExtension}
+					<Button variant="secondary" size="md" type="button" onclick={saveBrowserFillLength}>Use this length for browser fill</Button>
+					<p role="status">{browserFillNotice}</p>
+				{/if}
 				<fieldset class="grid gap-2">
 					<legend class="text-sm font-medium">Character sets</legend>
 					{#each setLabels as set (set.value)}

@@ -11,8 +11,15 @@ declare namespace chrome {
   namespace tabs {
     function query(queryInfo: {
       url?: string;
+      active?: boolean;
+      lastFocusedWindow?: boolean;
     }): Promise<NonNullable<runtime.MessageSender["tab"]>[]>;
     function get(tabId: number): Promise<NonNullable<runtime.MessageSender["tab"]>>;
+    function sendMessage(
+      tabId: number,
+      message: unknown,
+      options: { documentId: string }
+    ): Promise<unknown>;
     const onUpdated: {
       addListener(
         listener: (tabId: number, change: { status?: string; url?: string }) => void
@@ -20,7 +27,57 @@ declare namespace chrome {
     };
     const onRemoved: { addListener(listener: (tabId: number) => void): void };
   }
+  namespace webNavigation {
+    function getFrame(details: { tabId: number; frameId: number }): Promise<{
+      url: string;
+      documentId: string;
+      documentLifecycle: string;
+    } | null>;
+  }
+  namespace alarms {
+    function create(
+      name: string,
+      info: { when: number; persistAcrossSessions: boolean }
+    ): Promise<void>;
+    function clear(name: string): Promise<boolean>;
+    function getAll(): Promise<{ name: string; scheduledTime: number; periodInMinutes?: number }[]>;
+    const onAlarm: { addListener(listener: (alarm: { name: string }) => void): void };
+  }
+  namespace commands {
+    const onCommand: {
+      addListener(listener: (command: string, tab?: runtime.MessageSender["tab"]) => void): void;
+    };
+  }
+  namespace contextMenus {
+    function create(options: {
+      id: string;
+      title: string;
+      contexts: ["editable"];
+      documentUrlPatterns: string[];
+    }): void;
+    const onClicked: {
+      addListener(
+        listener: (
+          info: {
+            menuItemId: string | number;
+            frameId?: number;
+            pageUrl?: string;
+            editable: boolean;
+          },
+          tab?: runtime.MessageSender["tab"]
+        ) => void
+      ): void;
+    };
+  }
+  namespace storage {
+    namespace local {
+      function get(key: string): Promise<Record<string, unknown>>;
+      function set(values: Record<string, unknown>): Promise<void>;
+    }
+  }
   namespace runtime {
+    const onInstalled: { addListener(listener: () => void): void };
+    const onSuspend: { addListener(listener: () => void): void };
     /** The extension identifier, which every sender check compares against. */
     const id: string;
 

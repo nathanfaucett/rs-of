@@ -1,8 +1,21 @@
+import { safeParse } from "valibot";
 import { sendRequest } from "$lib/extension/client";
-import { SaveOfferLifetimeMs } from "$lib/extension/protocol";
+import {
+  isExtensionPageSender,
+  PageActionSchema,
+  SaveOfferLifetimeMs,
+} from "$lib/extension/protocol";
+import {
+  defaultPasswordLength,
+  GeneratorLengthKey,
+  generatePassword,
+} from "$lib/vault/secrets/generate-password";
 import { detectLoginForms, type LoginForm } from "./login-form";
 
-const menus = new Map<HTMLFormElement, { fields: LoginForm; host: HTMLElement }>();
+const menus = new Map<
+  HTMLFormElement,
+  { fields: LoginForm; host: HTMLElement; open: () => void }
+>();
 const sheet = new CSSStyleSheet();
 sheet.replaceSync(`
   :host { all: initial; display: block; }
@@ -211,7 +224,7 @@ function offerSave(event: SubmitEvent): void {
     .catch(close);
 }
 
-function mount(fields: LoginForm): HTMLElement {
+function mount(fields: LoginForm) {
   const host = document.createElement("of-password-manager-fill");
   const root = host.attachShadow({ mode: "closed", delegatesFocus: true });
   root.adoptedStyleSheets = [sheet];
@@ -224,6 +237,12 @@ function mount(fields: LoginForm): HTMLElement {
     if (!options.hidden) void showMatches();
     else options.replaceChildren();
   });
+  function open() {
+    options.hidden = false;
+    toggle.setAttribute("aria-expanded", "true");
+    toggle.focus();
+    void showMatches();
+  }
   toggle.setAttribute("aria-expanded", "false");
   box.append(toggle, options);
   root.append(box);
@@ -258,18 +277,7 @@ function mount(fields: LoginForm): HTMLElement {
     if (!current(fields, pageUrl)) return;
     options.textContent = "Filling login…";
     try {
-      const { credentials } = await sendRequest({
-        type: "autofill:fill",
-        pageUrl,
-        itemId,
-        fields: descriptors(fields),
-      });
-      if (!current(fields, pageUrl)) return;
-      // Check again after username events: site code can replace or retype the password field.
-      if (fields.username && credentials.username !== null)
-        setValue(fields.username, credentials.username);
-      if (!current(fields, pageUrl)) return;
-      setValue(fields.password, credentials.password);
+      if (!(await fillLogin(fields, itemId, pageUrl))) return;
     } catch {
       options.textContent = "Login not filled. Reopen the menu to try again.";
       return;
@@ -288,7 +296,7 @@ function mount(fields: LoginForm): HTMLElement {
   }
 
   fields.form.after(host);
-  return host;
+  return { fields, host, open };
 }
 
 function refresh() {
@@ -301,8 +309,91 @@ function refresh() {
     }
   }
   for (const fields of detected.values()) {
-    if (!menus.has(fields.form)) menus.set(fields.form, { fields, host: mount(fields) });
+    if (!menus.has(fields.form)) menus.set(fields.form, mount(fields));
   }
+}
+
+let navigationRevision = 0;
+
+async function fillLogin(fields: LoginForm, itemId: string, pageUrl: string, quick?: true) {
+  if (!current(fields, pageUrl) || document.visibilityState !== "visible") return false;
+  const revision = navigationRevision;
+  const { credentials } = await sendRequest({
+    type: "autofill:fill",
+    pageUrl,
+    itemId,
+    fields: descriptors(fields),
+    ...(quick && { quick }),
+  });
+  if (
+    revision !== navigationRevision ||
+    !current(fields, pageUrl) ||
+    document.visibilityState !== "visible"
+  )
+    return false;
+  // Site code can replace or retype fields during the username event.
+  if (fields.username && credentials.username !== null)
+    setValue(fields.username, credentials.username);
+  if (
+    revision !== navigationRevision ||
+    !current(fields, pageUrl) ||
+    document.visibilityState !== "visible"
+  )
+    return false;
+  setValue(fields.password, credentials.password);
+  return true;
+}
+
+let contextField: HTMLInputElement | null = null;
+function generatorField(target: unknown): HTMLInputElement | null {
+  return target instanceof HTMLInputElement &&
+    ["text", "password", "search"].includes(target.type) &&
+    target.isConnected &&
+    !target.matches(":disabled") &&
+    !target.readOnly &&
+    !target.closest("[inert]") &&
+    target.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+    ? target
+    : null;
+}
+
+async function generateInto(target: "focused" | "context", pageUrl: string) {
+  const field = generatorField(target === "context" ? contextField : document.activeElement);
+  if (!field) return false;
+  const { [GeneratorLengthKey]: length } = await chrome.storage.local.get(GeneratorLengthKey);
+  if (
+    location.href !== pageUrl ||
+    document.visibilityState !== "visible" ||
+    !generatorField(field) ||
+    field !== (target === "context" ? contextField : document.activeElement)
+  )
+    return false;
+  if (target === "context") contextField = null;
+  const password = generatePassword(typeof length === "number" ? length : defaultPasswordLength);
+  if (field.maxLength >= 0 && password.length > field.maxLength) return false;
+  setValue(field, password);
+  return true;
+}
+
+async function pageAction(message: unknown) {
+  const parsed = safeParse(PageActionSchema, message);
+  if (
+    !parsed.success ||
+    parsed.output.pageUrl !== location.href ||
+    document.visibilityState !== "visible"
+  )
+    return false;
+  const action = parsed.output;
+  if (action.type === "page:generate") return generateInto(action.target, action.pageUrl);
+  const forms = detectLoginForms(document);
+  const fields =
+    forms.find(({ form }) => form.contains(document.activeElement)) ??
+    (forms.length === 1 ? forms[0] : undefined);
+  if (!fields) return false;
+  if (action.type === "page:fill") return fillLogin(fields, action.itemId, action.pageUrl, true);
+  refresh();
+  menus.get(fields.form)?.open();
+  return true;
 }
 
 function refreshBadge(event?: Event) {
@@ -337,12 +428,33 @@ if (window === window.top) {
   window.addEventListener("click", noteSubmitIntent, true);
   window.addEventListener("keydown", noteSubmitIntent, true);
   window.addEventListener("submit", offerSave, true);
-  window.addEventListener("pagehide", () => closeSave());
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id !== chrome.runtime.id || !isExtensionPageSender(sender, chrome.runtime.id))
+      return;
+    void pageAction(message).then(respond, () => respond(false));
+    return true;
+  });
+  window.addEventListener(
+    "contextmenu",
+    (event) => {
+      if (event.isTrusted) contextField = generatorField(event.target);
+    },
+    true
+  );
+  window.addEventListener("pagehide", () => {
+    navigationRevision++;
+    contextField = null;
+    closeSave();
+  });
   // Chrome's Navigation API also reports same-document pushState and replaceState.
   (window as Window & { navigation?: EventTarget }).navigation?.addEventListener(
     "navigate",
     (event) => {
-      if (event.isTrusted) closeSave();
+      if (event.isTrusted) {
+        navigationRevision++;
+        contextField = null;
+        closeSave();
+      }
     }
   );
   window.addEventListener("focus", refreshBadge);

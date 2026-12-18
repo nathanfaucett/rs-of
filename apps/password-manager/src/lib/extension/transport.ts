@@ -12,6 +12,7 @@ import { listenToWorker, sendRequest, workerVaultHandle } from "./client";
  */
 export interface VaultTransport {
   start(): Promise<void>;
+  checkSession?(activity?: boolean): Promise<void>;
   /** The last status the session reported. The web session keeps its own; the worker answers. */
   status(): VaultSessionStatus;
   refreshVaults(): Promise<VaultIdentity[]>;
@@ -81,9 +82,11 @@ export function workerVaultTransport(): VaultTransport {
   let status: VaultSessionStatus = { vaults: [], unlocked: null, lockSettings: null };
   let handle: VaultHandleLike | null = null;
   const listeners = new Set<() => void>();
+  let revision = 0;
   let stopWorkerNotices: (() => void) | undefined;
 
   async function adopt(next: VaultSessionStatus): Promise<VaultSessionStatus> {
+    revision++;
     status = next;
     handle = next.unlocked ? workerVaultHandle(next.unlocked) : null;
     for (const listener of listeners) listener();
@@ -92,7 +95,9 @@ export function workerVaultTransport(): VaultTransport {
 
   /** Reads the session again and reports a change only when the state moved. */
   async function resync(): Promise<VaultSessionStatus> {
+    const request = ++revision;
     const next = await sendRequest({ type: "session:status" });
+    if (request !== revision) return status;
     if (next.unlocked?.id !== status.unlocked?.id) return adopt(next);
     status = next;
     for (const listener of listeners) listener();
@@ -103,6 +108,11 @@ export function workerVaultTransport(): VaultTransport {
     async start() {
       status = await sendRequest({ type: "session:status" });
       handle = status.unlocked ? workerVaultHandle(status.unlocked) : null;
+    },
+    async checkSession(activity) {
+      if (!handle) return;
+      if (activity && (await sendRequest({ type: "session:activity" })).unlocked) return;
+      await resync();
     },
     status: () => status,
     async refreshVaults() {
@@ -131,7 +141,7 @@ export function workerVaultTransport(): VaultTransport {
     handle: () => handle,
     onCommit(listener) {
       listeners.add(listener);
-      stopWorkerNotices ??= listenToWorker(() => void resync());
+      stopWorkerNotices ??= listenToWorker(() => void resync().catch(() => {}));
       return () => {
         listeners.delete(listener);
         if (listeners.size === 0 && stopWorkerNotices) {

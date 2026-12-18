@@ -134,6 +134,21 @@ describe("createInactivityLock", () => {
     lock.stop();
   });
 
+  it("reports the extended deadline for a coarse worker wakeup", () => {
+    lock.start({ timeoutMinutes: 1 });
+    expect(lock.deadline()).toBe(currentTime + 60_000);
+    currentTime += 20_000;
+    lock.activity();
+    expect(lock.deadline()).toBe(currentTime + 60_000);
+    currentTime += 40_000;
+    expect(lock.check()).toBe(false);
+    currentTime += 20_000;
+    expect(lock.check()).toBe(true);
+    expect(lock.deadline()).toBeNull();
+    lock.start({ timeoutMinutes: 0 });
+    expect(lock.deadline()).toBeNull();
+  });
+
   describe("browser session mode (timeoutMinutes: 0)", () => {
     it("never triggers onLock", () => {
       lock.start({ timeoutMinutes: 0 });

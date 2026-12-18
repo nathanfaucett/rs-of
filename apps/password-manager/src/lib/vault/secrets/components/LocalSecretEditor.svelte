@@ -5,6 +5,8 @@ import { Alert, Button, buttonVariants, Card, Checkbox, Dialog, FormField, Input
 import { onDestroy, tick, untrack } from "svelte";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
+import { sendRequest } from "$lib/extension/client";
+import { isExtension } from "$lib/shared/runtime";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { type ItemSort, type ItemTypeFilter, searchItems } from "../search";
 import type { Secret } from "../secret";
@@ -66,6 +68,20 @@ async function cancelDelete() {
     deleteTrigger = null;
     await tick();
     trigger?.focus();
+}
+let fillNotice = $state("");
+let filling = $state(false);
+async function quickFill(itemId: string) {
+    filling = true;
+    fillNotice = "";
+    try {
+        await sendRequest({ type: "popup:fill", itemId });
+        fillNotice = "Login filled.";
+    } catch {
+        fillNotice = "Login not filled.";
+    } finally {
+        filling = false;
+    }
 }
 const searchId = `${uid}-search`;
 let detailTrigger: HTMLButtonElement | undefined;
@@ -203,6 +219,7 @@ function navigate(action: () => void) {
             {:else if workflow.notice}
                 <Alert tone="success">{workflow.notice}</Alert>
             {/if}
+            {#if isExtension}<p role="status">{fillNotice}</p>{/if}
             <FolderControls bind:this={folderControls} {workflow} {navigate} />
             {#if pendingDelete}
                 <Dialog title="Move to Trash?" open onclose={cancelDelete}>
@@ -239,6 +256,9 @@ function navigate(action: () => void) {
                                 {/each}
                             </div>
                             <div class="flex shrink-0 items-center gap-1 @max-[15rem]:justify-end">
+                                    {#if isExtension && value.kind === "login"}
+                                        <Button variant="secondary" size="sm" type="button" disabled={filling} aria-label={`Fill: ${value.name}`} onclick={() => quickFill(value.id)}>Fill</Button>
+                                    {/if}
                                     <Button variant="ghost" size="sm" class="p-1.5 text-muted-foreground hover:text-foreground hover:bg-accent rounded" type="button" disabled={!workflow.canEdit} aria-label={`Edit: ${value.name}`} onclick={() => navigate(() => goto(resolve(`/vault/edit/${value.id}`)))}>
                                         <Pencil class="w-4 h-4" />
                                     </Button>

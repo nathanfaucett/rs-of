@@ -59,9 +59,10 @@ export class VaultSession {
    * can create or restore a vault while this one answers a request.
    */
   async status(): Promise<VaultSessionStatus> {
+    const vaults = await this.refreshVaults();
     const unlocked = this.unlocked;
     return {
-      vaults: await this.refreshVaults(),
+      vaults,
       unlocked: unlocked ? unlocked.identity : null,
       lockSettings: unlocked ? unlocked.settings : null,
     };

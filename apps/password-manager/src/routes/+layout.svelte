@@ -8,6 +8,7 @@ import { resolve } from "$app/paths";
 import favicon from "$lib/assets/favicon.svg";
 import { application } from "$lib/auth/application.svelte";
 import OfflineStatus from "$lib/shared/offline/OfflineStatus.svelte";
+import { isExtension } from "$lib/shared/runtime";
 import { notifications } from "$lib/shared/state/notifications.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { LayoutProps } from "./$types";
@@ -15,11 +16,14 @@ import type { LayoutProps } from "./$types";
 let { children }: LayoutProps = $props();
 
 function checkInactivity() {
-    vaultStateModule.vaultData?.inactivity.check();
+    if (isExtension) void vaultStateModule.checkSession()?.catch(() => {});
+    else vaultStateModule.vaultData?.inactivity.check();
 }
 
-function recordActivity() {
-    vaultStateModule.vaultData?.inactivity.activity();
+function recordActivity(event: Event) {
+    if (isExtension) {
+        if (event.isTrusted) void vaultStateModule.checkSession(true)?.catch(() => {});
+    } else vaultStateModule.vaultData?.inactivity.activity();
 }
 
 onMount(() => {

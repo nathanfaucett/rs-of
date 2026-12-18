@@ -1,4 +1,4 @@
-import { DEFAULT_LOCK_SETTINGS } from "$lib/vault/lock";
+import { createInactivityLock, DEFAULT_LOCK_SETTINGS, type LockSettings } from "$lib/vault/lock";
 import { constructSecret, createSecretDraft } from "$lib/vault/secrets/secret-draft";
 import { VaultSession } from "$lib/vault/session";
 import type { ItemSnapshot, VaultHandleLike } from "$lib/vault/types";
@@ -12,6 +12,7 @@ import {
   isExtensionPageSender,
   isExtensionSender,
   MessageRefusedError,
+  type PageAction,
   SaveOfferLifetimeMs,
 } from "./protocol";
 
@@ -42,13 +43,129 @@ function discardSave(tabId: number): void {
   pendingSaves.delete(tabId);
 }
 
+const LockAlarm = "vault-inactivity";
+const GenerateCommand = "generate-password";
+const inactivity = createInactivityLock(() => void lockSession().catch(() => {}));
+
+function notifySessionChange() {
+  void chrome.runtime.sendMessage({ type: "session:changed" }).catch(() => {});
+}
+
+function scheduleLockAlarm() {
+  const deadline = inactivity.deadline();
+  // Chromium can delay this wakeup. Only the in-memory deadline authorizes a lock.
+  void (
+    deadline === null
+      ? chrome.alarms.clear(LockAlarm)
+      : chrome.alarms.create(LockAlarm, { when: deadline, persistAcrossSessions: false })
+  ).catch(() => {});
+}
+
+function startDeadline(settings: LockSettings | null) {
+  if (settings) inactivity.start(settings);
+  else inactivity.stop();
+  scheduleLockAlarm();
+}
+
+function clearPendingSaves() {
+  for (const tabId of pendingSaves.keys()) discardSave(tabId);
+}
+
+async function lockSession() {
+  startDeadline(null);
+  clearPendingSaves();
+  const status = session.lockVault();
+  notifySessionChange();
+  return status;
+}
+
+type Tab = chrome.runtime.MessageSender["tab"];
+async function activeTab() {
+  return (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+}
+
+async function runPageAction(
+  tab: Tab,
+  action: (pageUrl: string) => PageAction,
+  requireActive = false
+) {
+  if (tab?.id === undefined || tab.pendingUrl || !tab.url) throw new Error(MessageRefusedError);
+  const page = webUrl(tab.url);
+  if (!page) throw new Error(MessageRefusedError);
+  const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+  const current = requireActive ? await activeTab() : await chrome.tabs.get(tab.id);
+  if (
+    !frame ||
+    frame.url !== page.href ||
+    frame.documentLifecycle !== "active" ||
+    current?.id !== tab.id ||
+    current.pendingUrl ||
+    current.url !== page.href
+  )
+    throw new Error(MessageRefusedError);
+  if (
+    (await chrome.tabs.sendMessage(tab.id, action(page.href), { documentId: frame.documentId })) !==
+    true
+  )
+    throw new Error(MessageRefusedError);
+}
+
 export function startExtensionWorker(): void {
   // A commit in any local vault database refreshes the popup list and snapshot.
-  session.subscribeToCommits(() => {
-    void chrome.runtime.sendMessage({ type: "session:changed" }).catch(() => {});
+  session.subscribeToCommits(notifySessionChange);
+  chrome.alarms.onAlarm.addListener(({ name }) => {
+    if (!inactivity.check() && name === LockAlarm && inactivity.deadline() !== null) {
+      scheduleLockAlarm();
+    }
   });
-  chrome.tabs.onRemoved.addListener(discardSave);
+  chrome.runtime.onSuspend.addListener(() => {
+    inactivity.stop();
+    clearPendingSaves();
+    session.dispose();
+  });
+  chrome.runtime.onInstalled.addListener(() => {
+    inactivity.check();
+    chrome.contextMenus.create({
+      id: GenerateCommand,
+      title: "Generate password",
+      contexts: ["editable"],
+      documentUrlPatterns: ["http://*/*", "https://*/*"],
+    });
+  });
+  chrome.commands.onCommand.addListener((command, tab) => {
+    inactivity.activity();
+    if (command === "fill-menu" || command === GenerateCommand) {
+      void runPageAction(
+        tab,
+        (pageUrl) =>
+          command === "fill-menu"
+            ? { type: "page:menu", pageUrl }
+            : { type: "page:generate", pageUrl, target: "focused" },
+        true
+      ).catch(() => {});
+    }
+  });
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    inactivity.activity();
+    if (
+      info.menuItemId === GenerateCommand &&
+      info.editable &&
+      (info.frameId ?? 0) === 0 &&
+      info.pageUrl === tab?.url
+    ) {
+      void runPageAction(tab, (pageUrl) => ({
+        type: "page:generate",
+        pageUrl,
+        target: "context",
+      })).catch(() => {});
+    }
+  });
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    inactivity.check();
+    discardSave(tabId);
+  });
   chrome.tabs.onUpdated.addListener((tabId, { status, url }) => {
+    inactivity.check();
     if (status === "loading" || url !== undefined) discardSave(tabId);
   });
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -59,6 +176,7 @@ export function startExtensionWorker(): void {
 }
 
 async function answer(message: unknown, sender: chrome.runtime.MessageSender) {
+  inactivity.check();
   if (!isExtensionSender(sender, chrome.runtime.id))
     return encodeFailure(new Error(MessageRefusedError));
   let request: ExtensionRequest;
@@ -103,6 +221,13 @@ async function autofill(
   )
     throw new Error(MessageRefusedError);
 
+  if (
+    request.type !== "autofill:saveDiscard" &&
+    (request.type !== "autofill:matches" || request.fields)
+  ) {
+    inactivity.activity();
+  }
+
   if (request.type === "autofill:saveDiscard" || request.type === "autofill:saveConfirm") {
     const pending = pendingSaves.get(tabId);
     if (
@@ -136,7 +261,7 @@ async function autofill(
     const result = constructSecret(
       previous,
       draft,
-      previous?.id ?? crypto.randomUUID(),
+      previous ? previous.id : crypto.randomUUID(),
       new Date().toISOString()
     );
     if (!result.success) throw new Error(MessageRefusedError);
@@ -150,6 +275,16 @@ async function autofill(
   await session.start();
   const handle = session.handle();
   const snapshot = await handle?.readItems();
+  if (request.type === "autofill:fill") {
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+    if (
+      frame?.documentLifecycle !== "active" ||
+      frame.documentId !== sender.documentId ||
+      frame.url !== page.href ||
+      (request.quick && (await activeTab())?.id !== tabId)
+    )
+      throw new Error(MessageRefusedError);
+  }
   await checkTab(tabId, page, handle);
   if (request.type === "autofill:saveOffer") {
     if (!sender.documentId || sender.documentLifecycle !== "active" || !request.username.trim())
@@ -196,6 +331,7 @@ async function autofill(
 
 async function checkTab(tabId: number, page: URL, handle: VaultHandleLike | null) {
   const tab = await chrome.tabs.get(tabId);
+  inactivity.check();
   if (tab.pendingUrl || tab.url !== page.href || session.handle() !== handle)
     throw new Error(MessageRefusedError);
 }
@@ -218,20 +354,37 @@ async function operate(
   request: Exclude<ExtensionRequest, { type: `autofill:${string}` }>
 ): Promise<ExtensionResponse> {
   await session.start();
+  inactivity.check();
   switch (request.type) {
+    case "session:activity":
+      inactivity.activity();
+      return respond(request.type, { unlocked: session.handle() !== null });
+    case "popup:fill":
+      inactivity.activity();
+      unlockedHandle();
+      await runPageAction(
+        await activeTab(),
+        (pageUrl) => ({ type: "page:fill", pageUrl, itemId: request.itemId }),
+        true
+      );
+      return respond(request.type, {});
     case "session:status":
       return respond(request.type, await session.status());
-    case "vault:create":
-      return respond(request.type, await session.createVault(request.password, request.name));
+    case "vault:create": {
+      const status = await session.createVault(request.password, request.name);
+      startDeadline(status.lockSettings);
+      return respond(request.type, status);
+    }
     case "vault:unlock": {
       const vaults = await session.refreshVaults();
       const identity = vaults.find((vault) => vault.id === request.vaultId);
       if (!identity) throw new Error("Vault not found.");
-      return respond(request.type, await session.unlockVault(request.password, identity));
+      const status = await session.unlockVault(request.password, identity);
+      startDeadline(status.lockSettings);
+      return respond(request.type, status);
     }
     case "vault:lock":
-      for (const tabId of pendingSaves.keys()) discardSave(tabId);
-      return respond(request.type, await session.lockVault());
+      return respond(request.type, await lockSession());
     case "vault:prepareRestore": {
       const prepared = await session.prepareRestore(request.password, request.backup);
       return respond(request.type, {
@@ -298,6 +451,7 @@ async function operate(
       return respond(request.type, { settings: await unlockedHandle().loadLockSettings() });
     case "vault:saveLockSettings": {
       const confirmed = await session.saveLockSettings(request.settings);
+      if (confirmed) startDeadline(confirmed);
       const settings = confirmed ?? (await session.status()).lockSettings ?? DEFAULT_LOCK_SETTINGS;
       return respond(request.type, { settings, applied: confirmed !== null });
     }

@@ -26,6 +26,7 @@ export function extensionUrl(extensionId: string): string {
 /** Manifest edits for a copy of the built extension. */
 export type ManifestPatch = {
   backgroundWorkerFile?: string;
+  backgroundWorkerModule?: boolean;
   removeBackgroundWorker?: boolean;
   removeContentScripts?: boolean;
   /** Extra content scripts, so a case can register a file from `files`. */
@@ -62,7 +63,10 @@ export async function prepareModifiedExtension(
   const manifestPath = join(extensionPath, "manifest.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
   if (patch.backgroundWorkerFile) {
-    manifest["background"] = { service_worker: patch.backgroundWorkerFile };
+    manifest["background"] = {
+      service_worker: patch.backgroundWorkerFile,
+      type: patch.backgroundWorkerModule ? "module" : undefined,
+    };
   }
   // An unset value drops the key when the manifest is written again.
   if (patch.removeBackgroundWorker) manifest["background"] = undefined;
