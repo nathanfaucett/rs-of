@@ -37,6 +37,7 @@ use tower::ServiceExt;
 use crate::{
     config::{app_config::AppConfig, management_permission_config::ManagementPermissionConfig},
     management_permission_client::ManagementPermissionClient,
+    native_oauth2_service::NativeOAuth2Service,
     owner_test_fixture::{TestStore, owner_fixture, user_token},
     router::state::RouterState,
 };
@@ -58,15 +59,16 @@ fn permission_evaluator_configuration_requires_https_and_credentials() {
         "https://management.test#fragment",
         "not a URL",
     ] {
-        assert!(ManagementPermissionClient::new(&config(uri)).is_err());
+        assert!(ManagementPermissionClient::validate(&config(uri)).is_err());
     }
-    ManagementPermissionClient::new(&config("https://management.test/management/")).unwrap();
+    ManagementPermissionClient::validate(&config("https://management.test/management/"))
+        .expect("valid HTTPS evaluator configuration");
     let mut invalid = config("https://management.test");
     invalid.client_id.clear();
-    assert!(ManagementPermissionClient::new(&invalid).is_err());
+    assert!(ManagementPermissionClient::validate(&invalid).is_err());
     invalid.client_id = "01a22309-c40d-76f8-9d1a-816e5b0fbeb6".into();
     invalid.client_secret.clear();
-    assert!(ManagementPermissionClient::new(&invalid).is_err());
+    assert!(ManagementPermissionClient::validate(&invalid).is_err());
     assert!(AppConfig::default().management_permissions.is_none());
     let configured = config("https://management.test");
     assert!(!format!("{configured:?}").contains("protected-test-secret"));
@@ -77,9 +79,67 @@ fn permission_evaluator_configuration_requires_https_and_credentials() {
     );
 }
 
+#[tokio::test]
+async fn remote_permission_rejects_invalid_requests_before_token_issuance() {
+    use of_model::idp::contract::{error_code::ErrorCode, error_response::ErrorResponse};
+
+    use crate::{PermissionTokenFuture, PermissionTokenIssuer};
+
+    #[derive(Default)]
+    struct FailingIssuer(AtomicUsize);
+
+    impl PermissionTokenIssuer for FailingIssuer {
+        fn issue<'a>(
+            &'a self,
+            client_id: &'a str,
+            client_secret: &'a str,
+        ) -> PermissionTokenFuture<'a> {
+            Box::pin(async move {
+                assert_eq!(client_id, "01a22309-c40d-76f8-9d1a-816e5b0fbeb6");
+                assert_eq!(client_secret, "protected-test-secret");
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(ErrorResponse::new(ErrorCode::InvalidClient))
+            })
+        }
+    }
+
+    let issuer = Arc::new(FailingIssuer::default());
+    let remote =
+        ManagementPermissionClient::new(&config("https://127.0.0.1:1/management"), issuer.clone())
+            .expect("remote evaluator");
+    let mut request = PermissionEvaluationRequest {
+        request_id: Id::now_v7(),
+        subject: PermissionSubject::User { id: Id::nil() },
+        action: IdentityAction::ApplicationsRead,
+        target: PermissionTarget::Installation {
+            resource: IdentityResource::Application { id: None },
+        },
+    };
+    assert_eq!(
+        remote
+            .evaluate(&request)
+            .await
+            .expect_err("nil actor")
+            .error,
+        ErrorCode::AccessDenied
+    );
+    assert_eq!(issuer.0.load(Ordering::SeqCst), 0);
+
+    request.subject = PermissionSubject::User { id: Id::now_v7() };
+    assert_eq!(
+        remote
+            .evaluate(&request)
+            .await
+            .expect_err("issuer unavailable")
+            .error,
+        ErrorCode::TemporarilyUnavailable
+    );
+    assert_eq!(issuer.0.load(Ordering::SeqCst), 1);
+}
+
 #[derive(Clone)]
 struct Evaluator {
-    idp: RouterState,
+    idp: Arc<NativeOAuth2Service>,
     actor: Id,
     mode: Arc<AtomicUsize>,
     calls: Arc<AtomicUsize>,
@@ -100,7 +160,6 @@ async fn evaluate(
         .expect("bearer");
     let claims = state
         .idp
-        .oauth2_service
         .validate_access_token(
             bearer,
             management_service::service::MANAGEMENT_APPLICATION_URI,
@@ -273,7 +332,7 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
         let mode = Arc::new(AtomicUsize::new(0));
         let calls = Arc::new(AtomicUsize::new(0));
         let evaluator = Evaluator {
-            idp: state.clone(),
+            idp: state.oauth2_service.clone(),
             actor: fixture.owner,
             mode: mode.clone(),
             calls: calls.clone(),
@@ -291,7 +350,8 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
                 .expect("HTTPS evaluator listener");
         });
         let remote_config = config(&format!("https://{address}/management/"));
-        let remote = ManagementPermissionClient::new(&remote_config).expect("HTTPS client");
+        let remote = ManagementPermissionClient::new(&remote_config, state.oauth2_service.clone())
+            .expect("HTTPS client");
         state = state.with_management_permissions(remote.clone());
         assert_eq!(
             applications(state.clone(), &user).await,
@@ -349,7 +409,7 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
         let mut bad_credential = remote_config.clone();
         bad_credential.client_secret = "wrong-secret".into();
         let bad_state = state.clone().with_management_permissions(
-            ManagementPermissionClient::new(&bad_credential)
+            ManagementPermissionClient::new(&bad_credential, state.oauth2_service.clone())
                 .expect("valid transport config")
                 .with_test_root(&ca)
                 .expect("isolated trust"),
@@ -389,8 +449,11 @@ async fn local_permission_http_remains_offline_and_does_not_fallback() {
         let fixture = owner_fixture().await;
         let user = user_token(&fixture, "idp-services").await;
         let state = fixture.state.clone().with_management_permissions(
-            ManagementPermissionClient::new(&config("https://127.0.0.1:1/management"))
-                .expect("unreachable remote must be irrelevant to local policy"),
+            ManagementPermissionClient::new(
+                &config("https://127.0.0.1:1/management"),
+                fixture.state.oauth2_service.clone(),
+            )
+            .expect("unreachable remote must be irrelevant to local policy"),
         );
         assert_eq!(
             applications(state.clone(), &user).await,

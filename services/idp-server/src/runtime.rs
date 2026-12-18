@@ -179,7 +179,8 @@ pub async fn build_state_with_keys(
                 "remote Management evaluation and a local Management data directory are mutually exclusive",
             ));
         }
-        Some(ManagementPermissionClient::new(remote)?)
+        ManagementPermissionClient::validate(remote)?;
+        Some(remote)
     } else {
         None
     };
@@ -254,7 +255,8 @@ pub async fn build_state_with_keys(
         None => router_state,
     };
     let router_state = match remote_permissions {
-        Some(remote) => router_state.with_management_permissions(remote),
+        Some(remote) => router_state
+            .with_management_permissions(ManagementPermissionClient::new(remote, oauth2_service)?),
         None => router_state,
     };
 
