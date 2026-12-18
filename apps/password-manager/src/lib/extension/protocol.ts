@@ -25,7 +25,9 @@ export interface MessageSenderLike {
   /** The page, frame, or extension page that sent the message. */
   url?: string;
   /** Set when the sender is a content script of a tab. */
-  tab?: unknown;
+  tab?: { id?: number; url?: string; pendingUrl?: string };
+  frameId?: number;
+  origin?: string;
 }
 
 const uuid = () => v.pipe(v.string(), v.uuid());
@@ -60,7 +62,20 @@ const sessionStatus = v.strictObject({
   lockSettings: v.nullable(lockSettings),
 });
 
+const pageUrl = v.pipe(v.string(), v.maxLength(8192));
+const fieldText = v.pipe(v.string(), v.maxLength(256));
+const field = v.strictObject({
+  type: v.picklist(["text", "email", "tel", "password"]),
+  name: fieldText,
+  id: fieldText,
+  autocomplete: fieldText,
+});
+const fields = v.strictObject({ username: v.nullable(field), password: field });
+const summary = v.strictObject({ id: uuid(), name: v.string(), username: v.nullable(v.string()) });
+
 const requestSchemas = [
+  v.strictObject({ type: v.literal("autofill:matches"), pageUrl, fields: v.nullable(fields) }),
+  v.strictObject({ type: v.literal("autofill:fill"), pageUrl, fields, itemId: uuid() }),
   v.strictObject({ type: v.literal("session:status") }),
   v.strictObject({
     type: v.literal("vault:create"),
@@ -126,6 +141,15 @@ export const NoticeSchema = v.variant("type", [
 export type ExtensionNotice = v.InferOutput<typeof NoticeSchema>;
 
 const responseSchemas = [
+  v.strictObject({
+    type: v.literal("autofill:matches"),
+    locked: v.boolean(),
+    items: v.array(summary),
+  }),
+  v.strictObject({
+    type: v.literal("autofill:fill"),
+    credentials: v.strictObject({ username: v.nullable(v.string()), password: v.string() }),
+  }),
   v.strictObject({ type: v.literal("session:status"), ...sessionStatus.entries }),
   v.strictObject({ type: v.literal("vault:create"), ...sessionStatus.entries }),
   v.strictObject({ type: v.literal("vault:unlock"), ...sessionStatus.entries }),

@@ -124,7 +124,7 @@ test("ranks each live login once by its best rule, then favorite, name, and ID",
       ],
     }),
     login(String.raw`^https://example\.com/login$`, "regex", { id: "regex", favorite: true }),
-    { ...login(page, "exact", { id: "note" }), kind: "secureNote" as const },
+    { ...login(page, "exact", { id: "note" }), kind: "secureNote" as const, type: 0 as const },
   ];
   expect(matchAutofillItems(page, items).map(({ id }) => id)).toEqual([
     "exact-favorite",

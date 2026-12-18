@@ -36,7 +36,24 @@ export default function (options = {}) {
       }
       const extensionDir = options.extensionDir ?? "extension";
       if (existsSync(extensionDir)) cpSync(extensionDir, out, { recursive: true });
-      await bundleBackgroundWorker(out, resolve(import.meta.dirname, ".."));
+      const root = resolve(import.meta.dirname, "..");
+      await bundleBackgroundWorker(out, root);
+      await build({
+        root,
+        configFile: false,
+        logLevel: "warn",
+        resolve: { alias: { $lib: join(root, "src/lib") } },
+        build: {
+          outDir: out,
+          emptyOutDir: false,
+          lib: {
+            entry: "src/extension/content.ts",
+            name: "PasswordManagerFill",
+            formats: ["iife"],
+            fileName: () => "content.js",
+          },
+        },
+      });
     },
   };
 }

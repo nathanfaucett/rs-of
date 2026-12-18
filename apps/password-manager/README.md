@@ -190,7 +190,11 @@ pnpm --filter @ofsdk/password-manager build:chrome-extension
 # Then in Chrome: chrome://extensions → Load unpacked → select apps/password-manager/build-extension
 ```
 
-Extension pages are file-based, so there is no SPA fallback: reloading a client-side route (for example `/vault`) fails; reopen through `index.html`, as the popup always does. The extension has no background worker yet; vault data lives in the extension origin's IndexedDB, separate from the web origin. Run `pnpm --filter @ofsdk/password-manager test:extension` to build the extension and load it unpacked in headless Chromium. The suite drives the extension pages, the browser context, and the local fixture login pages under `tests/fixtures/` as one system. It serves the fixture pages on one loopback port. It needs no Sync Server and no network beyond loopback. CI runs it in the Extension acceptance job.
+Extension pages are file-based, so there is no SPA fallback: reloading a client-side route (for example `/vault`) fails; reopen through `index.html`, as the popup always does. The background worker owns the unlocked vault session. If Chromium stops the worker, unlock again in the popup. The extension origin has its own IndexedDB, separate from the web app. Use encrypted backup export and restore to move a vault between them.
+
+On top-level HTTP and HTTPS pages, choose **Password Manager** beside a detected login form, then choose a matching login. The extension checks the current tab URL again before it releases the selected credentials. Fill does not submit the form. A separate **Submit login** action is available for same-origin POST forms that target the current page; site validation and policy still apply. Chromium tab access lets the worker verify the tab URL and set its match-count badge. Form detection is heuristic. Only local Chromium fixtures, including a strict CSP page, qualify this behavior; real-world sites and other browsers are not qualified.
+
+Run `pnpm --filter @ofsdk/password-manager test:extension` to build the extension and load it unpacked in headless Chromium. The suite drives the extension pages, the browser context, and the local fixture login pages under `tests/fixtures/` as one system. It serves the fixture pages on one loopback port. It needs no Sync Server and no network beyond loopback. CI runs it in the Extension acceptance job.
 
 ## Reference-app scope
 

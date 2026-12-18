@@ -1,5 +1,6 @@
 import { DEFAULT_LOCK_SETTINGS } from "$lib/vault/lock";
 import { VaultSession } from "$lib/vault/session";
+import { matchAutofillItems, webUrl } from "./autofill-match";
 import {
   decodeRequest,
   decodeResponse,
@@ -21,7 +22,9 @@ const session = new VaultSession();
 
 export function startExtensionWorker(): void {
   // A commit in any local vault database refreshes the popup list and snapshot.
-  session.subscribeToCommits(() => chrome.runtime.sendMessage({ type: "session:changed" }));
+  session.subscribeToCommits(() => {
+    void chrome.runtime.sendMessage({ type: "session:changed" }).catch(() => {});
+  });
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void answer(message, sender).then(sendResponse);
     // Every answer is asynchronous, so the message channel stays open.
@@ -38,17 +41,66 @@ async function answer(message: unknown, sender: chrome.runtime.MessageSender) {
   } catch (error) {
     return encodeFailure(error);
   }
-  if (request.type !== "session:status" && !isExtensionPageSender(sender, chrome.runtime.id)) {
-    return encodeFailure(new Error(MessageRefusedError));
-  }
   try {
+    if (request.type === "autofill:matches" || request.type === "autofill:fill") {
+      return await autofill(request, sender);
+    }
+    if (!isExtensionPageSender(sender, chrome.runtime.id)) throw new Error(MessageRefusedError);
     return await operate(request);
   } catch (error) {
-    return encodeFailure(error);
+    return encodeFailure(
+      request.type.startsWith("autofill:") ? new Error(MessageRefusedError) : error
+    );
   }
 }
 
-async function operate(request: ExtensionRequest): Promise<ExtensionResponse> {
+async function autofill(
+  request: Extract<ExtensionRequest, { type: "autofill:matches" | "autofill:fill" }>,
+  sender: chrome.runtime.MessageSender
+): Promise<ExtensionResponse> {
+  const page = webUrl(request.pageUrl);
+  const tabId = sender.tab?.id;
+  if (
+    !page ||
+    tabId === undefined ||
+    sender.frameId !== 0 ||
+    sender.origin !== page.origin ||
+    sender.url !== page.href ||
+    sender.tab?.url !== page.href ||
+    (request.fields &&
+      (request.fields.password.type !== "password" || request.fields.username?.type === "password"))
+  )
+    throw new Error(MessageRefusedError);
+
+  await session.start();
+  const handle = session.handle();
+  const snapshot = await handle?.readItems();
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.pendingUrl || tab.url !== page.href || session.handle() !== handle) {
+    throw new Error(MessageRefusedError);
+  }
+  const items = matchAutofillItems(page.href, snapshot?.items ?? []);
+  if (request.type === "autofill:matches") {
+    void chrome.action
+      .setBadgeText({ tabId, text: items.length ? String(items.length) : "" })
+      .catch(() => {});
+    return respond(request.type, { locked: !handle, items });
+  }
+  const item = items.some(({ id }) => id === request.itemId)
+    ? snapshot?.items.find(({ id }) => id === request.itemId)
+    : undefined;
+  if (item?.kind !== "login" || !item.secret) throw new Error(MessageRefusedError);
+  return respond(request.type, {
+    credentials: {
+      username: request.fields.username ? (item.username ?? null) : null,
+      password: item.secret,
+    },
+  });
+}
+
+async function operate(
+  request: Exclude<ExtensionRequest, { type: `autofill:${string}` }>
+): Promise<ExtensionResponse> {
   await session.start();
   switch (request.type) {
     case "session:status":

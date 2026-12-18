@@ -233,13 +233,13 @@ test("a vault unlocked in the popup is still unlocked in a new popup window", as
   }
 });
 
-test("a content-script-style request from a fixture page reaches the worker", async ({
+test("the worker limits top-frame content scripts to matching requests for their own URL", async ({
   browserName: _browserName,
 }, testInfo) => {
   test.setTimeout(120000);
   const fixtures = await startFixtureServer();
   // A copy of the built extension with one content script, which asks the worker
-  // for the session state and writes the answer into the page.
+  // for allowed and refused operations and reports whether each passed.
   const { extensionPath } = await prepareModifiedExtension(
     testInfo,
     {
@@ -266,27 +266,13 @@ test("a content-script-style request from a fixture page reaches the worker", as
     await expect
       .poll(() => page.evaluate(() => document.documentElement.getAttribute("data-content-probe")))
       .not.toBeNull();
-    const probe = await page.evaluate(() =>
-      document.documentElement.getAttribute("data-content-probe")
-    );
-    const answer = JSON.parse(probe ?? "{}") as {
-      response: {
-        type: string;
-        vaults: Array<{ label: string }>;
-        unlocked: { label: string } | null;
-        lockSettings: { timeoutMinutes: number } | null;
-      } | null;
-      failure: string | null;
-    };
-    expect(answer.failure).toBeNull();
-    if (answer.response === null) throw new Error("The worker did not answer the page request");
-    // The worker answered the page request, and it holds the unlocked session.
-    expect(answer.response.type).toBe("session:status");
-    expect(answer.response.vaults.map((vault) => vault.label)).toEqual(["Probe vault"]);
-    expect(answer.response.unlocked?.label).toBe("Probe vault");
-    expect(answer.response.lockSettings?.timeoutMinutes).toBe(5);
-    // No page can read the master password or a decrypted item from the message.
-    expect(JSON.stringify(answer.response)).not.toContain(masterPassword);
+    const probe = await page.locator("html").getAttribute("data-content-probe");
+    expect(JSON.parse(probe ?? "{}")).toEqual({
+      statusRefused: true,
+      wrongUrlRefused: true,
+      unknownItemRefused: true,
+      valid: true,
+    });
     expect(errors).toEqual([]);
   } finally {
     await context.close();
@@ -325,5 +311,118 @@ test("a second extension page opens in the same context", async ({
     expect(errors).toEqual([]);
   } finally {
     await context.close();
+  }
+});
+
+test("the in-page menu matches and fills only after a choice, including under strict CSP", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(120000);
+  const fixtures = await startFixtureServer();
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await createVaultInPopup(popup, "Fill vault");
+    await popup.getByRole("link", { name: "New login" }).click();
+    await popup.getByLabel("Name", { exact: true }).fill("Fixture account");
+    await popup.getByLabel("Username", { exact: true }).fill("fixture-user");
+    await popup.getByLabel("Password", { exact: true }).fill("fixture-password");
+    await popup.getByLabel("Confirm password", { exact: true }).fill("fixture-password");
+    await popup.getByRole("button", { name: "Add website" }).click();
+    await popup.getByLabel("Website 1", { exact: true }).fill(`${fixtures.origin}/csp-login`);
+    await popup.getByLabel("Match rule 1").selectOption("exact");
+    await popup.getByRole("button", { name: "Create item" }).click();
+    await expect(popup.getByText("Fixture account", { exact: true }).first()).toBeVisible();
+
+    const { page } = await openFixturePage(context, fixtures.origin, "/csp-login");
+    const menu = page.locator("of-password-manager-fill");
+    const password = page.getByLabel("Password", { exact: true });
+    await expect(password).toHaveValue("");
+    await menu.press("Enter", { timeout: 5000 });
+    const cdp = await context.newCDPSession(page);
+    const accessibleNames = async () =>
+      (await cdp.send("Accessibility.getFullAXTree")).nodes.map((node) => node.name?.value);
+    await expect.poll(accessibleNames).toContain("Fixture account — fixture-user");
+    const worker = await backgroundWorker(context, extensionId);
+    const badge = () =>
+      worker.evaluate(async (url) => {
+        const tab = (await chrome.tabs.query({})).find((entry) => entry.url === url);
+        if (tab?.id === undefined) throw new Error("Fixture tab not found.");
+        return chrome.action.getBadgeText({ tabId: tab?.id });
+      }, page.url());
+    await expect.poll(badge).toBe("1");
+    // DevTools can inspect the closed shadow root; a page script cannot.
+    const { root } = await cdp.send("DOM.getDocument");
+    const { nodeId: hostId } = await cdp.send("DOM.querySelector", {
+      nodeId: root.nodeId,
+      selector: "of-password-manager-fill",
+    });
+    const { node: host } = await cdp.send("DOM.describeNode", {
+      nodeId: hostId,
+      depth: 1,
+      pierce: true,
+    });
+    const shadow = host.shadowRoots?.[0];
+    expect(shadow?.shadowRootType).toBe("closed");
+    if (!shadow) throw new Error("Missing fill menu shadow root.");
+    const { nodeIds } = await cdp.send("DOM.querySelectorAll", {
+      nodeId: shadow.nodeId,
+      selector: "button",
+    });
+    const choiceId = nodeIds[1];
+    if (!choiceId) throw new Error("Missing credential choice.");
+    const { object } = await cdp.send("DOM.resolveNode", { nodeId: choiceId });
+    await cdp.send("Runtime.callFunctionOn", {
+      objectId: object.objectId,
+      functionDeclaration: "function () { this.click(); }",
+    });
+    await expect.poll(accessibleNames).toContain("Fixture account — fixture-user");
+    await expect(password).toHaveValue("");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await expect(page.getByLabel("Username", { exact: true })).toHaveValue("fixture-user");
+    await expect(password).toHaveValue("fixture-password");
+    await expect(page).toHaveURL(`${fixtures.origin}/csp-login`);
+    await expect(page).not.toHaveTitle(/fixture-password/);
+    await expect.poll(accessibleNames).toContain("Submit login");
+    await page.locator("form").evaluate((form) => {
+      form.setAttribute("action", "http://localhost:1/");
+      form.addEventListener("submit", () => {
+        form.setAttribute("data-submitted", "true");
+      });
+    });
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(`${fixtures.origin}/csp-login`);
+    expect(await page.locator("form").getAttribute("data-submitted")).toBeNull();
+    await page.locator("form").evaluate((form) => form.setAttribute("action", "/login"));
+    const submission = page.waitForRequest(
+      (request) => request.url() === `${fixtures.origin}/login` && request.method() === "POST"
+    );
+    await page.keyboard.press("Enter");
+    await submission;
+    await page.waitForURL(`${fixtures.origin}/login`);
+
+    await page.evaluate(() => {
+      const frame = document.createElement("iframe");
+      frame.src = "/login?frame";
+      document.body.append(frame);
+    });
+    const frame = page.frameLocator("iframe");
+    await expect(frame.getByLabel("Password", { exact: true })).toBeVisible();
+    await expect(frame.locator("of-password-manager-fill")).toHaveCount(0);
+
+    await page.goto(`${fixtures.origin}/deferred-login`);
+    await menu.press("Enter", { timeout: 5000 });
+    await expect.poll(accessibleNames).toContain("No matching logins.");
+    await expect.poll(badge).toBe("");
+    await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
+
+    await popup.getByRole("button", { name: "Lock vault" }).click();
+    await page.reload();
+    await menu.press("Enter", { timeout: 5000 });
+    await expect.poll(accessibleNames).toContain("Unlock your vault in the extension popup.");
+  } finally {
+    await context.close();
+    await fixtures.stop();
   }
 });

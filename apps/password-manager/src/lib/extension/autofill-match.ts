@@ -5,7 +5,7 @@ import type { Login, Secret } from "$lib/vault/secrets/secret";
 
 export type AutofillItemSummary = { id: string; name: string; username: string | null };
 
-function webUrl(value: string): URL | null {
+export function webUrl(value: string): URL | null {
   const authority = /^https?:\/\/([^/\\?#]+)/i.exec(value)?.[1];
   if (!authority || authority.includes("@") || /[\s\\\p{Cc}]/u.test(value)) return null;
   return URL.parse(value);

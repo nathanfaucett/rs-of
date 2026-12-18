@@ -4,6 +4,16 @@
  */
 
 declare namespace chrome {
+  namespace action {
+    function getBadgeText(details: { tabId: number }): Promise<string>;
+    function setBadgeText(details: { tabId: number; text: string }): Promise<void>;
+  }
+  namespace tabs {
+    function query(queryInfo: {
+      url?: string;
+    }): Promise<NonNullable<runtime.MessageSender["tab"]>[]>;
+    function get(tabId: number): Promise<NonNullable<runtime.MessageSender["tab"]>>;
+  }
   namespace runtime {
     /** The extension identifier, which every sender check compares against. */
     const id: string;
@@ -18,7 +28,9 @@ declare namespace chrome {
       /** The page, frame, or extension page that sent the message. */
       url?: string;
       /** The tab of a content script sender. */
-      tab?: unknown;
+      tab?: { id?: number; url?: string; pendingUrl?: string };
+      frameId?: number;
+      origin?: string;
     }
 
     type MessageCallback = (response: unknown) => void;
@@ -38,6 +50,7 @@ declare namespace chrome {
     const onMessage: MessageEvent;
 
     /** Sends one message to every other context of this extension. */
-    function sendMessage(message: unknown, callback?: MessageCallback): void;
+    function sendMessage(message: unknown): Promise<unknown>;
+    function sendMessage(message: unknown, callback: MessageCallback): void;
   }
 }
