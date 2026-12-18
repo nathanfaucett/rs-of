@@ -27,6 +27,7 @@ sync = [
     "in-memory",
 ]
 wasm = [
+    "dep:serde_json",
     "validated-history",
     "dep:platform",
     "dep:sync",
@@ -100,7 +101,7 @@ value = { version = "0.1", package = "ofdb-value", path = "../value", default-fe
 sql-server = { version = "0.1", package = "ofdb-sql-server", path = "../sql-server", default-features = false, features = [
 ], optional = true }
 
-# PostgreSQL
+# Shared by the PostgreSQL adapter and the browser publication journal.
 serde_json = { version = "1.0", default-features = false, features = [
     "std",
 ], optional = true }

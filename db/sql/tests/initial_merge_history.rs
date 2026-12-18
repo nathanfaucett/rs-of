@@ -2,7 +2,7 @@
 
 use ofdb_sql::{
     Database, ErrorKind, HistoryRecord, Migration, Row, StagedHistory, Value,
-    history::{SyncKey, history_revision},
+    history::{HistoryRevision, SyncKey, history_revision},
 };
 
 const ATOMIC: &[HistoryRecord<'_>] = &[HistoryRecord {
@@ -428,6 +428,86 @@ async fn shared_envelope() -> (Database, Database) {
     (left, right)
 }
 
+/// Publishes one exact candidate over either branch after every rejection must leave
+/// the source history and its absent tag unchanged.
+async fn publish_exact_candidate_over_either_branch(
+    source: &Database,
+    reopened: &Database,
+    candidate_revision: HistoryRevision,
+) {
+    let expected_revision = source.history_revision().await.expect("source revision");
+    for (previous, candidate, authorize, reason) in [
+        (
+            expected_revision,
+            [0; 32],
+            true,
+            "invalid publication candidate revision",
+        ),
+        (
+            [0; 32],
+            candidate_revision,
+            true,
+            "destination history revision changed",
+        ),
+        (expected_revision, candidate_revision, false, "cancelled"),
+    ] {
+        let error = source
+            .history_session()
+            .publish_local(reopened, previous, candidate, vec![1], || {
+                authorize.then_some(()).ok_or_else(|| "cancelled".into())
+            })
+            .await
+            .expect_err("publication must fail");
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(
+            source
+                .initial_restore_tag()
+                .await
+                .expect("tag after rejection"),
+            None
+        );
+        assert_eq!(
+            source
+                .history_revision()
+                .await
+                .expect("history after rejection"),
+            expected_revision
+        );
+    }
+    source
+        .history_session()
+        .publish_local(
+            reopened,
+            expected_revision,
+            candidate_revision,
+            vec![1],
+            || Ok(()),
+        )
+        .await
+        .expect("publish exact candidate over either branch");
+    assert_eq!(
+        source.initial_restore_tag().await.expect("saved tag"),
+        Some(vec![1])
+    );
+    let error = source
+        .history_session()
+        .publish_local(
+            reopened,
+            candidate_revision,
+            candidate_revision,
+            vec![2],
+            || Ok(()),
+        )
+        .await
+        .expect_err("existing tag must not be overwritten");
+    assert!(
+        error
+            .to_string()
+            .contains("local replica tag already exists"),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn selects_and_retains_the_complete_canonical_payload_history() {
     let (left, right) = shared_envelope().await;
@@ -486,16 +566,7 @@ async fn selects_and_retains_the_complete_canonical_payload_history() {
         .await
         .expect("candidate revision");
     for source in [&left, &right] {
-        source
-            .publish_local_history(
-                &reopened,
-                source.history_revision().await.expect("source revision"),
-                candidate_revision,
-                vec![1],
-                || Ok(()),
-            )
-            .await
-            .expect("publish exact candidate over either branch");
+        publish_exact_candidate_over_either_branch(source, &reopened, candidate_revision).await;
         assert_eq!(execute(source, projection).await, expected);
         assert_eq!(
             source.history_revision().await.expect("published revision"),
@@ -869,11 +940,13 @@ async fn resolves_exact_optimistic_publication_after_lost_acknowledgment() {
         expected: db.history_revision().await.expect("expected"),
         candidate: stage.history_revision().await.expect("candidate"),
     };
-    db.publish_replica_stage(&stage, Some(receipt), || Ok(()))
+    db.history_session()
+        .publish_stage(&stage, Some(receipt), || Ok(()))
         .await
         .expect("publish");
     assert!(
-        db.resolve_replica_publication(receipt, || Ok(()))
+        db.history_session()
+            .resolve_local_publication(receipt, || Ok(()))
             .await
             .expect("resolve")
     );
@@ -882,12 +955,14 @@ async fn resolves_exact_optimistic_publication_after_lost_acknowledgment() {
         ..receipt
     };
     assert!(
-        db.publish_replica_stage(&stage, Some(obsolete), || Ok(()))
+        db.history_session()
+            .publish_stage(&stage, Some(obsolete), || Ok(()))
             .await
             .is_err()
     );
     assert!(
-        !db.resolve_replica_publication(obsolete, || Ok(()))
+        !db.history_session()
+            .resolve_local_publication(obsolete, || Ok(()))
             .await
             .expect("cancel")
     );

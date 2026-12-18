@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
-
 use js_sys::{Function, Object, Promise, Reflect, Uint8Array};
-use ofdb_sql::history::{
-    HistoryRevision, MAX_MESSAGE_BYTES, SessionConfig, SyncRole, SyncTransport,
+use ofdb_sql::history::{HistoryRevision, MAX_MESSAGE_BYTES, SyncTransport};
+use ofdb_sql::{
+    HistoryReplicaChannel, HistoryReplicaPeer, PublicationFence, ReplicaError, ReplicaIntent,
 };
-use ofdb_sql::{Database, Uuid};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -64,8 +62,9 @@ extern "C" {
 
 struct Channel {
     session: Session,
-    send_fence: Option<(Database, u64)>,
+    send_fence: Option<PublicationFence>,
     failure: Option<JsValue>,
+    pull: bool,
 }
 
 impl Drop for Channel {
@@ -86,18 +85,15 @@ impl SyncTransport for Channel {
 
     async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
         let data = Uint8Array::from(frame.as_slice());
-        let result = if let Some((database, expected)) = &self.send_fence {
-            let expected = *expected;
+        let result = if let Some(fence) = &self.send_fence {
             let session: Session = JsValue::clone(self.session.as_ref()).unchecked_into();
-            database
-                .inspect_commit_revision(move |revision| {
-                    if revision != expected {
-                        return Err(JsError::new("Local history changed before publication").into());
-                    }
-                    session.send(data)
-                })
+            fence
+                .send(move || session.send(data))
                 .await
                 .map_err(|error| JsSqlHistoryTransportError::new(error.to_string()))?
+                .unwrap_or_else(|| {
+                    Err(JsError::new("Local history changed before publication").into())
+                })
         } else {
             self.session.send(data)
         };
@@ -138,27 +134,13 @@ fn encoding_error(error: serde_json::Error) -> JsValue {
     crate::error::js_error("internal", &error.to_string())
 }
 
-fn session_ended(message: String) -> JsValue {
-    crate::error::js_error("rejected", &message)
-}
-
-fn check(peer: &ReplicaPeer) -> Result<(), String> {
-    if peer.active() {
-        Ok(())
-    } else {
-        Err("SQL replica session ended".into())
-    }
-}
-
-// One receipt tuple per peer scope. Opaque SQL metadata is not part of exported history.
-type Publication = (String, String, String, HistoryRevision, HistoryRevision);
-type Journal = BTreeMap<String, Publication>;
-
 fn publication_value(
-    (_, _, operation, expected, candidate): &Publication,
+    operation: &str,
+    expected: HistoryRevision,
+    candidate: HistoryRevision,
 ) -> Result<JsValue, JsValue> {
     let value = Object::new();
-    Reflect::set(&value, &"operation".into(), &operation.as_str().into())?;
+    Reflect::set(&value, &"operation".into(), &operation.into())?;
     Reflect::set(&value, &"expected".into(), &Uint8Array::from(&expected[..]))?;
     Reflect::set(
         &value,
@@ -168,115 +150,142 @@ fn publication_value(
     Ok(value.into())
 }
 
-async fn save_journal(
-    database: &Database,
-    peer: &ReplicaPeer,
-    previous: Option<Vec<u8>>,
-    journal: &Journal,
-) -> Result<Vec<u8>, JsValue> {
-    let bytes = serde_json::to_vec(journal).map_err(encoding_error)?;
-    if !database
-        .replace_initial_restore_tag_checked(previous, bytes.clone(), || check(peer))
-        .await
-        .map_err(crate::error::facade_error)?
-    {
-        return Err(JsError::new("Another SQL sync changed the publication journal").into());
+struct PeerAdapter<'a>(&'a ReplicaPeer);
+
+impl HistoryReplicaPeer for PeerAdapter<'_> {
+    type Error = JsValue;
+    type Channel = Channel;
+
+    fn active(&self) -> bool {
+        self.0.active()
     }
-    Ok(bytes)
+
+    async fn locate(&self, create: bool) -> Result<Option<String>, JsValue> {
+        Ok(JsFuture::from(self.0.locate(create)?).await?.as_string())
+    }
+
+    async fn open(&self, id: &str, intent: ReplicaIntent) -> Result<Channel, JsValue> {
+        let (intent, publication, fence) = match intent {
+            ReplicaIntent::Sync => ("sync", JsValue::UNDEFINED, None),
+            ReplicaIntent::Pull => ("pull", JsValue::UNDEFINED, None),
+            ReplicaIntent::Upload => ("upload", JsValue::UNDEFINED, None),
+            ReplicaIntent::Publish {
+                operation,
+                expected,
+                candidate,
+                fence,
+            } => (
+                "publish",
+                publication_value(&operation, expected, candidate)?,
+                Some(fence),
+            ),
+        };
+        let session = JsFuture::from(self.0.open(id, intent, &publication)?)
+            .await?
+            .unchecked_into();
+        Ok(Channel {
+            session,
+            send_fence: fence,
+            failure: None,
+            pull: intent == "pull",
+        })
+    }
+
+    async fn resolve(
+        &self,
+        id: &str,
+        operation: &str,
+        expected: HistoryRevision,
+        candidate: HistoryRevision,
+    ) -> Result<(), JsValue> {
+        JsFuture::from(
+            self.0
+                .resolve(id, &publication_value(operation, expected, candidate)?)?,
+        )
+        .await?;
+        Ok(())
+    }
 }
 
-async fn exchange(
-    database: &Database,
-    peer: &ReplicaPeer,
-    id: &str,
-    intent: &str,
-    publication: JsValue,
-    send_fence: Option<(Database, u64)>,
-) -> Result<JsValue, JsValue> {
-    check(peer).map_err(session_ended)?;
-    let session: Session = JsFuture::from(peer.open(id, intent, &publication)?)
-        .await?
-        .unchecked_into();
-    let mut channel = Channel {
-        session,
-        send_fence,
-        failure: None,
-    };
-    let session: Session = JsValue::clone(channel.session.as_ref()).unchecked_into();
-    let result = database
-        .history_session().exchange(
-            &mut channel,
-            &SessionConfig::default(),
-            SyncRole::Initiator,
-            || async {
-                check(peer)?;
-                let failure = session.failure();
-                if failure.is_undefined() {
-                    Ok(())
-                } else {
-                    Err("SQL replica transport failed".into())
-                }
-            },
-        )
-        .await;
-    if let Err(error) = result {
-        let failure = channel.session.failure();
-        return Err(channel
-            .failure
+impl HistoryReplicaChannel for Channel {
+    type PeerError = JsValue;
+
+    fn failure_probe(&self) -> impl Fn() -> Option<JsValue> + use<> {
+        let session: Session = JsValue::clone(self.session.as_ref()).unchecked_into();
+        move || {
+            let cause = session.failure();
+            (!cause.is_undefined()).then_some(cause)
+        }
+    }
+
+    fn exchange_error(
+        &mut self,
+        error: ofdb_sql::history::SyncError<JsSqlHistoryTransportError>,
+    ) -> JsValue {
+        self.failure
             .take()
-            .or_else(|| (!failure.is_undefined()).then_some(failure))
-            .unwrap_or_else(|| {
-                let error = crate::sql_history::JsSqlHistoryError::from(error);
-                crate::error::js_error(&error.kind(), &error.message())
-            }));
+            .or_else(|| self.failure_probe()())
+            .unwrap_or_else(|| exchange_error(error))
     }
-    let receipt = JsFuture::from(channel.session.receipt()?).await?;
-    check(peer).map_err(session_ended)?;
-    let failure = channel.session.failure();
-    if !failure.is_undefined() {
-        return Err(failure);
+
+    async fn receipt(&self) -> Result<Option<HistoryRevision>, JsValue> {
+        let receipt = JsFuture::from(self.session.receipt()?).await?;
+        if !self.pull {
+            return Ok(None);
+        }
+        Ok(receipt
+            .dyn_into::<Uint8Array>()
+            .ok()
+            .and_then(|bytes| bytes.to_vec().try_into().ok()))
     }
-    Ok(receipt)
 }
 
 #[wasm_bindgen]
 impl SqlDatabase {
-    pub async fn pin_replica_history(&self) -> Result<SqlDatabase, JsValue> {
-        Ok(SqlDatabase::from_database(
-            self.database()
-                .pin_history()
-                .await
-                .map_err(crate::error::facade_error)?
-                .into_memory_database()
-                .await
-                .map_err(crate::error::facade_error)?,
-        ))
-    }
-    pub async fn publish_replica_stage(
+    pub async fn serve_replica_snapshot(
         &self,
-        staged: &SqlDatabase,
+        transport: &mut crate::sync::JsSqlSyncTransport,
+        active: &Function,
+    ) -> Result<Vec<u8>, JsValue> {
+        self.database()
+            .history_session()
+            .serve_replica_snapshot(transport, || check_direct(active), exchange_error)
+            .await
+            .map(|revision| revision.to_vec())
+            .map_err(replica_error)
+    }
+
+    pub async fn receive_replica(
+        &self,
+        transport: &mut crate::sync::JsSqlSyncTransport,
         tuple: Option<String>,
         active: &Function,
+        validate: &Function,
     ) -> Result<(), JsValue> {
         self.database()
-            .publish_replica_stage(
-                staged.database(),
+            .history_session()
+            .receive_replica(
+                transport,
                 tuple
                     .map(|json| serde_json::from_str(&json))
                     .transpose()
                     .map_err(encoding_error)?,
                 || check_direct(active),
+                |stage| async move { validate_stage(validate, &stage).await },
+                exchange_error,
             )
             .await
-            .map_err(crate::sql_history::history_error)
+            .map_err(replica_error)
     }
+
     pub async fn resolve_replica_publication(
         &self,
         tuple: String,
         active: &Function,
     ) -> Result<bool, JsValue> {
         self.database()
-            .resolve_replica_publication(
+            .history_session()
+            .resolve_local_publication(
                 serde_json::from_str(&tuple).map_err(encoding_error)?,
                 || check_direct(active),
             )
@@ -293,172 +302,40 @@ impl SqlDatabase {
         policy: String,
         validate: &Function,
     ) -> Result<Option<String>, JsValue> {
-        let database = self.database();
-        check(peer).map_err(session_ended)?;
-        let mut previous = database
-            .initial_restore_tag()
-            .await
-            .map_err(crate::error::facade_error)?;
-        let mut journal: Journal = previous
-            .as_deref()
-            .map(serde_json::from_slice)
-            .transpose()
-            .map_err(encoding_error)?
-            .unwrap_or_default();
-        let pending = journal.get(&scope);
-        if pending.is_none()
-            && let Some(id) = established
-        {
-            exchange(database, peer, &id, "sync", JsValue::UNDEFINED, None).await?;
-            return Ok(Some(id));
-        }
-        let pristine = database
-            .initial_restore_is_eligible()
-            .await
-            .map_err(crate::error::facade_error)?;
-        let id = JsFuture::from(peer.locate(!pristine && pending.is_none())?).await?;
-        check(peer).map_err(session_ended)?;
-        let Some(id) = id.as_string() else {
-            if pending.is_some() {
-                return Err(
-                    JsError::new("The pending SQL publication destination is unavailable").into(),
-                );
-            }
-            return Ok(None);
-        };
-        if let Some(record) = pending {
-            if record.0 != id || record.1 != login {
-                return Err(JsError::new(
-                    "This session cannot resolve the pending SQL publication",
-                )
-                .into());
-            }
-            // Either outcome is terminal. Restage from current history rather than resending the candidate.
-            JsFuture::from(peer.resolve(&id, &publication_value(record)?)?).await?;
-            journal.remove(&scope);
-            previous = Some(save_journal(database, peer, previous, &journal).await?);
-        }
-
-        let snapshot = Database::in_memory();
-        let local = if pristine {
-            snapshot.history_revision().await
-        } else {
-            database.history_revision().await
-        }
-        .map_err(crate::error::facade_error)?;
-        let pinned = exchange(&snapshot, peer, &id, "pull", JsValue::UNDEFINED, None).await?;
-        let remote = snapshot
-            .history_revision()
-            .await
-            .map_err(crate::error::facade_error)?;
-        if pinned
-            .dyn_into::<Uint8Array>()
-            .map_err(|_| JsError::new("Missing SQL snapshot revision"))?
-            .to_vec()
-            != remote
-        {
-            return Err(JsError::new("SQL snapshot did not match its pinned revision").into());
-        }
-        if snapshot
-            .initial_restore_is_eligible()
-            .await
-            .map_err(crate::error::facade_error)?
-        {
-            if pristine {
-                return Ok(None);
-            }
-            let upload = database
-                .pin_history()
-                .await
-                .map_err(crate::error::facade_error)?
-                .into_memory_database()
-                .await
-                .map_err(crate::error::facade_error)?;
-            exchange(&upload, peer, &id, "upload", JsValue::UNDEFINED, None).await?;
-            return Ok(Some(id));
-        }
-        validate_stage(validate, &snapshot).await?;
-        if snapshot
-            .history_revision()
-            .await
-            .map_err(crate::error::facade_error)?
-            != remote
-        {
-            return Err(JsError::new("Validation changed the SQL snapshot").into());
-        }
-        if local == remote {
-            return Ok(Some(id));
-        }
-        let candidate = if pristine {
-            snapshot
-        } else {
-            let snapshot = SqlDatabase::from_database(snapshot);
-            let staged = self.stage_history(&snapshot, policy).await?;
-            let staged = staged.database().clone();
-            let revision = staged
-                .history_revision()
-                .await
-                .map_err(crate::error::facade_error)?;
-            validate_stage(validate, &staged).await?;
-            if staged
-                .history_revision()
-                .await
-                .map_err(crate::error::facade_error)?
-                != revision
-            {
-                return Err(JsError::new("Validation changed the staged SQL candidate").into());
-            }
-            staged
-        };
-        let revision = candidate
-            .history_revision()
-            .await
-            .map_err(crate::error::facade_error)?;
-        if revision != remote {
-            let record = (
-                id.clone(),
+        let policy = crate::sql::HistoryPolicy::parse(&policy)?;
+        let columns = policy.columns();
+        self.database()
+            .history_session()
+            .reconcile_replica(
+                &PeerAdapter(peer),
+                scope,
                 login,
-                Uuid::now_v7().to_string(),
-                remote,
-                revision,
-            );
-            let publication = publication_value(&record)?;
-            journal.insert(scope.clone(), record);
-            previous = Some(save_journal(database, peer, previous, &journal).await?);
-            let commit = database
-                .inspect_commit_revision(|revision| revision)
-                .await
-                .map_err(crate::error::facade_error)?;
-            if database
-                .history_revision()
-                .await
-                .map_err(crate::error::facade_error)?
-                != local
-            {
-                return Err(JsError::new("Local history changed before publication").into());
-            }
-            exchange(
-                &candidate,
-                peer,
-                &id,
-                "publish",
-                publication,
-                Some((database.clone(), commit)),
+                established,
+                &policy.records(&columns),
+                |stage| async move { validate_stage(validate, &stage).await },
             )
-            .await?;
-        }
-        database
-            .publish_local_history(&candidate, local, revision, None, || check(peer))
             .await
-            .map_err(crate::sql_history::history_error)?;
-        if journal.remove(&scope).is_some() {
-            save_journal(database, peer, previous, &journal).await?;
-        }
-        Ok(Some(id))
+            .map_err(replica_error)
     }
 }
 
-async fn validate_stage(validate: &Function, database: &Database) -> Result<(), JsValue> {
+fn replica_error(error: ReplicaError<JsValue>) -> JsValue {
+    match error {
+        ReplicaError::Storage(error) => crate::error::facade_error(error),
+        ReplicaError::Publication(error) => crate::sql_history::history_error(error),
+        ReplicaError::Journal(error) => encoding_error(error),
+        ReplicaError::Protocol(message) => JsError::new(message).into(),
+        ReplicaError::Ended(message) => crate::error::js_error("rejected", &message),
+        ReplicaError::Peer(error) => error,
+    }
+}
+
+fn exchange_error(error: ofdb_sql::history::SyncError<JsSqlHistoryTransportError>) -> JsValue {
+    let error = crate::sql_history::JsSqlHistoryError::from(error);
+    crate::error::js_error(&error.kind(), &error.message())
+}
+
+async fn validate_stage(validate: &Function, database: &ofdb_sql::Database) -> Result<(), JsValue> {
     let stage: JsValue = SqlDatabase::from_database(database.clone()).into();
     JsFuture::from(Promise::resolve(
         &validate.call1(&JsValue::UNDEFINED, &stage)?,

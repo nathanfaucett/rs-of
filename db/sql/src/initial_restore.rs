@@ -7,7 +7,7 @@ use history::{
 };
 use platform::MaybeSend;
 
-use super::{Database, DatabaseBackend};
+use super::{Database, DatabaseBackend, HistorySession};
 use crate::error::from_engine;
 
 impl Database {
@@ -50,20 +50,6 @@ impl Database {
         .map_err(from_engine)
     }
 
-    /// Replaces the local-only replica tag if its current bytes match `expected`.
-    /// The tag is not exported with SQL history.
-    ///
-    /// # Errors
-    /// Returns an error on storage failure, concurrent writes, or an unsupported backend.
-    pub async fn replace_initial_restore_tag(
-        &self,
-        expected: Option<Vec<u8>>,
-        tag: Vec<u8>,
-    ) -> Result<bool, crate::Error> {
-        self.replace_initial_restore_tag_checked(expected, tag, || Ok(()))
-            .await
-    }
-
     /// Replaces a matching local-only replica tag if `check` allows the commit.
     /// An `IndexedDB` commit already issued can finish.
     ///
@@ -101,15 +87,17 @@ impl Database {
         }
         .map_err(from_engine)
     }
+}
 
+impl HistorySession<'_> {
     /// Pulls into a transient stage, then atomically publishes only into a pristine local database.
     /// Only revision-checked backends are supported. `check` may cancel before commit.
     ///
     /// # Errors
     ///
     /// Returns an error for existing local history, transport, validation, cancellation, or publish failure.
-    pub async fn restore_resource_history_memory<T, Q>(
-        &self,
+    pub async fn restore<T, Q>(
+        self,
         transport: &mut T,
         config: &SessionConfig,
         tag: Vec<u8>,
@@ -120,7 +108,7 @@ impl Database {
         T::Error: Display + MaybeSend,
         Q: FnOnce() -> Result<(), String> + MaybeSend,
     {
-        match &self.backend {
+        match &self.database.backend {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             DatabaseBackend::IndexedDb(engine) => {
                 restore(engine, transport, config, tag, check).await

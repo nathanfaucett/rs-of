@@ -9,10 +9,13 @@ use alloc::{
     vec::Vec,
 };
 
+use super::DatabaseBackend;
+#[cfg(feature = "redb")]
+use super::HistorySession;
 #[cfg(feature = "redb")]
 use super::native_stage_factory;
 use super::sync_stage;
-use super::{Database, DatabaseBackend};
+use crate::Database;
 #[cfg(feature = "redb")]
 use crate::database::native_error;
 use crate::error::from_engine;
@@ -124,60 +127,40 @@ impl Database {
             }
         }
     }
-    /// Checks first-upload eligibility. This is only a preflight; publish checks again atomically.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if native admission or the catalog read fails.
-    #[cfg(feature = "redb")]
-    pub async fn first_upload_is_eligible(&self) -> Result<bool, crate::Error> {
-        let DatabaseBackend::File(resource) = &self.backend else {
-            return Err(from_engine(engine::EngineError::Unsupported(
-                "native first upload",
-            )));
-        };
-        let engine = resource.read().await.map_err(native_error)?;
-        sync_stage(|| history::catalog_history_is_empty_for(&*engine))
-            .await
-            .map_err(from_engine)
-    }
+}
 
-    /// Receives SQL v7 into a private staging database and publishes it only into a previously
-    /// unused native destination. A caller must report success separately from SQL v7 completion.
-    /// The final check runs under the actual writer. It must be bounded and read-only on that host.
-    ///
+#[cfg(feature = "redb")]
+impl HistorySession<'_> {
+    /// Checks first-upload admission before the caller acknowledges attachment. The commit
+    /// checks the destination again. Authorization is checked before reporting eligibility.
     /// # Errors
-    ///
-    /// Returns an error for transport, validation, authorization, staging, or publish failure.
-    #[cfg(feature = "redb")]
-    pub async fn receive_first_upload<T, Q, U, P, V>(
-        &self,
-        transport: &mut T,
-        config: &SessionConfig,
-        check: Q,
-        publish: P,
-    ) -> Result<(), SyncError<T::Error>>
+    /// Returns an error for failed storage access, authorization, or retained history.
+    pub async fn admit_first_upload<Q, U>(self, check: Q) -> Result<(), SyncError<Infallible>>
     where
-        T: SyncTransport + platform::MaybeSend,
-        T::Error: Display + platform::MaybeSend,
-        Q: FnMut() -> U + platform::MaybeSend,
-        U: Future<Output = Result<(), String>> + platform::MaybeSend,
-        P: FnOnce() -> V + platform::MaybeSend,
-        V: Future<Output = Result<(), String>> + platform::MaybeSend,
+        Q: FnOnce() -> U,
+        U: Future<Output = Result<(), String>>,
     {
-        self.receive_private_publication(transport, config, check, publish, None)
-            .await
+        let DatabaseBackend::File(resource) = &self.database.backend else {
+            return Err(engine::EngineError::Unsupported("native first upload").into());
+        };
+        let engine = resource.read().await.map_err(engine::EngineError::custom)?;
+        let eligible = sync_stage(|| history::catalog_history_is_empty_for(&*engine)).await?;
+        drop(engine);
+        check().await.map_err(SyncError::PreApply)?;
+        if !eligible {
+            return Err(SyncError::DestinationHasHistory);
+        }
+        Ok(())
     }
 
     /// Checks for an exact durable receipt without a write or an owner exchange.
     /// # Errors
     /// Returns an error on storage failure or reuse with different revisions.
-    #[cfg(feature = "redb")]
-    pub async fn check_history_publication(
-        &self,
+    pub async fn publication_receipt(
+        self,
         publication: HistoryPublication,
     ) -> Result<bool, SyncError<Infallible>> {
-        let DatabaseBackend::File(resource) = &self.backend else {
+        let DatabaseBackend::File(resource) = &self.database.backend else {
             return Err(engine::EngineError::Unsupported("native history publication").into());
         };
         resource
@@ -196,9 +179,8 @@ impl Database {
     /// prevents this operation from publishing on this database.
     /// # Errors
     /// Returns an error for storage failure, conflicting use, or failed authorization.
-    #[cfg(feature = "redb")]
-    pub async fn resolve_history_publication<Q, U>(
-        &self,
+    pub async fn resolve_publication<Q, U>(
+        self,
         publication: HistoryPublication,
         check: Q,
     ) -> Result<bool, SyncError<Infallible>>
@@ -206,7 +188,7 @@ impl Database {
         Q: FnOnce() -> U + platform::MaybeSend,
         U: Future<Output = Result<(), String>> + platform::MaybeSend,
     {
-        let DatabaseBackend::File(resource) = &self.backend else {
+        let DatabaseBackend::File(resource) = &self.database.backend else {
             return Err(engine::EngineError::Unsupported("native history publication").into());
         };
         resource
@@ -221,40 +203,19 @@ impl Database {
             .map_err(|error| SyncError::PreApply(error.to_string()))?
     }
 
-    /// Receives a complete candidate into a private stage and compares, publishes and records
-    /// its receipt in the same guarded native transaction as first upload.
+    /// Receives into a private stage and commits a first upload or an exact compare publication.
+    /// The returned receipt is available only after commit. The final check runs under the writer
+    /// and must be bounded and read-only on that host.
     /// # Errors
-    /// Returns an error for stale revisions, duplicate operations or failed exchange or publish.
-    #[cfg(feature = "redb")]
-    pub async fn receive_history_publication<T, Q, U, P, V>(
-        &self,
+    /// Returns an error for stale history, duplicate operations, or failed exchange or commit.
+    pub async fn receive_publication<T, Q, U, P, V>(
+        self,
         transport: &mut T,
         config: &SessionConfig,
-        publication: HistoryPublication,
-        check: Q,
-        publish: P,
-    ) -> Result<(), SyncError<T::Error>>
-    where
-        T: SyncTransport + platform::MaybeSend,
-        T::Error: Display + platform::MaybeSend,
-        Q: FnMut() -> U + platform::MaybeSend,
-        U: Future<Output = Result<(), String>> + platform::MaybeSend,
-        P: FnOnce() -> V + platform::MaybeSend,
-        V: Future<Output = Result<(), String>> + platform::MaybeSend,
-    {
-        self.receive_private_publication(transport, config, check, publish, Some(publication))
-            .await
-    }
-
-    #[cfg(feature = "redb")]
-    async fn receive_private_publication<T, Q, U, P, V>(
-        &self,
-        transport: &mut T,
-        config: &SessionConfig,
+        publication: Option<HistoryPublication>,
         mut check: Q,
         publish: P,
-        publication: Option<HistoryPublication>,
-    ) -> Result<(), SyncError<T::Error>>
+    ) -> Result<Option<HistoryPublication>, SyncError<T::Error>>
     where
         T: SyncTransport + platform::MaybeSend,
         T::Error: Display + platform::MaybeSend,
@@ -263,7 +224,7 @@ impl Database {
         P: FnOnce() -> V + platform::MaybeSend,
         V: Future<Output = Result<(), String>> + platform::MaybeSend,
     {
-        let DatabaseBackend::File(resource) = &self.backend else {
+        let DatabaseBackend::File(resource) = &self.database.backend else {
             return Err(engine::EngineError::Unsupported("native first upload").into());
         };
         resource
@@ -318,12 +279,15 @@ impl Database {
                         )
                     })
                     .await
-                }
+                }?;
+                Ok(publication)
             }))
             .await
             .map_err(|error| SyncError::PreApply(error.to_string()))?
     }
+}
 
+impl Database {
     /// Exchanges validated table history with admission checks.
     ///
     /// # Errors

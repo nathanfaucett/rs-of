@@ -533,12 +533,16 @@ async fn sql_history_fence_cancels_sync_without_retiring_the_replica() {
         Err(SyncError::PreApply(_))
     ));
     assert!(matches!(
-        issued.check_history_publication(publication).await,
+        issued
+            .history_session()
+            .publication_receipt(publication)
+            .await,
         Err(SyncError::PreApply(_))
     ));
     assert!(matches!(
         issued
-            .resolve_history_publication(publication, || async { Ok(()) })
+            .history_session()
+            .resolve_publication(publication, || async { Ok(()) })
             .await,
         Err(SyncError::PreApply(_))
     ));
@@ -1049,12 +1053,9 @@ async fn initial_restore_refuses_history_written_during_exchange() {
     let mut pull = Channel(a_send, b_recv);
     let mut serve = Channel(b_send, a_recv);
     let (received, sent) = tokio::join!(
-        target.restore_resource_history_memory(
-            &mut pull,
-            &config,
-            b"remote-id".to_vec(),
-            || Ok(())
-        ),
+        target
+            .history_session()
+            .restore(&mut pull, &config, b"remote-id".to_vec(), || Ok(())),
         async {
             // The initiator has passed its empty preflight before sending Hello.
             let first = serve.1.recv().await.expect("restore started");
@@ -1144,7 +1145,7 @@ async fn first_upload_rechecks_authorization_after_waiting_for_destination_write
     let (result, ()) = timeout(Duration::from_secs(10), async {
         tokio::join!(
             biased;
-            target.receive_first_upload(&mut responder, &config, check, check),
+            target.history_session().receive_publication(&mut responder, &config, None, check, check),
             async {
                 source.history_session().exchange(&mut initiator, &config, SyncRole::Initiator, || ready(Ok(()))).await.expect("SQL exchange with staged destination");
                 // The responder runs first and the channel sends never suspend. Once SQL
@@ -1279,10 +1280,16 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
                 .exchange(&mut initiator, &config, SyncRole::Initiator, || {
                     ready(Ok(()))
                 }),
-            target.receive_first_upload(&mut responder, &config, check, check),
+            target.history_session().receive_publication(
+                &mut responder,
+                &config,
+                None,
+                check,
+                check
+            ),
         );
         exchange.expect("SQL exchange with private candidate");
-        publish
+        publish.map(|receipt| assert_eq!(receipt, None))
     }
     let mut waiting_upload = Box::pin(upload(&source, &waiting, &waiting_done, || async {
         if waiting_done.load(Ordering::Relaxed) == 2 && checked.fetch_add(1, Ordering::Relaxed) == 0
@@ -1392,7 +1399,8 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
     };
     assert!(matches!(
         target
-            .resolve_history_publication(cancelled, || ready(Err("revoked".into())))
+            .history_session()
+            .resolve_publication(cancelled, || ready(Err("revoked".into())))
             .await,
         Err(SyncError::PreApply(_))
     ));
@@ -1401,12 +1409,16 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
         ..cancelled
     };
     assert!(matches!(
-        target.check_history_publication(mismatched).await,
+        target
+            .history_session()
+            .publication_receipt(mismatched)
+            .await,
         Ok(false)
     ));
     assert!(
         !target
-            .resolve_history_publication(cancelled, || ready(Ok(())))
+            .history_session()
+            .resolve_publication(cancelled, || ready(Ok(())))
             .await
             .expect("cancel publication")
     );
@@ -1421,7 +1433,10 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
     let target = Database::open_existing(&path).expect("reopen after cancellation");
     // A different tuple with the same UUID proves this is a durable record, not a missing receipt.
     assert!(matches!(
-        target.check_history_publication(mismatched).await,
+        target
+            .history_session()
+            .publication_receipt(mismatched)
+            .await,
         Err(SyncError::PublicationAlreadyUsed)
     ));
     let config = SessionConfig::default();
@@ -1435,16 +1450,19 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
             .exchange(&mut initiator, &config, SyncRole::Initiator, || ready(Ok(
                 ()
             ))),
-        target.receive_history_publication(
+        target.history_session().receive_publication(
             &mut responder,
             &config,
-            publication,
+            Some(publication),
             || ready(Ok(())),
             || ready(Ok(()))
         ),
     );
     sent.expect("owner exchange completed");
-    received.expect("guarded publication committed");
+    assert_eq!(
+        received.expect("guarded publication committed"),
+        Some(publication)
+    );
     for root in [source_root.path(), directory.path()] {
         assert_eq!(
             fs::read_dir(root).expect("Replica directory").count(),
@@ -1456,7 +1474,8 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
     let reopened = Database::open_existing(path).expect("reopen physical destination");
     assert!(
         reopened
-            .check_history_publication(publication)
+            .history_session()
+            .publication_receipt(publication)
             .await
             .expect("durable exact receipt")
     );

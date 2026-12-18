@@ -1,9 +1,12 @@
 import { expect, test } from "./test.js";
 
-test("validated direct publication survives loss of its receipt and reopen", async ({ page }) => {
+test("validated direct publication survives loss of its receipt and reopen", async ({
+  page,
+  context,
+}) => {
   await page.goto(process.env.SQL_TEST_PAGE ?? "/browser-tests/index.html");
   await page.waitForFunction(() => "sql" in window);
-  const evidence = await page.evaluate(async () => {
+  const outcome = page.evaluate(async () => {
     const { Database } = window.sql;
     let a = await Database.open("direct-a"),
       b = await Database.open("direct-b");
@@ -39,7 +42,15 @@ test("validated direct publication survives loss of its receipt and reopen", asy
                 if (!i && mode === "other-peer" && text.startsWith('["resolve",')) {
                   throw Error("Another destination must not resolve B’s publication");
                 }
-                if (!i && text.startsWith('["publish",')) publishing = true;
+                if (!i && text.startsWith('["publish",')) {
+                  publishing = true;
+                  if (mode === "source-race") {
+                    await new Promise<void>((resolve) => {
+                      window.addEventListener("resume-compare", () => resolve(), { once: true });
+                      document.body.dataset.compare = "paused";
+                    });
+                  }
+                }
                 if (i && publishing && mode === "drop" && text === '["ok"]')
                   throw Error("lost receipt");
                 if (i && text === '["ok",true]') resolved = true;
@@ -60,6 +71,8 @@ test("validated direct publication survives loss of its receipt and reopen", asy
               async validate(stage) {
                 if (i && mode === "stale")
                   await sql(b, "INSERT INTO items VALUES ('race','committed')");
+                if (i && mode === "mutate-stage")
+                  await sql(stage, "INSERT INTO items VALUES ('unapproved','not-published')");
                 if (mode === "deny" || !(await stage.matchesSchema(schema)))
                   throw Error("invalid stage");
               },
@@ -87,6 +100,10 @@ test("validated direct publication survives loss of its receipt and reopen", asy
       const pinnedCount = (await sql(a, "SELECT id FROM items"))[0].rows.length;
       await sql(a, "INSERT INTO items VALUES ('a','left')");
       await sql(b, "INSERT INTO items VALUES ('b','right')");
+      const sourceRace = await run("source-race");
+      const afterSourceRace = (await sql(b, "SELECT id FROM items"))[0].rows.length;
+      const changedStage = await run("mutate-stage");
+      const afterChangedStage = (await sql(b, "SELECT id FROM items"))[0].rows.length;
       const stale = await run("stale");
       const afterRace = (await sql(b, "SELECT id FROM items"))[0].rows.length;
       const lost = await run("drop");
@@ -107,6 +124,10 @@ test("validated direct publication survives loss of its receipt and reopen", asy
         untouched,
         restore,
         pinnedCount,
+        sourceRace: sourceRace[0],
+        afterSourceRace,
+        changedStage: changedStage.every((x) => x !== "ok"),
+        afterChangedStage,
         stale: stale.every((x) => x !== "ok"),
         afterRace,
         lost: lost.every((x) => x !== "ok"),
@@ -121,7 +142,27 @@ test("validated direct publication survives loss of its receipt and reopen", asy
       b.close();
     }
   });
-  expect(evidence).toEqual({
+  void outcome.catch(() => {});
+  const writer = await context.newPage();
+  try {
+    await expect(page.locator("body")).toHaveAttribute("data-compare", "paused");
+    await writer.goto(process.env.SQL_TEST_PAGE ?? "/browser-tests/index.html");
+    await writer.waitForFunction(() => "sql" in window);
+    await writer.evaluate(async () => {
+      const database = await window.sql.Database.open("direct-a");
+      const client = database.client();
+      try {
+        await client.executeRaw("INSERT INTO items VALUES ('local-race','committed')");
+      } finally {
+        client.close();
+        database.close();
+      }
+    });
+  } finally {
+    await page.evaluate(() => window.dispatchEvent(new Event("resume-compare")));
+    await writer.close();
+  }
+  await expect(outcome).resolves.toEqual({
     mismatch: true,
     denied: true,
     untouched: true,
@@ -130,8 +171,12 @@ test("validated direct publication survives loss of its receipt and reopen", asy
     thirdPeer: ["ok", "ok"],
     retry: ["ok", "ok"],
     resolved: true,
-    count: 5,
+    count: 6,
     pinnedCount: 1,
+    sourceRace: expect.stringContaining("Local history changed before publication"),
+    afterSourceRace: 3,
+    changedStage: true,
+    afterChangedStage: 3,
     stale: true,
     afterRace: 4,
     equal: true,
