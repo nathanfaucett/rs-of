@@ -2,13 +2,14 @@
 import { Alert, Button, Card, FormField, Input, inputVariants } from "@ofsdk/ui";
 
 import { onDestroy } from "svelte";
-import { BACKUP_MAX_BYTES, type BackupRestore, prepareBackupRestore } from "./backup";
-import { listVaults, type VaultIdentity } from "./vault";
+import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import { BACKUP_MAX_BYTES } from "./backup";
+import type { VaultIdentity } from "./vault";
 
 let { onrestored, oncancel }: { onrestored: (identity: VaultIdentity) => Promise<void>; oncancel: () => void } = $props();
 let files = $state<FileList>();
 let password = $state("");
-let prepared = $state.raw<BackupRestore>();
+let prepared = $state.raw<{ id: string; label: string; recordCount: number }>();
 let collision = $state(false);
 let busy = $state(false);
 let error = $state("");
@@ -23,8 +24,9 @@ async function validate() {
     if (file.size > BACKUP_MAX_BYTES) { error = "Backup exceeds the 16 MiB limit. Keep the original file."; return; }
     busy = true;
     try {
-        const result = await prepareBackupRestore(password, await file.text());
-        const exists = (await listVaults()).some((entry) => entry.id === result.id);
+        // The vault session validates the backup and its password. The page reads no vault database.
+        const result = await vaultStateModule.prepareRestore(password, await file.text());
+        const exists = (await vaultStateModule.refreshVaults()).some((entry) => entry.id === result.id);
         if (!active) return;
         password = "";
         collision = exists;
@@ -48,7 +50,7 @@ async function restore() {
     error = "";
     busy = true;
     try {
-        const identity = await prepared.restore();
+        const identity = await vaultStateModule.confirmRestore();
         if (active) await onrestored(identity);
     } catch (cause) {
         if (active) error = cause instanceof Error ? cause.message : "Restore failed. Keep the backup and check the selector before retrying.";

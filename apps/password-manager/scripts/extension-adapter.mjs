@@ -1,8 +1,15 @@
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-
+import { copyFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import staticAdapter from "@sveltejs/adapter-static";
+import { build } from "vite";
+
+/** The Manifest V3 background service worker of module type, built into the extension output. */
+const WORKER_ENTRY = "src/extension/background.ts";
+const WORKER_OUTPUT = "background.js";
+/** The SQL WASM bundle the worker loads at runtime, next to the worker file. */
+const SQL_WASM = "ofdb_sql_wasm_bg.wasm";
 
 /**
  * adapter-static plus Manifest V3 fixes, used only when
@@ -12,6 +19,10 @@ import staticAdapter from "@sveltejs/adapter-static";
  *   (not type="module") so document.currentScript and implicit globals
  *   in the SvelteKit bootstrap keep working unchanged.
  * - files from extension/ (manifest.json, icons) are copied to the output.
+ * - the background service worker of module type is bundled into the output.
+ *   The worker owns every vault database of the extension origin, so it is one
+ *   module with every package inside it, plus the SQL WASM bundle it loads
+ *   from the same directory.
  */
 export default function (options = {}) {
   const adapter = staticAdapter(options);
@@ -25,6 +36,7 @@ export default function (options = {}) {
       }
       const extensionDir = options.extensionDir ?? "extension";
       if (existsSync(extensionDir)) cpSync(extensionDir, out, { recursive: true });
+      await bundleBackgroundWorker(out, resolve(import.meta.dirname, ".."));
     },
   };
 }
@@ -45,4 +57,39 @@ function extractInlineScripts(file) {
     return `<script src="./script-${hash}.js"></script>`;
   });
   if (updated !== html) writeFileSync(file, updated);
+}
+
+/**
+ * Builds the worker entry into one module in the extension output. An SSR build
+ * is used, not a library build, because the SQL WASM bundle keeps its own file
+ * instead of inlining 14 MB of base64 data into the worker.
+ */
+async function bundleBackgroundWorker(out, root) {
+  await build({
+    root,
+    configFile: false,
+    logLevel: "warn",
+    resolve: {
+      alias: {
+        $lib: join(root, "src/lib"),
+      },
+    },
+    ssr: { noExternal: true },
+    build: {
+      outDir: out,
+      emptyOutDir: false,
+      target: "esnext",
+      minify: true,
+      sourcemap: false,
+      ssr: join(root, WORKER_ENTRY),
+      rolldownOptions: {
+        output: {
+          entryFileNames: WORKER_OUTPUT,
+          codeSplitting: false,
+        },
+      },
+    },
+  });
+  const sqlPackage = import.meta.resolve("@ofsdk/sql/package.json");
+  await copyFile(new URL(`pkg/${SQL_WASM}`, sqlPackage), join(root, out, SQL_WASM));
 }

@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import { expect, type Page, test } from "@playwright/test";
 import {
   backgroundWorker,
   builtExtensionPath,
@@ -10,6 +11,26 @@ import {
   prepareModifiedExtension,
 } from "./extension-harness.js";
 import { startFixtureServer, strictContentSecurityPolicy } from "./fixture-server.js";
+
+const masterPassword = "extension-test-master";
+
+/** Creates a vault in the popup and opens the unlocked vault page. */
+async function createVaultInPopup(popup: Page, name: string): Promise<void> {
+  await popup.getByRole("button", { name: "Create new vault" }).click();
+  await popup.getByLabel("Vault name").fill(name);
+  await popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
+  await popup.getByLabel("Confirm password", { exact: true }).fill(masterPassword);
+  await popup.getByRole("button", { name: "Create vault", exact: true }).click();
+  await expect(popup).toHaveURL(/\/vault$/, { timeout: 60000 });
+}
+
+/** Unlocks the named vault from the selector, the way a popup reopen does. */
+async function unlockVaultInPopup(popup: Page, name: string): Promise<void> {
+  await popup.getByRole("button", { name, exact: true }).click();
+  await popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
+  await popup.getByRole("button", { name: "Unlock", exact: true }).click();
+  await expect(popup).toHaveURL(/\/vault$/, { timeout: 60000 });
+}
 
 test("the extension page renders the vault selector without offline setup errors", async ({
   browserName: _browserName,
@@ -142,9 +163,11 @@ test("a login page served with a strict Content Security Policy still shows its 
   }
 });
 
-test("a modified copy of the built extension loads in the browser", async ({
+test("the extension fails without its background service worker", async ({
   browserName: _browserName,
 }, testInfo) => {
+  // The worker owns every vault database. Without it the popup cannot reach a
+  // vault, so this copy must not behave like the built extension.
   const { extensionPath, extensionId } = await prepareModifiedExtension(testInfo, {
     removeBackgroundWorker: true,
   });
@@ -152,13 +175,122 @@ test("a modified copy of the built extension loads in the browser", async ({
     extensionPath,
   });
   try {
-    await expect(popup.getByRole("button", { name: "Create new vault" })).toBeVisible();
-    // Chrome derives the ID from the copy path, so the copy is another extension.
-    expect(extensionId).not.toBe(extensionIdFor(builtExtensionPath));
+    await expect(popup.getByRole("alert")).toBeVisible();
+    await expect(popup.getByRole("button", { name: "Create new vault" })).toHaveCount(0);
+    // The popup page itself still loads; only the vault operations fail.
+    expect(context.serviceWorkers()).toEqual([]);
     expect(popup.url()).toBe(`chrome-extension://${extensionId}/index.html`);
+    expect(extensionId).not.toBe(extensionIdFor(builtExtensionPath));
     expect(errors).toEqual([]);
   } finally {
     await context.close();
+  }
+});
+
+test("a vault created in the popup survives a popup close and reopen", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(120000);
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await createVaultInPopup(popup, "Survives close");
+    // Lock the vault in the worker, so the reopen starts from the selector.
+    await popup.getByRole("complementary").getByRole("button", { name: "Lock vault" }).click();
+    await expect(popup.getByRole("button", { name: "Survives close", exact: true })).toBeVisible();
+    await popup.close();
+    const reopened = await openExtensionPage(context, extensionId);
+    await expect(
+      reopened.page.getByRole("button", { name: "Survives close", exact: true })
+    ).toBeVisible({
+      timeout: 30000,
+    });
+    await unlockVaultInPopup(reopened.page, "Survives close");
+    await expect(reopened.page.getByRole("button", { name: "Lock vault" })).toBeVisible();
+    expect(reopened.errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a vault unlocked in the popup is still unlocked in a new popup window", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(120000);
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await createVaultInPopup(popup, "Shared session");
+    await expect(popup.getByRole("button", { name: "Lock vault" })).toBeVisible();
+    // Close the window that holds the unlocked session and open a new one.
+    await popup.close();
+    const reopened = await openExtensionPage(context, extensionId);
+    // The worker kept the session, so the new window opens the unlocked vault.
+    await expect(reopened.page).toHaveURL(/\/vault$/, { timeout: 60000 });
+    await expect(reopened.page.getByRole("button", { name: "Lock vault" })).toBeVisible();
+    await expect(reopened.page.getByRole("link", { name: "New login" })).toBeVisible();
+    expect(reopened.errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a content-script-style request from a fixture page reaches the worker", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(120000);
+  const fixtures = await startFixtureServer();
+  // A copy of the built extension with one content script, which asks the worker
+  // for the session state and writes the answer into the page.
+  const { extensionPath } = await prepareModifiedExtension(
+    testInfo,
+    {
+      contentScripts: [
+        { matches: ["http://127.0.0.1/*"], js: ["content-probe.js"], runAt: "document_start" },
+      ],
+    },
+    {
+      "content-probe.js": await readFile(
+        new URL("fixtures/content-probe.js", import.meta.url),
+        "utf8"
+      ),
+    }
+  );
+  const { context, popup } = await launchExtension(testInfo.outputPath("profile"), {
+    extensionPath,
+  });
+  try {
+    await createVaultInPopup(popup, "Probe vault");
+    await expect(popup.getByRole("button", { name: "Lock vault" })).toBeVisible();
+
+    const { page, errors } = await openFixturePage(context, fixtures.origin, "/login");
+    await expect(page.getByLabel("Username", { exact: true })).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.getAttribute("data-content-probe")))
+      .not.toBeNull();
+    const probe = await page.evaluate(() =>
+      document.documentElement.getAttribute("data-content-probe")
+    );
+    const answer = JSON.parse(probe ?? "{}") as {
+      response: {
+        type: string;
+        vaults: Array<{ label: string }>;
+        unlocked: { label: string } | null;
+        lockSettings: { timeoutMinutes: number } | null;
+      } | null;
+      failure: string | null;
+    };
+    expect(answer.failure).toBeNull();
+    if (answer.response === null) throw new Error("The worker did not answer the page request");
+    // The worker answered the page request, and it holds the unlocked session.
+    expect(answer.response.type).toBe("session:status");
+    expect(answer.response.vaults.map((vault) => vault.label)).toEqual(["Probe vault"]);
+    expect(answer.response.unlocked?.label).toBe("Probe vault");
+    expect(answer.response.lockSettings?.timeoutMinutes).toBe(5);
+    // No page can read the master password or a decrypted item from the message.
+    expect(JSON.stringify(answer.response)).not.toContain(masterPassword);
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+    await fixtures.stop();
   }
 });
 

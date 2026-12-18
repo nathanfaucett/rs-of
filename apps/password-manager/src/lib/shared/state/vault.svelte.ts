@@ -1,16 +1,9 @@
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
-import { createInactivityLock, type LockSettings } from "$lib/vault/lock";
-import { localVaultDatabaseNames } from "$lib/vault/storage/local-databases";
-import { openVaultDatabase } from "$lib/vault/storage/shared-database";
-import { PRIMARY_VAULT_DATABASE_NAME } from "$lib/vault/storage/vault-format";
+import { type VaultSessionStatus, vaultTransport } from "$lib/extension/transport";
+import { createInactivityLock, DEFAULT_LOCK_SETTINGS, type LockSettings } from "$lib/vault/lock";
 import type { VaultHandleLike } from "$lib/vault/types";
-import {
-  createVault as createVaultHandle,
-  listVaults,
-  unlockVault,
-  type VaultIdentity,
-} from "$lib/vault/vault";
+import type { VaultIdentity } from "$lib/vault/vault";
 
 type VaultState =
   | { status: "loading" }
@@ -32,9 +25,9 @@ let vaultListRefresh = 0;
 const commitListeners = new Set<() => void>();
 const vaultRetirementListeners = new Set<(vault: VaultHandleLike) => void>();
 let selector: Promise<void> | null = null;
-const commitDatabases = new Map<string, Awaited<ReturnType<typeof openVaultDatabase>>>();
-let stopCommitListeners: Array<() => void> = [];
 let initialization: Promise<void> | undefined;
+let stopSessionCommits: (() => void) | undefined;
+const transport = vaultTransport();
 
 function getVaultData() {
   if (vaultState.status === "unlocked") {
@@ -47,91 +40,67 @@ function getVaultData() {
   return null;
 }
 
-function retireVaultViews(vault: VaultHandleLike) {
-  for (const listener of vaultRetirementListeners) listener(vault);
+/** Clears the decrypted view and stops its deadline, without closing the session. */
+function retireVault() {
+  const previous = vaultState;
+  if (previous.status !== "unlocked") return;
+  vaultState = { status: "loading" };
+  previous.inactivity.stop();
+  for (const listener of vaultRetirementListeners) listener(previous.vault);
 }
 
-function activateVault(vault: VaultHandleLike, lockSettings: LockSettings) {
-  if (vaultState.status === "unlocked") {
-    const previous = vaultState;
-    previous.inactivity.stop();
-    retireVaultViews(previous.vault);
-    void previous.vault.close();
-  }
+function activate(status: VaultSessionStatus) {
+  retireVault();
+  const vault = transport.handle();
+  const settings = status.lockSettings ?? DEFAULT_LOCK_SETTINGS;
+  if (!status.unlocked || !vault) throw new Error("The vault did not unlock.");
   const owner = ++session;
   const inactivity = createInactivityLock(() => {
     if (session === owner && vaultState.status === "unlocked") void lockVault();
   });
-  vaultState = { status: "unlocked", vault, lockSettings, inactivity };
-  inactivity.start(lockSettings);
+  vaultState = { status: "unlocked", vault, lockSettings: settings, inactivity };
+  inactivity.start(settings);
 }
 
 async function createVault(password: string, name: string) {
-  const request = session;
-  const vault = await createVaultHandle(password, name.trim());
-  await openCommitDatabases();
-  const settings = await vault.loadLockSettings();
-  if (request !== session) {
-    await vault.close();
-    return;
-  }
-  activateVault(vault, settings);
+  watchSessionCommits();
+  const status = await transport.createVault(password, name);
+  activate(status);
   await goto(resolve("/vault"));
 }
 
 async function unlockExistingVault(password: string, identity: VaultIdentity) {
-  const request = session;
-  const vault = await unlockVault(password, identity);
-  await openCommitDatabases();
-  let activated = false;
-  try {
-    if (request !== session) return;
-    const settings = await vault.loadLockSettings();
-    if (request !== session) return;
-    activateVault(vault, settings);
-    activated = true;
-    await goto(resolve("/vault"));
-  } finally {
-    if (!activated) await vault.close();
-  }
+  watchSessionCommits();
+  const status = await transport.unlockVault(password, identity);
+  activate(status);
+  await goto(resolve("/vault"));
 }
 
 async function saveLockSettings(settings: LockSettings): Promise<boolean> {
   const current = vaultState;
   if (current.status !== "unlocked" || current.inactivity.check()) return false;
 
-  let confirmed: LockSettings;
+  let confirmed: LockSettings | null;
   try {
-    confirmed = await current.vault.saveLockSettings(settings);
+    confirmed = await transport.saveLockSettings(settings);
   } catch (cause) {
     if (vaultState !== current) return false;
     throw cause;
   }
-  if (vaultState !== current || current.inactivity.check()) return false;
+  if (!confirmed || vaultState !== current || current.inactivity.check()) return false;
 
   current.inactivity.start(confirmed);
   current.lockSettings = confirmed;
   return true;
 }
 
-async function retireVault() {
-  const previous = vaultState;
-  vaultState = { status: "loading" };
-  if (previous.status === "unlocked") {
-    previous.inactivity.stop();
-    retireVaultViews(previous.vault);
-    await previous.vault.close();
-  }
-}
-
 async function lockVault() {
   const request = ++session;
   try {
-    await retireVault();
+    retireVault();
+    const status = await transport.lockVault();
     if (request !== session || vaultState.status !== "loading") return;
-    const vaults = await listVaults();
-    if (request !== session || vaultState.status !== "loading") return;
-    vaultState = { status: "select-vault", vaults };
+    vaultState = { status: "select-vault", vaults: status.vaults };
   } catch (cause) {
     if (request !== session || vaultState.status !== "loading") return;
     vaultState = {
@@ -151,8 +120,8 @@ async function showVaultSelector() {
   ++session;
   selector = (async () => {
     try {
-      await retireVault();
-      const vaults = await listVaults();
+      retireVault();
+      const vaults = (await transport.lockVault()).vaults;
       vaultState = { status: "select-vault", vaults };
     } catch (cause) {
       vaultState = {
@@ -173,25 +142,13 @@ async function refreshVaultSelector() {
   await Promise.all([selector]);
   if (refresh !== vaultListRefresh || vaultState.status !== "select-vault") return;
   const current = vaultState;
-  const vaults = await listVaults();
+  const vaults = await transport.refreshVaults();
   if (refresh === vaultListRefresh && vaultState === current) {
     vaultState = { status: "select-vault", vaults };
   }
 }
 
-/** Every local vault database reports its own commits; no database spans two vaults. */
-async function openCommitDatabases() {
-  const names = new Set([PRIMARY_VAULT_DATABASE_NAME, ...(await localVaultDatabaseNames())]);
-  for (const databaseName of names) {
-    if (commitDatabases.has(databaseName)) continue;
-    const database = await openVaultDatabase(databaseName);
-    // A pristine database must report the first remote restore too.
-    commitDatabases.set(databaseName, database);
-    stopCommitListeners.push(database.onCommit(refreshAfterCommit));
-  }
-}
-
-/** Refreshes the selector and the rendered view after a commit to the unlocked vault. */
+/** Clears the snapshot cache and refreshes the selector after a commit. */
 function refreshAfterCommit() {
   if (vaultState.status === "unlocked") vaultState.vault.invalidateItemsCache();
   for (const listener of commitListeners) listener();
@@ -200,11 +157,23 @@ function refreshAfterCommit() {
   });
 }
 
+function watchSessionCommits() {
+  stopSessionCommits ??= transport.onCommit(() => refreshAfterCommit());
+}
+
 async function init() {
   if (!initialization) {
     initialization = (async () => {
-      await openCommitDatabases();
-      await showVaultSelector();
+      watchSessionCommits();
+      await transport.start();
+      const status = transport.status();
+      if (status.unlocked) {
+        activate(status);
+        // Another surface of this browser already holds the session open.
+        if (location.pathname !== resolve("/vault")) await goto(resolve("/vault"));
+      } else {
+        vaultState = { status: "select-vault", vaults: status.vaults };
+      }
     })().catch((cause: unknown) => {
       initialization = undefined;
       vaultState = {
@@ -217,11 +186,13 @@ async function init() {
 }
 
 function dispose() {
-  for (const stop of stopCommitListeners) stop();
-  stopCommitListeners = [];
-  for (const database of commitDatabases.values()) database.close();
-  commitDatabases.clear();
+  stopSessionCommits?.();
+  stopSessionCommits = undefined;
+  commitListeners.clear();
+  vaultRetirementListeners.clear();
+  transport.dispose();
   initialization = undefined;
+  vaultState = { status: "loading" };
 }
 
 export const vaultStateModule = {
@@ -248,5 +219,9 @@ export const vaultStateModule = {
     return () => vaultRetirementListeners.delete(listener);
   },
   init,
+  watchSessionCommits,
+  refreshVaults: () => transport.refreshVaults(),
+  prepareRestore: (password: string, backup: string) => transport.prepareRestore(password, backup),
+  confirmRestore: () => transport.confirmRestore(),
   dispose,
 };

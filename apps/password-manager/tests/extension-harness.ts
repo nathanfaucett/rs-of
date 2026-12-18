@@ -28,6 +28,8 @@ export type ManifestPatch = {
   backgroundWorkerFile?: string;
   removeBackgroundWorker?: boolean;
   removeContentScripts?: boolean;
+  /** Extra content scripts, so a case can register a file from `files`. */
+  contentScripts?: Array<{ matches: string[]; js: string[]; runAt?: string }>;
 };
 
 export type OpenedPage = { page: Page; response: Response | null; errors: string[] };
@@ -65,6 +67,7 @@ export async function prepareModifiedExtension(
   // An unset value drops the key when the manifest is written again.
   if (patch.removeBackgroundWorker) manifest["background"] = undefined;
   if (patch.removeContentScripts) manifest["content_scripts"] = undefined;
+  if (patch.contentScripts) manifest["content_scripts"] = patch.contentScripts;
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   return { extensionPath, extensionId: extensionIdFor(extensionPath) };
 }
