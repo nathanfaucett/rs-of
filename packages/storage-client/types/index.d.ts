@@ -1,6 +1,6 @@
-import type { DatabaseDetailResponse, DatabaseResource, EnsureDatabaseRequest, PutResourceGrantRequest, ResourceGrantResponse, ResourceKind, ResourceListEntry, SqlRequest, SqlResponse } from "./generated/models/index.js";
+import type { EnsureDatabaseRequest, PutResourceGrantRequest, ResourceDetail, ResourceGrantResponse, ResourceKind, ResourceListEntry, ResourceSummary, SqlRequest, SqlResponse } from "./generated/models/index.js";
 export { ResourcesResidencyApi } from "./generated/apis/ResourcesResidencyApi.js";
-export type { DatabaseDetailResponse, DatabaseResource, EnsureDatabaseRequest, PutResourceGrantRequest, ResourceGrantResponse, ResourceListEntry, SqlRequest, SqlResponse, SqlStatement, SqlValue, } from "./generated/models/index.js";
+export type { EnsureDatabaseRequest, PutResourceGrantRequest, ResourceDetail, ResourceGrantResponse, ResourceListEntry, ResourceSummary, SqlRequest, SqlResponse, SqlStatement, SqlValue, } from "./generated/models/index.js";
 export { ResidencyMode } from "./generated/models/ResidencyMode.js";
 export { ResourceGrantState } from "./generated/models/ResourceGrantState.js";
 export { ResourceKind } from "./generated/models/ResourceKind.js";
@@ -74,23 +74,6 @@ export type StorageResponse = {
     type: "error";
     code: "invalidRequest" | "operationFailed" | "contentUnavailable";
 };
-export type FileSystemResource = {
-    id: string;
-    name: string | null;
-};
-/** Filesystem handle for remote file operations, not local replication. */
-export declare class FilesystemHandle {
-    private readonly storageClient;
-    private readonly filesystemId;
-    constructor(storageClient: StorageClient, filesystemId: string, _storeIdentity: {
-        storeId: string;
-        replicaId: string;
-    });
-    /** Open a WebSocket connection for file operations */
-    openSocket(signal?: AbortSignal): Promise<StorageSocket>;
-    /** Get the filesystem ID */
-    get id(): string;
-}
 type FetchFunction = (input: URL | RequestInfo, init?: RequestInit) => Promise<Response>;
 export type StorageClientOptions = {
     idpBaseUrl: URL | string;
@@ -122,27 +105,21 @@ export declare class StorageClient {
     wrapResourceGrant(kind: ResourceKind, resourceId: string, memberSubject: string, wrappedKey: string, signal?: AbortSignal): Promise<void>;
     claimResourceGrant(kind: ResourceKind, resourceId: string, signal?: AbortSignal): Promise<void>;
     revokeResourceGrant(kind: ResourceKind, resourceId: string, memberSubject: string, signal?: AbortSignal): Promise<void>;
-    listSqlDatabases(signal?: AbortSignal): Promise<ResourceListEntry[]>;
-    findSqlDatabaseByCreationKey(creationKey: string, signal?: AbortSignal): Promise<DatabaseResource | undefined>;
-    createKvStore(name?: string, signal?: AbortSignal): Promise<DatabaseResource>;
+    findSqlDatabaseByCreationKey(creationKey: string, signal?: AbortSignal): Promise<ResourceSummary | undefined>;
+    createKvStore(name?: string, signal?: AbortSignal): Promise<ResourceSummary>;
     /** Read KV catalog metadata without opening a content or sync session. */
-    openKvStore(storeId: string, signal?: AbortSignal): Promise<DatabaseDetailResponse>;
+    openKvStore(storeId: string, signal?: AbortSignal): Promise<ResourceDetail>;
     listKvStores(signal?: AbortSignal): Promise<ResourceListEntry[]>;
     deleteKvStore(storeId: string, signal?: AbortSignal): Promise<void>;
-    createFilesystem(name?: string): Promise<FilesystemHandle>;
-    openFilesystem(filesystemId: string): Promise<FilesystemHandle>;
-    ensureDatabase(request: EnsureDatabaseRequest, signal?: AbortSignal): Promise<DatabaseResource>;
-    createDatabase(name?: string, signal?: AbortSignal): Promise<DatabaseResource>;
+    ensureDatabase(request: EnsureDatabaseRequest, signal?: AbortSignal): Promise<ResourceSummary>;
+    createDatabase(name?: string, signal?: AbortSignal): Promise<ResourceSummary>;
     listDatabases(signal?: AbortSignal): Promise<ResourceListEntry[]>;
-    getDatabase(databaseId: string, signal?: AbortSignal): Promise<DatabaseDetailResponse>;
+    getDatabase(databaseId: string, signal?: AbortSignal): Promise<ResourceDetail>;
     deleteDatabase(databaseId: string, signal?: AbortSignal): Promise<void>;
     executeSql(databaseId: string, request: SqlRequest, actions: StorageAction[], signal?: AbortSignal): Promise<SqlResponse>;
-    listFileSystems(signal?: AbortSignal): Promise<(ResourceListEntry & FileSystemResource)[]>;
-    createFileSystem(name?: string, signal?: AbortSignal): Promise<FileSystemResource>;
-    ensureFileSystem(name: string, signal: AbortSignal): Promise<{
-        id: string;
-        name: string;
-    }>;
+    listFileSystems(signal?: AbortSignal): Promise<ResourceListEntry[]>;
+    createFileSystem(name?: string, signal?: AbortSignal): Promise<ResourceSummary>;
+    ensureFileSystem(name: string, signal: AbortSignal): Promise<ResourceSummary>;
     openFileSystemSync(id: string, target: FileSystemSyncTarget, signal: AbortSignal): Promise<StorageFileSystemFrames>;
     openSocket(filesystemId: string, signal?: AbortSignal): Promise<StorageSocket>;
     /** Get a Storage capability token for a resource and actions */

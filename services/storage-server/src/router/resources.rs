@@ -1,12 +1,4 @@
-use of_model::server::storage::resources::DatabaseDetailResponse;
-use of_model::server::storage::resources::EnsureDatabaseRequest;
-use of_model::server::storage::resources::FileSystemDetailResponse;
-use of_model::server::storage::resources::FileSystemResourceResponse;
-use of_model::server::storage::resources::{
-    CreateResourceRequest, ResourceListEntry, ResourceMemberRole, StorageInventoryEntry,
-    StorageInventoryQuery, StorageInventoryResponse,
-};
-use of_model::storage::namespace::StorageNamespace as ModelStorageNamespace;
+use std::io::ErrorKind;
 use std::sync::Arc;
 
 use axum::{
@@ -26,10 +18,14 @@ use of_model::idp::contract::permission_evaluation::{
     IdentityAction, IdentityResource, MANAGEMENT_APPLICATION_URI, PermissionEvaluationRequest,
     PermissionSubject, PermissionTarget,
 };
+use of_model::server::storage::resources::{
+    CreateResourceRequest, EnsureDatabaseRequest, ResourceDetail, ResourceListEntry,
+    ResourceMemberRole, ResourceSummary, StorageInventoryEntry, StorageInventoryQuery,
+    StorageInventoryResponse,
+};
 use of_model::storage::database_resource::DatabaseId;
-use of_model::storage::database_resource::DatabaseResource;
+use of_model::storage::namespace::StorageNamespace as ModelStorageNamespace;
 use of_model::storage::resource_catalog::ResourceKind;
-use std::io::ErrorKind;
 use storage_service::MemberRole;
 use storage_service::database_runtime::DatabaseRuntime;
 use storage_service::scoped_file_system::ScopedFileSystemRuntime;
@@ -79,8 +75,8 @@ impl ModelStorageNamespace for StorageNamespace {
     }
 }
 
-#[utoipa::path(post, path = "/storage/databases/ensure", request_body = EnsureDatabaseRequest,
-    responses((status = 200, description = "Created or reopened explicit logical database", body = DatabaseResource),
+#[utoipa::path(put, path = "/storage/databases/ensure", request_body = EnsureDatabaseRequest,
+    responses((status = 200, description = "Created or reopened explicit logical database", body = ResourceSummary),
     (status = 400, description = "Invalid creation key", body = sql::DatabaseFailure),
     (status = 401, description = "Invalid authorization", body = sql::DatabaseFailure),
     (status = 403, description = "Write denied", body = sql::DatabaseFailure),
@@ -101,7 +97,7 @@ pub async fn ensure_database(
     State(state): State<ResourceState>,
     headers: HeaderMap,
     request: Result<Json<EnsureDatabaseRequest>, JsonRejection>,
-) -> Result<Json<DatabaseResource>, sql::SqlError> {
+) -> Result<Json<ResourceSummary>, sql::SqlError> {
     let (scope, _, can_write) = namespace(
         authorization(&state, &headers, "storage:databases")
             .await
@@ -129,7 +125,7 @@ pub async fn ensure_database(
     authorize_response(&state, &headers, &scope, "storage:databases", true)
         .await
         .map_err(sql::status)?;
-    Ok(Json(resource))
+    Ok(Json(resource.into()))
 }
 
 pub fn resource_router(
@@ -162,10 +158,9 @@ pub fn resource_router(
             "/storage/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}",
             delete(super::selections::delete_selection),
         )
-        .route("/storage/kv/create", post(kv::create_kv))
-        .route("/storage/kv", get(kv::list_kv))
+        .route("/storage/kv", get(kv::list_kv).post(kv::create_kv))
         .route("/storage/kv/{id}", get(kv::get_kv).delete(kv::delete_kv))
-        .route("/storage/databases/ensure", post(ensure_database))
+        .route("/storage/databases/ensure", put(ensure_database))
         .route(
             "/storage/databases/by-creation-key",
             get(get_database_by_creation_key),
@@ -299,7 +294,7 @@ pub async fn authorize_response(
     path = "/storage/databases",
     request_body = CreateResourceRequest,
     responses(
-        (status = 201, description = "Database resource created", body = DatabaseResource),
+        (status = 201, description = "Database resource created", body = ResourceSummary),
         (status = 401, description = "Invalid storage authorization"),
         (status = 403, description = "Token does not permit writes"),
         (status = 503, description = "Storage runtime or IdP unavailable")
@@ -311,7 +306,7 @@ pub async fn create_database(
     State(state): State<ResourceState>,
     headers: HeaderMap,
     Json(request): Json<CreateResourceRequest>,
-) -> Result<(StatusCode, Json<DatabaseResource>), StatusCode> {
+) -> Result<(StatusCode, Json<ResourceSummary>), StatusCode> {
     let (scope, _, can_write) = namespace(
         authorization(&state, &headers, "storage:databases").await?,
         "storage:databases",
@@ -329,7 +324,7 @@ pub async fn create_database(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
     authorize_response(&state, &headers, &scope, "storage:databases", true).await?;
-    Ok((StatusCode::CREATED, Json(resource)))
+    Ok((StatusCode::CREATED, Json(resource.into())))
 }
 
 #[utoipa::path(
@@ -578,7 +573,7 @@ pub struct DatabaseCreationLookup {
     path = "/storage/databases/by-creation-key",
     params(("creation_key" = String, Query, description = "Exact database creation key in the signed-in namespace")),
     responses(
-        (status = 200, description = "Existing keyed database Resource", body = DatabaseResource),
+        (status = 200, description = "Existing keyed database Resource", body = ResourceSummary),
         (status = 400, description = "Invalid creation key"),
         (status = 401, description = "Invalid storage authorization"),
         (status = 403, description = "Token does not permit reads"),
@@ -592,7 +587,7 @@ pub async fn get_database_by_creation_key(
     State(state): State<ResourceState>,
     headers: HeaderMap,
     Query(query): Query<DatabaseCreationLookup>,
-) -> Result<Json<DatabaseResource>, StatusCode> {
+) -> Result<Json<ResourceSummary>, StatusCode> {
     let (scope, can_read, _) = namespace(
         resource_authorization(&state, &headers, Some(true)).await?,
         "storage:databases",
@@ -629,7 +624,7 @@ pub async fn get_database_by_creation_key(
     if access.member_role.is_some() {
         return Err(StatusCode::NOT_FOUND);
     }
-    Ok(Json(resource))
+    Ok(Json(resource.into()))
 }
 
 #[utoipa::path(
@@ -637,7 +632,7 @@ pub async fn get_database_by_creation_key(
     path = "/storage/databases/{database_id}",
     params(("database_id" = String, Path, description = "Database resource ID")),
     responses(
-        (status = 200, description = "Database resource", body = DatabaseDetailResponse),
+        (status = 200, description = "Database resource", body = ResourceDetail),
         (status = 401, description = "Invalid storage authorization"),
         (status = 403, description = "Token does not permit reads"),
         (status = 404, description = "Database resource not found"),
@@ -650,7 +645,7 @@ pub async fn get_database(
     State(state): State<ResourceState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Result<Json<DatabaseDetailResponse>, StatusCode> {
+) -> Result<Json<ResourceDetail>, StatusCode> {
     let database_id = DatabaseId::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
     let auth = authorization(&state, &headers, "storage:databases").await?;
     if !namespace(auth.clone(), "storage:databases")?.1 {
@@ -674,8 +669,8 @@ pub async fn get_database(
     }
     resource
         .map(|resource| {
-            Json(DatabaseDetailResponse {
-                id: resource.id,
+            Json(ResourceDetail {
+                id: resource.id.to_string(),
                 name: resource.name,
                 application_id: access.owner.application_id.to_string(),
             })
@@ -730,7 +725,7 @@ pub async fn delete_database(
     path = "/storage/filesystems",
     request_body = CreateResourceRequest,
     responses(
-        (status = 201, description = "Filesystem resource created", body = FileSystemResourceResponse),
+        (status = 201, description = "Filesystem resource created", body = ResourceSummary),
         (status = 401, description = "Invalid storage authorization"),
         (status = 403, description = "Token does not permit writes"),
         (status = 503, description = "Storage runtime or IdP unavailable")
@@ -742,7 +737,7 @@ pub async fn create_file_system(
     State(state): State<ResourceState>,
     headers: HeaderMap,
     Json(request): Json<CreateResourceRequest>,
-) -> Result<(StatusCode, Json<FileSystemResourceResponse>), StatusCode> {
+) -> Result<(StatusCode, Json<ResourceSummary>), StatusCode> {
     let (scope, _, can_write) = namespace(
         authorization(&state, &headers, "storage:filesystems").await?,
         "storage:filesystems",
@@ -769,7 +764,7 @@ pub async fn create_file_system(
     path = "/storage/filesystems/by-name",
     request_body(content = CreateResourceRequest, description = "A non-empty name is required. Matching is exact and case-sensitive."),
     responses(
-        (status = 200, description = "Created or reopened filesystem resource", body = FileSystemResourceResponse),
+        (status = 200, description = "Created or reopened filesystem resource", body = ResourceSummary),
         (status = 400, description = "Missing or empty filesystem name"),
         (status = 401, description = "Invalid storage authorization"),
         (status = 403, description = "Token does not permit writes"),
@@ -783,7 +778,7 @@ pub async fn ensure_file_system_by_name(
     State(state): State<ResourceState>,
     headers: HeaderMap,
     Json(request): Json<CreateResourceRequest>,
-) -> Result<Json<FileSystemResourceResponse>, StatusCode> {
+) -> Result<Json<ResourceSummary>, StatusCode> {
     let resource = "storage:filesystems";
     let (scope, _, can_write) =
         namespace(authorization(&state, &headers, resource).await?, resource)?;
@@ -839,7 +834,7 @@ pub async fn list_file_systems(
     path = "/storage/filesystems/{filesystem_id}",
     params(("filesystem_id" = String, Path, description = "Filesystem resource ID")),
     responses(
-        (status = 200, description = "Filesystem resource", body = FileSystemDetailResponse),
+        (status = 200, description = "Filesystem resource", body = ResourceDetail),
         (status = 401, description = "Invalid storage authorization"),
         (status = 403, description = "Token does not permit reads"),
         (status = 404, description = "Filesystem resource not found"),
@@ -852,7 +847,7 @@ pub async fn get_file_system(
     State(state): State<ResourceState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Result<Json<FileSystemDetailResponse>, StatusCode> {
+) -> Result<Json<ResourceDetail>, StatusCode> {
     let kind = ResourceKind::FileSystem;
     let auth = authorization(&state, &headers, kind.storage_audience()).await?;
     if !namespace(auth.clone(), kind.storage_audience())?.1 {
@@ -875,7 +870,7 @@ pub async fn get_file_system(
     recheck_resource_action(&state, &headers, &auth, &scope, kind, id, false).await?;
     resource
         .map(|resource| {
-            Json(FileSystemDetailResponse {
+            Json(ResourceDetail {
                 id: resource.id.as_uuid().to_string(),
                 name: resource.name,
                 application_id: scope.application_id.to_string(),
@@ -942,8 +937,8 @@ fn unix_time_seconds() -> i64 {
                 .unwrap_or(i64::MAX)
         })
 }
-fn file_system_response(resource: FileSystemResource) -> FileSystemResourceResponse {
-    FileSystemResourceResponse {
+fn file_system_response(resource: FileSystemResource) -> ResourceSummary {
+    ResourceSummary {
         id: resource.id.as_uuid().to_string(),
         name: resource.name,
     }

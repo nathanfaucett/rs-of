@@ -13,7 +13,7 @@ use alloc::string::String;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileSystemResourceResponse {
+pub struct ResourceSummary {
     #[serde(rename = "id")]
     pub id: String,
     #[serde(
@@ -25,7 +25,7 @@ pub struct FileSystemResourceResponse {
     pub name: Option<Option<String>>,
 }
 
-impl FileSystemResourceResponse {
+impl ResourceSummary {
     #[must_use]
     pub const fn new(id: String) -> Self {
         Self { id, name: None }

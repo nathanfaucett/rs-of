@@ -16,9 +16,9 @@ import { mapValues } from '../runtime.js';
 /**
  * 
  * @export
- * @interface FileSystemResourceResponse
+ * @interface ResourceSummary
  */
-export interface FileSystemResourceResponse {
+export interface ResourceSummary {
     /**
      * 
      */
@@ -30,18 +30,18 @@ export interface FileSystemResourceResponse {
 }
 
 /**
- * Check if a given object implements the FileSystemResourceResponse interface.
+ * Check if a given object implements the ResourceSummary interface.
  */
-export function instanceOfFileSystemResourceResponse(value: object): value is FileSystemResourceResponse {
+export function instanceOfResourceSummary(value: object): value is ResourceSummary {
     if (!('id' in value) || value['id'] === undefined) return false;
     return true;
 }
 
-export function FileSystemResourceResponseFromJSON(json: any): FileSystemResourceResponse {
-    return FileSystemResourceResponseFromJSONTyped(json, false);
+export function ResourceSummaryFromJSON(json: any): ResourceSummary {
+    return ResourceSummaryFromJSONTyped(json, false);
 }
 
-export function FileSystemResourceResponseFromJSONTyped(json: any, ignoreDiscriminator: boolean): FileSystemResourceResponse {
+export function ResourceSummaryFromJSONTyped(json: any, ignoreDiscriminator: boolean): ResourceSummary {
     if (json == null) {
         return json;
     }
@@ -52,11 +52,11 @@ export function FileSystemResourceResponseFromJSONTyped(json: any, ignoreDiscrim
     };
 }
 
-export function FileSystemResourceResponseToJSON(json: any): FileSystemResourceResponse {
-    return FileSystemResourceResponseToJSONTyped(json, false);
+export function ResourceSummaryToJSON(json: any): ResourceSummary {
+    return ResourceSummaryToJSONTyped(json, false);
 }
 
-export function FileSystemResourceResponseToJSONTyped(value?: FileSystemResourceResponse | null, ignoreDiscriminator: boolean = false): any {
+export function ResourceSummaryToJSONTyped(value?: ResourceSummary | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

@@ -886,7 +886,7 @@ async fn assert_selection_path_unavailable(
     let storage_token = node.exchange(login_token, "storage:databases", "").await;
     let resource = node
         .http
-        .post(format!("{}/databases/ensure", node.storage))
+        .put(format!("{}/databases/ensure", node.storage))
         .bearer_auth(storage_token)
         .json(&json!({
             "creationKey":"shared-installation-selection",

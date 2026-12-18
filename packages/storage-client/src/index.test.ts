@@ -129,7 +129,7 @@ describe("StorageClient", () => {
   it.each([
     {
       method: "POST",
-      path: "/kv/create",
+      path: "/kv",
       action: "write",
       run: (client: StorageClient, signal: AbortSignal) => client.createKvStore("Example", signal),
       result: { id: "store-id", name: "Example" },
@@ -515,6 +515,7 @@ it("explicit SQL operations use database exchange and prefixed authorized HTTP w
   expect(
     JSON.parse(new URLSearchParams(fetch.mock.calls[2][1].body).get("authorization_details") ?? "")
   ).toEqual([{ type: "storage", actions: ["read"] }]);
+  expect(fetch.mock.calls[1][1].method).toBe("PUT");
   expect(fetch.mock.calls[1][1].headers.Authorization).toBe("Bearer database-token");
   expect(fetch.mock.calls[3][1].headers.Authorization).toBe("Bearer read-token");
 });

@@ -4,9 +4,9 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use of_model::server::storage::resources::{
-    CreateResourceRequest, DatabaseDetailResponse, ResourceListEntry,
+    CreateResourceRequest, ResourceDetail, ResourceListEntry, ResourceSummary,
 };
-use of_model::storage::database_resource::{DatabaseId, DatabaseResource};
+use of_model::storage::database_resource::DatabaseId;
 use of_model::storage::resource_catalog::ResourceKind;
 
 use super::{ResourceState, authorization, authorize_response, list_resources, namespace};
@@ -18,10 +18,10 @@ const AUDIENCE: &str = ResourceKind::Kv.storage_audience();
 
 #[utoipa::path(
     post,
-    path = "/storage/kv/create",
+    path = "/storage/kv",
     request_body = CreateResourceRequest,
     responses(
-        (status = 201, description = "KV Resource created", body = DatabaseResource),
+        (status = 201, description = "KV Resource created", body = ResourceSummary),
         (status = 401, description = "Invalid storage authorization"),
         (status = 403, description = "Token does not permit writes"),
         (status = 503, description = "Storage runtime or IdP unavailable")
@@ -33,7 +33,7 @@ pub async fn create_kv(
     State(state): State<ResourceState>,
     headers: HeaderMap,
     Json(request): Json<CreateResourceRequest>,
-) -> Result<(StatusCode, Json<DatabaseResource>), StatusCode> {
+) -> Result<(StatusCode, Json<ResourceSummary>), StatusCode> {
     let (scope, _, can_write) =
         namespace(authorization(&state, &headers, AUDIENCE).await?, AUDIENCE)?;
     if !can_write {
@@ -49,7 +49,7 @@ pub async fn create_kv(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
     authorize_response(&state, &headers, &scope, AUDIENCE, true).await?;
-    Ok((StatusCode::CREATED, Json(resource)))
+    Ok((StatusCode::CREATED, Json(resource.into())))
 }
 
 #[utoipa::path(
@@ -83,7 +83,7 @@ pub async fn list_kv(
     path = "/storage/kv/{id}",
     params(("id" = String, Path, description = "KV Resource ID")),
     responses(
-        (status = 200, description = "KV Resource", body = DatabaseDetailResponse),
+        (status = 200, description = "KV Resource", body = ResourceDetail),
         (status = 401, description = "Invalid storage authorization"),
         (status = 403, description = "Token does not permit reads"),
         (status = 404, description = "KV Resource not found"),
@@ -96,7 +96,7 @@ pub async fn get_kv(
     State(state): State<ResourceState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Result<Json<DatabaseDetailResponse>, StatusCode> {
+) -> Result<Json<ResourceDetail>, StatusCode> {
     let database_id = DatabaseId::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
     let auth = authorization(&state, &headers, AUDIENCE).await?;
     let scope = authorize_resource_action(&state, &auth, KIND, database_id, false)
@@ -111,8 +111,8 @@ pub async fn get_kv(
     recheck_resource_action(&state, &headers, &auth, &scope, KIND, database_id, false).await?;
     resource
         .map(|resource| {
-            Json(DatabaseDetailResponse {
-                id: resource.id,
+            Json(ResourceDetail {
+                id: resource.id.to_string(),
                 name: resource.name,
                 application_id: scope.application_id.to_string(),
             })

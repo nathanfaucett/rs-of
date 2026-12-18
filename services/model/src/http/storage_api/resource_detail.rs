@@ -13,7 +13,7 @@ use alloc::string::String;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DatabaseDetailResponse {
+pub struct ResourceDetail {
     #[serde(rename = "applicationId")]
     pub application_id: String,
     #[serde(rename = "id")]
@@ -27,7 +27,7 @@ pub struct DatabaseDetailResponse {
     pub name: Option<Option<String>>,
 }
 
-impl DatabaseDetailResponse {
+impl ResourceDetail {
     #[must_use]
     pub const fn new(application_id: String, id: String) -> Self {
         Self {
