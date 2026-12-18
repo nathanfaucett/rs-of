@@ -971,17 +971,11 @@ fn native_error(error: io::Error) -> QueryError {
     QueryError::new(crate::ErrorKind::Storage, error.to_string())
 }
 
-#[cfg(all(feature = "validated-history", not(target_arch = "wasm32")))]
-#[path = "history_session.rs"]
-mod history_session;
-
-#[cfg(all(
-    feature = "validated-history",
-    target_arch = "wasm32",
-    target_os = "unknown"
-))]
-#[path = "browser_history_session.rs"]
-mod browser_history_session;
+#[cfg(feature = "validated-history")]
+#[path = "checked_history_session.rs"]
+mod checked_history_session;
+#[cfg(feature = "validated-history")]
+pub use checked_history_session::HistorySession;
 
 #[cfg(feature = "validated-history")]
 #[path = "initial_restore.rs"]

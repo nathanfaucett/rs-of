@@ -204,11 +204,11 @@ async fn exchange(
     };
     let session: Session = JsValue::clone(channel.session.as_ref()).unchecked_into();
     let result = database
-        .exchange_resource_history_memory_checked(
+        .history_session().exchange(
             &mut channel,
             &SessionConfig::default(),
             SyncRole::Initiator,
-            || {
+            || async {
                 check(peer)?;
                 let failure = session.failure();
                 if failure.is_undefined() {

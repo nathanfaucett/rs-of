@@ -348,7 +348,8 @@ async fn ws_read_write_member_exchanges_owner_history() {
         "{response:?}"
     );
     member
-        .exchange_resource_history(
+        .history_session()
+        .exchange(
             &mut ClientTransport(socket),
             &SessionConfig::default(),
             SyncRole::Initiator,
@@ -497,7 +498,8 @@ async fn ws_sql_replica_in_shared_control_runtime_retires_without_leaving_stage_
         .expect("selected resource");
     let mut transport = ClientTransport(fixture.attach().await);
     source
-        .exchange_resource_history(
+        .history_session()
+        .exchange(
             &mut transport,
             &SessionConfig::default(),
             SyncRole::Initiator,
@@ -568,7 +570,8 @@ async fn ws_real_typed_sql_exchange_is_scoped_and_retries_after_revocation() {
     sql(&other, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('private')").await;
     let mut transport = ClientTransport(fixture.attach().await);
     source
-        .exchange_resource_history(
+        .history_session()
+        .exchange(
             &mut transport,
             &SessionConfig::default(),
             SyncRole::Initiator,
@@ -607,7 +610,8 @@ async fn ws_real_typed_sql_exchange_is_scoped_and_retries_after_revocation() {
     sql(&source, "INSERT INTO documents (value) VALUES ('retry')").await;
     let mut transport = ClientTransport(fixture.attach().await);
     source
-        .exchange_resource_history(
+        .history_session()
+        .exchange(
             &mut transport,
             &SessionConfig::default(),
             SyncRole::Initiator,
@@ -655,10 +659,6 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
         .open_selected(&fixture.namespace, fixture.identity.store_id)
         .expect("target")
         .expect("selected");
-    let before = target
-        .export_history()
-        .await
-        .expect("initial committed history");
     let idp = fixture.state.idp_client.as_ref().expect("IdP client");
     let auth = authorize_session(
         &fixture.databases,
@@ -689,12 +689,10 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
                     receive: left_receive,
                 };
                 source
-                    .exchange_resource_history(
-                        &mut transport,
-                        &config,
-                        SyncRole::Initiator,
-                        || async { Ok(()) },
-                    )
+                    .history_session()
+                    .exchange(&mut transport, &config, SyncRole::Initiator, || async {
+                        Ok(())
+                    })
                     .await
             },
             async {
@@ -703,25 +701,30 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
                     receive: right_receive,
                 };
                 target
-                    .exchange_resource_history(
-                        &mut transport,
-                        &config,
-                        SyncRole::Responder,
-                        || async {
+                    .history_session()
+                    .exchange(&mut transport, &config, SyncRole::Responder, || async {
+                        if target
+                            .client()
+                            .execute_sql("SELECT value FROM documents", None)
+                            .await
+                            .is_ok()
+                        {
                             gate.pause().await;
-                            authorization
-                                .check()
-                                .await
-                                .map_err(|error| error.to_string())
-                        },
-                    )
+                        }
+                        authorization
+                            .check()
+                            .await
+                            .map_err(|error| error.to_string())
+                    })
                     .await
             },
         )
     });
     tokio::select! {
         result = &mut run => panic!("exchange ended before pre-apply: {result:?}"),
-        () = gate.reached() => {}
+        reached = timeout(Duration::from_secs(15), gate.reached()) => {
+            reached.expect("exchange reached a check after the schema commit");
+        }
     }
     fixture.expires_at.store(0, Ordering::Relaxed);
     gate.release();
@@ -732,9 +735,9 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
         matches!(denied, Err(SyncError::PreApply(_))),
         "authorization guard must deny apply: {denied:?}"
     );
-    assert_eq!(
-        target.export_history().await.expect("history after denial"),
-        before
+    assert!(
+        values(&target).await.is_empty(),
+        "the schema committed but the denied row did not"
     );
 }
 
@@ -876,7 +879,8 @@ async fn ws_pull_needs_read_and_never_accepts_incoming_sql_history() {
     let sender = ofdb_sql::Database::in_memory();
     sql(&sender, "CREATE TABLE documents (id INTEGER PRIMARY KEY, value TEXT); INSERT INTO documents VALUES (2, 'not allowed')").await;
     let result = sender
-        .exchange_resource_history(
+        .history_session()
+        .exchange(
             &mut ClientTransport(socket),
             &SessionConfig::default(),
             SyncRole::Initiator,
@@ -947,18 +951,25 @@ async fn ws_pull_serves_one_snapshot_even_if_a_write_commits_during_exchange() {
         .expect("open resource")
         .expect("selected resource");
     sql(&remote, "CREATE TABLE documents (id INTEGER PRIMARY KEY, value TEXT); INSERT INTO documents VALUES (1, 'snapshot')").await;
-    let snapshot = remote.history_manifest().await.expect("snapshot history");
-    let (socket, response) = request_pull_or_push(&fixture, AttachDirection::Pull).await;
+    let snapshot = revision_of(&remote).await;
+    let mut socket = fixture.hello().await;
+    send(
+        &mut socket,
+        SyncMessage::RevisionedPull(fixture.publication_request(AttachDirection::Pull)),
+    )
+    .await;
+    let response = receive(&mut socket).await;
     assert!(
         matches!(response, SyncMessage::AttachResponse(response) if response.granted_direction == AttachDirection::Pull)
     );
     let staged = ofdb_sql::Database::in_memory();
+    let mut transport = WriteAfterPullManifest {
+        transport: ClientTransport(socket),
+        writer: Some(remote.clone()),
+    };
     staged
         .restore_resource_history_memory(
-            &mut WriteAfterPullManifest {
-                transport: ClientTransport(socket),
-                writer: Some(remote.clone()),
-            },
+            &mut transport,
             &SessionConfig::default(),
             Vec::new(),
             || Ok(()),
@@ -969,17 +980,12 @@ async fn ws_pull_serves_one_snapshot_even_if_a_write_commits_during_exchange() {
         values(&staged).await,
         [ofdb_sql::Value::Text("snapshot".into())]
     );
-    assert_eq!(
-        staged.history_manifest().await.expect("stage history"),
-        snapshot
-    );
-    assert_ne!(
-        remote
-            .history_manifest()
-            .await
-            .expect("updated remote history"),
-        snapshot
-    );
+    let SyncMessage::SnapshotRevision(delivered) = receive(&mut transport.transport.0).await else {
+        panic!("expected the delivered snapshot revision");
+    };
+    assert_eq!(delivered, snapshot);
+    assert_eq!(revision_of(&staged).await, delivered);
+    assert_ne!(revision_of(&remote).await, delivered);
     assert_eq!(values(&remote).await.len(), 2);
 }
 
@@ -1011,7 +1017,7 @@ async fn stage_upload(source: &ofdb_sql::Database, socket: Socket) -> Socket {
     let mut transport = ClientTransport(socket);
     timeout(
         Duration::from_secs(15),
-        source.exchange_resource_history(
+        source.history_session().exchange(
             &mut transport,
             &SessionConfig::default(),
             SyncRole::Initiator,
@@ -1712,7 +1718,8 @@ async fn ws_first_upload_disconnect_before_completion_can_retry_same_resource() 
     let (socket, response) = fixture.first_upload().await;
     assert!(matches!(response, SyncMessage::AttachResponse(response) if response.accepted));
     let error = source
-        .exchange_resource_history(
+        .history_session()
+        .exchange(
             &mut DisconnectBeforeRecovery {
                 transport: ClientTransport(socket),
             },

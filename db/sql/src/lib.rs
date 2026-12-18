@@ -36,11 +36,9 @@
 //!   data under a commit revision guard with `inspect_commit_revision`.
 //! - With `validated-history` on native builds, inspect or transfer units with
 //!   `history_manifest`, `export_history`, `apply_history`, and `import_history`.
-//!   Run a resource session with `exchange_resource_history`; use
-//!   `serve_resource_history` or `serve_revisioned_resource_history` on Redb.
 //!   Use `exchange_history` for a selected, validated exchange.
-//! - With `validated-history` on `wasm32-unknown-unknown`, use
-//!   `exchange_resource_history_memory` or `exchange_resource_history_memory_checked`.
+//! - With `validated-history`, use `Database::history_session` for checked `exchange`
+//!   on native and browser backends, or read-only `serve_pull` on native Redb.
 //!   Callers supply transport, authorization, and remote wakeups. Local subscriptions
 //!   do not replay remote commits.
 //!
@@ -132,7 +130,7 @@ pub use database::Database;
 pub use error::{Error, ErrorKind};
 
 #[cfg(feature = "validated-history")]
-pub use database::{HistoryRecord, StagedHistory};
+pub use database::{HistoryRecord, HistorySession, StagedHistory};
 #[cfg(feature = "validated-history")]
 pub use history;
 

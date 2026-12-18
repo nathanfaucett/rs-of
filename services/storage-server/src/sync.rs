@@ -712,7 +712,8 @@ async fn exchange_attached_history(
             .map_err(|_| AbortReason::BackendUnavailable)?;
     } else if authorization.expected.direction == AttachDirection::Pull {
         let (_, revision) = database
-            .serve_revisioned_resource_history(&mut transport, &config)
+            .history_session()
+            .serve_pull(&mut transport, &config)
             .await
             .map_err(exchange_abort)?;
         if matches!(intent, Intent::RevisionedPull) {
@@ -728,7 +729,8 @@ async fn exchange_attached_history(
         }
     } else {
         database
-            .exchange_resource_history(&mut transport, &config, SyncRole::Responder, check)
+            .history_session()
+            .exchange(&mut transport, &config, SyncRole::Responder, check)
             .await
             .map_err(exchange_abort)?;
     }

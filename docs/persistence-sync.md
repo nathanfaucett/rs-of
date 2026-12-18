@@ -23,7 +23,8 @@ Use these three entry points for the same bidirectional SQL history v7 exchange 
 use ofdb_sql::history::{SessionConfig, SyncRole};
 
 let result = database
-    .exchange_resource_history(
+    .history_session()
+    .exchange(
         &mut transport,
         &SessionConfig::default(),
         SyncRole::Initiator,

@@ -427,23 +427,22 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
             tokio::join!(
                 async {
                     let mut transport = left;
-                    a.exchange_resource_history(
-                        &mut transport,
-                        &config,
-                        SyncRole::Initiator,
-                        || async { Ok(()) },
-                    )
-                    .await
+                    a.history_session()
+                        .exchange(&mut transport, &config, SyncRole::Initiator, || async {
+                            Ok(())
+                        })
+                        .await
                 },
                 async {
                     let mut transport = right;
-                    b.exchange_resource_history(
-                        &mut transport,
-                        &receiver_config,
-                        SyncRole::Responder,
-                        || async { Ok(()) },
-                    )
-                    .await
+                    b.history_session()
+                        .exchange(
+                            &mut transport,
+                            &receiver_config,
+                            SyncRole::Responder,
+                            || async { Ok(()) },
+                        )
+                        .await
                 },
             )
         })
@@ -515,7 +514,7 @@ async fn sql_history_fence_cancels_sync_without_retiring_the_replica() {
     let (_peer, recv) = unbounded_channel();
     let mut transport = Channel(send, recv);
     let config = SessionConfig::default();
-    let mut active = Box::pin(issued.exchange_resource_history(
+    let mut active = Box::pin(issued.history_session().exchange(
         &mut transport,
         &config,
         SyncRole::Initiator,
@@ -610,7 +609,8 @@ async fn native_exchange_rejects_a_detached_replica() {
         let (peer, recv) = unbounded_channel();
         drop(peer);
         let error = database
-            .exchange_resource_history(
+            .history_session()
+            .exchange(
                 &mut Channel(send, recv),
                 &SessionConfig::default(),
                 SyncRole::Initiator,
@@ -678,7 +678,8 @@ async fn native_exchange_leaves_no_named_stage_and_fails_on_write_denial() {
             let config = &config;
             async move {
                 let result = database
-                    .exchange_resource_history(&mut transport, config, role, || async { Ok(()) })
+                    .history_session()
+                    .exchange(&mut transport, config, role, || async { Ok(()) })
                     .await;
                 let Observed {
                     channel, staged, ..
@@ -843,8 +844,8 @@ async fn native_exchange_rejects_root_symlinked_after_protocol_starts() {
     let config = SessionConfig::default();
     let error = timeout(Duration::from_secs(10), async {
         tokio::select! {
-            result = target.exchange_resource_history(&mut receiver, &config, SyncRole::Responder, || async { Ok(()) }) => result.expect_err("escaping root must fail"),
-            result = source.exchange_resource_history(&mut sender, &config, SyncRole::Initiator, || async { Ok(()) }) => panic!("source exited before the destination denied the swap: {result:?}"),
+            result = target.history_session().exchange(&mut receiver, &config, SyncRole::Responder, || async { Ok(()) }) => result.expect_err("escaping root must fail"),
+            result = source.history_session().exchange(&mut sender, &config, SyncRole::Initiator, || async { Ok(()) }) => panic!("source exited before the destination denied the swap: {result:?}"),
         }
     }).await.expect("exchange deadline");
     assert!(matches!(error, SyncError::Staging(_)), "{error:?}");
@@ -910,8 +911,8 @@ async fn wait_for_owner_kill(root: &Path) -> ! {
     let mut sender = Channel(to_target, source_rx);
     let config = SessionConfig::default();
     tokio::select! {
-        result = target.exchange_resource_history(&mut receiver, &config, SyncRole::Responder, || async { Ok(()) }) => panic!("target exited before kill: {result:?}"),
-        result = source.exchange_resource_history(&mut sender, &config, SyncRole::Initiator, || async { Ok(()) }) => panic!("source exited before kill: {result:?}"),
+        result = target.history_session().exchange(&mut receiver, &config, SyncRole::Responder, || async { Ok(()) }) => panic!("target exited before kill: {result:?}"),
+        result = source.history_session().exchange(&mut sender, &config, SyncRole::Initiator, || async { Ok(()) }) => panic!("source exited before kill: {result:?}"),
     }
 }
 
@@ -1077,7 +1078,8 @@ async fn initial_restore_refuses_history_written_during_exchange() {
                 }
             });
             let result = source
-                .exchange_resource_history(
+                .history_session()
+                .exchange(
                     &mut Channel(serve.0, recv),
                     &config,
                     SyncRole::Responder,
@@ -1144,7 +1146,7 @@ async fn first_upload_rechecks_authorization_after_waiting_for_destination_write
             biased;
             target.receive_first_upload(&mut responder, &config, check, check),
             async {
-                source.exchange_resource_history(&mut initiator, &config, SyncRole::Initiator, || ready(Ok(()))).await.expect("SQL exchange with staged destination");
+                source.history_session().exchange(&mut initiator, &config, SyncRole::Initiator, || ready(Ok(()))).await.expect("SQL exchange with staged destination");
                 // The responder runs first and the channel sends never suspend. Once SQL
                 // finishes here, publish has already yielded on the held destination writer.
                 allowed.store(false, Ordering::Relaxed);
@@ -1272,9 +1274,11 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
         let mut initiator = Channel(source_send, source_receive);
         let mut responder = UploadTransport(Channel(target_send, target_receive), done);
         let (exchange, publish) = tokio::join!(
-            source.exchange_resource_history(&mut initiator, &config, SyncRole::Initiator, || {
-                ready(Ok(()))
-            }),
+            source
+                .history_session()
+                .exchange(&mut initiator, &config, SyncRole::Initiator, || {
+                    ready(Ok(()))
+                }),
             target.receive_first_upload(&mut responder, &config, check, check),
         );
         exchange.expect("SQL exchange with private candidate");
@@ -1426,9 +1430,11 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
     let mut initiator = Channel(send_source, receive_source);
     let mut responder = Channel(send_target, receive_target);
     let (sent, received) = tokio::join!(
-        source.exchange_resource_history(&mut initiator, &config, SyncRole::Initiator, || ready(
-            Ok(())
-        )),
+        source
+            .history_session()
+            .exchange(&mut initiator, &config, SyncRole::Initiator, || ready(Ok(
+                ()
+            ))),
         target.receive_history_publication(
             &mut responder,
             &config,

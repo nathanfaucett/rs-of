@@ -1,6 +1,6 @@
 #[cfg(feature = "redb")]
 use core::convert::Infallible;
-use core::{fmt::Display, pin::Pin};
+use core::fmt::Display;
 
 #[cfg(not(feature = "std"))]
 use alloc::{
@@ -9,48 +9,18 @@ use alloc::{
     vec::Vec,
 };
 
+#[cfg(feature = "redb")]
+use super::native_stage_factory;
+use super::sync_stage;
 use super::{Database, DatabaseBackend};
 #[cfg(feature = "redb")]
 use crate::database::native_error;
 use crate::error::from_engine;
 #[allow(unused_imports, reason = "used in test module")]
-use history::{
-    HistoryPublication, HistoryRevision, SessionConfig, SyncError, SyncResult, SyncRole,
-    SyncTransport,
-};
+use history::{HistoryPublication, SessionConfig, SyncError, SyncResult, SyncRole, SyncTransport};
 #[allow(unused_imports, reason = "used in test module")]
 use std::io;
 use value::Value;
-#[inline(never)]
-fn sync_stage<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
-    Box::pin(make())
-}
-
-#[cfg(feature = "redb")]
-fn replica_stage_factory<R: Clone + Send + Sync + 'static>(
-    resource: &engine_redb::NativeResource<R>,
-) -> io::Result<Option<history::FileSyncStageFactory>> {
-    let Some(directory) = resource.dedicated_stage_directory()? else {
-        return Ok(None);
-    };
-    let owner = resource.clone();
-    let factory = history::FileSyncStageFactory::beside_replica(directory, move || {
-        owner.dedicated_stage_directory().map(|_| ())
-    });
-    Ok(Some(factory))
-}
-
-#[cfg(feature = "redb")]
-fn native_stage_factory<R: Clone + Send + Sync + 'static>(
-    resource: &engine_redb::NativeResource<R>,
-) -> io::Result<history::NativeSyncStageFactory> {
-    if let Some(namespace) = resource.shared_namespace() {
-        return Ok(history::NativeSyncStageFactory::shared(namespace));
-    }
-    replica_stage_factory(resource)?
-        .map(Into::into)
-        .ok_or_else(|| io::Error::other("missing dedicated Replica location"))
-}
 
 impl Database {
     /// Returns the synchronization manifest for this database.
@@ -154,129 +124,6 @@ impl Database {
             }
         }
     }
-    /// Exchanges history for one resource with admission checks. Dedicated Replicas
-    /// stage records beside their database files. Other backends stage in bounded memory.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for transport, validation, staging, or synchronization failure.
-    pub async fn exchange_resource_history<T, Q, U>(
-        &self,
-        transport: &mut T,
-        config: &SessionConfig,
-        role: SyncRole,
-        check: Q,
-    ) -> Result<SyncResult, SyncError<T::Error>>
-    where
-        T: SyncTransport + platform::MaybeSend,
-        T::Error: Display + platform::MaybeSend,
-        Q: FnMut() -> U + platform::MaybeSend,
-        U: Future<Output = Result<(), String>> + platform::MaybeSend,
-    {
-        let memory = history::MemorySyncStageFactory::new(config.max_session_bytes);
-        match &self.backend {
-            #[cfg(feature = "in-memory")]
-            DatabaseBackend::InMemory(engine) => {
-                history::synchronize_with_stage_factory_checked(
-                    engine, transport, config, role, &memory, check,
-                )
-                .await
-            }
-            #[cfg(feature = "redb")]
-            DatabaseBackend::File(resource) => resource
-                .session(sync_stage(|| async {
-                    let engine = resource
-                        .read()
-                        .await
-                        .map_err(|error| SyncError::PreApply(error.to_string()))?;
-                    let Some(factory) = replica_stage_factory(resource)
-                        .map_err(|error| SyncError::Staging(error.to_string()))?
-                    else {
-                        return sync_stage(|| {
-                            history::synchronize_with_stage_factory_checked(
-                                &*engine, transport, config, role, &memory, check,
-                            )
-                        })
-                        .await;
-                    };
-                    history::synchronize_with_stage_factory_checked(
-                        &*engine, transport, config, role, &factory, check,
-                    )
-                    .await
-                }))
-                .await
-                .map_err(|error| SyncError::PreApply(error.to_string()))?,
-        }
-    }
-    /// Serves one SQL v7 history snapshot without applying any frames to this database.
-    /// The transport must authorize every read and send.
-    /// # Errors
-    /// Returns an error for transport, protocol, storage, or native admission failure.
-    #[cfg(feature = "redb")]
-    pub async fn serve_resource_history<T>(
-        &self,
-        transport: &mut T,
-        config: &SessionConfig,
-    ) -> Result<SyncResult, SyncError<T::Error>>
-    where
-        T: SyncTransport + platform::MaybeSend,
-        T::Error: Display + platform::MaybeSend,
-    {
-        self.serve_revisioned_resource_history(transport, config)
-            .await
-            .map(|(result, _)| result)
-    }
-
-    /// Serves one SQL v7 history snapshot and returns the revision of the history delivered.
-    /// The transport must authorize every read and send.
-    /// # Errors
-    /// Returns an error for transport, protocol, storage, or native admission failure.
-    #[cfg(feature = "redb")]
-    pub async fn serve_revisioned_resource_history<T>(
-        &self,
-        transport: &mut T,
-        config: &SessionConfig,
-    ) -> Result<(SyncResult, HistoryRevision), SyncError<T::Error>>
-    where
-        T: SyncTransport + platform::MaybeSend,
-        T::Error: Display + platform::MaybeSend,
-    {
-        let DatabaseBackend::File(resource) = &self.backend else {
-            return Err(engine::EngineError::Unsupported("native history serving").into());
-        };
-        resource
-            .session(sync_stage(|| async {
-                let factory = native_stage_factory(resource)
-                    .map_err(|error| SyncError::Staging(error.to_string()))?;
-                let engine = resource
-                    .read()
-                    .await
-                    .map_err(|error| SyncError::PreApply(error.to_string()))?;
-                let units = sync_stage(|| {
-                    history::export_sync_state_bounded_for(&*engine, config.max_session_bytes)
-                })
-                .await?;
-                drop(engine);
-                let revision = history::history_revision(&units);
-                let snapshot = engine::Engine::new(
-                    engine::InMemoryKernel::new(),
-                    engine_automerge::AutomergeRowCodec::new(),
-                );
-                sync_stage(|| history::apply_sync_state_batch_for(&snapshot, units)).await?;
-                let result = history::synchronize_pull_with_stage_factory(
-                    &snapshot,
-                    transport,
-                    config,
-                    SyncRole::Responder,
-                    &factory,
-                )
-                .await?;
-                Ok((result, revision))
-            }))
-            .await
-            .map_err(|error| SyncError::PreApply(error.to_string()))?
-    }
-
     /// Checks first-upload eligibility. This is only a preflight; publish checks again atomically.
     ///
     /// # Errors
