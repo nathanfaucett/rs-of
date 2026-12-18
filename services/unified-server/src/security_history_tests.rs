@@ -22,6 +22,7 @@ use iroh::{
     protocol::Router,
 };
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
+use management_service::ManagementHistory;
 use of_model::id::Id;
 
 use ofdb_sql::Value;
@@ -252,7 +253,7 @@ impl Pair {
             a.clone(),
             IdpHistory::new(idp_a.clone()),
             management_a.clone(),
-            idp_a.clone(),
+            ManagementHistory::new(idp_a.clone()),
             INSTALLATION.into(),
             cancellation.clone(),
         );
@@ -260,7 +261,7 @@ impl Pair {
             b.clone(),
             IdpHistory::new(idp_b.clone()),
             management_b.clone(),
-            idp_b.clone(),
+            ManagementHistory::new(idp_b.clone()),
             INSTALLATION.into(),
             cancellation.clone(),
         );

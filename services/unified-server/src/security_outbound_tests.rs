@@ -6,6 +6,7 @@ use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets};
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
 use management_service::ofdb::{DbPermissionRepo, DbRoleRepo};
 use management_service::service::ManagementService;
+use management_service::ManagementHistory;
 use of_model::id::Id;
 use of_model::idp::contract::permission_evaluation::IdentityAction;
 use ofdb_sql::Database;
@@ -104,7 +105,7 @@ impl Fixture {
             source,
             IdpHistory::new(Arc::clone(&idp)),
             Arc::clone(&management),
-            Arc::clone(&idp),
+            ManagementHistory::new(Arc::clone(&idp)),
             INSTALLATION.into(),
             CancellationToken::new(),
         );

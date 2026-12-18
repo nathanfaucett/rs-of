@@ -3,9 +3,6 @@ use core::fmt;
 #[cfg(feature = "ofdb")]
 use std::io;
 
-use idp_service::security_sync::{
-    PUBLIC_IDENTITY_POLICY_TABLES, validate_identity_policy_candidate,
-};
 use of_model::device::contract::device_state::DeviceState;
 use of_model::id::Id;
 use ofdb_sql::{Client, SyncCandidateView, Value};
@@ -20,7 +17,6 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SecurityHistory {
-    IdentityPolicy,
     Devices,
 }
 
@@ -28,7 +24,6 @@ impl SecurityHistory {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::IdentityPolicy => "policy-identity",
             Self::Devices => "policy-devices",
         }
     }
@@ -36,10 +31,6 @@ impl SecurityHistory {
     #[must_use]
     pub fn tables(self) -> Vec<&'static str> {
         match self {
-            Self::IdentityPolicy => PUBLIC_IDENTITY_POLICY_TABLES
-                .iter()
-                .map(|table| table.name())
-                .collect(),
             Self::Devices => PUBLIC_DEVICE_TABLES.to_vec(),
         }
     }
@@ -55,18 +46,6 @@ impl SecurityHistory {
         _installation: &str,
     ) -> Result<(), String> {
         match self {
-            Self::IdentityPolicy => {
-                let public = PUBLIC_IDENTITY_POLICY_TABLES
-                    .iter()
-                    .find(|t| t.name() == table)
-                    .ok_or_else(|| format!("unknown identity policy table: {table}"))?;
-                if !public.columns().contains(&column) {
-                    return Err(format!("unknown identity policy column: {table}.{column}"));
-                }
-                if !public.permits_historical_value(column, value) {
-                    return Err(format!("invalid identity policy value: {table}.{column}"));
-                }
-            }
             Self::Devices => {
                 if !permits_device_table(table) {
                     return Err(format!("unknown device table: {table}"));
@@ -93,8 +72,6 @@ impl SecurityHistory {
         bindings: &[PeerBinding],
     ) -> Result<(), io::Error> {
         match self {
-            Self::IdentityPolicy => validate_identity_policy_candidate(view)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
             Self::Devices => security_candidates::validate_device_history(view, bindings)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
         }
@@ -105,13 +82,7 @@ impl SecurityHistory {
     /// Returns an error when a security table is unavailable or has an unreviewed schema.
     pub async fn validate_schema(self, client: &Client, tables: &[&str]) -> Result<(), io::Error> {
         for table in tables {
-            let expected = match self {
-                Self::IdentityPolicy => PUBLIC_IDENTITY_POLICY_TABLES
-                    .iter()
-                    .find(|entry| entry.name() == *table)
-                    .map(|entry| entry.columns()),
-                Self::Devices => public_device_columns(table),
-            };
+            let expected = public_device_columns(table);
             let result = client
                 .execute_sql(&format!("SELECT * FROM {table} LIMIT 0"), None)
                 .await;

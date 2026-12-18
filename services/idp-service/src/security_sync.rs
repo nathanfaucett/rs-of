@@ -14,11 +14,6 @@ pub enum PublicSecurityTable {
     Consents,
     AuthorizationCodes,
     RefreshTokens,
-    Roles,
-    Permissions,
-    RolePermissions,
-    ApplicationUserRoles,
-    AdministratorProvisioning,
 }
 
 impl PublicSecurityTable {
@@ -32,11 +27,6 @@ impl PublicSecurityTable {
             Self::Consents => "oauth2_user_consents",
             Self::AuthorizationCodes => "oauth2_authorization_codes",
             Self::RefreshTokens => "oauth2_refresh_tokens",
-            Self::Roles => "roles",
-            Self::Permissions => "permissions",
-            Self::RolePermissions => "role_permissions",
-            Self::ApplicationUserRoles => "application_user_roles",
-            Self::AdministratorProvisioning => "administrator_provisioning",
         }
     }
 
@@ -48,32 +38,6 @@ impl PublicSecurityTable {
     #[must_use]
     pub const fn columns(self) -> &'static [&'static str] {
         match self {
-            Self::Roles | Self::Permissions => &[
-                "id",
-                "application_id",
-                "name",
-                "description",
-                "created_at",
-                "updated_at",
-            ],
-            Self::AdministratorProvisioning => &["name", "user_id", "actions"],
-            Self::RolePermissions => &[
-                "id",
-                "role_id",
-                "permission_id",
-                "revoked_at",
-                "created_at",
-                "updated_at",
-            ],
-            Self::ApplicationUserRoles => &[
-                "id",
-                "user_id",
-                "application_id",
-                "role_id",
-                "revoked_at",
-                "created_at",
-                "updated_at",
-            ],
             Self::Users => &[
                 "id",
                 "handle",
@@ -195,11 +159,7 @@ impl PublicSecurityTable {
     }
 
     fn nullable(self, column: &str) -> bool {
-        if self == Self::AdministratorProvisioning
-            || column == "id"
-            || (matches!(self, Self::Roles | Self::Permissions) && column != "description")
-            || matches!((self, column), (Self::Users, "created_at"))
-        {
+        if column == "id" || matches!((self, column), (Self::Users, "created_at")) {
             return false;
         }
         match self {
@@ -232,8 +192,6 @@ impl PublicSecurityTable {
                 | "application_id"
                 | "user_id"
                 | "key_id"
-                | "role_id"
-                | "permission_id"
         ) || (column == "client_id"
             && matches!(self, Self::AuthorizationCodes | Self::RefreshTokens));
         if uuid {
@@ -241,15 +199,8 @@ impl PublicSecurityTable {
                 .as_str()
                 .and_then(|text| Id::parse_str(text).ok())
                 .is_some_and(|id| {
-                    let installation_scope = column == "application_id"
-                        && matches!(
-                            self,
-                            Self::Roles | Self::Permissions | Self::ApplicationUserRoles
-                        );
-                    let generated_key = matches!(column, "role_id" | "permission_id")
-                        || (column == "id" && self != Self::Users);
-                    (installation_scope || !id.is_nil())
-                        && (!generated_key || id.get_version_num() == 7)
+                    let generated_key = column == "id" && self != Self::Users;
+                    !id.is_nil() && (!generated_key || id.get_version_num() == 7)
                 });
         }
         let integer = matches!(
@@ -314,14 +265,6 @@ fn permits_public_jwk(text: &str) -> bool {
             .is_ok_and(|jwk| verifing_key_from_jwt(&jwk).is_ok())
 }
 
-pub const PUBLIC_IDENTITY_POLICY_TABLES: &[PublicSecurityTable] = &[
-    PublicSecurityTable::Roles,
-    PublicSecurityTable::Permissions,
-    PublicSecurityTable::RolePermissions,
-    PublicSecurityTable::ApplicationUserRoles,
-    PublicSecurityTable::AdministratorProvisioning,
-];
-
 pub const IDP_TABLES: &[PublicSecurityTable] = {
     use PublicSecurityTable as T;
     &[
@@ -337,22 +280,7 @@ pub const IDP_TABLES: &[PublicSecurityTable] = {
 
 #[cfg(test)]
 pub fn public_security_tables() -> impl Iterator<Item = PublicSecurityTable> {
-    IDP_TABLES
-        .iter()
-        .chain(PUBLIC_IDENTITY_POLICY_TABLES)
-        .copied()
-}
-
-#[cfg(feature = "ofdb")]
-/// Validate the existing Management policy history projection.
-///
-/// # Errors
-///
-/// Returns an error for a non-public candidate.
-pub fn validate_identity_policy_candidate(
-    view: &ofdb_sql::SyncCandidateView,
-) -> Result<(), String> {
-    validate_candidate(PUBLIC_IDENTITY_POLICY_TABLES, view)
+    IDP_TABLES.iter().copied()
 }
 
 #[cfg(feature = "ofdb")]
@@ -424,9 +352,16 @@ mod tests {
 
     #[test]
     fn public_identity_history_excludes_management_devices_and_local_enrollments() {
-        for table in super::public_security_tables() {
-            assert_ne!(table.name(), "devices");
-            assert_ne!(table.name(), "local_device_enrollments");
+        for private in [
+            "roles",
+            "permissions",
+            "role_permissions",
+            "application_user_roles",
+            "administrator_provisioning",
+            "devices",
+            "local_device_enrollments",
+        ] {
+            assert!(!super::public_security_tables().any(|table| table.name() == private));
         }
     }
 
@@ -576,12 +511,6 @@ mod tests {
         up(&engine.client())
             .await
             .expect("initialize actual schema");
-        db::ofdb::initialize(
-            &engine.client(),
-            include_str!("../../management-service/src/ofdb/schema.sql"),
-        )
-        .await
-        .expect("initialize Management policy schema");
         let public = serde_json::json!({"kid": Id::now_v7(), "use": "sig", "alg": "ES256K", "kty": "Ec", "crv": "secp256k1",
             "x": "eb5mfvncu6xVoGKVzocLBwKb/NstzijZWfKBWxb4F5g", "y": "SDradyajxGVdpPv8DhEIqP0XtEimhVQZnEfQj/sQ1Lg"});
         for table in public_security_tables() {

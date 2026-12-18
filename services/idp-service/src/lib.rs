@@ -121,7 +121,6 @@ pub use repo::PrivateKeyRepo;
 pub use repo::RepoError;
 pub use repo::RepoResult;
 pub use repo::UserRepo;
-pub use security_sync::PUBLIC_IDENTITY_POLICY_TABLES;
 
 #[cfg(feature = "ofdb")]
 mod idp_history;
