@@ -1,18 +1,13 @@
-import type {
-  StorageConnection,
-  StorageRequest,
-  StorageResponse,
-  StorageSocket,
-} from "@ofsdk/storage-client";
+import type { StorageConnection, StorageRequest, StorageResponse } from "./index.js";
 
 export class ContextSocket implements StorageConnection {
   readonly socket: StorageConnection["socket"];
-  readonly #connection: StorageSocket;
+  readonly #connection: StorageConnection;
   readonly #active: () => void;
   #pending = Promise.resolve();
   #closed: boolean = false;
   readonly #lifecycle = new AbortController();
-  constructor(connection: StorageSocket, active: () => void) {
+  constructor(connection: StorageConnection, active: () => void) {
     this.#connection = connection;
     this.#active = active;
     const events = new EventTarget();

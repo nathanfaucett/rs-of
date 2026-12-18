@@ -8,11 +8,13 @@ afterEach(() => vi.unstubAllGlobals());
 
 class TestSocket extends EventTarget {
   static OPEN = 1;
+  static last: TestSocket;
   readyState = 1;
   readonly url: string;
   constructor(url: string) {
     super();
     this.url = url;
+    TestSocket.last = this;
   }
   send = vi.fn((message: string) => {
     const request = JSON.parse(message);
@@ -384,7 +386,7 @@ describe("StorageClient", () => {
       fetch,
     });
     const socket = await client.openSocket("01900000-0000-7000-8000-000000000001");
-    expect((socket.socket as unknown as TestSocket).url).toBe(
+    expect(TestSocket.last.url).toBe(
       "wss://storage.example/storage?access_token=socket-token&filesystem_id=01900000-0000-7000-8000-000000000001"
     );
     expect(String(fetch.mock.calls[0]?.[0])).toBe("https://idp.example/idp/oauth2/token");
@@ -414,12 +416,12 @@ describe("StorageClient", () => {
         },
       },
     ]);
-    expect((socket.socket as unknown as TestSocket).send.mock.calls).toEqual([
+    expect(TestSocket.last.send.mock.calls).toEqual([
       ['{"type":"read","path":"secrets/secret.json"}'],
       ['{"type":"write","path":"secrets/secret.json","content":[42]}'],
     ]);
     socket.close();
-    expect((socket.socket as unknown as TestSocket).close).toHaveBeenCalledOnce();
+    expect(TestSocket.last.close).toHaveBeenCalledOnce();
   });
   it("exchanges an access token before listing filesystems", async () => {
     const shared = {

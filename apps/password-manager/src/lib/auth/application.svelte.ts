@@ -10,7 +10,7 @@ import {
   NodeSetupRequiredError,
   type PeerConnection,
   type ResourceMemberRole,
-  type StorageAccess,
+  type ScopedStorage,
   startDirectSyncSession,
 } from "@ofsdk/sdk";
 import { resolve } from "$app/paths";
@@ -446,7 +446,7 @@ async function syncDirectVault(
 const MAX_SUBJECT_LENGTH = 255;
 const WAKEUP_EVENTS = ["online", "focus", "pageshow"];
 
-function memberStorage(): Promise<StorageAccess> {
+function memberStorage(): Promise<ScopedStorage> {
   if (!authenticated) {
     return Promise.reject(new Error("Sign in before you manage the vault members."));
   }

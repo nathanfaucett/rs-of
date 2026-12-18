@@ -3,7 +3,7 @@ import type {
   ResourceGrantState,
   ResourceKind,
   ResourceMemberRole,
-  StorageAccess,
+  ScopedStorage,
 } from "@ofsdk/sdk";
 
 const SQL_GRANTS: ResourceKind = "sql";
@@ -25,7 +25,7 @@ export function toInviteView(grant: InviteGrant): InviteView {
 }
 
 /** Every grant the server addresses to this User, across every shared Resource. */
-export async function listInvites(storage: StorageAccess, subject: string): Promise<InviteGrant[]> {
+export async function listInvites(storage: ScopedStorage, subject: string): Promise<InviteGrant[]> {
   const grants: ResourceGrantResponse[] = await storage.listResourceGrants(SQL_GRANTS);
   return grants
     .filter((grant) => grant.memberSubject === subject)
@@ -39,7 +39,7 @@ export async function listInvites(storage: StorageAccess, subject: string): Prom
 
 /** Submits this User's public key, so the owner can wrap the vault key to it. */
 export async function submitMemberPublicKey(
-  storage: StorageAccess,
+  storage: ScopedStorage,
   resourceId: string,
   publicKey: string
 ): Promise<void> {
@@ -47,7 +47,7 @@ export async function submitMemberPublicKey(
 }
 
 /** Claims a ready grant, which completes the join for this User. */
-export async function claimMemberGrant(storage: StorageAccess, resourceId: string): Promise<void> {
+export async function claimMemberGrant(storage: ScopedStorage, resourceId: string): Promise<void> {
   await storage.claimResourceGrant(SQL_GRANTS, resourceId);
 }
 
