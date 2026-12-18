@@ -149,6 +149,12 @@ With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscript
 
 History sessions require `validated-history` (included by `wasm` and `native-stage`). SQL wire **v7** is incompatible with earlier versions. `Database::history_session().exchange(...)` uses file staging for dedicated Replicas and bounded memory staging for other stores, including browsers. It checks caller admission before applying history. On native Redb, `serve_pull` on the same interface delivers a read-only snapshot and returns its exact revision. The caller authorizes admission and supplies a transport that checks each read and send. Use a fresh transport after interruption and reconcile again; earlier complete apply batches can remain committed.
 
+The session also receives first uploads and compare publications, looks up receipts,
+and resolves uncertain publications. On browsers, replica reconciliation validates a
+private stage, fences publication against local writes, and resolves any pending
+operation before staging again. A receipt confirms a commit; SQL v7 completion alone
+does not. SQL v7, receipt records, and browser journal encoding are unchanged.
+
 ```rust,ignore
 let mut peer_changes = database.sync_changes()?;
 database.history_session().exchange(

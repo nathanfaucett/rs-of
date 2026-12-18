@@ -16,9 +16,8 @@ export interface DirectReplicaOptions {
 }
 
 interface Destination {
-  pin(): Promise<Database>;
-  empty(): Promise<Database>;
-  publish(stage: Database, tuple: string | undefined, active: () => boolean): Promise<void>;
+  serve(transport: SyncTransport): Promise<Uint8Array>;
+  receive(transport: SyncTransport, tuple: string | undefined): Promise<void>;
   resolve(tuple: string, active: () => boolean): Promise<boolean>;
 }
 
@@ -140,25 +139,12 @@ export async function directReplica(
         }
         if (op !== "pull" && op !== "publish" && op !== "upload") throw invalid();
         if (op === "publish" && !publication) throw invalid();
-        const stage = op === "pull" ? await dest.pin() : await dest.empty();
-        try {
-          const pinned = op === "pull" ? await stage.historyRevision() : undefined;
-          (await stage.synchronizeHistory({ send, receive, canApply: active }, "responder")).free();
-          if (pinned) {
-            await control("ok", [...pinned]);
-            continue;
-          }
-          const before = await stage.historyRevision();
-          await options.validate(stage);
-          if (!(await stage.historyRevision()).every((n, i) => n === before[i])) throw invalid();
-          await dest.publish(
-            stage,
-            op === "publish" ? JSON.stringify(publication) : undefined,
-            active
-          );
+        const transport = { send, receive, canApply: active };
+        if (op === "pull") {
+          await control("ok", [...(await dest.serve(transport))]);
+        } else {
+          await dest.receive(transport, op === "publish" ? JSON.stringify(publication) : undefined);
           await control("ok");
-        } finally {
-          stage.close();
         }
       }
     } else throw invalid();

@@ -383,7 +383,8 @@ async fn ws_read_only_member_pulls_but_cannot_request_writes() {
     );
     let restored = ofdb_sql::Database::in_memory();
     restored
-        .restore_resource_history_memory(
+        .history_session()
+        .restore(
             &mut ClientTransport(socket),
             &SessionConfig::default(),
             b"source".to_vec(),
@@ -853,7 +854,8 @@ async fn ws_pull_needs_read_and_never_accepts_incoming_sql_history() {
     );
     let restored = ofdb_sql::Database::in_memory();
     restored
-        .restore_resource_history_memory(
+        .history_session()
+        .restore(
             &mut ClientTransport(socket),
             &SessionConfig::default(),
             b"source".to_vec(),
@@ -968,7 +970,8 @@ async fn ws_pull_serves_one_snapshot_even_if_a_write_commits_during_exchange() {
         writer: Some(remote.clone()),
     };
     staged
-        .restore_resource_history_memory(
+        .history_session()
+        .restore(
             &mut transport,
             &SessionConfig::default(),
             Vec::new(),
@@ -1208,12 +1211,8 @@ impl Fixture {
         );
         let mut transport = ClientTransport(socket);
         snapshot
-            .restore_resource_history_memory(
-                &mut transport,
-                &SessionConfig::default(),
-                vec![],
-                || Ok(()),
-            )
+            .history_session()
+            .restore(&mut transport, &SessionConfig::default(), vec![], || Ok(()))
             .await
             .expect("restore private snapshot");
         let SyncMessage::SnapshotRevision(revision) = receive(&mut transport.0).await else {

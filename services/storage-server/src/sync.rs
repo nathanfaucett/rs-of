@@ -589,25 +589,31 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
     }
     .map_err(|_| AbortReason::BackendUnavailable)?
     .ok_or(AbortReason::BackendUnavailable)?;
-    let eligible = if matches!(intent, Intent::FirstUpload) {
+    if matches!(intent, Intent::FirstUpload) {
         database
-            .first_upload_is_eligible()
+            .history_session()
+            .admit_first_upload(|| async {
+                authorization
+                    .check()
+                    .await
+                    .map_err(|error| error.to_string())
+            })
             .await
-            .map_err(|_error| AbortReason::BackendUnavailable)?
+            .map_err(|error| match error {
+                SyncError::DestinationHasHistory => AbortReason::DestinationHasHistory,
+                SyncError::PreApply(_) => AbortReason::Unauthorized,
+                _ => AbortReason::BackendUnavailable,
+            })?;
     } else {
-        true
-    };
-    if matches!(
-        intent,
-        Intent::Compare(_) | Intent::Check(_) | Intent::Resolve(_)
-    ) {
-        authorization.check_publish().await
-    } else {
-        authorization.check().await
-    }
-    .map_err(|_error| AbortReason::Unauthorized)?;
-    if !eligible {
-        return Err(AbortReason::DestinationHasHistory);
+        let result = if matches!(
+            intent,
+            Intent::Compare(_) | Intent::Check(_) | Intent::Resolve(_)
+        ) {
+            authorization.check_publish().await
+        } else {
+            authorization.check().await
+        };
+        result.map_err(|_error| AbortReason::Unauthorized)?;
     }
     wire.send(SyncMessage::AttachResponse(AttachResponse {
         accepted: true,
@@ -623,13 +629,18 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
         let result = if matches!(intent, Intent::Resolve(_)) {
             timeout(
                 COMPARE_SESSION_TIMEOUT,
-                database.resolve_history_publication(publication, || check_publish(&authorization)),
+                database
+                    .history_session()
+                    .resolve_publication(publication, || check_publish(&authorization)),
             )
             .await
             .map_err(|_elapsed| AbortReason::BackendUnavailable)?
             .map(SyncMessage::PublicationResolved)
         } else {
-            let status = database.check_history_publication(publication).await;
+            let status = database
+                .history_session()
+                .publication_receipt(publication)
+                .await;
             authorization
                 .check_publish()
                 .await
@@ -686,28 +697,25 @@ async fn exchange_attached_history(
         .map_err(|error| error.to_string())
     };
     let config = SessionConfig::default();
-    if let Intent::Compare(publication) = intent {
-        database
-            .receive_history_publication(&mut transport, &config, publication, check, || {
+    if let Intent::Compare(_) | Intent::FirstUpload = intent {
+        let publication = match intent {
+            Intent::Compare(publication) => Some(publication),
+            _ => None,
+        };
+        let receipt = database
+            .history_session()
+            .receive_publication(&mut transport, &config, publication, check, || {
                 check_publish(authorization)
             })
             .await
             .map_err(exchange_abort)?;
         transport
             .wire
-            .send(SyncMessage::ComparePublished(publication))
-            .await
-            .map_err(|_| AbortReason::BackendUnavailable)?;
-    } else if matches!(intent, Intent::FirstUpload) {
-        database
-            .receive_first_upload(&mut transport, &config, check, || {
-                check_publish(authorization)
-            })
-            .await
-            .map_err(exchange_abort)?;
-        transport
-            .wire
-            .send(SyncMessage::FirstUploadPublished)
+            .send(
+                receipt.map_or(SyncMessage::FirstUploadPublished, |receipt| {
+                    SyncMessage::ComparePublished(receipt)
+                }),
+            )
             .await
             .map_err(|_| AbortReason::BackendUnavailable)?;
     } else if authorization.expected.direction == AttachDirection::Pull {

@@ -42,26 +42,18 @@
 //!   Callers supply transport, authorization, and remote wakeups. Local subscriptions
 //!   do not replay remote commits.
 //!
-//! # Publication
+//! # Restore and publication
 //!
-//! These operations use `validated-history`. Check each operation's backend requirements.
+//! Use `Database::history_session` for restore and guarded publication. On native Redb,
+//! attach a first upload with `admit_first_upload`, then receive a first upload or
+//! compare with `receive_publication`. `publication_receipt` looks up an exact durable
+//! receipt; `resolve_publication` also cancels an uncommitted matching operation.
+//! On browser builds with `wasm,indexeddb`, `reconcile_replica` owns initial restore,
+//! upload, compare, and recovery. Supply an authorized peer and application validation.
 //!
-//! - **Capture and stage:** `Database::pin_history` captures bounded history;
-//!   `history_revision` reads its exact revision. `stage_history` reconciles two
-//!   histories in private memory using a `HistoryRecord` policy for each table.
-//!   Inspect `StagedHistory::units` or open the candidate with `into_memory_database`.
-//!   Staging does not authorize publication or prove that either source is unchanged.
-//! - **Initial restore:** use `initial_restore_is_eligible` and `initial_restore_tag`
-//!   to inspect the destination. Use `restore_resource_history_memory` to restore to
-//!   an eligible store. Use `replace_initial_restore_tag` or its checked variant
-//!   `replace_initial_restore_tag_checked` to update the restore marker separately.
-//! - **Publish or recover:** `publish_local_history` checks the local revision before
-//!   applying the candidate. `publish_replica_stage` publishes an approved stage;
-//!   `resolve_replica_publication` reads its receipt or cancels an uncommitted request.
-//! - **Native Redb receiver:** `first_upload_is_eligible` and `receive_first_upload`
-//!   handle the first upload. `receive_history_publication` accepts later publication;
-//!   use `check_history_publication` or `resolve_history_publication` to check or resolve
-//!   an uncertain outcome.
+//! Advanced callers can still capture or reconcile independent snapshots with
+//! `Database::pin_history` and `stage_history`. Staging does not authorize publication
+//! or prove that either source is unchanged.
 //!
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
@@ -131,6 +123,15 @@ pub use error::{Error, ErrorKind};
 
 #[cfg(feature = "validated-history")]
 pub use database::{HistoryRecord, HistorySession, StagedHistory};
+#[cfg(all(
+    feature = "wasm",
+    feature = "indexeddb",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+pub use database::{
+    HistoryReplicaChannel, HistoryReplicaPeer, PublicationFence, ReplicaError, ReplicaIntent,
+};
 #[cfg(feature = "validated-history")]
 pub use history;
 

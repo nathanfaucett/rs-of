@@ -975,7 +975,38 @@ fn native_error(error: io::Error) -> QueryError {
 #[path = "checked_history_session.rs"]
 mod checked_history_session;
 #[cfg(feature = "validated-history")]
-pub use checked_history_session::HistorySession;
+/// Checked SQL history workflows over caller-owned transports.
+#[derive(Debug)]
+pub struct HistorySession<'a> {
+    database: &'a Database,
+}
+
+#[cfg(feature = "validated-history")]
+impl Database {
+    /// Starts checked history workflows without configuring staging or publication storage.
+    #[must_use]
+    pub const fn history_session(&self) -> HistorySession<'_> {
+        HistorySession { database: self }
+    }
+}
+
+#[cfg(all(
+    feature = "wasm",
+    feature = "indexeddb",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+#[path = "browser_history_session.rs"]
+mod browser_history_session;
+#[cfg(all(
+    feature = "wasm",
+    feature = "indexeddb",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+pub use browser_history_session::{
+    HistoryReplicaChannel, HistoryReplicaPeer, PublicationFence, ReplicaError, ReplicaIntent,
+};
 
 #[cfg(feature = "validated-history")]
 #[path = "initial_restore.rs"]

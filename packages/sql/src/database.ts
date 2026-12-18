@@ -167,11 +167,18 @@ export class Database {
     options: DirectReplicaOptions
   ): Promise<void> {
     return directReplica(this, connection, options, {
-      pin: () => this.handle.run(async (wasm) => new Database(await wasm.pin_replica_history())),
-      empty: Database.inMemory,
-      publish: (stage, tuple, active) =>
-        this.handle.run((wasm) =>
-          stage.handle.run((source) => wasm.publish_replica_stage(source, tuple, active))
+      serve: (transport) =>
+        this.withSyncTransport(transport, (wasm, frames, active) =>
+          wasm.serve_replica_snapshot(frames, active)
+        ),
+      receive: (transport, tuple) =>
+        this.withSyncTransport(transport, (wasm, frames, active) =>
+          wasm.receive_replica(
+            frames,
+            tuple,
+            active,
+            Database.validateHistoryStage((stage) => options.validate(stage))
+          )
         ),
       resolve: (tuple, active) =>
         this.handle.run((wasm) => wasm.resolve_replica_publication(tuple, active)),
@@ -202,14 +209,7 @@ export class Database {
         login,
         established,
         historyPolicy(records),
-        async (handle: WasmSqlDatabase) => {
-          const stage = new Database(handle);
-          try {
-            await validate(stage);
-          } finally {
-            stage.close();
-          }
-        }
+        Database.validateHistoryStage(validate)
       )
     );
   }
@@ -250,43 +250,6 @@ export class Database {
   async historyRevision(): Promise<Uint8Array> {
     try {
       return await this.handle.run((wasm) => wasm.history_revision());
-    } catch (error) {
-      throw wrapError(error, SqlError);
-    }
-  }
-
-  /** Check a history snapshot, then fence synchronous sends against later IndexedDB commits. */
-  async fenceHistorySends(checkHistory: () => Promise<void>) {
-    const revision = await this.handle.run((wasm) =>
-      wasm.inspect_commit_revision((current: string) => current)
-    );
-    await checkHistory();
-    return async (send: () => void): Promise<void> => {
-      await this.handle.run((wasm) =>
-        wasm.inspect_commit_revision((current: string) => {
-          if (current !== revision)
-            throw new SqlError("internal", "Local history changed before it could be sent.");
-          send();
-        })
-      );
-    };
-  }
-
-  /** Apply the exact private candidate and optionally save a replica tag in one local commit. */
-  async publishLocalHistory(
-    staged: Database,
-    expected: Uint8Array,
-    candidate: Uint8Array,
-    tag: Uint8Array | undefined,
-    canApply: () => boolean
-  ): Promise<void> {
-    try {
-      const activity = requireActivity(canApply);
-      return await this.handle.run((wasm) =>
-        staged.handle.run((stage) =>
-          wasm.publish_local_history(stage, expected, candidate, tag, activity)
-        )
-      );
     } catch (error) {
       throw wrapError(error, SqlError);
     }
@@ -334,6 +297,17 @@ export class Database {
     return this.withSyncTransport(transport, (wasm, frames, canApply) =>
       wasm.restore_history(frames, signal, tag, canApply)
     );
+  }
+
+  private static validateHistoryStage(validate: (stage: Database) => Promise<unknown>) {
+    return async (handle: WasmSqlDatabase) => {
+      const stage = new Database(handle);
+      try {
+        await validate(stage);
+      } finally {
+        stage.close();
+      }
+    };
   }
 
   private async withSyncTransport<T>(

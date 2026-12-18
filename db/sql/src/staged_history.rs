@@ -17,7 +17,7 @@ use platform::MaybeSend;
 use schema::{IndexSchema, TableSchema};
 use value::Value;
 
-use super::{Database, DatabaseBackend, conflict_stage};
+use super::{Database, DatabaseBackend, HistorySession, conflict_stage};
 use crate::Error;
 use crate::error::from_engine;
 
@@ -74,13 +74,13 @@ impl StagedHistory {
     }
 }
 
-impl Database {
+impl HistorySession<'_> {
     /// Publishes a validated private stage and, for a compare, its durable receipt.
     /// # Errors
     /// Rejects stale or cancelled publications and non-pristine first uploads.
-    pub async fn publish_replica_stage<Q>(
-        &self,
-        staged: &Self,
+    pub async fn publish_stage<Q>(
+        self,
+        staged: &Database,
         publication: Option<history::HistoryPublication>,
         check: Q,
     ) -> Result<(), SyncError<Infallible>>
@@ -120,7 +120,7 @@ impl Database {
                 }
             }};
         }
-        match &self.backend {
+        match &self.database.backend {
             DatabaseBackend::InMemory(engine) => publish!(engine),
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             DatabaseBackend::IndexedDb(engine) => publish!(engine),
@@ -134,8 +134,8 @@ impl Database {
     /// Reads a matching receipt or atomically cancels an uncommitted operation.
     /// # Errors
     /// Rejects mismatched tuples, unsupported backends and failed authorization.
-    pub async fn resolve_replica_publication<Q>(
-        &self,
+    pub async fn resolve_local_publication<Q>(
+        self,
         publication: history::HistoryPublication,
         check: Q,
     ) -> Result<bool, SyncError<Infallible>>
@@ -143,7 +143,7 @@ impl Database {
         Q: FnOnce() -> Result<(), String> + MaybeSend,
     {
         let check = || ready(check());
-        match &self.backend {
+        match &self.database.backend {
             DatabaseBackend::InMemory(engine) => {
                 conflict_stage(|| {
                     history::resolve_history_publication_for(engine, publication, check)
@@ -164,33 +164,14 @@ impl Database {
         }
     }
 
-    /// Captures bounded history in one transaction, independent of later source writes.
-    ///
-    /// # Errors
-    /// Returns an error if the snapshot fails or exceeds the session budget.
-    pub async fn pin_history(&self) -> Result<StagedHistory, Error> {
-        self.staging_snapshot()
-            .await
-            .map(StagedHistory)
-            .map_err(from_engine)
-    }
-
-    /// Reads the exact bounded history revision from one transaction.
-    /// # Errors
-    /// Returns an error if the snapshot fails or exceeds the history budget.
-    pub async fn history_revision(&self) -> Result<HistoryRevision, Error> {
-        let units = self.staging_snapshot().await.map_err(from_engine)?;
-        Ok(history_revision(&units))
-    }
-
     /// Applies the exact private candidate if local history still matches `expected` and no
     /// replica tag exists when a new `tag` is supplied. An absent tag leaves metadata unchanged. This does not check the remote receipt;
     /// the caller must confirm that receipt and fence any running synchronization first.
     /// # Errors
     /// Returns an error for a changed history or tag, invalid stage, cancellation or failed commit.
-    pub async fn publish_local_history<Q>(
-        &self,
-        staged: &Self,
+    pub async fn publish_local<Q>(
+        self,
+        staged: &Database,
         expected: HistoryRevision,
         candidate: HistoryRevision,
         tag: impl Into<Option<Vec<u8>>>,
@@ -212,7 +193,7 @@ impl Database {
             )
             .into());
         };
-        match &self.backend {
+        match &self.database.backend {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             DatabaseBackend::IndexedDb(engine) => {
                 conflict_stage(|| {
@@ -248,6 +229,27 @@ impl Database {
             )
             .into()),
         }
+    }
+}
+
+impl Database {
+    /// Captures bounded history in one transaction, independent of later source writes.
+    ///
+    /// # Errors
+    /// Returns an error if the snapshot fails or exceeds the session budget.
+    pub async fn pin_history(&self) -> Result<StagedHistory, Error> {
+        self.staging_snapshot()
+            .await
+            .map(StagedHistory)
+            .map_err(from_engine)
+    }
+
+    /// Reads the exact bounded history revision from one transaction.
+    /// # Errors
+    /// Returns an error if the snapshot fails or exceeds the history budget.
+    pub async fn history_revision(&self) -> Result<HistoryRevision, Error> {
+        let units = self.staging_snapshot().await.map_err(from_engine)?;
+        Ok(history_revision(&units))
     }
 
     /// Captures each database separately and reconciles the snapshots in private memory.
