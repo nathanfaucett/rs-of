@@ -832,6 +832,7 @@ export const application = {
   },
   allowDirect,
   startNewChain,
+  resetSyncChain,
   inviteMember,
   revokeMember,
   refreshMembers,
@@ -929,6 +930,14 @@ async function startNewChain(): Promise<string> {
 
 function selectedRoomDatabase() {
   return vaultStateModule.vaultData?.vault.databaseName ?? PRIMARY_VAULT_DATABASE_NAME;
+}
+
+/** Drops the Room binding and the stored Room, so this browser can create or join one again. */
+async function resetSyncChain(): Promise<void> {
+  await releaseVaultSyncMode();
+  const store = await deviceRuntime();
+  await store.saveSettings({ ...store.settings, roomId: "" });
+  await loadSyncMode();
 }
 
 async function allowDirect(roomId: string, createdHere?: true) {

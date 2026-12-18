@@ -90,7 +90,7 @@
 	collapsedKey="password-manager:sidebar-collapsed"
 	breakpoint="lg"
 	label="Main navigation"
-	mainClass="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain"
+	mainClass="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-3 sm:p-5 lg:p-6"
 >
 	{@render children()}
 </Sidebar>

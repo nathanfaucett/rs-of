@@ -5,6 +5,7 @@ import { onDestroy, untrack } from "svelte";
 import { beforeNavigate } from "$app/navigation";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
+import { generatePassword } from "../generate-password";
 import type { EditableKind } from "../secret-draft";
 import { createLocalSecretWorkflow } from "../workflow.svelte";
 import PasswordInput from "./PasswordInput.svelte";
@@ -17,6 +18,16 @@ interface Props {
 }
 
 let { vault, kind = "login", recordId, onExit }: Props = $props();
+
+/** Writes a new password into the draft and mirrors it into the confirmation field. */
+function generateForLogin() {
+    const editor = workflow.editor;
+    if (editor?.draft.kind !== "login") return "";
+    const generated = generatePassword();
+    editor.draft.secret = generated;
+    editor.confirmPassword = generated;
+    return generated;
+}
 
 const sessionVault = untrack(() => vault);
 const workflow = createLocalSecretWorkflow({ vault: sessionVault });
@@ -89,13 +100,13 @@ async function handleSave() {
                     </FormField>
                     <FormField id="secret" label="Password">
                         {#snippet children(control)}
-                            <PasswordInput {...control} label="Password" bind:value={loginDraft.secret} autocomplete="new-password" disabled={!workflow.canEdit} />
+                            <PasswordInput {...control} label="Password" bind:value={loginDraft.secret} autocomplete="new-password" disabled={!workflow.canEdit} onGenerate={generateForLogin} />
                         {/snippet}
                     </FormField>
                     {#if loginDraft.secret}
                         <FormField id="confirm-secret" label="Confirm password" required>
                             {#snippet children(control)}
-                                <PasswordInput {...control} label="Confirm password" bind:value={editor.confirmPassword} autocomplete="new-password" disabled={!workflow.canEdit} />
+                                <PasswordInput {...control} label="Confirm password" bind:value={editor.confirmPassword} autocomplete="new-password" disabled={!workflow.canEdit} onGenerate={generateForLogin} />
                             {/snippet}
                         </FormField>
                     {/if}

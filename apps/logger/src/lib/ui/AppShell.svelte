@@ -52,7 +52,7 @@
 
 {#snippet brand()}
 	<a
-		class="flex min-w-0 items-center gap-3 rounded-lg px-2 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+		class={cn("flex min-w-0 items-center gap-3 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", collapsed ? "p-0" : "px-2 py-2")}
 		href={resolve("/")}
 	>
 		<span class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">

@@ -16,6 +16,7 @@ let error = $state("");
 let notice = $state("");
 let busy = $state(false);
 let signingOut = $state(false);
+let signingIn = $state(false);
 let nodeOrigin = $state(application.nodeOrigin);
 let nodeOverridden = $state(application.nodeOriginOverridden);
 let nodeError = $state<string | null>(null);
@@ -63,6 +64,11 @@ function resetNodeOrigin() {
 async function signOut() {
 	signingOut = true;
 	try { await application.signout(); } finally { signingOut = false; }
+}
+
+async function signIn() {
+	signingIn = true;
+	try { await application.signin(); } finally { signingIn = false; }
 }
 let session = 0;
 
@@ -166,7 +172,7 @@ async function downloadBackup() {
 				{#if application.isAuthenticated || application.logoutError}
 					<Button variant="secondary" disabled={signingOut} onclick={signOut}>{signingOut ? "Signing out…" : application.logoutError ? "Retry sign-out" : "Sign out"}</Button>
 				{:else}
-					<a class={buttonVariants({ variant: "secondary" })} href={resolve("/login")}>Sign in to sync</a>
+					<Button variant="secondary" disabled={signingIn} onclick={signIn}>{signingIn ? "Redirecting…" : "Sign in to sync"}</Button>
 				{/if}
 			</div>
 		</Card>

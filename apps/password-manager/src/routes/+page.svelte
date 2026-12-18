@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Eye, EyeOff, Vault } from "@lucide/svelte";
+import { Eye, EyeOff, Vault, WandSparkles } from "@lucide/svelte";
 import { Alert, Button, buttonVariants, Card, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 
 import { isRedirect } from "@sveltejs/kit";
@@ -9,6 +9,7 @@ import { application } from "$lib/auth/application.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SharedVaultInvites from "$lib/vault/components/SharedVaultInvites.svelte";
 import RestoreBackup from "$lib/vault/RestoreBackup.svelte";
+import { generatePassword } from "$lib/vault/secrets/generate-password";
 import type { VaultIdentity } from "$lib/vault/vault";
 
 const minimumPasswordLength = 8;
@@ -91,6 +92,13 @@ function selectVault(identity: VaultIdentity) {
     password = "";
     showPassword = false;
     vaultStateModule.state = { status: "unlock-vault", identity };
+}
+
+function generateMasterPassword() {
+    const generated = generatePassword();
+    password = generated;
+    confirmPassword = generated;
+    showPassword = true;
 }
 
 function showCreateVault() {
@@ -177,27 +185,61 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                     </FormField>
                     <FormField id="password" label="Master password" description={`Use at least ${minimumPasswordLength} characters.`} required>
                         {#snippet children(control)}
-                            <Input
-                                {...control}
-                                bind:value={password}
-                                type="password"
-                                autocomplete="new-password"
-                                disabled={busy}
-                            />
+                            <div class="flex gap-2">
+                                <Input
+                                    {...control}
+                                    bind:value={password}
+                                    type={showPassword ? "text" : "password"}
+                                    autocomplete="new-password"
+                                    disabled={busy}
+                                    class="flex-1"
+                                />
+                                <Button
+                                    variant="ghost"
+                                    size="md"
+                                    class="self-end"
+                                    type="button"
+                                    onclick={() => (showPassword = !showPassword)}
+                                    aria-label={showPassword ? "Hide master password" : "Show master password"}
+                                    aria-pressed={showPassword}
+                                    disabled={busy}
+                                >
+                                    {#if showPassword}<EyeOff class="w-5 h-5" />{:else}<Eye class="w-5 h-5" />{/if}
+                                </Button>
+                            </div>
                         {/snippet}
                     </FormField>
                     <FormField id="confirm" label="Confirm password" required>
                         {#snippet children(control)}
-                            <Input
-                                {...control}
-                                bind:value={confirmPassword}
-                                type="password"
-                                autocomplete="new-password"
-                                disabled={busy}
-                            />
+                            <div class="flex gap-2">
+                                <Input
+                                    {...control}
+                                    bind:value={confirmPassword}
+                                    type={showPassword ? "text" : "password"}
+                                    autocomplete="new-password"
+                                    disabled={busy}
+                                    class="flex-1"
+                                />
+                                <Button
+                                    variant="ghost"
+                                    size="md"
+                                    class="self-end"
+                                    type="button"
+                                    onclick={() => (showPassword = !showPassword)}
+                                    aria-label={showPassword ? "Hide master password" : "Show master password"}
+                                    aria-pressed={showPassword}
+                                    disabled={busy}
+                                >
+                                    {#if showPassword}<EyeOff class="w-5 h-5" />{:else}<Eye class="w-5 h-5" />{/if}
+                                </Button>
+                            </div>
                         {/snippet}
                     </FormField>
-                    <div class="flex gap-2">
+                    <div class="flex flex-wrap gap-2">
+                        <Button variant="secondary" size="md" class="flex items-center gap-2" type="button" disabled={busy} onclick={generateMasterPassword}>
+                            <WandSparkles class="size-4" aria-hidden="true" />
+                            Generate password
+                        </Button>
                         <Button variant="secondary" size="md" type="button" disabled={busy} onclick={vaultStateModule.showVaultSelector}>
                             Cancel
                         </Button>

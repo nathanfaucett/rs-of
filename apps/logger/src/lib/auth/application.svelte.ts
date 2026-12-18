@@ -474,6 +474,8 @@ async function resetSyncChain(expected: LoggerSyncMode | undefined): Promise<voi
   if (!expected) throw new Error("Bind Logger to this Room first.");
   await changeRoomSettings(async () => {
     await clearLoggerSyncMode();
+    const store = await getBrowserPeerStore();
+    await store.saveSettings({ ...store.settings, roomId: "" });
   });
   roomRun?.abort();
   roomRun = undefined;

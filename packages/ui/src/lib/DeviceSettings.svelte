@@ -100,11 +100,13 @@
     );
     const generated = $derived(created !== "" && phrase === created);
     // Pairing needs only the signaling URL; a joining device takes the code from its invitation.
-    const pairReady = $derived(!!settings.signalingUrl);
     let unwatchSettings: (() => void) | undefined;
     let invitePending: PairingInvitation | undefined;
     let attempt: AbortController | undefined;
     const defaultSignalingUrl = $derived(unifiedSignalingUrl(unifiedOrigin));
+    /** The saved URL wins. Without one, the Node origin is the default meeting point. */
+    const activeSignalingUrl = $derived(settings.signalingUrl || defaultSignalingUrl);
+    const pairReady = $derived(!!activeSignalingUrl);
     const lifetime = new AbortController();
     const field =
         "w-full rounded-md border border-border bg-background p-2 font-mono";
@@ -215,11 +217,11 @@
                 ? session.watch((status) => publish(status.peers))
                 : watchApprovedPeers(local.approvals, undefined, publish);
         }
-        if (!settings.roomId || !settings.signalingUrl)
+        if (!settings.roomId || !activeSignalingUrl)
             return watchApprovedPeers(local.approvals, undefined, publish);
         return watchPeerPresence(
             {
-                signalingUrl: settings.signalingUrl,
+                signalingUrl: activeSignalingUrl,
                 roomId: settings.roomId,
                 identity: local.identity,
                 approvals: local.approvals,
@@ -370,7 +372,7 @@
 
     /** Stores the Room and turns direct sync on. Both are defaults; only errors stop it. */
     async function claimRoom(local: PeerStore, roomId: string, createdHere?: true) {
-        await saveSettings({ ...local.settings, roomId });
+        await saveSettings({ ...local.settings, roomId, signalingUrl: activeSignalingUrl });
         keepPhrase(roomId, phrase);
         await allowSync(roomId, phrase, createdHere);
     }
@@ -450,7 +452,7 @@
         if (!pending) return;
         const local = store;
         if (!local) return;
-        if (!settings.signalingUrl) {
+        if (!activeSignalingUrl) {
             note(
                 "Save the signaling URL used by the inviting device to continue.",
                 "warning",
@@ -480,7 +482,7 @@
                 phrase = pending.phrase;
                 created = pending.phrase;
                 copied = false;
-                await saveSettings({ ...local.settings, roomId: adopted });
+                await saveSettings({ ...local.settings, roomId: adopted, signalingUrl: activeSignalingUrl });
                 keepPhrase(adopted, pending.phrase);
                 await allowSync(adopted, pending.phrase);
             } catch (cause) {
@@ -511,7 +513,7 @@
         attempt = controller;
         try {
             const options = {
-                signalingUrl: settings.signalingUrl,
+                signalingUrl: activeSignalingUrl,
                 phrase: invitation?.phrase ?? roomCode ?? phrase,
                 identity: local.identity,
                 approvals: local.approvals,

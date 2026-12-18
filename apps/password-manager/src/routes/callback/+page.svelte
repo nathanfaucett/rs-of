@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Alert, buttonVariants, Card, Page, PageHeader } from "@ofsdk/ui";
+import { Alert, Button, buttonVariants, Card, Page, PageHeader } from "@ofsdk/ui";
 import { onMount } from "svelte";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
@@ -7,6 +7,17 @@ import { application } from "$lib/auth/application.svelte";
 
 let status = $state<"processing" | "success" | "error">("processing");
 let message = $state("");
+let signingIn = $state(false);
+
+async function retrySignin() {
+  if (signingIn) return;
+  signingIn = true;
+  try {
+    await application.signin();
+  } finally {
+    signingIn = false;
+  }
+}
 
 async function completeSignin() {
   try {
@@ -45,7 +56,9 @@ onMount(() => { void completeSignin(); });
           <Alert tone="danger" title="Could not complete sign-in">{message}</Alert>
           <p class="text-sm text-muted-foreground">Start a new sign-in to try again, or return to the vault selector to use your local vaults.</p>
           <div class="flex flex-wrap justify-center gap-2">
-            <a href={resolve("/login")} class={buttonVariants({ variant: "primary", size: "md" })}>Try again</a>
+            <Button variant="primary" size="md" disabled={signingIn} onclick={retrySignin}>
+              {signingIn ? "Redirecting…" : "Try again"}
+            </Button>
             <a href={resolve("/")} class={buttonVariants({ variant: "secondary", size: "md" })}>Continue with local vaults</a>
           </div>
         {/if}

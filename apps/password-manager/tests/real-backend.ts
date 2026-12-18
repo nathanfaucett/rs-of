@@ -223,11 +223,8 @@ export async function signInFromPasswordManager(
 ) {
   // Sync sign-in lives in Settings; the vault selector only links there.
   if (new URL(page.url()).pathname !== "/settings") await page.goto(`${origin}/settings`);
-  await page.getByRole("link", { name: "Sign in to sync" }).click();
-  await page.waitForURL(`${origin}/login`, { timeout: 30_000 });
-  const loginUrl = page.url();
-  await page.getByRole("button", { name: "Sign in with IdP", exact: true }).click();
-  await page.waitForURL((url) => url.href !== loginUrl, { timeout: 60_000 });
+  await page.getByRole("button", { name: "Sign in to sync" }).click();
+  await page.waitForURL((url) => url.origin !== origin, { timeout: 60_000 });
 
   for (let step = 0; step < 5 && new URL(page.url()).origin !== origin; step++) {
     const next = await Promise.race([

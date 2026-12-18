@@ -91,7 +91,7 @@ export const deviceSettingsCopy: DeviceSettingsCopy = {
   joinSubmit: "Join this room",
   allowButton: "Allow direct sync",
   allowText:
-    "Allow direct sync to exchange this profile's data with the other approved devices in this Room. This applies to all local data in this browser profile, even while locked. Choosing a Room is durable; to use a different Room, start a new sync chain.",
+    "Allow direct sync to exchange this profile's synced data with the other approved devices in this Room. Direct sync keeps working while this app is locked. Choosing a Room is durable; to use a different Room, start a new sync chain.",
   directBound: "Direct sync is bound to this Room.",
   codeText:
     "Enter these words on your other device, or scan its invitation. Keep the code private. It stays on your devices; only the Room ID reaches the signaling service.",

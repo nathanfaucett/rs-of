@@ -563,8 +563,8 @@ devices("Room consent survives restart without blocking Storage sign-in", async 
   await first.reload();
   await expect(first.getByText("Direct sync is bound to this Room.")).toBeVisible();
   await expect(first.getByRole("button", { name: "Create a new room" })).toBeHidden();
-  await first.goto("/login");
-  await expect(first.getByRole("button", { name: "Sign in with IdP" })).toBeVisible();
+  await first.goto("/settings");
+  await expect(first.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
 });
 
 devices(

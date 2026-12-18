@@ -69,7 +69,8 @@
 
     // The rail state restores before the first paint, so it never flashes open.
     untrack(() => {
-        if (collapsedKey === undefined || typeof localStorage === "undefined") return;
+        if (collapsedKey === undefined || typeof localStorage === "undefined")
+            return;
         const restoredRail = localStorage.getItem(collapsedKey);
         if (restoredRail !== null) collapsed = restoredRail === "true";
     });
@@ -105,9 +106,10 @@
             class={cn(
                 "flex flex-col gap-3",
                 collapsed ? "items-center p-3" : "p-4",
+                collapsed && "[&_[data-rail-text]]:hidden",
             )}
         >
-            {brand}
+            {@render brand()}
             {#if railActions}
                 <div
                     class={cn(
@@ -200,7 +202,7 @@
                 breakpoint === "lg" ? "lg:hidden" : "md:hidden",
             )}
         >
-            {brand}
+            {@render brand()}
             {#if headerActions}<div class="flex shrink-0 items-center gap-2">
                     {@render headerActions()}
                 </div>{/if}
