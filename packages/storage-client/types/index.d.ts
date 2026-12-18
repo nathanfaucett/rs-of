@@ -87,17 +87,14 @@ export type StorageConnection = Readonly<{
     request(request: StorageRequest): Promise<StorageResponse>;
     close(): void;
 }>;
-export declare class StorageSocket {
+type StorageScope = Readonly<{
+    signal: AbortSignal;
+    requireActive(): void;
+}>;
+/** Resource operations for one session. Does not expose tokens or raw transports. */
+export declare class ScopedStorage {
     #private;
-    readonly socket: WebSocket;
-    constructor(socket: WebSocket);
-    request(request: StorageRequest): Promise<StorageResponse>;
-    close(): void;
-}
-export declare class StorageClient {
-    static validateServiceBase(value: URL | string): void;
-    private readonly options;
-    constructor(options: StorageClientOptions);
+    constructor(options: StorageClientOptions, scope?: StorageScope);
     listResourceGrants(kind: ResourceKind, signal?: AbortSignal): Promise<ResourceGrantResponse[]>;
     listOwnedResourceGrants(kind: ResourceKind, resourceId: string, signal?: AbortSignal): Promise<ResourceGrantResponse[]>;
     putResourceGrant(kind: ResourceKind, resourceId: string, putResourceGrantRequest: PutResourceGrantRequest, signal?: AbortSignal): Promise<void>;
@@ -119,14 +116,16 @@ export declare class StorageClient {
     executeSql(databaseId: string, request: SqlRequest, actions: StorageAction[], signal?: AbortSignal): Promise<SqlResponse>;
     listFileSystems(signal?: AbortSignal): Promise<ResourceListEntry[]>;
     createFileSystem(name?: string, signal?: AbortSignal): Promise<ResourceSummary>;
-    ensureFileSystem(name: string, signal: AbortSignal): Promise<ResourceSummary>;
+    ensureFileSystem(name: string, signal?: AbortSignal): Promise<ResourceSummary>;
+    openSocket(filesystemId: string, signal?: AbortSignal): Promise<StorageConnection>;
+}
+/** Storage operations for callers that manage their own credentials and sync lifecycle. */
+export declare class StorageClient extends ScopedStorage {
+    #private;
+    static validateServiceBase(value: URL | string): void;
+    constructor(options: StorageClientOptions);
     openFileSystemSync(id: string, target: FileSystemSyncTarget, signal: AbortSignal): Promise<StorageFileSystemFrames>;
-    openSocket(filesystemId: string, signal?: AbortSignal): Promise<StorageSocket>;
     /** Get a Storage capability token for a resource and actions */
     getStorageToken(resource: string, actions: ("read" | "write")[], signal?: AbortSignal): Promise<string>;
-    private exchangeToken;
-    private grants;
-    private resources;
-    private configuration;
 }
 //# sourceMappingURL=index.d.ts.map
