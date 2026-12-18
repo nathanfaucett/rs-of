@@ -125,17 +125,14 @@ async fn run_separate_permission_acceptance(scenario: Scenario) {
     )
     .await
     .expect("build independent IdP runtime");
-    let control_plane = device_service::HostedControlPlane::new_with_services(
-        &format!("{idp_base}/idp"),
-        &format!("{idp_base}/unused-storage"),
-        &issuer,
-    )
-    .expect("normal Management IdP client")
-    .with_idp_service_client("management-idp", "management-idp-secret", "idp-services")
-    .expect("configure introspection relationship")
-    .with_permission_evaluator("idp-evaluator")
-    .expect("pin distinct assertion client")
-    .with_local_devices(Arc::new(DbDeviceRepo::new(device_engine.clone().client())));
+    let control_plane =
+        device_service::HostedControlPlane::new_with_issuer(&format!("{idp_base}/idp"), &issuer)
+            .expect("normal Management IdP client")
+            .with_idp_service_client("management-idp", "management-idp-secret", "idp-services")
+            .expect("configure introspection relationship")
+            .with_permission_evaluator("idp-evaluator")
+            .expect("pin distinct assertion client")
+            .with_local_devices(Arc::new(DbDeviceRepo::new(device_engine.clone().client())));
     let control_plane = Arc::new(control_plane);
     let router = management_server::build_router(
         idp_engine.client(),

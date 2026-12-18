@@ -8,6 +8,5 @@ data_dir: /app/data
 # SERVER_IDP_SERVICE_AUDIENCE at startup.
 api_public_uri: https://management.example.com
 idp_api_base: https://idp.example.com
-storage_api_base: https://storage.example.com
 expected_issuer: https://idp.example.com
 storage_audience: example-storage

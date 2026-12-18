@@ -1540,7 +1540,6 @@ dependencies = [
  "of-db",
  "of-idp-client",
  "of-model",
- "of-storage-api-client",
  "ofdb-kv",
  "ofdb-sql",
  "postcard",

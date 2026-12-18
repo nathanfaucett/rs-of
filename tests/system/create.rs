@@ -606,7 +606,7 @@ impl Node {
         .unwrap_or_else(|_| panic!("ordinary Management service-client registration failed"));
         let addr = address();
         self.management = format!("http://{addr}/policy");
-        let mut value = json!({"data_dir":self.root.path().join("management"), "server":{"host":"127.0.0.1", "port":addr.port(), "prefix":"/policy"}, "api_public_uri":self.management, "idp_api_base":self.idp, "storage_api_base":self.storage, "expected_issuer":self.issuer});
+        let mut value = json!({"data_dir":self.root.path().join("management"), "server":{"host":"127.0.0.1", "port":addr.port(), "prefix":"/policy"}, "api_public_uri":self.management, "idp_api_base":self.idp, "expected_issuer":self.issuer});
         if let Some(sql) = self.sql {
             value["identity_database"] =
                 json!({"endpoint":format!("http://{sql}"), "deadline_ms":20000});

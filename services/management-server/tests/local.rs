@@ -27,7 +27,6 @@ async fn local_constructor_accepts_shared_and_owner_databases_without_setup() {
             &root,
             1355,
             "http://127.0.0.1:1355/idp",
-            "http://127.0.0.1:1355/storage",
             shared,
             None,
         )

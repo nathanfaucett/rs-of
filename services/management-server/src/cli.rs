@@ -43,19 +43,17 @@ pub async fn run() -> io::Result<()> {
             io::Error::new(io::ErrorKind::InvalidInput, format!("{name} is required"))
         })
     };
-    let control = HostedControlPlane::new_with_services(
-        &config.idp_api_base,
-        &config.storage_api_base,
-        &config.expected_issuer,
-    )
-    .and_then(|control| {
-        control.with_idp_service_client(
-            required("SERVER_IDP_OAUTH_CLIENT_ID").map_err(|error| error.to_string())?,
-            required("SERVER_IDP_OAUTH_CLIENT_SECRET").map_err(|error| error.to_string())?,
-            required("SERVER_IDP_SERVICE_AUDIENCE").map_err(|error| error.to_string())?,
-        )
-    })
-    .map_err(io::Error::other)?;
+    let control =
+        HostedControlPlane::new_with_issuer(&config.idp_api_base, &config.expected_issuer)
+            .and_then(|control| {
+                control.with_idp_service_client(
+                    required("SERVER_IDP_OAUTH_CLIENT_ID").map_err(|error| error.to_string())?,
+                    required("SERVER_IDP_OAUTH_CLIENT_SECRET")
+                        .map_err(|error| error.to_string())?,
+                    required("SERVER_IDP_SERVICE_AUDIENCE").map_err(|error| error.to_string())?,
+                )
+            })
+            .map_err(io::Error::other)?;
     let control = match config.idp_permission_evaluator_client_id.as_deref() {
         Some(client) => control
             .with_permission_evaluator(client)

@@ -863,7 +863,6 @@ impl OwnerFixture {
             root.path(),
             address.port(),
             &idp_base,
-            &storage_base,
             Some(database),
             Some(client.clone()),
         )

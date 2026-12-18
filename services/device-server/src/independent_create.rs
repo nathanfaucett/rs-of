@@ -335,7 +335,7 @@ async fn build(
     engine: DeviceStore,
     identity: Arc<DeviceIdentity>,
 ) -> io::Result<IndependentDeviceRuntime> {
-    let plane = HostedControlPlane::new_with_services(&intent.idp, &intent.storage, &intent.issuer)
+    let plane = HostedControlPlane::new_with_issuer(&intent.idp, &intent.issuer)
         .and_then(|p| {
             p.with_idp_service_client(
                 record.client.to_string(),

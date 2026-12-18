@@ -397,9 +397,8 @@ fn remote_identity_child() {
                 let client = management_server::identity_client(&config)
                     .await
                     .expect("configured remote Management startup without migrations");
-                let control = device_service::HostedControlPlane::new_with_services(
+                let control = device_service::HostedControlPlane::new_with_issuer(
                     &format!("http://{idp}/idp"),
-                    &format!("http://{idp}/unused-storage"),
                     &issuer,
                 )
                 .expect("IdP relationship")

@@ -39,25 +39,22 @@ pub fn build_control_plane(
     idp: Arc<IdpRuntime>,
     devices: Arc<device_service::ofdb::DbDeviceRepo>,
     idp_api_base: &str,
-    storage_api_base: &str,
     issuer: &str,
 ) -> io::Result<HostedControlPlane> {
     let inspect = Arc::clone(&idp);
-    Ok(
-        HostedControlPlane::new_with_services(idp_api_base, storage_api_base, issuer)
-            .map_err(io::Error::other)?
-            .with_local_devices(devices)
-            .with_local_idp(
-                move |token| {
-                    let idp = Arc::clone(&inspect);
-                    async move { idp.authorize_management_bearer(&token).await }
-                },
-                move |user_id| {
-                    let idp = Arc::clone(&idp);
-                    async move { idp.active_user(user_id).await }
-                },
-            ),
-    )
+    Ok(HostedControlPlane::new_with_issuer(idp_api_base, issuer)
+        .map_err(io::Error::other)?
+        .with_local_devices(devices)
+        .with_local_idp(
+            move |token| {
+                let idp = Arc::clone(&inspect);
+                async move { idp.authorize_management_bearer(&token).await }
+            },
+            move |user_id| {
+                let idp = Arc::clone(&idp);
+                async move { idp.active_user(user_id).await }
+            },
+        ))
 }
 
 pub fn attach_security(
