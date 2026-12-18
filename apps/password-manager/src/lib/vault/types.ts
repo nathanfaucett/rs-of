@@ -69,6 +69,9 @@ export interface VaultHandleLike {
   /** Change the master password without re-encrypting vault records. */
   rewrapMasterPassword(currentPassword: string, newPassword: string): Promise<void>;
 
+  /** Fill a login in the active tab, when this handle belongs to the extension. */
+  quickFill?(itemId: string): Promise<void>;
+
   /** Close the vault and discard its unlocked key */
   close(): Promise<void>;
 }

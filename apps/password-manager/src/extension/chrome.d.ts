@@ -4,6 +4,9 @@
  */
 
 declare namespace chrome {
+  namespace windows {
+    function create(options: { url: string; type: "popup" }): Promise<unknown>;
+  }
   namespace action {
     function getBadgeText(details: { tabId: number }): Promise<string>;
     function setBadgeText(details: { tabId: number; text: string }): Promise<void>;
@@ -19,7 +22,7 @@ declare namespace chrome {
     function sendMessage(
       tabId: number,
       message: unknown,
-      options: { documentId: string }
+      options: { documentId: string } | { frameId: number }
     ): Promise<unknown>;
     const onUpdated: {
       addListener(

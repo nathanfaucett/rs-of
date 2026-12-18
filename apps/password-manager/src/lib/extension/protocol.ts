@@ -16,6 +16,8 @@ import { SecretSchema } from "$lib/vault/secrets/secret";
  */
 export const MAX_MESSAGE_BYTES = 20 * 1024 * 1024;
 
+export const StaleSessionError = "Vault session changed.";
+
 export const MessageRefusedError = "The extension refused this message.";
 
 /** Chrome reports the sender of a message. Only these fields are read here. */
@@ -56,7 +58,11 @@ const itemSnapshot = v.strictObject({
   items: v.array(secret),
   folders: v.array(folder),
 });
+const binding = v.strictObject({ generation: uuid(), vaultId: uuid() });
+export type SessionBinding = v.InferOutput<typeof binding>;
+
 const sessionStatus = v.strictObject({
+  generation: uuid(),
   vaults: v.array(vaultIdentity),
   unlocked: v.nullable(vaultIdentity),
   lockSettings: v.nullable(lockSettings),
@@ -111,9 +117,10 @@ const requestSchemas = [
     fields,
     itemId: uuid(),
     quick: v.optional(v.literal(true)),
+    generation: uuid(),
   }),
-  v.strictObject({ type: v.literal("popup:fill"), itemId: uuid() }),
-  v.strictObject({ type: v.literal("session:activity") }),
+  v.strictObject({ type: v.literal("popup:fill"), binding, itemId: uuid() }),
+  v.strictObject({ type: v.literal("session:activity"), binding }),
   v.strictObject({ type: v.literal("session:status") }),
   v.strictObject({
     type: v.literal("vault:create"),
@@ -132,45 +139,51 @@ const requestSchemas = [
     backup: v.pipe(v.string(), v.minLength(1)),
   }),
   v.strictObject({ type: v.literal("vault:restore") }),
-  v.strictObject({ type: v.literal("vault:snapshot") }),
-  v.strictObject({ type: v.literal("vault:mutate"), mutation: itemMutation }),
-  v.strictObject({ type: v.literal("vault:loadSecrets") }),
-  v.strictObject({ type: v.literal("vault:loadFolders") }),
-  v.strictObject({ type: v.literal("vault:decryptSecret"), secret }),
-  v.strictObject({ type: v.literal("vault:encryptAndStore"), plaintext: v.string() }),
-  v.strictObject({ type: v.literal("vault:deleteSecret"), id: uuid() }),
+  v.strictObject({ type: v.literal("vault:snapshot"), binding }),
+  v.strictObject({ type: v.literal("vault:mutate"), binding, mutation: itemMutation }),
+  v.strictObject({ type: v.literal("vault:loadSecrets"), binding }),
+  v.strictObject({ type: v.literal("vault:loadFolders"), binding }),
+  v.strictObject({ type: v.literal("vault:decryptSecret"), binding, secret }),
+  v.strictObject({ type: v.literal("vault:encryptAndStore"), binding, plaintext: v.string() }),
+  v.strictObject({ type: v.literal("vault:deleteSecret"), binding, id: uuid() }),
   v.strictObject({
     type: v.literal("vault:createFolder"),
+    binding,
     name: v.pipe(v.string(), v.minLength(1)),
   }),
   v.strictObject({
     type: v.literal("vault:renameFolder"),
+    binding,
     folderId: uuid(),
     name: v.pipe(v.string(), v.minLength(1)),
   }),
   v.strictObject({
     type: v.literal("vault:moveItems"),
+    binding,
     itemIds: v.array(uuid()),
     folderId: v.nullable(uuid()),
   }),
-  v.strictObject({ type: v.literal("vault:deleteFolder"), folderId: uuid() }),
+  v.strictObject({ type: v.literal("vault:deleteFolder"), binding, folderId: uuid() }),
   v.strictObject({
     type: v.literal("vault:wrapVaultKey"),
+    binding,
     memberPublicKey: v.pipe(v.string(), v.minLength(1)),
   }),
-  v.strictObject({ type: v.literal("vault:exportBackup") }),
-  v.strictObject({ type: v.literal("vault:loadLockSettings") }),
-  v.strictObject({ type: v.literal("vault:saveLockSettings"), settings: lockSettings }),
+  v.strictObject({ type: v.literal("vault:exportBackup"), binding }),
+  v.strictObject({ type: v.literal("vault:loadLockSettings"), binding }),
+  v.strictObject({ type: v.literal("vault:saveLockSettings"), binding, settings: lockSettings }),
   v.strictObject({
     type: v.literal("vault:rewrapMasterPassword"),
+    binding,
     currentPassword: v.pipe(v.string(), v.minLength(1)),
     newPassword: v.pipe(v.string(), v.minLength(1)),
   }),
-  v.strictObject({ type: v.literal("vault:invalidateItemsCache") }),
+  v.strictObject({ type: v.literal("vault:invalidateItemsCache"), binding }),
 ] as const;
 
 export const RequestSchema = v.variant("type", requestSchemas);
 export type ExtensionRequest = v.InferOutput<typeof RequestSchema>;
+export type BoundRequest = Extract<ExtensionRequest, { binding: SessionBinding }>;
 
 /** One-way messages from the worker to every extension surface. */
 export const NoticeSchema = v.variant("type", [
@@ -179,8 +192,10 @@ export const NoticeSchema = v.variant("type", [
 ]);
 export type ExtensionNotice = v.InferOutput<typeof NoticeSchema>;
 
+export const TabInvalidationSchema = v.strictObject({ type: v.literal("page:invalidate") });
+
 export const PageActionSchema = v.variant("type", [
-  v.strictObject({ type: v.literal("page:fill"), pageUrl, itemId: uuid() }),
+  v.strictObject({ type: v.literal("page:fill"), pageUrl, itemId: uuid(), generation: uuid() }),
   v.strictObject({ type: v.literal("page:menu"), pageUrl }),
   v.strictObject({
     type: v.literal("page:generate"),
@@ -209,6 +224,7 @@ const responseSchemas = [
   v.strictObject({
     type: v.literal("autofill:matches"),
     locked: v.boolean(),
+    generation: uuid(),
     items: v.array(summary),
   }),
   v.strictObject({

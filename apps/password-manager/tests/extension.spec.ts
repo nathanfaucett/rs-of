@@ -354,6 +354,86 @@ test("a vault unlocked in the popup is still unlocked in a new popup window", as
   }
 });
 
+async function sessionBinding(page: Page) {
+  return page.evaluate(async () => {
+    const { generation, unlocked } = (await chrome.runtime.sendMessage({
+      type: "session:status",
+    })) as { generation: string; unlocked: { id: string } | null };
+    if (!unlocked) throw new Error("Expected an unlocked vault.");
+    return { generation, vaultId: unlocked.id };
+  });
+}
+
+function createBoundFolder(page: Page, binding: Awaited<ReturnType<typeof sessionBinding>>) {
+  return page.evaluate(
+    (binding) =>
+      chrome.runtime.sendMessage({
+        type: "vault:createFolder",
+        name: "Bound folder",
+        binding,
+      }),
+    binding
+  );
+}
+
+test("a second window retires its vault view when the same vault is unlocked again", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await createVaultInPopup(popup, "Shared vault");
+    const [other] = await Promise.all([
+      context.waitForEvent("page"),
+      popup.evaluate(
+        (url) => chrome.windows.create({ url, type: "popup" }),
+        extensionUrl(extensionId)
+      ),
+    ]);
+    await expect(other).toHaveURL(/\/vault$/);
+    const stale = await sessionBinding(other);
+    // Re-unlock directly so the other window observes a generation change, not an intermediate lock.
+    const reopened = await popup.evaluate(
+      ({ password, vaultId }) =>
+        chrome.runtime.sendMessage({
+          type: "vault:unlock",
+          password,
+          vaultId,
+        }),
+      { password: masterPassword, vaultId: stale.vaultId }
+    );
+    expect(reopened).toMatchObject({ type: "vault:unlock", unlocked: { id: stale.vaultId } });
+    const current = await sessionBinding(popup);
+    expect(current.generation).not.toBe(stale.generation);
+    await expect(other.getByRole("button", { name: "Shared vault", exact: true })).toBeVisible();
+    await expect(other.getByRole("link", { name: "New login" })).toHaveCount(0);
+    const failure = { ok: false, error: "Vault session changed." };
+    expect(await createBoundFolder(other, stale)).toEqual(failure);
+    expect(
+      await createBoundFolder(other, {
+        ...current,
+        vaultId: "3f8b0d3c-7f4a-4d4e-9a1c-2b6f5c8d1e0a",
+      })
+    ).toEqual(failure);
+    expect(await createBoundFolder(popup, current)).toMatchObject({
+      type: "vault:createFolder",
+      folder: { name: "Bound folder" },
+    });
+    const [interrupted, locked] = await other.evaluate(
+      ({ password, vaultId }) =>
+        Promise.all([
+          chrome.runtime.sendMessage({ type: "vault:unlock", password, vaultId }),
+          chrome.runtime.sendMessage({ type: "vault:lock" }),
+        ]),
+      { password: masterPassword, vaultId: current.vaultId }
+    );
+    expect(interrupted).toEqual(failure);
+    expect(locked).toMatchObject({ type: "vault:lock", unlocked: null });
+  } finally {
+    await context.close();
+  }
+});
+
 test("the worker limits top-frame content scripts to matching requests for their own URL", async ({
   browserName: _browserName,
 }, testInfo) => {
@@ -540,8 +620,13 @@ test("the in-page menu matches and fills only after a choice, including under st
     await expect.poll(badge).toBe("");
     await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
 
+    await page.goto(`${fixtures.origin}/csp-login`);
+    await menu.press("Enter", { timeout: 5000 });
+    await expect.poll(accessibleNames).toContain("Fixture account — fixture-user");
+    await expect.poll(badge).toBe("1");
     await popup.getByRole("button", { name: "Lock vault" }).click();
-    await page.reload();
+    await expect.poll(badge).toBe("");
+    await expect.poll(accessibleNames).not.toContain("Fixture account — fixture-user");
     await menu.press("Enter", { timeout: 5000 });
     await expect.poll(accessibleNames).toContain("Unlock your vault in the extension popup.");
   } finally {
@@ -782,6 +867,7 @@ test("worker termination ends a browser-session unlock without a wake alarm", as
   const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
   try {
     await createVaultInPopup(popup, "Eviction vault");
+    const stale = await sessionBinding(popup);
     await popup.getByRole("link", { name: "Settings", exact: true }).click();
     await popup.getByLabel("Lock after inactivity").selectOption("0");
     await popup.getByRole("button", { name: "Save lock settings" }).click();
@@ -798,6 +884,11 @@ test("worker termination ends a browser-session unlock without a wake alarm", as
     await popup.goto(extensionUrl(extensionId));
     await expect(popup.getByRole("button", { name: "Eviction vault", exact: true })).toBeVisible();
     await unlockVaultInPopup(popup, "Eviction vault");
+    expect((await sessionBinding(popup)).generation).not.toBe(stale.generation);
+    expect(await createBoundFolder(popup, stale)).toEqual({
+      ok: false,
+      error: "Vault session changed.",
+    });
   } finally {
     await context.close();
   }

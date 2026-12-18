@@ -4,6 +4,7 @@ import { VaultSession, type VaultSessionStatus } from "$lib/vault/session";
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { VaultIdentity } from "$lib/vault/vault";
 import { listenToWorker, sendRequest, workerVaultHandle } from "./client";
+import { type SessionBinding, StaleSessionError } from "./protocol";
 
 /**
  * The page side of the vault session. A browser page owns its session in the
@@ -41,7 +42,12 @@ export type { VaultSessionStatus };
 /** The session of this page, for the web application, which has no worker. */
 export function localVaultTransport(): VaultTransport {
   const session = new VaultSession();
-  let status: VaultSessionStatus = { vaults: [], unlocked: null, lockSettings: null };
+  let status: VaultSessionStatus = {
+    generation: "",
+    vaults: [],
+    unlocked: null,
+    lockSettings: null,
+  };
   return {
     async start() {
       await session.start();
@@ -79,64 +85,104 @@ export function localVaultTransport(): VaultTransport {
 
 /** The session of the background service worker, for every extension page. */
 export function workerVaultTransport(): VaultTransport {
-  let status: VaultSessionStatus = { vaults: [], unlocked: null, lockSettings: null };
+  let status: VaultSessionStatus = {
+    generation: "",
+    vaults: [],
+    unlocked: null,
+    lockSettings: null,
+  };
   let handle: VaultHandleLike | null = null;
   const listeners = new Set<() => void>();
-  let revision = 0;
+  let latest: Promise<VaultSessionStatus> | undefined;
   let stopWorkerNotices: (() => void) | undefined;
 
-  async function adopt(next: VaultSessionStatus): Promise<VaultSessionStatus> {
-    revision++;
+  function binding(): SessionBinding | null {
+    return status.unlocked && { vaultId: status.unlocked.id, generation: status.generation };
+  }
+
+  function adopt(next: VaultSessionStatus) {
+    const previous = status;
     status = next;
-    handle = next.unlocked ? workerVaultHandle(next.unlocked) : null;
+    if (next.generation !== previous.generation || next.unlocked?.id !== previous.unlocked?.id) {
+      void handle?.close();
+      const owner = binding();
+      handle =
+        next.unlocked && owner ? workerVaultHandle(next.unlocked, owner, () => stale(owner)) : null;
+    }
     for (const listener of listeners) listener();
     return status;
   }
 
-  /** Reads the session again and reports a change only when the state moved. */
-  async function resync(): Promise<VaultSessionStatus> {
-    const request = ++revision;
-    const next = await sendRequest({ type: "session:status" });
-    if (request !== revision) return status;
-    if (next.unlocked?.id !== status.unlocked?.id) return adopt(next);
-    status = next;
-    for (const listener of listeners) listener();
-    return status;
+  function stale(owner: SessionBinding) {
+    if (owner.generation !== status.generation || owner.vaultId !== status.unlocked?.id) return;
+    adopt({ ...status, unlocked: null, lockSettings: null });
+    void resync().catch(() => {});
+  }
+
+  function resync(): Promise<VaultSessionStatus> {
+    const request = sendRequest({ type: "session:status" }).then(
+      (next): VaultSessionStatus | Promise<VaultSessionStatus> =>
+        latest === request ? adopt(next) : (latest ?? status),
+      (error: unknown): VaultSessionStatus | Promise<VaultSessionStatus> => {
+        if (latest !== request) return latest ?? status;
+        if (handle) adopt({ ...status, unlocked: null, lockSettings: null });
+        throw error;
+      }
+    );
+    latest = request;
+    return request;
+  }
+
+  async function confirmActivation(result: VaultSessionStatus) {
+    const current = await resync();
+    if (current.generation !== result.generation || !current.unlocked) {
+      throw new Error(StaleSessionError);
+    }
+    return current;
   }
 
   return {
     async start() {
-      status = await sendRequest({ type: "session:status" });
-      handle = status.unlocked ? workerVaultHandle(status.unlocked) : null;
+      await resync();
     },
     async checkSession(activity) {
-      if (!handle) return;
-      if (activity && (await sendRequest({ type: "session:activity" })).unlocked) return;
+      const owner = binding();
+      if (!owner) return;
+      if (activity) {
+        try {
+          await sendRequest({ type: "session:activity", binding: owner });
+          return;
+        } catch (error) {
+          if (error instanceof Error && error.message === StaleSessionError) stale(owner);
+        }
+      }
       await resync();
     },
     status: () => status,
     async refreshVaults() {
-      const vaults = (await sendRequest({ type: "session:status" })).vaults;
-      status = { ...status, vaults };
-      return vaults;
+      return (await sendRequest({ type: "session:status" })).vaults;
     },
     createVault: async (password, name) =>
-      adopt(await sendRequest({ type: "vault:create", password, name })),
+      confirmActivation(await sendRequest({ type: "vault:create", password, name })),
     unlockVault: async (password, identity) =>
-      adopt(await sendRequest({ type: "vault:unlock", password, vaultId: identity.id })),
-    lockVault: async () => adopt(await sendRequest({ type: "vault:lock" })),
+      confirmActivation(
+        await sendRequest({ type: "vault:unlock", password, vaultId: identity.id })
+      ),
+    async lockVault() {
+      await sendRequest({ type: "vault:lock" });
+      return resync();
+    },
     prepareRestore: async (password, backup) => {
       const prepared = await sendRequest({ type: "vault:prepareRestore", password, backup });
       return { id: prepared.id, label: prepared.label, recordCount: prepared.recordCount };
     },
     async confirmRestore() {
       const restored = await sendRequest({ type: "vault:restore" });
-      await adopt({ vaults: restored.vaults, unlocked: null, lockSettings: null });
+      await resync();
       return restored.restored;
     },
     async saveLockSettings(settings) {
-      const answer = await sendRequest({ type: "vault:saveLockSettings", settings });
-      return answer.applied ? answer.settings : null;
+      return (await handle?.saveLockSettings(settings)) ?? null;
     },
     handle: () => handle,
     onCommit(listener) {
@@ -158,8 +204,10 @@ export function workerVaultTransport(): VaultTransport {
         stopWorkerNotices = undefined;
       }
       listeners.clear();
+      latest = undefined;
+      void handle?.close();
       handle = null;
-      status = { vaults: [], unlocked: null, lockSettings: null };
+      status = { generation: "", vaults: [], unlocked: null, lockSettings: null };
     },
   };
 }

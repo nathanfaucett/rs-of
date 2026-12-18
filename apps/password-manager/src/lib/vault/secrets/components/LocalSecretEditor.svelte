@@ -5,7 +5,6 @@ import { Alert, Button, buttonVariants, Card, Checkbox, Dialog, FormField, Input
 import { onDestroy, tick, untrack } from "svelte";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
-import { sendRequest } from "$lib/extension/client";
 import { isExtension } from "$lib/shared/runtime";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { type ItemSort, type ItemTypeFilter, searchItems } from "../search";
@@ -72,10 +71,11 @@ async function cancelDelete() {
 let fillNotice = $state("");
 let filling = $state(false);
 async function quickFill(itemId: string) {
+    if (retired || !vault.quickFill) return;
     filling = true;
     fillNotice = "";
     try {
-        await sendRequest({ type: "popup:fill", itemId });
+        await vault.quickFill(itemId);
         fillNotice = "Login filled.";
     } catch {
         fillNotice = "Login not filled.";

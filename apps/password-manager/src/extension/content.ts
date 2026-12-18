@@ -4,6 +4,7 @@ import {
   isExtensionPageSender,
   PageActionSchema,
   SaveOfferLifetimeMs,
+  TabInvalidationSchema,
 } from "$lib/extension/protocol";
 import {
   defaultPasswordLength,
@@ -14,7 +15,7 @@ import { detectLoginForms, type LoginForm } from "./login-form";
 
 const menus = new Map<
   HTMLFormElement,
-  { fields: LoginForm; host: HTMLElement; open: () => void }
+  { fields: LoginForm; host: HTMLElement; open: () => void; close: () => void }
 >();
 const sheet = new CSSStyleSheet();
 sheet.replaceSync(`
@@ -231,12 +232,17 @@ function mount(fields: LoginForm) {
   const box = document.createElement("section");
   const options = document.createElement("div");
   options.hidden = true;
+  let menuRevision = 0;
   const toggle = button("Password Manager", () => {
-    options.hidden = !options.hidden;
-    toggle.setAttribute("aria-expanded", String(!options.hidden));
-    if (!options.hidden) void showMatches();
-    else options.replaceChildren();
+    if (options.hidden) open();
+    else close();
   });
+  function close() {
+    menuRevision++;
+    options.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+    options.replaceChildren();
+  }
   function open() {
     options.hidden = false;
     toggle.setAttribute("aria-expanded", "true");
@@ -249,6 +255,7 @@ function mount(fields: LoginForm) {
 
   async function showMatches() {
     const pageUrl = location.href;
+    const revision = ++menuRevision;
     options.textContent = "Checking for logins…";
     try {
       const result = await sendRequest({
@@ -256,7 +263,7 @@ function mount(fields: LoginForm) {
         pageUrl,
         fields: descriptors(fields),
       });
-      if (!current(fields, pageUrl) || options.hidden) return;
+      if (revision !== menuRevision || !current(fields, pageUrl) || options.hidden) return;
       if (result.locked || !result.items.length) {
         options.textContent = result.locked
           ? "Unlock your vault in the extension popup."
@@ -265,20 +272,27 @@ function mount(fields: LoginForm) {
       }
       options.replaceChildren(
         ...result.items.map(({ id, name, username }) =>
-          button(username ? `${name} — ${username}` : name, () => void fill(id, pageUrl))
+          button(
+            username ? `${name} — ${username}` : name,
+            () => void fill(id, pageUrl, result.generation)
+          )
         )
       );
     } catch {
-      if (!options.hidden) options.textContent = "Password Manager is not available.";
+      if (revision === menuRevision && !options.hidden)
+        options.textContent = "Password Manager is not available.";
     }
   }
 
-  async function fill(itemId: string, pageUrl: string) {
+  async function fill(itemId: string, pageUrl: string, generation: string) {
     if (!current(fields, pageUrl)) return;
+    const revision = menuRevision;
     options.textContent = "Filling login…";
     try {
-      if (!(await fillLogin(fields, itemId, pageUrl))) return;
+      if (!(await fillLogin(fields, itemId, pageUrl, generation)) || revision !== menuRevision)
+        return;
     } catch {
+      if (revision !== menuRevision) return;
       options.textContent = "Login not filled. Reopen the menu to try again.";
       return;
     }
@@ -296,7 +310,7 @@ function mount(fields: LoginForm) {
   }
 
   fields.form.after(host);
-  return { fields, host, open };
+  return { fields, host, open, close };
 }
 
 function refresh() {
@@ -315,13 +329,20 @@ function refresh() {
 
 let navigationRevision = 0;
 
-async function fillLogin(fields: LoginForm, itemId: string, pageUrl: string, quick?: true) {
+async function fillLogin(
+  fields: LoginForm,
+  itemId: string,
+  pageUrl: string,
+  generation: string,
+  quick?: true
+) {
   if (!current(fields, pageUrl) || document.visibilityState !== "visible") return false;
   const revision = navigationRevision;
   const { credentials } = await sendRequest({
     type: "autofill:fill",
     pageUrl,
     itemId,
+    generation,
     fields: descriptors(fields),
     ...(quick && { quick }),
   });
@@ -390,7 +411,8 @@ async function pageAction(message: unknown) {
     forms.find(({ form }) => form.contains(document.activeElement)) ??
     (forms.length === 1 ? forms[0] : undefined);
   if (!fields) return false;
-  if (action.type === "page:fill") return fillLogin(fields, action.itemId, action.pageUrl, true);
+  if (action.type === "page:fill")
+    return fillLogin(fields, action.itemId, action.pageUrl, action.generation, true);
   refresh();
   menus.get(fields.form)?.open();
   return true;
@@ -431,6 +453,12 @@ if (window === window.top) {
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id || !isExtensionPageSender(sender, chrome.runtime.id))
       return;
+    if (safeParse(TabInvalidationSchema, message).success) {
+      navigationRevision++;
+      closeSave();
+      for (const menu of menus.values()) menu.close();
+      return;
+    }
     void pageAction(message).then(respond, () => respond(false));
     return true;
   });

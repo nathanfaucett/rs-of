@@ -20,6 +20,7 @@ import {
  * share this module unchanged.
  */
 export interface VaultSessionStatus {
+  generation: string;
   vaults: VaultIdentity[];
   /** The unlocked vault identity, or null while the session holds no unlocked key. */
   unlocked: VaultIdentity | null;
@@ -32,7 +33,8 @@ export class VaultSession {
     handle: VaultHandle;
     settings: LockSettings;
   } | null = null;
-  private generation = 0;
+  private generation = crypto.randomUUID();
+  private sessionListeners = new Set<(settings: LockSettings | null) => void>();
   private commitListeners = new Set<() => void>();
   private commitDatabases = new Map<string, Awaited<ReturnType<typeof openVaultDatabase>>>();
   private stopCommitListeners: Array<() => void> = [];
@@ -62,6 +64,7 @@ export class VaultSession {
     const vaults = await this.refreshVaults();
     const unlocked = this.unlocked;
     return {
+      generation: this.generation,
       vaults,
       unlocked: unlocked ? unlocked.identity : null,
       lockSettings: unlocked ? unlocked.settings : null,
@@ -73,51 +76,65 @@ export class VaultSession {
     return this.unlocked?.handle ?? null;
   }
 
+  currentGeneration(): string {
+    return this.generation;
+  }
+
+  subscribeToSessionChanges(listener: (settings: LockSettings | null) => void): void {
+    this.sessionListeners.add(listener);
+  }
+
   /** Reads the vault list again, because another realm can add or restore a vault. */
   refreshVaults(): Promise<VaultIdentity[]> {
     return listVaults();
   }
 
-  async createVault(password: string, name: string): Promise<VaultSessionStatus> {
-    const request = this.generation;
+  async createVault(
+    password: string,
+    name: string,
+    request: string = this.generation
+  ): Promise<VaultSessionStatus> {
+    this.requireGeneration(request);
     const handle = await createVaultHandle(password, name.trim());
-    await this.openCommitDatabases();
     let activated = false;
     try {
-      if (request !== this.generation) throw new Error("Vault session changed.");
+      await this.openCommitDatabases();
+      this.requireGeneration(request);
       const settings = await handle.loadLockSettings();
-      if (request !== this.generation) throw new Error("Vault session changed.");
+      this.requireGeneration(request);
       this.activate(handle, settings);
       activated = true;
     } finally {
       if (!activated) await handle.close();
     }
-    return this.status();
+    return this.activationStatus();
   }
 
-  async unlockVault(password: string, identity: VaultIdentity): Promise<VaultSessionStatus> {
-    const request = this.generation;
+  async unlockVault(
+    password: string,
+    identity: VaultIdentity,
+    request: string = this.generation
+  ): Promise<VaultSessionStatus> {
+    this.requireGeneration(request);
     const handle = await unlockVault(password, identity);
-    await this.openCommitDatabases();
     let activated = false;
     try {
-      if (request !== this.generation) throw new Error("Vault session changed.");
+      await this.openCommitDatabases();
+      this.requireGeneration(request);
       const settings = await handle.loadLockSettings();
-      if (request !== this.generation) throw new Error("Vault session changed.");
+      this.requireGeneration(request);
       this.activate(handle, settings);
       activated = true;
     } finally {
       if (!activated) await handle.close();
     }
-    return this.status();
+    return this.activationStatus();
   }
 
   /** Retires the unlocked vault and reads the vault list again. */
   async lockVault(): Promise<VaultSessionStatus> {
-    const request = ++this.generation;
     this.retire();
-    if (request !== this.generation) return this.status();
-    await this.refreshVaults();
+    this.changeGeneration(null);
     return this.status();
   }
 
@@ -161,7 +178,7 @@ export class VaultSession {
   }
 
   dispose(): void {
-    ++this.generation;
+    this.generation = crypto.randomUUID();
     this.pendingRestore = null;
     this.retire();
     for (const stop of this.stopCommitListeners) stop();
@@ -176,6 +193,23 @@ export class VaultSession {
     this.retire();
     const identity = vaultIdentityOf(handle);
     this.unlocked = { identity, handle, settings };
+    this.changeGeneration(settings);
+  }
+
+  private async activationStatus() {
+    const generation = this.generation;
+    const status = await this.status();
+    this.requireGeneration(generation);
+    return status;
+  }
+
+  private requireGeneration(request: string) {
+    if (request !== this.generation) throw new Error("Vault session changed.");
+  }
+
+  private changeGeneration(settings: LockSettings | null) {
+    this.generation = crypto.randomUUID();
+    for (const listener of this.sessionListeners) listener(settings);
   }
 
   private retire() {

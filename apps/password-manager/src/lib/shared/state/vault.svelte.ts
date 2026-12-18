@@ -16,6 +16,7 @@ type VaultState =
   | {
       status: "unlocked";
       vault: VaultHandleLike;
+      generation: string;
       lockSettings: LockSettings;
       inactivity: ReturnType<typeof createInactivityLock>;
     };
@@ -54,12 +55,20 @@ function activate(status: VaultSessionStatus) {
   retireVault();
   const vault = transport.handle();
   const settings = status.lockSettings ?? DEFAULT_LOCK_SETTINGS;
-  if (!status.unlocked || !vault) throw new Error("The vault did not unlock.");
+  if (!status.unlocked || !vault || transport.status().generation !== status.generation) {
+    throw new Error("The vault did not unlock.");
+  }
   const owner = ++session;
   const inactivity = createInactivityLock(() => {
     if (session === owner && vaultState.status === "unlocked") void lockVault();
   });
-  vaultState = { status: "unlocked", vault, lockSettings: settings, inactivity };
+  vaultState = {
+    status: "unlocked",
+    vault,
+    generation: status.generation,
+    lockSettings: settings,
+    inactivity,
+  };
   if (!isExtension) inactivity.start(settings);
 }
 
@@ -151,14 +160,18 @@ async function refreshVaultSelector() {
 
 /** Clears the snapshot cache and refreshes the selector after a commit. */
 function refreshAfterCommit() {
-  if (isExtension && vaultState.status === "unlocked" && !transport.status().unlocked) {
+  if (
+    isExtension &&
+    vaultState.status === "unlocked" &&
+    (!transport.status().unlocked || vaultState.generation !== transport.status().generation)
+  ) {
     ++session;
     retireVault();
     vaultState = { status: "select-vault", vaults: transport.status().vaults };
     void goto(resolve("/"));
     return;
   }
-  if (vaultState.status === "unlocked") vaultState.vault.invalidateItemsCache();
+  if (!isExtension && vaultState.status === "unlocked") vaultState.vault.invalidateItemsCache();
   for (const listener of commitListeners) listener();
   void refreshVaultSelector().catch((cause: unknown) => {
     console.error("Could not refresh vaults after commit", cause);

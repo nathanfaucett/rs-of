@@ -14,6 +14,7 @@ const extensionId = "abcdefghijklmnopabcdefghijklmnop";
 const extensionOrigin = `chrome-extension://${extensionId}`;
 const vaultId = "3f8b0d3c-7f4a-4d4e-9a1c-2b6f5c8d1e0a";
 const secretId = "9c1b7a52-3d4e-4f60-8a2b-1c5d7e9f0a3b";
+const binding = { vaultId, generation: secretId };
 const now = "2026-12-18T12:00:00.000Z";
 
 function secureNote(name: string): Secret {
@@ -53,8 +54,8 @@ const validRequests: Array<{ name: string; message: unknown }> = [
   { name: "save offer", message: submit },
   { name: "save confirmation", message: confirm },
   { name: "session status", message: { type: "session:status" } },
-  { name: "session activity", message: { type: "session:activity" } },
-  { name: "popup fill", message: { type: "popup:fill", itemId: secretId } },
+  { name: "session activity", message: { type: "session:activity", binding } },
+  { name: "popup fill", message: { type: "popup:fill", binding, itemId: secretId } },
   {
     name: "vault create",
     message: { type: "vault:create", password: "master password", name: "Local vault" },
@@ -69,53 +70,62 @@ const validRequests: Array<{ name: string; message: unknown }> = [
     message: { type: "vault:prepareRestore", password: "backup password", backup: "{}" },
   },
   { name: "vault restore", message: { type: "vault:restore" } },
-  { name: "vault snapshot", message: { type: "vault:snapshot" } },
+  { name: "vault snapshot", message: { type: "vault:snapshot", binding } },
   {
     name: "vault mutate",
-    message: { type: "vault:mutate", mutation: { upsert: [secureNote("Note")] } },
+    message: { type: "vault:mutate", binding, mutation: { upsert: [secureNote("Note")] } },
   },
-  { name: "vault load secrets", message: { type: "vault:loadSecrets" } },
-  { name: "vault load folders", message: { type: "vault:loadFolders" } },
+  { name: "vault load secrets", message: { type: "vault:loadSecrets", binding } },
+  { name: "vault load folders", message: { type: "vault:loadFolders", binding } },
   {
     name: "vault decrypt secret",
-    message: { type: "vault:decryptSecret", secret: secureNote("Note") },
+    message: { type: "vault:decryptSecret", binding, secret: secureNote("Note") },
   },
   {
     name: "vault store secret",
-    message: { type: "vault:encryptAndStore", plaintext: "secret json" },
+    message: { type: "vault:encryptAndStore", binding, plaintext: "secret json" },
   },
-  { name: "vault delete secret", message: { type: "vault:deleteSecret", id: secretId } },
-  { name: "vault create folder", message: { type: "vault:createFolder", name: "Work" } },
+  { name: "vault delete secret", message: { type: "vault:deleteSecret", binding, id: secretId } },
+  { name: "vault create folder", message: { type: "vault:createFolder", binding, name: "Work" } },
   {
     name: "vault rename folder",
-    message: { type: "vault:renameFolder", folderId: secretId, name: "Home" },
+    message: { type: "vault:renameFolder", binding, folderId: secretId, name: "Home" },
   },
   {
     name: "vault move items",
-    message: { type: "vault:moveItems", itemIds: [secretId], folderId: null },
+    message: { type: "vault:moveItems", binding, itemIds: [secretId], folderId: null },
   },
-  { name: "vault delete folder", message: { type: "vault:deleteFolder", folderId: secretId } },
+  {
+    name: "vault delete folder",
+    message: { type: "vault:deleteFolder", binding, folderId: secretId },
+  },
   {
     name: "vault wrap key",
-    message: { type: "vault:wrapVaultKey", memberPublicKey: "public key" },
+    message: { type: "vault:wrapVaultKey", binding, memberPublicKey: "public key" },
   },
-  { name: "vault export backup", message: { type: "vault:exportBackup" } },
-  { name: "vault load lock settings", message: { type: "vault:loadLockSettings" } },
+  { name: "vault export backup", message: { type: "vault:exportBackup", binding } },
+  { name: "vault load lock settings", message: { type: "vault:loadLockSettings", binding } },
   {
     name: "vault save lock settings",
-    message: { type: "vault:saveLockSettings", settings: { timeoutMinutes: 15 } },
+    message: { type: "vault:saveLockSettings", binding, settings: { timeoutMinutes: 15 } },
   },
   {
     name: "vault rewrap master password",
-    message: { type: "vault:rewrapMasterPassword", currentPassword: "old", newPassword: "new" },
+    message: {
+      type: "vault:rewrapMasterPassword",
+      binding,
+      currentPassword: "old",
+      newPassword: "new",
+    },
   },
-  { name: "vault invalidate snapshot", message: { type: "vault:invalidateItemsCache" } },
+  { name: "vault invalidate snapshot", message: { type: "vault:invalidateItemsCache", binding } },
 ];
 
 const refusedRequests: Array<{ name: string; message: unknown }> = [
+  { name: "vault snapshot without a binding", message: { type: "vault:snapshot" } },
   {
     name: "popup fill with a caller-supplied URL",
-    message: { type: "popup:fill", itemId: secretId, pageUrl: submit.pageUrl },
+    message: { type: "popup:fill", itemId: secretId, binding, pageUrl: submit.pageUrl },
   },
   {
     name: "save offer without user field",
@@ -144,11 +154,11 @@ const refusedRequests: Array<{ name: string; message: unknown }> = [
   },
   {
     name: "wrong lock setting",
-    message: { type: "vault:saveLockSettings", settings: { timeoutMinutes: 2 } },
+    message: { type: "vault:saveLockSettings", binding, settings: { timeoutMinutes: 2 } },
   },
   {
     name: "unknown lock field",
-    message: { type: "vault:saveLockSettings", settings: { minutes: 5 } },
+    message: { type: "vault:saveLockSettings", binding, settings: { minutes: 5 } },
   },
   { name: "unknown field", message: { type: "vault:lock", tabId: 3 } },
   { name: "unknown vault field", message: { type: "vault:snapshot", vaultId } },
@@ -158,7 +168,11 @@ const refusedRequests: Array<{ name: string; message: unknown }> = [
   },
   {
     name: "malformed mutation",
-    message: { type: "vault:mutate", mutation: { upsert: [{ id: secretId, kind: "login" }] } },
+    message: {
+      type: "vault:mutate",
+      binding,
+      mutation: { upsert: [{ id: secretId, kind: "login" }] },
+    },
   },
   {
     name: "oversized message",
@@ -219,6 +233,7 @@ describe("response messages", () => {
       name: "session status",
       message: {
         type: "session:status",
+        generation: secretId,
         vaults: [
           { id: vaultId, label: "Local vault", status: "ready", databaseName: "password-manager" },
         ],
@@ -256,7 +271,13 @@ describe("response messages", () => {
     },
     {
       name: "empty result",
-      message: { type: "vault:lock", vaults: [], unlocked: null, lockSettings: null },
+      message: {
+        type: "vault:lock",
+        generation: secretId,
+        vaults: [],
+        unlocked: null,
+        lockSettings: null,
+      },
     },
     {
       name: "validated backup",
@@ -271,6 +292,7 @@ describe("response messages", () => {
       name: "restored vault",
       message: {
         type: "vault:restore",
+        generation: secretId,
         vaults: [
           {
             id: vaultId,

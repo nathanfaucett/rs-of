@@ -1,4 +1,4 @@
-import { createInactivityLock, DEFAULT_LOCK_SETTINGS, type LockSettings } from "$lib/vault/lock";
+import { createInactivityLock, type LockSettings } from "$lib/vault/lock";
 import { constructSecret, createSecretDraft } from "$lib/vault/secrets/secret-draft";
 import { VaultSession } from "$lib/vault/session";
 import type { ItemSnapshot, VaultHandleLike } from "$lib/vault/types";
@@ -14,6 +14,8 @@ import {
   MessageRefusedError,
   type PageAction,
   SaveOfferLifetimeMs,
+  type SessionBinding,
+  StaleSessionError,
 } from "./protocol";
 import { completeSignIn, signOut, startSignIn, syncState, wakeSync } from "./sync";
 
@@ -72,12 +74,23 @@ function clearPendingSaves() {
   for (const tabId of pendingSaves.keys()) discardSave(tabId);
 }
 
-async function lockSession() {
-  startDeadline(null);
-  clearPendingSaves();
-  const status = session.lockVault();
-  notifySessionChange();
-  return status;
+function invalidateTabs() {
+  void chrome.tabs
+    .query({})
+    .then((tabs) => {
+      for (const { id: tabId } of tabs) {
+        if (tabId === undefined) continue;
+        void chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+        void chrome.tabs
+          .sendMessage(tabId, { type: "page:invalidate" }, { frameId: 0 })
+          .catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
+
+function lockSession() {
+  return session.lockVault();
 }
 
 type Tab = chrome.runtime.MessageSender["tab"];
@@ -114,6 +127,13 @@ async function runPageAction(
 export function startExtensionWorker(): void {
   // A commit in any local vault database refreshes the popup list and snapshot.
   session.subscribeToCommits(notifySessionChange);
+  session.subscribeToSessionChanges((settings) => {
+    startDeadline(settings);
+    clearPendingSaves();
+    notifySessionChange();
+    invalidateTabs();
+  });
+  invalidateTabs();
   chrome.runtime.onStartup.addListener(() => void wakeSync());
   chrome.alarms.onAlarm.addListener(({ name }) => {
     void wakeSync();
@@ -202,7 +222,10 @@ async function answer(message: unknown, sender: chrome.runtime.MessageSender) {
     ) {
       throw new Error(MessageRefusedError);
     }
+    if ("binding" in request) requireBoundHandle(request.binding);
     const response = await operate(request);
+    inactivity.check();
+    if ("binding" in request) requireBoundHandle(request.binding);
     if (!request.type.startsWith("sync:")) void wakeSync();
     return response;
   } catch (error) {
@@ -288,10 +311,12 @@ async function autofill(
 
   await session.start();
   const handle = session.handle();
+  const generation = session.currentGeneration();
   const snapshot = await handle?.readItems();
   if (request.type === "autofill:fill") {
     const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
     if (
+      request.generation !== generation ||
       frame?.documentLifecycle !== "active" ||
       frame.documentId !== sender.documentId ||
       frame.url !== page.href ||
@@ -300,6 +325,7 @@ async function autofill(
       throw new Error(MessageRefusedError);
   }
   await checkTab(tabId, page, handle);
+  if (generation !== session.currentGeneration()) throw new Error(MessageRefusedError);
   if (request.type === "autofill:saveOffer") {
     if (!sender.documentId || sender.documentLifecycle !== "active" || !request.username.trim())
       throw new Error(MessageRefusedError);
@@ -329,7 +355,7 @@ async function autofill(
     void chrome.action
       .setBadgeText({ tabId, text: items.length ? String(items.length) : "" })
       .catch(() => {});
-    return respond(request.type, { locked: !handle, items });
+    return respond(request.type, { locked: !handle, items, generation });
   }
   const item = items.some(({ id }) => id === request.itemId)
     ? snapshot?.items.find(({ id }) => id === request.itemId)
@@ -367,6 +393,12 @@ function savedLogin(page: URL, username: string, snapshot: ItemSnapshot) {
 async function operate(
   request: Exclude<ExtensionRequest, { type: `autofill:${string}` }>
 ): Promise<ExtensionResponse> {
+  const generation = session.currentGeneration();
+  if (request.type === "vault:lock") return respond(request.type, await lockSession());
+  if (request.type === "sync:signout") {
+    await Promise.all([lockSession(), signOut()]);
+    return respond(request.type, {});
+  }
   await session.start();
   inactivity.check();
   switch (request.type) {
@@ -381,42 +413,38 @@ async function operate(
     case "sync:callback":
       await completeSignIn(request.url);
       return respond(request.type, {});
-    case "sync:signout":
-      try {
-        await signOut();
-      } finally {
-        await lockSession();
-      }
-      return respond(request.type, {});
     case "session:activity":
       inactivity.activity();
       return respond(request.type, { unlocked: session.handle() !== null });
     case "popup:fill":
       inactivity.activity();
-      unlockedHandle();
       await runPageAction(
         await activeTab(),
-        (pageUrl) => ({ type: "page:fill", pageUrl, itemId: request.itemId }),
+        (pageUrl) => {
+          requireBoundHandle(request.binding);
+          return {
+            type: "page:fill",
+            pageUrl,
+            itemId: request.itemId,
+            generation: request.binding.generation,
+          };
+        },
         true
       );
       return respond(request.type, {});
     case "session:status":
       return respond(request.type, await session.status());
     case "vault:create": {
-      const status = await session.createVault(request.password, request.name);
-      startDeadline(status.lockSettings);
+      const status = await session.createVault(request.password, request.name, generation);
       return respond(request.type, status);
     }
     case "vault:unlock": {
       const vaults = await session.refreshVaults();
       const identity = vaults.find((vault) => vault.id === request.vaultId);
       if (!identity) throw new Error("Vault not found.");
-      const status = await session.unlockVault(request.password, identity);
-      startDeadline(status.lockSettings);
+      const status = await session.unlockVault(request.password, identity, generation);
       return respond(request.type, status);
     }
-    case "vault:lock":
-      return respond(request.type, await lockSession());
     case "vault:prepareRestore": {
       const prepared = await session.prepareRestore(request.password, request.backup);
       return respond(request.type, {
@@ -428,9 +456,7 @@ async function operate(
     case "vault:restore": {
       const restored = await session.confirmRestore();
       return respond(request.type, {
-        vaults: await session.refreshVaults(),
-        unlocked: null,
-        lockSettings: null,
+        ...(await session.status()),
         restored: {
           id: restored.id,
           label: restored.label,
@@ -441,64 +467,79 @@ async function operate(
       });
     }
     case "vault:snapshot":
-      return respond(request.type, await unlockedHandle().readItems());
+      return respond(request.type, await requireBoundHandle(request.binding).readItems());
     case "vault:mutate": {
-      const handle = unlockedHandle();
+      const handle = requireBoundHandle(request.binding);
       await handle.mutateItems(request.mutation);
       return respond(request.type, await handle.readItems());
     }
     case "vault:loadSecrets":
-      return respond(request.type, { secrets: await unlockedHandle().loadSecrets() });
+      return respond(request.type, {
+        secrets: await requireBoundHandle(request.binding).loadSecrets(),
+      });
     case "vault:loadFolders":
-      return respond(request.type, { folders: await unlockedHandle().loadFolders() });
+      return respond(request.type, {
+        folders: await requireBoundHandle(request.binding).loadFolders(),
+      });
     case "vault:decryptSecret":
       return respond(request.type, {
-        plaintext: await unlockedHandle().decryptSecret(request.secret),
+        plaintext: await requireBoundHandle(request.binding).decryptSecret(request.secret),
       });
     case "vault:encryptAndStore":
       return respond(request.type, {
-        secret: await unlockedHandle().encryptAndStore(request.plaintext),
+        secret: await requireBoundHandle(request.binding).encryptAndStore(request.plaintext),
       });
     case "vault:deleteSecret":
-      await unlockedHandle().deleteSecret(request.id);
+      await requireBoundHandle(request.binding).deleteSecret(request.id);
       return respond(request.type, {});
     case "vault:createFolder":
-      return respond(request.type, { folder: await unlockedHandle().createFolder(request.name) });
+      return respond(request.type, {
+        folder: await requireBoundHandle(request.binding).createFolder(request.name),
+      });
     case "vault:renameFolder":
-      await unlockedHandle().renameFolder(request.folderId, request.name);
+      await requireBoundHandle(request.binding).renameFolder(request.folderId, request.name);
       return respond(request.type, {});
     case "vault:moveItems":
-      await unlockedHandle().moveItems(request.itemIds, request.folderId);
+      await requireBoundHandle(request.binding).moveItems(request.itemIds, request.folderId);
       return respond(request.type, {});
     case "vault:deleteFolder":
-      await unlockedHandle().deleteFolder(request.folderId);
+      await requireBoundHandle(request.binding).deleteFolder(request.folderId);
       return respond(request.type, {});
     case "vault:wrapVaultKey":
       return respond(request.type, {
-        wrappedKey: await unlockedHandle().wrapVaultKey(request.memberPublicKey),
+        wrappedKey: await requireBoundHandle(request.binding).wrapVaultKey(request.memberPublicKey),
       });
     case "vault:exportBackup":
-      return respond(request.type, { backup: await unlockedHandle().exportBackup() });
+      return respond(request.type, {
+        backup: await requireBoundHandle(request.binding).exportBackup(),
+      });
     case "vault:loadLockSettings":
-      return respond(request.type, { settings: await unlockedHandle().loadLockSettings() });
+      return respond(request.type, {
+        settings: await requireBoundHandle(request.binding).loadLockSettings(),
+      });
     case "vault:saveLockSettings": {
       const confirmed = await session.saveLockSettings(request.settings);
       if (confirmed) startDeadline(confirmed);
-      const settings = confirmed ?? (await session.status()).lockSettings ?? DEFAULT_LOCK_SETTINGS;
-      return respond(request.type, { settings, applied: confirmed !== null });
+      if (!confirmed) throw new Error(StaleSessionError);
+      return respond(request.type, { settings: confirmed, applied: true });
     }
     case "vault:rewrapMasterPassword":
-      await unlockedHandle().rewrapMasterPassword(request.currentPassword, request.newPassword);
+      await requireBoundHandle(request.binding).rewrapMasterPassword(
+        request.currentPassword,
+        request.newPassword
+      );
       return respond(request.type, {});
     case "vault:invalidateItemsCache":
-      unlockedHandle().invalidateItemsCache();
+      requireBoundHandle(request.binding).invalidateItemsCache();
       return respond(request.type, {});
   }
 }
 
-function unlockedHandle() {
+function requireBoundHandle(binding: SessionBinding) {
   const handle = session.handle();
-  if (!handle) throw new Error("The vault is locked.");
+  if (handle?.id !== binding.vaultId || session.currentGeneration() !== binding.generation) {
+    throw new Error(StaleSessionError);
+  }
   return handle;
 }
 

@@ -1,6 +1,7 @@
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { VaultIdentity } from "$lib/vault/vault";
 import {
+  type BoundRequest,
   decodeNotice,
   decodeRequest,
   decodeResponse,
@@ -9,6 +10,8 @@ import {
   isExtensionSender,
   MessageRefusedError,
   type ResponsePayload,
+  type SessionBinding,
+  StaleSessionError,
 } from "./protocol";
 
 /** True when this context runs inside the extension and can reach the worker. */
@@ -54,59 +57,83 @@ export function listenToWorker(listener: (notice: ExtensionNotice) => void): () 
  * A vault handle that talks to the worker. The handle holds no key and opens no
  * database: every operation is one request, and every answer is validated.
  */
-export function workerVaultHandle(identity: VaultIdentity): VaultHandleLike {
+type Unbound<T> = T extends BoundRequest ? Omit<T, "binding"> : never;
+
+export function workerVaultHandle(
+  identity: VaultIdentity,
+  binding: SessionBinding,
+  onStale: () => void
+): VaultHandleLike {
+  let retired = false;
+  async function request<T extends Unbound<BoundRequest>>(
+    message: T
+  ): Promise<ResponsePayload<T["type"]>> {
+    if (retired) throw new Error(StaleSessionError);
+    try {
+      const answer = await sendRequest({ ...message, binding } as BoundRequest);
+      if (retired) throw new Error(StaleSessionError);
+      return answer as ResponsePayload<T["type"]>;
+    } catch (error) {
+      if (!retired && error instanceof Error && error.message === StaleSessionError) onStale();
+      throw error;
+    }
+  }
+
   return {
     id: identity.id,
     name: identity.label,
     databaseName: identity.databaseName,
     // Commits arrive as worker notices; the page layer announces them.
     onCommit: () => () => {},
-    loadSecrets: async () => (await sendRequest({ type: "vault:loadSecrets" })).secrets,
-    loadFolders: async () => (await sendRequest({ type: "vault:loadFolders" })).folders,
+    loadSecrets: async () => (await request({ type: "vault:loadSecrets" })).secrets,
+    loadFolders: async () => (await request({ type: "vault:loadFolders" })).folders,
     async readItems() {
-      const { items, folders } = await sendRequest({ type: "vault:snapshot" });
+      const { items, folders } = await request({ type: "vault:snapshot" });
       return { items, folders };
     },
     async prepareItems() {
-      const { items, folders } = await sendRequest({ type: "vault:snapshot" });
+      const { items, folders } = await request({ type: "vault:snapshot" });
       return { items, folders };
     },
     async mutateItems(mutation) {
-      await sendRequest({ type: "vault:mutate", mutation });
+      await request({ type: "vault:mutate", mutation });
     },
     invalidateItemsCache() {
-      void sendRequest({ type: "vault:invalidateItemsCache" }).catch(() => {
+      void request({ type: "vault:invalidateItemsCache" }).catch(() => {
         // The worker refreshes its own snapshot on the next commit.
       });
     },
-    createFolder: async (name) => (await sendRequest({ type: "vault:createFolder", name })).folder,
+    createFolder: async (name) => (await request({ type: "vault:createFolder", name })).folder,
     renameFolder: async (folderId, name) => {
-      await sendRequest({ type: "vault:renameFolder", folderId, name });
+      await request({ type: "vault:renameFolder", folderId, name });
     },
     moveItems: async (itemIds, folderId) => {
-      await sendRequest({ type: "vault:moveItems", itemIds, folderId });
+      await request({ type: "vault:moveItems", itemIds, folderId });
     },
     deleteFolder: async (folderId) => {
-      await sendRequest({ type: "vault:deleteFolder", folderId });
+      await request({ type: "vault:deleteFolder", folderId });
     },
     decryptSecret: async (secret) =>
-      (await sendRequest({ type: "vault:decryptSecret", secret })).plaintext,
+      (await request({ type: "vault:decryptSecret", secret })).plaintext,
     encryptAndStore: async (plaintext) =>
-      (await sendRequest({ type: "vault:encryptAndStore", plaintext })).secret,
+      (await request({ type: "vault:encryptAndStore", plaintext })).secret,
     deleteSecret: async (id) => {
-      await sendRequest({ type: "vault:deleteSecret", id });
+      await request({ type: "vault:deleteSecret", id });
     },
     wrapVaultKey: async (memberPublicKey) =>
-      (await sendRequest({ type: "vault:wrapVaultKey", memberPublicKey })).wrappedKey,
-    exportBackup: async () => (await sendRequest({ type: "vault:exportBackup" })).backup,
-    loadLockSettings: async () => (await sendRequest({ type: "vault:loadLockSettings" })).settings,
+      (await request({ type: "vault:wrapVaultKey", memberPublicKey })).wrappedKey,
+    exportBackup: async () => (await request({ type: "vault:exportBackup" })).backup,
+    loadLockSettings: async () => (await request({ type: "vault:loadLockSettings" })).settings,
     saveLockSettings: async (settings) =>
-      (await sendRequest({ type: "vault:saveLockSettings", settings })).settings,
+      (await request({ type: "vault:saveLockSettings", settings })).settings,
     rewrapMasterPassword: async (currentPassword, newPassword) => {
-      await sendRequest({ type: "vault:rewrapMasterPassword", currentPassword, newPassword });
+      await request({ type: "vault:rewrapMasterPassword", currentPassword, newPassword });
+    },
+    quickFill: async (itemId) => {
+      await request({ type: "popup:fill", itemId });
     },
     async close() {
-      // The worker session owns the handle; the page holds no reference to close.
+      retired = true;
     },
   };
 }
