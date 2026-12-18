@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Autocomplete fixture site</title>
+  </head>
+  <body>
+    <main>
+      <h1>Fixture site</h1>
+      <form action="/login" method="post">
+        <label for="search">Search</label>
+        <input id="search" name="search" type="search" autocomplete="off" />
+        <label for="user">Account</label>
+        <input id="user" name="fld_user" type="text" autocomplete="username" />
+        <label for="pass">Passphrase</label>
+        <input id="pass" name="fld_pass" type="password" autocomplete="current-password" />
+        <button type="submit">Continue</button>
+      </form>
+    </main>
+  </body>
+</html>

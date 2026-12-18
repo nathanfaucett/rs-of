@@ -244,6 +244,31 @@ jobs:
           pnpm --filter @ofsdk/sql run test:package
           SQL_TEST_ENTRY=@ofsdk/sql/browser pnpm --filter @ofsdk/sql run test:package
 
+  extension-acceptance:
+    name: Extension acceptance
+    needs: ci-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    container: *ci-container
+    steps:
+      - *checkout
+
+      - *cache-pnpm
+
+      - *install-frontend-dependencies
+
+      - name: Build frontend dependencies
+        run: pnpm frontend:prepare
+
+      - name: Install browser
+        run: pnpm exec playwright install chromium
+
+      - name: Build the extension and run the acceptance suite
+        run: pnpm --filter @ofsdk/password-manager run test:extension
+
   openapi:
     name: OpenAPI contracts and SDKs
     needs: ci-image
@@ -287,6 +312,7 @@ jobs:
       - typescript
       - apps
       - browser-tests
+      - extension-acceptance
       - openapi
     runs-on: ubuntu-latest
     timeout-minutes: 75

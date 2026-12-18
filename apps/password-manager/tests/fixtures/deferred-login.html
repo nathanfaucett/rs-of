@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Deferred fixture site</title>
+  </head>
+  <body>
+    <main>
+      <h1>Fixture site</h1>
+      <div id="login-host">
+        <p id="login-placeholder">The login form loads now.</p>
+      </div>
+    </main>
+    <script>
+      // The site renders its login fields after the first paint.
+      window.setTimeout(() => {
+        document.getElementById("login-placeholder")?.remove();
+        document.getElementById("login-host")?.insertAdjacentHTML(
+          "beforeend",
+          `<form action="/login" method="post">
+            <label for="username">Username</label>
+            <input id="username" name="username" type="text" />
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password" />
+            <button type="submit">Sign in</button>
+          </form>`,
+        );
+      }, 500);
+    </script>
+  </body>
+</html>
