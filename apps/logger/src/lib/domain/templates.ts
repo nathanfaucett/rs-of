@@ -303,135 +303,197 @@ const bowelMovements: TemplateDefinition = {
 const patientConfiguration: TemplateConfigurationChoice = {
   id: "patient",
   label: "Patient",
-  options: [{ id: "baby", label: "Baby" }],
+  options: [
+    { id: "baby", label: "Baby" },
+    { id: "child", label: "Child" },
+    { id: "adult", label: "Adult" },
+  ],
   defaultOptionId: "baby",
 };
+
+function sickTrackerLogName(patient: string): string {
+  if (patient === "child") return "Sick Child";
+  if (patient === "adult") return "Sick Adult";
+  return "Sick Baby";
+}
+
+function sickTrackerTemperatureMethods(patient: string): { id: string; label: string }[] {
+  if (patient === "baby") {
+    return [
+      { id: "rectal", label: "Rectal" },
+      { id: "armpit", label: "Armpit" },
+      { id: "forehead", label: "Forehead" },
+      { id: "ear", label: "Ear" },
+    ];
+  }
+  if (patient === "child") {
+    return [
+      { id: "oral", label: "Oral" },
+      { id: "ear", label: "Ear" },
+      { id: "forehead", label: "Forehead" },
+      { id: "armpit", label: "Armpit" },
+    ];
+  }
+  return [
+    { id: "oral", label: "Oral" },
+    { id: "ear", label: "Ear" },
+    { id: "forehead", label: "Forehead" },
+  ];
+}
+
+function buildSickTrackerFields(
+  patient: string
+): Omit<Field, "id" | "logId" | "createdAt" | "updatedAt">[] {
+  const fields: Omit<Field, "id" | "logId" | "createdAt" | "updatedAt">[] = [
+    numberField(
+      "Temperature",
+      0,
+      {
+        kind: "number",
+        number: {
+          mode: "decimal",
+          unit: {
+            kind: "selectable",
+            defaultUnitId: "fahrenheit",
+            units: [
+              { id: "fahrenheit", label: "Fahrenheit", symbol: "°F" },
+              { id: "celsius", label: "Celsius", symbol: "°C" },
+            ],
+          },
+        },
+      },
+      false
+    ),
+    singleSelectField("Temp taken", 1, sickTrackerTemperatureMethods(patient)),
+    singleSelectField(
+      "Medicine",
+      2,
+      [
+        { id: "acetaminophen", label: "Acetaminophen (Tylenol)" },
+        { id: "ibuprofen", label: "Ibuprofen (Advil, Motrin)" },
+        { id: "other", label: "Other" },
+      ],
+      "Use Notes for details about another medicine."
+    ),
+    numberField(
+      "Dose",
+      3,
+      {
+        kind: "number",
+        number: {
+          mode: "decimal",
+          unit: {
+            kind: "selectable",
+            defaultUnitId: "milligrams",
+            units: [
+              { id: "milligrams", label: "Milligrams", symbol: "mg" },
+              { id: "milliliters", label: "Milliliters", symbol: "mL" },
+            ],
+          },
+        },
+      },
+      false
+    ),
+  ];
+
+  if (patient === "baby") {
+    fields.push(
+      numberField(
+        "Diapers",
+        fields.length,
+        {
+          kind: "number",
+          number: {
+            mode: "integer",
+            min: 0,
+            step: 1,
+            unit: {
+              kind: "fixed",
+              unit: { id: "diapers", label: "diapers", symbol: "diapers" },
+            },
+          },
+        },
+        false
+      )
+    );
+  }
+
+  fields.push(
+    numberField(
+      "Liquids",
+      fields.length,
+      {
+        kind: "number",
+        number: {
+          mode: "decimal",
+          unit: {
+            kind: "selectable",
+            defaultUnitId: "milliliters",
+            units: [
+              { id: "milliliters", label: "Milliliters", symbol: "mL" },
+              { id: "fluid-ounces", label: "Fluid ounces", symbol: "fl oz" },
+            ],
+          },
+        },
+      },
+      false
+    )
+  );
+
+  if (patient !== "adult") {
+    fields.push(
+      singleSelectField(
+        "Liquid type",
+        fields.length,
+        patient === "child"
+          ? [
+              { id: "water", label: "Water" },
+              { id: "milk", label: "Milk" },
+              { id: "juice", label: "Juice" },
+              { id: "other", label: "Other" },
+            ]
+          : [
+              { id: "breast-milk", label: "Breast milk" },
+              { id: "formula", label: "Formula" },
+              { id: "water", label: "Water" },
+              { id: "other", label: "Other" },
+            ]
+      )
+    );
+  }
+
+  fields.push(
+    {
+      kind: "boolean",
+      label: "Ate food?",
+      helpText: "",
+      required: false,
+      order: fields.length,
+      archived: false,
+      config: { kind: "boolean", defaultValue: false },
+    },
+    textField("Notes", "shortText", false, fields.length + 1)
+  );
+  return fields;
+}
 
 const sickTracker: TemplateDefinition = {
   id: "sick-tracker",
   name: "Sick Tracker",
-  description: "Track fever care, medicine, diapers, liquids, food, and notes for a baby.",
+  description: "Track fever care, medicine, liquids, food, and notes for a baby, child, or adult.",
   configuration: [patientConfiguration],
   build(now, timeZone, configuration) {
     const patient = selectedOptionId(patientConfiguration, configuration);
-    if (patient !== "baby") throw new Error(`Unsupported Sick Tracker patient "${patient}".`);
     return {
       log: {
-        name: "Sick Baby",
+        name: sickTrackerLogName(patient),
         timeZone,
         history: { grouping: "day", firstWeekday: 1 } satisfies LogHistoryDefaults,
         schedule: null,
         createdAt: now,
         updatedAt: now,
       },
-      fields: [
-        numberField(
-          "Temperature",
-          0,
-          {
-            kind: "number",
-            number: {
-              mode: "decimal",
-              unit: {
-                kind: "selectable",
-                defaultUnitId: "fahrenheit",
-                units: [
-                  { id: "fahrenheit", label: "Fahrenheit", symbol: "°F" },
-                  { id: "celsius", label: "Celsius", symbol: "°C" },
-                ],
-              },
-            },
-          },
-          false
-        ),
-        singleSelectField("Temp taken", 1, [
-          { id: "rectal", label: "Rectal" },
-          { id: "armpit", label: "Armpit" },
-          { id: "forehead", label: "Forehead" },
-          { id: "ear", label: "Ear" },
-        ]),
-        singleSelectField(
-          "Medicine",
-          2,
-          [
-            { id: "acetaminophen", label: "Acetaminophen (Tylenol)" },
-            { id: "ibuprofen", label: "Ibuprofen (Advil, Motrin)" },
-            { id: "other", label: "Other" },
-          ],
-          "Use Notes for details about another medicine."
-        ),
-        numberField(
-          "Dose",
-          3,
-          {
-            kind: "number",
-            number: {
-              mode: "decimal",
-              unit: {
-                kind: "selectable",
-                defaultUnitId: "milligrams",
-                units: [
-                  { id: "milligrams", label: "Milligrams", symbol: "mg" },
-                  { id: "milliliters", label: "Milliliters", symbol: "mL" },
-                ],
-              },
-            },
-          },
-          false
-        ),
-        numberField(
-          "Diapers",
-          4,
-          {
-            kind: "number",
-            number: {
-              mode: "integer",
-              min: 0,
-              step: 1,
-              unit: {
-                kind: "fixed",
-                unit: { id: "diapers", label: "diapers", symbol: "diapers" },
-              },
-            },
-          },
-          false
-        ),
-        numberField(
-          "Liquids",
-          5,
-          {
-            kind: "number",
-            number: {
-              mode: "decimal",
-              unit: {
-                kind: "selectable",
-                defaultUnitId: "milliliters",
-                units: [
-                  { id: "milliliters", label: "Milliliters", symbol: "mL" },
-                  { id: "fluid-ounces", label: "Fluid ounces", symbol: "fl oz" },
-                ],
-              },
-            },
-          },
-          false
-        ),
-        singleSelectField("Liquid type", 6, [
-          { id: "breast-milk", label: "Breast milk" },
-          { id: "formula", label: "Formula" },
-          { id: "water", label: "Water" },
-          { id: "other", label: "Other" },
-        ]),
-        {
-          kind: "boolean",
-          label: "Ate food?",
-          helpText: "",
-          required: false,
-          order: 7,
-          archived: false,
-          config: { kind: "boolean", defaultValue: false },
-        },
-        textField("Notes", "shortText", false, 8),
-      ],
+      fields: buildSickTrackerFields(patient),
     };
   },
 };

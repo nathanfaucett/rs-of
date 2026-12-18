@@ -18,6 +18,20 @@ function mustGetField(fields: readonly Field[], label: string): Field {
   return field;
 }
 
+function nestedIds(fields: readonly Field[]): string[] {
+  return fields.flatMap((field) => {
+    if (field.config.kind === "singleSelect" || field.config.kind === "multiSelect") {
+      return field.config.options.map((option) => option.id);
+    }
+    if (field.config.kind === "number") {
+      const unit = field.config.number.unit;
+      if (unit.kind === "fixed") return [unit.unit.id];
+      if (unit.kind === "selectable") return unit.units.map((entry) => entry.id);
+    }
+    return [];
+  });
+}
+
 describe("built-in templates", () => {
   it("exposes all six templates", () => {
     expect(templates.map((template) => template.id).sort()).toEqual([
@@ -37,7 +51,11 @@ describe("built-in templates", () => {
         id: "patient",
         label: "Patient",
         defaultOptionId: "baby",
-        options: [{ id: "baby", label: "Baby" }],
+        options: [
+          { id: "baby", label: "Baby" },
+          { id: "child", label: "Child" },
+          { id: "adult", label: "Adult" },
+        ],
       },
     ]);
 
@@ -165,18 +183,6 @@ describe("built-in templates", () => {
     });
     expect(mustGetField(fields, "Notes").kind).toBe("shortText");
 
-    const nestedIds = (instances: typeof fields) =>
-      instances.flatMap((field) => {
-        if (field.config.kind === "singleSelect" || field.config.kind === "multiSelect") {
-          return field.config.options.map((option) => option.id);
-        }
-        if (field.config.kind === "number") {
-          const unit = field.config.number.unit;
-          if (unit.kind === "fixed") return [unit.unit.id];
-          if (unit.kind === "selectable") return unit.units.map((entry) => entry.id);
-        }
-        return [];
-      });
     expect(fallback.log.id).not.toBe(log.id);
     expect(new Set([...fields, ...fallback.fields].map((field) => field.id)).size).toBe(
       fields.length * 2
@@ -189,6 +195,214 @@ describe("built-in templates", () => {
     mustGetField(fields, "Temperature").label = "Changed";
     const fresh = instantiateTemplate(template, now, "UTC");
     expect(fresh.log.name).toBe("Sick Baby");
+    expect(mustGetField(fresh.fields, "Temperature").label).toBe("Temperature");
+  });
+
+  it("builds a complete, independent Sick Child Log", () => {
+    const template = mustGetTemplate("sick-tracker");
+    const { log, fields } = instantiateTemplate(template, now, "UTC", { patient: "child" });
+    const again = instantiateTemplate(template, now, "UTC", { patient: "child" });
+
+    expect(log.name).toBe("Sick Child");
+    expect(log.history).toEqual({ grouping: "day", firstWeekday: 1 });
+    expect(log.schedule).toBeNull();
+    expect(validateLog(log, fields)).toEqual([]);
+    expect(fields.map((field) => field.label)).toEqual([
+      "Temperature",
+      "Temp taken",
+      "Medicine",
+      "Dose",
+      "Liquids",
+      "Liquid type",
+      "Ate food?",
+      "Notes",
+    ]);
+    expect(fields.every((field) => !field.required)).toBe(true);
+    expect(validateEntry(fields, {})).toEqual({});
+
+    const tempTaken = mustGetField(fields, "Temp taken");
+    if (tempTaken.config.kind === "singleSelect") {
+      expect(tempTaken.config.options.map((option) => option.label)).toEqual([
+        "Oral",
+        "Ear",
+        "Forehead",
+        "Armpit",
+      ]);
+    } else {
+      throw new Error("Temp taken must be a single choice.");
+    }
+
+    const liquidType = mustGetField(fields, "Liquid type");
+    if (liquidType.config.kind === "singleSelect") {
+      expect(liquidType.config.options.map((option) => option.label)).toEqual([
+        "Water",
+        "Milk",
+        "Juice",
+        "Other",
+      ]);
+    } else {
+      throw new Error("Liquid type must be a single choice.");
+    }
+
+    for (const [label, units] of [
+      [
+        "Temperature",
+        [
+          ["Fahrenheit", "°F"],
+          ["Celsius", "°C"],
+        ],
+      ],
+      [
+        "Dose",
+        [
+          ["Milligrams", "mg"],
+          ["Milliliters", "mL"],
+        ],
+      ],
+      [
+        "Liquids",
+        [
+          ["Milliliters", "mL"],
+          ["Fluid ounces", "fl oz"],
+        ],
+      ],
+    ] as const) {
+      const field = mustGetField(fields, label);
+      if (field.config.kind === "number" && field.config.number.unit.kind === "selectable") {
+        expect(field.config.number.mode).toBe("decimal");
+        expect(field.config.number.unit.units.map((unit) => [unit.label, unit.symbol])).toEqual(
+          units
+        );
+      } else {
+        throw new Error(`${label} must have selectable units.`);
+      }
+    }
+
+    const medicine = mustGetField(fields, "Medicine");
+    if (medicine.config.kind === "singleSelect") {
+      expect(medicine.config.options.map((option) => option.label)).toEqual([
+        "Acetaminophen (Tylenol)",
+        "Ibuprofen (Advil, Motrin)",
+        "Other",
+      ]);
+    } else {
+      throw new Error("Medicine must be a single choice.");
+    }
+    expect(mustGetField(fields, "Ate food?").config).toEqual({
+      kind: "boolean",
+      defaultValue: false,
+    });
+    expect(mustGetField(fields, "Notes").kind).toBe("shortText");
+
+    expect(again.log.id).not.toBe(log.id);
+    expect(new Set([...fields, ...again.fields].map((field) => field.id)).size).toBe(
+      fields.length * 2
+    );
+    expect(new Set([...nestedIds(fields), ...nestedIds(again.fields)]).size).toBe(
+      nestedIds(fields).length * 2
+    );
+
+    log.name = "Changed";
+    mustGetField(fields, "Temperature").label = "Changed";
+    const fresh = instantiateTemplate(template, now, "UTC", { patient: "child" });
+    expect(fresh.log.name).toBe("Sick Child");
+    expect(mustGetField(fresh.fields, "Temperature").label).toBe("Temperature");
+  });
+
+  it("builds a complete, independent Sick Adult Log", () => {
+    const template = mustGetTemplate("sick-tracker");
+    const { log, fields } = instantiateTemplate(template, now, "UTC", { patient: "adult" });
+    const again = instantiateTemplate(template, now, "UTC", { patient: "adult" });
+
+    expect(log.name).toBe("Sick Adult");
+    expect(log.history).toEqual({ grouping: "day", firstWeekday: 1 });
+    expect(log.schedule).toBeNull();
+    expect(validateLog(log, fields)).toEqual([]);
+    expect(fields.map((field) => field.label)).toEqual([
+      "Temperature",
+      "Temp taken",
+      "Medicine",
+      "Dose",
+      "Liquids",
+      "Ate food?",
+      "Notes",
+    ]);
+    expect(fields.every((field) => !field.required)).toBe(true);
+    expect(validateEntry(fields, {})).toEqual({});
+
+    const tempTaken = mustGetField(fields, "Temp taken");
+    if (tempTaken.config.kind === "singleSelect") {
+      expect(tempTaken.config.options.map((option) => option.label)).toEqual([
+        "Oral",
+        "Ear",
+        "Forehead",
+      ]);
+    } else {
+      throw new Error("Temp taken must be a single choice.");
+    }
+
+    for (const [label, units] of [
+      [
+        "Temperature",
+        [
+          ["Fahrenheit", "°F"],
+          ["Celsius", "°C"],
+        ],
+      ],
+      [
+        "Dose",
+        [
+          ["Milligrams", "mg"],
+          ["Milliliters", "mL"],
+        ],
+      ],
+      [
+        "Liquids",
+        [
+          ["Milliliters", "mL"],
+          ["Fluid ounces", "fl oz"],
+        ],
+      ],
+    ] as const) {
+      const field = mustGetField(fields, label);
+      if (field.config.kind === "number" && field.config.number.unit.kind === "selectable") {
+        expect(field.config.number.mode).toBe("decimal");
+        expect(field.config.number.unit.units.map((unit) => [unit.label, unit.symbol])).toEqual(
+          units
+        );
+      } else {
+        throw new Error(`${label} must have selectable units.`);
+      }
+    }
+
+    const medicine = mustGetField(fields, "Medicine");
+    if (medicine.config.kind === "singleSelect") {
+      expect(medicine.config.options.map((option) => option.label)).toEqual([
+        "Acetaminophen (Tylenol)",
+        "Ibuprofen (Advil, Motrin)",
+        "Other",
+      ]);
+    } else {
+      throw new Error("Medicine must be a single choice.");
+    }
+    expect(mustGetField(fields, "Ate food?").config).toEqual({
+      kind: "boolean",
+      defaultValue: false,
+    });
+    expect(mustGetField(fields, "Notes").kind).toBe("shortText");
+
+    expect(again.log.id).not.toBe(log.id);
+    expect(new Set([...fields, ...again.fields].map((field) => field.id)).size).toBe(
+      fields.length * 2
+    );
+    expect(new Set([...nestedIds(fields), ...nestedIds(again.fields)]).size).toBe(
+      nestedIds(fields).length * 2
+    );
+
+    log.name = "Changed";
+    mustGetField(fields, "Temperature").label = "Changed";
+    const fresh = instantiateTemplate(template, now, "UTC", { patient: "adult" });
+    expect(fresh.log.name).toBe("Sick Adult");
     expect(mustGetField(fresh.fields, "Temperature").label).toBe("Temperature");
   });
 

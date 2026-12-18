@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-Work status: open
+Work status: resolved
 
 ## Scope
 
@@ -32,12 +32,12 @@ Work status: open
 
 ## Acceptance checks
 
-- [ ] The Sick Tracker configuration step offers Baby, Child, and Adult, updates its field preview for each choice, and creates Logs with the corresponding names.
-- [ ] Child and Adult Logs contain exactly the common and patient-specific Fields listed above; Baby remains unchanged.
-- [ ] Each new variant can save a partial Entry and a complete care-check Entry, edit them, and show them in history after an offline production-build reload.
-- [ ] Domain tests instantiate and validate every patient variant with fresh stable identities and verify that configuration does not mutate the Template.
-- [ ] Logger type checking, linting, domain tests, and the affected production-build offline Chromium tests pass.
-- [ ] Current Logger documentation describes all implemented patient choices without linking to tracker files.
+- [x] The Sick Tracker configuration step offers Baby, Child, and Adult, updates its field preview for each choice, and creates Logs with the corresponding names.
+- [x] Child and Adult Logs contain exactly the common and patient-specific Fields listed above; Baby remains unchanged.
+- [x] Each new variant can save a partial Entry and a complete care-check Entry, edit them, and show them in history after an offline production-build reload.
+- [x] Domain tests instantiate and validate every patient variant with fresh stable identities and verify that configuration does not mutate the Template.
+- [x] Logger type checking, linting, domain tests, and the affected production-build offline Chromium tests pass.
+- [x] Current Logger documentation describes all implemented patient choices without linking to tracker files.
 
 ## Dependencies
 
@@ -46,5 +46,15 @@ Work status: open
 
 ## Current evidence or qualification limits
 
-- This ticket is an approved design only. No implementation or validation exists yet.
-- Acceptance qualifies the local offline Chromium workflow only. It does not add or qualify native, WAN, or signed-in Storage behavior.
+- Implemented Child and Adult through ticket 01's configuration path and shared Sick Tracker Fields. Baby behavior is unchanged. No persistence, API, OpenAPI, synchronization, or wire-protocol changes were made.
+- Child and Adult domain and production-build offline Chromium tests failed before their implementations because the choices fell back to Baby; their focused checks passed after implementation.
+- Validation ran from `/home/nathan/code/rust/aicacia/worktrees/of/fawn-cobble/of` against `../of-sick-tracker-02`:
+  - `pnpm --dir ../of-sick-tracker-02 install --frozen-lockfile --ignore-scripts` — passed; 801 locked packages reused from the local store.
+  - `pnpm --dir ../of-sick-tracker-02 packages:prepare` — passed; 16 package builds successful (Turbo cache).
+  - `pnpm --dir ../of-sick-tracker-02/apps/logger exec vitest run src/lib/domain/templates.test.ts` — passed; 1 file, 11 tests.
+  - `pnpm --dir ../of-sick-tracker-02/apps/logger check` — passed; 0 errors and 0 warnings.
+  - `pnpm --dir ../of-sick-tracker-02/apps/logger lint` — passed; 87 files checked.
+  - `pnpm --dir ../of-sick-tracker-02/apps/logger test` — passed; 10 files, 92 tests.
+  - `pnpm --dir ../of-sick-tracker-02/apps/logger test:offline` — production build passed; 32 Chromium tests passed.
+  - `pnpm --dir ../of-sick-tracker-02/apps/logger test:history` — production build passed; 5 Chromium tests passed and 1 skipped (the mobile-only no-scroll test on the desktop project).
+- Acceptance qualifies the local offline Chromium workflow for Baby, Child, and Adult. The new variant workflows ran at the offline suite's desktop viewport; existing desktop and mobile Create a Log and history-interaction coverage passed. Native, WAN, signed-in Storage, and non-Chromium behavior were not run or qualified.

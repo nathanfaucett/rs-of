@@ -62,6 +62,145 @@ test.beforeEach(async ({ page, context }) => {
   ).toBeVisible();
 });
 
+interface SickVariant {
+  patient: "Child" | "Adult";
+  logName: "Sick Child" | "Sick Adult";
+  fields: readonly string[];
+  tempTaken: string;
+  liquidType?: string;
+}
+
+async function exerciseSickVariant(page: Page, variant: SickVariant) {
+  await page.getByRole("button", { name: "New Log" }).click();
+  const createDialog = page.getByRole("dialog", { name: "Create a Log" });
+  await createDialog.getByRole("button", { name: /^Sick Tracker/ }).click();
+  await createDialog
+    .getByRole("combobox", { name: "Patient", exact: true })
+    .selectOption({ label: variant.patient });
+  await expect(
+    createDialog.getByRole("region", { name: "Field preview" }).getByRole("listitem")
+  ).toHaveText(variant.fields);
+  await createDialog.getByRole("button", { name: `Create ${variant.logName}` }).click();
+  await expect(page.getByRole("heading", { name: variant.logName, exact: true })).toBeVisible();
+
+  await newEntry(page, "2026-06-08T08:00");
+  await expect(page.getByLabel("Diapers", { exact: true })).toHaveCount(0);
+  if (!variant.liquidType) {
+    await expect(page.getByRole("combobox", { name: "Liquid type", exact: true })).toHaveCount(0);
+  }
+  await page
+    .getByRole("combobox", { name: "Medicine", exact: true })
+    .selectOption({ label: "Acetaminophen (Tylenol)" });
+  await page.getByLabel("Dose", { exact: true }).fill("120");
+  await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await newEntry(page, "2026-06-08T12:30");
+  await page.getByLabel("Temperature", { exact: true }).fill("101.2");
+  await page
+    .getByRole("combobox", { name: "Temp taken", exact: true })
+    .selectOption({ label: variant.tempTaken });
+  await page.getByLabel("Liquids", { exact: true }).fill("90");
+  if (variant.liquidType) {
+    await page
+      .getByRole("combobox", { name: "Liquid type", exact: true })
+      .selectOption({ label: variant.liquidType });
+  }
+  await page.getByLabel("Ate food?", { exact: true }).click();
+  await page.getByLabel("Notes", { exact: true }).fill("Care check");
+  await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  const day = dayCard(page, "Mon, Jun 8, 2026");
+  await expect(day).toBeVisible();
+  for (const text of [
+    "120 mg",
+    "Acetaminophen (Tylenol)",
+    "101.2 °F",
+    variant.tempTaken,
+    "90 mL",
+    ...(variant.liquidType ? [variant.liquidType] : []),
+    "Care check",
+  ]) {
+    await expect(day.getByText(text, { exact: true })).toBeVisible();
+  }
+
+  await openEntry(page, "Acetaminophen");
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
+  await expect(page.getByLabel("Dose", { exact: true })).toHaveValue("120");
+  await page.getByLabel("Dose", { exact: true }).fill("160");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(day.getByText("160 mg", { exact: true })).toBeVisible();
+
+  await openEntry(page, "Care check");
+  await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
+  await expect(page.getByLabel("Temperature", { exact: true })).toHaveValue("101.2");
+  await expect(
+    page
+      .getByRole("combobox", { name: "Temp taken", exact: true })
+      .getByRole("option", { selected: true })
+  ).toHaveText(variant.tempTaken);
+  if (variant.liquidType) {
+    await expect(
+      page
+        .getByRole("combobox", { name: "Liquid type", exact: true })
+        .getByRole("option", { selected: true })
+    ).toHaveText(variant.liquidType);
+  }
+  await expect(page.getByLabel("Ate food?", { exact: true })).toBeChecked();
+  await page.getByLabel("Temperature", { exact: true }).fill("100.8");
+  await page.getByLabel("Liquids", { exact: true }).fill("80");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  const reloadedDay = dayCard(page, "Mon, Jun 8, 2026");
+  for (const text of [
+    "160 mg",
+    "100.8 °F",
+    variant.tempTaken,
+    "80 mL",
+    ...(variant.liquidType ? [variant.liquidType] : []),
+    "Care check",
+  ]) {
+    await expect(reloadedDay.getByText(text, { exact: true })).toBeVisible();
+  }
+}
+
+test("Sick Child supports configuration, partial Entries, editing, and offline history", async ({
+  page,
+}) => {
+  await exerciseSickVariant(page, {
+    patient: "Child",
+    logName: "Sick Child",
+    fields: [
+      "Temperature",
+      "Temp taken",
+      "Medicine",
+      "Dose",
+      "Liquids",
+      "Liquid type",
+      "Ate food?",
+      "Notes",
+    ],
+    tempTaken: "Oral",
+    liquidType: "Juice",
+  });
+});
+
+test("Sick Adult supports configuration, partial Entries, editing, and offline history", async ({
+  page,
+}) => {
+  await exerciseSickVariant(page, {
+    patient: "Adult",
+    logName: "Sick Adult",
+    fields: ["Temperature", "Temp taken", "Medicine", "Dose", "Liquids", "Ate food?", "Notes"],
+    tempTaken: "Ear",
+  });
+});
+
 test("Sick Baby supports configuration, partial Entries, editing, and offline history", async ({
   page,
 }) => {
@@ -73,7 +212,7 @@ test("Sick Baby supports configuration, partial Entries, editing, and offline hi
   await createDialog.getByRole("button", { name: /^Sick Tracker/ }).click();
   const patient = createDialog.getByRole("combobox", { name: "Patient", exact: true });
   await expect(patient).toHaveValue("baby");
-  await expect(patient.getByRole("option")).toHaveText(["Baby"]);
+  await expect(patient.getByRole("option")).toHaveText(["Baby", "Child", "Adult"]);
   for (const label of [
     "Temperature",
     "Temp taken",

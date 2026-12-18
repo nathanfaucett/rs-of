@@ -1,5 +1,5 @@
 Status: ready-for-agent
-Work status: open
+Work status: resolved
 
 # Sick Tracker
 
@@ -77,14 +77,14 @@ Focused domain tests support that seam through the public Template and validatio
 
 Acceptance checks:
 
-- [ ] Sick Tracker appears in Create a Log, and its Baby, Child, and Adult choices show the correct preview and create the correctly named Log.
-- [ ] Each variant contains exactly the agreed common and patient-specific Fields, options, units, and optional behavior.
-- [ ] A dose-only Entry and a care-check Entry can be saved without filling unrelated Fields.
-- [ ] Entered values remain editable and visible in day-grouped history after an offline production-build reload for each patient variant.
-- [ ] Existing Templates without configuration still create immediately, and existing Create a Log behavior remains usable at supported desktop and mobile viewports.
-- [ ] Domain tests cover every patient variant, configuration fallback, fresh identities, validation, and Template immutability.
-- [ ] Logger type checking, linting, unit tests, production-build offline Chromium tests, and affected history-interaction Chromium tests pass.
-- [ ] Current Logger documentation matches the implemented behavior.
+- [x] Sick Tracker appears in Create a Log, and its Baby, Child, and Adult choices show the correct preview and create the correctly named Log.
+- [x] Each variant contains exactly the agreed common and patient-specific Fields, options, units, and optional behavior.
+- [x] A dose-only Entry and a care-check Entry can be saved without filling unrelated Fields.
+- [x] Entered values remain editable and visible in day-grouped history after an offline production-build reload for each patient variant.
+- [x] Existing Templates without configuration still create immediately, and existing Create a Log behavior remains usable at supported desktop and mobile viewports.
+- [x] Domain tests cover every patient variant, configuration fallback, fresh identities, validation, and Template immutability.
+- [x] Logger type checking, linting, unit tests, production-build offline Chromium tests, and affected history-interaction Chromium tests pass.
+- [x] Current Logger documentation matches the implemented behavior.
 
 ## Out of Scope
 
@@ -104,4 +104,4 @@ Implementation is split into two approved vertical slices:
 1. [Configure and create a Sick Baby Log](issues/01-configure-sick-baby-log.md) supplies the generic configuration path and the first complete patient variant.
 2. [Add Sick Child and Sick Adult Logs](issues/02-add-sick-child-adult-logs.md) is blocked by ticket 01 and adds the other two variants through the same path.
 
-No implementation or validation has occurred yet. Acceptance qualifies local offline Chromium behavior only; it does not add or qualify native, WAN, or signed-in Storage behavior.
+Tickets 01 and 02 are implemented and resolved. Logger type checking passed with 0 errors and 0 warnings, lint checked 87 files, 92 unit tests passed, 32 production-build offline Chromium tests passed, and the affected history-interaction suite passed 5 tests with 1 expected desktop-project skip. Acceptance qualifies local offline Chromium behavior only; it does not add or qualify native, WAN, signed-in Storage, or non-Chromium behavior.
