@@ -45,6 +45,7 @@ declare namespace chrome {
     const onAlarm: { addListener(listener: (alarm: { name: string }) => void): void };
   }
   namespace commands {
+    function getAll(): Promise<{ name?: string; description?: string; shortcut?: string }[]>;
     const onCommand: {
       addListener(listener: (command: string, tab?: runtime.MessageSender["tab"]) => void): void;
     };
@@ -79,6 +80,7 @@ declare namespace chrome {
   namespace runtime {
     const onInstalled: { addListener(listener: () => void): void };
     function getURL(path: string): string;
+    function getManifest(): { version: string };
     const onStartup: { addListener(listener: () => void): void };
     const onSuspend: { addListener(listener: () => void): void };
     /** The extension identifier, which every sender check compares against. */

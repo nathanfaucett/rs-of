@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { cp, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import {
   backgroundWorker,
@@ -43,9 +44,116 @@ test("the extension page renders the vault selector without offline setup errors
     await expect(popup.getByText("Offline setup failed", { exact: false })).toHaveCount(0);
     expect(await popup.evaluate(() => location.protocol)).toBe("chrome-extension:");
     expect(popup.url()).toBe(extensionUrl(extensionId));
+    const commands = await popup.evaluate(() => chrome.commands.getAll());
+    expect(commands).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "fill-menu", shortcut: "Alt+Shift+L" }),
+        expect.objectContaining({ name: "generate-password", shortcut: "Alt+Shift+G" }),
+      ])
+    );
     expect(errors).toEqual([]);
   } finally {
     await context.close();
+  }
+});
+
+test("the built manifest declares only the intended extension access", async () => {
+  const manifest = JSON.parse(await readFile(join(builtExtensionPath, "manifest.json"), "utf8"));
+  expect(manifest).toMatchObject({
+    manifest_version: 3,
+    icons: { "256": "icon256x256.png" },
+    action: {
+      default_popup: "index.html",
+      default_title: "Password Manager",
+      default_icon: "icon256x256.png",
+    },
+    background: { service_worker: "background.js", type: "module" },
+    content_security_policy: {
+      extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';",
+    },
+  });
+  expect([...manifest.permissions].sort()).toEqual([
+    "alarms",
+    "contextMenus",
+    "storage",
+    "tabs",
+    "unlimitedStorage",
+    "webNavigation",
+  ]);
+  for (const key of ["host_permissions", "optional_host_permissions", "optional_permissions"]) {
+    expect(manifest).not.toHaveProperty(key);
+  }
+  expect(manifest.content_scripts).toEqual([
+    {
+      matches: ["http://*/*", "https://*/*"],
+      js: ["content.js"],
+      run_at: "document_idle",
+      all_frames: false,
+    },
+  ]);
+  expect(manifest.web_accessible_resources).toEqual([
+    {
+      resources: ["callback.html"],
+      matches: ["http://localhost/*", "http://127.0.0.1/*", "https://*/*"],
+    },
+  ]);
+  expect(manifest.commands).toEqual({
+    "fill-menu": {
+      suggested_key: { default: "Alt+Shift+L" },
+      description: "Open the Password Manager fill menu",
+    },
+    "generate-password": {
+      suggested_key: { default: "Alt+Shift+G" },
+      description: "Generate a password in the focused field",
+    },
+  });
+});
+
+test("an unpacked extension update preserves vault items and the lock setting", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const extensionPath = testInfo.outputPath("unpacked");
+  const profile = testInfo.outputPath("profile");
+  const manifestPath = join(extensionPath, "manifest.json");
+  await cp(builtExtensionPath, extensionPath, { recursive: true });
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  // Model the previous version with the same bundle and storage format.
+  await writeFile(manifestPath, JSON.stringify({ ...manifest, version: "0.0.0" }));
+  const previous = await launchExtension(profile, { extensionPath });
+  try {
+    expect(await previous.popup.evaluate(() => chrome.runtime.getManifest().version)).toBe("0.0.0");
+    await createVaultInPopup(previous.popup, "Update vault");
+    await previous.popup.getByRole("link", { name: "New login" }).click();
+    await previous.popup.getByLabel("Name", { exact: true }).fill("Retained login");
+    await previous.popup.getByLabel("Username", { exact: true }).fill("retained-user");
+    await previous.popup.getByRole("button", { name: "Create item" }).click();
+    await expect(previous.popup.getByText("Retained login", { exact: true }).first()).toBeVisible();
+    await previous.popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await previous.popup.getByLabel("Lock after inactivity").selectOption("0");
+    await previous.popup.getByRole("button", { name: "Save lock settings" }).click();
+    await expect(previous.popup.getByText("Lock settings saved.")).toBeVisible();
+  } finally {
+    await previous.context.close();
+  }
+
+  // Replace all files without changing the path-derived extension ID or profile.
+  await rm(extensionPath, { recursive: true });
+  await cp(builtExtensionPath, extensionPath, { recursive: true });
+  const updated = await launchExtension(profile, { extensionPath });
+  try {
+    const installed = await updated.popup.evaluate(() => ({
+      version: chrome.runtime.getManifest().version,
+      id: chrome.runtime.id,
+    }));
+    expect(installed.version).not.toBe("0.0.0");
+    expect(installed).toEqual({ version: manifest.version, id: previous.extensionId });
+    await unlockVaultInPopup(updated.popup, "Update vault");
+    await expect(updated.popup.getByText("Retained login", { exact: true }).first()).toBeVisible();
+    await updated.popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await expect(updated.popup.getByLabel("Lock after inactivity")).toHaveValue("0");
+  } finally {
+    await updated.context.close();
   }
 });
 

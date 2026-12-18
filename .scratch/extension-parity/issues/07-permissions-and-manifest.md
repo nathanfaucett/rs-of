@@ -42,6 +42,10 @@ the update give me a clear picture, and an update keeps my vault and my settings
 
 ## Current evidence or qualification limits
 
-- The permission review is a manual read of the produced manifest in CI. It is not a browser
-  store review.
-- The update test covers a local rebuild. It does not cover a store update.
+- The extension suite checks the produced manifest. It does not check store review or install prompts.
+- The update test replaces unpacked files at the same path and restarts Chromium with the same
+  profile. The old-version fixture uses the same bundle and storage format. It is not an archived
+  prior build or a store update.
+- Chromium registers both shortcuts in the test profile. The suite invokes the registered handlers
+  and checks the in-page result; native shortcut delivery and native context-menu selection are
+  not tested. Leave the native keyboard acceptance check open.

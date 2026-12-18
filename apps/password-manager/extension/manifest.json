@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Password Manager",
   "short_name": "PassMgr",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "description": "Offline-first password manager",
   "icons": {
     "256": "icon256x256.png"
