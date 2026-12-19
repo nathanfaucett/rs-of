@@ -143,7 +143,7 @@
                         aria-current={active ? "page" : undefined}
                         aria-label={collapsed ? item.label : undefined}
                         class={cn(
-                            "group relative flex min-h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            "group relative flex min-h-10 min-w-0 items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             collapsed && "justify-center px-0",
                             active
                                 ? "bg-primary/10 text-primary"

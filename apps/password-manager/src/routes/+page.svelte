@@ -5,12 +5,16 @@ import { Alert, Button, buttonVariants, Card, FormField, Input, Page, PageHeader
 import { isRedirect } from "@sveltejs/kit";
 import { onMount } from "svelte";
 import { resolve } from "$app/paths";
+import { isExtension } from "$lib/shared/runtime";
 import { application } from "$lib/auth/application.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SharedVaultInvites from "$lib/vault/components/SharedVaultInvites.svelte";
 import RestoreBackup from "$lib/vault/RestoreBackup.svelte";
 import { generatePassword } from "$lib/vault/secrets/generate-password";
 import type { VaultIdentity } from "$lib/vault/vault";
+import PopupView from "$lib/extension/PopupView.svelte";
+
+const isPopup = $derived(isExtension && new URLSearchParams(location.search).has("popup"));
 
 const minimumPasswordLength = 8;
 let password = $state("");
@@ -23,6 +27,7 @@ let notice = $state("");
 
 onMount(() => {
     if (vaultStateModule.state.status === "unlocked") {
+        if (isPopup) return;
         void vaultStateModule.lockVault();
     } else {
         void vaultStateModule.init();
@@ -122,7 +127,10 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
 
 <svelte:head><title>{title}</title></svelte:head>
 
-<main class="min-h-0 grow overflow-auto px-2 py-6 sm:py-10">
+{#if isPopup}
+    <PopupView />
+{:else}
+    <main class="min-h-0 grow overflow-auto px-2 py-6 sm:py-10">
     {#if vaultStateModule.state.status === "loading"}
         <Page width="narrow">
             <p role="status">Loading…</p>
@@ -302,4 +310,5 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
             </div>
         </Page>
     {/if}
-</main>
+    </main>
+{/if}
