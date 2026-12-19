@@ -1346,7 +1346,7 @@ mod tests {
             .expect("read public registration metadata")
             .expect("registered Client");
         assert_eq!(public.client_id, client_id);
-        assert!(public.client_secret_hash.is_empty());
+        assert_eq!(public.client_secret_hash, "");
         assert_eq!(
             service
                 .get_client(client_id)
@@ -1411,7 +1411,7 @@ mod tests {
                 .iter()
                 .all(|column| column.name != "client_secret_hash")
         );
-        assert!(!public.rows.is_empty());
+        assert_ne!(public.rows, [] as [ofdb_sql::Row; 0]);
         assert!(public.rows.iter().all(|row| {
             !row.values
                 .contains(&Value::Text(stored.client_secret_hash.clone()))
