@@ -1320,6 +1320,7 @@ mod tests {
             TestPrivateKeyRepo::default(),
             "test",
         ));
+        let repo = DbClientRepo::new(engine.client(), Arc::clone(&key_service));
         let service = OAuth2Service::new(
             DbApplicationRepo::new(engine.client()),
             DbClientRepo::new(engine.client(), Arc::clone(&key_service)),
@@ -1339,17 +1340,13 @@ mod tests {
             .expect("register confidential client");
         let client_id = created.client_id.as_deref().expect("created client has ID");
         assert_eq!(created.client_secret.as_deref(), Some("initial-secret"));
-        let public = service
-            .client_repo
+        let public = repo
             .find_client_registration(client_id)
             .await
-            .expect("live registration metadata")
+            .expect("read public registration metadata")
             .expect("registered Client");
         assert_eq!(public.client_id, client_id);
-        assert!(
-            public.client_secret_hash.is_empty(),
-            "bearer validation reads no local secret verifier"
-        );
+        assert_eq!(public.client_secret_hash, "");
         assert_eq!(
             service
                 .get_client(client_id)
@@ -1374,43 +1371,39 @@ mod tests {
             .await
             .expect("rotate client secret");
         assert_eq!(rotated.client_secret.as_deref(), Some("rotated-secret"));
-        let stored = service
-            .client_repo
-            .find_client_by_client_id(client_id)
+        service
+            .verify_local_client_secret(client_id, "rotated-secret")
             .await
-            .expect("read rotated client")
-            .expect("client exists");
-        assert!(
-            verify_password("rotated-secret", &stored.client_secret_hash)
-                .expect("stored verifier is valid")
-        );
-        assert!(
-            !verify_password("initial-secret", &stored.client_secret_hash)
-                .expect("stored verifier is valid")
-        );
-        assert!(
-            serde_json::to_value(&stored)
-                .expect("serialize client")
-                .get("client_secret_hash")
-                .is_none()
-        );
+            .expect("rotated secret works");
+        service
+            .verify_local_client_secret(client_id, "initial-secret")
+            .await
+            .expect_err("initial secret no longer works");
         let updated = service
             .update_client(client_id, registration(ClientType::Confidential, None))
             .await
             .expect("update client without rotating secret");
         assert_eq!(updated.client_secret, None);
-        let unchanged = service
-            .client_repo
+        service
+            .verify_local_client_secret(client_id, "rotated-secret")
+            .await
+            .expect("update retained the secret");
+        let stored = repo
             .find_client_by_client_id(client_id)
             .await
-            .expect("read updated client")
-            .expect("client exists");
-        assert_eq!(unchanged.client_secret_hash, stored.client_secret_hash);
+            .expect("read retained Client")
+            .expect("registered Client");
+        assert!(
+            serde_json::to_value(&stored)
+                .expect("serialize Client")
+                .get("client_secret_hash")
+                .is_none()
+        );
         let public = engine
             .client()
             .translate_and_execute("SELECT * FROM clients", &ofdb_sql::SqlTranslator)
             .await
-            .expect("query syncable client rows")
+            .expect("query syncable Client rows")
             .remove(0);
         assert!(
             public
@@ -1418,6 +1411,7 @@ mod tests {
                 .iter()
                 .all(|column| column.name != "client_secret_hash")
         );
+        assert_ne!(public.rows, [] as [ofdb_sql::Row; 0]);
         assert!(public.rows.iter().all(|row| {
             !row.values
                 .contains(&Value::Text(stored.client_secret_hash.clone()))

@@ -8,13 +8,12 @@ use idp_service::{
     NodeSignerBinding,
     oauth2::service::OAuth2Service,
     ofdb::{
-        DbApplicationRepo, DbClientRepo, DbIssuerKeyRepo, DbKeyRepo, DbOAuth2AuthorizationCodeRepo,
+        DbApplicationRepo, DbClientRepo, DbKeyRepo, DbOAuth2AuthorizationCodeRepo,
         DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo, up,
     },
-    repo::{ApplicationRepo, ClientRepo, KeyService, PrivateKeyKeyringRepo, PrivateKeyRepo},
+    repo::{KeyRepo, KeyService, PrivateKeyKeyringRepo, PrivateKeyRepo},
 };
 use of_model::id::Id;
-use of_model::idp::contract::application_registration::ApplicationRegistration;
 use of_model::idp::contract::client_credentials_grant_request::ClientCredentialsGrantRequest;
 use of_model::idp::contract::client_registration::ClientRegistration;
 use of_model::idp::contract::error_response::ErrorResponse;
@@ -45,10 +44,10 @@ pub async fn ensure_initial_signer<P: PrivateKeyRepo + Send + Sync>(
     issuer: &str,
     binding: &NodeSignerBinding,
 ) -> io::Result<()> {
-    let keys = KeyService::new(DbKeyRepo::new(client.clone()), private_keys, namespace);
-    let public_keys = DbIssuerKeyRepo::new(client);
+    let keys = KeyService::new(DbKeyRepo::new(client), private_keys, namespace);
+    let public_keys = keys.key_repo();
     if public_keys
-        .keys(issuer, 0)
+        .issuer_keys(issuer, 0)
         .await
         .map_err(io::Error::other)?
         .is_empty()
@@ -57,7 +56,7 @@ pub async fn ensure_initial_signer<P: PrivateKeyRepo + Send + Sync>(
             .prepare_node_signer(binding)
             .map_err(io::Error::other)?;
         public_keys
-            .install_initial(issuer, &public)
+            .install_initial_issuer_key(issuer, &public)
             .await
             .map_err(io::Error::other)?;
     }
@@ -183,18 +182,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                 "existing Client ID is required",
             )
         })?;
-        let client = self
-            .oauth2
-            .client_repo
-            .find_client_by_client_id(id)
-            .await
-            .map_err(io::Error::other)?
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "existing Client is missing or inactive",
-                )
-            })?;
+        let current = self.oauth2.get_client(id).await.map_err(to_io_error)?;
         let secret = expected
             .client_secret
             .take()
@@ -206,30 +194,12 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                 )
             })?;
 
-        let application = self
-            .oauth2
-            .application_repo
-            .find_by_id(client.application_id)
-            .await
-            .map_err(io::Error::other)?
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "existing Client Application is missing",
-                )
-            })?;
         if expected.application.name.is_none() {
             expected.application.name = Some(expected.client_name.clone());
         }
         if expected.client_uri.is_none() {
             expected.client_uri = Some(expected.application.uri.clone());
         }
-        let mut current: ClientRegistration = client.into();
-        current.application = ApplicationRegistration {
-            name: Some(application.name),
-            uri: application.uri,
-            description: application.description,
-        };
         if current != expected {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

@@ -138,7 +138,6 @@ pub use management_permission_client::{
     ManagementPermissionClient, PermissionToken, PermissionTokenFuture, PermissionTokenIssuer,
 };
 
-pub use node_provisioning::validate_metadata_root;
 pub use provisioning::{OwnerProvisioner, ensure_initial_signer, open_local_identity_database};
 pub use router::{
     RouterState, authorize_bearer, openapi_document, openapi_router, public_metadata_router,

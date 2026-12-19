@@ -29,8 +29,6 @@ use bip32::DerivationPath;
 use idp_service::{
     oauth2::node_signer::NodeSignerBinding,
     repo::{
-        appliccation_repo::ApplicationRepo,
-        client_repo::ClientRepo,
         error::{RepoError, RepoResult},
         key_repo::KeyRepo,
         private_key_repo::PrivateKeyRepo,
@@ -127,11 +125,23 @@ impl PrivateKeyRepo for Secrets {
     }
 }
 
+fn key_repo(owner: &OwnerProvisioner<Secrets>) -> idp_service::ofdb::DbKeyRepo {
+    idp_service::ofdb::DbKeyRepo::new(owner.client())
+}
+
+fn key_fixture(
+    owner: &OwnerProvisioner<Secrets>,
+    secrets: &Secrets,
+) -> idp_service::repo::KeyService<idp_service::ofdb::DbKeyRepo, Secrets> {
+    idp_service::repo::KeyService::new(key_repo(owner), secrets.clone(), &owner.key_namespace)
+}
+
 async fn publish_private_attempt(
     owner: &OwnerProvisioner<Secrets>,
+    secrets: &Secrets,
     root: &of_model::idp::model::key::Key,
 ) -> RepoResult<DerivedKey> {
-    let keys = &owner.oauth2.key_service;
+    let keys = key_fixture(owner, secrets);
     let namespace = keys.scoped_namespace(root.entity_type, root.entity_id);
     keys.ensure_entity_master_key(root.entity_type, root.entity_id, "explicit-crypto-fixture")?;
     let private = keys
@@ -921,10 +931,7 @@ async fn inventory_captures_metadata_root_without_using_private_provider() {
     assert_eq!(record["state"], "resolved");
     assert_eq!(record["mode"], "metadata-root");
     let entity: Id = serde_json::from_value(record["entity_id"].clone()).expect("actual entity");
-    let key = owner
-        .oauth2
-        .key_service
-        .key_repo()
+    let key = key_repo(&owner)
         .find_active_entity_root_key(
             of_model::idp::contract::entity_type::EntityType::Client,
             entity,
@@ -1033,12 +1040,11 @@ async fn metadata_root_retries_reject_corrupt_capture_and_missing_actual_root() 
             of_model::idp::contract::entity_type::EntityType::Client,
             owner
                 .oauth2
-                .client_repo
-                .find_client_by_client_id(&client.to_string())
+                .active_client_binding(&client.to_string())
                 .await
                 .expect("Client")
                 .expect("actual Client")
-                .id,
+                .0,
         ),
     ] {
         let path = root
@@ -1046,10 +1052,7 @@ async fn metadata_root_retries_reject_corrupt_capture_and_missing_actual_root() 
             .join(format!("{}.json", slot.replace(':', "-")));
         let retained = std::fs::read(&path).expect("retained capture");
         let record: serde_json::Value = serde_json::from_slice(&retained).expect("capture JSON");
-        let original = owner
-            .oauth2
-            .key_service
-            .key_repo()
+        let original = key_repo(&owner)
             .find_active_entity_root_key(entity, id)
             .await
             .expect("root lookup")
@@ -1115,10 +1118,7 @@ async fn metadata_root_retries_reject_corrupt_capture_and_missing_actual_root() 
                 "{fault}"
             );
             assert_eq!(
-                owner
-                    .oauth2
-                    .key_service
-                    .key_repo()
+                key_repo(&owner)
                     .find_active_entity_root_key(entity, id)
                     .await
                     .expect("lookup")
@@ -1151,10 +1151,7 @@ async fn metadata_root_retries_reject_corrupt_capture_and_missing_actual_root() 
                 .expect_err("corrupt captured Client root is not repaired");
         }
         assert_eq!(
-            owner
-                .oauth2
-                .key_service
-                .key_repo()
+            key_repo(&owner)
                 .find_by_id(original.id)
                 .await
                 .expect("root lookup")
@@ -1162,10 +1159,7 @@ async fn metadata_root_retries_reject_corrupt_capture_and_missing_actual_root() 
                 .derivation_index,
             u32::MAX
         );
-        owner
-            .oauth2
-            .key_service
-            .key_repo()
+        key_repo(&owner)
             .delete_by_entity_type_and_id(entity, id)
             .await
             .expect("lose captured metadata");
@@ -1181,10 +1175,7 @@ async fn metadata_root_retries_reject_corrupt_capture_and_missing_actual_root() 
                 .expect_err("lost Client root is not recreated");
         }
         assert!(
-            owner
-                .oauth2
-                .key_service
-                .key_repo()
+            key_repo(&owner)
                 .find_active_entity_root_key(entity, id)
                 .await
                 .expect("lookup")
@@ -1250,12 +1241,11 @@ async fn metadata_root_retry_validates_rotated_active_root_independently() {
         .expect("initial Client root");
     let client_entity = owner
         .oauth2
-        .client_repo
-        .find_client_by_client_id(&client.to_string())
+        .active_client_binding(&client.to_string())
         .await
         .expect("Client lookup")
         .expect("Client")
-        .id;
+        .0;
     for (slot, entity, id) in [
         (
             format!("user:{user}"),
@@ -1268,7 +1258,7 @@ async fn metadata_root_retry_validates_rotated_active_root_independently() {
             client_entity,
         ),
     ] {
-        let keys = &owner.oauth2.key_service;
+        let keys = key_fixture(&owner, &secrets);
         let initial = keys
             .key_repo()
             .find_active_entity_root_key(entity, id)
@@ -1416,7 +1406,7 @@ async fn metadata_only_reset_refuses_uninventoried_cryptographic_material() {
             .ensure_initial_user_root(user)
             .await
             .expect("metadata root");
-        let keys = &owner.oauth2.key_service;
+        let keys = key_fixture(&owner, &secrets);
         let entity = of_model::idp::contract::entity_type::EntityType::User;
         let initial = keys
             .key_repo()
@@ -1427,7 +1417,7 @@ async fn metadata_only_reset_refuses_uninventoried_cryptographic_material() {
         let namespace = keys.scoped_namespace(entity, user);
         match fault {
             "published" => {
-                publish_private_attempt(&owner, &initial)
+                publish_private_attempt(&owner, &secrets, &initial)
                     .await
                     .expect("explicit crypto fixture");
             }
@@ -1811,7 +1801,8 @@ async fn restricted_desktop_client_enables_local_user_signin_and_exact_retry() {
         ..AppConfig::default()
     };
     config.oauth2.local_signer = Some(binding.clone());
-    let provisioner = OwnerProvisioner::open_with_private_keys(&config, Secrets::default())
+    let secrets = Secrets::default();
+    let provisioner = OwnerProvisioner::open_with_private_keys(&config, secrets.clone())
         .await
         .expect("native owner");
     let user = Id::now_v7();
@@ -1915,16 +1906,14 @@ async fn restricted_desktop_client_enables_local_user_signin_and_exact_retry() {
             }
         }
     }
-    let keys = &provisioner.oauth2.key_service;
-    let user_key = keys
-        .key_repo()
+    let user_key = key_repo(&provisioner)
         .find_by_entity_type_and_id(of_model::idp::contract::entity_type::EntityType::User, user)
         .await
         .expect("retained public identity")
         .expect("User key");
     assert!(user_key.public_jwk.is_none());
     assert_eq!(
-        keys.private_key_repo().store_calls.load(Ordering::SeqCst),
+        secrets.store_calls.load(Ordering::SeqCst),
         1,
         "User sign-in and exchange need only the Node private signer"
     );
@@ -1958,15 +1947,12 @@ async fn unsupported_client_reference_is_rejected_without_modification() {
         .ensure_initial_user_root(user)
         .await
         .expect("initial metadata fixture");
-    let key = owner
-        .oauth2
-        .key_service
-        .key_repo()
+    let key = key_repo(&owner)
         .find_active_entity_root_key(of_model::idp::contract::entity_type::EntityType::User, user)
         .await
         .expect("root")
         .expect("actual root");
-    publish_private_attempt(&owner, &key)
+    publish_private_attempt(&owner, &secrets, &key)
         .await
         .expect("retained private fixture");
     let inventory_path = root.join("setup-secret-inventory.json");
@@ -2306,7 +2292,6 @@ async fn infrastructure_client_first_ensure_validates_reused_application() {
         };
         let existing = owner
             .oauth2
-            .application_repo
             .create_application(
                 if different_name {
                     "Different service"
@@ -2351,11 +2336,10 @@ async fn infrastructure_client_first_ensure_validates_reused_application() {
         assert_eq!(
             owner
                 .oauth2
-                .application_repo
-                .find_by_id(existing.id)
+                .get_application(existing.id)
                 .await
                 .expect("read retained Application"),
-            Some(existing),
+            existing,
             "ensure must not repair or replace the preexisting Application"
         );
         drop(owner);

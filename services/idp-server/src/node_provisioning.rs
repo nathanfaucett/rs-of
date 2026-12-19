@@ -6,19 +6,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use bip32::DerivationPath;
-use idp_service::{
-    oauth2::node_signer::NodeSignerBinding,
-    ofdb::{DbIssuerKeyRepo, DbKeyRepo},
-    repo::{
-        appliccation_repo::ApplicationRepo, client_repo::ClientRepo, error::RepoError,
-        key_repo::KeyRepo, key_service::KeyService, private_key_repo::PrivateKeyRepo,
-    },
-};
+use idp_service::{oauth2::node_signer::NodeSignerBinding, repo::PrivateKeyRepo};
 use iroh::EndpointId;
-use key::derived_key::DerivedKey;
-use key::master_key::MasterKey;
 use of_model::id::Id;
 use of_model::idp::contract::application_registration::ApplicationRegistration;
 use of_model::idp::contract::client_profile::ClientProfile;
@@ -35,7 +25,6 @@ use of_model::idp::contract::permission_evaluation::{
     MANAGEMENT_POLICY_ADMINISTRATION_SCOPE, MANAGEMENT_UI_APPLICATION_URI,
 };
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
-use of_model::idp::model::client::Client;
 use of_model::idp::model::key::Key;
 use ofdb_sql::SqlTranslator;
 use ofdb_sql::Value;
@@ -228,15 +217,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         }
         let reference = self.read_metadata_reference(&slot)?;
         if reference["state"] == "never-started" {
-            if !self
-                .oauth2
-                .key_service
-                .key_repo()
-                .list_by_entity_type_and_id(EntityType::User, user)
-                .await
-                .map_err(io::Error::other)?
-                .is_empty()
-            {
+            if self.oauth2.has_user_key_history(user).await? {
                 return Err(invalid(
                     "unexpected User root contradicts never-started capture",
                 ));
@@ -251,18 +232,10 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         }
         if reference["state"] == "never-started" {
             self.oauth2
-                .key_service
-                .create_initial_root_with_capture(
-                    EntityType::User,
-                    user,
-                    "Local User".into(),
-                    |key, paths| {
-                        self.capture_initial_root(&slot, key, paths)
-                            .map_err(|error| RepoError::InvalidInput(error.to_string()))
-                    },
-                )
-                .await
-                .map_err(io::Error::other)?;
+                .provision_initial_user_root(user, |key, paths| {
+                    self.capture_initial_root(&slot, key, paths)
+                })
+                .await?;
         }
         self.verify_local_entity_root(EntityType::User, user, &slot)
             .await
@@ -279,19 +252,17 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
     }
 
     async fn ensure_client_root_locked(&self, client_id: &str) -> io::Result<()> {
-        let client = self
+        let (client, _) = self
             .oauth2
-            .client_repo
-            .find_client_by_client_id(client_id)
-            .await
-            .map_err(io::Error::other)?
+            .active_client_binding(client_id)
+            .await?
             .ok_or_else(|| invalid("local setup client row is missing"))?;
         self.ready_inventory()?;
         let reference = self.read_metadata_reference(client_id)?;
-        if reference["state"] != "resolved" || reference["entity_id"] != json!(client.id) {
+        if reference["state"] != "resolved" || reference["entity_id"] != json!(client) {
             return Err(invalid("Client lacks owner-captured secret inventory"));
         }
-        self.verify_local_entity_root(EntityType::Client, client.id, client_id)
+        self.verify_local_entity_root(EntityType::Client, client, client_id)
             .await
     }
 
@@ -301,7 +272,6 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         id: Id,
         slot: &str,
     ) -> io::Result<()> {
-        let keys = &self.oauth2.key_service;
         let reference = self.read_metadata_reference(slot)?;
         if reference["state"] != "resolved" || reference["entity_id"] != json!(id) {
             return Err(invalid(
@@ -309,32 +279,10 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             ));
         }
         let root_id: Id = serde_json::from_value(reference["root_id"].clone())?;
-        let initial = keys
-            .key_repo()
-            .find_by_id(root_id)
+        let paths: Vec<String> = serde_json::from_value(reference["paths"].clone())?;
+        self.oauth2
+            .verify_metadata_root(entity, id, Some((root_id, &paths)))
             .await
-            .map_err(io::Error::other)?
-            .ok_or_else(|| {
-                invalid("captured root metadata is missing or inactive; explicit recovery required")
-            })?;
-        validate_metadata_root(&initial, entity, id)?;
-        let paths =
-            KeyService::<DbKeyRepo, P>::private_paths(&initial).map_err(io::Error::other)?;
-        if reference["paths"] != json!(paths.iter().map(ToString::to_string).collect::<Vec<_>>()) {
-            return Err(invalid(
-                "captured root metadata conflicts with retained identity",
-            ));
-        }
-        let active = keys
-            .key_repo()
-            .find_active_entity_root_key(entity, id)
-            .await
-            .map_err(io::Error::other)?
-            .ok_or_else(|| {
-                invalid("active Principal root is missing; no replacement was created")
-            })?;
-        validate_metadata_root(&active, entity, id)?;
-        Ok(())
     }
 
     pub async fn ensure_desktop_client(&self, client_id: Id) -> io::Result<ClientRegistration> {
@@ -471,18 +419,10 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                 return Err(invalid("existing Client is not fresh"));
             }
         }
-        if !self
-            .oauth2
-            .key_service
-            .key_repo()
-            .list_by_entity_type_and_id(EntityType::User, owner)
-            .await
-            .map_err(io::Error::other)?
-            .is_empty()
-        {
+        if self.oauth2.has_user_key_history(owner).await? {
             return Err(invalid("existing User key material is not fresh"));
         }
-        self.write_inventory(&json!({"version":3,"issuer":self.oauth2.oauth_config.issuer,"key_namespace":self.key_namespace,"owner":owner,"clients":clients,"phase":"preparing","node":NodePreparation::NeverStarted}))
+        self.write_inventory(&json!({"version":3,"issuer":self.oauth2.issuer(),"key_namespace":self.key_namespace,"owner":owner,"clients":clients,"phase":"preparing","node":NodePreparation::NeverStarted}))
     }
 
     fn read_inventory(&self) -> io::Result<JsonValue> {
@@ -498,7 +438,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         unique.dedup();
         if record.as_object().map(serde_json::Map::len) != Some(7)
             || !matches!(record["version"].as_u64(), Some(3))
-            || record["issuer"] != self.oauth2.oauth_config.issuer
+            || record["issuer"] != self.oauth2.issuer()
             || record["key_namespace"] != self.key_namespace
             || owner.is_nil()
             || clients.iter().any(Id::is_nil)
@@ -665,20 +605,20 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         }
     }
 
-    async fn create_setup_client(&self, request: ClientRegistration) -> io::Result<Client> {
+    async fn create_setup_client(
+        &self,
+        request: ClientRegistration,
+    ) -> io::Result<(ClientRegistration, Id)> {
         let external = request
             .client_id
             .as_deref()
             .ok_or_else(|| invalid("stable Client ID required"))?
             .to_owned();
         self.oauth2
-            .client_repo
-            .create_client_with_capture(request, true, |key, paths| {
+            .provision_local_client(request, |key, paths| {
                 self.capture_initial_root(&external, key, paths)
-                    .map_err(|error| RepoError::InvalidInput(error.to_string()))
             })
             .await
-            .map_err(io::Error::other)
     }
 
     pub async fn ensure_setup_infrastructure_client(
@@ -704,14 +644,12 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             .to_owned();
         self.begin_client_provisioning_locked(&external).await?;
         let registration = if self.current_client_entity(&external).await?.is_none() {
-            let client = self.create_setup_client(request.clone()).await?;
+            let (mut registration, application) = self.create_setup_client(request.clone()).await?;
             let application = self
                 .oauth2
-                .application_repo
-                .find_by_id(client.application_id)
+                .get_application(application)
                 .await
-                .map_err(io::Error::other)?
-                .ok_or_else(|| invalid("infrastructure client application is missing"))?;
+                .map_err(|error| io::Error::other(format!("{error:?}")))?;
             if application.name
                 != request
                     .application
@@ -725,7 +663,6 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                     "infrastructure client application conflicts with requested registration",
                 ));
             }
-            let mut registration = ClientRegistration::from(client);
             registration.application = request.application;
             registration.client_secret = request.client_secret;
             registration
@@ -756,26 +693,11 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             .client_id
             .as_deref()
             .ok_or_else(|| invalid("stable Client ID required"))?;
-        let client = self
+        let current = self
             .oauth2
-            .client_repo
-            .find_client_by_client_id(external)
+            .get_client(external)
             .await
-            .map_err(io::Error::other)?
-            .ok_or_else(|| invalid("registered service Client is missing or inactive"))?;
-        let application = self
-            .oauth2
-            .application_repo
-            .find_by_id(client.application_id)
-            .await
-            .map_err(io::Error::other)?
-            .ok_or_else(|| invalid("service Application is missing"))?;
-        let mut current = ClientRegistration::from(client);
-        current.application = ApplicationRegistration {
-            name: Some(application.name),
-            uri: application.uri,
-            description: application.description,
-        };
+            .map_err(|error| io::Error::other(format!("{error:?}")))?;
         if current != *expected {
             return Err(invalid("registered service Client metadata changed"));
         }
@@ -795,7 +717,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
     }
 
     fn new_client_reference(&self, external: &str, state: &str) -> JsonValue {
-        json!({"version":3,"issuer":self.oauth2.oauth_config.issuer,"key_namespace":self.key_namespace,"slot":external,"mode":"metadata-root","state":state,"entity_id":null,"root_id":null,"paths":[]})
+        json!({"version":3,"issuer":self.oauth2.issuer(),"key_namespace":self.key_namespace,"slot":external,"mode":"metadata-root","state":state,"entity_id":null,"root_id":null,"paths":[]})
     }
 
     fn read_client_reference(&self, external: &str) -> io::Result<JsonValue> {
@@ -808,7 +730,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             && record.as_object().map(serde_json::Map::len) == Some(9)
             && record["mode"] == "metadata-root";
         if !shape
-            || record["issuer"] != self.oauth2.oauth_config.issuer
+            || record["issuer"] != self.oauth2.issuer()
             || record["key_namespace"] != self.key_namespace
             || record["slot"] != external
             || !matches!(
@@ -959,39 +881,13 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         if !matches!(node, NodePreparation::NeverStarted) {
             return self.verify_prepared_node_signer_locked(binding);
         }
-        let keys = &self.oauth2.key_service;
-        let namespace = format!(
-            "{}:node:{}:{}",
-            self.key_namespace, binding.member_id, binding.key_id
-        );
-        if keys
-            .private_key_repo()
-            .load(&namespace, &DerivationPath::default())
-            .map_err(io::Error::other)?
-            .is_some()
-        {
+        self.oauth2.provision_node_signer(binding, |public| {
             inventory["node"] = json!(NodePreparation::Attempted {
                 binding: binding.clone(),
-                public_signer: None
+                public_signer: public.cloned()
             });
-            self.write_inventory(&inventory)?;
-            return Err(invalid(
-                "unexpected existing Node private material contradicts fresh preparation; explicit recovery required",
-            ));
-        }
-        let entropy = MasterKey::entropy().map_err(io::Error::other)?;
-        let private: DerivedKey = MasterKey::from_entropy(entropy)
-            .map_err(io::Error::other)?
-            .into();
-        let public = node_signer_public(binding, &private)?;
-        inventory["node"] = json!(NodePreparation::Attempted {
-            binding: binding.clone(),
-            public_signer: Some(public)
-        });
-        self.write_inventory(&inventory)?;
-        keys.private_key_repo()
-            .store(&namespace, &private)
-            .map_err(io::Error::other)?;
+            self.write_inventory(&inventory)
+        })?;
         self.verify_prepared_node_signer_locked(binding)
     }
 
@@ -1032,17 +928,8 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                 "Node binding conflicts with retained preparation; no private material was created",
             ));
         }
-        let namespace = format!(
-            "{}:node:{}:{}",
-            self.key_namespace, binding.member_id, binding.key_id
-        );
-        let private = self.oauth2.key_service.private_key_repo().load(&namespace, &DerivationPath::default()).map_err(io::Error::other)?.ok_or_else(|| invalid("attempted Node private signer is missing; explicit recovery required, no signer was recreated"))?;
-        let public = node_signer_public(binding, &private)?;
-        if public != expected {
-            return Err(invalid(
-                "Node private signer conflicts with captured public material; no signer was changed",
-            ));
-        }
+        self.oauth2.verify_prepared_signer(binding, &expected)?;
+        let public = expected;
         if !prepared {
             inventory["node"] = json!(NodePreparation::Prepared {
                 binding: binding.clone(),
@@ -1055,12 +942,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
 
     pub async fn verify_node_signer(&self, binding: &NodeSignerBinding) -> io::Result<JwkPublic> {
         validate_binding(binding)?;
-        self.oauth2
-            .key_service
-            .load_node_signer(binding, &self.oauth2.oauth_config.issuer, now()?)
-            .await
-            .map(JwkPublic::from)
-            .map_err(io::Error::other)
+        self.oauth2.verify_issuer_signer(binding, now()?).await
     }
 
     pub async fn delete_local_secrets(
@@ -1094,7 +976,6 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             _ => (),
         }
         self.prepare_setup_client_slots_locked(clients).await?;
-        let keys = &self.oauth2.key_service;
         let mut entities = Vec::with_capacity(clients.len() + 1);
         let mut slots: Vec<(String, EntityType)> = clients
             .iter()
@@ -1124,17 +1005,12 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                             "unexpected User metadata contradicts never-started inventory",
                         ));
                     }
-                    let namespace = keys.scoped_namespace(entity_type, owner);
-                    if keys
-                        .private_key_repo()
-                        .load(&namespace, &DerivationPath::default())
-                        .map_err(io::Error::other)?
-                        .is_some()
-                    {
-                        return Err(invalid(
-                            "unexpected User private material contradicts never-started inventory",
-                        ));
-                    }
+                    self.oauth2.require_metadata_only(
+                        entity_type,
+                        owner,
+                        &[DerivationPath::default()],
+                        "unexpected User private material contradicts never-started inventory",
+                    )?;
                 }
                 continue;
             }
@@ -1179,58 +1055,29 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             }
             paths.sort_by_key(ToString::to_string);
             paths.dedup();
-            let namespace = keys.scoped_namespace(entity_type, entity);
-            for path in &paths {
-                let private = keys
-                    .private_key_repo()
-                    .load(&namespace, path)
-                    .map_err(io::Error::other)?;
-                if private.is_some() {
-                    return Err(invalid(
-                        "unexpected private material contradicts metadata-only capture; explicit recovery required before reset",
-                    ));
-                }
-            }
+            self.oauth2.require_metadata_only(entity_type, entity, &paths,
+                "unexpected private material contradicts metadata-only capture; explicit recovery required before reset")?;
             entities.push((entity_type, entity, paths));
         }
-        let node_namespace = format!("{}:node:{}:{}", self.key_namespace, member_id, key_id);
-        let node_path = DerivationPath::default();
-        let private = keys
-            .private_key_repo()
-            .load(&node_namespace, &node_path)
-            .map_err(io::Error::other)?;
-        if inventory["version"] == 3
-            && matches!(node, NodePreparation::NeverStarted)
-            && private.is_some()
-        {
-            return Err(invalid(
-                "unexpected Node private material contradicts never-started inventory",
-            ));
-        }
+        self.oauth2.check_signer_reset(
+            member_id,
+            key_id,
+            inventory["version"] == 3 && matches!(node, NodePreparation::NeverStarted),
+        )?;
         let mut inventory = self.read_inventory()?;
         inventory["phase"] = json!("resetting");
         self.write_inventory(&inventory)?;
         for (entity_type, entity, paths) in &entities {
-            let namespace = keys.scoped_namespace(*entity_type, *entity);
-            for path in paths {
-                if keys
-                    .private_key_repo()
-                    .load(&namespace, path)
-                    .map_err(io::Error::other)?
-                    .is_some()
-                {
-                    return Err(invalid(
-                        "private material appeared during metadata-only reset; evidence retained",
-                    ));
-                }
-            }
+            self.oauth2.require_metadata_only(
+                *entity_type,
+                *entity,
+                paths,
+                "private material appeared during metadata-only reset; evidence retained",
+            )?;
         }
-        delete_verified(keys.private_key_repo(), &node_namespace, &node_path)?;
+        self.oauth2.reset_node_signer(member_id, key_id)?;
         for (entity_type, entity, _) in entities {
-            keys.key_repo()
-                .delete_by_entity_type_and_id(entity_type, entity)
-                .await
-                .map_err(io::Error::other)?;
+            self.oauth2.reset_metadata_root(entity_type, entity).await?;
         }
         Ok(())
     }
@@ -1258,46 +1105,11 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         if rows[0].rows.len() != 1 || rows[0].rows[0].values != [Value::Uuid(owner)] {
             return Err(invalid("fresh setup requires the exact initial local User"));
         }
-        let issuer = &self.oauth2.oauth_config.issuer;
-        let keys = DbIssuerKeyRepo::new(self.engine.clone());
         let public = self.prepare_node_signer_locked(binding)?;
-        if keys
-            .keys(issuer, 0)
-            .await
-            .map_err(io::Error::other)?
-            .is_empty()
-        {
-            keys.install_initial(issuer, &public)
-                .await
-                .map_err(io::Error::other)?;
-        }
+        self.oauth2.trust_initial_signer(binding, &public).await?;
         self.verify_node_signer(binding).await?;
         Ok(())
     }
-}
-
-/// Verifies that a key is the hardened metadata root of the specified Principal.
-///
-/// # Errors
-/// Returns an error if the owner, derivation path, or key shape does not match.
-pub fn validate_metadata_root(key: &Key, entity: EntityType, id: Id) -> io::Result<()> {
-    let path = key.derivation_path().map_err(io::Error::other)?;
-    if id.is_nil()
-        || key.id.is_nil()
-        || key.entity_id.is_nil()
-        || key.entity_type != entity
-        || key.entity_id != id
-        || key.parent_id.is_some()
-        || key.public_jwk.is_some()
-        || !key.hardened
-        || path.to_string() != key.derivation_path
-        || key.derivation_path != Key::build_derivation_path(None, key.derivation_index, true)
-    {
-        return Err(invalid(
-            "invalid Principal metadata-root shape; explicit recovery required",
-        ));
-    }
-    Ok(())
 }
 
 fn validate_node_preparation(node: &NodePreparation) -> io::Result<()> {
@@ -1324,20 +1136,6 @@ fn validate_node_preparation(node: &NodePreparation) -> io::Result<()> {
     Ok(())
 }
 
-fn node_signer_public(binding: &NodeSignerBinding, private: &DerivedKey) -> io::Result<JwkPublic> {
-    let (x, y) = private.to_xy().map_err(io::Error::other)?;
-    Ok(JwkPublic {
-        kid: binding.key_id.to_string(),
-        r#use: KeyUse::Signature,
-        alg: JwsAlgorithm::ES256K,
-        params: JwkPublicParameters::Ec {
-            crv: "secp256k1".into(),
-            x: STANDARD_NO_PAD.encode(x),
-            y: STANDARD_NO_PAD.encode(y),
-        },
-    })
-}
-
 fn write_durable_json(path: &Path, record: &JsonValue) -> io::Result<()> {
     let directory = path.parent().expect("inventory directory");
     fs::create_dir_all(directory)?;
@@ -1358,30 +1156,6 @@ fn write_durable_json(path: &Path, record: &JsonValue) -> io::Result<()> {
     fs::rename(&temporary, path)?;
     for ancestor in fs::canonicalize(directory)?.ancestors() {
         fs::File::open(ancestor)?.sync_all()?;
-    }
-    Ok(())
-}
-
-fn delete_verified<P: PrivateKeyRepo>(
-    repo: &P,
-    namespace: &str,
-    path: &bip32::DerivationPath,
-) -> io::Result<()> {
-    if repo
-        .load(namespace, path)
-        .map_err(io::Error::other)?
-        .is_some()
-    {
-        repo.delete(namespace, path).map_err(io::Error::other)?;
-        if repo
-            .load(namespace, path)
-            .map_err(io::Error::other)?
-            .is_some()
-        {
-            return Err(io::Error::other(
-                "secure-store deletion was not durable; retry local reset",
-            ));
-        }
     }
     Ok(())
 }

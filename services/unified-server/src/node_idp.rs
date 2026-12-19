@@ -10,8 +10,7 @@ use std::{collections::HashSet, fmt, io};
 
 use axum::Router;
 
-use idp_service::repo::{ClientRepo, KeyRepo, PrivateKeyKeyringRepo, UserRepo};
-use idp_service::util::verify_password;
+use idp_service::repo::PrivateKeyKeyringRepo;
 use iroh::EndpointId;
 use management_service::LocalPermissions;
 use of_model::id::Id;
@@ -23,7 +22,6 @@ use of_model::idp::contract::permission_evaluation::MANAGEMENT_APPLICATION_URI;
 
 use idp_server::{
     AppConfig, RouterState, build_state_with_keys, ensure_initial_signer, openapi_router,
-    validate_metadata_root,
 };
 use setup::operator_login_registration;
 
@@ -199,43 +197,9 @@ async fn ensure_operator(state: &RouterState, spec: &NodeIdp<'_>) -> io::Result<
             .await
             .map_err(|error| io::Error::other(format!("embedded IdP User: {error:?}")))?;
     }
-    if !oauth
-        .user_repo
-        .find_user_by_id(spec.user_id)
+    oauth
+        .verify_local_operator(spec.user_id, spec.username, spec.password.is_some())
         .await
-        .map_err(io::Error::other)?
-        .is_some_and(|user| !user.blocked && user.name == spec.username)
-        || oauth
-            .user_repo
-            .find_user_password_hash(spec.user_id)
-            .await
-            .map_err(io::Error::other)?
-            .is_none_or(|hash| hash.is_empty())
-    {
-        return Err(invalid(
-            "embedded IdP operator or password verifier is missing or changed",
-        ));
-    }
-    let keys = &oauth.key_service;
-    let root = match keys
-        .key_repo()
-        .find_active_entity_root_key(EntityType::User, spec.user_id)
-        .await
-        .map_err(io::Error::other)?
-    {
-        Some(root) => root,
-        None if spec.password.is_some() => keys
-            .create_initial_root_with_capture(
-                EntityType::User,
-                spec.user_id,
-                "Local User".into(),
-                |_, _| Ok(()),
-            )
-            .await
-            .map_err(io::Error::other)?,
-        None => return Err(invalid("embedded IdP operator root is missing")),
-    };
-    validate_metadata_root(&root, EntityType::User, spec.user_id)
 }
 
 async fn ensure_registration(
@@ -250,18 +214,18 @@ async fn ensure_registration(
         .as_deref()
         .expect("validated embedded Client ID")
         .to_owned();
-    let client = match oauth
-        .client_repo
-        .find_client_by_client_id(&id)
-        .await
-        .map_err(io::Error::other)?
-    {
-        Some(client) => client,
-        None if provision => oauth
-            .client_repo
-            .create_client(expected.clone())
-            .await
-            .map_err(io::Error::other)?,
+    let (client, application) = match oauth.active_client_binding(&id).await? {
+        Some(binding) => binding,
+        None if provision => {
+            let (_, application) = oauth
+                .provision_local_client(expected.clone(), |_, _| Ok(()))
+                .await?;
+            let (client, _) = oauth
+                .active_client_binding(&id)
+                .await?
+                .ok_or_else(|| invalid("embedded IdP Client is missing or inactive"))?;
+            (client, application)
+        }
         None => return Err(invalid("embedded IdP Client is missing or inactive")),
     };
     let current = oauth
@@ -269,14 +233,8 @@ async fn ensure_registration(
         .await
         .map_err(|error| io::Error::other(format!("embedded IdP Client: {error:?}")))?;
 
-    if let Some(secret) = expected.client_secret.take()
-        && !verify_password(&secret, &client.client_secret_hash).map_err(|error| {
-            invalid(&format!(
-                "invalid embedded IdP Client secret verifier: {error}"
-            ))
-        })?
-    {
-        return Err(invalid("embedded IdP Client secret does not match"));
+    if let Some(secret) = expected.client_secret.take() {
+        oauth.verify_local_client_secret(&id, &secret).await?;
     }
     expected
         .client_uri
@@ -301,15 +259,10 @@ async fn ensure_registration(
             return Err(invalid("embedded IdP Client registration changed"));
         }
     }
-    let root = oauth
-        .key_service
-        .key_repo()
-        .find_active_entity_root_key(EntityType::Client, client.id)
-        .await
-        .map_err(io::Error::other)?
-        .ok_or_else(|| invalid("embedded IdP Client root is missing"))?;
-    validate_metadata_root(&root, EntityType::Client, client.id)?;
-    Ok(client.application_id)
+    oauth
+        .verify_metadata_root(EntityType::Client, client, None)
+        .await?;
+    Ok(application)
 }
 
 fn invalid(message: &str) -> io::Error {
