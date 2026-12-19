@@ -109,7 +109,6 @@ pub use oauth2::Principal;
 pub use oauth2::UserPrincipal;
 pub use password_config::PasswordConfig;
 
-
 #[cfg(feature = "ofdb")]
 mod idp_history;
 #[cfg(feature = "ofdb")]

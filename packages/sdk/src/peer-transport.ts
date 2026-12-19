@@ -9,11 +9,103 @@ export interface PeerTransportOptions {
   identity: PeerIdentity;
   approvals: PeerApprovals;
   peer: string;
-  scope: Readonly<{ protocol: string; kind: string; store: string; version: number }>;
+  scope: Readonly<{
+    protocol: string;
+    kind: string;
+    store: string;
+    version: number;
+  }>;
   signal?: AbortSignal;
 }
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const nonce = () => crypto.randomUUID();
+type Scope = PeerTransportOptions["scope"];
+const scopeBinding = ({ protocol, kind, store, version }: Scope) => [
+  protocol,
+  kind,
+  store,
+  version,
+];
+const transcript = (
+  room: SignalingRoom,
+  binding: ReturnType<typeof scopeBinding>,
+  from: string,
+  to: string,
+  fromId: string,
+  toId: string,
+  body: unknown
+) => bytes(["of/direct-peer/v1", room.roomId, binding, from, to, fromId, toId, body]);
+
+function signedMessage(payload: unknown) {
+  if (!payload || typeof payload !== "object" || !("body" in payload) || !("signature" in payload))
+    return;
+  const { body, signature } = payload;
+  if (!Array.isArray(body) || body.length !== 5) return;
+  const [type, id, until, cookie, data] = body as unknown[];
+  if (
+    typeof type !== "string" ||
+    typeof id !== "string" ||
+    id.length !== 36 ||
+    typeof until !== "number" ||
+    !Number.isSafeInteger(until) ||
+    typeof cookie !== "string" ||
+    typeof data !== "string"
+  )
+    return;
+  return { body, signature, type, id, until, cookie, data };
+}
+
+function isConnectRequest({
+  type,
+  until,
+  cookie,
+  data,
+}: NonNullable<ReturnType<typeof signedMessage>>) {
+  const remaining = until - Date.now();
+  return (
+    type === "connect" &&
+    remaining > -CLOCK_SKEW &&
+    remaining <= TTL + CLOCK_SKEW &&
+    !cookie &&
+    !data
+  );
+}
+
+/** Wake an idle consumer for an approved, signed request in its exact scope. */
+export function watchPeerRequests(
+  room: SignalingRoom,
+  identity: PeerIdentity,
+  approvals: PeerApprovals,
+  scope: Scope,
+  wake: () => void
+): () => void {
+  const binding = scopeBinding(scope);
+  let active = true;
+  const off = room.onMessage(({ from, payload }) => {
+    const message = signedMessage(payload);
+    if (!message || !isConnectRequest(message)) return;
+    for (const peer of approvals.list()) {
+      const acl = approvals.signal(peer);
+      const signed = transcript(
+        room,
+        binding,
+        peer,
+        identity.publicKey,
+        from,
+        room.id,
+        message.body
+      );
+      void verifyPeerSignature(peer, signed, message.signature).then((valid) => {
+        if (valid && active && !room.closed.aborted && !acl.aborted && isConnectRequest(message))
+          wake();
+      });
+    }
+  });
+  return () => {
+    active = false;
+    off();
+  };
+}
 // One ordered connection per approved Peer per scope. Different scopes for the same
 // Peer, such as the SQL history scope and a File System scope, run in parallel.
 const busy = new WeakMap<AbortSignal, Set<string>>();
@@ -60,7 +152,7 @@ async function connect(
     version < 1
   )
     throw new Error("Invalid Peer scope");
-  const binding = [protocol, kind, store, version];
+  const binding = scopeBinding(scope);
   const exclusive = binding.join("\u0000");
   const taken = busy.get(acl);
   if (room.closed.aborted || taken?.has(exclusive)) throw new Error("Peer transport unavailable");
@@ -85,15 +177,16 @@ async function connect(
     };
     keepOpen();
     // Scope and keys are signed locally; neither scope nor history enters the Room payload.
-    const transcript = (from: string, to: string, fromId: string, toId: string, body: unknown) =>
-      bytes(["of/direct-peer/v1", room.roomId, binding, from, to, fromId, toId, body]);
+
     const fresh = () => {
       if (closed.aborted || performance.now() >= deadline) throw Error();
     };
     async function send(to: string, type: string, data = "") {
       fresh();
       const body = [type, request, expires, challenge, data];
-      const signature = hex(await identity.sign(transcript(local, peer, room.id, to, body)));
+      const signature = hex(
+        await identity.sign(transcript(room, binding, local, peer, room.id, to, body))
+      );
       fresh();
       room.send(to, { body, signature });
     }
@@ -199,37 +292,21 @@ async function connect(
     }
     const off = room.onMessage(({ from, payload }) => {
       void (async () => {
-        if (
-          !payload ||
-          typeof payload !== "object" ||
-          !("body" in payload) ||
-          !("signature" in payload)
-        )
-          return;
-        const body = payload.body;
-        if (!Array.isArray(body) || body.length !== 5) return;
-        const [type, id, until, cookie, data] = body;
-        if (
-          typeof id !== "string" ||
-          id.length !== 36 ||
-          !Number.isSafeInteger(until) ||
-          typeof cookie !== "string" ||
-          typeof data !== "string"
-        )
-          return;
+        const message = signedMessage(payload);
+        if (!message) return;
+        const { type, id, until, cookie, data, body, signature } = message;
         if (
           !(await verifyPeerSignature(
             peer,
-            transcript(peer, local, from, room.id, body),
-            payload.signature
+            transcript(room, binding, peer, local, from, room.id, body),
+            signature
           )) ||
           closed.aborted
         )
           return;
         keepOpen();
         if (type === "connect") {
-          const remaining = until - Date.now();
-          if (remaining <= -CLOCK_SKEW || remaining > TTL + CLOCK_SKEW || cookie || data) return;
+          if (!isConnectRequest(message)) return;
           if (state === "request" && local < peer && !collisions.has(from)) {
             collisions.add(from);
             retry.add(from);

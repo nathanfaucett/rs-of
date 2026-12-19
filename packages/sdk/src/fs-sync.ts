@@ -3,7 +3,7 @@ import type { SignalingRoom } from "@ofsdk/signaling-client";
 import type { PeerApprovals } from "./peer-approvals.js";
 import type { PeerConnection } from "./peer-frames.js";
 import type { PeerIdentity } from "./peer-identity.js";
-import { openPeerTransport } from "./peer-transport.js";
+import { openPeerTransport, watchPeerRequests } from "./peer-transport.js";
 
 export type FileSystemSyncStatus =
   | { status: "connecting" | "syncing" | "synced" | "idle" }
@@ -27,10 +27,14 @@ export interface FileSystemPeer {
   connect(peer: string, scope: FileSystemSyncScope, signal: AbortSignal): Promise<PeerConnection>;
   /** Optional: subscribe to approved-peer changes so the watcher can wake. */
   watch?(listener: () => void): () => void;
+  /** Optional: wake an idle watcher for an approved request in this scope. */
+  watchRequests?(scope: FileSystemSyncScope, listener: () => void): () => void;
 }
 
 export interface FileSystemPeerOptions {
   room: () => SignalingRoom | undefined;
+  /** Subscribe when the room provider can join or replace its room. */
+  watchRoom?: (listener: () => void) => () => void;
   identity: PeerIdentity;
   approvals: PeerApprovals;
 }
@@ -59,6 +63,23 @@ export function fileSystemPeer(options: FileSystemPeerOptions): FileSystemPeer {
       });
     },
     watch: (listener) => approvals.watch(listener),
+    watchRequests(scope, listener) {
+      let current: SignalingRoom | undefined;
+      let off: (() => void) | undefined;
+      const bind = () => {
+        const next = room();
+        if (next === current) return;
+        off?.();
+        current = next;
+        off = next && watchPeerRequests(next, identity, approvals, scope, listener);
+      };
+      const unwatch = options.watchRoom?.(bind);
+      bind();
+      return () => {
+        unwatch?.();
+        off?.();
+      };
+    },
   };
 }
 
@@ -82,8 +103,8 @@ const SCOPE_VERSION = 1;
 /** Bound one file-session attempt; a peer that never serves leaves content pending. */
 const FILE_SESSION_TIMEOUT_MS = 60_000;
 /**
- * Both peers must open the same scope to meet. A round that fails alone retries
- * for a bounded time, so a wake on one device still converges with the other.
+ * Both peers must open the same scope to meet. Retry while the other peer
+ * is joining or finishing an earlier round.
  */
 const ROUND_DELAY_MS = 2_000;
 const ROUND_RETRIES = 20;
@@ -100,8 +121,16 @@ export function watchFileSystemSync(
   peer: FileSystemPeer,
   options: WatchFileSystemSyncOptions
 ): { close(): Promise<void> } {
-  const { signal, onStatus } = options;
+  const { onStatus } = options;
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([options.signal, lifetime.signal]);
   const store = options.store;
+  const metadataScope: FileSystemSyncScope = {
+    protocol: METADATA_PROTOCOL,
+    kind: SCOPE_KIND,
+    store,
+    version: METADATA_SCOPE_VERSION,
+  };
   const events = ["online", "focus", "pageshow"];
   const document = globalThis.document;
   let closed = false;
@@ -142,12 +171,6 @@ export function watchFileSystemSync(
   }
 
   async function syncPeer(remote: string, round: AbortSignal): Promise<number> {
-    const metadataScope: FileSystemSyncScope = {
-      protocol: METADATA_PROTOCOL,
-      kind: SCOPE_KIND,
-      store,
-      version: METADATA_SCOPE_VERSION,
-    };
     const fileScope = (path: string): FileSystemSyncScope => ({
       protocol: FILE_SESSION_PROTOCOL,
       kind: SCOPE_KIND,
@@ -175,6 +198,7 @@ export function watchFileSystemSync(
         continue;
       }
       if (confirmed.get(path) === revision) continue;
+      round.throwIfAborted();
       const attempt = AbortSignal.any([round, AbortSignal.timeout(FILE_SESSION_TIMEOUT_MS)]);
       const connection = await peer.connect(remote, fileScope(path), attempt);
       try {
@@ -226,8 +250,12 @@ export function watchFileSystemSync(
               roundController.signal,
               AbortSignal.timeout(300_000),
             ]);
-            missing += await syncPeer(remote, round);
-            roundController.abort();
+            try {
+              round.throwIfAborted();
+              missing += await syncPeer(remote, round);
+            } finally {
+              roundController.abort();
+            }
           }
           if (missing > 0) {
             report({
@@ -279,9 +307,13 @@ export function watchFileSystemSync(
   }
 
   let unwatchPeers: (() => void) | undefined;
+  let unwatchRequests: (() => void) | undefined;
   let unwatchLocal: (() => void) | undefined;
   try {
-    unwatchPeers = peer.watch?.(() => wake());
+    unwatchPeers = peer.watch?.(wake);
+    unwatchRequests = peer.watchRequests?.(metadataScope, () => {
+      if (!running) wake();
+    });
     unwatchLocal = fileSystem.onMetadataChange(() => wake());
     for (const event of events) globalThis.addEventListener?.(event, wake);
     document?.addEventListener("visibilitychange", visible);
@@ -296,8 +328,11 @@ export function watchFileSystemSync(
   function stop() {
     if (closed) return;
     closed = true;
+    lifetime.abort();
     unwatchPeers?.();
     unwatchPeers = undefined;
+    unwatchRequests?.();
+    unwatchRequests = undefined;
     unwatchLocal?.();
     unwatchLocal = undefined;
     for (const event of events) globalThis.removeEventListener?.(event, wake);

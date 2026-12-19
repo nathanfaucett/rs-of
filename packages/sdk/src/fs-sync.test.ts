@@ -251,6 +251,55 @@ describe("watchFileSystemSync", () => {
     expect(await left.read("/right.txt")).toEqual(new Uint8Array([2]));
   }, 15_000);
 
+  it("waits for admitted work on close without opening another file session", async () => {
+    const fs = new FakeFileSystem();
+    await fs.write("/local.txt", new Uint8Array([1]));
+    let enter = () => {};
+    let resume = () => {};
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const resumed = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const revision = fs.revision.bind(fs);
+    fs.revision = async (path) => {
+      enter();
+      await resumed;
+      return revision(path);
+    };
+    const [metadata, remote] = loopbackPair();
+    await remote.send(encode({ kind: "meta", files: [] }));
+    await remote.send(new Uint8Array([0]));
+    let connections = 0;
+    const watcher = watchFileSystemSync(
+      fs as unknown as FileSystem,
+      {
+        peers: () => ["remote"],
+        async connect() {
+          if (++connections === 1) return metadata;
+          throw new Error("Unexpected connection after close");
+        },
+      },
+      {
+        store: "test-store",
+        signal: new AbortController().signal,
+        onStatus() {},
+      }
+    );
+    await entered;
+    let closed = false;
+    const closing = watcher.close().then(() => {
+      closed = true;
+    });
+    await Promise.resolve();
+    expect(closed).toBe(false);
+    resume();
+    await closing;
+    expect(connections).toBe(1);
+    expect(await fs.read("/local.txt")).toEqual(new Uint8Array([1]));
+  });
+
   it("reports pending content when no peer has it and detaches without deleting", async () => {
     const left = new FakeFileSystem();
     const right = new FakeFileSystem();

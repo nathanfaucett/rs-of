@@ -19,9 +19,11 @@
 - [x] Endpoint approval and learned revocation are checked through a narrow Device port at the existing admission points.
 - [x] The legacy cross-context security protocol and obsolete dependencies are deleted with no compatibility implementation.
 - [x] Public history and denial behavior remain compatible at the current wire seam.
-- [ ] Focused security suites and local composition or owner-process tests pass.
+- [x] Focused security suites pass at the in-process Installation security seam; existing Unified composition process tests pass.
+- [ ] Production startup registers Installation security and an owner-process test exercises exchange and denial through that registration.
 
 ## Comments
 
 - Passed focused Device and Unified library tests, Device history and contract tests, Unified CLI setup process tests, and strict Clippy for both crates. Local peer tests qualify the protocol composition in-process, not production startup.
-- The separate Unified composition process suite requires `unified-server/test-fixtures` and could not compile because `cli.rs` imports `Ipv4Addr` twice with that feature. Left the process acceptance check open.
+- The duplicate `Ipv4Addr` import is fixed. `cargo test --locked -p unified-server --features test-fixtures --test composition -- --test-threads=1` passed all 9 tests. This suite does not exercise production registration of Installation security.
+- Startup did not register the protocol before the owner-adapter refactor either. The refactor preserves behavior; new runtime wiring is separate qualification work. It must preserve Device binding, approval, revocation, and cancellation, and demonstrate them through the production startup path.

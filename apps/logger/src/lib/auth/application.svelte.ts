@@ -262,6 +262,7 @@ async function runRoom(signal: AbortSignal) {
       fileSystem,
       fileSystemPeer({
         room: () => session.room,
+        watchRoom: (listener) => session.watch(listener),
         identity: store.identity,
         approvals: store.approvals,
       }),

@@ -68,7 +68,7 @@ const test = base.extend({
       try {
         const pages = await Promise.all(contexts.map((context) => context.newPage()));
         await Promise.all(pages.map((page) => page.goto(ORIGIN_PAGE)));
-        await use({ pages, url: `ws://${address}/v1/ws` });
+        await use({ pages, url: `ws://${address}` });
       } finally {
         await Promise.all(contexts.map((context) => context.close()));
       }
@@ -222,63 +222,49 @@ async function syncImageReference([listener, opener], source, path) {
   );
 }
 
-async function syncFileSystems([listener, opener], start, timeout = 90_000) {
-  const rounds = [];
-  for (const page of [listener, opener]) {
-    rounds.push(
-      await page.evaluate(
-        async ({ start, store }) => {
-          if (start) {
-            const { fileSystemPeer, watchFileSystemSync } = await import(
-              "/packages/sdk/esm/fs-sync.js"
-            );
-            window.controller = new AbortController();
-            window.rounds = [];
-            const peer = fileSystemPeer({ room: () => room, approvals, identity });
-            let lastScope;
+async function attachFileSystems(pages, timeout = 90_000) {
+  for (const page of pages) {
+    await page.evaluate(async (store) => {
+      const { fileSystemPeer, watchFileSystemSync } = await import("/packages/sdk/esm/fs-sync.js");
+      window.controller = new AbortController();
+      window.rounds = [];
+      const peer = fileSystemPeer({ room: () => room, approvals, identity });
+      let lastScope;
 
-            window.syncProgress = () => ({
-              lastScope,
-              confirmed: JSON.parse(localStorage.getItem(store) ?? "[]").length,
-              rounds,
-              roomClosed: room.closed.aborted,
-            });
-            window.watcher = watchFileSystemSync(
-              fs,
-              {
-                ...peer,
-                connect(remote, scope, signal) {
-                  lastScope = scope;
-                  return peer.connect(remote, scope, signal);
-                },
-              },
-              {
-                store,
-                signal: controller.signal,
-                // Keep revision confirmations across detach, as the Logger does.
-                loadConfirmed: () => new Map(JSON.parse(localStorage.getItem(store) ?? "[]")),
-                persistConfirmed: (confirmed) =>
-                  localStorage.setItem(store, JSON.stringify([...confirmed])),
-                onStatus: ({ status, error }) => {
-                  if (status === "synced") rounds.push({ status });
-                  if (status === "error") rounds.push({ status, error: error.message });
-                },
-              }
-            );
-            return 0;
-          }
-          const next = rounds.length;
-          watcher.sync();
-          return next;
+      window.syncProgress = () => ({
+        lastScope,
+        confirmed: JSON.parse(localStorage.getItem(store) ?? "[]").length,
+        rounds,
+        roomClosed: room.closed.aborted,
+      });
+      window.watcher = watchFileSystemSync(
+        fs,
+        {
+          ...peer,
+          connect(remote, scope, signal) {
+            lastScope = scope;
+            return peer.connect(remote, scope, signal);
+          },
         },
-        { start, store: STORE }
-      )
-    );
+        {
+          store,
+          signal: controller.signal,
+          // Keep revision confirmations across detach, as the Logger does.
+          loadConfirmed: () => new Map(JSON.parse(localStorage.getItem(store) ?? "[]")),
+          persistConfirmed: (confirmed) =>
+            localStorage.setItem(store, JSON.stringify([...confirmed])),
+          onStatus: ({ status, error }) => {
+            if (status === "synced") rounds.push({ status });
+            if (status === "error") rounds.push({ status, error: error.message });
+          },
+        }
+      );
+    }, STORE);
   }
   const statuses = await Promise.all(
-    [listener, opener].map(async (page, i) => {
+    pages.map(async (page) => {
       try {
-        const result = await page.waitForFunction((index) => rounds[index], rounds[i], {
+        const result = await page.waitForFunction(() => rounds[0], undefined, {
           polling: 100,
           timeout,
         });
@@ -300,6 +286,30 @@ async function disconnect(page) {
     room.close();
   });
 }
+
+test("one idle approved peer write transfers bytes without a manual wake", async ({ peers }) => {
+  const [source, target] = peers.pages;
+  const keys = await Promise.all(peers.pages.map(prepare));
+  await Promise.all(peers.pages.map((page, i) => openFileSystem(page, keys[i])));
+  await join(peers, keys);
+  await attachFileSystems(peers.pages);
+
+  await source.evaluate(() => fs.write("one-sided.txt", new Uint8Array([7, 13])));
+  await expect
+    .poll(
+      () =>
+        target.evaluate(async () => {
+          try {
+            return [...(await fs.read("one-sided.txt"))];
+          } catch {
+            return null;
+          }
+        }),
+      { timeout: 12_000 }
+    )
+    .toEqual([7, 13]);
+  await Promise.all(peers.pages.map(disconnect));
+});
 
 // The second profile starts empty. This is peer-to-peer transfer, not OIDC/Storage restore.
 test("approved Chromium peers restore a JPEG corpus, add images, merge offline additions, and reopen", async ({
@@ -339,13 +349,26 @@ test("approved Chromium peers restore a JPEG corpus, add images, merge offline a
   });
 
   await test.step("transfer the initial corpus into the clean profile", async () => {
-    await syncFileSystems(responderFirst, true, 305_000);
+    await attachFileSystems(responderFirst, 305_000);
     await expectFiles(target, corpus);
   });
 
   const incremental = await test.step("transfer an incremental image", async () => {
     const files = await writeImages(source, "incremental", 2);
-    await syncFileSystems(responderFirst, false);
+    await expect
+      .poll(
+        () =>
+          target.evaluate(
+            (paths) =>
+              Promise.all(paths.map((path) => fs.read(path))).then(
+                () => true,
+                () => false
+              ),
+            files.map(({ path }) => path)
+          ),
+        { timeout: 90_000 }
+      )
+      .toBe(true);
     await expectFiles(target, files);
     return files;
   });
@@ -362,7 +385,7 @@ test("approved Chromium peers restore a JPEG corpus, add images, merge offline a
       await expect(target.evaluate((path) => fs.read(path), left[0].path)).rejects.toThrow();
       await Promise.all(pages.map((page) => page.context().setOffline(false)));
       await join(peers, keys);
-      await syncFileSystems(responderFirst, true);
+      await attachFileSystems(responderFirst);
       const files = [...left, ...right];
       await Promise.all(pages.map((page) => expectFiles(page, files)));
       return files;
