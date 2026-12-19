@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { extensionUrl, launchExtension } from "./extension-harness.js";
 
 const { DEVICES_SIGNAL_PORT = "4182" } = process.env;
 const server = `ws://127.0.0.1:${DEVICES_SIGNAL_PORT}`;
@@ -9,6 +10,10 @@ const key = (page: Page) => page.getByLabel("This device’s public key").inputV
 
 async function settings(page: Page) {
   await page.goto("/settings");
+  await saveSignalingUrl(page);
+}
+
+async function saveSignalingUrl(page: Page) {
   const input = page.getByLabel("Signaling URL");
   await expect(input).toBeVisible();
   await input.fill(server);
@@ -31,6 +36,10 @@ async function start(page: Page) {
 /** Joins the sync code that another device created. Direct sync switches on too. */
 async function useCode(page: Page, code: string) {
   await page.goto("/settings");
+  await joinRoom(page, code);
+}
+
+async function joinRoom(page: Page, code: string) {
   await page.getByRole("button", { name: "I have a sync code" }).click();
   await page.getByLabel("Sync code").fill(code);
   await page.getByRole("button", { name: "Join this room" }).click();
@@ -455,8 +464,8 @@ devices(
   }
 );
 
-async function openVault(page: Page, name: string, password: string) {
-  await page.goto("/");
+async function openVault(page: Page, name: string, password: string, home = "/") {
+  await page.goto(home);
   await page.getByRole("button", { name, exact: true }).click();
   await page.getByLabel("Master password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
@@ -555,6 +564,61 @@ devices(
     }
   }
 );
+
+test("extension profiles sync a vault directly through a Room", async ({
+  browserName: _browserName,
+}, info) => {
+  test.setTimeout(90_000);
+  const password = "synthetic vault password";
+  const vault = "Extension Room vault";
+  const note = "Extension Room note";
+  const first = await launchExtension(info.outputPath("first-profile"));
+  try {
+    const second = await launchExtension(info.outputPath("second-profile"));
+    try {
+      const source = first.popup;
+      const target = second.popup;
+      await source.getByRole("button", { name: "Create new vault" }).click();
+      await source.getByLabel("Vault name").fill(vault);
+      await source.getByLabel("Master password", { exact: true }).fill(password);
+      await source.getByLabel("Confirm password").fill(password);
+      await source.getByRole("button", { name: "Create vault", exact: true }).click();
+      await addNote(source, note);
+      await source.getByRole("button", { name: "Lock vault", exact: true }).click();
+      await expect(source.getByRole("button", { name: vault, exact: true })).toBeVisible();
+      await expect(target.getByRole("button", { name: "Create new vault" })).toBeVisible();
+      await expect(target.getByRole("button", { name: vault, exact: true })).toHaveCount(0);
+
+      for (const page of [source, target]) {
+        await page.getByRole("link", { name: /^(Settings|Sync and device settings)$/ }).click();
+        await saveSignalingUrl(page);
+      }
+      await joinRoom(target, await start(source));
+      const sourceKey = await key(source);
+      const targetKey = await key(target);
+      expect(sourceKey).not.toBe(targetKey);
+      for (const [page, peerKey] of [
+        [source, targetKey],
+        [target, sourceKey],
+      ] as const) {
+        await page.getByText("Add a device with its key", { exact: true }).click();
+        await page.getByLabel("Paste public key").fill(peerKey);
+        await page.getByRole("button", { name: "Review key" }).click();
+        await confirm(page).click();
+      }
+
+      await expect(target.getByText("Direct sync complete")).toBeVisible({ timeout: 40_000 });
+      await openVault(target, vault, password, extensionUrl(second.extensionId));
+      await target.getByRole("button", { name: note, exact: true }).click();
+      await target.getByRole("button", { name: "Show Notes" }).click();
+      await expect(target.getByText(`Private note: ${note}`, { exact: true })).toBeVisible();
+    } finally {
+      await second.context.close();
+    }
+  } finally {
+    await first.context.close();
+  }
+});
 
 devices("Room consent survives restart without blocking Storage sign-in", async ({ first }) => {
   await settings(first);

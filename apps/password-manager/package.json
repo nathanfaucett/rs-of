@@ -17,7 +17,7 @@
     "format": "biome format .",
     "format:fix": "biome format --write .",
     "test": "vitest run",
-    "test:devices": "vite build && playwright test --config playwright.devices.config.ts",
+    "test:devices": "vite build && pnpm build:chrome-extension && playwright test --config playwright.devices.config.ts",
     "test:offline": "vite build && playwright test --config playwright.offline.config.ts",
     "test:extension": "BUILD_TARGET=chrome-extension vite build && playwright test --config playwright.extension.config.ts",
     "test:sync": "cargo build --locked -p unified-server && playwright test --config playwright.sync.config.ts",
