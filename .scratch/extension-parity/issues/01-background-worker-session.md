@@ -1,5 +1,5 @@
 Status: ready-for-agent
-Work status: open
+Work status: resolved
 
 # 01 — Background service worker session
 
@@ -49,3 +49,7 @@ with it.
 - Today the extension has no background worker, and the whole application runs inside the
   popup. Vault data lives in the extension origin's IndexedDB.
 - The claim is limited to Chromium, real unpacked extension, real worker.
+
+## Comments
+
+Chromium acceptance covers worker ownership, popup reopen, lock ordering, and encrypted backup restore.

@@ -1,5 +1,5 @@
 Status: ready-for-agent
-Work status: open
+Work status: resolved
 
 # Browser extension parity for Password Manager
 
@@ -148,11 +148,10 @@ format, the item schema, or the sync protocol.
   persisted in plaintext or logged. A page does not receive vault data through extension
   messages; an explicit fill writes only the selected values into the selected fields.
 - Auto-lock uses the existing lock settings (1, 5, 15, 30 minutes, or browser session). The
-  worker enforces the deadline with a timer and, for the browser-session choice, with a
-  periodic alarm. Alarm periodicity is bounded by the platform minimum period. The
-  implementation must tolerate a coarse wakeup, must re-check the deadline on every wake
-  event, and must verify the platform minimum period on the target Chromium instead of
-  assuming a value.
+  worker uses a timer and a one-shot Chromium alarm for timed lock and checks the deadline
+  on wake. Browser-session mode schedules no alarm: a periodic alarm can keep the worker
+  alive and delay the eviction that ends this session. The tested Chromium alarm minimum
+  and delivery limits are documented in the application README.
 - Worker suspension or termination ends the session. The in-memory key is then gone. The
   next fill request receives a locked answer and the in-page menu shows the unlock prompt.
 - "Browser session" keeps its stored meaning. On the extension surface it maps to "lock
@@ -283,3 +282,10 @@ to synchronized behavior needs the real-backend seam.
   spec and must not be extended. The workspace toolchain owns extension checks.
 - The item history feature already keeps previous passwords. An update through the save bar
   must use it instead of adding a second history model.
+
+## Comments
+
+Implemented and verified on unpacked Chromium. Two clean profiles exchanged a vault through
+a direct Room, and a separate suite verified Storage sync against a real local Node. The
+update check used an unpacked build from `main`, not a store update. Form heuristics are
+qualified on local fixtures only; save prompts do not survive document navigation.

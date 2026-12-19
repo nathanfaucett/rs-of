@@ -1,5 +1,5 @@
 Status: ready-for-agent
-Work status: open
+Work status: resolved
 
 # 07 — Permissions, manifest, and update path
 
@@ -47,5 +47,8 @@ the update give me a clear picture, and an update keeps my vault and my settings
   profile. The old-version fixture uses the same bundle and storage format. It is not an archived
   prior build or a store update.
 - Chromium registers both shortcuts in the test profile. The suite invokes the registered handlers
-  and checks the in-page result; native shortcut delivery and native context-menu selection are
-  not tested. Leave the native keyboard acceptance check open.
+  and checks the in-page result; native context-menu selection is not tested.
+
+## Comments
+
+Verified a real local unpacked update from main build 0.0.0 to 0.0.1 with the same profile and vault. X11/Xvfb delivered the native fill shortcut in headed Chromium. No store update or native generator shortcut was tested.

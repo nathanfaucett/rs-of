@@ -1,5 +1,5 @@
 Status: ready-for-agent
-Work status: open
+Work status: resolved
 
 # 05 — Auto-lock, quick fill, and generator in the extension
 
@@ -15,7 +15,7 @@ password into a page field with a keyboard shortcut or the context menu.
   minutes) and the existing inactivity logic. Extend the deadline on activity that reaches
   the worker.
 - Map the browser-session choice to "lock when the worker is evicted", and document the
-  mapping. Use a periodic alarm for the browser-session deadline, tolerate the platform
+  mapping. Use a one-shot alarm for timed lock, tolerate the platform
   minimum alarm period, and re-check the deadline on every wake. Verify the platform minimum
   period on the target Chromium; do not assume a value.
 - Lock the session on worker suspend or terminate. The in-memory key is then gone.
@@ -52,3 +52,7 @@ password into a page field with a keyboard shortcut or the context menu.
   control. The implementation must record the observed behavior on the tested Chromium and
   must not promise instant lock on every suspend.
 - The claim is limited to Chromium.
+
+## Comments
+
+Chromium acceptance covers timed lock, worker termination, and quick fill. Timed mode uses a one-shot alarm; browser-session mode has no keep-alive. The suite exercises the generator and context-menu handlers, not native menu selection.
