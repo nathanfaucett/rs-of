@@ -60,7 +60,6 @@ iroh-chain = { path = "../../net/iroh-chain", default-features = false, features
 ], optional = true }
 
 
-
 uuid = { version = "1.29", default-features = false, features = ["v5"] }
 
 # Error Handling
@@ -112,7 +111,9 @@ of-model = { path = "../model", default-features = false, features = ["std"] }
 ofdb-kv = { path = "../../db/kv", default-features = false, features = [
     "redb",
 ] }
-ofdb-sql = { path = "../../db/sql", default-features = false, features = [] }
+ofdb-sql = { path = "../../db/sql", default-features = false, features = [
+    "redb",
+] }
 
 tokio = { version = "1.4", default-features = false, features = [
     "macros",

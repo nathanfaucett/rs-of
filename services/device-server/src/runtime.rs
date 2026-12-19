@@ -148,10 +148,10 @@ mod tests {
         let config = AppConfig {
             data_dir: data_dir.to_string_lossy().into_owned(),
             identity_database_path: Some(identity_path.to_string_lossy().into_owned()),
+            api_public_uri: "http://127.0.0.1:3003".into(),
             idp_api_base: "http://127.0.0.1:3000".into(),
             storage_api_base: "http://127.0.0.1:3002".into(),
             expected_issuer: "http://127.0.0.1:3000".into(),
-            api_public_uri: "http://127.0.0.1:3003".into(),
             storage_audience: "http://127.0.0.1:3002".into(),
             ..AppConfig::default()
         };
@@ -161,7 +161,7 @@ mod tests {
             &config.expected_issuer,
         )
         .expect("control plane");
-        let router = build_configured_router(&config, Arc::new(control))
+        let router = Box::pin(build_configured_router(&config, Arc::new(control)))
             .await
             .expect("configured router");
         let response = router

@@ -587,7 +587,12 @@ test("the popup opens the full extension app in a tab", async ({
   try {
     const manifest = JSON.parse(await readFile(join(builtExtensionPath, "manifest.json"), "utf8"));
     await popup.goto(new URL(manifest.action.default_popup, extensionUrl(extensionId)).href);
-    await createVaultInPopup(popup, "Full tab vault");
+    await popup.getByRole("button", { name: "Create vault", exact: true }).click();
+    await popup.getByLabel("Vault name").fill("Full tab vault");
+    await popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
+    await popup.getByLabel("Confirm password", { exact: true }).fill(masterPassword);
+    await popup.getByRole("button", { name: "Create vault", exact: true }).click();
+    await expect(popup.getByRole("button", { name: "Lock vault" })).toBeVisible({ timeout: 60000 });
     const tabOpened = context.waitForEvent("page");
     await popup.getByRole("link", { name: "Open full app in a tab" }).click();
     const tab = await tabOpened;

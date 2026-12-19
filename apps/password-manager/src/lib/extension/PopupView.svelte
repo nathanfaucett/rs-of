@@ -1,13 +1,10 @@
 <script lang="ts">
-	import { Pencil, Search, Vault, Lock, Globe } from "@lucide/svelte";
-	// @ts-ignore - used in template
-	import { Alert, Button, Card, Input, buttonVariants } from "@ofsdk/ui";
-	// @ts-ignore - used in template
-	import { onMount, onDestroy } from "svelte";
+	import { Globe, Lock, Pencil, Search, Vault } from "@lucide/svelte";
+	import { Alert, Button, buttonVariants, Card, Input } from "@ofsdk/ui";
 	import { vaultStateModule } from "$lib/shared/state/vault.svelte";
-	import { searchItems, type ItemSort, type ItemTypeFilter } from "$lib/vault/secrets/search";
-	import { createLocalSecretWorkflow } from "$lib/vault/secrets/workflow.svelte";
+	import { type ItemSort, type ItemTypeFilter, searchItems } from "$lib/vault/secrets/search";
 	import type { Secret } from "$lib/vault/secrets/secret";
+	import { createLocalSecretWorkflow } from "$lib/vault/secrets/workflow.svelte";
 	import type { VaultIdentity } from "$lib/vault/vault";
 
 	let vault = $derived(vaultStateModule.vaultData?.vault);
@@ -193,7 +190,7 @@
 						{/if}
 					</div>
 				{:else}
-					<ul class="flex flex-col gap-1" role="list" aria-label="Vault items">
+					<ul class="flex flex-col gap-1" aria-label="Vault items">
 						{#each results as item (item.id)}
 							{@render ItemRow({ item, workflow, quickFill, copyToClipboard, copiedId, openDetail })}
 						{/each}
@@ -210,7 +207,7 @@
 </div>
 
 <script lang="ts" module>
-	import { Trash2, Copy, Eye, EyeOff, Check, Key, X } from "@lucide/svelte";
+	import { Check, Copy, Eye, EyeOff, Key, Trash2, X } from "@lucide/svelte";
 	import { goto } from "$app/navigation";
 	import { resolve } from "$app/paths";
 
@@ -220,8 +217,6 @@
 	let backup = $state("");
 	let error = $state("");
 	let busy = $state(false);
-	// @ts-ignore - used in snippets
-	let showPassword = $state(false);
 
 	async function createVault() {
 		if (busy || !vaultName.trim() || !password) return;
@@ -372,19 +367,19 @@
 			</div>
 			<div class="flex-1 overflow-y-auto p-3 space-y-3">
 				{#if workflow.detail?.kind === "login"}
-					{@render DetailField({ label: "Username", value: (workflow.detail as any).username ?? "", copyAction: () => copyToClipboard((workflow.detail as any).username ?? "", workflow.detail?.id ?? ""), copied: copiedId === workflow.detail?.id })}
-					{@render DetailField({ label: "Password", value: (workflow.detail as any).secret ?? "", copyAction: () => copyToClipboard((workflow.detail as any).secret ?? "", workflow.detail?.id ?? ""), copied: copiedId === workflow.detail?.id, isPassword: true })}
+					{@render DetailField({ label: "Username", value: (workflow.detail as import("$lib/vault/secrets/secret").Login).username ?? "", copyAction: () => copyToClipboard((workflow.detail as import("$lib/vault/secrets/secret").Login).username ?? "", workflow.detail?.id ?? ""), copied: copiedId === workflow.detail?.id })}
+					{@render DetailField({ label: "Password", value: (workflow.detail as import("$lib/vault/secrets/secret").Login).secret ?? "", copyAction: () => copyToClipboard((workflow.detail as import("$lib/vault/secrets/secret").Login).secret ?? "", workflow.detail?.id ?? ""), copied: copiedId === workflow.detail?.id, isPassword: true })}
 					{#each workflow.detail?.uris ?? [] as uri (uri.uri)}
 						{@render DetailField({ label: "URI", value: uri.uri, copyAction: () => copyToClipboard(uri.uri, workflow.detail?.id ?? ""), copied: copiedId === workflow.detail?.id })}
 					{/each}
 				{:else if workflow.detail?.kind === "secureNote"}
-					{@render DetailField({ label: "Note", value: (workflow.detail as any).notes ?? "", copyAction: () => copyToClipboard((workflow.detail as any).notes ?? "", workflow.detail?.id ?? ""), copied: copiedId === workflow.detail?.id, multiline: true })}
+					{@render DetailField({ label: "Note", value: workflow.detail.notes ?? "", copyAction: () => copyToClipboard(workflow.detail?.notes ?? "", workflow.detail?.id ?? ""), copied: copiedId === workflow.detail?.id, multiline: true })}
 				{/if}
-				{#if (workflow.detail as any).fields?.length}
+				{#if workflow.detail?.fields.length}
 					<div class="pt-2 border-t border-border">
 						<h4 class="text-xs font-medium text-muted-foreground mb-2">Custom fields</h4>
-						{#each (workflow.detail as any).fields as field (field.name)}
-							{@render DetailField({ label: field.name, value: field.value, copyAction: () => copyToClipboard(field.value, workflow.detail?.id ?? ""), copied: copiedId === workflow.detail?.id, isPassword: field.type === "password" })}
+						{#each workflow.detail.fields as field (field.name)}
+							{@render DetailField({ label: field.name, value: field.value ?? "", copyAction: () => copyToClipboard(field.value ?? "", workflow.detail?.id ?? ""), copied: copiedId === workflow.detail?.id, isPassword: field.type === "hidden" })}
 						{/each}
 					</div>
 				{/if}

@@ -5,14 +5,14 @@ import { Alert, Button, buttonVariants, Card, FormField, Input, Page, PageHeader
 import { isRedirect } from "@sveltejs/kit";
 import { onMount } from "svelte";
 import { resolve } from "$app/paths";
-import { isExtension } from "$lib/shared/runtime";
 import { application } from "$lib/auth/application.svelte";
+import PopupView from "$lib/extension/PopupView.svelte";
+import { isExtension } from "$lib/shared/runtime";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SharedVaultInvites from "$lib/vault/components/SharedVaultInvites.svelte";
 import RestoreBackup from "$lib/vault/RestoreBackup.svelte";
 import { generatePassword } from "$lib/vault/secrets/generate-password";
 import type { VaultIdentity } from "$lib/vault/vault";
-import PopupView from "$lib/extension/PopupView.svelte";
 
 const isPopup = $derived(isExtension && new URLSearchParams(location.search).has("popup"));
 
