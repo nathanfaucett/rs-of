@@ -4,7 +4,8 @@ use axum::Router;
 
 use idp_service::{
     NodeSignerBinding,
-    repo::{ClientRepo, KeyRepo, PrivateKeyKeyringRepo, UserRepo},
+    ofdb::{DbKeyRepo, DbUserRepo},
+    repo::{KeyRepo, KeyService, PrivateKeyKeyringRepo, UserRepo},
 };
 use management_service::{LocalPermissions, ofdb::provision_initial_operator};
 use of_model::id::Id;
@@ -117,14 +118,19 @@ pub async fn build_seeded_router_with_management_application(
     );
     let permissions = LocalPermissions::new(engine.clone());
     let keys = PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?;
+    let fixture_keys = KeyService::new(
+        DbKeyRepo::new(engine.clone()),
+        PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?,
+        &config.key_namespace,
+    );
     let state = build_state_with_keys(&config, engine, None, None, Some(permissions), keys).await?;
-    let management_application = seed(&state, origin, app_origins).await?;
+    let management_application = seed(&state, &fixture_keys, origin, app_origins).await?;
     for (username, password) in users {
         let user = of_model::id::Id::new_v5(
             &of_model::id::Id::NAMESPACE_URL,
             format!("of:local:user:{username}").as_bytes(),
         );
-        seed_user(&state, user, username, password).await?;
+        seed_user(&state, &fixture_keys, user, username, password).await?;
     }
     Ok((openapi_router(state, "/idp").into(), management_application))
 }
@@ -167,13 +173,17 @@ fn frontend_origin(value: &str) -> io::Result<reqwest::Url> {
     Ok(origin)
 }
 
-async fn seed(state: &RouterState, origin: &str, app_origins: &[&str]) -> io::Result<Option<Id>> {
+async fn seed(
+    state: &RouterState,
+    keys: &KeyService<DbKeyRepo, PrivateKeyKeyringRepo>,
+    origin: &str,
+    app_origins: &[&str],
+) -> io::Result<Option<Id>> {
     let oauth = &state.oauth2_service;
     let user = Id::new_v5(&Id::NAMESPACE_URL, b"of:local:admin");
-    seed_user(state, user, "admin@local.test", "password").await?;
+    seed_user(state, keys, user, "admin@local.test", "password").await?;
 
-    oauth
-        .user_repo
+    DbUserRepo::new(state.engine.clone(), Default::default())
         .upsert_primary_user_email(user, "admin@local.test", true)
         .await
         .map_err(io::Error::other)?;
@@ -251,8 +261,7 @@ async fn seed(state: &RouterState, origin: &str, app_origins: &[&str]) -> io::Re
     }
     for (name, client_id, redirect) in entries {
         if oauth
-            .client_repo
-            .find_client_by_client_id(&client_id)
+            .active_client_binding(&client_id)
             .await
             .map_err(io::Error::other)?
             .is_some()
@@ -352,8 +361,7 @@ async fn seed(state: &RouterState, origin: &str, app_origins: &[&str]) -> io::Re
                 .push(MANAGEMENT_POLICY_ADMINISTRATION_SCOPE.into());
         }
         oauth
-            .client_repo
-            .create_client(registration)
+            .provision_local_client(registration, |_, _| Ok(()))
             .await
             .map_err(io::Error::other)?;
     }
@@ -376,6 +384,7 @@ async fn seed(state: &RouterState, origin: &str, app_origins: &[&str]) -> io::Re
 
 async fn seed_user(
     state: &RouterState,
+    keys: &KeyService<DbKeyRepo, PrivateKeyKeyringRepo>,
     user: Id,
     username: &str,
     password: &str,
@@ -385,21 +394,16 @@ async fn seed_user(
         .ensure_initial_user(user, username, password)
         .await
         .map_err(|error| io::Error::other(format!("local user: {error:?}")))?;
-    if oauth
-        .key_service
+    if keys
         .key_repo()
         .find_by_entity_type_and_id(EntityType::User, user)
         .await
         .map_err(io::Error::other)?
         .is_none()
     {
-        oauth
-            .key_service
-            .ensure_entity_master_key(EntityType::User, user, password)
+        keys.ensure_entity_master_key(EntityType::User, user, password)
             .map_err(io::Error::other)?;
-        oauth
-            .key_service
-            .create_key(None, EntityType::User, user, true, username.into(), None)
+        keys.create_key(None, EntityType::User, user, true, username.into(), None)
             .await
             .map_err(io::Error::other)?;
     }

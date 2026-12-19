@@ -14,14 +14,13 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use idp_service::{oauth2::node_signer::NodeSignerBinding, repo::client_repo::ClientRepo};
+use idp_service::oauth2::node_signer::NodeSignerBinding;
 use of_model::contract::principal_type::PrincipalType;
 use of_model::id::Id;
 use of_model::idp::contract::application_registration::ApplicationRegistration;
 use of_model::idp::contract::client_profile::ClientProfile;
 use of_model::idp::contract::client_registration::ClientRegistration;
 use of_model::idp::contract::client_type::ClientType;
-use of_model::idp::contract::entity_type::EntityType;
 use of_model::idp::contract::grant_type::GrantType;
 use of_model::idp::contract::permission_evaluation::IdentityAction;
 use of_model::idp::contract::permission_evaluation::IdentityResource;
@@ -296,30 +295,11 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
             software_id: None,
             software_version: None,
         };
-        let client = state
+        state
             .oauth2_service
-            .client_repo
-            .create_client(registration)
+            .register_infrastructure_client(registration)
             .await
             .expect("existing evaluator relationship");
-        state
-            .oauth2_service
-            .key_service
-            .ensure_entity_master_key(EntityType::Client, client.id, "protected-test-secret")
-            .expect("Client master key");
-        state
-            .oauth2_service
-            .key_service
-            .create_key(
-                None,
-                EntityType::Client,
-                client.id,
-                true,
-                "Evaluator key".into(),
-                None,
-            )
-            .await
-            .expect("Client key");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("isolated TLS listener");

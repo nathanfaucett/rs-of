@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use device_service::DeviceRepo;
 use idp_service::oauth2::node_signer::NodeSignerBinding;
-use idp_service::repo::client_repo::ClientRepo;
 use iroh::SecretKey;
 use of_model::id::Id;
 use of_model::idp::contract::application_registration::ApplicationRegistration;
@@ -38,15 +37,6 @@ pub async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
     };
     config.oauth2.issuer = issuer.clone();
     let store = TestStore::new();
-    let mut provisioner = OwnerProvisioner::open_with_private_keys(
-        &config,
-        idp_service::repo::private_key_keyring_repo::PrivateKeyKeyringRepo::new_with_store(
-            &issuer,
-            Arc::clone(&store),
-        ),
-    )
-    .await
-    .expect("native owner");
     let secret = SecretKey::generate();
     let server = iroh_chain::Server::bind_with_secret_key(
         iroh::endpoint::presets::Minimal,
@@ -55,6 +45,22 @@ pub async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
     )
     .await
     .expect("peer endpoint");
+    let peer_binding = NodeSignerBinding {
+        member_id: Id::now_v7(),
+        key_id: Id::now_v7(),
+        endpoint_id: server.endpoint().id().to_string(),
+    };
+    config.oauth2.local_signer = Some(peer_binding.clone());
+    let private_keys =
+        idp_service::repo::PrivateKeyKeyringRepo::new_with_store(&issuer, Arc::clone(&store));
+    let provisioner = OwnerProvisioner::open_with_private_keys(&config, private_keys)
+        .await
+        .expect("native owner");
+    let keys = idp_service::repo::KeyService::new(
+        idp_service::ofdb::DbKeyRepo::new(provisioner.client()),
+        idp_service::repo::PrivateKeyKeyringRepo::new_with_store(&issuer, store),
+        &config.key_namespace,
+    );
     let owner = Id::now_v7();
     provisioner
         .prepare_fresh_setup_secret_inventory(owner, &[])
@@ -68,73 +74,63 @@ pub async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
         .ensure_initial_user(owner, "admin", "valid-password")
         .await
         .expect("initial owner");
-    provisioner
-        .oauth2
-        .key_service
-        .ensure_entity_master_key(
-            of_model::idp::contract::entity_type::EntityType::User,
-            owner,
-            "valid-password",
-        )
-        .expect("User local master key");
-    provisioner
-        .oauth2
-        .key_service
-        .create_key(
-            None,
-            of_model::idp::contract::entity_type::EntityType::User,
-            owner,
-            true,
-            "User session key".into(),
-            None,
-        )
-        .await
-        .expect("real User session signing key");
-    let peer_binding = NodeSignerBinding {
-        member_id: Id::now_v7(),
-        key_id: Id::now_v7(),
-        endpoint_id: server.endpoint().id().to_string(),
-    };
-    provisioner.oauth2.oauth_config.local_signer = Some(peer_binding.clone());
+    keys.ensure_entity_master_key(
+        of_model::idp::contract::entity_type::EntityType::User,
+        owner,
+        "valid-password",
+    )
+    .expect("User local master key");
+    keys.create_key(
+        None,
+        of_model::idp::contract::entity_type::EntityType::User,
+        owner,
+        true,
+        "User session key".into(),
+        None,
+    )
+    .await
+    .expect("real User session signing key");
     provisioner
         .ensure_initial_node(&peer_binding, owner, "Approving Node")
         .await
         .expect("independent trusted peer signer");
     provisioner
         .oauth2
-        .client_repo
-        .create_client(ClientRegistration {
-            application: ApplicationRegistration {
-                name: Some("Test User session".into()),
-                uri: "https://approval.test".into(),
-                description: None,
+        .provision_local_client(
+            ClientRegistration {
+                application: ApplicationRegistration {
+                    name: Some("Test User session".into()),
+                    uri: "https://approval.test".into(),
+                    description: None,
+                },
+                client_id: Some("01a22309-c40d-7249-b58f-a3d2c2ee94af".into()),
+                client_secret: Some("human-secret".into()),
+                client_id_issued_at: None,
+                client_secret_expires_at: None,
+                client_name: "Test User session".into(),
+                client_uri: None,
+                logo_uri: None,
+                contacts: vec![],
+                terms_of_service_uri: None,
+                policy_uri: None,
+                client_type: ClientType::Confidential,
+                profile: ClientProfile::Web,
+                redirect_uris: vec![],
+                allowed_grant_types: vec![GrantType::Password, GrantType::TokenExchange],
+                response_types: vec![],
+                allowed_scopes: vec!["openid".into()],
+                allowed_audiences: vec![
+                    "idp-services".into(),
+                    "wrong-audience".into(),
+                    management_service::service::MANAGEMENT_APPLICATION_URI.into(),
+                ],
+                token_endpoint_auth_method: TokenEndpointAuthMethod::ClientSecretBasic,
+                software_statement: None,
+                software_id: None,
+                software_version: None,
             },
-            client_id: Some("01a22309-c40d-7249-b58f-a3d2c2ee94af".into()),
-            client_secret: Some("human-secret".into()),
-            client_id_issued_at: None,
-            client_secret_expires_at: None,
-            client_name: "Test User session".into(),
-            client_uri: None,
-            logo_uri: None,
-            contacts: vec![],
-            terms_of_service_uri: None,
-            policy_uri: None,
-            client_type: ClientType::Confidential,
-            profile: ClientProfile::Web,
-            redirect_uris: vec![],
-            allowed_grant_types: vec![GrantType::Password, GrantType::TokenExchange],
-            response_types: vec![],
-            allowed_scopes: vec!["openid".into()],
-            allowed_audiences: vec![
-                "idp-services".into(),
-                "wrong-audience".into(),
-                management_service::service::MANAGEMENT_APPLICATION_URI.into(),
-            ],
-            token_endpoint_auth_method: TokenEndpointAuthMethod::ClientSecretBasic,
-            software_statement: None,
-            software_id: None,
-            software_version: None,
-        })
+            |_, _| Ok(()),
+        )
         .await
         .expect("human session client");
     std::fs::create_dir_all(root.join("management")).expect("separate policy directory");

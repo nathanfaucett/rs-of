@@ -22,6 +22,12 @@ Public Client onboarding is permission-gated administration, not proof of author
 
 Consent display exposes only allowlisted public Client and Application metadata. Secrets, verifiers, private keys, and administrative grant settings stay excluded. User approval remains bound to the persisted Client, redirect URI, and scopes.
 
+## Local owner operations
+
+`OAuth2Service` keeps its persistence adapters, key service, and OAuth configuration private. Inject adapters at construction; use service operations for OAuth, consent, identity administration, and provisioning. Node setup uses `OwnerProvisioner` for retained intent and recovery checks. Signer operations return public evidence only. Setup records the public attempt before the IdP writes private signer material, and retry verifies that evidence without generating a replacement.
+
+This Rust interface has no compatibility layer. OAuth/OIDC behavior, persisted setup and credential formats, and synchronization protocols do not change.
+
 ## Identity and issuer keys
 
 A token subject is a stable Principal identity, not a raw authentication key or transport endpoint. Root rotation changes key ancestry without requiring a new User subject.

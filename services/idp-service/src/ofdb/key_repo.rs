@@ -57,6 +57,18 @@ impl DbKeyRepo {
         Self { engine }
     }
 
+    /// # Errors
+    /// Returns an error if the initial key is invalid or cannot be installed.
+    pub async fn install_initial_issuer_key(
+        &self,
+        issuer: &str,
+        key: &JwkPublic,
+    ) -> RepoResult<()> {
+        super::issuer_key_repo::DbIssuerKeyRepo::new(self.engine.clone())
+            .install_initial(issuer, key)
+            .await
+    }
+
     async fn keys(&self) -> RepoResult<Vec<Key>> {
         let results = self
             .engine

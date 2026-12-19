@@ -112,15 +112,27 @@ use crate::oauth2::pkce::verify_code_challenge;
 #[path = "refresh_tests.rs"]
 mod refresh_tests;
 
+#[cfg(feature = "std")]
+#[path = "provisioning.rs"]
+mod provisioning;
+
+/// OAuth and identity operations. Persistence adapters are supplied at construction.
+///
+/// ```compile_fail
+/// use idp_service::OAuth2Service;
+/// fn bypass_owner<A, C, AC, RT, U, G, K, P>(service: &OAuth2Service<A, C, AC, RT, U, G, K, P>) {
+///     let _ = &service.oauth_config;
+/// }
+/// ```
 pub struct OAuth2Service<A, C, AC, RT, U, G, K, P> {
-    pub application_repo: A,
-    pub client_repo: C,
-    pub authorization_code_repo: AC,
-    pub refresh_token_repo: RT,
-    pub user_repo: U,
-    pub oauth2_user_consent_repo: G,
-    pub key_service: Arc<KeyService<K, P>>,
-    pub oauth_config: OAuth2Config,
+    application_repo: A,
+    client_repo: C,
+    authorization_code_repo: AC,
+    refresh_token_repo: RT,
+    user_repo: U,
+    oauth2_user_consent_repo: G,
+    key_service: Arc<KeyService<K, P>>,
+    oauth_config: OAuth2Config,
 }
 
 impl<A, C, AC, RT, U, G, K, P> fmt::Debug for OAuth2Service<A, C, AC, RT, U, G, K, P> {

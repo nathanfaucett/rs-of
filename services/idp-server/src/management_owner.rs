@@ -51,7 +51,7 @@ pub async fn active_management_user(state: &RouterState, user_id: Id) -> Result<
 mod tests {
     use axum::{body::Body, http::Request};
     use device_service::hosted_control_plane::HostedControlPlane;
-    use idp_service::{oauth2::verify_access_jwt, repo::client_repo::ClientRepo};
+    use idp_service::oauth2::verify_access_jwt;
     use of_model::idp::contract::jwks::Jwks;
     use tower::ServiceExt;
 
@@ -100,8 +100,7 @@ mod tests {
         fixture
             .state
             .oauth2_service
-            .client_repo
-            .delete_client_by_client_id("01a22309-c40d-7249-b58f-a3d2c2ee94af")
+            .delete_client("01a22309-c40d-7249-b58f-a3d2c2ee94af")
             .await
             .expect("learn registration deletion");
         let (after, after_application) = control

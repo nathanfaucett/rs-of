@@ -46,7 +46,6 @@ mod tests {
         body::Body,
         http::{Request, StatusCode},
     };
-    use idp_service::repo::{client_repo::ClientRepo, user_repo::UserRepo};
     use of_model::idp::contract::{
         application_registration::ApplicationRegistration,
         client_credentials_grant_request::ClientCredentialsGrantRequest,
@@ -62,8 +61,7 @@ mod tests {
         fixture
             .state
             .oauth2_service
-            .client_repo
-            .create_client(ClientRegistration {
+            .register_infrastructure_client(ClientRegistration {
                 application: ApplicationRegistration {
                     name: Some("Management User lookup".into()),
                     uri: "https://management-user-lookup.test".into(),
@@ -171,8 +169,7 @@ mod tests {
             call(token.clone(), fixture.owner).await,
             StatusCode::NO_CONTENT
         );
-        idp.user_repo
-            .delete_user_by_id(fixture.owner)
+        idp.delete_user(fixture.owner)
             .await
             .expect("learn User deletion");
         assert_eq!(call(token, fixture.owner).await, StatusCode::NOT_FOUND);

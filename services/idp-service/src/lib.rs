@@ -108,19 +108,6 @@ pub use oauth2::OAuth2Service;
 pub use oauth2::Principal;
 pub use oauth2::UserPrincipal;
 pub use password_config::PasswordConfig;
-pub use repo::ApplicationRepo;
-pub use repo::ClientRepo;
-pub use repo::KeyRepo;
-pub use repo::KeyService;
-pub use repo::OAuth2AuthorizationCodeRepo;
-pub use repo::OAuth2RefreshTokenRepo;
-pub use repo::OAuth2UserConsentRepo;
-#[cfg(feature = "std")]
-pub use repo::PrivateKeyKeyringRepo;
-pub use repo::PrivateKeyRepo;
-pub use repo::RepoError;
-pub use repo::RepoResult;
-pub use repo::UserRepo;
 pub use security_sync::PUBLIC_IDENTITY_POLICY_TABLES;
 
 #[cfg(feature = "ofdb")]

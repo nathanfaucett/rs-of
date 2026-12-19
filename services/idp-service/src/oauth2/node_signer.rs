@@ -27,13 +27,9 @@ pub struct NodeSignerBinding {
 }
 
 impl<R: KeyRepo, P: PrivateKeyRepo> KeyService<R, P> {
-    fn node_namespace(&self, binding: &NodeSignerBinding) -> String {
-        format!(
-            "{}:node:{}:{}",
-            self.namespace(),
-            binding.member_id,
-            binding.key_id
-        )
+    #[must_use]
+    pub fn node_namespace(&self, member: Id, key: Id) -> String {
+        format!("{}:node:{member}:{key}", self.namespace())
     }
 
     /// # Errors
@@ -49,8 +45,8 @@ impl<R: KeyRepo, P: PrivateKeyRepo> KeyService<R, P> {
         }
         let private = self
             .private_key_repo()
-            .ensure_master_key(&self.node_namespace(binding))?;
-        Ok(private_jwk(binding, &private)?.into())
+            .ensure_master_key(&self.node_namespace(binding.member_id, binding.key_id))?;
+        public_jwk(binding, &private)
     }
 
     /// # Errors
@@ -76,7 +72,10 @@ impl<R: KeyRepo, P: PrivateKeyRepo> KeyService<R, P> {
         binding.key_id = public.kid.parse().map_err(RepoError::other)?;
         let private = self
             .private_key_repo()
-            .load(&self.node_namespace(&binding), &DerivationPath::default())?
+            .load(
+                &self.node_namespace(binding.member_id, binding.key_id),
+                &DerivationPath::default(),
+            )?
             .ok_or_else(|| {
                 RepoError::InvalidInput("local node private signer is missing".into())
             })?;
@@ -88,6 +87,12 @@ impl<R: KeyRepo, P: PrivateKeyRepo> KeyService<R, P> {
         }
         Ok(jwk)
     }
+}
+
+/// # Errors
+/// Returns an error if the signer cannot be converted to a public JWK.
+pub fn public_jwk(binding: &NodeSignerBinding, private: &DerivedKey) -> RepoResult<JwkPublic> {
+    private_jwk(binding, private).map(JwkPublic::from)
 }
 
 fn private_jwk(binding: &NodeSignerBinding, private: &DerivedKey) -> RepoResult<JwkPrivate> {

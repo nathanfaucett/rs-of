@@ -4,7 +4,6 @@ use axum::{
     http::{Request, StatusCode},
     response::Response,
 };
-use idp_service::repo::client_repo::ClientRepo;
 use of_model::id::Id;
 use of_model::idp::contract::permission_evaluation::MANAGEMENT_UI_APPLICATION_URI;
 use of_model::idp::contract::{
@@ -12,7 +11,7 @@ use of_model::idp::contract::{
     client_registration::ClientRegistration, client_type::ClientType, grant_type::GrantType,
     token_endpoint_auth_method::TokenEndpointAuthMethod,
 };
-use of_model::idp::model::client::Client;
+
 use tower::ServiceExt;
 
 use crate::owner_test_fixture::{OwnerFixture, owner_fixture, user_token};
@@ -90,48 +89,59 @@ async fn client_page(response: Response) -> Vec<ClientRegistration> {
     serde_json::from_value(value).expect("Client registrations")
 }
 
+struct TestClient {
+    client_id: String,
+    application_id: Id,
+}
+
 async fn register_infrastructure(
     fixture: &OwnerFixture,
     application_uri: &str,
     client_name: &str,
-) -> Client {
-    fixture
+) -> TestClient {
+    let (registration, application_id) = fixture
         .state
         .oauth2_service
-        .client_repo
-        .create_client(ClientRegistration {
-            application: ApplicationRegistration {
-                name: Some(client_name.into()),
-                uri: application_uri.into(),
-                description: None,
+        .provision_local_client(
+            ClientRegistration {
+                application: ApplicationRegistration {
+                    name: Some(client_name.into()),
+                    uri: application_uri.into(),
+                    description: None,
+                },
+                client_id: Some(Id::now_v7().to_string()),
+                client_secret: Some("infrastructure-secret".into()),
+                client_id_issued_at: None,
+                client_secret_expires_at: None,
+                client_name: client_name.into(),
+                client_uri: None,
+                logo_uri: None,
+                contacts: vec![],
+                terms_of_service_uri: None,
+                policy_uri: None,
+                client_type: ClientType::Confidential,
+                profile: ClientProfile::Web,
+                redirect_uris: vec![],
+                allowed_grant_types: vec![GrantType::ClientCredentials],
+                response_types: vec![],
+                allowed_scopes: vec!["idp.token.validate".into()],
+                allowed_audiences: vec!["idp-services".into()],
+                token_endpoint_auth_method: TokenEndpointAuthMethod::ClientSecretBasic,
+                software_statement: None,
+                software_id: None,
+                software_version: None,
             },
-            client_id: Some(Id::now_v7().to_string()),
-            client_secret: Some("infrastructure-secret".into()),
-            client_id_issued_at: None,
-            client_secret_expires_at: None,
-            client_name: client_name.into(),
-            client_uri: None,
-            logo_uri: None,
-            contacts: vec![],
-            terms_of_service_uri: None,
-            policy_uri: None,
-            client_type: ClientType::Confidential,
-            profile: ClientProfile::Web,
-            redirect_uris: vec![],
-            allowed_grant_types: vec![GrantType::ClientCredentials],
-            response_types: vec![],
-            allowed_scopes: vec!["idp.token.validate".into()],
-            allowed_audiences: vec!["idp-services".into()],
-            token_endpoint_auth_method: TokenEndpointAuthMethod::ClientSecretBasic,
-            software_statement: None,
-            software_id: None,
-            software_version: None,
-        })
+            |_, _| Ok(()),
+        )
         .await
-        .expect("infrastructure Client")
+        .expect("infrastructure Client");
+    TestClient {
+        client_id: registration.client_id.expect("Client ID"),
+        application_id,
+    }
 }
 
-async fn register_application_client(fixture: &OwnerFixture, application_uri: &str) -> Client {
+async fn register_application_client(fixture: &OwnerFixture, application_uri: &str) -> TestClient {
     let mut registration = fixture
         .state
         .oauth2_service
@@ -145,13 +155,16 @@ async fn register_application_client(fixture: &OwnerFixture, application_uri: &s
     };
     registration.client_id = Some(Id::now_v7().to_string());
     registration.client_secret = Some("application-secret".into());
-    fixture
+    let (registration, application_id) = fixture
         .state
         .oauth2_service
-        .client_repo
-        .create_client(registration)
+        .provision_local_client(registration, |_, _| Ok(()))
         .await
-        .expect("Application Client")
+        .expect("Application Client");
+    TestClient {
+        client_id: registration.client_id.expect("Client ID"),
+        application_id,
+    }
 }
 
 async fn cleanup(fixture: OwnerFixture, router: Router) {
@@ -305,8 +318,7 @@ fn application_only_policy_cannot_omit_infrastructure_clients_from_a_mixed_page(
         fixture
             .state
             .oauth2_service
-            .client_repo
-            .delete_client_by_client_id(&infrastructure.client_id)
+            .delete_client(&infrastructure.client_id)
             .await
             .expect("remove infrastructure Client");
         assert_eq!(
