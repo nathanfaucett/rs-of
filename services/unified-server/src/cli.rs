@@ -32,10 +32,7 @@ use tokio_util::sync::CancellationToken;
 #[cfg(feature = "test-fixtures")]
 use crate::{SeedConfig, UnifiedConfig, serve_seeded};
 #[cfg(all(unix, feature = "independent-contracts"))]
-use crate::{
-    first_run::{ProxyMode, serve as serve_first_run},
-    serve_config::ServeConfig,
-};
+use crate::{node_run::serve as serve_node, serve_config::ServeConfig};
 
 #[derive(Subcommand)]
 #[cfg_attr(
@@ -45,15 +42,26 @@ use crate::{
     )
 )]
 enum Command {
+    /// Serve the unified Node.
+    ///
+    /// With `PORTLESS_URL` set, use Portless settings. Otherwise use the
+    /// config file and environment overrides.
     #[cfg(all(unix, feature = "independent-contracts"))]
-    /// Serve the unified Node over HTTP using a config file and environment overrides.
     Serve {
-        /// Override the configured listen host.
+        /// Override the configured listen host (direct mode).
         #[arg(long, short = 'H')]
         host: Option<IpAddr>,
         /// Override the configured port and PORT.
         #[arg(long, short = 'p')]
         port: Option<u16>,
+        /// Data root (overrides the config file value; defaults to `.data` for
+        /// Portless and to the config file value otherwise).
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// UI origin (Portless mode only; defaults to the `management`
+        /// sibling of the Node origin).
+        #[arg(long)]
+        origin: Option<String>,
     },
     /// Start the explicit seeded development fixture.
     #[cfg(feature = "test-fixtures")]
@@ -69,14 +77,6 @@ enum Command {
             help = "JSON file with additional users: {\"users\":[{\"username\":\"test\",\"password\":\"secret\"}]}"
         )]
         seed: Option<PathBuf>,
-    },
-    #[cfg(all(unix, feature = "independent-contracts"))]
-    /// Set up this Node through local Portless HTTPS, without seed data.
-    Setup {
-        #[arg(long, default_value = ".data")]
-        data_dir: PathBuf,
-        #[arg(long)]
-        origin: Option<String>,
     },
     #[cfg(feature = "completions")]
     Completions { shell: clap_complete::Shell },
@@ -99,22 +99,68 @@ pub async fn run() -> io::Result<()> {
     let args = Args::parse();
     match args.command.unwrap_or_else(default_command) {
         #[cfg(all(unix, feature = "independent-contracts"))]
-        Command::Serve { host, port } => {
-            let config = ServeConfig::load(Path::new(&args.config))?;
+        Command::Serve {
+            host,
+            port,
+            data_dir,
+            origin,
+        } => {
+            if let Ok(portless_origin) = env::var("PORTLESS_URL") {
+                if env::var("PUBLIC_BASE_URL").is_ok_and(|url| url != portless_origin) {
+                    return Err(io::Error::other("PUBLIC_BASE_URL must match PORTLESS_URL"));
+                }
+                if let Some(host) = &host
+                    && !host.is_loopback()
+                {
+                    return Err(io::Error::other(
+                        "Portless serve binds a loopback address; serve direct mode for a public interface",
+                    ));
+                }
+                let port = match port {
+                    Some(port) => port,
+                    None => env::var("PORT")
+                        .ok()
+                        .and_then(|value| value.parse::<u16>().ok())
+                        .filter(|port| *port != 0)
+                        .ok_or_else(|| {
+                            io::Error::other("Portless serve requires a nonzero PORT")
+                        })?,
+                };
+                let origin =
+                    origin.map_or_else(|| portless_app(&portless_origin, "management"), Ok)?;
+                let data_dir = data_dir.unwrap_or_else(|| PathBuf::from(".data"));
+                return with_shutdown("warn", |shutdown| {
+                    serve_node(
+                        data_dir,
+                        origin,
+                        portless_origin,
+                        host.unwrap_or_else(|| Ipv4Addr::LOCALHOST.into()),
+                        port,
+                        shutdown,
+                    )
+                })
+                .await;
+            }
+            if origin.is_some() {
+                return Err(io::Error::other("--origin requires PORTLESS_URL"));
+            }
+            let mut config = ServeConfig::load(Path::new(&args.config))?;
+            if let Some(data_dir) = data_dir {
+                config.data_dir = data_dir;
+            }
             let host = host.unwrap_or(config.server.host);
             let port = port.unwrap_or(config.server.port);
             let public_base_url = config.public_base_url;
             let ui_public_uri = config.ui_public_uri;
             let data_dir = config.data_dir;
-            let log_level = config.log_level.clone();
+            let log_level = config.log_level;
             with_shutdown(&log_level, |shutdown| {
-                serve_first_run(
+                serve_node(
                     data_dir,
                     ui_public_uri,
                     public_base_url,
                     host,
                     port,
-                    ProxyMode::Direct,
                     shutdown,
                 )
             })
@@ -127,32 +173,6 @@ pub async fn run() -> io::Result<()> {
             origin,
             seed,
         } => run_seeded(data_dir, port, origin, seed).await,
-        #[cfg(all(unix, feature = "independent-contracts"))]
-        Command::Setup { data_dir, origin } => {
-            let public_origin = env::var("PORTLESS_URL")
-                .map_err(|_error| io::Error::other("setup requires the Portless HTTPS URL"))?;
-            let port = env::var("PORT")
-                .ok()
-                .and_then(|port| port.parse::<u16>().ok())
-                .filter(|port| *port != 0)
-                .ok_or_else(|| io::Error::other("setup requires a nonzero Portless PORT"))?;
-            if env::var("PUBLIC_BASE_URL").is_ok_and(|url| url != public_origin) {
-                return Err(io::Error::other("setup public URL must match PORTLESS_URL"));
-            }
-            let origin = origin.map_or_else(|| portless_app(&public_origin, "management"), Ok)?;
-            with_shutdown("warn", |shutdown| {
-                serve_first_run(
-                    data_dir,
-                    origin,
-                    public_origin,
-                    Ipv4Addr::LOCALHOST.into(),
-                    port,
-                    ProxyMode::Portless,
-                    shutdown,
-                )
-            })
-            .await
-        }
         #[cfg(feature = "completions")]
         Command::Completions { shell } => {
             use clap::CommandFactory;
@@ -212,6 +232,8 @@ const fn default_command() -> Command {
     Command::Serve {
         host: None,
         port: None,
+        data_dir: None,
+        origin: None,
     }
 }
 

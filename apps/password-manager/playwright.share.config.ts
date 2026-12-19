@@ -31,7 +31,7 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `node --input-type=module -e 'import { rm } from "node:fs/promises"; await rm(${JSON.stringify(shareDataRoot)}, { recursive: true, force: true });' && exec ${repositoryRoot}/node_modules/.bin/portless run --name unified --app-port ${nodePort} ${unifiedServer} setup --data-dir ${shareDataRoot}`,
+      command: `node --input-type=module -e 'import { rm } from "node:fs/promises"; await rm(${JSON.stringify(shareDataRoot)}, { recursive: true, force: true });' && exec ${repositoryRoot}/node_modules/.bin/portless run --name unified --app-port ${nodePort} ${unifiedServer} serve --data-dir ${shareDataRoot}`,
       cwd: repositoryRoot,
       url: `http://127.0.0.1:${nodePort}/setup/node`,
       timeout: 300_000,

@@ -8,13 +8,13 @@ fn setup_rejects_unknown_local_data_without_touching_it() {
     let retained = root.path().join("previous-local-data");
     fs::write(&retained, b"retained local data").expect("retained fixture");
     let output = Command::new(env!("CARGO_BIN_EXE_unified-server"))
-        .args(["setup", "--data-dir"])
+        .args(["serve", "--data-dir"])
         .arg(root.path())
         .env_remove("PUBLIC_BASE_URL")
         .env("PORTLESS_URL", "https://unified.localhost:1355")
         .env("PORT", "12345")
         .output()
-        .expect("run setup command");
+        .expect("run serve command");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("choose a fresh setup data root"));
     assert_eq!(
@@ -32,13 +32,13 @@ fn setup_rejects_a_split_database_root_without_touching_it() {
     let database = root.path().join("idp/idp.redb");
     fs::write(&database, b"retained IdP data").expect("old IdP data");
     let output = Command::new(env!("CARGO_BIN_EXE_unified-server"))
-        .args(["setup", "--data-dir"])
+        .args(["serve", "--data-dir"])
         .arg(root.path())
         .env_remove("PUBLIC_BASE_URL")
         .env("PORTLESS_URL", "https://unified.localhost:1355")
         .env("PORT", "12345")
         .output()
-        .expect("run setup command");
+        .expect("run serve command");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("choose a fresh setup data root"));
     assert_eq!(
@@ -52,13 +52,13 @@ fn setup_rejects_a_split_database_root_without_touching_it() {
 fn setup_rejects_plaintext_public_origin_before_writing_state() {
     let root = tempfile::tempdir().expect("private data directory");
     let output = Command::new(env!("CARGO_BIN_EXE_unified-server"))
-        .args(["setup", "--data-dir"])
+        .args(["serve", "--data-dir"])
         .arg(root.path())
         .env_remove("PUBLIC_BASE_URL")
         .env("PORTLESS_URL", "http://unified.localhost:1355")
         .env("PORT", "12345")
         .output()
-        .expect("run setup command");
+        .expect("run serve command");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("HTTPS"));
     assert_eq!(fs::read_dir(root.path()).expect("root entries").count(), 0);
@@ -73,12 +73,12 @@ fn setup_defaults_to_the_previous_local_root_and_rejects_seeded_state() {
     fs::write(data.join("seeded-state"), b"seeded fixture").expect("seeded state");
     let output = Command::new(env!("CARGO_BIN_EXE_unified-server"))
         .current_dir(cwd.path())
-        .arg("setup")
+        .arg("serve")
         .env_remove("PUBLIC_BASE_URL")
         .env("PORTLESS_URL", "https://unified.localhost:1355")
         .env("PORT", "12345")
         .output()
-        .expect("run setup command");
+        .expect("run serve command");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("choose a fresh setup data root"));
     assert_eq!(

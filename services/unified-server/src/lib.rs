@@ -3,11 +3,11 @@
 #[cfg(feature = "cli")]
 pub mod cli;
 #[cfg(all(unix, feature = "cli", feature = "independent-contracts"))]
-mod first_run;
-#[cfg(all(unix, feature = "cli", feature = "independent-contracts"))]
 mod node_create;
 #[cfg(all(unix, feature = "cli", feature = "independent-contracts"))]
 mod node_idp;
+#[cfg(all(unix, feature = "cli", feature = "independent-contracts"))]
+mod node_run;
 #[cfg(all(unix, feature = "cli", feature = "independent-contracts"))]
 mod node_runtime;
 #[cfg(all(unix, feature = "cli", feature = "independent-contracts"))]
