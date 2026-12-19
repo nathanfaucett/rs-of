@@ -4,7 +4,7 @@ use device_service::ofdb::schema::up as declare_device_schema;
 use idp_service::{IdpHistory, ofdb::up as declare_idp_schema};
 use iroh::{SecretKey, endpoint::presets::Minimal};
 use iroh_chain::{EndpointIdStore, Server};
-use management_service::ofdb::up as declare_management_schema;
+use management_service::{ManagementHistory, ofdb::up as declare_management_schema};
 use ofdb_sql::{Database, SqlTranslator};
 use tokio_util::sync::CancellationToken;
 
@@ -31,7 +31,7 @@ async fn owner_rejects_unreviewed_public_schema() {
         server.clone(),
         IdpHistory::new(Arc::clone(&idp)),
         Arc::clone(&devices),
-        idp,
+        ManagementHistory::new(idp),
         "https://installation.example".into(),
         CancellationToken::new(),
     );
@@ -70,7 +70,7 @@ async fn idp_schema_review_does_not_depend_on_other_histories() {
         server.clone(),
         IdpHistory::new(Arc::clone(&idp)),
         Arc::clone(&devices),
-        devices,
+        ManagementHistory::new(devices),
         "https://installation.example".into(),
         CancellationToken::new(),
     );

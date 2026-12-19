@@ -9,25 +9,11 @@ use std::io;
 use history::HistoryRevision;
 use history::{SessionConfig, SyncError, SyncResult, SyncRole, SyncTransport};
 
-use super::{Database, DatabaseBackend};
+use super::{DatabaseBackend, HistorySession};
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "history_session.rs"]
 mod native;
-
-/// Checked SQL history workflows over caller-owned transports.
-#[derive(Debug)]
-pub struct HistorySession<'a> {
-    database: &'a Database,
-}
-
-impl Database {
-    /// Accesses history exchange and delivery without configuring staging.
-    #[must_use]
-    pub const fn history_session(&self) -> HistorySession<'_> {
-        HistorySession { database: self }
-    }
-}
 
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]

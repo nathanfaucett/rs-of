@@ -10,6 +10,7 @@ use idp_service::IdpHistory;
 use idp_service::{ofdb::DbUserRepo, password_config::PasswordConfig, repo::user_repo::UserRepo};
 use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets, protocol::Router};
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
+use management_service::ManagementHistory;
 use of_model::id::Id;
 
 use ofdb_sql::Value;
@@ -136,7 +137,7 @@ async fn exchange_history() {
         server_a.clone(),
         IdpHistory::new(idp_a.clone()),
         management_a.clone(),
-        idp_a.clone(),
+        ManagementHistory::new(idp_a.clone()),
         INSTALLATION.into(),
         cancellation.clone(),
     );
@@ -144,7 +145,7 @@ async fn exchange_history() {
         server_b.clone(),
         IdpHistory::new(idp_b.clone()),
         management_b.clone(),
-        idp_b.clone(),
+        ManagementHistory::new(idp_b.clone()),
         INSTALLATION.into(),
         cancellation.clone(),
     );

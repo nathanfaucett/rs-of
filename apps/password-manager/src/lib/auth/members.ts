@@ -4,7 +4,7 @@ import type {
   ResourceGrantState,
   ResourceKind,
   ResourceMemberRole,
-  StorageAccess,
+  ScopedStorage,
 } from "@ofsdk/sdk";
 
 const SQL_GRANTS: ResourceKind = "sql";
@@ -37,7 +37,7 @@ export function toMemberView(grant: MemberGrant): MemberView {
 
 /** The Storage Resource that carries this vault's grants, by the local database that owns it. */
 export async function memberResourceId(
-  storage: StorageAccess,
+  storage: ScopedStorage,
   databaseName: string
 ): Promise<string> {
   const resource = await storage.findSqlDatabaseByCreationKey(databaseName);
@@ -50,7 +50,7 @@ export async function memberResourceId(
 }
 
 export async function listMemberGrants(
-  storage: StorageAccess,
+  storage: ScopedStorage,
   resourceId: string
 ): Promise<MemberGrant[]> {
   const grants: ResourceGrantResponse[] = await storage.listOwnedResourceGrants(
@@ -66,7 +66,7 @@ export async function listMemberGrants(
 }
 
 export async function createMemberGrant(
-  storage: StorageAccess,
+  storage: ScopedStorage,
   resourceId: string,
   request: PutResourceGrantRequest
 ): Promise<void> {
@@ -74,7 +74,7 @@ export async function createMemberGrant(
 }
 
 export async function revokeMemberGrant(
-  storage: StorageAccess,
+  storage: ScopedStorage,
   resourceId: string,
   memberSubject: string
 ): Promise<void> {
@@ -91,7 +91,7 @@ export function membersToWrap(grants: readonly MemberGrant[]): MemberGrant[] {
  * One member's failure does not strand the others.
  */
 export async function wrapMemberKeys(
-  storage: StorageAccess,
+  storage: ScopedStorage,
   resourceId: string,
   vaultId: string,
   grants: readonly MemberGrant[],

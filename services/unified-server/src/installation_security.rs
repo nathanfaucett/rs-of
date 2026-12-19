@@ -9,6 +9,7 @@ use device_service::{
 use idp_service::IdpHistory;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh_chain::Server;
+use management_service::ManagementHistory;
 use of_model::id::Id;
 use of_model::idp::contract::permission_evaluation::{IdentityAction, IdentityResource};
 use ofdb_sql::{Database, SessionConfig, SyncError, SyncResult, SyncRole, SyncTransport};
@@ -60,8 +61,8 @@ enum Response {
 pub struct SecurityProtocol {
     server: Server,
     idp: IdpHistory,
-    management: Arc<Database>,
-    policy: Arc<Database>,
+    devices: Arc<Database>,
+    management: ManagementHistory,
     device_repo: DbDeviceRepo,
     installation: String,
     cancellation: CancellationToken,
@@ -82,17 +83,17 @@ impl SecurityProtocol {
     pub fn new(
         server: Server,
         idp: IdpHistory,
-        management: Arc<Database>,
-        policy: Arc<Database>,
+        devices: Arc<Database>,
+        management: ManagementHistory,
         installation: String,
         cancellation: CancellationToken,
     ) -> Self {
-        let device_repo = DbDeviceRepo::new(management.client());
+        let device_repo = DbDeviceRepo::new(devices.client());
         Self {
             server,
             idp,
+            devices,
             management,
-            policy,
             device_repo,
             installation,
             cancellation,
@@ -101,13 +102,6 @@ impl SecurityProtocol {
 
     const fn device_sync(&self) -> SecuritySync<'_> {
         SecuritySync::new(&self.device_repo)
-    }
-
-    fn device_histories(&self) -> [(&Database, SecurityHistory); 2] {
-        [
-            (&self.policy, SecurityHistory::IdentityPolicy),
-            (&self.management, SecurityHistory::Devices),
-        ]
     }
 
     /// # Errors
@@ -215,12 +209,11 @@ impl SecurityProtocol {
         if context == SecurityContext::Idp {
             return self.idp.validate_schema().await;
         }
-        for (database, history) in self.device_histories() {
-            history
-                .validate_schema(&database.client(), &history.tables())
-                .await?;
-        }
-        Ok(())
+        self.management.validate_schema().await?;
+        let history = SecurityHistory::Devices;
+        history
+            .validate_schema(&self.devices.client(), &history.tables())
+            .await
     }
 
     fn validate_handshake(&self, remote: &Handshake, context: SecurityContext) -> io::Result<()> {
@@ -274,7 +267,6 @@ impl SecurityProtocol {
                 bindings.push(self.device_sync().peer_binding(&endpoint, member).await?);
             }
         }
-        let mut total = SyncResult::default();
         let mut authorized = AuthorizedSecurityTransport {
             transport: &mut transport,
             protocol: self,
@@ -294,27 +286,32 @@ impl SecurityProtocol {
                 .await
                 .map_err(exchange_error);
         }
-        for (database, history) in self.device_histories() {
-            let result = database
-                .exchange_history(
-                    &mut authorized,
-                    &SessionConfig::default(),
-                    role,
-                    &history.tables(),
-                    |table, column, value| {
-                        history.validate_value(table, column, value, &self.installation)
-                    },
-                    |view| {
-                        history
-                            .validate_candidate(view, &bindings)
-                            .map_err(|e| e.to_string())
-                    },
-                    check,
-                )
-                .await
-                .map_err(exchange_error)?;
-            accumulate(&mut total, &result);
-        }
+        let mut total = self
+            .management
+            .exchange(&mut authorized, role, check)
+            .await
+            .map_err(exchange_error)?;
+        let history = SecurityHistory::Devices;
+        let result = self
+            .devices
+            .exchange_history(
+                &mut authorized,
+                &SessionConfig::default(),
+                role,
+                &history.tables(),
+                |table, column, value| {
+                    history.validate_value(table, column, value, &self.installation)
+                },
+                |view| {
+                    history
+                        .validate_candidate(view, &bindings)
+                        .map_err(|e| e.to_string())
+                },
+                check,
+            )
+            .await
+            .map_err(exchange_error)?;
+        accumulate(&mut total, &result);
         Ok(total)
     }
 

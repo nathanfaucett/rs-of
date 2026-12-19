@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-**Work status:** open
+**Work status:** resolved
 
 **Scope:** Move Management policy projection ownership out of IdP, add the Management adapter to the neutral composition module, migrate identity-policy history, and remove the old projection definitions and path.
 

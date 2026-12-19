@@ -30,6 +30,11 @@ This is not the remote file operation socket and does not require Device Selecti
 
 ### WebSocket SQL synchronization
 
+Storage maps SQL WebSocket intents to the SQL history session. Storage retains
+Resource authorization and checks it before acknowledging attachment, during
+exchange, and at the guarded write. SQL owns staging and receipts; Storage sends
+the existing acknowledgment only after SQL reports success.
+
 The `sync` feature mounts a binary WebSocket route for Storage SQL synchronization. Its v1 framing carries a Hello/Attach handshake and opaque SQL v7 messages with Postcard encoding and CRC32 integrity checks.
 
 WebSocket SQL synchronization requires a User bearer access token with audience and resource `storage:sync`. Ordinary Bidirectional attach and FirstUpload require one Storage authorization detail with both `read` and `write`. Ordinary Pull and RevisionedPull require `read` only. ComparePublish, CheckPublication, and ResolvePublication also require both actions. Storage resolves the SQL Resource in the token’s Application and opens the owner’s Replica. The owner and read-write members can use Bidirectional if the token permits both actions. Read-only members can use Pull only; Push and Bidirectional requests from them return `Unauthorized`. A non-member receives the same abort as for an unknown Resource. Storage rechecks the token and Resource access during the exchange, so a learned grant revocation or Resource tombstone stops later work at the next check. It does not run KV or filesystem synchronization over this endpoint.

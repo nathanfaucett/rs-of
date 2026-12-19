@@ -87,7 +87,8 @@ impl SqlDatabase {
         can_apply: js_sys::Function,
     ) -> Result<crate::sql_history::SqlHistoryResult, crate::sql_history::JsSqlHistoryError> {
         self.database
-            .history_session().exchange(
+            .history_session()
+            .exchange(
                 transport,
                 &ofdb_sql::history::SessionConfig::default(),
                 role.into(),
@@ -104,32 +105,9 @@ impl SqlDatabase {
         other: &SqlDatabase,
         policy: String,
     ) -> Result<SqlDatabase, JsValue> {
-        type Policy = Vec<(String, String, Vec<String>, Vec<String>, Vec<String>)>;
-        let policy: Policy = serde_json::from_str(&policy)
-            .map_err(|_error| js_error("validation", "Invalid history record policy"))?;
-        let columns = policy
-            .iter()
-            .map(|(_, _, stable, envelope, resolve_by)| {
-                (
-                    stable.iter().map(String::as_str).collect::<Vec<_>>(),
-                    envelope.iter().map(String::as_str).collect::<Vec<_>>(),
-                    resolve_by.iter().map(String::as_str).collect::<Vec<_>>(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let records = policy
-            .iter()
-            .zip(&columns)
-            .map(|((table, identity, ..), (stable, envelope, resolve_by))| {
-                ofdb_sql::HistoryRecord {
-                    table,
-                    identity,
-                    stable,
-                    envelope,
-                    resolve_by,
-                }
-            })
-            .collect::<Vec<_>>();
+        let policy = HistoryPolicy::parse(&policy)?;
+        let columns = policy.columns();
+        let records = policy.records(&columns);
         let staged = self
             .database
             .stage_history(&other.database, &records)
@@ -158,64 +136,22 @@ impl SqlDatabase {
             .to_vec())
     }
 
-    /// Inspects the decimal IndexedDB commit revision in a synchronous callback.
-    #[cfg(feature = "sync")]
-    pub async fn inspect_commit_revision(
-        &self,
-        inspect: js_sys::Function,
-    ) -> Result<JsValue, JsValue> {
-        self.database
-            .inspect_commit_revision(move |revision| {
-                inspect.call1(
-                    &JsValue::UNDEFINED,
-                    &JsValue::from_str(&revision.to_string()),
-                )
-            })
-            .await
-            .map_err(facade_error)?
-    }
-
-    /// Changes local history and saves the first replica tag together, after remote receipt confirmation.
-    #[cfg(feature = "sync")]
-    pub async fn publish_local_history(
-        &self,
-        staged: &Self,
-        expected: Vec<u8>,
-        candidate: Vec<u8>,
-        tag: Option<Vec<u8>>,
-        can_apply: js_sys::Function,
-    ) -> Result<(), JsValue> {
-        let invalid_revision = |_| js_error("validation", "Expected a 32-byte history revision");
-        self.database
-            .publish_local_history(
-                &staged.database,
-                expected.try_into().map_err(invalid_revision)?,
-                candidate.try_into().map_err(invalid_revision)?,
-                tag,
-                || check_history_apply(&can_apply),
-            )
-            .await
-            .map_err(crate::sql_history::history_error)
-    }
-
     /// Preflight only. The restore transaction checks the catalog again.
     #[cfg(feature = "sync")]
     pub async fn initial_restore_is_eligible(&self) -> Result<bool, JsValue> {
-        Ok(self
-            .database
+        self.database
             .initial_restore_is_eligible()
             .await
-            .map_err(facade_error)?)
+            .map_err(facade_error)
     }
 
     /// Reads the local-only tag saved with this restore.
     #[cfg(feature = "sync")]
     pub async fn initial_restore_tag(&self) -> Result<Option<Vec<u8>>, JsValue> {
-        Ok(self
-            .database
+        self.database
             .initial_restore_tag()
             .await
-            .map_err(facade_error)?)
+            .map_err(facade_error)
     }
 
     /// Replaces the local-only replica tag if the previous bytes match.
@@ -226,11 +162,10 @@ impl SqlDatabase {
         tag: Vec<u8>,
         can_apply: js_sys::Function,
     ) -> Result<bool, JsValue> {
-        Ok(self
-            .database
+        self.database
             .replace_initial_restore_tag_checked(expected, tag, || check_history_apply(&can_apply))
             .await
-            .map_err(facade_error)?)
+            .map_err(facade_error)
     }
 
     /// Receives SQL history without sending local history, then publishes if still pristine.
@@ -243,7 +178,8 @@ impl SqlDatabase {
         can_apply: js_sys::Function,
     ) -> Result<(), crate::sql_history::JsSqlHistoryError> {
         self.database
-            .restore_resource_history_memory(
+            .history_session()
+            .restore(
                 transport,
                 &ofdb_sql::history::SessionConfig::default(),
                 tag,
@@ -254,6 +190,54 @@ impl SqlDatabase {
             )
             .await
             .map_err(crate::sql_history::JsSqlHistoryError::from)
+    }
+}
+
+#[cfg(feature = "sync")]
+type PolicyEntry = (String, String, Vec<String>, Vec<String>, Vec<String>);
+#[cfg(feature = "sync")]
+type PolicyColumns<'a> = (Vec<&'a str>, Vec<&'a str>, Vec<&'a str>);
+
+#[cfg(feature = "sync")]
+pub struct HistoryPolicy(Vec<PolicyEntry>);
+
+#[cfg(feature = "sync")]
+impl HistoryPolicy {
+    pub fn parse(policy: &str) -> Result<Self, JsValue> {
+        serde_json::from_str(policy)
+            .map(Self)
+            .map_err(|_error| js_error("validation", "Invalid history record policy"))
+    }
+
+    pub fn columns(&self) -> Vec<PolicyColumns<'_>> {
+        self.0
+            .iter()
+            .map(|(_, _, stable, envelope, resolve_by)| {
+                fn names(columns: &[String]) -> Vec<&str> {
+                    columns.iter().map(String::as_str).collect()
+                }
+                (names(stable), names(envelope), names(resolve_by))
+            })
+            .collect()
+    }
+
+    pub fn records<'a>(
+        &'a self,
+        columns: &'a [PolicyColumns<'a>],
+    ) -> Vec<ofdb_sql::HistoryRecord<'a>> {
+        self.0
+            .iter()
+            .zip(columns)
+            .map(|((table, identity, ..), (stable, envelope, resolve_by))| {
+                ofdb_sql::HistoryRecord {
+                    table,
+                    identity,
+                    stable,
+                    envelope,
+                    resolve_by,
+                }
+            })
+            .collect()
     }
 }
 

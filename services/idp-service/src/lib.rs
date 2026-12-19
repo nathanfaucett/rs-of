@@ -108,7 +108,7 @@ pub use oauth2::OAuth2Service;
 pub use oauth2::Principal;
 pub use oauth2::UserPrincipal;
 pub use password_config::PasswordConfig;
-pub use security_sync::PUBLIC_IDENTITY_POLICY_TABLES;
+
 
 #[cfg(feature = "ofdb")]
 mod idp_history;

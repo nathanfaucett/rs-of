@@ -1077,6 +1077,33 @@ it.each([401, 403, "offline"])(
     await expect(access.listFileSystems()).resolves.toEqual([{ id: "fs-one", name: "Vault" }]);
   }
 );
+it("uses the scoped KV catalog and rejects a response completed after caller cancellation", async () => {
+  const catalog = [{ id: "kv-one", name: "Settings" }];
+  const fetchKv = vi.fn(async () => Response.json(catalog));
+  const sdk = new ApplicationSdk({
+    ...options(),
+    fetch: (url, init) => (String(url).endsWith("/storage/kv") ? fetchKv() : service(url, init)),
+  });
+  await sdk.handleSigninCallback(await callback(sdk));
+  const storage = sdk.storage();
+  expect(storage).not.toHaveProperty("getStorageToken");
+  expect(storage).not.toHaveProperty("openFileSystemSync");
+  await expect(storage.listKvStores()).resolves.toEqual(catalog);
+  let release!: (response: Response) => void;
+  fetchKv.mockReturnValueOnce(
+    new Promise<Response>((resolve) => {
+      release = resolve;
+    })
+  );
+  const controller = new AbortController();
+  const pending = storage.listKvStores(controller.signal);
+  const rejected = expect(pending).rejects.toThrow("Catalog cancelled");
+  await vi.waitFor(() => expect(fetchKv).toHaveBeenCalledTimes(2));
+  controller.abort(new Error("Catalog cancelled"));
+  release(Response.json(catalog));
+  await rejected;
+});
+
 it("caller cancellation closes a failed open, and closing an adopted handle rejects new requests without transport work", async () => {
   sockets();
   BrowserSocket.connecting = true;

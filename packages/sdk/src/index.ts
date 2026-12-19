@@ -7,22 +7,14 @@ import {
   type SigninOptions,
 } from "@ofsdk/oidc-client";
 import type { Database, HistoryRecord } from "@ofsdk/sql";
-import {
-  type EnsureDatabaseRequest,
-  type PutResourceGrantRequest,
-  type ResourceKind,
-  type SqlRequest,
-  type StorageAction,
-  StorageClient,
-  type StorageConnection,
-} from "@ofsdk/storage-client";
+import { ScopedStorage, StorageClient } from "@ofsdk/storage-client";
 import { type SqlNamedSyncStatus, storageSqlPeer, watchSqlSync } from "./sql-sync.js";
-import { ContextSocket } from "./storage.js";
 import { type AttachFileSystemOptions, watchStorageFileSystem } from "./storage-fs-sync.js";
 
 export type {
   PutResourceGrantRequest,
   ResourceGrantResponse,
+  ScopedStorage,
 } from "@ofsdk/storage-client";
 export {
   ResourceGrantState,
@@ -74,30 +66,6 @@ export type AttachSqlDatabaseOptions = {
   records?: readonly HistoryRecord[];
   validate?: (stage: Database) => Promise<unknown>;
 };
-
-export type StorageAccess = Readonly<
-  Pick<
-    StorageClient,
-    | "listFileSystems"
-    | "createFileSystem"
-    | "ensureDatabase"
-    | "createDatabase"
-    | "listDatabases"
-    | "getDatabase"
-    | "deleteDatabase"
-    | "executeSql"
-    | "findSqlDatabaseByCreationKey"
-    | "putResourceGrant"
-    | "listResourceGrants"
-    | "listOwnedResourceGrants"
-    | "submitResourceGrantPublicKey"
-    | "wrapResourceGrant"
-    | "claimResourceGrant"
-    | "revokeResourceGrant"
-  > & {
-    openSocket(filesystemId: string, signal?: AbortSignal): Promise<StorageConnection>;
-  }
->;
 
 export type SdkOptions = {
   idpBaseUrl: string;
@@ -482,112 +450,24 @@ export class ApplicationSdk {
     };
   }
 
-  storage(): StorageAccess {
+  storage(): ScopedStorage {
     this.#active();
     if (this.#session.status !== "authenticated" || !this.#session.identity)
       throw new Error("Sign in before using Storage");
     const epoch = this.#epoch;
-    const active = () => this.#active(epoch);
-    const contextSignal = this.#controller.signal;
-    const combined = (signal?: AbortSignal) =>
-      signal ? AbortSignal.any([contextSignal, signal]) : contextSignal;
-    const client = new StorageClient({
-      idpBaseUrl: this.#options.idpBaseUrl,
-      storageBaseUrl: this.#options.storageBaseUrl,
-      clientId: this.#session.identity.clientId,
-      bearerToken: this.#tokenProvider(),
-      fetch: (input, init) => {
-        active();
-        return (this.#fetch ?? fetch)(input, init);
+    const signal = this.#controller.signal;
+    const storage = new ScopedStorage(
+      {
+        idpBaseUrl: this.#options.idpBaseUrl,
+        storageBaseUrl: this.#options.storageBaseUrl,
+        clientId: this.#session.identity.clientId,
+        bearerToken: (attempt) => this.#identity(epoch, attempt ?? signal),
+        fetch: this.#fetch,
       },
-    });
-    async function result<T>(pending: () => Promise<T>): Promise<T> {
-      active();
-      try {
-        const value = await pending();
-        active();
-        return value;
-      } catch (error) {
-        active();
-        throw error;
-      }
-    }
-    return Object.freeze({
-      ensureDatabase: (request: EnsureDatabaseRequest, signal?: AbortSignal) =>
-        result(() => client.ensureDatabase(request, combined(signal))),
-      createDatabase: (name?: string, signal?: AbortSignal) =>
-        result(() => client.createDatabase(name, combined(signal))),
-      listDatabases: (signal?: AbortSignal) => result(() => client.listDatabases(combined(signal))),
-      getDatabase: (id: string, signal?: AbortSignal) =>
-        result(() => client.getDatabase(id, combined(signal))),
-      deleteDatabase: (id: string, signal?: AbortSignal) =>
-        result(() => client.deleteDatabase(id, combined(signal))),
-      executeSql: (
-        id: string,
-        request: SqlRequest,
-        actions: StorageAction[],
-        signal?: AbortSignal
-      ) => result(() => client.executeSql(id, request, actions, combined(signal))),
-      listFileSystems: (signal?: AbortSignal) =>
-        result(() => client.listFileSystems(combined(signal))),
-      createFileSystem: (name?: string, signal?: AbortSignal) =>
-        result(() => client.createFileSystem(name, combined(signal))),
-      findSqlDatabaseByCreationKey: (creationKey: string, signal?: AbortSignal) =>
-        result(() => client.findSqlDatabaseByCreationKey(creationKey, combined(signal))),
-      putResourceGrant: (
-        kind: ResourceKind,
-        resourceId: string,
-        request: PutResourceGrantRequest,
-        signal?: AbortSignal
-      ) => result(() => client.putResourceGrant(kind, resourceId, request, combined(signal))),
-      listResourceGrants: (kind: ResourceKind, signal?: AbortSignal) =>
-        result(() => client.listResourceGrants(kind, combined(signal))),
-      listOwnedResourceGrants: (kind: ResourceKind, resourceId: string, signal?: AbortSignal) =>
-        result(() => client.listOwnedResourceGrants(kind, resourceId, combined(signal))),
-      submitResourceGrantPublicKey: (
-        kind: ResourceKind,
-        resourceId: string,
-        publicKey: string,
-        signal?: AbortSignal
-      ) =>
-        result(() =>
-          client.submitResourceGrantPublicKey(kind, resourceId, publicKey, combined(signal))
-        ),
-      wrapResourceGrant: (
-        kind: ResourceKind,
-        resourceId: string,
-        memberSubject: string,
-        wrappedKey: string,
-        signal?: AbortSignal
-      ) =>
-        result(() =>
-          client.wrapResourceGrant(kind, resourceId, memberSubject, wrappedKey, combined(signal))
-        ),
-      claimResourceGrant: (kind: ResourceKind, resourceId: string, signal?: AbortSignal) =>
-        result(() => client.claimResourceGrant(kind, resourceId, combined(signal))),
-      revokeResourceGrant: (
-        kind: ResourceKind,
-        resourceId: string,
-        memberSubject: string,
-        signal?: AbortSignal
-      ) =>
-        result(() => client.revokeResourceGrant(kind, resourceId, memberSubject, combined(signal))),
-      openSocket: async (id: string, signal?: AbortSignal) => {
-        active();
-        const opened = await client.openSocket(id, combined(signal)).catch((error) => {
-          active();
-          throw error;
-        });
-        try {
-          active();
-          signal?.throwIfAborted();
-          return new ContextSocket(opened, active);
-        } catch (error) {
-          opened.close();
-          throw error;
-        }
-      },
-    });
+      { signal, requireActive: () => this.#active(epoch) }
+    );
+    Object.freeze(storage);
+    return storage;
   }
   #tokenProvider(): (signal?: AbortSignal) => Promise<string> {
     this.#active();
