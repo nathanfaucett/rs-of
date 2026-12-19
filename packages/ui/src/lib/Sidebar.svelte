@@ -68,8 +68,6 @@
     const shellRow = $derived(
         breakpoint === "lg" ? "lg:flex-row" : "md:flex-row",
     );
-    const tooltip =
-        "pointer-events-none absolute left-full top-1/2 z-20 ml-2 hidden -translate-y-1/2 whitespace-nowrap rounded-md border border-border bg-popover px-2 py-1 text-xs font-normal text-popover-foreground shadow-md group-hover:block group-focus-visible:block";
 
     // The rail state restores before the first paint, so it never flashes open.
     untrack(() => {
@@ -104,7 +102,7 @@
 >
     <aside
         class={cn(
-            "hidden shrink-0 flex-col overflow-hidden border-r border-border bg-card transition-[width]",
+            "hidden shrink-0 flex-col border-r border-border bg-card transition-[width]",
             breakpoint === "lg" ? "lg:flex" : "md:flex",
             rails,
         )}
@@ -130,7 +128,7 @@
         </div>
 
         <div
-            class="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-3 pb-3"
+            class="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overflow-x-hidden px-3 pb-3"
         >
             <nav
                 class={cn("flex flex-col gap-1", collapsed && "items-center")}
@@ -142,9 +140,10 @@
                         href={item.href}
                         aria-current={active ? "page" : undefined}
                         aria-label={collapsed ? item.label : undefined}
+                        title={collapsed ? item.label : undefined}
                         class={cn(
                             "group relative flex min-h-10 min-w-0 items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            collapsed && "justify-center px-0",
+                            collapsed && "justify-center",
                             active
                                 ? "bg-primary/10 text-primary"
                                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -152,7 +151,7 @@
                     >
                         <item.icon class="size-4 shrink-0" aria-hidden="true" />
                         {#if collapsed}
-                            <span class={tooltip}>{item.label}</span>
+                            <span class="sr-only">{item.label}</span>
                         {:else}
                             <span class="truncate">{item.label}</span>
                         {/if}
@@ -177,11 +176,12 @@
                 <button
                     type="button"
                     class={cn(
-                        "group relative flex min-h-10 w-full items-center rounded-lg text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        collapsed ? "justify-center" : "gap-3 px-3",
+                        "group relative flex min-h-10 px-3 w-full items-center rounded-lg text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        collapsed ? "justify-center" : "gap-3",
                     )}
                     aria-expanded={!collapsed}
                     aria-label={collapsed ? "Open sidebar" : "Collapse sidebar"}
+                    title={collapsed ? "Open sidebar" : undefined}
                     onclick={toggle}
                 >
                     {#if collapsed}
@@ -189,7 +189,7 @@
                             class="size-4 shrink-0"
                             aria-hidden="true"
                         />
-                        <span class={tooltip}>Open sidebar</span>
+                        <span class="sr-only">Open sidebar</span>
                     {:else}
                         <ChevronLeft
                             class="size-4 shrink-0"
@@ -247,7 +247,7 @@
                         href={item.href}
                         aria-current={active ? "page" : undefined}
                         class={cn(
-                            "flex min-h-12 flex-col items-center justify-center gap-1 rounded-lg px-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            "flex min-h-12 flex-col items-center justify-center gap-1 rounded-lg px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             active
                                 ? "bg-primary/10 text-primary"
                                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
