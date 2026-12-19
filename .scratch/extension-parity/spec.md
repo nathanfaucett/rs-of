@@ -100,9 +100,8 @@ format, the item schema, or the sync protocol.
     that two browsers converge.
 30. As a User, I want my offline edits to merge after I reconnect, so that I keep work made
     without a network.
-31. As a User, I want the extension to keep no secret in extension storage, no secret in
-    logs, and no secret in any message that a page can read, so that my data stays
-    protected.
+31. As a User, I want the extension to keep vault credentials out of plaintext storage,
+    logs, and messages a page can read, so that my vault data stays protected.
 32. As a User, I want the extension to ask for no broad host permission that it does not
     need, so that I can trust the install.
 33. As a User, I want the in-page UI to work on pages with a strict Content Security
@@ -118,8 +117,8 @@ format, the item schema, or the sync protocol.
     system.
 38. As a maintainer, I want unit coverage of the URI match logic, the form detection logic,
     and the message protocol, so that the hard rules are tested without a browser.
-39. As a maintainer, I want the extension build and the extension test to run in CI, so
-    that a broken extension never merges.
+39. As a maintainer, I want the offline extension suite and the real local Sync Server
+    suite to run as separate steps in the required Extension acceptance job.
 40. As a maintainer, I want the storage model decision to be explicit, so that the web
     application store and the extension store do not confuse each other.
 41. As a User, I want my direct device sync Rooms to keep working from the extension, so
@@ -145,8 +144,9 @@ format, the item schema, or the sync protocol.
 
 - The unlocked vault key stays in worker memory. It is a non-extractable key by design, so
   it cannot leave the vault handle.
-- No plaintext secret, no vault key, and no decrypted item goes into extension storage,
-  into any log, or into any message that a page can observe.
+- The vault master password, unlocked vault keys, and decrypted vault items are not
+  persisted in plaintext or logged. A page does not receive vault data through extension
+  messages; an explicit fill writes only the selected values into the selected fields.
 - Auto-lock uses the existing lock settings (1, 5, 15, 30 minutes, or browser session). The
   worker enforces the deadline with a timer and, for the browser-session choice, with a
   periodic alarm. Alarm periodicity is bounded by the platform minimum period. The
@@ -196,7 +196,11 @@ format, the item schema, or the sync protocol.
 - Sign-in from the extension uses the platform authorization flow in an extension-safe way:
   a full-page tab of the application, or the external authorization flow of the browser when
   the implementation chooses that route. The redirect target must be an extension page. The
-  worker stores the session after the callback.
+  worker saves the Sync Server URL and OIDC client state in extension-origin IndexedDB.
+  This includes the PKCE verifier keyed by OAuth state during sign-in and the token response (access,
+  ID, and refresh tokens when issued) after the callback. These values are not encrypted by
+  the vault and are not accessible to content scripts. Sign-out removes the saved session.
+  This persistence does not permit plaintext storage of vault credentials.
 - Storage synchronization keeps its current contract. The browser SQL facade and the
   application SDK own exchange, publication, recovery, and reconciliation. The extension
   adds no second sync model and no second identity model.

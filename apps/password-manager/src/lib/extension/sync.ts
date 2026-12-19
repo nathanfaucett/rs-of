@@ -144,19 +144,19 @@ async function exchange() {
   }
 }
 
-let waking: Promise<void> | undefined;
+let pendingWake: Promise<void> | undefined;
 function reportSyncFailure() {
   errors = { ...errors, sync: "Could not start sync. Check the Sync Server connection." };
   announce();
 }
 
 export function wakeSync() {
-  waking ??= serialize(exchange)
-    .catch(reportSyncFailure)
-    .finally(() => {
-      waking = undefined;
-    });
-  return waking;
+  pendingWake ??= serialize(() => {
+    // A later wake may follow a binding change this pass will not see.
+    pendingWake = undefined;
+    return exchange().catch(reportSyncFailure);
+  });
+  return pendingWake;
 }
 
 export function startSignIn(node: string) {

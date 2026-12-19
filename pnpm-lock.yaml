@@ -4427,8 +4427,6 @@ packages:
     resolution: {integrity: sha512-AUEYOZh80ndDTsO4lge/I158J/3DPdBMyl1Al7v01bRbLfbrmTAYY+QzJaNNhNosEyyl0JsPw6aXL/TOCrru0Q==}
     engines: {node: '>=20.0.0'}
 
-  re2js@2.11.0: {}
-
   readdirp@4.1.2:
     resolution: {integrity: sha512-GDhwkLfywWL2s6vEjyhri+eXmfH6j1L7JE27WhqLeYzoh/A3DBaYGEj2H/HFZCn/kMfim73FXxEJTw06WtxQwg==}
     engines: {node: '>= 14.18.0'}
@@ -8623,6 +8621,8 @@ snapshots:
   queue-microtask@1.2.3: {}
 
   quickjs-wasi@2.2.0: {}
+
+  re2js@2.11.0: {}
 
   readdirp@4.1.2: {}
 
