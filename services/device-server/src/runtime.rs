@@ -18,7 +18,11 @@ use management_service::ofdb::DbRoleRepo;
 use ofdb_sql::Client;
 use ofdb_sql::Database as SqlDatabase;
 
-use crate::router::{openapi_router::openapi_router, state::RouterState};
+use crate::{
+    AppConfig,
+    database_client::{device_client, identity_client},
+    router::{openapi_router::openapi_router, state::RouterState},
+};
 
 #[allow(dead_code, reason = "reserved for future database configuration")]
 type DbPermission = DbPermissionRepo;
@@ -64,6 +68,27 @@ pub async fn build_local_router(
     .map_err(std::io::Error::other)
 }
 
+/// Builds the serving router from the configured identity and Device clients.
+///
+/// # Errors
+/// Returns an error when either configured owner is unavailable or rejects its schema.
+pub async fn build_configured_router(
+    config: &AppConfig,
+    control_plane: Arc<HostedControlPlane>,
+) -> std::io::Result<Router> {
+    let (identity, devices) = tokio::try_join!(identity_client(config), device_client(config))?;
+    build_router(
+        identity,
+        devices,
+        &config.api_public_uri,
+        config.server.prefix(),
+        &config.storage_audience,
+        control_plane,
+    )
+    .await
+    .map_err(std::io::Error::other)
+}
+
 /// Composes serving from an initialized Device database.
 pub async fn build_router(
     identity: Client,
@@ -91,4 +116,68 @@ pub async fn build_router(
     );
 
     Ok(openapi_router(router_state, prefix).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::PathBuf};
+
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use ofdb_sql::Database;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn configured_router_uses_selected_identity_and_device_stores() {
+        let root =
+            std::env::temp_dir().join(format!("device-configured-{}", of_model::id::Id::now_v7()));
+        fs::create_dir(&root).expect("test root");
+        let identity_path = root.join("identity.redb");
+        let identity_engine = Database::open(&identity_path).expect("identity database");
+        idp_service::ofdb::up(&identity_engine.client())
+            .await
+            .expect("identity schema");
+        management_service::ofdb::up(&identity_engine.client())
+            .await
+            .expect("management schema");
+        drop(identity_engine);
+
+        let data_dir = root.join("device");
+        let config = AppConfig {
+            data_dir: data_dir.to_string_lossy().into_owned(),
+            identity_database_path: Some(identity_path.to_string_lossy().into_owned()),
+            idp_api_base: "http://127.0.0.1:3000".into(),
+            storage_api_base: "http://127.0.0.1:3002".into(),
+            expected_issuer: "http://127.0.0.1:3000".into(),
+            api_public_uri: "http://127.0.0.1:3003".into(),
+            storage_audience: "http://127.0.0.1:3002".into(),
+            ..AppConfig::default()
+        };
+        let control = HostedControlPlane::new_with_services(
+            &config.idp_api_base,
+            &config.storage_api_base,
+            &config.expected_issuer,
+        )
+        .expect("control plane");
+        let router = build_configured_router(&config, Arc::new(control))
+            .await
+            .expect("configured router");
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .expect("health request"),
+            )
+            .await
+            .expect("health response");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(data_dir.join("devices.redb").is_file());
+        assert!(PathBuf::from(&root).join("identity.redb").is_file());
+        assert!(!root.join("unified.redb").exists());
+        fs::remove_dir_all(&root).expect("clean test root");
+    }
 }

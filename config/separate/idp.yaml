@@ -1,0 +1,21 @@
+server:
+  host: 127.0.0.1
+  port: 3000
+data_dir: /app/data
+# Headless remote-SQL mode: issuer keys stay in this private local KV host.
+local_private_keys: true
+# The origin that serves the sign-in UI.
+ui_public_uri: http://127.0.0.1:3000
+oauth2:
+  issuer: http://127.0.0.1:3000
+  # Copy the retained binding from the owner setup ceremony. The signer's private
+  # key stays in the local key store mounted at /app/data.
+  # local_signer:
+  #   member_id: <uuid>
+  #   key_id: <uuid>
+  #   endpoint_id: <public endpoint ID>
+# The IdP and Management share identity.redb through the domain-aware SQL owner.
+identity_database:
+  endpoint: http://127.0.0.1:8081
+  deadline_ms: 10000
+log_level: info

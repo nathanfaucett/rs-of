@@ -1,28 +1,37 @@
-# Independent services with the shared ofdb SQL servers. Plain HTTP: put your own
-# TLS proxy (traefik, Caddy, nginx) in front and point the origins at it.
+# Independent services with domain-specific ofdb SQL owners. Plain HTTP is used
+# for service traffic on the host; put your own TLS proxy in front of it and
+# point the origins at the proxy. Internal SQL traffic uses plain loopback HTTP
+# (allowed because the SQL servers listen on 127.0.0.1).
+#
+# The services use host networking so loopback-only HTTP remains valid without
+# putting internal traffic on the LAN. Docker Desktop alternatives must provide
+# equivalent loopback reachability or use HTTPS endpoints.
+# The named volumes belong together. Start with fresh volumes, or restore all
+# of them together. The services serve already-provisioned state: run the owner
+# setup ceremony from config/README.md before expecting normal sign-in or
+# management operations to succeed.
 #
 #   docker compose -f docker-compose.separate.yml up -d
-#
-# Services reach each other by service name over the compose network. The images
-# serve already-provisioned state; run the owner setup ceremony from
-# config/README.md before you use this composition. `PUBLIC_BASE_URL` advertises
-# the loopback origin and skips the first-run ceremony; it never moves the
-# listener.
 
 name: of-separate
 
 services:
-  # The IdP and Management share identity.redb; the Device service shares
-  # devices.redb. Dockerfile.server builds the ofdb SQL server image.
+  # The IdP and Management share identity.redb; the Device service uses
+  # devices.redb. The SQL owners run domain migrations before serving.
   db-identity:
     build:
       context: .
       dockerfile: Dockerfile.server
+      target: domain-server
       args:
-        SERVER: sql
+        SERVER: identity
     restart: unless-stopped
-    environment:
-      OFDB_DATA: /data/identity.redb
+    network_mode: host
+    command:
+      - --database
+      - /data/identity.redb
+      - --listen
+      - 127.0.0.1:8081
     volumes:
       - db-identity:/data
 
@@ -30,80 +39,96 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.server
+      target: domain-server
       args:
-        SERVER: sql
+        SERVER: device
     restart: unless-stopped
-    environment:
-      OFDB_DATA: /data/devices.redb
+    network_mode: host
+    command:
+      - --database
+      - /data/devices.redb
+      - --listen
+      - 127.0.0.1:8082
     volumes:
       - db-devices:/data
 
   idp:
     image: ghcr.io/nathanfaucett/rs-of/idp-server:main
     restart: unless-stopped
-    ports:
-      - "3000:3000"
+    network_mode: host
     environment:
       PUBLIC_BASE_URL: http://127.0.0.1:3000
     volumes:
-      - ./docker/separate/idp.yaml:/app/config.yaml:ro
+      - ./config/separate/idp.yaml:/app/config.yaml:ro
       - idp-data:/app/data
     depends_on:
-      - db-identity
+      db-identity:
+        condition: service_started
 
   management:
     image: ghcr.io/nathanfaucett/rs-of/management-server:main
     restart: unless-stopped
-    ports:
-      - "3001:3001"
+    network_mode: host
     environment:
       PUBLIC_BASE_URL: http://127.0.0.1:3001
-      # From the owner setup ceremony; see config/README.md.
-      SERVER_IDP_OAUTH_CLIENT_ID: ""
-      SERVER_IDP_OAUTH_CLIENT_SECRET: ""
-      SERVER_IDP_OAUTH_SERVICE_AUDIENCE: http://127.0.0.1:3000
+      # From the owner setup ceremony. The audience is the IdP origin.
+      SERVER_IDP_OAUTH_CLIENT_ID: ${MANAGEMENT_IDP_CLIENT_ID:?set the Management IdP client ID}
+      SERVER_IDP_OAUTH_CLIENT_SECRET: ${MANAGEMENT_IDP_CLIENT_SECRET:?set the Management IdP client secret}
+      SERVER_IDP_SERVICE_AUDIENCE: http://127.0.0.1:3000
+      SERVER_IDP_PERMISSION_EVALUATOR_CLIENT_ID: ${MANAGEMENT_PERMISSION_EVALUATOR_CLIENT_ID:-}
     volumes:
-      - ./docker/separate/management.yaml:/app/config.yaml:ro
+      - ./config/separate/management.yaml:/app/config.yaml:ro
       - management-data:/app/data
     depends_on:
-      - db-identity
-      - idp
+      db-identity:
+        condition: service_started
+      idp:
+        condition: service_started
 
   device:
     image: ghcr.io/nathanfaucett/rs-of/device-server:main
     restart: unless-stopped
-    ports:
-      - "3003:3003"
+    network_mode: host
     environment:
       PUBLIC_BASE_URL: http://127.0.0.1:3003
-      # From the owner setup ceremony; see config/README.md.
-      SERVER_IDP_OAUTH_CLIENT_ID: ""
-      SERVER_IDP_OAUTH_CLIENT_SECRET: ""
+      # From the owner setup ceremony. The audience is the IdP origin.
+      SERVER_IDP_OAUTH_CLIENT_ID: ${DEVICE_IDP_CLIENT_ID:?set the Device IdP client ID}
+      SERVER_IDP_OAUTH_CLIENT_SECRET: ${DEVICE_IDP_CLIENT_SECRET:?set the Device IdP client secret}
+      SERVER_IDP_SERVICE_AUDIENCE: http://127.0.0.1:3000
+      SERVER_IDP_PERMISSION_EVALUATOR_CLIENT_ID: ${DEVICE_PERMISSION_EVALUATOR_CLIENT_ID:-}
     volumes:
-      - ./docker/separate/device.yaml:/app/config.yaml:ro
+      - ./config/separate/device.yaml:/app/config.yaml:ro
       # Device and Storage share one Replica root, so they share this volume.
       - node-data:/app/data
     depends_on:
-      - db-devices
-      - db-identity
+      db-devices:
+        condition: service_started
+      db-identity:
+        condition: service_started
+      idp:
+        condition: service_started
 
   storage:
     image: ghcr.io/nathanfaucett/rs-of/storage-server:main
     restart: unless-stopped
-    ports:
-      - "3002:3002"
+    network_mode: host
     environment:
       PUBLIC_BASE_URL: http://127.0.0.1:3002
-      # From the owner setup ceremony; see config/README.md.
-      STORAGE_IDP_OAUTH_CLIENT_ID: ""
-      STORAGE_IDP_OAUTH_CLIENT_SECRET: ""
-      STORAGE_IDP_OAUTH_SERVICE_AUDIENCE: http://127.0.0.1:3000
+      # From the owner setup ceremony.
+      STORAGE_IDP_OAUTH_CLIENT_ID: ${STORAGE_IDP_OAUTH_CLIENT_ID:?set the Storage IdP client ID}
+      STORAGE_IDP_OAUTH_CLIENT_SECRET: ${STORAGE_IDP_OAUTH_CLIENT_SECRET:?set the Storage IdP client secret}
+      STORAGE_IDP_SERVICE_AUDIENCE: http://127.0.0.1:3000
+      STORAGE_DEVICE_OAUTH_CLIENT_ID: ${STORAGE_DEVICE_OAUTH_CLIENT_ID:?set the Storage Device client ID}
+      STORAGE_DEVICE_OAUTH_CLIENT_SECRET: ${STORAGE_DEVICE_OAUTH_CLIENT_SECRET:?set the Storage Device client secret}
+      STORAGE_DEVICE_SERVICE_AUDIENCE: http://127.0.0.1:3003
+      STORAGE_DEVICE_ENDPOINT_ID: ${STORAGE_DEVICE_ENDPOINT_ID:?set the current Device endpoint ID}
     volumes:
-      - ./docker/separate/storage.yaml:/app/config.yaml:ro
+      - ./config/separate/storage.yaml:/app/config.yaml:ro
       # The image creates /app/data/replicas, which an explicit replica_root needs.
       - node-data:/app/data
     depends_on:
-      - device
+      device:
+        condition: service_started
 
   # Standalone signaling server, reached at ws://127.0.0.1:8080 from a browser on
   # this machine. Stop it to watch the applications report that Rooms cannot
@@ -111,10 +136,9 @@ services:
   signal:
     image: ghcr.io/nathanfaucett/rs-of/signaling-server:main
     restart: unless-stopped
+    network_mode: host
     environment:
-      SIGNAL_BIND: 0.0.0.0:8080
-    ports:
-      - "8080:8080"
+      SIGNAL_BIND: 127.0.0.1:8080
 
 volumes:
   db-identity:

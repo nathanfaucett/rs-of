@@ -1,15 +1,14 @@
 server:
-  host: 0.0.0.0
+  host: 127.0.0.1
   port: 3003
 data_dir: /app/data
 # Without an explicit root, first setup creates /app/data/replicas here.
-idp_api_base: http://idp:3000
-storage_api_base: http://storage:3002
-expected_issuer: http://127.0.0.1:3000
+idp_api_base: http://127.0.0.1:3000
+storage_api_base: http://127.0.0.1:3002
 identity_database:
-  endpoint: http://db-identity:8081
+  endpoint: http://127.0.0.1:8081
   deadline_ms: 10000
 device_database:
-  endpoint: http://db-devices:8082
+  endpoint: http://127.0.0.1:8082
   deadline_ms: 10000
 log_level: info

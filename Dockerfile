@@ -40,34 +40,29 @@ ENTRYPOINT ["/app/run"]
 
 FROM runtime-base AS unified-server
 LABEL org.opencontainers.image.title="unified-server"
-COPY config/unified/config.yaml /app/config.yaml
 COPY --from=builder /workspace/of/target/release/unified-server /app/run
-CMD ["-c", "/app/config.yaml", "serve"]
+CMD ["serve"]
 
 FROM runtime-base AS idp-server
 LABEL org.opencontainers.image.title="idp-server"
-COPY config/container/idp.yaml /app/config.yaml
 COPY --from=builder /workspace/of/target/release/idp-server /app/run
-CMD ["-c", "/app/config.yaml", "serve"]
+CMD ["serve"]
 
 FROM runtime-base AS management-server
 LABEL org.opencontainers.image.title="management-server"
-COPY config/container/management.yaml /app/config.yaml
 COPY --from=builder /workspace/of/target/release/management-server /app/run
-CMD ["-c", "/app/config.yaml", "serve"]
+CMD ["serve"]
 
 FROM runtime-base AS device-server
 LABEL org.opencontainers.image.title="device-server"
-COPY config/container/device.yaml /app/config.yaml
 COPY --from=builder /workspace/of/target/release/device-server /app/run
-CMD ["-c", "/app/config.yaml", "serve"]
+CMD ["serve"]
 
 FROM runtime-base AS storage-server
 LABEL org.opencontainers.image.title="storage-server"
 RUN mkdir -p /app/data/replicas
-COPY config/container/storage.yaml /app/config.yaml
 COPY --from=builder /workspace/of/target/release/storage-server /app/run
-CMD ["-c", "/app/config.yaml", "serve"]
+CMD ["serve"]
 
 FROM runtime-base AS signaling-server
 LABEL org.opencontainers.image.title="signaling-server"

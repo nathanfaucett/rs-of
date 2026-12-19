@@ -75,6 +75,17 @@ impl HostedControlPlane {
     ///
     /// Returns an error when the `IdP` URL or issuer is invalid, or the HTTP client cannot be built.
     pub fn new_with_issuer(idp_base_url: &str, expected_issuer: &str) -> Result<Self, String> {
+        Self::new_with_services(idp_base_url, idp_base_url, expected_issuer)
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when a service URL or the issuer is invalid, or the HTTP client cannot be built.
+    pub fn new_with_services(
+        idp_base_url: &str,
+        _storage_base_url: &str,
+        expected_issuer: &str,
+    ) -> Result<Self, String> {
         let issuer = Url::parse(expected_issuer).map_err(|_error| {
             "issuer must be an HTTP URL without a query or fragment".to_owned()
         })?;

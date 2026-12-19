@@ -1,0 +1,16 @@
+server:
+  host: 127.0.0.1
+  port: 3002
+data_dir: /app/data
+# Resource Replicas live under this root; an explicit root must already exist, and
+# the storage image creates it. Mount the same volume in the Device service.
+replica_root: /app/data/replicas
+idp_api_base_uri: http://127.0.0.1:3000
+idp_issuer_uri: http://127.0.0.1:3000
+device_api_base_uri: http://127.0.0.1:3003
+# The owner setup ceremony gives Storage its IdP and Device service credentials;
+# it passes them as STORAGE_IDP_OAUTH_CLIENT_ID, STORAGE_IDP_OAUTH_CLIENT_SECRET,
+# STORAGE_IDP_SERVICE_AUDIENCE, STORAGE_DEVICE_OAUTH_CLIENT_ID,
+# STORAGE_DEVICE_OAUTH_CLIENT_SECRET, STORAGE_DEVICE_SERVICE_AUDIENCE, and
+# STORAGE_DEVICE_ENDPOINT_ID. See config/README.md.
+log_level: info

@@ -111,7 +111,7 @@ CI builds these images after the CI jobs pass. It pushes to GHCR only from the `
 
 Pull requests build the images without pushing them.
 
-No image uses Portless. Put your own TLS proxy (traefik, Caddy, nginx) in front of them; exact HTTPS origins come from the environment or the mounted config. `PORT` overrides the configured port in every image.
+No image uses Portless. Put your own TLS proxy (traefik, Caddy, nginx) in front of the HTTP listeners; exact advertised HTTPS origins come from the environment or the mounted config. `PORT` overrides configured ports. Internal SQL connections use generated mTLS in the separate composition.
 
 ```bash
 docker run --rm -p 8080:8080 \
@@ -121,21 +121,41 @@ docker run --rm -p 8080:8080 \
   ghcr.io/nathanfaucett/rs-of/unified-server:main
 ```
 
-The independent server images read `/app/config.yaml`; mount your deployment configuration over it. `PUBLIC_BASE_URL` overrides the advertised origin (`api_public_uri`); it never changes the listener address. The IdP image sets `local_private_keys: true` by default: issuer keys live in `/app/data/idp-keys.redb` so the image boots without a platform credential store. Remove the flag to use the OS credential store instead. The signaling image listens on `0.0.0.0:8080` by default (`PORT` to change, or set `SIGNAL_BIND=host:port` for full control). The built-in configs are starting points, not deployment-ready identities or secrets.
+Run one of the two compositions at a time (see below). Each service container reads its own config from the compose volume; pass environment variables for origins. `PUBLIC_BASE_URL`/`UI_PUBLIC_URI` override the advertised origin (`api_public_uri`); they never change the listener address. The IdP image sets `local_private_keys: true` by default: issuer keys live in `/app/data/idp-keys.redb` so the image boots without a platform credential store. Remove the flag to use the OS credential store instead. The signaling image listens on `0.0.0.0:8080` by default (`PORT` to change, or set `SIGNAL_BIND=host:port` for full control).
 
 ### Compose examples
 
-Two compositions run the images as they run in production, over plain HTTP:
+Two compositions run the local examples over HTTP. Put an HTTPS proxy in front of them for deployment:
 
-- `docker-compose.separate.yml` runs the independent services. The IdP and Management share one redb file and the Device service shares another, so two ofdb SQL servers serve them; the configurations live in `docker/separate/` and call each other by compose service name.
+- `docker-compose.separate.yml` runs the independent services with host networking so service-to-service HTTP stays on loopback. The IdP and Management share `identity.redb`; the Device service uses `devices.redb`. Domain-aware SQL owners run each file and use plain loopback HTTP for the SQL endpoints. The service configurations live in `config/separate/`.
 - `docker-compose.unified.yml` runs one unified Node, which also serves peer signaling at `/v1/ws`.
 
+The separate service group is intentionally stateful. Supply the service credentials from an already completed owner setup:
+
+| Service    | Variables                                                                                                                                                              |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Management | `MANAGEMENT_IDP_CLIENT_ID`, `MANAGEMENT_IDP_CLIENT_SECRET`; optional `MANAGEMENT_PERMISSION_EVALUATOR_CLIENT_ID`                                                       |
+| Device     | `DEVICE_IDP_CLIENT_ID`, `DEVICE_IDP_CLIENT_SECRET`; optional `DEVICE_PERMISSION_EVALUATOR_CLIENT_ID`                                                                   |
+| Storage    | `STORAGE_IDP_OAUTH_CLIENT_ID`, `STORAGE_IDP_OAUTH_CLIENT_SECRET`, `STORAGE_DEVICE_OAUTH_CLIENT_ID`, `STORAGE_DEVICE_OAUTH_CLIENT_SECRET`, `STORAGE_DEVICE_ENDPOINT_ID` |
+
+The IdP configuration in [`config/separate/idp.yaml`](config/separate/idp.yaml) must also contain the retained `oauth2.local_signer` binding. Do not put private keys or setup secrets in the file.
+
 ```sh
-docker compose -f docker-compose.separate.yml up -d   # independent services
-docker compose -f docker-compose.unified.yml up -d     # one unified Node
+export MANAGEMENT_IDP_CLIENT_ID=...
+export MANAGEMENT_IDP_CLIENT_SECRET=...
+export DEVICE_IDP_CLIENT_ID=...
+export DEVICE_IDP_CLIENT_SECRET=...
+export STORAGE_IDP_OAUTH_CLIENT_ID=...
+export STORAGE_IDP_OAUTH_CLIENT_SECRET=...
+export STORAGE_DEVICE_OAUTH_CLIENT_ID=...
+export STORAGE_DEVICE_OAUTH_CLIENT_SECRET=...
+export STORAGE_DEVICE_ENDPOINT_ID=...
+docker compose -f docker-compose.separate.yml up -d
+
+docker compose -f docker-compose.unified.yml up -d
 ```
 
-Run one composition at a time. Each service publishes the port its own configuration binds, so stop anything else that uses 3000 to 3003, 8080, or 8081. The independent services serve already-provisioned state: run the owner setup ceremony from [config/README.md](config/README.md) before you use that composition. A browser reaches the unified Node at `http://127.0.0.1:8080`, the independent services at `http://127.0.0.1:3000` to `3003`, and standalone signaling at `ws://127.0.0.1:8080`. The browser applications are not in these images, so run them from this checkout and enter those URLs in Settings.
+Run one composition at a time. The independent services bind directly to loopback ports 3000–3003, and signaling is `ws://127.0.0.1:8080`. The separate composition currently requires Docker host networking; use the unified composition if your Docker host does not support it. The unified compose listener is also on `127.0.0.1:8080`, but its advertised `PUBLIC_BASE_URL` and `UI_PUBLIC_URI` must be exact HTTPS origins accepted by `docker/unified/config.yaml`; replace `unified.example.com` and `management.example.com` before using OAuth or the browser setup flow. The browser applications are not in these images, so run them from this checkout and enter the advertised service URLs in Settings.
 
 To see the signaling failure, stop the standalone service and reload **Settings → Devices**: `docker compose -f docker-compose.separate.yml stop signal`. The page reports that the signaling server is unreachable, because a Room cannot meet without it.
 

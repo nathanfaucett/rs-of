@@ -3,6 +3,10 @@
 #
 #   docker compose -f docker-compose.unified.yml up -d
 #
+# The image must advertise HTTPS origins from the proxy in front of it. For a
+# local HTTP check, port 8080 is reachable, but OIDC redirects and browser flows
+# require the configured public origins to resolve and terminate TLS.
+#
 # The unified image has no deployable origins until PUBLIC_BASE_URL and
 # UI_PUBLIC_URI are set. Use your own proxy hostnames there. The Node also serves
 # peer signaling at /v1/ws on the same origin, so no separate signaling service is
@@ -21,8 +25,9 @@ services:
       PUBLIC_BASE_URL: https://unified.example.com
       UI_PUBLIC_URI: https://management.example.com
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
+      - ./config/unified/config.yaml:/app/config.yaml:ro
       - unified-data:/app/data
 
 volumes:

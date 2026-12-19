@@ -1,14 +1,14 @@
 server:
-  host: 0.0.0.0
+  host: 127.0.0.1
   port: 3001
 data_dir: /app/data
 # The owner setup ceremony gives Management its IdP service credentials; it passes
 # them as SERVER_IDP_OAUTH_CLIENT_ID, SERVER_IDP_OAUTH_CLIENT_SECRET, and
-# SERVER_IDP_OAUTH_SERVICE_AUDIENCE. See config/README.md.
-idp_api_base: http://idp:3000
-storage_api_base: http://storage:3002
+# SERVER_IDP_SERVICE_AUDIENCE. See config/README.md.
+idp_api_base: http://127.0.0.1:3000
+storage_api_base: http://127.0.0.1:3002
 expected_issuer: http://127.0.0.1:3000
 identity_database:
-  endpoint: http://db-identity:8081
+  endpoint: http://127.0.0.1:8081
   deadline_ms: 10000
 log_level: info

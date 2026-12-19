@@ -28,6 +28,7 @@ use std::{
 
 use clap::Parser;
 use cli::{CliArgs, shutdown_signal};
+use device_service::HostedControlPlane;
 use server_common::{port_override, public_base_url, serve};
 
 use env_logger::Env;
@@ -36,7 +37,7 @@ use tokio::{select, spawn, time::sleep};
 use tokio_util::sync::CancellationToken;
 use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
 
-use crate::runtime::build_local_router;
+use crate::runtime::build_configured_router;
 
 #[derive(clap::Parser, Debug)]
 enum DeviceCommand {
@@ -143,14 +144,38 @@ pub async fn run() -> io::Result<()> {
     )
     .init();
 
-    let router = build_local_router(
-        Path::new(&app_config.data_dir),
-        app_config.server.port,
+    let required = |name: &str| {
+        std::env::var(name).map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{name} is required: {e}"),
+            )
+        })
+    };
+    let control = HostedControlPlane::new_with_services(
         &app_config.idp_api_base,
-        None,
-        None,
+        &app_config.storage_api_base,
+        &app_config.expected_issuer,
     )
-    .await?;
+    .and_then(|control| {
+        control.with_idp_service_client(
+            required("SERVER_IDP_OAUTH_CLIENT_ID").map_err(|error| error.to_string())?,
+            required("SERVER_IDP_OAUTH_CLIENT_SECRET").map_err(|error| error.to_string())?,
+            required("SERVER_IDP_SERVICE_AUDIENCE").map_err(|error| error.to_string())?,
+        )
+    })
+    .map_err(std::io::Error::other)?;
+    let control = match app_config
+        .idp_permission_evaluator_client_id
+        .as_deref()
+        .filter(|client| !client.trim().is_empty())
+    {
+        Some(client) => control
+            .with_permission_evaluator(client)
+            .map_err(std::io::Error::other)?,
+        None => control,
+    };
+    let router = Box::pin(build_configured_router(&app_config, Arc::new(control))).await?;
     let router = router
         .layer(CorsLayer::very_permissive().allow_private_network(true))
         .layer(TraceLayer::new_for_http())

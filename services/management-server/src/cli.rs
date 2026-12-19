@@ -54,7 +54,11 @@ pub async fn run() -> io::Result<()> {
                 )
             })
             .map_err(io::Error::other)?;
-    let control = match config.idp_permission_evaluator_client_id.as_deref() {
+    let control = match config
+        .idp_permission_evaluator_client_id
+        .as_deref()
+        .filter(|client| !client.trim().is_empty())
+    {
         Some(client) => control
             .with_permission_evaluator(client)
             .map_err(io::Error::other)?,

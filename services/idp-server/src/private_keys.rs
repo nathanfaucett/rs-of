@@ -9,21 +9,15 @@ use crate::config::app_config::AppConfig;
 ///
 /// The process credential store is the default. When `local_private_keys` is set, keys live in
 /// the private KV host at `<data_dir>/idp-keys.redb` instead, which lets a headless container
-/// run without a platform credential store.
+/// run without a platform credential store. This works with a remote identity database because
+/// issuer keys are local consumer state, not shared identity rows.
 ///
 /// # Errors
 ///
-/// Returns an error if the local key host cannot be created, if local keys combine with a
-/// remote identity database, or if the credential store cannot be initialized.
+/// Returns an error if the local key host cannot be created or the credential store cannot be initialized.
 pub fn private_key_repo(config: &AppConfig) -> io::Result<PrivateKeyKeyringRepo> {
     if !config.local_private_keys {
         return PrivateKeyKeyringRepo::new(&config.oauth2.issuer).map_err(io::Error::other);
-    }
-    if config.identity_database.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "local private keys are not compatible with a remote identity database",
-        ));
     }
     let host = Path::new(&config.data_dir).join("idp-keys.redb");
     fs::create_dir_all(&config.data_dir)?;
@@ -64,7 +58,7 @@ mod tests {
     }
 
     #[test]
-    fn local_private_keys_reject_a_remote_identity_database() {
+    fn local_private_keys_support_a_remote_identity_database() {
         let root =
             std::env::temp_dir().join(format!("idp-remote-keys-{}", of_model::id::Id::now_v7()));
         let config = AppConfig {
@@ -79,10 +73,9 @@ mod tests {
             local_private_keys: true,
             ..Default::default()
         };
-        let error = private_key_repo(&config).expect_err("remote identity rejects local keys");
-        assert_eq!(
-            error.to_string(),
-            "local private keys are not compatible with a remote identity database"
-        );
+        let repo = private_key_repo(&config).expect("local keys with remote identity");
+        drop(repo);
+        assert!(root.join("idp-keys.redb").is_file());
+        std::fs::remove_dir_all(&root).expect("remove local keys");
     }
 }
