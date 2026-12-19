@@ -22,7 +22,7 @@ export function watchStorageFileSystem(
   client: StorageClient,
   signal: AbortSignal,
   requireActive: () => void
-) {
+): { finished: () => Promise<void> } {
   let pending = false;
   let running: Promise<void> | undefined;
   const active = () => {
@@ -139,9 +139,22 @@ export function watchStorageFileSystem(
     running ??= Promise.resolve().then(drain);
   }
 
-  if (typeof window !== "undefined") {
-    for (const event of events) window.addEventListener(event, sync, { signal });
+  let unwatchLocal: (() => void) | undefined;
+  const stop = () => {
+    unwatchLocal?.();
+    unwatchLocal = undefined;
+  };
+  try {
+    unwatchLocal = fileSystem.onMetadataChange(sync);
+    if (typeof window !== "undefined") {
+      for (const event of events) window.addEventListener(event, sync, { signal });
+    }
+  } catch (cause) {
+    stop();
+    throw cause;
   }
+  signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) stop();
   sync();
-  return { sync, finished: () => running ?? Promise.resolve() };
+  return { finished: () => running ?? Promise.resolve() };
 }

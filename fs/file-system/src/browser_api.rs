@@ -5,7 +5,9 @@
 
 use std::cell::RefCell;
 
+use futures_util::future::{AbortHandle, Abortable};
 use serde::Serialize;
+use tokio::sync::broadcast;
 use uuid::Uuid;
 use wasm_bindgen::prelude::*;
 
@@ -117,6 +119,17 @@ pub struct WasmEntry {
 pub struct WasmScanPage {
     pub entries: Vec<WasmEntry>,
     pub next: Option<String>,
+}
+
+/// Subscription lifetime; freeing this handle stops wakeups.
+#[derive(Debug)]
+#[wasm_bindgen]
+pub struct MetadataChangeWatch(AbortHandle);
+
+impl Drop for MetadataChangeWatch {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// An open File System in the browser.
@@ -507,6 +520,38 @@ impl FileSystemHandle {
         serve_ordered_file(&self.sync_handle()?, &path, peer, frames, control)
             .await
             .map_err(error_value)
+    }
+
+    /// Observes coalesced local metadata changes. The notification carries no path or
+    /// revision, so a lagged listener reconciles again; it is not durable replay.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the handle is closed.
+    pub fn watch_metadata_changes(
+        &self,
+        listener: js_sys::Function,
+    ) -> Result<MetadataChangeWatch, JsValue> {
+        let mut changes = self.borrowed()?.subscribe_metadata_changes();
+        let (handle, registration) = AbortHandle::new_pair();
+        let cancellation = handle.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let task = async move {
+                loop {
+                    // A lagged listener must reconcile again to see the current state.
+                    match changes.recv().await {
+                        Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                    if cancellation.is_aborted() {
+                        break;
+                    }
+                    let _ = listener.call0(&JsValue::UNDEFINED);
+                }
+            };
+            let _ = Abortable::new(task, registration).await;
+        });
+        Ok(MetadataChangeWatch(handle))
     }
 
     /// Closes this filesystem, releasing its exclusive ownership lock.

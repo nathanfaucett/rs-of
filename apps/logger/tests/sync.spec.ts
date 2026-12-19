@@ -477,9 +477,9 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     await page.waitForLoadState("networkidle").catch(() => {});
     return (
       (await page
-        .getByText(/Cloud backup:/)
+        .getByRole("status", { name: /Cloud backup:/ })
         .first()
-        .textContent()
+        .getAttribute("aria-label")
         .catch(() => "unavailable")) ?? "unavailable"
     );
   }
@@ -500,7 +500,9 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
         entryTexts(snapshot).some((values) => values.includes(markers[0])),
       "Storage did not expose the uploaded Logger database"
     );
-    await expect(page.getByText("Cloud backup: Synced", { exact: true }).first()).toBeVisible({
+    await expect(
+      page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
+    ).toBeVisible({
       timeout: 30_000,
     });
     const uploadedLog = firstUpload.logs.find((log) => text(log, "name") === "Diary");
@@ -535,14 +537,16 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     await page.goto(`${loggerOrigin}/settings`);
     await page.waitForLoadState("networkidle");
     try {
-      await expect(page.getByText("Cloud backup: Synced", { exact: true }).first()).toBeVisible({
+      await expect(
+        page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
+      ).toBeVisible({
         timeout: 60_000,
       });
     } catch (cause) {
       const status = await page
-        .getByText(/Cloud backup:/)
+        .getByRole("status", { name: /Cloud backup:/ })
         .first()
-        .textContent()
+        .getAttribute("aria-label")
         .catch(() => "unavailable");
       throw new Error(
         `Status after reload: ${status}. Console errors: ${consoleErrors.join(" | ") || "none"}. Sync log: ${consoleLog.slice(-8).join(" ; ") || "none"}`,
@@ -704,6 +708,50 @@ async function addOfflineMealPhoto(page: Page, color: string, caption: string) {
   return image;
 }
 
+async function expectStoredPhotos(
+  page: Page,
+  identity: CapturedStorageIdentity,
+  snapshot: RemoteSnapshot
+) {
+  const paths = snapshot.attachments.map((row) => text(row, "path"));
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          async ({ url, nodeOrigin, identity, paths }) => {
+            const { StorageClient } = (await import(url)) as typeof import("@ofsdk/storage-client");
+            const client = new StorageClient({
+              idpBaseUrl: `${nodeOrigin}/idp`,
+              storageBaseUrl: `${nodeOrigin}/storage`,
+              clientId: identity.clientId as string,
+              bearerToken: () => identity.subjectToken as string,
+            });
+            const files = (await client.listFileSystems()).find(
+              ({ name }) => name === "logger-attachments"
+            );
+            if (!files) return false;
+            const socket = await client.openSocket(files.id, AbortSignal.timeout(5_000));
+            try {
+              for (const path of paths) {
+                if ((await socket.request({ type: "read", path })).type !== "read") return false;
+              }
+              return true;
+            } finally {
+              socket.close();
+            }
+          },
+          {
+            url: `/@fs${repositoryRoot}/packages/storage-client/esm/index.js`,
+            nodeOrigin,
+            identity,
+            paths,
+          }
+        ),
+      { timeout: 60_000 }
+    )
+    .toBe(true);
+}
+
 test("Logger restores a photo after the source browser closes and merges offline additions", async ({
   browser,
   page,
@@ -756,10 +804,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     await signInFromLogger(page, adminName, adminPassword);
     await expect.poll(() => identity.subjectToken).toBeTruthy();
     const client = storageClient(page.context(), identity);
-    await expect(page.getByText("File sync: Synced", { exact: true }).first()).toBeVisible({
-      timeout: 60_000,
-    });
-    await waitForRemote(
+    const uploaded = await waitForRemote(
       client,
       (snapshot) =>
         snapshot.attachments.length === 1 &&
@@ -768,6 +813,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     ).catch((cause) => {
       throw new Error(syncErrors.join("; ") || "No Logger sync errors reported", { cause });
     });
+    await expectStoredPhotos(page, identity, uploaded);
     await page.close();
 
     const download = Promise.withResolvers<void>();
@@ -835,17 +881,13 @@ test("Logger restores a photo after the source browser closes and merges offline
     for (const [index, profile] of [photoProfile, other].entries()) {
       await profile.context.setOffline(false);
       await profile.page.goto(`${loggerOrigin}/settings`);
-      await expect(
-        profile.page.getByText("File sync: Synced", { exact: true }).first()
-      ).toBeVisible({
-        timeout: 60_000,
-      });
-      await waitForRemote(
+      const uploaded = await waitForRemote(
         profile.client,
         (snapshot) =>
           snapshot.attachments.length === index + 2 && snapshot.summaries.length === index + 2,
         "Offline photo reference or Summary did not merge"
       );
+      await expectStoredPhotos(profile.page, profile.identity, uploaded);
       await profile.context.close();
     }
 
@@ -920,13 +962,17 @@ async function openScaleGate(page: Page, name = "logger-attachment-gate") {
   );
 }
 
-async function syncScaleGate(page: Page) {
-  const result = await page.evaluate(async () => {
+async function syncScaleGate(page: Page, writeAfterAttach = false) {
+  const result = await page.evaluate(async (writeAfterAttach) => {
+    let needsWrite = writeAfterAttach;
     const outcome = Promise.withResolvers<{ status: string; message?: string }>();
     const attachment = window.gateSdk.attachFileSystem({
       fileSystem: window.fs,
       onStatus(status) {
-        if (status.status === "synced") outcome.resolve(status);
+        if (status.status === "synced" && needsWrite) {
+          needsWrite = false;
+          void window.fs.write("browser.bin", Uint8Array.of(0, 1, 255)).catch(outcome.reject);
+        } else if (status.status === "synced") outcome.resolve(status);
         else if (status.status === "error")
           outcome.resolve({ status: "error", message: status.error.message });
       },
@@ -936,7 +982,7 @@ async function syncScaleGate(page: Page) {
     } finally {
       await attachment.detach();
     }
-  });
+  }, writeAfterAttach);
   expect(result).toEqual({ status: "synced" });
 }
 
@@ -947,8 +993,7 @@ test("Storage verifies browser-authored and native-authored File System revision
   await signInFromLogger(page, adminName, adminPassword);
   await expect.poll(() => identity.subjectToken).toBeTruthy();
   await openScaleGate(page, "logger-content-integrity");
-  await page.evaluate(() => window.fs.write("browser.bin", Uint8Array.of(0, 1, 255)));
-  await syncScaleGate(page);
+  await syncScaleGate(page, true);
 
   const native = await page.evaluate(
     async ({ url, nodeOrigin, clientId, subjectToken }) => {
@@ -1194,13 +1239,11 @@ test("Logger synchronizes number units and choice history with independent offli
 
     await page.getByRole("link", { name: "Log Settings" }).click();
     await page
-      .locator("fieldset")
-      .nth(3)
+      .getByRole("group", { name: "Mood Single choice" })
       .getByRole("button", { name: "Archive (keeps history)" })
       .click();
     await page
-      .locator("fieldset")
-      .nth(4)
+      .getByRole("group", { name: "Activities Multiple choice" })
       .getByRole("checkbox", { name: "Archived" })
       .nth(1)
       .check();
@@ -1221,7 +1264,9 @@ test("Logger synchronizes number units and choice history with independent offli
       "Storage did not expose the configured number and choice Entries"
     );
     expect(uploaded.fields.some((field) => text(field, "label") === "Mood")).toBe(true);
-    await expect(page.getByText("Cloud backup: Synced", { exact: true }).first()).toBeVisible({
+    await expect(
+      page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
+    ).toBeVisible({
       timeout: 120_000,
     });
 

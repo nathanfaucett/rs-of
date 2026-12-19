@@ -99,7 +99,7 @@ export function watchFileSystemSync(
   fileSystem: FileSystem,
   peer: FileSystemPeer,
   options: WatchFileSystemSyncOptions
-): { close(): Promise<void>; sync(): void } {
+): { close(): Promise<void> } {
   const { signal, onStatus } = options;
   const store = options.store;
   const events = ["online", "focus", "pageshow"];
@@ -279,8 +279,10 @@ export function watchFileSystemSync(
   }
 
   let unwatchPeers: (() => void) | undefined;
+  let unwatchLocal: (() => void) | undefined;
   try {
     unwatchPeers = peer.watch?.(() => wake());
+    unwatchLocal = fileSystem.onMetadataChange(() => wake());
     for (const event of events) globalThis.addEventListener?.(event, wake);
     document?.addEventListener("visibilitychange", visible);
     signal.addEventListener("abort", stop, { once: true });
@@ -295,6 +297,9 @@ export function watchFileSystemSync(
     if (closed) return;
     closed = true;
     unwatchPeers?.();
+    unwatchPeers = undefined;
+    unwatchLocal?.();
+    unwatchLocal = undefined;
     for (const event of events) globalThis.removeEventListener?.(event, wake);
     document?.removeEventListener("visibilitychange", visible);
     signal.removeEventListener("abort", stop);
@@ -305,6 +310,5 @@ export function watchFileSystemSync(
       stop();
       return running ?? Promise.resolve();
     },
-    sync: wake,
   };
 }

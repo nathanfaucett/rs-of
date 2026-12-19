@@ -409,11 +409,11 @@ export class ApplicationSdk {
   }
   /**
    * Syncs the exact persistent root through Storage for the current verified login.
-   * Call `sync()` after local writes. Await `detach()` before closing the File System.
+   * The attachment runs its first exchange and wakes on local File System writes.
+   * Await `detach()` before closing the File System.
    */
   attachFileSystem(options: AttachFileSystemOptions): {
     detach(): Promise<void>;
-    sync(): void;
   } {
     this.#active();
     const { identity } = this.#session;
@@ -442,7 +442,6 @@ export class ApplicationSdk {
     });
     const watch = watchStorageFileSystem(options, client, signal, requireActive);
     return {
-      sync: watch.sync,
       detach() {
         controller.abort();
         return watch.finished();

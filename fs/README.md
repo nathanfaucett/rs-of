@@ -45,6 +45,7 @@ wrapper. Browser tests qualify Chromium only; the matrix adds no support claims.
 | Rename a path without replacement; delete a file or empty directory | Yes | Yes |
 | Get or set local Residency | Yes | Yes; changing a local rule does not fetch remote content |
 | Exchange metadata; fetch or serve a revision | Yes | Yes, with a peer-enabled root and caller-supplied ordered connections |
+| Observe coalesced local metadata changes | Yes | Yes, with `onMetadataChange`; a lagged listener reconciles again |
 | Run a session manager for provider selection and fetch-on-promotion | Yes | Not exposed. The browser wrapper takes one explicit peer and connection per transfer; the caller fetches content before promotion. |
 | Manage a Resource catalog | Yes | Not exposed. The wrapper opens individual roots, not catalogs. Rust WASM has a browser catalog backend. |
 | Mount as an OS filesystem | Linux FUSE adapter only | No. Browser code cannot mount a FUSE filesystem. |
