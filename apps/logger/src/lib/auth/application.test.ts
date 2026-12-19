@@ -5,7 +5,10 @@ import { application } from "./application.svelte";
 
 const sdk = vi.hoisted(() => ({
   attachSqlDatabase: vi.fn(() => ({ detach: async () => {} })),
-  attachFileSystem: vi.fn(),
+  attachFileSystem: vi.fn((options: { onSync?: () => void }) => ({
+    detach: async () => {},
+    options,
+  })),
 }));
 
 vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
@@ -47,23 +50,31 @@ vi.mock("@ofsdk/sdk", () => {
 
 vi.mock("$lib/store/attachments", async (importOriginal) => {
   const actual = await importOriginal<typeof import("$lib/store/attachments")>();
+  const { FileSystem } = await import("@ofsdk/file-system");
   return {
     ...actual,
-    openAttachmentsFileSystem: vi.fn(async () => {
-      throw new Error("Injected attachment store failure");
-    }),
+    openAttachmentsFileSystem: vi.fn(async () =>
+      FileSystem.open("logger-test-attachments", {
+        peerId: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      })
+    ),
   };
 });
 
-it("starts signed-in record sync when direct device storage cannot open", async () => {
-  const { openAttachmentsFileSystem } = await import("$lib/store/attachments");
+it("attaches the File System without forwarding record commits to a wake call", async () => {
+  const { loggerState } = await import("$lib/state/logger.svelte");
+  const store = await loggerState.start();
+  const onChange = vi.spyOn(store, "onChange");
   try {
     await application.restore();
-    await expect.poll(() => sdk.attachSqlDatabase.mock.calls.length).toBe(1);
-    await expect.poll(() => vi.mocked(openAttachmentsFileSystem).mock.calls.length).toBe(1);
-    expect(application.syncMode).toBeUndefined();
-    expect(sdk.attachFileSystem).not.toHaveBeenCalled();
+    await expect.poll(() => sdk.attachFileSystem.mock.calls.length).toBe(1);
+    const attached = sdk.attachFileSystem.mock.results[0]?.value as {
+      options: { onSync?: () => void };
+    };
+    expect(typeof attached.options.onSync).toBe("function");
+    expect(onChange).not.toHaveBeenCalled();
   } finally {
+    onChange.mockRestore();
     await application.signout();
   }
 });

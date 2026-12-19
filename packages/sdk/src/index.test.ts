@@ -731,6 +731,7 @@ it("attaches the exact File System root, then waits for the Storage metadata rec
     storageName: "Diary images",
     exchangeMetadata,
     scan,
+    onMetadataChange: () => () => {},
   } as unknown as FileSystem;
   const onSync = vi.fn();
   const attachment = sdk.attachFileSystem({ fileSystem, onSync });
@@ -769,6 +770,46 @@ it("attaches the exact File System root, then waits for the Storage metadata rec
   }
 });
 
+it("starts a Storage round on a local File System write without a caller-supplied wake", async () => {
+  sockets();
+  const sdk = new ApplicationSdk(options());
+  await sdk.handleSigninCallback(await callback(sdk));
+  const exchangeMetadata = vi.fn(async (_peer: string, frames: SyncTransport) => {
+    await frames.send(Uint8Array.of(1, 9));
+    expect(await frames.receive()).toEqual(Uint8Array.of(1, 8));
+  });
+  const scan = vi.fn(async () => ({ entries: [] }));
+  let notify: (() => void) | undefined;
+  const fileSystem = {
+    storageName: "Diary images",
+    exchangeMetadata,
+    scan,
+    onMetadataChange(listener: () => void) {
+      notify = listener;
+      return () => {
+        notify = undefined;
+      };
+    },
+  } as unknown as FileSystem;
+  const onSync = vi.fn();
+  const attachment = sdk.attachFileSystem({ fileSystem, onSync });
+  try {
+    await vi.waitFor(() => expect(socket(0).sent).toEqual([Uint8Array.of(1, 9)]));
+    socket(0).frame(1, 8);
+    await vi.waitFor(() => expect(exchangeMetadata).toHaveBeenCalledOnce());
+    socket(0).frame(0);
+    socket(0).finish();
+    await vi.waitFor(() => expect(onSync).toHaveBeenCalledOnce());
+    expect(scan).toHaveBeenCalledOnce();
+    notify?.();
+    await vi.waitFor(() => expect(exchangeMetadata).toHaveBeenCalledTimes(2));
+    expect(socket(1).sent).toEqual([Uint8Array.of(1, 9)]);
+  } finally {
+    await attachment.detach();
+    sdk.dispose();
+  }
+});
+
 it("uploads or restores every file using the existing binary sessions and durable receipts", async () => {
   sockets();
   const sdk = new ApplicationSdk(options());
@@ -798,6 +839,7 @@ it("uploads or restores every file using the existing binary sessions and durabl
     hasContent: async (path: string) => !path.includes("café"),
     serveFile,
     fetchFileFrom,
+    onMetadataChange: () => () => {},
   } as unknown as FileSystem;
   const onStatus = vi.fn();
   const onSync = vi.fn();
@@ -848,11 +890,18 @@ it.each(["detach", "replacement", "sign-out"])(
     });
     const close = vi.fn();
     const scan = vi.fn();
+    let notify: (() => void) | undefined;
     const fileSystem = {
       storageName: "Diary images",
       exchangeMetadata,
       close,
       scan,
+      onMetadataChange(listener: () => void) {
+        notify = listener;
+        return () => {
+          notify = undefined;
+        };
+      },
     } as unknown as FileSystem;
     const onStatus = vi.fn();
     const onSync = vi.fn();
@@ -861,14 +910,14 @@ it.each(["detach", "replacement", "sign-out"])(
     const attachment = sdk.attachFileSystem({ fileSystem, onStatus, onSync });
     try {
       await vi.waitFor(() => expect(exchangeMetadata).toHaveBeenCalledOnce());
-      attachment.sync();
+      notify?.();
       if (end === "replacement") await sdk.handleSigninCallback(await callback(sdk));
       if (end === "sign-out") await sdk.signout();
       if (end !== "detach") expect(socket(0).closes).toBe(1);
       await attachment.detach();
       await attachment.detach();
       window.dispatchEvent(new Event("focus"));
-      attachment.sync();
+      notify?.();
       await Promise.resolve();
       expect(socket(0).closes).toBe(1);
       expect(BrowserSocket.instances).toHaveLength(1);
@@ -883,14 +932,21 @@ it.each(["detach", "replacement", "sign-out"])(
   }
 );
 
-it("reports a failed round and retries on explicit or browser wakeups", async () => {
+it("reports a failed round and retries on browser and local-change wakeups", async () => {
   sockets();
   const sdk = new ApplicationSdk(options());
   await sdk.handleSigninCallback(await callback(sdk));
+  let notify: (() => void) | undefined;
   const fileSystem = {
     storageName: "Diary images",
     exchangeMetadata: async () => {},
     scan: async () => ({ entries: [] }),
+    onMetadataChange(listener: () => void) {
+      notify = listener;
+      return () => {
+        notify = undefined;
+      };
+    },
   } as unknown as FileSystem;
   const onStatus = vi.fn();
   const onSync = vi.fn();
@@ -904,9 +960,9 @@ it("reports a failed round and retries on explicit or browser wakeups", async ()
       error: expect.any(Error),
     });
     expect(socket(0).closes).toBe(1);
-    for (const [index, event] of ["online", "focus", "pageshow", undefined].entries()) {
-      if (event) window.dispatchEvent(new Event(event));
-      else attachment.sync();
+    for (const [index, wake] of ["online", "focus", "pageshow", "local-change"].entries()) {
+      if (wake === "local-change") notify?.();
+      else window.dispatchEvent(new Event(wake));
       await vi.waitFor(() => expect(BrowserSocket.instances).toHaveLength(index + 2));
       socket(index + 1).frame(0);
       await vi.waitFor(() => expect(onSync).toHaveBeenCalledTimes(index + 2));

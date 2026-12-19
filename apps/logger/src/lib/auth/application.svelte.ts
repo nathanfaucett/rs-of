@@ -111,7 +111,6 @@ async function runStorage(signal: AbortSignal) {
   const sdk = await sdkPromise;
   let records: Attachment | undefined;
   let images: ReturnType<ApplicationSdk["attachFileSystem"]> | undefined;
-  let unwatchImages: (() => void) | undefined;
   status = "connecting";
   try {
     const store = await loggerState.start();
@@ -131,7 +130,6 @@ async function runStorage(signal: AbortSignal) {
           if (!signal.aborted) imageRevision += 1;
         },
       });
-      unwatchImages = store.onChange(images.sync);
     } catch (cause) {
       console.warn("Logger image sync is unavailable", cause);
     }
@@ -140,7 +138,6 @@ async function runStorage(signal: AbortSignal) {
     if (!signal.aborted) status = "error";
   } finally {
     cloudDatabase = undefined;
-    unwatchImages?.();
     await Promise.allSettled([records?.detach(), images?.detach()]);
     if (signal.aborted) {
       status = "idle";
@@ -229,7 +226,8 @@ async function runRoom(signal: AbortSignal) {
     await store.saveSettings({ ...settings, roomId: bound.roomId });
   }
   if (!settings.signalingUrl) return;
-  const records = await loggerState.start();
+  // Keep the record store open; its own sync wakes on local commits.
+  await loggerState.start();
   const fileSystem = await openAttachmentsFileSystem();
   signal.throwIfAborted();
   const roomId = bound.roomId;
@@ -259,7 +257,6 @@ async function runRoom(signal: AbortSignal) {
     onStatus: () => publishDirectStatus(),
   });
   let images: ReturnType<typeof watchFileSystemSync> | undefined;
-  let unwatchStore: (() => void) | undefined;
   try {
     images = watchFileSystemSync(
       fileSystem,
@@ -278,14 +275,11 @@ async function runRoom(signal: AbortSignal) {
       }
     );
     direct = session;
-    // New records reference new content paths, so wake the content exchange too.
-    unwatchStore = records.onChange(images.sync);
     publishDirectStatus();
     await untilStopped(signal);
   } finally {
     // Close transports first, then keep the shared lock until every exchange has settled.
     session.stop();
-    unwatchStore?.();
     imagesStop.abort();
     await Promise.allSettled([images?.close(), ...running]);
     direct = undefined;

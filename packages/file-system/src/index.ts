@@ -196,6 +196,29 @@ export class FileSystem {
     return this.run((handle) => handle.revision(path));
   }
 
+  /**
+   * Observe coalesced local metadata changes in this File System. Includes
+   * incoming history applied locally. A notification carries no path or
+   * revision, so read again after a wakeup, and reconcile again after a lag.
+   * No events play back at subscription time. Returns a function to
+   * unsubscribe.
+   */
+  onMetadataChange(listener: () => void): () => void {
+    const handle = this.handle;
+    if (this.closed || !handle) {
+      throw Object.assign(new Error("filesystem is closed"), {
+        kind: "rejected",
+      });
+    }
+    const watch = handle.watch_metadata_changes(() => listener());
+    let subscribed = true;
+    return () => {
+      if (!subscribed) return;
+      subscribed = false;
+      watch.free();
+    };
+  }
+
   /** Exchanges metadata only. Both peers call this on the same ordered connection. */
   exchangeMetadata(peer: string, frames: SyncTransport, role: SyncRole): Promise<void> {
     return this.run((handle) => {

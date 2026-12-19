@@ -31,6 +31,13 @@ console.log(new TextDecoder().decode(content));
 fileSystem.close();
 ```
 
+`onMetadataChange(listener)` observes coalesced local metadata changes in this
+browser File System, including incoming history applied locally. The callback
+carries no path or revision, so read again after a wakeup, and reconcile again
+after a lag. No events replay at subscription time, and the returned function
+unsubscribes. Use it to wake synchronization; do not treat it as an event
+stream.
+
 Use `retireFile` only for an immutable file path that must never be reused. It
 records a [permanent marker](../../fs/README.md#catalog-reconciliation-and-path-deletion)
 even if the file has not arrived. Use ordinary `delete` for reusable paths.

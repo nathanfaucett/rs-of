@@ -7,12 +7,25 @@ type FakeFile = { revision: string; content?: Uint8Array };
 
 class FakeFileSystem {
   readonly files = new Map<string, FakeFile>();
+  readonly listeners = new Set<() => void>();
 
   async write(path: string, content: Uint8Array): Promise<void> {
     this.files.set(path, {
       revision: crypto.randomUUID(),
       content: content.slice(),
     });
+    this.notify();
+  }
+
+  onMetadataChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    for (const listener of [...this.listeners]) listener();
   }
 
   async scan(_path: string, cursor?: string, limit?: number) {
@@ -185,6 +198,14 @@ function makeWatcher(fs: FakeFileSystem, other: FakeFileSystem, id: string, othe
   return { watcher, statuses, controller };
 }
 
+async function waitForFile(files: FakeFileSystem, path: string): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if (files.files.get(path)?.content) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`${path} never arrived`);
+}
+
 async function waitForRound(statuses: FileSystemSyncStatus[]): Promise<void> {
   for (let i = 0; i < 200; i++) {
     const last = statuses.at(-1);
@@ -211,6 +232,23 @@ describe("watchFileSystemSync", () => {
     expect(await right.read("/b.txt")).toEqual(new Uint8Array([4, 5]));
     expect(a.statuses.at(-1)).toEqual({ status: "synced" });
     expect(b.statuses.at(-1)).toEqual({ status: "synced" });
+  }, 15_000);
+
+  it("wakes each side on its own local write without a caller-supplied wake", async () => {
+    const left = new FakeFileSystem();
+    const right = new FakeFileSystem();
+    const a = makeWatcher(left, right, "aa", "bb");
+    const b = makeWatcher(right, left, "bb", "aa");
+    await waitForRound(a.statuses);
+    await waitForRound(b.statuses);
+    await left.write("/left.txt", new Uint8Array([1]));
+    await right.write("/right.txt", new Uint8Array([2]));
+    await waitForFile(left, "/right.txt");
+    await waitForFile(right, "/left.txt");
+    await a.watcher.close();
+    await b.watcher.close();
+    expect(await right.read("/left.txt")).toEqual(new Uint8Array([1]));
+    expect(await left.read("/right.txt")).toEqual(new Uint8Array([2]));
   }, 15_000);
 
   it("reports pending content when no peer has it and detaches without deleting", async () => {
