@@ -1,6 +1,7 @@
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use db::DatabaseTransport;
+use device_service::DeviceSecurity;
 use idp_service::IdpHistory;
 use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets};
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
@@ -104,8 +105,8 @@ impl Fixture {
         let source = SecurityProtocol::new(
             source,
             IdpHistory::new(Arc::clone(&idp)),
-            Arc::clone(&management),
             ManagementHistory::new(Arc::clone(&idp)),
+            DeviceSecurity::new(Arc::clone(&management)),
             INSTALLATION.into(),
             CancellationToken::new(),
         );

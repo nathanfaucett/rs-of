@@ -22,7 +22,6 @@ ofdb = [
     "std",
     "dep:db",
     "of-model/std",
-    "idp-service/ofdb",
 
     "dep:ofdb-sql",
     "dep:ofdb-kv",

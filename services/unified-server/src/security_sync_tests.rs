@@ -12,6 +12,7 @@ use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets, protocol::
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
 use management_service::ManagementHistory;
 use of_model::id::Id;
+use device_service::DeviceSecurity;
 
 use ofdb_sql::Value;
 use tokio_util::sync::CancellationToken;
@@ -136,16 +137,16 @@ async fn exchange_history() {
     let protocol_a = SecurityProtocol::new(
         server_a.clone(),
         IdpHistory::new(idp_a.clone()),
-        management_a.clone(),
         ManagementHistory::new(idp_a.clone()),
+        DeviceSecurity::new(management_a.clone()),
         INSTALLATION.into(),
         cancellation.clone(),
     );
     let protocol_b = SecurityProtocol::new(
         server_b.clone(),
         IdpHistory::new(idp_b.clone()),
-        management_b.clone(),
         ManagementHistory::new(idp_b.clone()),
+        DeviceSecurity::new(management_b.clone()),
         INSTALLATION.into(),
         cancellation.clone(),
     );

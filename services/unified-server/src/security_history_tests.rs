@@ -24,6 +24,7 @@ use iroh::{
 use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
 use management_service::ManagementHistory;
 use of_model::id::Id;
+use device_service::DeviceSecurity;
 
 use ofdb_sql::Value;
 use ofdb_sql::history::SyncMessage;
@@ -33,7 +34,8 @@ use tokio_util::sync::CancellationToken;
 use crate::installation_security::{
     SecurityContext, SecurityProtocol,
     test_fixtures::{
-        IDP_WIRE_TABLES, StreamPanics, insert_device, native_handler, sql, wire_sessions,
+        DEVICE_WIRE_TABLES, IDP_WIRE_TABLES, StreamPanics, insert_device, native_handler, sql,
+        wire_sessions,
     },
 };
 
@@ -252,16 +254,16 @@ impl Pair {
         let protocol_a = SecurityProtocol::new(
             a.clone(),
             IdpHistory::new(idp_a.clone()),
-            management_a.clone(),
             ManagementHistory::new(idp_a.clone()),
+            DeviceSecurity::new(management_a.clone()),
             INSTALLATION.into(),
             cancellation.clone(),
         );
         let protocol_b = SecurityProtocol::new(
             b.clone(),
             IdpHistory::new(idp_b.clone()),
-            management_b.clone(),
             ManagementHistory::new(idp_b.clone()),
+            DeviceSecurity::new(management_b.clone()),
             INSTALLATION.into(),
             cancellation.clone(),
         );
@@ -483,7 +485,7 @@ async fn sync_fixture_context(a: &Database, b: &Database, context: SecurityConte
     };
     let tables = match context {
         SecurityContext::Idp => IDP_WIRE_TABLES.to_vec(),
-        SecurityContext::Device => device_service::PUBLIC_DEVICE_TABLES.to_vec(),
+        SecurityContext::Device => DEVICE_WIRE_TABLES.to_vec(),
     };
     let config = SessionConfig::default();
     let (a, b) = tokio::join!(

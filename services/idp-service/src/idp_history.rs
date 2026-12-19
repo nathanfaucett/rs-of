@@ -4,7 +4,7 @@ use ofdb_sql::{Database, SessionConfig, SyncError, SyncResult, SyncRole, SyncTra
 
 use crate::security_sync::{IDP_TABLES, PublicSecurityTable, validate_candidate};
 
-/// Checked exchange of IdP public history. This adapter does not expose its database.
+/// Checked exchange of `IdP` public history. This adapter does not expose its database.
 #[derive(Clone, Debug)]
 pub struct IdpHistory {
     database: Arc<Database>,
@@ -48,7 +48,7 @@ impl IdpHistory {
         Ok(())
     }
 
-    /// Exchanges reviewed IdP history. `check` must recheck peer admission before apply.
+    /// Exchanges reviewed `IdP` history. `check` must recheck peer admission before apply.
     ///
     /// # Errors
     ///

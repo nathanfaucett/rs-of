@@ -1,18 +1,15 @@
 use core::fmt;
-use std::{io, sync::Arc};
+use std::io;
 
 use db::DatabaseTransport;
-use device_service::{
-    ofdb::DbDeviceRepo,
-    security_policy::{SecurityHistory, SecuritySync},
-};
+use device_service::{DeviceSecurity, PeerBinding};
 use idp_service::IdpHistory;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh_chain::Server;
 use management_service::ManagementHistory;
 use of_model::id::Id;
 use of_model::idp::contract::permission_evaluation::{IdentityAction, IdentityResource};
-use ofdb_sql::{Database, SessionConfig, SyncError, SyncResult, SyncRole, SyncTransport};
+use ofdb_sql::{SyncError, SyncResult, SyncRole, SyncTransport};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -61,9 +58,8 @@ enum Response {
 pub struct SecurityProtocol {
     server: Server,
     idp: IdpHistory,
-    devices: Arc<Database>,
     management: ManagementHistory,
-    device_repo: DbDeviceRepo,
+    devices: DeviceSecurity,
     installation: String,
     cancellation: CancellationToken,
 }
@@ -80,28 +76,22 @@ impl SecurityProtocol {
     }
 
     #[must_use]
-    pub fn new(
+    pub const fn new(
         server: Server,
         idp: IdpHistory,
-        devices: Arc<Database>,
         management: ManagementHistory,
+        devices: DeviceSecurity,
         installation: String,
         cancellation: CancellationToken,
     ) -> Self {
-        let device_repo = DbDeviceRepo::new(devices.client());
         Self {
             server,
             idp,
-            devices,
             management,
-            device_repo,
+            devices,
             installation,
             cancellation,
         }
-    }
-
-    const fn device_sync(&self) -> SecuritySync<'_> {
-        SecuritySync::new(&self.device_repo)
     }
 
     /// # Errors
@@ -116,7 +106,7 @@ impl SecurityProtocol {
         let handshake = self.local_handshake(context).await?;
 
         let remote = self
-            .device_sync()
+            .devices
             .endpoint_binding(&connection.remote_id().to_string())
             .await?;
         self.authorize(connection, remote.member, context).await?;
@@ -210,10 +200,7 @@ impl SecurityProtocol {
             return self.idp.validate_schema().await;
         }
         self.management.validate_schema().await?;
-        let history = SecurityHistory::Devices;
-        history
-            .validate_schema(&self.devices.client(), &history.tables())
-            .await
+        self.devices.history().validate_schema().await
     }
 
     fn validate_handshake(&self, remote: &Handshake, context: SecurityContext) -> io::Result<()> {
@@ -234,7 +221,7 @@ impl SecurityProtocol {
             return Err(denied("security synchronization is shutting down"));
         }
         let local = self
-            .device_sync()
+            .devices
             .endpoint_binding(&self.server.endpoint().id().to_string())
             .await?;
         let member = local.member;
@@ -256,7 +243,7 @@ impl SecurityProtocol {
     ) -> io::Result<SyncResult> {
         self.authorize(connection, member, context).await?;
         log::debug!("starting scoped security session: {context:?}");
-        let mut bindings = Vec::new();
+        let mut bindings: Vec<PeerBinding> = Vec::new();
         {
             let local = self.local_handshake(context).await?;
             let endpoints: [(Id, String); 2] = [
@@ -264,7 +251,7 @@ impl SecurityProtocol {
                 (member, connection.remote_id().to_string()),
             ];
             for (member, endpoint) in endpoints {
-                bindings.push(self.device_sync().peer_binding(&endpoint, member).await?);
+                bindings.push(self.devices.peer_binding(&endpoint, member).await?);
             }
         }
         let mut authorized = AuthorizedSecurityTransport {
@@ -291,24 +278,10 @@ impl SecurityProtocol {
             .exchange(&mut authorized, role, check)
             .await
             .map_err(exchange_error)?;
-        let history = SecurityHistory::Devices;
         let result = self
             .devices
-            .exchange_history(
-                &mut authorized,
-                &SessionConfig::default(),
-                role,
-                &history.tables(),
-                |table, column, value| {
-                    history.validate_value(table, column, value, &self.installation)
-                },
-                |view| {
-                    history
-                        .validate_candidate(view, &bindings)
-                        .map_err(|e| e.to_string())
-                },
-                check,
-            )
+            .history()
+            .exchange(&mut authorized, role, &bindings, check)
             .await
             .map_err(exchange_error)?;
         accumulate(&mut total, &result);
@@ -324,7 +297,7 @@ impl SecurityProtocol {
         if self.cancellation.is_cancelled() {
             return Err(denied("security synchronization is shutting down"));
         }
-        self.device_sync()
+        self.devices
             .peer_binding(&connection.remote_id().to_string(), member)
             .await?;
         Ok(())

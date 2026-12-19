@@ -20,16 +20,8 @@ pub fn public_device_columns(table: &str) -> Option<&'static [&'static str]> {
     })
 }
 
-#[must_use]
-pub fn permits_device_table(table: &str) -> bool {
-    PUBLIC_DEVICE_TABLES.contains(&table)
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::security_sync::permits_device_table;
-
-    #[cfg(feature = "ofdb")]
     #[tokio::test]
     async fn public_device_columns_match_only_the_installation_device_schema() {
         let database = ofdb_sql::Database::in_memory();
@@ -69,8 +61,8 @@ mod tests {
 
     #[test]
     fn device_sync_is_installation_scoped_and_has_no_selection_tables() {
-        assert!(permits_device_table("devices"));
-        assert!(!permits_device_table("role_permissions"));
+        assert!(crate::security_sync::PUBLIC_DEVICE_TABLES.contains(&"devices"));
+        assert!(!crate::security_sync::PUBLIC_DEVICE_TABLES.contains(&"role_permissions"));
         for table in [
             "device_selection_policies",
             "device_resource_selections",
@@ -89,7 +81,7 @@ mod tests {
             "local_device_pairing_requests",
             "unknown",
         ] {
-            assert!(!permits_device_table(table));
+            assert!(!crate::security_sync::PUBLIC_DEVICE_TABLES.contains(&table));
         }
     }
 }

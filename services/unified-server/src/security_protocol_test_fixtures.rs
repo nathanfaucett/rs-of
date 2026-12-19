@@ -185,7 +185,7 @@ const POLICY_WIRE_TABLES: &[&str] = &[
     "application_user_roles",
     "administrator_provisioning",
 ];
-const DEVICE_WIRE_TABLES: &[&str] = &["devices"];
+pub(super) const DEVICE_WIRE_TABLES: &[&str] = &["devices"];
 
 pub(super) fn wire_sessions<'a>(
     context: super::SecurityContext,

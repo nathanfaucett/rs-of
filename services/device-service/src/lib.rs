@@ -122,11 +122,17 @@ pub use of_model::device_error::{DeviceError, DeviceResult};
 pub use replica_storage::ReplicaStorage;
 
 #[cfg(feature = "ofdb")]
-pub mod security_candidates;
+mod device_history;
 #[cfg(feature = "ofdb")]
-mod sync_validation_direction;
+mod device_security;
+#[cfg(feature = "ofdb")]
+mod security_candidates;
+#[cfg(feature = "ofdb")]
+mod security_sync;
 
 #[cfg(feature = "ofdb")]
-pub mod security_policy;
-mod security_sync;
-pub use security_sync::{PUBLIC_DEVICE_TABLES, permits_device_table, public_device_columns};
+pub use device_history::DeviceHistory;
+#[cfg(feature = "ofdb")]
+pub use device_security::DeviceSecurity;
+#[cfg(feature = "ofdb")]
+pub use security_candidates::PeerBinding;

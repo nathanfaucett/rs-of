@@ -42,7 +42,7 @@ Synchronize only explicit public projections. Do not export opaque whole rows wh
 
 Allowlisted data may include public Users, Applications, Client metadata, public authentication keys, consent state, and hashed grant lifecycle state. Public Client data does not provide confidential-client authentication capability. Each Node provisions its own required secrets.
 
-`IdpHistory` owns the IdP table scope and validates the schema, historical assignments, and merged candidates. The Installation security entrypoint in `unified-server` coordinates the peer exchange through this adapter, not through an IdP database in Device. This does not change persisted formats or the v1 handshake and history protocol.
+`IdpHistory` owns the IdP table scope and validates the schema, historical assignments, and merged candidates. Management and Device own their public projections the same way through `ManagementHistory` and `DeviceHistory`. The Installation security entrypoint in `unified-server` coordinates the peer exchange through these owner adapters and the Device-owned endpoint admission port, not through an IdP, Management, or policy database in another context. This does not change persisted formats or the v1 handshake and history protocol.
 
 Transport authorization uses the authenticated connection peer and current Device policy, not a wire-supplied actor, endpoint, signer, or pairing claim. Repeat permission checks at the actual import or apply boundary.
 
