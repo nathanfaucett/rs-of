@@ -14,6 +14,7 @@ import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { LayoutProps } from "./$types";
 
 let { children }: LayoutProps = $props();
+const isPopup = isExtension && new URLSearchParams(location.search).has("popup");
 
 function checkInactivity() {
     if (isExtension) void vaultStateModule.checkSession()?.catch(() => {});
@@ -47,6 +48,14 @@ $effect(() => {
 <svelte:document onvisibilitychange={() => { if (!document.hidden) checkInactivity(); }} onpointerdown={recordActivity} onkeydown={recordActivity} oninput={recordActivity} />
 
 <OfflineStatus />
+{#if isPopup}
+    <div class="px-4 py-2 text-right">
+        <a class="underline" href={chrome.runtime.getURL("index.html")} target="_blank"
+            rel="noopener" data-sveltekit-reload onclick={(event) => { if (!event.isTrusted) event.preventDefault(); }}>
+            Open full app in a tab
+        </a>
+    </div>
+{/if}
 {@render children()}
 
 <Notifications {notifications} />

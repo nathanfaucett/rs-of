@@ -17,6 +17,11 @@ const menus = new Map<
   HTMLFormElement,
   { fields: LoginForm; host: HTMLElement; open: () => void; close: () => void }
 >();
+const generatorOffers = new Map<HTMLInputElement, HTMLElement>();
+const generatedFields = new WeakMap<
+  HTMLInputElement,
+  { form: HTMLFormElement; revision: number }
+>();
 const sheet = new CSSStyleSheet();
 sheet.replaceSync(`
   :host { all: initial; display: block; }
@@ -113,7 +118,9 @@ function offerSave(event: SubmitEvent): void {
   )
     return;
   submitIntent = undefined;
-  const fields = detectLoginForms(document).find(({ form }) => form === event.target);
+  const fields =
+    generatedLogin(event.target) ??
+    detectLoginForms(document).find(({ form }) => form === event.target);
   if (!fields?.username?.name || !fields.password.name) return;
   const { username, password, form } = fields;
   if (
@@ -314,6 +321,7 @@ function mount(fields: LoginForm) {
 }
 
 function refresh() {
+  refreshGeneratorOffers();
   const detected = new Map(detectLoginForms(document).map((fields) => [fields.form, fields]));
   for (const [form, menu] of menus) {
     const fields = detected.get(form);
@@ -378,22 +386,119 @@ function generatorField(target: unknown): HTMLInputElement | null {
     : null;
 }
 
-async function generateInto(target: "focused" | "context", pageUrl: string) {
-  const field = generatorField(target === "context" ? contextField : document.activeElement);
-  if (!field) return false;
+function newPasswordFields(form: HTMLFormElement) {
+  return Array.from(form.elements).filter(
+    (field): field is HTMLInputElement =>
+      field instanceof HTMLInputElement &&
+      field.type === "password" &&
+      field.matches('[autocomplete~="new-password" i]') &&
+      generatorField(field) !== null
+  );
+}
+
+function generatedLogin(form: EventTarget | null): LoginForm | undefined {
+  if (!(form instanceof HTMLFormElement)) return undefined;
+  const [password, ...confirmation] = newPasswordFields(form);
+  const generated = password && generatedFields.get(password);
+  if (
+    !generated ||
+    generated.form !== form ||
+    generated.revision !== navigationRevision ||
+    confirmation.some((field) => field.value !== password.value)
+  )
+    return undefined;
+  const username = Array.from(form.elements).find(
+    (field): field is HTMLInputElement =>
+      field instanceof HTMLInputElement &&
+      ["text", "email", "tel"].includes(field.type) &&
+      field.matches('[autocomplete~="username" i]') &&
+      !field.matches(":disabled, [readonly]") &&
+      !field.closest("[hidden], [inert]") &&
+      field.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+  );
+  return username ? { form, username, password } : undefined;
+}
+
+function refreshGeneratorOffers() {
+  const fields = new Set<HTMLInputElement>();
+  for (const form of document.forms) {
+    const [field] = newPasswordFields(form);
+    if (field) fields.add(field);
+  }
+  for (const [field, host] of generatorOffers) {
+    if (fields.has(field) && host.isConnected) continue;
+    host.remove();
+    generatorOffers.delete(field);
+  }
+  for (const field of fields) {
+    if (generatorOffers.has(field)) continue;
+    const form = field.form;
+    if (!form) continue;
+    const host = document.createElement("of-password-manager-generator");
+    const root = host.attachShadow({ mode: "closed", delegatesFocus: true });
+    root.adoptedStyleSheets = [sheet];
+    const box = document.createElement("section");
+    const status = document.createElement("span");
+    status.setAttribute("role", "status");
+    box.append(
+      button("Password Manager — Generate password", () => {
+        const pageUrl = location.href;
+        const revision = navigationRevision;
+        void generateForField(
+          field,
+          pageUrl,
+          () =>
+            revision === navigationRevision &&
+            host.isConnected &&
+            field.form === form &&
+            newPasswordFields(form)[0] === field
+        ).then(
+          (filled) => {
+            if (filled) generatedFields.set(field, { form, revision });
+            status.textContent = filled
+              ? "Password filled."
+              : "Password not filled. Check the field and generator length.";
+          },
+          () => {
+            status.textContent = "Password generation is not available.";
+          }
+        );
+      }),
+      status
+    );
+    root.append(box);
+    form.after(host);
+    generatorOffers.set(field, host);
+  }
+}
+
+async function generateForField(
+  field: HTMLInputElement,
+  pageUrl: string,
+  isCurrent: () => boolean
+) {
   const { [GeneratorLengthKey]: length } = await chrome.storage.local.get(GeneratorLengthKey);
   if (
     location.href !== pageUrl ||
     document.visibilityState !== "visible" ||
     !generatorField(field) ||
-    field !== (target === "context" ? contextField : document.activeElement)
+    !isCurrent()
   )
     return false;
-  if (target === "context") contextField = null;
   const password = generatePassword(typeof length === "number" ? length : defaultPasswordLength);
   if (field.maxLength >= 0 && password.length > field.maxLength) return false;
   setValue(field, password);
   return true;
+}
+
+async function generateInto(target: "focused" | "context", pageUrl: string) {
+  const field = generatorField(target === "context" ? contextField : document.activeElement);
+  if (!field) return false;
+  return generateForField(field, pageUrl, () => {
+    if (field !== (target === "context" ? contextField : document.activeElement)) return false;
+    if (target === "context") contextField = null;
+    return true;
+  });
 }
 
 async function pageAction(message: unknown) {
@@ -450,6 +555,13 @@ if (window === window.top) {
   window.addEventListener("click", noteSubmitIntent, true);
   window.addEventListener("keydown", noteSubmitIntent, true);
   window.addEventListener("submit", offerSave, true);
+  window.addEventListener(
+    "input",
+    (event) => {
+      if (event.target instanceof HTMLInputElement) generatedFields.delete(event.target);
+    },
+    true
+  );
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id || !isExtensionPageSender(sender, chrome.runtime.id))
       return;

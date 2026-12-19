@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { cp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { env } from "node:process";
 import { expect, type Page, test } from "@playwright/test";
 import {
   backgroundWorker,
@@ -63,7 +65,7 @@ test("the built manifest declares only the intended extension access", async () 
     manifest_version: 3,
     icons: { "256": "icon256x256.png" },
     action: {
-      default_popup: "index.html",
+      default_popup: "index.html?popup",
       default_title: "Password Manager",
       default_icon: "icon256x256.png",
     },
@@ -116,10 +118,16 @@ test("an unpacked extension update preserves vault items and the lock setting", 
   const extensionPath = testInfo.outputPath("unpacked");
   const profile = testInfo.outputPath("profile");
   const manifestPath = join(extensionPath, "manifest.json");
-  await cp(builtExtensionPath, extensionPath, { recursive: true });
-  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  // Model the previous version with the same bundle and storage format.
-  await writeFile(manifestPath, JSON.stringify({ ...manifest, version: "0.0.0" }));
+  const oldBuild = env["OF_EXTENSION_PREVIOUS_BUILD"];
+  await cp(oldBuild ?? builtExtensionPath, extensionPath, { recursive: true });
+  const manifest = JSON.parse(await readFile(join(builtExtensionPath, "manifest.json"), "utf8"));
+  if (oldBuild) {
+    // The original main build has no worker and must not be patched.
+    expect(JSON.parse(await readFile(manifestPath, "utf8"))).not.toHaveProperty("background");
+  } else {
+    // CI models the previous version with the same bundle and storage format.
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, version: "0.0.0" }));
+  }
   const previous = await launchExtension(profile, { extensionPath });
   try {
     expect(await previous.popup.evaluate(() => chrome.runtime.getManifest().version)).toBe("0.0.0");
@@ -149,11 +157,79 @@ test("an unpacked extension update preserves vault items and the lock setting", 
     expect(installed.version).not.toBe("0.0.0");
     expect(installed).toEqual({ version: manifest.version, id: previous.extensionId });
     await unlockVaultInPopup(updated.popup, "Update vault");
-    await expect(updated.popup.getByText("Retained login", { exact: true }).first()).toBeVisible();
+    await updated.popup.getByText("Retained login", { exact: true }).first().click();
+    await expect(updated.popup.getByText("retained-user", { exact: true }).last()).toBeVisible();
     await updated.popup.getByRole("link", { name: "Settings", exact: true }).click();
     await expect(updated.popup.getByLabel("Lock after inactivity")).toHaveValue("0");
   } finally {
     await updated.context.close();
+  }
+});
+
+test("a clean extension profile restores an encrypted backup through the worker", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const backup = testInfo.outputPath("vault.json");
+  const source = await launchExtension(testInfo.outputPath("source"));
+  try {
+    await createVaultInPopup(source.popup, "Backup vault");
+    await source.popup.getByRole("link", { name: "New login" }).click();
+    await source.popup.getByLabel("Name", { exact: true }).fill("Restored login");
+    await source.popup.getByLabel("Username", { exact: true }).fill("restored-user");
+    await source.popup.getByRole("button", { name: "Create item" }).click();
+    await expect(source.popup.getByText("Restored login", { exact: true }).first()).toBeVisible();
+    await source.popup.getByRole("link", { name: "Settings", exact: true }).click();
+    const download = source.popup.waitForEvent("download");
+    await source.popup.getByRole("button", { name: "Download encrypted backup" }).click();
+    await (await download).saveAs(backup);
+  } finally {
+    await source.context.close();
+  }
+
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("restored"));
+  try {
+    await backgroundWorker(context, extensionId);
+    await expect(popup.getByRole("button", { name: "Backup vault", exact: true })).toHaveCount(0);
+    await popup.getByRole("button", { name: "Restore encrypted backup" }).click();
+    await popup.getByLabel("Encrypted backup file").setInputFiles(backup);
+    await popup.getByLabel("Backup master password").fill(masterPassword);
+    await popup.getByRole("button", { name: "Validate backup" }).click();
+    await popup.getByRole("button", { name: "Restore vault", exact: true }).click();
+    await expect(popup.getByRole("button", { name: "Backup vault", exact: true })).toBeVisible();
+    await popup.close();
+    const reopened = await openExtensionPage(context, extensionId);
+    await unlockVaultInPopup(reopened.page, "Backup vault");
+    await reopened.page.getByText("Restored login", { exact: true }).first().click();
+    await expect(reopened.page.getByText("restored-user", { exact: true }).last()).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+test("native Chromium shortcut opens the fill menu", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  const keyboard = env["OF_EXTENSION_XDOTOOL"];
+  test.skip(!keyboard, "Requires an X11 display and xdotool");
+  if (!keyboard) return;
+  const fixtures = await startFixtureServer();
+  const { context } = await launchExtension(testInfo.outputPath("profile"), { headless: false });
+  try {
+    const { page } = await openFixturePage(context, fixtures.origin, "/login");
+    await page.bringToFront();
+    await expect(page.locator("of-password-manager-fill")).toBeVisible();
+    await page.getByLabel("Password", { exact: true }).click();
+    const cdp = await context.newCDPSession(page);
+    const names = async () =>
+      (await cdp.send("Accessibility.getFullAXTree")).nodes.map((node) => node.name?.value);
+    const prompt = "Unlock your vault in the extension popup.";
+    expect(await names()).not.toContain(prompt);
+    execFileSync(keyboard, ["key", "Alt+Shift+l"]);
+    await expect.poll(names).toContain(prompt);
+  } finally {
+    await context.close();
+    await fixtures.stop();
   }
 });
 
@@ -499,6 +575,25 @@ test("the harness reaches a background service worker target", async ({
     expect(await worker.evaluate(() => self.location.origin)).toBe(
       `chrome-extension://${extensionId}`
     );
+  } finally {
+    await context.close();
+  }
+});
+
+test("the popup opens the full extension app in a tab", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    const manifest = JSON.parse(await readFile(join(builtExtensionPath, "manifest.json"), "utf8"));
+    await popup.goto(new URL(manifest.action.default_popup, extensionUrl(extensionId)).href);
+    await createVaultInPopup(popup, "Full tab vault");
+    const tabOpened = context.waitForEvent("page");
+    await popup.getByRole("link", { name: "Open full app in a tab" }).click();
+    const tab = await tabOpened;
+    await expect(tab).toHaveURL(/\/vault$/);
+    await expect(tab.getByRole("link", { name: "Generate", exact: true })).toBeVisible();
+    await expect(tab.getByRole("link", { name: "Open full app in a tab" })).toHaveCount(0);
   } finally {
     await context.close();
   }
@@ -891,6 +986,61 @@ test("worker termination ends a browser-session unlock without a wake alarm", as
     });
   } finally {
     await context.close();
+  }
+});
+
+test("the new-password offer generates only on choice and saves only on confirmation", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  const fixtures = await startFixtureServer();
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await createVaultInPopup(popup, "Signup vault");
+    const { page } = await openFixturePage(context, fixtures.origin, "/csp-login");
+    const password = page.getByLabel("Password", { exact: true });
+    const offer = page.locator("of-password-manager-generator");
+    await expect(page.locator("of-password-manager-fill")).toBeVisible();
+    await expect(offer).toHaveCount(0);
+    await password.evaluate((field) => {
+      field.setAttribute("autocomplete", "new-password");
+      const { form } = field as HTMLInputElement;
+      form?.addEventListener("submit", (event) => event.preventDefault());
+    });
+    await expect(offer).toBeVisible();
+    await expect(page.locator("of-password-manager-fill")).toHaveCount(0);
+    await expect(password).toHaveValue("");
+    await page.getByLabel("Username", { exact: true }).evaluate((field) => {
+      field.setAttribute("autocomplete", "username");
+    });
+    await offer.press("Enter");
+    await expect(password).toHaveValue(/^.{20}$/);
+    const generated = await password.inputValue();
+    await expect(page.getByLabel("Username", { exact: true })).toHaveValue("");
+    await page.getByLabel("Username", { exact: true }).fill("signup-fixture-user");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    const bar = page.locator("of-password-manager-save");
+    await expect(bar).toBeVisible();
+    const { page: vault } = await openExtensionPage(context, extensionId);
+    await expect(vault.getByRole("link", { name: "New login" })).toBeVisible();
+    await expect(vault.getByText("127.0.0.1", { exact: true })).toHaveCount(0);
+    await page.bringToFront();
+    await bar.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    const cdp = await context.newCDPSession(page);
+    await expect
+      .poll(async () =>
+        (await cdp.send("Accessibility.getFullAXTree")).nodes.map((node) => node.name?.value)
+      )
+      .toContain("Login saved.");
+    const { page: saved } = await openExtensionPage(context, extensionId);
+    await saved.getByText("127.0.0.1", { exact: true }).first().click();
+    await saved.getByRole("button", { name: "Show Password", exact: true }).click();
+    await expect(saved.getByText(generated, { exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+    await fixtures.stop();
   }
 });
 

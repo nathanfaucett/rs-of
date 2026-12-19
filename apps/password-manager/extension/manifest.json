@@ -8,7 +8,7 @@
     "256": "icon256x256.png"
   },
   "action": {
-    "default_popup": "index.html",
+    "default_popup": "index.html?popup",
     "default_title": "Password Manager",
     "default_icon": "icon256x256.png"
   },

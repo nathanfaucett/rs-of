@@ -79,14 +79,14 @@ export async function prepareModifiedExtension(
 /** Starts the real unpacked extension and opens its popup page. */
 export async function launchExtension(
   profile: string,
-  options: { extensionPath?: string; ignoreHTTPSErrors?: boolean } = {}
+  options: { extensionPath?: string; ignoreHTTPSErrors?: boolean; headless?: boolean } = {}
 ): Promise<ExtensionLaunch> {
   const extensionPath = options.extensionPath ?? builtExtensionPath;
   const extensionId = extensionIdFor(extensionPath);
   const context = await chromium.launchPersistentContext(profile, {
     channel: "chromium",
     ignoreHTTPSErrors: options.ignoreHTTPSErrors,
-    headless: true,
+    headless: options.headless ?? true,
     args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
   });
   const popup = context.pages()[0] ?? (await context.newPage());
