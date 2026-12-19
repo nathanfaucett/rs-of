@@ -137,20 +137,25 @@
 			</Card>
 		</div>
 	{:else if vaultStatus === "create-vault" || vaultStatus === "unlock-vault" || vaultStatus === "restore-vault" || vaultStatus === "error"}
-		<div class="flex-1 overflow-auto p-4">
-			{#if vaultStatus === "create-vault"}
-				{@render CreateVaultForm()}
-			{:else if vaultStatus === "unlock-vault"}
-				{@render UnlockVaultForm({ identity: (vaultState as { status: "unlock-vault"; identity: VaultIdentity }).identity })}
-			{:else if vaultStatus === "restore-vault"}
-				{@render RestoreVaultForm()}
-			{:else if vaultStatus === "error"}
-				<Alert tone="danger" title="Error">{ (vaultState as { status: "error"; message: string }).message }</Alert>
-				<Button variant="secondary" class="mt-4 w-full" onclick={vaultStateModule.showVaultSelector}>Try again</Button>
+			<div class="flex-1 overflow-auto p-4">
+				{#if vaultStatus === "create-vault"}
+					{@render CreateVaultForm()}
+				{:else if vaultStatus === "unlock-vault"}
+					{@render UnlockVaultForm({ identity: (vaultState as { status: "unlock-vault"; identity: VaultIdentity }).identity })}
+				{:else if vaultStatus === "restore-vault"}
+					{@render RestoreVaultForm()}
+				{:else if vaultStatus === "error"}
+					<Alert tone="danger" title="Error">{ (vaultState as { status: "error"; message: string }).message }</Alert>
+					<Button variant="secondary" class="mt-4 w-full" onclick={vaultStateModule.showVaultSelector}>Try again</Button>
 			{/if}
-		</div>
-	{:else if vault && workflow}
+			</div>
+		{:else if vaultStatus === "unlocked"}
 		<div class="flex-1 min-h-0 flex flex-col overflow-hidden">
+			{#if !workflow}
+				<div class="flex h-32 items-center justify-center">
+					<p role="status">Loading…</p>
+				</div>
+			{:else}
 			<div class="shrink-0 border-b border-border p-3">
 				<div class="flex items-center gap-2">
 					<Input
@@ -198,6 +203,7 @@
 
 			{#if workflow.detail}
 				{@render DetailPanel({ workflow, onClose: closeDetail })}
+			{/if}
 			{/if}
 		</div>
 	{/if}
