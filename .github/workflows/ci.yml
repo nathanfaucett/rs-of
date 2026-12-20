@@ -256,6 +256,15 @@ jobs:
     steps:
       - *checkout
 
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+            target
+          key: ${{ runner.os }}-trixie-cargo-extension-${{ hashFiles('Cargo.lock') }}
+
       - *cache-pnpm
 
       - *install-frontend-dependencies
@@ -268,15 +277,6 @@ jobs:
 
       - name: Run offline extension acceptance
         run: pnpm --filter @ofsdk/password-manager run test:extension
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            /usr/local/cargo/registry
-            /usr/local/cargo/git
-            target
-          key: ${{ runner.os }}-trixie-cargo-extension-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Start local Portless HTTPS proxy
         run: pnpm exec portless proxy start --port 1355
