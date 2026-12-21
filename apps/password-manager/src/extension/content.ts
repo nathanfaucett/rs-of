@@ -15,7 +15,13 @@ import { detectLoginForms, type LoginForm } from "./login-form";
 
 const menus = new Map<
   HTMLFormElement,
-  { fields: LoginForm; host: HTMLElement; open: () => void; close: () => void }
+  {
+    fields: LoginForm;
+    host: HTMLElement;
+    open: () => void;
+    close: () => void;
+    position: () => void;
+  }
 >();
 const generatorOffers = new Map<HTMLInputElement, HTMLElement>();
 const generatedFields = new WeakMap<
@@ -232,12 +238,27 @@ function offerSave(event: SubmitEvent): void {
     .catch(close);
 }
 
+const fillSheet = new CSSStyleSheet();
+fillSheet.replaceSync(`
+  :host { position: fixed; z-index: 2147483647; color-scheme: light dark; }
+  button { font: inherit; cursor: pointer; }
+  .toggle { display: grid; place-items: center; width: 20px; height: 20px; padding: 0;
+    border: 1px solid ButtonText; border-radius: 4px; background: ButtonFace; color: ButtonText; }
+  .options { position: absolute; right: 0; min-width: 10rem; width: max-content;
+    max-width: min(18rem, 90vw); max-height: 45vh; overflow: auto; padding: .4rem;
+    border: 1px solid ButtonText; border-radius: .4rem; background: Canvas;
+    color: CanvasText; font: 14px system-ui, sans-serif; }
+  .options:not([hidden]) { display: grid; gap: .25rem; }
+  .options.above { bottom: 100%; }
+  .options.from-left { left: 0; right: auto; }
+`);
+
 function mount(fields: LoginForm) {
   const host = document.createElement("of-password-manager-fill");
   const root = host.attachShadow({ mode: "closed", delegatesFocus: true });
-  root.adoptedStyleSheets = [sheet];
-  const box = document.createElement("section");
+  root.adoptedStyleSheets = [fillSheet];
   const options = document.createElement("div");
+  options.className = "options";
   options.hidden = true;
   let menuRevision = 0;
   const toggle = button("Password Manager", () => {
@@ -256,9 +277,29 @@ function mount(fields: LoginForm) {
     toggle.focus();
     void showMatches();
   }
+  toggle.className = "toggle";
+  toggle.setAttribute("aria-label", "Password Manager");
+  toggle.title = "Password Manager";
+  toggle.textContent = "⚿";
   toggle.setAttribute("aria-expanded", "false");
-  box.append(toggle, options);
-  root.append(box);
+  root.append(toggle, options);
+  root.addEventListener("keydown", (event) => {
+    if (event instanceof KeyboardEvent && event.key === "Escape" && !options.hidden) {
+      event.stopPropagation();
+      close();
+      toggle.focus();
+    }
+  });
+
+  function position() {
+    const { top, bottom, right } = fields.password.getBoundingClientRect();
+    const left = Math.round(right - 24);
+    const y = Math.round((top + bottom - 20) / 2);
+    options.classList.toggle("above", bottom > window.innerHeight * 0.55);
+    options.classList.toggle("from-left", left < 180);
+    if (host.style.left !== `${left}px`) host.style.left = `${left}px`;
+    if (host.style.top !== `${y}px`) host.style.top = `${y}px`;
+  }
 
   async function showMatches() {
     const pageUrl = location.href;
@@ -271,10 +312,25 @@ function mount(fields: LoginForm) {
         fields: descriptors(fields),
       });
       if (revision !== menuRevision || !current(fields, pageUrl) || options.hidden) return;
-      if (result.locked || !result.items.length) {
-        options.textContent = result.locked
-          ? "Unlock your vault in the extension popup."
-          : "No matching logins.";
+      if (result.locked) {
+        options.replaceChildren(
+          button("Unlock vault", () => {
+            if (!current(fields, pageUrl)) return;
+            void sendRequest({ type: "autofill:openUnlock", pageUrl }).then(
+              () => {
+                if (revision === menuRevision) close();
+              },
+              () => {
+                if (revision === menuRevision)
+                  options.textContent = "Open Password Manager from the browser toolbar to unlock.";
+              }
+            );
+          })
+        );
+        return;
+      }
+      if (!result.items.length) {
+        options.textContent = "No matching logins.";
         return;
       }
       options.replaceChildren(
@@ -317,8 +373,14 @@ function mount(fields: LoginForm) {
   }
 
   fields.form.after(host);
-  return { fields, host, open, close };
+  return { fields, host, open, close, position };
 }
+
+function positionMenus() {
+  for (const menu of menus.values()) menu.position();
+}
+
+const resizeObserver = new ResizeObserver(positionMenus);
 
 function refresh() {
   refreshGeneratorOffers();
@@ -326,13 +388,18 @@ function refresh() {
   for (const [form, menu] of menus) {
     const fields = detected.get(form);
     if (!fields || !sameFields(fields, menu.fields) || !menu.host.isConnected) {
+      resizeObserver.unobserve(menu.fields.password);
       menu.host.remove();
       menus.delete(form);
     }
   }
   for (const fields of detected.values()) {
-    if (!menus.has(fields.form)) menus.set(fields.form, mount(fields));
+    if (!menus.has(fields.form)) {
+      menus.set(fields.form, mount(fields));
+      resizeObserver.observe(fields.password);
+    }
   }
+  positionMenus();
 }
 
 let navigationRevision = 0;
@@ -552,6 +619,17 @@ if (window === window.top) {
   });
   refresh();
   refreshBadge();
+  window.addEventListener("scroll", positionMenus, { capture: true, passive: true });
+  window.addEventListener("resize", positionMenus);
+  window.addEventListener(
+    "pointerdown",
+    (event) => {
+      for (const menu of menus.values()) {
+        if (event.target !== menu.host) menu.close();
+      }
+    },
+    true
+  );
   window.addEventListener("click", noteSubmitIntent, true);
   window.addEventListener("keydown", noteSubmitIntent, true);
   window.addEventListener("submit", offerSave, true);

@@ -111,6 +111,7 @@ const requestSchemas = [
   }),
   v.strictObject({ type: v.literal("autofill:saveDiscard"), pageUrl, token: uuid() }),
   v.strictObject({ type: v.literal("autofill:matches"), pageUrl, fields: v.nullable(fields) }),
+  v.strictObject({ type: v.literal("autofill:openUnlock"), pageUrl }),
   v.strictObject({
     type: v.literal("autofill:fill"),
     pageUrl,
@@ -221,6 +222,7 @@ const responseSchemas = [
   v.strictObject({ type: v.literal("autofill:saveOffer"), offer: v.nullable(saveOffer) }),
   v.strictObject({ type: v.literal("autofill:saveConfirm") }),
   v.strictObject({ type: v.literal("autofill:saveDiscard") }),
+  v.strictObject({ type: v.literal("autofill:openUnlock") }),
   v.strictObject({
     type: v.literal("autofill:matches"),
     locked: v.boolean(),

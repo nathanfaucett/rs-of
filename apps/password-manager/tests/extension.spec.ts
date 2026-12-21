@@ -207,6 +207,43 @@ test("a clean extension profile restores an encrypted backup through the worker"
   }
 });
 
+test("the inline autofill icon opens the extension to unlock", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  const fixtures = await startFixtureServer();
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await createVaultInPopup(popup, "Locked test vault");
+    await popup.getByRole("button", { name: "Lock vault" }).click();
+    const { page } = await openFixturePage(context, fixtures.origin, "/login");
+    await page.bringToFront();
+    const icon = page.locator("of-password-manager-fill");
+    await expect(icon).toBeVisible();
+    const field = await page.getByLabel("Password", { exact: true }).boundingBox();
+    const bounds = await icon.boundingBox();
+    expect(bounds?.width).toBe(20);
+    expect(bounds?.x).toBeGreaterThan(field?.x ?? Infinity);
+    expect((bounds?.x ?? Infinity) + 20).toBeLessThan((field?.x ?? 0) + (field?.width ?? 0));
+    await icon.click();
+    const cdp = await context.newCDPSession(page);
+    await expect
+      .poll(async () =>
+        (await cdp.send("Accessibility.getFullAXTree")).nodes.map((node) => node.name?.value)
+      )
+      .toContain("Unlock vault");
+    await page.keyboard.press("Tab");
+    const [unlock] = await Promise.all([
+      context.waitForEvent("page"),
+      page.keyboard.press("Enter"),
+    ]);
+    await expect(unlock).toHaveURL(new URL("index.html?popup", extensionUrl(extensionId)).href);
+    await expect(unlock.getByRole("button", { name: "Locked test vault" })).toBeVisible();
+  } finally {
+    await context.close();
+    await fixtures.stop();
+  }
+});
+
 test("native Chromium shortcut opens the fill menu", async ({
   browserName: _browserName,
 }, testInfo) => {
@@ -223,7 +260,7 @@ test("native Chromium shortcut opens the fill menu", async ({
     const cdp = await context.newCDPSession(page);
     const names = async () =>
       (await cdp.send("Accessibility.getFullAXTree")).nodes.map((node) => node.name?.value);
-    const prompt = "Unlock your vault in the extension popup.";
+    const prompt = "Unlock vault";
     expect(await names()).not.toContain(prompt);
     execFileSync(keyboard, ["key", "Alt+Shift+l"]);
     await expect.poll(names).toContain(prompt);
@@ -731,7 +768,7 @@ test("the in-page menu matches and fills only after a choice, including under st
     await expect.poll(badge).toBe("");
     await expect.poll(accessibleNames).not.toContain("Fixture account — fixture-user");
     await menu.press("Enter", { timeout: 5000 });
-    await expect.poll(accessibleNames).toContain("Unlock your vault in the extension popup.");
+    await expect.poll(accessibleNames).toContain("Unlock vault");
   } finally {
     await context.close();
     await fixtures.stop();
@@ -959,7 +996,7 @@ test("the worker locks at the inactivity deadline and the fill menu asks to unlo
       .poll(async () =>
         (await cdp.send("Accessibility.getFullAXTree")).nodes.map((node) => node.name?.value)
       )
-      .toContain("Unlock your vault in the extension popup.");
+      .toContain("Unlock vault");
   } finally {
     await context.close();
     await fixtures.stop();
@@ -1135,7 +1172,7 @@ test("generator actions fill the selected field at the chosen length", async ({
       .poll(async () =>
         (await cdp.send("Accessibility.getFullAXTree")).nodes.map((node) => node.name?.value)
       )
-      .toContain("Unlock your vault in the extension popup.");
+      .toContain("Unlock vault");
   } finally {
     await context.close();
     await fixtures.stop();

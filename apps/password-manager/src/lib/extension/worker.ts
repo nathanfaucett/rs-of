@@ -258,6 +258,14 @@ async function autofill(
   )
     throw new Error(MessageRefusedError);
 
+  if (request.type === "autofill:openUnlock") {
+    const tab = await activeTab();
+    if (tab?.id !== tabId || tab.pendingUrl || tab.url !== page.href || session.handle())
+      throw new Error(MessageRefusedError);
+    await chrome.windows.create({ url: chrome.runtime.getURL("index.html?popup"), type: "popup" });
+    return respond(request.type, {});
+  }
+
   if (
     request.type !== "autofill:saveDiscard" &&
     (request.type !== "autofill:matches" || request.fields)
