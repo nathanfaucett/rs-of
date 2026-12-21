@@ -37,6 +37,8 @@ test("unpacked Chromium uploads, restores, and merges encrypted vault history wi
   async function launch(profile: string) {
     const extension = await launchExtension(info.outputPath(profile), { ignoreHTTPSErrors: true });
     contexts.push(extension);
+    extension.context.setDefaultTimeout(30_000);
+    extension.context.setDefaultNavigationTimeout(60_000);
     return extension;
   }
   async function signin({ popup, context, extensionId }: ExtensionLaunch) {
@@ -44,9 +46,10 @@ test("unpacked Chromium uploads, restores, and merges encrypted vault history wi
     await popup.getByLabel("Sync Server URL").fill(nodeOrigin);
     await popup.getByRole("button", { name: "Save Node URL" }).click();
     await expect(popup.getByText("Node URL saved. Sign in to use it.")).toBeVisible();
-    const opened = context.waitForEvent("page");
-    await popup.getByRole("button", { name: "Sign in to sync" }).click();
-    const tab = await opened;
+    const [tab] = await Promise.all([
+      context.waitForEvent("page", { timeout: 30_000 }),
+      popup.getByRole("button", { name: "Sign in to sync" }).click(),
+    ]);
     await tab.waitForURL((url) => url.protocol === "https:");
     await completeAuthorization(tab, `chrome-extension://${extensionId}`, user, password);
     await expect(tab.getByRole("status")).toHaveText("Signed in. You can close this tab.");

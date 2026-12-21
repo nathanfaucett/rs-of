@@ -20,9 +20,10 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   timeout: 600_000,
-  actionTimeout: 30_000,
   expect: { timeout: 15_000 },
   use: {
+    actionTimeout: 30_000,
+    navigationTimeout: 60_000,
     baseURL: passwordManagerOrigin,
     browserName: "chromium",
     ignoreHTTPSErrors: true,
