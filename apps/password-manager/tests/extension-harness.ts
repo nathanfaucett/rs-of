@@ -87,7 +87,12 @@ export async function launchExtension(
     channel: "chromium",
     ignoreHTTPSErrors: options.ignoreHTTPSErrors,
     headless: options.headless ?? true,
-    args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
+    args: [
+      `--disable-extensions-except=${extensionPath}`,
+      `--load-extension=${extensionPath}`,
+      // The extension worker can fetch before Playwright attaches to the context.
+      ...(options.ignoreHTTPSErrors ? ["--ignore-certificate-errors"] : []),
+    ],
   });
   const popup = context.pages()[0] ?? (await context.newPage());
   const errors = trackPageErrors(popup);
