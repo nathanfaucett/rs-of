@@ -14,76 +14,17 @@ export type DevicePeer = Readonly<{
   attempt?: "opening" | "listening" | "live";
 }>;
 
-export interface DeviceSettingsCopy {
-  intro: string;
-  /** The Room identity: its name, create or join one with a sync code, or start a new chain. */
-  roomHeading: string;
-  roomNewText: string;
-  roomSwitchText: string;
-  createButton: string;
-  newChainButton: string;
-  newChainText: string;
-  newChainConfirm: string;
-  /** Removes the Room binding so this profile can claim a Room again. */
-  resetChainButton: string;
-  resetChainText: string;
-  resetChainConfirm: string;
-  joinButton: string;
-  joinLabel: string;
-  joinSubmit: string;
-  /** Direct sync consent and status. */
-  allowButton: string;
-  allowText: string;
-  directBound: string;
-  /** The sync code card. */
-  codeText: string;
-  codeCopyButton: string;
-  codeCopied: string;
-  codeKeepText: string;
-  codeWarning: string;
-  prerequisites: string;
-  /** Pairing card. */
-  addHeading: string;
-  addText: string;
-  manualHeading: string;
-  manualText: string;
-  manualKeyLabel: string;
-  manualPasteLabel: string;
-  inviteButton: string;
-  scanButton: string;
-  cancelButton: string;
-  /** Approved device list. */
-  listHeading: string;
-  listAutoText: string;
-  removeText: string;
-  removeButton: string;
-  retryRemoval: string;
-  blockedRemoval: string;
-  /** Signaling card. Direct device sync does not work without it. */
-  signalingLabel: string;
-  signalingText: string;
-  signalingUsernameLabel: string;
-  signalingPasswordLabel: string;
-  saveSignalingButton: string;
-  /** Shown when the signaling server does not answer a Room join check. */
-  signalingUnreachable: string;
-  /** One text per direct-sync status shown on the bound Room card. */
-  syncStatus: Record<DeviceSyncStatus, string>;
-}
-
-/** One copy for every app. Direct device sync has one UX, so the words never differ per app. */
-export const deviceSettingsCopy: DeviceSettingsCopy = {
+export const deviceSettingsCopy = {
   intro:
-    "Sync your own devices in one private Room. No account and no server sign-in are needed. Direct sync starts on its own when both devices are online in the same Room.",
+    "Sync approved devices automatically when they are online in the same Room. No account is needed.",
   roomHeading: "Your room",
   roomNewText:
     "Create a new Room for your devices, or join a Room with the 12-word code from one of your devices.",
-  roomSwitchText:
-    "This browser profile uses server sync. Choosing a Room moves this profile's data sync to that Room and stops server sync in this profile.",
+  roomSwitchText: "Data you bind to this Room will stop syncing with the server.",
   createButton: "Create a new room",
   newChainButton: "Start a new sync chain",
   newChainText:
-    "Starting a new sync chain leaves this Room and its approved devices. The next Room starts empty, and this profile's data sync moves to it.",
+    "Sync moves to a new Room. Devices in the old Room stop syncing with this profile. No data is erased.",
   newChainConfirm: "Start the new sync chain",
   resetChainButton: "Reset sync chain",
   resetChainText:
@@ -94,15 +35,12 @@ export const deviceSettingsCopy: DeviceSettingsCopy = {
   joinSubmit: "Join this room",
   allowButton: "Allow direct sync",
   allowText:
-    "Allow direct sync to exchange this profile's synced data with the other approved devices in this Room. Direct sync keeps working while this app is locked. Choosing a Room is durable; to use a different Room, start a new sync chain.",
-  directBound: "Direct sync is bound to this Room.",
-  codeText:
-    "Enter these words on your other device, or scan its invitation. Keep the code private. It stays on your devices; only the Room ID reaches the signaling service.",
+    "Finish binding this data to the Room. Approved devices can sync even when the app is locked.",
+
   codeCopyButton: "Copy code",
   codeCopied: "Code copied.",
-  codeKeepText:
-    "Copy this code and keep it. You need the same words to add another device, or to restore this one.",
-  codeWarning: "This code protects your sync Room. It is not a password for your local data.",
+  codeKeepText: "Use this code to join the Room on another device.",
+  codeWarning: "Keep it private. It is not your data password.",
   prerequisites: "Save a signaling URL first.",
   addHeading: "Add a device",
   addText:
@@ -115,8 +53,7 @@ export const deviceSettingsCopy: DeviceSettingsCopy = {
   scanButton: "Scan invitation",
   cancelButton: "Cancel pairing",
   listHeading: "Approved devices",
-  listAutoText:
-    "Approved devices exchange data on their own. Open this app on the other device; both must be online in the same Room.",
+
   removeText:
     "Removing a device stops exchange with it. It does not erase copies already on that device.",
   removeButton: "Remove device",
@@ -141,23 +78,23 @@ export const deviceSettingsCopy: DeviceSettingsCopy = {
   },
 };
 
-export interface DeviceSettingsProps {
+export interface DeviceSettingsProps<Mode extends DeviceSyncMode> {
   settingsPath: string;
-  mode?: DeviceSyncMode;
+  mode?: Mode;
   authenticated: boolean;
   directStatus: DeviceSyncStatus;
   /** Live direct session, when one runs. Supplies Room presence for each device. */
   directSession?: DirectSyncSession;
   unifiedOrigin?: string;
-  copy?: DeviceSettingsCopy;
+
   saveSettings(settings: PeerStoreSettings): Promise<void>;
   allowSync(roomId: string, code: string, createdHere?: true): Promise<void>;
   /** Durable code, when the application retains it with the binding. */
   roomCode?: string;
   /** Starts a new sync chain from the binding shown at confirmation. */
-  startNewChain(expected: DeviceSyncMode | undefined): Promise<string | undefined>;
+  startNewChain(expected: Mode | undefined): Promise<string | undefined>;
   /** Removes the Room binding, when the application can claim a Room again. */
-  resetSyncChain?: (expected: DeviceSyncMode | undefined) => Promise<void>;
+  resetSyncChain?: (expected: Mode | undefined) => Promise<void>;
   /** Reports a temporary message through the app's top-level popup system. */
   notify: (message: string, tone: NotificationTone) => void;
 }
@@ -195,23 +132,17 @@ function decode(value: string): string {
   }
 }
 
-/**
- * Split a stored signaling URL for display. Tolerates the legacy full endpoint
- * (`/v1/ws`, `/signaling/v1/ws`) so an upgrade can rewrite it. Anything
- * unparseable comes back untouched for the user to fix.
- */
+/** Separates credentials for the form. Invalid paths stay visible for correction. */
 export function splitSignalingUrl(value: string): SignalingUrlParts {
   const fresh = { base: value, username: "", password: "" };
   try {
     const url = new URL(value.trim());
-    const path = url.pathname.replace(/\/+$/, "");
-    if (url.search || url.hash) return fresh;
-    if (path !== "" && path !== "/v1/ws" && path !== "/signaling/v1/ws") return fresh;
-    return {
-      base: `${url.protocol}//${url.host}`,
-      username: decode(url.username),
-      password: decode(url.password),
-    };
+    const username = decode(url.username);
+    const password = decode(url.password);
+    url.username = "";
+    url.password = "";
+    const base = url.href === `${url.origin}/` ? url.origin : url.href;
+    return { base, username, password };
   } catch {
     return fresh;
   }

@@ -13,8 +13,8 @@ const deviceStore = "password-manager-devices";
 const databaseName = "password-manager";
 const roomA = "a".repeat(64);
 const roomB = "b".repeat(64);
-const signaling = "wss://signaling.test/v1/ws";
-const otherSignaling = "wss://signaling.test/other/v1/ws";
+const signaling = "wss://signaling.test";
+const otherSignaling = "wss://other-signaling.test";
 
 async function openBindingStore(): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
@@ -59,7 +59,13 @@ afterEach(async () => {
   await clearRecords();
 });
 
-it("binds a vault database that already used server sync to a Room", async () => {
+it.each([null, { kind: "storage" }])("does not treat a saved %j as unbound", async (record) => {
+  await withBindingStore((store) => store.put(record, "vaultSyncMode"));
+  await expect(readVaultSyncMode()).rejects.toThrow(/Could not read vault sync mode/);
+  await expect(claim(roomA)).rejects.toThrow(/Could not read vault sync mode/);
+});
+
+it("binds an unbound vault with known local provenance to a Room", async () => {
   await expect(readVaultSyncMode()).resolves.toBeUndefined();
 
   const claimed = await claim(roomA);

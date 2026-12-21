@@ -1,11 +1,7 @@
 import { getBrowserPeerStore, type PeerStoreSettings } from "@ofsdk/sdk";
 import { isVaultDatabaseName } from "$lib/vault/storage/vault-format";
 
-/**
- * One durable sync scope per vault database. Direct device sync runs only in the bound Room, and
- * server sync runs only while no Room is bound to the database. A database that already uses
- * signed-in Storage can bind to a Room; the Room claim is durable and never changes after that.
- */
+/** One durable Room binding for a single local vault. Other vaults can still use Storage. */
 export type VaultSyncMode = Readonly<{
   kind: "direct";
   roomId: string;
@@ -42,8 +38,8 @@ function committed(tx: IDBTransaction): Promise<void> {
 }
 
 function parseMode(value: unknown): VaultSyncMode | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value === "object" && "kind" in value) {
+  if (value === undefined) return undefined;
+  if (typeof value === "object" && value !== null && "kind" in value) {
     if (
       value.kind === "direct" &&
       "roomId" in value &&

@@ -17,17 +17,16 @@ export type { ConfirmDialogProps } from "./ConfirmDialog.svelte";
 export { default as ConfirmDialog } from "./ConfirmDialog.svelte";
 export { cardVariants } from "./card-variants";
 export { checkboxGroupVariants, checkboxVariants } from "./checkbox-variants";
-export type { DeviceSettingsProps as DeviceSettingsComponentProps } from "./DeviceSettings.svelte";
+
 export { default as DeviceSettings } from "./DeviceSettings.svelte";
 export type { DialogProps } from "./Dialog.svelte";
 export { default as Dialog } from "./Dialog.svelte";
 export type {
-  DeviceSettingsCopy,
   DeviceSettingsProps,
   DeviceSyncMode,
   DeviceSyncStatus,
 } from "./device-sync";
-export { deviceSettingsCopy, unifiedSignalingUrl } from "./device-sync";
+export { unifiedSignalingUrl } from "./device-sync";
 export {
   dialogBackdropVariants,
   dialogContentVariants,

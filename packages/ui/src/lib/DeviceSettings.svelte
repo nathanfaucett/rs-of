@@ -1,15 +1,7 @@
-<script lang="ts" module>
-    import type { DeviceSettingsProps } from "./device-sync";
-
-    export type {
-        DeviceSettingsCopy,
-        DeviceSettingsProps,
-    } from "./device-sync";
-    export { deviceSettingsCopy, unifiedSignalingUrl } from "./device-sync";
-    export type { DeviceSettingsProps as Props };
-</script>
-
-<script lang="ts">
+<script
+    lang="ts"
+    generics="Mode extends import('./device-sync').DeviceSyncMode"
+>
     import CircleAlert from "@lucide/svelte/icons/circle-alert";
     import CircleCheck from "@lucide/svelte/icons/circle-check";
     import HardDrive from "@lucide/svelte/icons/hard-drive";
@@ -35,9 +27,10 @@
     import ConfirmDialog from "./ConfirmDialog.svelte";
     import {
         composeSignalingUrl,
+        deviceSettingsCopy as copy,
         type DevicePeer,
+        type DeviceSettingsProps,
         type DeviceSyncStatus,
-        deviceSettingsCopy,
         splitSignalingUrl,
         unifiedSignalingUrl,
     } from "./device-sync";
@@ -51,20 +44,18 @@
         directStatus,
         directSession,
         unifiedOrigin,
-        copy = deviceSettingsCopy,
         saveSettings,
         allowSync,
         roomCode,
         startNewChain,
         resetSyncChain,
         notify,
-    }: DeviceSettingsProps = $props();
+    }: DeviceSettingsProps<Mode> = $props();
 
     type PeerStore = Awaited<ReturnType<typeof getBrowserPeerStore>>;
     const deviceLabelPrefix = "ofsdk:device-label:";
     /** The Room phrase stays on this device. The ID alone goes to signaling. */
     const phrasePrefix = "ofsdk:room-phrase:";
-    /** A local name for the Room this profile syncs in. The Room ID stays internal. */
 
     let store = $state<PeerStore>();
     let settings = $state<{ roomId: string; signalingUrl: string }>({
@@ -105,7 +96,9 @@
     let attempt: AbortController | undefined;
     const defaultSignalingUrl = $derived(unifiedSignalingUrl(unifiedOrigin));
     /** The saved URL wins. Without one, the Node origin is the default meeting point. */
-    const activeSignalingUrl = $derived(settings.signalingUrl || defaultSignalingUrl);
+    const activeSignalingUrl = $derived(
+        settings.signalingUrl || defaultSignalingUrl,
+    );
     const pairReady = $derived(!!activeSignalingUrl);
     const lifetime = new AbortController();
     const field =
@@ -150,24 +143,9 @@
             const stored = loaded.settings.signalingUrl;
             if (stored) {
                 const parts = splitSignalingUrl(stored);
-                url = parts.base || stored;
+                url = parts.base;
                 username = parts.username;
                 password = parts.password;
-                // Rewrite a stored full endpoint from before base URLs so sync uses it too.
-                try {
-                    const normalized = composeSignalingUrl(
-                        parts.base,
-                        parts.username,
-                        parts.password,
-                    );
-                    if (normalized !== stored)
-                        void saveSettings({
-                            ...loaded.settings,
-                            signalingUrl: normalized,
-                        }).catch(() => {});
-                } catch {
-                    url = stored;
-                }
             } else {
                 url = defaultSignalingUrl;
             }
@@ -371,8 +349,16 @@
     }
 
     /** Stores the Room and turns direct sync on. Both are defaults; only errors stop it. */
-    async function claimRoom(local: PeerStore, roomId: string, createdHere?: true) {
-        await saveSettings({ ...local.settings, roomId, signalingUrl: activeSignalingUrl });
+    async function claimRoom(
+        local: PeerStore,
+        roomId: string,
+        createdHere?: true,
+    ) {
+        await saveSettings({
+            ...local.settings,
+            roomId,
+            signalingUrl: activeSignalingUrl,
+        });
         keepPhrase(roomId, phrase);
         await allowSync(roomId, phrase, createdHere);
     }
@@ -480,7 +466,11 @@
                 phrase = pending.phrase;
                 created = pending.phrase;
                 copied = false;
-                await saveSettings({ ...local.settings, roomId: adopted, signalingUrl: activeSignalingUrl });
+                await saveSettings({
+                    ...local.settings,
+                    roomId: adopted,
+                    signalingUrl: activeSignalingUrl,
+                });
                 keepPhrase(adopted, pending.phrase);
                 await allowSync(adopted, pending.phrase);
             } catch (cause) {
@@ -699,10 +689,7 @@
         }
     }
 
-    const syncStatusText = $derived(
-        copy.syncStatus[directStatus as DeviceSyncStatus] ??
-            copy.syncStatus.idle,
-    );
+    const syncStatusText = $derived(copy.syncStatus[directStatus]);
     /** This profile's data travels in the Room only after this profile consents to it. */
     const consent = $derived(!!mode && mode.roomId === settings.roomId);
 </script>
@@ -836,7 +823,7 @@
             <div class="grid gap-2 border-t border-border pt-4">
                 <h3 class="text-sm font-semibold">{copy.roomHeading}</h3>
                 {#if consent}
-                    <p class="text-sm">{copy.directBound}</p>
+                    <p class="text-sm">Direct sync is bound to this Room.</p>
                     <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
                         {@render resourceStatus(directStatus, syncStatusText)}
                     </div>
@@ -853,7 +840,7 @@
                         </Button>
                     </div>
                 {/if}
-                <p class="text-sm text-muted-foreground">{copy.codeText}</p>
+                {@render codeCard()}
                 <div class="grid gap-2 border-t border-border pt-4">
                     <Button
                         variant="secondary"
@@ -898,7 +885,6 @@
                         />
                     </div>
                 {/if}
-                {@render codeCard()}
             </div>
 
             <div class="grid gap-2 border-t border-border pt-4">
@@ -1093,7 +1079,6 @@
 
             <div class="grid gap-2 border-t border-border pt-4">
                 <h3 class="text-sm font-semibold">{copy.listHeading}</h3>
-                <p class="text-sm text-muted-foreground">{copy.listAutoText}</p>
                 <p class="text-sm text-muted-foreground">{copy.removeText}</p>
                 {#if peers.length}
                     <ul class="grid gap-2">

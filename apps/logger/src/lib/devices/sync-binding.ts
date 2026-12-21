@@ -14,8 +14,8 @@ import {
 export type LoggerSyncMode = Readonly<{
   kind: "direct";
   roomId: string;
-  phrase?: string;
-  revision?: string;
+  phrase: string;
+  revision: string;
 }>;
 
 const databaseName = "logger-devices";
@@ -47,37 +47,28 @@ function committed(tx: IDBTransaction): Promise<void> {
   });
 }
 
-/** Records from before direct sync, including the removed `storage` mode, hold no Room. */
 function parseMode(value: unknown): LoggerSyncMode | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value === "object" && "kind" in value) {
-    if (
-      value.kind === "direct" &&
-      "roomId" in value &&
-      typeof value.roomId === "string" &&
-      /^[0-9a-f]{64}$/.test(value.roomId)
-    ) {
-      if (!("phrase" in value) && !("revision" in value)) {
-        return { kind: "direct", roomId: value.roomId };
-      }
-      if (
-        "phrase" in value &&
-        typeof value.phrase === "string" &&
-        "revision" in value &&
-        typeof value.revision === "string" &&
-        value.revision.length > 0
-      ) {
-        return {
-          kind: "direct",
-          roomId: value.roomId,
-          phrase: value.phrase,
-          revision: value.revision,
-        };
-      }
-      throw new Error("Could not read Logger sync mode.");
-    }
-    if (value.kind === "storage") return undefined;
-    throw new Error("Could not read Logger sync mode.");
+  if (value === undefined) return undefined;
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "kind" in value &&
+    value.kind === "direct" &&
+    "roomId" in value &&
+    typeof value.roomId === "string" &&
+    /^[0-9a-f]{64}$/.test(value.roomId) &&
+    "phrase" in value &&
+    typeof value.phrase === "string" &&
+    "revision" in value &&
+    typeof value.revision === "string" &&
+    value.revision.length > 0
+  ) {
+    return {
+      kind: "direct",
+      roomId: value.roomId,
+      phrase: value.phrase,
+      revision: value.revision,
+    };
   }
   throw new Error("Could not read Logger sync mode.");
 }

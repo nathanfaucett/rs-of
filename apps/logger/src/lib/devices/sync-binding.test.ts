@@ -11,14 +11,14 @@ import {
 } from "./sync-binding";
 
 const deviceStore = "logger-devices";
-const roomA = "a".repeat(64);
-const roomB = "b".repeat(64);
-const signaling = "wss://signaling.test/v1/ws";
-const otherSignaling = "wss://signaling.test/other/v1/ws";
+const signaling = "wss://signaling.test";
+const otherSignaling = "wss://other-signaling.test";
 const phrase = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const phraseRoom = "4bf0569dd7a2c8764df73525224b5f319e1845af7d0ffe8dfee5ff91213d3c0c";
+const otherPhrase =
+  "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-async function withBindingStore(write: (store: IDBObjectStore) => void): Promise<void> {
+async function withBindingStore(run: (store: IDBObjectStore) => void): Promise<void> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(deviceStore, 1);
     request.onupgradeneeded = () => request.result.createObjectStore("local");
@@ -31,24 +31,22 @@ async function withBindingStore(write: (store: IDBObjectStore) => void): Promise
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error);
     });
-    write(tx.objectStore("local"));
+    run(tx.objectStore("local"));
     await done;
   } finally {
     db.close();
   }
 }
 
-async function writeRecord(value: unknown): Promise<void> {
-  await withBindingStore((store) => store.put(value, "loggerSyncMode"));
+async function selectRoom(roomId: string): Promise<void> {
+  const store = await getBrowserPeerStore();
+  await store.saveSettings({ roomId, signalingUrl: signaling });
 }
 
-async function seedOldClaim() {
-  const roomId = roomA;
-  const store = await getBrowserPeerStore();
-  await saveDeviceSettings({ ...store.settings, roomId, signalingUrl: signaling });
-  const previous = { kind: "direct", roomId } as const;
-  await writeRecord(previous);
-  return previous;
+async function seedClaim() {
+  const roomId = await deriveRoomId(otherPhrase);
+  await selectRoom(roomId);
+  return claimLoggerSyncMode(roomId, otherPhrase);
 }
 
 beforeEach(async () => {
@@ -59,12 +57,10 @@ afterEach(async () => {
   await withBindingStore((store) => store.clear());
 });
 
-it("binds a Logger installation that already used server sync to a Room", async () => {
-  await writeRecord({ kind: "storage" });
+it("binds an unbound Logger installation to a Room", async () => {
   await expect(readLoggerSyncMode()).resolves.toBeUndefined();
 
-  const store = await getBrowserPeerStore();
-  await store.saveSettings({ roomId: phraseRoom, signalingUrl: signaling });
+  await selectRoom(phraseRoom);
   const claimed = await claimLoggerSyncMode(phraseRoom, phrase.toUpperCase());
   expect(claimed).toEqual({
     kind: "direct",
@@ -73,17 +69,57 @@ it("binds a Logger installation that already used server sync to a Room", async 
     revision: expect.any(String),
   });
   await expect(readLoggerSyncMode()).resolves.toEqual(claimed);
+  await expect(claimLoggerSyncMode(phraseRoom, phrase)).resolves.toEqual(claimed);
+});
+
+it.each([
+  { name: "null", record: null },
+  { name: "the old Storage mode", record: { kind: "storage" } },
+  { name: "a Room-only binding", record: { kind: "direct", roomId: phraseRoom } },
+  {
+    name: "a binding without a phrase",
+    record: { kind: "direct", roomId: phraseRoom, revision: "revision" },
+  },
+  {
+    name: "a binding without a revision",
+    record: { kind: "direct", roomId: phraseRoom, phrase },
+  },
+  {
+    name: "a binding with an empty revision",
+    record: { kind: "direct", roomId: phraseRoom, phrase, revision: "" },
+  },
+])("rejects $name without changing the stored record", async ({ record }) => {
+  await selectRoom(phraseRoom);
+  const previous = await claimLoggerSyncMode(phraseRoom, phrase);
+  await withBindingStore((store) => store.put(record, "loggerSyncMode"));
+
+  await expect(readLoggerSyncMode()).rejects.toThrow("Could not read Logger sync mode.");
+  await expect(claimLoggerSyncMode(phraseRoom, phrase)).rejects.toThrow(
+    "Could not read Logger sync mode."
+  );
+  await expect(restartLoggerSyncMode(previous, otherPhrase)).rejects.toThrow(
+    "Could not read Logger sync mode."
+  );
+
+  let saved: unknown;
+  await withBindingStore((store) => {
+    const request = store.get("loggerSyncMode");
+    request.onsuccess = () => {
+      saved = request.result;
+    };
+  });
+  expect(saved).toEqual(record);
 });
 
 it("does not claim a Room with a code for another Room", async () => {
-  const store = await getBrowserPeerStore();
-  await store.saveSettings({ roomId: roomA, signalingUrl: signaling });
-  await expect(claimLoggerSyncMode(roomA, phrase)).rejects.toThrow(/does not match/);
+  const roomId = await deriveRoomId(otherPhrase);
+  await selectRoom(roomId);
+  await expect(claimLoggerSyncMode(roomId, phrase)).rejects.toThrow(/does not match/);
   await expect(readLoggerSyncMode()).resolves.toBeUndefined();
 });
 
 it("atomically replaces the expected binding with the new Room and code", async () => {
-  const previous = await seedOldClaim();
+  const previous = await seedClaim();
   const next = await restartLoggerSyncMode(previous, phrase);
   expect(next).toEqual({
     kind: "direct",
@@ -95,7 +131,7 @@ it("atomically replaces the expected binding with the new Room and code", async 
 });
 
 it("allows only one concurrent restart from the same binding", async () => {
-  const previous = await seedOldClaim();
+  const previous = await seedClaim();
   const attempts = await Promise.allSettled([
     restartLoggerSyncMode(previous, phrase),
     restartLoggerSyncMode(previous, phrase),
@@ -118,7 +154,7 @@ it("allows only one concurrent restart from the same binding", async () => {
 });
 
 it("keeps the old binding if the replacement transaction aborts", async () => {
-  const previous = await seedOldClaim();
+  const previous = await seedClaim();
   const originalPut = IDBObjectStore.prototype.put;
   const put = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
     this: IDBObjectStore,
@@ -138,7 +174,7 @@ it("keeps the old binding if the replacement transaction aborts", async () => {
 });
 
 it("keeps the old binding when the new code is invalid", async () => {
-  const previous = await seedOldClaim();
+  const previous = await seedClaim();
   await expect(restartLoggerSyncMode(previous, "invalid code")).rejects.toThrow(
     /Invalid Room phrase/
   );
@@ -146,29 +182,26 @@ it("keeps the old binding when the new code is invalid", async () => {
 });
 
 it("clears the Room binding so a claim can select a Room again", async () => {
-  const previous = await seedOldClaim();
+  const previous = await seedClaim();
   await clearLoggerSyncMode();
   await expect(readLoggerSyncMode()).resolves.toBeUndefined();
   await expect(restartLoggerSyncMode(previous, phrase)).rejects.toThrow(/binding changed/);
 
-  const store = await getBrowserPeerStore();
-  await store.saveSettings({ roomId: phraseRoom, signalingUrl: signaling });
+  await selectRoom(phraseRoom);
   await expect(claimLoggerSyncMode(phraseRoom, phrase)).resolves.toMatchObject({
     roomId: phraseRoom,
   });
 });
 
 it("keeps the first Room and refuses every rebinding", async () => {
-  await seedOldClaim();
-  const otherCode =
-    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-  await expect(claimLoggerSyncMode(await deriveRoomId(otherCode), otherCode)).rejects.toThrow(
+  const previous = await seedClaim();
+  await expect(claimLoggerSyncMode(phraseRoom, phrase)).rejects.toThrow(
     /already bound to another Room/
   );
-  await expect(readLoggerSyncMode()).resolves.toEqual({ kind: "direct", roomId: roomA });
+  await expect(readLoggerSyncMode()).resolves.toEqual(previous);
 
   const store = await getBrowserPeerStore();
-  const otherRoom: PeerStoreSettings = { ...store.settings, roomId: roomB };
+  const otherRoom: PeerStoreSettings = { ...store.settings, roomId: phraseRoom };
   await expect(saveDeviceSettings(otherRoom)).rejects.toThrow(/already bound to another Room/);
   const sameRoom: PeerStoreSettings = { ...store.settings, signalingUrl: otherSignaling };
   await saveDeviceSettings(sameRoom);

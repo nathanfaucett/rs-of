@@ -10,7 +10,6 @@ async function saveSignalingUrl(page: Page) {
   await page.goto("/settings");
   const input = page.getByLabel("Signaling URL");
   await expect(input).toBeVisible();
-  await expect(input).toHaveValue("wss://unified.localhost:1355");
   await input.fill(server);
   await page.getByRole("button", { name: "Save signaling URL" }).click();
   await expect(page.getByText("Signaling URL saved")).toBeVisible();
@@ -104,8 +103,8 @@ test("Devices shows the signaling URL first and reports invalid URLs in a popup"
   const devices = page.getByRole("region", { name: "Devices" });
   const input = devices.locator("form").first().getByLabel("Signaling URL");
   await expect(input).toBeVisible();
-  await expect(devices.getByRole("button", { name: "Create a new room" })).toBeEnabled();
-  await expect(devices.getByRole("button", { name: "I have a sync code" })).toBeEnabled();
+  await expect(devices.getByRole("button", { name: "Create a new room" })).toBeDisabled();
+  await expect(devices.getByRole("button", { name: "I have a sync code" })).toBeDisabled();
   await input.fill("https://example.com/v1/ws");
   await devices.getByRole("button", { name: "Save signaling URL" }).click();
   const message = /Enter a secure signaling URL/;
@@ -131,7 +130,7 @@ test("the sync code survives reload and a new sync chain replaces it", async ({ 
   await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible();
   await page.getByRole("button", { name: "Start a new sync chain" }).click();
   const dialog = page.getByRole("dialog", { name: "Start a new sync chain" });
-  await expect(dialog.getByText(/leaves this Room/)).toBeVisible();
+  await expect(dialog).toHaveAccessibleDescription(/Devices in the old Room stop syncing/);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(page.getByLabel("Sync code")).toHaveValue(oldCode);

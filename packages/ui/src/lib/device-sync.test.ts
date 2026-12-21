@@ -26,14 +26,9 @@ describe("splitSignalingUrl", () => {
     });
   });
 
-  it("rewrites stored full endpoints to a base URL", () => {
-    expect(splitSignalingUrl("wss://signal.example.com/v1/ws")).toEqual({
-      base: "wss://signal.example.com",
-      username: "",
-      password: "",
-    });
-    expect(splitSignalingUrl("wss://u:p@signal.example.com/signaling/v1/ws/")).toEqual({
-      base: "wss://signal.example.com",
+  it("keeps an invalid path visible without exposing credentials in the URL field", () => {
+    expect(splitSignalingUrl("wss://u:p@signal.example.com/v1/ws")).toEqual({
+      base: "wss://signal.example.com/v1/ws",
       username: "u",
       password: "p",
     });
