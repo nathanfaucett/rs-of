@@ -28,6 +28,9 @@ function recordActivity(event: Event) {
 }
 
 onMount(() => {
+    const root = document.documentElement;
+    root.classList.toggle("extension", isExtension);
+    root.classList.toggle("extension-popup", isPopup);
     if (location.pathname !== resolve("/callback")) void application.restore();
 });
 
@@ -49,7 +52,7 @@ $effect(() => {
 
 <OfflineStatus />
 {#if isPopup}
-    <div class="px-4 py-2 text-right">
+    <div class="shrink-0 px-4 py-2 text-right">
         <a class="underline" href={chrome.runtime.getURL("index.html")} target="_blank"
             rel="noopener" data-sveltekit-reload onclick={(event) => { if (!event.isTrusted) event.preventDefault(); }}>
             Open full app in a tab

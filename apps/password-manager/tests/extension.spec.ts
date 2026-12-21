@@ -586,13 +586,16 @@ test("the popup opens the full extension app in a tab", async ({
   const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
   try {
     const manifest = JSON.parse(await readFile(join(builtExtensionPath, "manifest.json"), "utf8"));
-    await popup.goto(new URL(manifest.action.default_popup, extensionUrl(extensionId)).href);
-    await popup.getByRole("button", { name: "Create vault", exact: true }).click();
-    await popup.getByLabel("Vault name").fill("Full tab vault");
-    await popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
-    await popup.getByLabel("Confirm password", { exact: true }).fill(masterPassword);
-    await popup.getByRole("button", { name: "Create vault", exact: true }).click();
-    await expect(popup.getByRole("button", { name: "Lock vault" })).toBeVisible({ timeout: 60000 });
+    const popupUrl = new URL(manifest.action.default_popup, extensionUrl(extensionId)).href;
+    await popup.goto(popupUrl);
+    await expect(popup.locator("html")).toHaveCSS("width", "380px");
+    await expect(popup.locator("html")).toHaveCSS("height", "600px");
+    await popup.setViewportSize({ width: 380, height: 600 });
+    await createVaultInPopup(popup, "Full tab vault");
+    await expect(popup.getByRole("searchbox", { name: "Search items" })).toBeVisible();
+    await popup.goto(popupUrl);
+    await expect(popup).toHaveURL(/\/vault$/);
+    await expect(popup.getByRole("button", { name: "Lock vault" })).toBeVisible();
     const tabOpened = context.waitForEvent("page");
     await popup.getByRole("link", { name: "Open full app in a tab" }).click();
     const tab = await tabOpened;
@@ -872,7 +875,7 @@ test("popup search fills the active matching tab but refuses the wrong URL", asy
   browserName: _browserName,
 }, testInfo) => {
   const fixtures = await startFixtureServer();
-  const { context, popup } = await launchExtension(testInfo.outputPath("profile"));
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
   try {
     await createVaultInPopup(popup, "Quick fill vault");
     await popup.getByRole("link", { name: "New login" }).click();
@@ -884,6 +887,9 @@ test("popup search fills the active matching tab but refuses the wrong URL", asy
     await popup.getByLabel("Website 1", { exact: true }).fill(`${fixtures.origin}/login`);
     await popup.getByLabel("Match rule 1").selectOption("exact");
     await popup.getByRole("button", { name: "Create item" }).click();
+    const manifest = JSON.parse(await readFile(join(builtExtensionPath, "manifest.json"), "utf8"));
+    await popup.setViewportSize({ width: 380, height: 600 });
+    await popup.goto(new URL(manifest.action.default_popup, extensionUrl(extensionId)).href);
     await popup.getByRole("searchbox", { name: "Search items" }).fill("QUICK-USER");
     const fill = popup.getByRole("button", { name: "Fill: Quick fixture account" });
     const { page } = await openFixturePage(context, fixtures.origin, "/csp-login");
