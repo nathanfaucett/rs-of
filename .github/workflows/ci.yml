@@ -357,7 +357,7 @@ jobs:
           test -z "$(git status --porcelain)"
 
   runtime-images:
-    name: Runtime images
+    name: MR Test Build Images
     if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -525,7 +525,7 @@ jobs:
           cache-to: type=gha,scope=database-images,mode=max
 
   publish-runtime-images:
-    name: Publish runtime images
+    name: Build and Publish Images
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 75
