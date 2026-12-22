@@ -1,6 +1,6 @@
 ARG REVISION=unknown
 
-FROM rust:1.100-trixie AS builder
+FROM rust:1.100-trixie AS build-base
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -13,6 +13,8 @@ RUN apt-get update \
 
 WORKDIR /workspace/of
 COPY . .
+
+FROM build-base AS builder
 RUN cargo build --locked --release \
     -p unified-server --bin unified-server \
     -p idp-server --bin idp-server \
@@ -20,6 +22,13 @@ RUN cargo build --locked --release \
     -p device-server --bin device-server \
     -p signaling-server --bin signaling-server \
     && cargo build --locked --release -p storage-server --bin storage-server --features sync
+
+FROM build-base AS database-builder
+RUN cargo build --locked --release \
+    -p idp-server --bin identity-database \
+    -p device-server --bin device-database \
+    -p ofdb-sql-server-cli --bin sql-server-cli \
+    -p ofdb-kv-server-cli --bin kv-server-cli
 
 FROM debian:trixie-slim AS runtime-base
 ARG REVISION
@@ -63,6 +72,28 @@ LABEL org.opencontainers.image.title="storage-server"
 RUN mkdir -p /app/data/replicas
 COPY --from=builder /workspace/of/target/release/storage-server /app/run
 CMD ["serve"]
+
+FROM runtime-base AS identity-database
+LABEL org.opencontainers.image.title="identity-database"
+COPY --from=database-builder /workspace/of/target/release/identity-database /app/run
+
+FROM runtime-base AS device-database
+LABEL org.opencontainers.image.title="device-database"
+COPY --from=database-builder /workspace/of/target/release/device-database /app/run
+
+FROM runtime-base AS ofdb-sql-server
+LABEL org.opencontainers.image.title="ofdb-sql-server"
+ENV OFDB_DATA=/app/data/ofdb.redb
+VOLUME ["/app/data"]
+EXPOSE 8081
+COPY --from=database-builder /workspace/of/target/release/sql-server-cli /app/run
+
+FROM runtime-base AS ofdb-kv-server
+LABEL org.opencontainers.image.title="ofdb-kv-server"
+ENV OFDB_DATA=/app/data/ofdb.redb
+VOLUME ["/app/data"]
+EXPOSE 8080
+COPY --from=database-builder /workspace/of/target/release/kv-server-cli /app/run
 
 FROM runtime-base AS signaling-server
 LABEL org.opencontainers.image.title="signaling-server"

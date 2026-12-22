@@ -19,38 +19,36 @@ services:
   # The IdP and Management share identity.redb; the Device service uses
   # devices.redb. The SQL owners run domain migrations before serving.
   db-identity:
+    image: ghcr.io/nathanfaucett/rs-of/identity-database:main
     build:
       context: .
-      dockerfile: Dockerfile.server
-      target: domain-server
-      args:
-        SERVER: identity
+      dockerfile: Dockerfile
+      target: identity-database
     restart: unless-stopped
     network_mode: host
     command:
       - --database
-      - /data/identity.redb
+      - /app/data/identity.redb
       - --listen
       - 127.0.0.1:8081
     volumes:
-      - db-identity:/data
+      - db-identity:/app/data
 
   db-devices:
+    image: ghcr.io/nathanfaucett/rs-of/device-database:main
     build:
       context: .
-      dockerfile: Dockerfile.server
-      target: domain-server
-      args:
-        SERVER: device
+      dockerfile: Dockerfile
+      target: device-database
     restart: unless-stopped
     network_mode: host
     command:
       - --database
-      - /data/devices.redb
+      - /app/data/devices.redb
       - --listen
       - 127.0.0.1:8082
     volumes:
-      - db-devices:/data
+      - db-devices:/app/data
 
   idp:
     image: ghcr.io/nathanfaucett/rs-of/idp-server:main

@@ -357,16 +357,7 @@ jobs:
 
   runtime-images:
     name: Runtime images
-    needs:
-      - fmt
-      - lint
-      - cargo-tests
-      - typescript
-      - apps
-      - browser-tests
-      - extension-acceptance
-      - openapi
-      - browser-vault-sync
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps: &runtime-build
@@ -476,10 +467,65 @@ jobs:
           cache-from: type=gha,scope=runtime-images
           cache-to: type=gha,scope=runtime-images,mode=max
 
+      - name: Build identity-database image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          target: identity-database
+          push: ${{ env.PUBLISH == 'true' }}
+          build-args: REVISION=${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE_ROOT }}/identity-database:${{ env.SHA_TAG }}
+            ${{ env.IMAGE_ROOT }}/identity-database:main
+          cache-from: type=gha,scope=database-images
+          cache-to: type=gha,scope=database-images,mode=max
+
+      - name: Build device-database image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          target: device-database
+          push: ${{ env.PUBLISH == 'true' }}
+          build-args: REVISION=${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE_ROOT }}/device-database:${{ env.SHA_TAG }}
+            ${{ env.IMAGE_ROOT }}/device-database:main
+          cache-from: type=gha,scope=database-images
+          cache-to: type=gha,scope=database-images,mode=max
+
+      - name: Build ofdb-sql-server image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          target: ofdb-sql-server
+          push: ${{ env.PUBLISH == 'true' }}
+          build-args: REVISION=${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE_ROOT }}/ofdb-sql-server:${{ env.SHA_TAG }}
+            ${{ env.IMAGE_ROOT }}/ofdb-sql-server:main
+          cache-from: type=gha,scope=database-images
+          cache-to: type=gha,scope=database-images,mode=max
+
+      - name: Build ofdb-kv-server image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          target: ofdb-kv-server
+          push: ${{ env.PUBLISH == 'true' }}
+          build-args: REVISION=${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE_ROOT }}/ofdb-kv-server:${{ env.SHA_TAG }}
+            ${{ env.IMAGE_ROOT }}/ofdb-kv-server:main
+          cache-from: type=gha,scope=database-images
+          cache-to: type=gha,scope=database-images,mode=max
+
   publish-runtime-images:
     name: Publish runtime images
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: runtime-images
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:

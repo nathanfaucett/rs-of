@@ -100,7 +100,7 @@ GitHub Pages publishes both apps and their downloads at `https://nathanfaucett.g
 
 ## Container images
 
-CI builds these images after the CI jobs pass. It pushes to GHCR only from the `main` branch and tags them `main` and `sha-<commit>`:
+CI builds these images in parallel with tests. It pushes to GHCR only from the `main` branch and tags them `main` and `sha-<commit>`. Published images can come from a run whose tests are still pending or later fail:
 
 - `ghcr.io/nathanfaucett/rs-of/unified-server`
 - `ghcr.io/nathanfaucett/rs-of/idp-server`
@@ -108,10 +108,16 @@ CI builds these images after the CI jobs pass. It pushes to GHCR only from the `
 - `ghcr.io/nathanfaucett/rs-of/device-server`
 - `ghcr.io/nathanfaucett/rs-of/storage-server`
 - `ghcr.io/nathanfaucett/rs-of/signaling-server`
+- `ghcr.io/nathanfaucett/rs-of/identity-database`
+- `ghcr.io/nathanfaucett/rs-of/device-database`
+- `ghcr.io/nathanfaucett/rs-of/ofdb-sql-server`
+- `ghcr.io/nathanfaucett/rs-of/ofdb-kv-server`
 
-Pull requests build the images without pushing them.
+Pull requests build the images without pushing them. Each image is a target in the root `Dockerfile`.
 
-No image uses Portless. Put your own TLS proxy (traefik, Caddy, nginx) in front of the HTTP listeners; exact advertised HTTPS origins come from the environment or the mounted config. `PORT` overrides configured ports. Internal SQL connections use generated mTLS in the separate composition.
+The separate composition uses `identity-database` and `device-database` for domain SQL migrations. The generic `ofdb-sql-server` and `ofdb-kv-server` images serve their database protocols on ports `8081` and `8080`, respectively. They are not substitutes for the domain database owners. Filesystem Resources use Storage; there is no standalone filesystem server image.
+
+No image uses Portless. Put your own TLS proxy (traefik, Caddy, nginx) in front of the HTTP listeners; exact advertised HTTPS origins come from the environment or the mounted config. `PORT` overrides configured ports. The separate composition keeps its plain HTTP SQL listeners on loopback.
 
 ```bash
 docker run --rm -p 8080:8080 \
