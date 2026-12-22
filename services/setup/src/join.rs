@@ -38,8 +38,13 @@ use of_idp_client::{
     models::SubjectTokenType,
 };
 use of_model::{
-    device::contract::device_pairing::device_pairing_approval_payload, id::Id,
+    device::contract::device_pairing::device_pairing_approval_payload,
+    id::Id,
     idp::contract::permission_evaluation::MANAGEMENT_UI_APPLICATION_URI,
+    server::storage::native_replication::{
+        NativeReplicationChallengeResponse, NativeReplicationPolicyRequest,
+        NativeReplicationPolicyResponse,
+    },
 };
 use reqwest::{Client, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -831,7 +836,11 @@ async fn action(
         return Ok(view(host.load()?.as_ref()));
     }
     match action {
-        Action::Resume => (),
+        Action::Resume => {
+            if host.reconcile_approval(&mut journal).await? {
+                host.store.retire(&headers, &journal)?;
+            }
+        }
         Action::Request {
             access_token,
             trusted_installation,
@@ -1088,6 +1097,73 @@ async fn observe(api: &DeviceConfiguration, journal: &Journal) -> Result<Option<
 }
 
 impl Host {
+    async fn reconcile_approval(&self, journal: &mut Journal) -> Result<bool> {
+        let (Phase::Pending(id) | Phase::Approving(id)) = &journal.phase else {
+            return Ok(false);
+        };
+        if journal.intent.installation.is_none() {
+            return Ok(false);
+        }
+        let client = remote_client()?;
+        let url = format!("{}/native/replication/policy", journal.intent.storage);
+        let challenge: NativeReplicationChallengeResponse = client
+            .post(format!("{url}/challenge"))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_error| Failure::Remote)?
+            .json()
+            .await
+            .map_err(|_error| Failure::Remote)?;
+        let endpoint = &journal.public_key;
+        let payload = format!(
+            "storage-native-policy-v1\n{endpoint}\n{}",
+            challenge.challenge
+        );
+        let key = SecretKey::from_bytes(&journal.key);
+        let mut response = client
+            .post(url)
+            .json(&NativeReplicationPolicyRequest {
+                endpoint_id: endpoint.clone(),
+                challenge: challenge.challenge,
+                signature: URL_SAFE_NO_PAD.encode(key.sign(payload.as_bytes()).to_bytes()),
+            })
+            .send()
+            .await
+            .map_err(|_error| Failure::Remote)?;
+        if response.status() == StatusCode::FORBIDDEN {
+            return Ok(false);
+        }
+        response = response
+            .error_for_status()
+            .map_err(|_error| Failure::Remote)?;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_error| Failure::Remote)? {
+            if chunk.len() > 1024 * 1024 - body.len() {
+                return Err(Failure::Remote);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let evidence: NativeReplicationPolicyResponse =
+            serde_json::from_slice(&body).map_err(|_error| Failure::Remote)?;
+        let device_id = id.parse::<Id>().map_err(|_error| Failure::Conflict)?;
+        if evidence.device.device_id != device_id
+            || evidence.device.endpoint_id != *endpoint
+            || !evidence.devices.iter().any(|device| {
+                !device.device_id.is_nil()
+                    && device.device_id != device_id
+                    && device.endpoint_id == journal.intent.accepting_public_key
+            })
+        {
+            return Err(Failure::Conflict);
+        }
+        verify_installation(&client, &journal.intent).await?;
+        journal.phase = Phase::Approved(id.clone());
+        journal.storage_verified = true;
+        self.save(journal)?;
+        Ok(true)
+    }
+
     async fn finish(&self, headers: &HeaderMap, mut journal: Journal) -> Result<()> {
         if !journal.storage_verified {
             verify_installation(&remote_client()?, &journal.intent).await?;

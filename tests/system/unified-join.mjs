@@ -30,7 +30,14 @@ async function node(name, tls, cert) {
   const reservation = tcpServer();
   const port = await listen(reservation);
   await new Promise((done) => reservation.close(done));
+  let addressFailures = 0;
+  let failAddressDiscovery = false;
   const proxy = createServer(tls, (incoming, outgoing) => {
+    if (failAddressDiscovery && incoming.url === "/device/device") {
+      addressFailures++;
+      outgoing.writeHead(502).end();
+      return;
+    }
     const upstream = request(
       {
         hostname: host,
@@ -78,6 +85,10 @@ async function node(name, tls, cert) {
     origin,
     start,
     stop,
+    failAddressDiscovery: () => {
+      failAddressDiscovery = true;
+    },
+    addressFailures: () => addressFailures,
     code: async () => (await readFile(join(data, "node-admission/state"), "utf8")).trim(),
   };
 }
@@ -142,7 +153,11 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
     assert.equal(response.status, expected, `${method} ${path}: ${text}`);
     return text ? JSON.parse(text) : undefined;
   }
-  const selected = await storage("/databases", owner, "POST", { name: "Selected native SQL" }, 201);
+  const creationKey = `selected-${randomUUID()}`;
+  const selected = await storage("/databases/ensure", owner, "PUT", {
+    name: "Selected native SQL",
+    creationKey,
+  });
   const control = await storage("/databases", owner, "POST", { name: "A-only native SQL" }, 201);
   const { applicationId } = await storage(`/databases/${selected.id}`, owner, "GET");
   const marker = `native-transfer-${randomUUID()}`;
@@ -190,6 +205,43 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
         { stdio: "inherit", timeout: 15_000 }
       );
       console.log("Production native SQL transfer passed; A-only Resource absent on B");
+      a.start();
+      b.start();
+      await status(a, "ready");
+      await status(b, "ready");
+      const lookup = `${b.base}/storage/databases/by-creation-key?creation_key=${creationKey}`;
+      async function lookupStatus() {
+        const response = await fetch(lookup, {
+          headers: { Authorization: `Bearer ${owner}` },
+          signal: AbortSignal.timeout(15_000),
+        });
+        await response.text();
+        return response.status;
+      }
+      const lookupDeadline = Date.now() + 15_000;
+      while (Date.now() < lookupDeadline && (await lookupStatus()) !== 200) await setTimeout(100);
+      assert.equal(await lookupStatus(), 200);
+      a.failAddressDiscovery();
+      await storage(
+        `/selections/${bId}/${userId}/${applicationId}/sql/${selected.id}`,
+        management,
+        "DELETE",
+        undefined,
+        204
+      );
+      const policyDeadline = Date.now() + 15_000;
+      while (
+        Date.now() < policyDeadline &&
+        (a.addressFailures() === 0 || (await lookupStatus()) !== 404)
+      ) {
+        await setTimeout(100);
+      }
+      assert.ok(a.addressFailures() > 0, "A denied address discovery");
+      assert.equal(
+        await lookupStatus(),
+        404,
+        "B must apply deselection even without A address discovery"
+      );
       return;
     }
     await setTimeout(250);
@@ -287,10 +339,6 @@ try {
   await status(b, "joining");
   assert.deepEqual(await action({ action: "resume" }), pending);
   await action({ action: "approve", accessToken }, 401, "");
-  const approved = await action({ action: "approve", accessToken });
-  assert.equal(approved.stage, "approved");
-  assert.equal(approved.deviceId, pending.deviceId);
-  assert.equal((await status(b, "ready")).idp, ready.idp);
   const exchange = await fetch(`${ready.idp}/oauth2/token`, {
     method: "POST",
     redirect: "error",
@@ -305,6 +353,39 @@ try {
   });
   assert.equal(exchange.status, 200);
   const deviceToken = (await exchange.json()).access_token;
+  let approved;
+  if (transfer) {
+    const pairing = `${prepared.intent.device}/devices/pairings/${pending.deviceId}`;
+    const auth = { Authorization: `Bearer ${deviceToken}` };
+    const payload = await fetch(`${pairing}/payload`, {
+      headers: auth,
+      signal: AbortSignal.timeout(15_000),
+    });
+    assert.equal(payload.status, 200);
+    await b.stop();
+    const signature = execFileSync(
+      join(dirname(binary), "examples/sign-join-test-approval"),
+      [b.data, (await payload.json()).payload],
+      { encoding: "utf8", timeout: 15_000 }
+    ).trim();
+    const externalApproval = await fetch(`${pairing}/approve`, {
+      method: "POST",
+      headers: { ...auth, "Content-Type": "application/json" },
+      body: JSON.stringify({ signature }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    assert.equal(externalApproval.status, 200);
+    b.start();
+    await status(b, "joining");
+    assert.deepEqual(await call(b, "/setup/join"), { stage: "setup" });
+    approved = await action({ action: "resume" });
+  } else {
+    approved = await action({ action: "approve", accessToken });
+  }
+  assert.equal(approved.stage, "approved");
+  assert.equal(approved.deviceId, pending.deviceId);
+  assert.equal(approved.publicKey, pending.publicKey);
+  assert.equal((await status(b, "ready")).idp, ready.idp);
   const devices = await fetch(`${prepared.intent.device}/devices`, {
     headers: { Authorization: `Bearer ${deviceToken}` },
     redirect: "error",
