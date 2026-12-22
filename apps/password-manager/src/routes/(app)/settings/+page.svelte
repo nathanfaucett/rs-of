@@ -1,6 +1,6 @@
 <script lang="ts">
-import { checkNodeHealth } from "@ofsdk/sdk";
 import { Lock } from "@lucide/svelte";
+import { checkNodeHealth } from "@ofsdk/sdk";
 import { Alert, Button, buttonVariants, Card, PageHeader } from "@ofsdk/ui";
 
 import { resolve } from "$app/paths";

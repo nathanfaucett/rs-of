@@ -298,11 +298,12 @@ jobs:
           sudo apt-get install -y clang libdbus-1-dev libnss3-tools protobuf-compiler
           rustup show active-toolchain
           rustup target add wasm32-unknown-unknown
-          cargo install wasm-pack --version 0.13.1 --locked
 
       - name: Build frontend dependencies from this checkout
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
+          # Install the shared binary before parallel package builds invoke its wrapper.
+          pnpm rebuild wasm-pack
           pnpm frontend:prepare
 
       - name: Check production native SQL transfer

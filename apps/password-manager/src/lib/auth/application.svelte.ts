@@ -1,7 +1,7 @@
 import {
-  checkNodeHealth,
   type ApplicationSdk,
   type ApplicationSyncStatus,
+  checkNodeHealth,
   createBrowserApplicationSdk,
   createRoomPhrase,
   type DirectSyncScope,
