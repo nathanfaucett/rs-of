@@ -127,5 +127,7 @@ export declare class StorageClient extends ScopedStorage {
     openFileSystemSync(id: string, target: FileSystemSyncTarget, signal: AbortSignal): Promise<StorageFileSystemFrames>;
     /** Get a Storage capability token for a resource and actions */
     getStorageToken(resource: string, actions: ("read" | "write")[], signal?: AbortSignal): Promise<string>;
+    /** For a single live SQL attachment. Never use this client across login sessions. */
+    getRetainedSqlSyncToken(actions: StorageAction[], signal?: AbortSignal): Promise<string>;
 }
 //# sourceMappingURL=index.d.ts.map
