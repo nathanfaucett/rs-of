@@ -85,7 +85,7 @@ async fn portless_server_restarts_with_retained_state() {
             sleep(Duration::from_millis(20)).await;
         }
         tokio::time::timeout(Duration::from_secs(3), async {
-            let (mut signaling, _) = connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
+            let (mut signaling, _) = connect_async(format!("ws://127.0.0.1:{port}/signaling/v1/ws"))
                 .await
                 .expect("upgrade mounted signaling socket");
             let join = json!({"type": "join", "room": "ab".repeat(32), "metadata": {}});

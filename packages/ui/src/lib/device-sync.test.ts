@@ -4,10 +4,10 @@ import { composeSignalingUrl, splitSignalingUrl, unifiedSignalingUrl } from "./d
 describe("unifiedSignalingUrl", () => {
   it("returns the base URL for configured origins", () => {
     expect(unifiedSignalingUrl("https://unified.localhost:1355")).toBe(
-      "wss://unified.localhost:1355"
+      "wss://unified.localhost:1355/signaling"
     );
     expect(unifiedSignalingUrl("http://unified.localhost:1355")).toBe(
-      "ws://unified.localhost:1355"
+      "ws://unified.localhost:1355/signaling"
     );
   });
 
@@ -52,9 +52,9 @@ describe("composeSignalingUrl", () => {
     );
   });
 
-  it("percent-encodes credentials", () => {
-    expect(composeSignalingUrl("wss://signal.example.com", "own er", "p@ss:word")).toBe(
-      "wss://own%20er:p%40ss%3Aword@signal.example.com"
+  it("preserves the mount path and percent-encodes credentials", () => {
+    expect(composeSignalingUrl("wss://signal.example.com/signaling/", "own er", "p@ss:word")).toBe(
+      "wss://own%20er:p%40ss%3Aword@signal.example.com/signaling"
     );
   });
 
@@ -67,17 +67,19 @@ describe("composeSignalingUrl", () => {
     );
   });
 
-  it("rejects paths, credentials in the URL, and insecure schemes", () => {
+  it("rejects endpoint URLs, credentials in the URL, and insecure schemes", () => {
     expect(() => composeSignalingUrl("wss://signal.example.com/v1/ws", "", "")).toThrow(
-      /without a path/
+      /Enter a secure signaling URL/
     );
     expect(() => composeSignalingUrl("wss://u:p@signal.example.com", "", "")).toThrow(
       /username and password fields/
     );
     expect(() => composeSignalingUrl("http://signal.example.com", "", "")).toThrow(
-      /without a path/
+      /Enter a secure signaling URL/
     );
     expect(composeSignalingUrl("ws://127.0.0.1:8080", "", "")).toBe("ws://127.0.0.1:8080");
-    expect(() => composeSignalingUrl("ws://example.com", "", "")).toThrow(/without a path/);
+    expect(() => composeSignalingUrl("ws://example.com", "", "")).toThrow(
+      /Enter a secure signaling URL/
+    );
   });
 });

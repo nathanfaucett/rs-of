@@ -128,7 +128,7 @@ Run one of the two compositions at a time (see below). Each service container re
 Two compositions run the local examples over HTTP. Put an HTTPS proxy in front of them for deployment:
 
 - `docker-compose.separate.yml` runs the independent services with host networking so service-to-service HTTP stays on loopback. The IdP and Management share `identity.redb`; the Device service uses `devices.redb`. Domain-aware SQL owners run each file and use plain loopback HTTP for the SQL endpoints. The service configurations live in `config/separate/`.
-- `docker-compose.unified.yml` runs one unified Node, which also serves peer signaling at `/v1/ws`.
+- `docker-compose.unified.yml` runs one unified Node, which also serves peer signaling at `/signaling/v1/ws`.
 
 The separate service group is intentionally stateful. Supply the service credentials from an already completed owner setup:
 

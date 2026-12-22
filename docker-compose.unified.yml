@@ -9,7 +9,7 @@
 #
 # The unified image has no deployable origins until PUBLIC_BASE_URL and
 # UI_PUBLIC_URI are set. Use your own proxy hostnames there. The Node also serves
-# peer signaling at /v1/ws on the same origin, so no separate signaling service is
+# peer signaling at /signaling/v1/ws on the same origin, so no separate signaling service is
 # needed. Stop this Node to watch the applications report that Rooms cannot meet:
 #   docker compose -f docker-compose.unified.yml stop unified
 

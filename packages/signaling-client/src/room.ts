@@ -46,7 +46,7 @@ function validateSignalingCredentials(url: URL): void {
 
 /**
  * Parse a signaling server base URL: `wss://signal.example.com` with optional
- * `username:password` credentials. No path, query, or fragment. The client
+ * `username:password` credentials and a mount path. No query or fragment. The client
  * appends the well-known WebSocket path itself.
  */
 function parseSignalingBaseUrl(value: string): URL {
@@ -55,7 +55,7 @@ function parseSignalingBaseUrl(value: string): URL {
     if (
       (url.protocol === "wss:" ||
         (url.protocol === "ws:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) &&
-      (url.pathname === "" || url.pathname === "/") &&
+      !url.pathname.replace(/\/+$/, "").endsWith(SIGNALING_PATH) &&
       !url.search &&
       !url.hash
     ) {
@@ -70,7 +70,9 @@ function parseSignalingBaseUrl(value: string): URL {
 
 /** Validate a base URL and return the full WebSocket URL the Room join uses. */
 export function parseSignalingUrl(value: string): URL {
-  return new URL(SIGNALING_PATH, parseSignalingBaseUrl(value));
+  const url = parseSignalingBaseUrl(value);
+  url.pathname = url.pathname.replace(/\/+$/, "") + SIGNALING_PATH;
+  return url;
 }
 
 /**

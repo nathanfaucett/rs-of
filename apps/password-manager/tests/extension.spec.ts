@@ -236,8 +236,14 @@ test("the inline autofill icon opens the extension to unlock", async ({
       context.waitForEvent("page"),
       page.keyboard.press("Enter"),
     ]);
-    await expect(unlock).toHaveURL(new URL("index.html?popup", extensionUrl(extensionId)).href);
+    await expect(unlock).toHaveURL(new URL("index.html", extensionUrl(extensionId)).href);
     await expect(unlock.getByRole("button", { name: "Locked test vault" })).toBeVisible();
+    await unlock.setViewportSize({ width: 800, height: 700 });
+    await expect(unlock.locator("html")).toHaveCSS("width", "800px");
+    await expect(unlock.locator("html")).toHaveCSS("height", "700px");
+    await unlock.setViewportSize({ width: 300, height: 400 });
+    await expect(unlock.locator("html")).toHaveCSS("width", "320px");
+    await expect(unlock.locator("html")).toHaveCSS("height", "480px");
   } finally {
     await context.close();
     await fixtures.stop();

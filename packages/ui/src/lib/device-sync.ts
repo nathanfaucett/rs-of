@@ -61,7 +61,7 @@ export const deviceSettingsCopy = {
   blockedRemoval: "Device is blocked here. Retry removal to save it.",
   signalingLabel: "Signaling URL",
   signalingText:
-    "Your devices meet here. Enter the server's base URL, without any path, for example wss://signal.example.com. The URL and credentials are only saved in this browser profile.",
+    "Your devices meet here. Enter the signaling service base URL, including its mount path if it has one. Use wss://node.example.com/signaling for Unified or wss://signal.example.com for standalone. The URL and credentials are only saved in this browser profile.",
   signalingUsernameLabel: "Username (optional)",
   signalingPasswordLabel: "Password (optional)",
   saveSignalingButton: "Save signaling URL",
@@ -110,15 +110,15 @@ export function unifiedSignalingUrl(origin?: string): string {
   url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
   url.username = "";
   url.password = "";
-  url.pathname = "/";
+  url.pathname = "/signaling";
   url.search = "";
   url.hash = "";
-  return url.origin;
+  return url.href;
 }
 
 /** The parts of a stored signaling URL shown as separate input fields. */
 export type SignalingUrlParts = {
-  /** Base URL without credentials or a path, e.g. `wss://signal.example.com`. */
+  /** Base URL without credentials, e.g. `wss://signal.example.com`. */
   base: string;
   username: string;
   password: string;
@@ -154,7 +154,8 @@ export function splitSignalingUrl(value: string): SignalingUrlParts {
  */
 export function composeSignalingUrl(base: string, username: string, password: string): string {
   const value = base.trim();
-  const problem = "Enter a secure signaling URL without a path, such as wss://signal.example.com.";
+  const problem =
+    "Enter a secure signaling URL, such as wss://signal.example.com or wss://node.example.com/signaling.";
   let url: URL;
   try {
     url = new URL(value);
@@ -165,7 +166,8 @@ export function composeSignalingUrl(base: string, username: string, password: st
   if (!(url.protocol === "wss:" || (url.protocol === "ws:" && loopback))) {
     throw new Error(problem);
   }
-  if (url.pathname !== "" && url.pathname !== "/") throw new Error(problem);
+  const path = url.pathname.replace(/\/+$/, "");
+  if (path.endsWith("/v1/ws")) throw new Error(problem);
   if (url.search || url.hash) throw new Error(problem);
   if (url.username || url.password) {
     throw new Error("Enter credentials in the username and password fields, not in the URL.");
@@ -175,5 +177,5 @@ export function composeSignalingUrl(base: string, username: string, password: st
     throw new Error("Enter both a username and a password, or neither.");
   }
   const auth = name ? `${encodeURIComponent(name)}:${encodeURIComponent(password)}@` : "";
-  return `${url.protocol}//${auth}${url.host}`;
+  return `${url.protocol}//${auth}${url.host}${path}`;
 }

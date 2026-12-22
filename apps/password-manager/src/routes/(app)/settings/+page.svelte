@@ -11,6 +11,7 @@ import { isExtension } from "$lib/shared/runtime";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import MemberManagement from "$lib/vault/components/MemberManagement.svelte";
 import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
+import BitwardenTransfer from "$lib/vault/import/BitwardenTransfer.svelte";
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
 
 let error = $state("");
@@ -121,6 +122,10 @@ async function downloadBackup() {
 					<div><Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => void downloadBackup()}>{busy ? "Preparing backup…" : "Download encrypted backup"}</Button></div>
 				</div>
 			</Card>
+
+			{#key vaultData.vault}
+				<BitwardenTransfer vault={vaultData.vault} />
+			{/key}
 
 			<MemberManagement />
 

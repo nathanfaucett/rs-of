@@ -160,7 +160,7 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
         .router()
         .route("/storage/setup/seeded-installation", evidence);
     Ok(compose_router(idp, management, device, storage)
-        .merge(signaling_server::router()?)
+        .nest("/signaling", signaling_server::router()?)
         .layer(cors))
 }
 

@@ -262,7 +262,12 @@ async function autofill(
     const tab = await activeTab();
     if (tab?.id !== tabId || tab.pendingUrl || tab.url !== page.href || session.handle())
       throw new Error(MessageRefusedError);
-    await chrome.windows.create({ url: chrome.runtime.getURL("index.html?popup"), type: "popup" });
+    await chrome.windows.create({
+      url: chrome.runtime.getURL("index.html"),
+      type: "popup",
+      width: 480,
+      height: 600,
+    });
     return respond(request.type, {});
   }
 

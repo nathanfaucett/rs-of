@@ -14,7 +14,7 @@ Presentational (styled markup over the shared tokens):
 
 Composite (application workflows with one shared implementation):
 
-- **DeviceSettings** — Shared Room setup, invitation and key approval, and device status. Apps supply the Room binding and run sync automatically. The form checks the signaling server before saving its base URL; the client adds the WebSocket path. To replace an old URL that includes a path, remove the path and save the base URL. `unifiedSignalingUrl(origin)` suggests a base URL only when the build configures a Node origin.
+- **DeviceSettings** — Shared Room setup, invitation and key approval, and device status. Apps supply the Room binding and run sync automatically. The form checks the signaling server before saving its base URL; the client adds the WebSocket path. Include the service mount path for Unified (`/signaling`), but not the WebSocket endpoint suffix. `unifiedSignalingUrl(origin)` suggests a base URL only when the build configures a Node origin.
 
 Interactive (built on [@ui-sdk/svelte](https://www.npmjs.com/package/@ui-sdk/svelte) primitives, so keyboard, focus, and ARIA behavior come from the SDK):
 

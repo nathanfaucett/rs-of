@@ -4,8 +4,8 @@ import { checkSignalingUrl, parseSignalingUrl, SignalingRoom } from "./index.js"
 const room = "ab".repeat(32);
 
 it("accepts a base URL and appends the well-known path", () => {
-  expect(parseSignalingUrl("wss://unified.localhost:1355").href).toBe(
-    "wss://unified.localhost:1355/v1/ws"
+  expect(parseSignalingUrl("wss://unified.localhost:1355/signaling/").href).toBe(
+    "wss://unified.localhost:1355/signaling/v1/ws"
   );
   expect(parseSignalingUrl("wss://signal.example/").href).toBe("wss://signal.example/v1/ws");
   const protectedUrl = parseSignalingUrl("wss://owner:p%40ss@signal.example");

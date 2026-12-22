@@ -48,7 +48,7 @@ pub async fn serve(
     let (published, router) = watch::channel::<Option<Router>>(None);
     let listening =
         Router::new()
-            .merge(signaling_server::router()?)
+            .nest("/signaling", signaling_server::router()?)
             .fallback(move |request: Request| {
                 let router = router.borrow().clone();
                 async move {
