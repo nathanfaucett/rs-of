@@ -16,7 +16,6 @@
     import {
         configuredServiceUrl,
         discoverServices,
-        localNodeOrigin,
         normalizeOrigin,
         type ServiceApiUrls,
         type ServiceDiscovery,
@@ -62,7 +61,7 @@
                 return normalizeOrigin(configured);
             } catch {}
         }
-        return localNodeOrigin;
+        return "";
     }
 
     type Addresses = Record<ServiceOwner, string>;

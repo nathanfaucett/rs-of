@@ -1,4 +1,3 @@
-export const localNodeOrigin = "https://unified.localhost:1355";
 export const serviceOwners = ["idp", "management", "device", "storage"] as const;
 export type ServiceOwner = (typeof serviceOwners)[number];
 export type ServiceApiUrls = Record<ServiceOwner, string>;
