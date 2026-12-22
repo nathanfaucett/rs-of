@@ -116,12 +116,12 @@ No image uses Portless. Put your own TLS proxy (traefik, Caddy, nginx) in front 
 ```bash
 docker run --rm -p 8080:8080 \
   -e PUBLIC_BASE_URL=https://node.example.com \
-  -e UI_PUBLIC_URI=https://management.example.com \
+
   -v of-node:/app/data \
   ghcr.io/nathanfaucett/rs-of/unified-server:main
 ```
 
-Run one of the two compositions at a time (see below). Each service container reads its own config from the compose volume; pass environment variables for origins. `PUBLIC_BASE_URL`/`UI_PUBLIC_URI` override the advertised origin (`api_public_uri`); they never change the listener address. The IdP image sets `local_private_keys: true` by default: issuer keys live in `/app/data/idp-keys.redb` so the image boots without a platform credential store. Remove the flag to use the OS credential store instead. The signaling image listens on `0.0.0.0:8080` by default (`PORT` to change, or set `SIGNAL_BIND=host:port` for full control).
+Run one of the two compositions at a time (see below). Each service container reads its own config from the compose volume; pass environment variables for origins. These URL settings do not change the listener address. The IdP image sets `local_private_keys: true` by default: issuer keys live in `/app/data/idp-keys.redb` so the image boots without a platform credential store. Remove the flag to use the OS credential store instead. The signaling image listens on `0.0.0.0:8080` by default (`PORT` to change, or set `SIGNAL_BIND=host:port` for full control).
 
 ### Compose examples
 
@@ -155,7 +155,7 @@ docker compose -f docker-compose.separate.yml up -d
 docker compose -f docker-compose.unified.yml up -d
 ```
 
-Run one composition at a time. The independent services bind directly to loopback ports 3000–3003, and signaling is `ws://127.0.0.1:8080`. The separate composition currently requires Docker host networking; use the unified composition if your Docker host does not support it. The unified compose listener is also on `127.0.0.1:8080`, but its advertised `PUBLIC_BASE_URL` and `UI_PUBLIC_URI` must be exact HTTPS origins accepted by `docker/unified/config.yaml`; replace `unified.example.com` and `management.example.com` before using OAuth or the browser setup flow. The browser applications are not in these images, so run them from this checkout and enter the advertised service URLs in Settings.
+Run one composition at a time. The independent services bind directly to loopback ports 3000–3003, and signaling is `ws://127.0.0.1:8080`. The separate composition currently requires Docker host networking; use the unified composition if your Docker host does not support it. The unified compose listener is also on `127.0.0.1:8080`. Set `PUBLIC_BASE_URL` to the Node API's HTTPS URL. If it includes a path, configure the TLS proxy to strip that prefix before forwarding requests. `UI_PUBLIC_URI` is the separate HTTPS URL for the Management app and defaults to `https://nathanfaucett.github.io/rs-of/management`. Neither URL can contain credentials, a query, or a fragment. The images do not serve the browser apps.
 
 To see the signaling failure, stop the standalone service and reload **Settings → Devices**: `docker compose -f docker-compose.separate.yml stop signal`. The page reports that the signaling server is unreachable, because a Room cannot meet without it.
 

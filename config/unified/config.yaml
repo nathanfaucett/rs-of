@@ -3,7 +3,6 @@ server:
   port: 8080
 data_dir: /app/data
 log_level: info
-# Set these or override them with PUBLIC_BASE_URL and UI_PUBLIC_URI.
-# They must be exact HTTPS origins without a path.
+# Set the Node API URL here or with PUBLIC_BASE_URL.
+# UI_PUBLIC_URI can override the default GitHub Pages Management URL.
 public_base_url: ""
-ui_public_uri: ""

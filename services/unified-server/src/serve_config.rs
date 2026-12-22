@@ -24,7 +24,7 @@ impl Default for ServeConfig {
             data_dir: PathBuf::from("./data/unified"),
             log_level: "info".to_string(),
             public_base_url: String::new(),
-            ui_public_uri: String::new(),
+            ui_public_uri: "https://nathanfaucett.github.io/rs-of/management".into(),
         }
     }
 }
@@ -54,8 +54,8 @@ impl ServeConfig {
     }
 
     fn validate(&self) -> io::Result<()> {
-        validate_base_url("public_base_url", &self.public_base_url)?;
-        validate_base_url("ui_public_uri", &self.ui_public_uri)?;
+        parse_public_url("public_base_url", &self.public_base_url)?;
+        parse_public_url("ui_public_uri", &self.ui_public_uri)?;
         if self.data_dir.as_os_str().is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -72,7 +72,13 @@ impl ServeConfig {
     }
 }
 
-fn validate_origin(name: &str, value: &str) -> io::Result<()> {
+pub fn parse_public_url(name: &str, value: &str) -> io::Result<Url> {
+    if value.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} is required"),
+        ));
+    }
     let url = Url::parse(value).map_err(|_error| {
         io::Error::new(io::ErrorKind::InvalidInput, format!("{name} is invalid"))
     })?;
@@ -82,25 +88,42 @@ fn validate_origin(name: &str, value: &str) -> io::Result<()> {
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
-        || url.path() != "/"
-        || url.origin().ascii_serialization() != value
+        || (url.as_str() != value && url.origin().ascii_serialization() != value)
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!(
-                "{name} must be an exact HTTPS origin without credentials, path, query, or fragment"
-            ),
+            format!("{name} must be a canonical HTTPS URL without credentials, query, or fragment"),
         ));
     }
-    Ok(())
+    Ok(url)
 }
 
-fn validate_base_url(name: &str, value: &str) -> io::Result<()> {
-    if value.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{name} is required"),
-        ));
+#[cfg(test)]
+mod tests {
+    use super::{ServeConfig, parse_public_url};
+
+    #[test]
+    fn public_urls_allow_paths_but_not_credentials_queries_or_fragments() {
+        let config = ServeConfig {
+            public_base_url: "https://node.example/services/".into(),
+            ..ServeConfig::default()
+        };
+        config.validate().expect("public URLs with paths");
+        assert_eq!(
+            config.ui_public_uri,
+            "https://nathanfaucett.github.io/rs-of/management"
+        );
+        for invalid in [
+            "http://node.example/path",
+            "https://user@node.example/path",
+            "https://node.example/path?",
+            "https://node.example/path#",
+            "https://node.example/a/../path",
+        ] {
+            assert!(
+                parse_public_url("public URL", invalid).is_err(),
+                "{invalid}"
+            );
+        }
     }
-    validate_origin(name, value)
 }

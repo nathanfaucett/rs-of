@@ -7,8 +7,8 @@
 # local HTTP check, port 8080 is reachable, but OIDC redirects and browser flows
 # require the configured public origins to resolve and terminate TLS.
 #
-# The unified image has no deployable origins until PUBLIC_BASE_URL and
-# UI_PUBLIC_URI are set. Use your own proxy hostnames there. The Node also serves
+# Set PUBLIC_BASE_URL to your TLS proxy. Management uses GitHub Pages unless
+# you set UI_PUBLIC_URI. The Node also serves
 # peer signaling at /signaling/v1/ws on the same origin, so no separate signaling service is
 # needed. Stop this Node to watch the applications report that Rooms cannot meet:
 #   docker compose -f docker-compose.unified.yml stop unified
@@ -20,10 +20,9 @@ services:
     image: ghcr.io/nathanfaucett/rs-of/unified-server:main
     restart: unless-stopped
     environment:
-      # Exact HTTPS origins without a path, from your own TLS proxy. They never
-      # change the listener.
-      PUBLIC_BASE_URL: https://unified.example.com
-      UI_PUBLIC_URI: https://management.example.com
+      # If the API URL has a path, strip that prefix at your proxy.
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://unified.example.com}
+      UI_PUBLIC_URI:
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

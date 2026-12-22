@@ -15,6 +15,7 @@ use crate::{
     node_create::NodeCreate,
     node_runtime::NodeRuntime,
     node_setup::{ADMISSION, Choice, NodeSetup},
+    serve_config::parse_public_url,
     setup_store::SetupStore,
 };
 use axum::{Router, extract::Request, http::StatusCode, response::IntoResponse};
@@ -33,34 +34,35 @@ const DATABASE: &str = "unified.redb";
 
 pub async fn serve(
     root: PathBuf,
-    ui_origin: String,
-    public_origin: String,
+    ui_public_uri: String,
+    public_base_url: String,
     host: IpAddr,
     port: u16,
     shutdown: CancellationToken,
 ) -> io::Result<()> {
-    server_common::setup_origin(&public_origin)?;
-    server_common::setup_origin(&ui_origin)?;
+    parse_public_url("public_base_url", &public_base_url)?;
+    let ui_url = parse_public_url("ui_public_uri", &ui_public_uri)?;
+    let ui_origin = ui_url.origin().ascii_serialization();
+    let public_base_url = public_base_url.trim_end_matches('/').to_owned();
     let root = setup_files::absolute(&root)?;
     validate_root(&root)?;
     let listener = TcpListener::bind((host, port)).await?;
     let client = LocalTls::verification_client()?;
     let (published, router) = watch::channel::<Option<Router>>(None);
-    let listening =
-        Router::new()
-            .nest("/signaling", signaling_server::router()?)
-            .fallback(move |request: Request| {
-                let router = router.borrow().clone();
-                async move {
-                    match router {
-                        Some(router) => router
-                            .oneshot(request)
-                            .await
-                            .expect("infallible unified router"),
-                        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                    }
+    let listening = Router::new()
+        .nest("/signaling", signaling_server::router()?)
+        .fallback(move |request: Request| {
+            let router = router.borrow().clone();
+            async move {
+                match router {
+                    Some(router) => router
+                        .oneshot(request)
+                        .await
+                        .expect("infallible unified router"),
+                    None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 }
-            });
+            }
+        });
     let mut jobs = JoinSet::new();
     let stop = shutdown.clone();
     jobs.spawn(async move {
@@ -72,7 +74,7 @@ pub async fn serve(
         prepare_root(&root)?;
         let database = open_database(&root).await?;
         let store = SetupStore::open(&database).await?;
-        let node = NodeSetup::open(&root, &ui_origin, &public_origin, store.clone(), shutdown.clone())?;
+        let node = NodeSetup::open(&root, &ui_origin, &public_base_url, store.clone(), shutdown.clone())?;
         let mut selection = node.choice();
         published.send_replace(Some(node.router(Router::new())));
         let choice = tokio::select! {
@@ -96,7 +98,7 @@ pub async fn serve(
                 }
                 jobs.spawn(create.run(NodeRuntime {
                     replica_storage: device_config.replica_storage,
-                    root: root.clone(), base: public_origin, ui: ui_origin, client, database,
+                    root: root.clone(), base: public_base_url, ui: ui_public_uri, client, database,
                 }, commands, shutdown.clone()));
             }
             Choice::Join => {
