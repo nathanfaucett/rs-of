@@ -8,6 +8,9 @@ import {
   setUpInstallation,
   signInFromPasswordManager,
   storageClient,
+  unlockExistingVault,
+  verifyLoginPassword,
+  verifySecureNote,
   waitForRemote,
 } from "./real-backend.js";
 import {
@@ -137,9 +140,10 @@ export async function setUpNativeVault(
     return (await response.json()).access_token as string;
   }
   const deviceBase = `${nodeOrigin}/device`;
+  const deviceToken = await exchange(deviceBase);
   const inventory = await (
     await request.get(`${deviceBase}/devices`, {
-      headers: { Authorization: `Bearer ${await exchange(deviceBase)}` },
+      headers: { Authorization: `Bearer ${deviceToken}` },
     })
   ).json();
   const source = inventory.find(
@@ -190,6 +194,10 @@ export async function setUpNativeVault(
     accessToken,
     localLookup,
     exchange,
+    deviceBase,
+    deviceToken,
+    management,
+    selection: { deviceId: approved.deviceId, userId, applicationId },
   };
 }
 
@@ -226,4 +234,15 @@ export async function openReceivingProfile(browser: Browser, username: string, p
     await context.close();
     throw error;
   }
+}
+
+export async function verifyReceivingVault(
+  vault: Awaited<ReturnType<typeof setUpNativeVault>>,
+  { receiver, sockets, sourceAttempts }: Awaited<ReturnType<typeof openReceivingProfile>>
+) {
+  await unlockExistingVault(receiver, passwordManagerOrigin, vault.vaultName, vault.master);
+  await verifyLoginPassword(receiver, vault.loginName, vault.loginSecret);
+  await verifySecureNote(receiver, vault.noteName, vault.noteSecret);
+  expect(sockets).toContain(`${joinedNodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`);
+  expect(sourceAttempts).toEqual([]);
 }

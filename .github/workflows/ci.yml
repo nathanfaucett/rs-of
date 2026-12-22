@@ -332,7 +332,7 @@ jobs:
       - name: Run browser vault sync acceptance
         run: pnpm --filter @ofsdk/password-manager test:sync
 
-      - name: Open a selected native vault in Chromium
+      - name: Check native vault open, restart, and revocation in Chromium
         run: pnpm --filter @ofsdk/password-manager test:native-vault
 
   openapi:

@@ -1,8 +1,10 @@
 import { expect } from "@playwright/test";
-import { openReceivingProfile, setUpNativeVault } from "./native-vault-setup.js";
-import { unlockExistingVault, verifyLoginPassword, verifySecureNote } from "./real-backend.js";
+import {
+  openReceivingProfile,
+  setUpNativeVault,
+  verifyReceivingVault,
+} from "./native-vault-setup.js";
 import { test } from "./sync-node.js";
-import { joinedNodeOrigin, passwordManagerOrigin } from "./sync-test-config.js";
 
 test("Password Manager opens the selected native Replica without browser access to A Storage", async ({
   browser,
@@ -17,18 +19,10 @@ test("Password Manager opens the selected native Replica without browser access 
   const otherApplication = await vault.exchange("storage:databases", true);
   expect((await vault.localLookup("password-manager", otherApplication)).status()).toBe(404);
   expect((await vault.localLookup(vault.controlKey)).status()).toBe(404);
-  const { context, receiver, sockets, sourceAttempts } = await openReceivingProfile(
-    browser,
-    vault.username,
-    vault.password
-  );
+  const profile = await openReceivingProfile(browser, vault.username, vault.password);
   try {
-    await unlockExistingVault(receiver, passwordManagerOrigin, vault.vaultName, vault.master);
-    await verifyLoginPassword(receiver, vault.loginName, vault.loginSecret);
-    await verifySecureNote(receiver, vault.noteName, vault.noteSecret);
-    expect(sockets).toContain(`${joinedNodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`);
-    expect(sourceAttempts).toEqual([]);
+    await verifyReceivingVault(vault, profile);
   } finally {
-    await context.close();
+    await profile.context.close();
   }
 });
