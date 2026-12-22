@@ -18,6 +18,17 @@ cargo test -p unified-server --test composition
 
 The composition source starts the actual binary with fresh state. It covers local health/discovery, sign-in and PKCE flows, seeded Users, Resource use, restart, and HTTP/TLS variants. A passing run qualifies only that local composition path, not independent deployment or the target shared-Device model.
 
+## Production Unified Join
+
+Requires the Node.js version in `.nvmrc` and OpenSSL. The test uses two fresh roots, production Unified processes, and a local HTTPS proxy with a test certificate. It checks public Create, protected Join, trust confirmation, pending resume, Device approval, and a receiving Node restart with the authority stopped.
+
+```sh
+cargo build --locked -p unified-server --bin unified-server
+node tests/system/unified-join.mjs target/debug/unified-server
+```
+
+This does not test the browser UI or native replica placement.
+
 ## Ignored independent-process scenarios
 
 `tests/system_create.rs` contains six serial, ignored scenarios:

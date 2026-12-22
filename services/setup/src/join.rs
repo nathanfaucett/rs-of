@@ -37,12 +37,16 @@ use of_idp_client::{
     },
     models::SubjectTokenType,
 };
-use of_model::{device::contract::device_pairing::device_pairing_approval_payload, id::Id};
+use of_model::{
+    device::contract::device_pairing::device_pairing_approval_payload, id::Id,
+    idp::contract::permission_evaluation::MANAGEMENT_UI_APPLICATION_URI,
+};
 use reqwest::{Client, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{net::TcpListener, sync::Mutex, task::spawn_blocking};
 use tower_http::cors::CorsLayer;
+use utoipa::{OpenApi, ToSchema, openapi::OpenApi as Document};
 
 use crate::{
     IndependentOwnerPublic, LocalTls, LocalTlsConfig, SetupAdmission, SetupAdmissionError,
@@ -398,9 +402,11 @@ impl Store {
     }
 }
 
-#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Intent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installation: Option<String>,
     issuer: String,
     device: String,
     storage: String,
@@ -567,21 +573,31 @@ impl IntoResponse for Failure {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(
-    tag = "action",
-    deny_unknown_fields,
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
+#[derive(Deserialize, ToSchema)]
+#[serde(tag = "action", deny_unknown_fields, rename_all = "snake_case")]
 enum Action {
-    Prepare { intent: Intent },
+    Prepare {
+        intent: Intent,
+    },
+    PrepareUnified {
+        installation: String,
+        name: String,
+        address: String,
+    },
     Resume,
-    Request { access_token: String },
-    Approve { access_token: String },
+    Request {
+        #[serde(rename = "accessToken")]
+        access_token: String,
+        #[serde(rename = "trustedInstallation")]
+        trusted_installation: Option<String>,
+    },
+    Approve {
+        #[serde(rename = "accessToken")]
+        access_token: String,
+    },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct View<'a> {
     stage: &'static str,
@@ -707,11 +723,33 @@ impl Host {
     }
 }
 
+/// Public contract for the protected Join helper.
+#[must_use]
+pub fn join_openapi() -> Document {
+    #[derive(OpenApi)]
+    #[openapi(paths(status, action), components(schemas(Action, Intent, View)))]
+    struct JoinOpenApi;
+    JoinOpenApi::openapi()
+}
+
+#[utoipa::path(get, path = "/setup/join", operation_id = "join_setup_status", responses(
+    (status = 200, body = View, description = "Public Join status. Pending intent requires protected Resume.")
+))]
 async fn status(State(host): State<Arc<Host>>) -> Result<Response> {
     let _guard = host.operation.lock().await;
     Ok(view(host.completed()?.as_ref()))
 }
 
+#[utoipa::path(post, path = "/setup/join", operation_id = "join_setup_action", request_body = Action,
+    security(("node_setup_code" = [])), responses(
+        (status = 200, body = View, description = "Current retained Join stage"),
+        (status = 400, description = "Invalid Join settings"),
+        (status = 401, description = "Protected Node code missing or invalid"),
+        (status = 403, description = "Origin or Device authorization denied"),
+        (status = 409, description = "Join evidence or retained state disagrees"),
+        (status = 502, description = "Remote Installation could not complete the operation")
+    )
+)]
 async fn action(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
@@ -728,7 +766,19 @@ async fn action(
         return Err(SetupAdmissionError::Denied.into());
     }
     let action = match action {
+        Action::PrepareUnified {
+            installation,
+            name,
+            address,
+        } => {
+            let intent = discover_unified(&remote_client()?, installation, name, address).await?;
+            let journal = host.prepare(&headers, retained, intent)?;
+            return Ok(view(Some(&journal)));
+        }
         Action::Prepare { intent } => {
+            if intent.installation.is_some() {
+                return Err(Failure::Invalid);
+            }
             let journal = host.prepare(&headers, retained, intent)?;
             if matches!(journal.phase, Phase::Approved(_)) {
                 host.finish(&headers, journal).await?;
@@ -746,7 +796,13 @@ async fn action(
     }
     match action {
         Action::Resume => (),
-        Action::Request { access_token } => {
+        Action::Request {
+            access_token,
+            trusted_installation,
+        } => {
+            if journal.intent.installation != trusted_installation {
+                return Err(Failure::Conflict);
+            }
             let device = device_client(&journal.intent, access_token).await?;
             host.request(&device, &mut journal).await?;
         }
@@ -755,7 +811,9 @@ async fn action(
             host.approve(&device, &mut journal).await?;
             host.store.retire(&headers, &journal)?;
         }
-        Action::Prepare { .. } => unreachable!("prepare returns before owner calls"),
+        Action::Prepare { .. } | Action::PrepareUnified { .. } => {
+            unreachable!("prepare returns before owner calls")
+        }
     }
     Ok(view(Some(&journal)))
 }
@@ -785,9 +843,105 @@ async fn public_evidence(client: &Client, base: &str, path: &str) -> Result<reqw
         .map_err(|_err| Failure::Remote)
 }
 
+#[derive(Deserialize)]
+struct UnifiedReady {
+    state: String,
+    idp: String,
+    storage: String,
+    login_client: UnifiedLogin,
+    accepting_public_key: String,
+}
+
+#[derive(Deserialize)]
+struct UnifiedIssuer {
+    issuer: String,
+    token_endpoint: String,
+    authorization_endpoint: String,
+    userinfo_endpoint: String,
+}
+
+#[derive(Deserialize)]
+struct UnifiedLogin {
+    client_id: String,
+}
+
+async fn discover_unified(
+    client: &Client,
+    installation: String,
+    name: String,
+    address: String,
+) -> Result<Intent> {
+    if !bounded(&installation)
+        || !Url::parse(&installation).is_ok_and(|url| {
+            url.scheme() == "https" && url.origin().ascii_serialization() == installation
+        })
+    {
+        return Err(Failure::Invalid);
+    }
+    let ready: UnifiedReady = public_evidence(client, &installation, "/setup/node")
+        .await?
+        .error_for_status()
+        .map_err(|_err| Failure::Remote)?
+        .json()
+        .await
+        .map_err(|_err| Failure::Remote)?;
+    if ready.state != "ready"
+        || ready.idp != format!("{installation}/idp")
+        || ready.storage != format!("{installation}/storage")
+        || !record_id(&ready.login_client.client_id)
+    {
+        return Err(Failure::Conflict);
+    }
+    let metadata: UnifiedIssuer =
+        public_evidence(client, &ready.idp, "/.well-known/openid-configuration")
+            .await?
+            .error_for_status()
+            .map_err(|_err| Failure::Remote)?
+            .json()
+            .await
+            .map_err(|_err| Failure::Remote)?;
+    if metadata.issuer != ready.idp
+        || metadata.token_endpoint != format!("{}/oauth2/token", ready.idp)
+        || metadata.authorization_endpoint != format!("{}/oauth2/auth", ready.idp)
+        || metadata.userinfo_endpoint != format!("{}/userinfo", ready.idp)
+    {
+        return Err(Failure::Conflict);
+    }
+    let device = format!("{installation}/device");
+    let intent = Intent {
+        installation: Some(installation),
+        issuer: ready.idp,
+        device,
+        storage: ready.storage,
+        client_id: ready.login_client.client_id,
+        application: MANAGEMENT_UI_APPLICATION_URI.into(),
+        accepting_public_key: ready.accepting_public_key,
+        name,
+        address,
+    };
+    if !intent.valid() {
+        return Err(Failure::Invalid);
+    }
+    Ok(intent)
+}
+
 async fn verify_installation(client: &Client, intent: &Intent) -> Result<()> {
     const OWNER: &str = "/setup/owner/public";
     const FIXTURE: &str = "/setup/seeded-installation";
+    if let Some(origin) = &intent.installation {
+        let current = discover_unified(
+            client,
+            origin.clone(),
+            intent.name.clone(),
+            intent.address.clone(),
+        )
+        .await?;
+        return if current == *intent {
+            Ok(())
+        } else {
+            Err(Failure::Conflict)
+        };
+    }
     let public = public_evidence(client, &intent.issuer, OWNER).await?;
     if public.status() == StatusCode::NOT_FOUND {
         let expected = InstallationBases {
@@ -880,7 +1034,6 @@ async fn observe(api: &DeviceConfiguration, journal: &Journal) -> Result<Option<
         }
         _ => Failure::Remote,
     })?;
-    // The current owner API can recover the record only in the accepting Device's legacy owner view.
     if !rows.iter().any(|row| {
         row.public_key == journal.intent.accepting_public_key
             && row.state == DeviceState::Approved

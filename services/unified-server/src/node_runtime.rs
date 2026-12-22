@@ -41,6 +41,10 @@ pub struct CreateRecord {
 }
 
 impl CreateRecord {
+    pub fn endpoint_id(&self) -> iroh::EndpointId {
+        iroh::SecretKey::from_bytes(&self.endpoint).public()
+    }
+
     pub fn new(administrator: String) -> io::Result<Self> {
         let client = || Ok::<_, io::Error>((Id::now_v7(), random_capability()?));
         Ok(Self {
