@@ -19,7 +19,7 @@ export default defineConfig({
   testMatch: extension
     ? "extension-sync.spec.ts"
     : OF_NATIVE_VAULT === "1"
-      ? "native-vault.spec.ts"
+      ? ["native-vault.spec.ts", "native-vault-revocation.spec.ts"]
       : "sync.spec.ts",
   outputDir: "../../.tmp/password-manager-real-sync-results",
 

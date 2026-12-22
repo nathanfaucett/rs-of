@@ -142,7 +142,7 @@
     async function onRevoke(device: DeviceInfo) {
         if (
             !confirm(
-                `Revoke ${device.name}? This stops future synchronization.`,
+                `Revoke ${device.name}? This withdraws Device approval and stops native replication when the Devices learn of the revocation. Copies already delivered are not erased.`,
             )
         ) {
             return;
@@ -314,7 +314,7 @@
                                                 onclick={() =>
                                                     void onRevoke(device)}
                                             >
-                                                Revoke
+                                                Revoke Device
                                             </Button>
                                         {/if}
                                     </div>

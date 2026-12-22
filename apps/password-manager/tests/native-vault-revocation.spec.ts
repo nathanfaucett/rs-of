@@ -1,0 +1,139 @@
+import { randomUUID } from "node:crypto";
+import { expect } from "@playwright/test";
+import { withNativeVault } from "./native-vault.js";
+import {
+  changedSecretCiphertext,
+  editLoginPassword,
+  readRemote,
+  unlockExistingVault,
+  verifyLoginPassword,
+  verifySecureNote,
+  waitForRemote,
+} from "./real-backend.js";
+import { test } from "./sync-node.js";
+import { managementOrigin, nodeOrigin, passwordManagerOrigin } from "./sync-test-config.js";
+
+test("Deselection and learned revocation stop vault exchange without erasing the delivered vault", async ({
+  browser,
+  page,
+  request,
+  syncNode,
+  joinedNode,
+}) => {
+  await withNativeVault({ browser, page, request, syncNode, joinedNode }, async (vault) => {
+    const { receiver, storage, resourceId, localLookup, identityKey, selection } = vault;
+    const { deviceId, userId, applicationId } = selection;
+    const selectionUrl = `${nodeOrigin}/storage/selections`;
+    const management = { Authorization: `Bearer ${vault.management}` };
+    const device = { Authorization: `Bearer ${vault.deviceToken}` };
+    const admin = await page.context().newPage();
+    await admin.goto(`${managementOrigin}/storage`);
+    await admin.getByRole("combobox", { name: "Storage User" }).selectOption(userId);
+    await admin.getByRole("combobox", { name: "Storage Application" }).selectOption(applicationId);
+    await admin.getByRole("combobox", { name: "Storage Device" }).selectOption(deviceId);
+    const row = admin
+      .getByRole("row")
+      .filter({ has: admin.getByText(resourceId, { exact: true }) });
+    async function confirmAction(button: ReturnType<typeof row.getByRole>, copy: RegExp) {
+      await expect(button).toBeVisible();
+      let message: string | undefined;
+      admin.once("dialog", async (dialog) => {
+        message = dialog.message();
+        await dialog.accept();
+      });
+      await button.click();
+      expect(message).toMatch(copy);
+    }
+    async function deviceState() {
+      const response = await request.get(`${vault.deviceBase}/devices`, { headers: device });
+      expect(response.ok()).toBe(true);
+      const records: { id: string; state: string }[] = await response.json();
+      return records.find((record) => record.id === deviceId)?.state;
+    }
+    async function lookupStatus(key: string) {
+      const response = await localLookup(key);
+      const status = response.status();
+      await response.dispose();
+      return status;
+    }
+    async function expectLocalPassword(password: string) {
+      const close = receiver.getByRole("button", { name: "Close details", exact: true });
+      if (await close.isVisible()) await close.click();
+      await verifyLoginPassword(receiver, vault.loginName, password);
+    }
+    async function publishFromA(before: Awaited<ReturnType<typeof readRemote>>, password: string) {
+      await editLoginPassword(page, passwordManagerOrigin, vault.loginName, password);
+      return waitForRemote(
+        storage,
+        resourceId,
+        (after) => changedSecretCiphertext(before, after),
+        "A did not publish its later edit"
+      );
+    }
+
+    await unlockExistingVault(page, passwordManagerOrigin, vault.vaultName, vault.master);
+    const before = await readRemote(storage, resourceId);
+    await expect(row.getByRole("button", { name: "Deselect Resource", exact: true })).toBeVisible();
+    await confirmAction(
+      row.getByRole("button", { name: "Deselect Resource", exact: true }),
+      /does not delete the Resource or revoke the Device/
+    );
+    await expect(row.getByRole("button", { name: "Select for Device", exact: true })).toBeVisible();
+    const placements = await request.get(selectionUrl, {
+      headers: management,
+      params: { deviceId, userId, applicationId },
+    });
+    expect(placements.ok()).toBe(true);
+    expect(
+      (await placements.json()).items.map((item: { resourceId: string }) => item.resourceId)
+    ).not.toContain(resourceId);
+    expect(await deviceState()).toBe("approved");
+    await expect.poll(() => lookupStatus("password-manager")).toBe(404);
+    expect(await lookupStatus(identityKey)).toBe(200);
+
+    const whileDeselected = `deselected-${randomUUID()}`;
+    const deselectedEdit = await publishFromA(before, whileDeselected);
+    await expectLocalPassword(vault.loginSecret);
+    expect(await lookupStatus("password-manager")).toBe(404);
+    await row.getByRole("button", { name: "Select for Device", exact: true }).click();
+    await expect.poll(() => lookupStatus("password-manager"), { timeout: 60_000 }).toBe(200);
+    await expect(async () => {
+      await receiver.goto(passwordManagerOrigin);
+      await unlockExistingVault(receiver, passwordManagerOrigin, vault.vaultName, vault.master);
+      await expectLocalPassword(whileDeselected);
+    }).toPass({ timeout: 75_000 });
+
+    await admin.goto(`${managementOrigin}/devices`);
+    const receiverRow = admin.getByRole("row").filter({ hasText: "Receiving Device" });
+    await confirmAction(
+      receiverRow.getByRole("button", { name: "Revoke Device", exact: true }),
+      /when the Devices learn of the revocation.*Copies already delivered are not erased/
+    );
+    await expect.poll(deviceState).toBe("revoked");
+    // Both selections were live. The loss of both lookups shows B learned the Device restriction.
+    await expect.poll(() => lookupStatus(identityKey)).toBe(404);
+    expect(await lookupStatus("password-manager")).toBe(404);
+
+    const afterRevocation = `revoked-A-${randomUUID()}`;
+    const sourceEdit = await publishFromA(deselectedEdit, afterRevocation);
+    await expectLocalPassword(whileDeselected);
+    const receiverEdit = `revoked-B-${randomUUID()}`;
+    await receiver.getByRole("button", { name: "Close details", exact: true }).click();
+    await receiver.getByRole("button", { name: `Edit: ${vault.noteName}`, exact: true }).click();
+    await receiver.getByRole("button", { name: "Show Notes", exact: true }).click();
+    await receiver.getByLabel("Notes", { exact: true }).fill(receiverEdit);
+    await receiver.getByRole("button", { name: "Save changes", exact: true }).click();
+    await expect(receiver).toHaveURL(`${passwordManagerOrigin}/vault`);
+    await expect(
+      receiver.getByRole("status", { name: "Cloud backup: Needs attention", exact: true }).first()
+    ).toBeVisible({ timeout: 30_000 });
+    expect(await lookupStatus("password-manager")).toBe(404);
+    expect(changedSecretCiphertext(sourceEdit, await readRemote(storage, resourceId))).toBe(false);
+
+    await receiver.context().setOffline(true);
+    await receiver.getByRole("button", { name: "Lock vault", exact: true }).first().click();
+    await unlockExistingVault(receiver, passwordManagerOrigin, vault.vaultName, vault.master);
+    await verifyLoginPassword(receiver, vault.loginName, whileDeselected);
+    await verifySecureNote(receiver, vault.noteName, receiverEdit);
+  });
+});

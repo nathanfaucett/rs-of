@@ -214,10 +214,19 @@
         item: StorageInventoryResponse["items"][number],
     ) {
         if (!deviceId || !userId || !applicationId) return;
+        const deselect = isSelected(item);
+        if (
+            deselect &&
+            !confirm(
+                `Deselect ${item.name ?? "this Resource"}? This stops replication of this Resource to and from the selected Device when it learns of the change. It does not delete the Resource or revoke the Device.`,
+            )
+        ) {
+            return;
+        }
         selectionBusyId = item.id;
         selectionError = "";
         try {
-            if (isSelected(item)) {
+            if (deselect) {
                 await selectionsApi.deleteSelection({
                     deviceId,
                     userId,
@@ -429,7 +438,7 @@
                                             {selectionBusyId === item.id
                                                 ? "Saving…"
                                                 : isSelected(item)
-                                                  ? "Remove selection"
+                                                  ? "Deselect Resource"
                                                   : "Select for Device"}
                                         </Button>
                                     </div>
