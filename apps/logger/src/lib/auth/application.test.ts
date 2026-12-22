@@ -13,7 +13,6 @@ const sdk = vi.hoisted(() => ({
 
 vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
 vi.mock("$env/dynamic/public", () => ({ env: {} }));
-vi.mock("./node-health", () => ({ checkNodeHealth: vi.fn(async () => {}) }));
 
 vi.mock("@ofsdk/sdk", () => {
   const unexpected = () => {
@@ -30,6 +29,7 @@ vi.mock("@ofsdk/sdk", () => {
     getBrowserPeerStore: async () => {
       throw new Error("Injected peer store failure");
     },
+    checkNodeHealth: vi.fn(async () => {}),
     createBrowserApplicationSdk: async () => {
       let publish: (session: { status: string; generation: number }) => void;
       return {

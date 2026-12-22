@@ -1,4 +1,5 @@
 import {
+  checkNodeHealth,
   type ApplicationSdk,
   type ApplicationSyncStatus,
   createBrowserApplicationSdk,
@@ -36,7 +37,6 @@ import {
   toMemberView,
   wrapMemberKeys,
 } from "$lib/auth/members";
-import { checkNodeHealth } from "$lib/auth/node-health";
 import {
   clearNodeOrigin,
   loadNodeOrigin,

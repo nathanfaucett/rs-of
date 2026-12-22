@@ -1,10 +1,10 @@
 <script lang="ts">
+import { checkNodeHealth } from "@ofsdk/sdk";
 import { Lock } from "@lucide/svelte";
 import { Alert, Button, buttonVariants, Card, PageHeader } from "@ofsdk/ui";
 
 import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
-import { checkNodeHealth } from "$lib/auth/node-health";
 import { normalizeNodeOrigin } from "$lib/auth/node-origin";
 import DeviceSettings from "$lib/devices/DeviceSettings.svelte";
 import { isExtension } from "$lib/shared/runtime";

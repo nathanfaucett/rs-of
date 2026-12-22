@@ -548,6 +548,7 @@ export {
   discoverNodeServices,
   NodeSetupRequiredError,
 } from "./browser.js";
+export { checkNodeHealth } from "./node-health.js";
 export {
   type DirectSyncPeerStatus,
   type DirectSyncScope,

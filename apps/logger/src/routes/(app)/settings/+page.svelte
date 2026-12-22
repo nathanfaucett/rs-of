@@ -1,7 +1,7 @@
 <script lang="ts">
+import { checkNodeHealth } from "@ofsdk/sdk";
 import { Alert, Button, Card, Page, PageHeader } from "@ofsdk/ui";
 import { application } from "$lib/auth/application.svelte";
-import { checkNodeHealth } from "$lib/auth/node-health";
 import { normalizeNodeOrigin } from "$lib/auth/node-origin";
 import DeviceSettings from "$lib/devices/DeviceSettings.svelte";
 import { reminderService } from "$lib/reminders/reminder-service.svelte";

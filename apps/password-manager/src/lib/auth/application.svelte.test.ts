@@ -32,6 +32,7 @@ const sdkBoundary = vi.hoisted(() => ({ create: vi.fn() }));
 // Mocking only the exports used at runtime: importOriginal deadlocks the
 // browser module runner and the suite never finishes.
 vi.mock("@ofsdk/sdk", () => ({
+  checkNodeHealth: vi.fn(async () => {}),
   createBrowserApplicationSdk: sdkBoundary.create,
   createRoomPhrase: vi.fn(),
   deriveRoomId: vi.fn(),
@@ -42,7 +43,6 @@ vi.mock("@ofsdk/sdk", () => ({
 vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
 vi.mock("$env/dynamic/public", () => ({ env: {} }));
-vi.mock("./node-health", () => ({ checkNodeHealth: vi.fn(async () => {}) }));
 
 type AttachOptions = { database: Database; resourceId?: string };
 type StoredGrant = {

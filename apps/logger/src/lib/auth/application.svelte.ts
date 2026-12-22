@@ -1,4 +1,5 @@
 import {
+  checkNodeHealth,
   type ApplicationSdk,
   createBrowserApplicationSdk,
   createRoomPhrase,
@@ -14,7 +15,6 @@ import {
 } from "@ofsdk/sdk";
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
-import { checkNodeHealth } from "$lib/auth/node-health";
 import {
   claimLoggerSyncMode,
   clearLoggerSyncMode,

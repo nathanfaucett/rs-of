@@ -1,19 +1,16 @@
-/**
- * Verifies a Node before the app trusts it for sign-in: both health checkpoints
- * must answer with a success status. This catches an unfinished or down Node
- * before the user is redirected into a broken sign-in flow. A checkpoint that
- * answers with another status reports that status, so an unfinished Node setup
- * is not reported as a Node that does not answer.
- */
+import { discoverNodeServices } from "./browser.js";
 
 const checks = ["/idp/health", "/storage/health"] as const;
 const timeoutMs = 5000;
 
+/** Check the IdP and Storage advertised by the Node, not listener liveness. */
 export async function checkNodeHealth(origin: string): Promise<void> {
+  const { idp, storage } = await discoverNodeServices(origin);
+  const bases = [idp, storage];
   const results = await Promise.all(
-    checks.map(async (path) => {
+    checks.map(async (path, index) => {
       try {
-        const response = await fetch(`${origin}${path}`, {
+        const response = await fetch(`${bases[index]}/health`, {
           cache: "no-store",
           credentials: "omit",
           redirect: "error",
