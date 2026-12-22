@@ -118,7 +118,7 @@ impl JoinedReplication {
         runtime.start_sync(shutdown.clone())?;
         #[cfg(feature = "sync")]
         let application = {
-            let (router, retained) = application::router(&self, databases);
+            let (router, retained) = application::router(&self, database.clone(), databases)?;
             publish_application(router);
             retained
         };
@@ -130,10 +130,9 @@ impl JoinedReplication {
                 result = self.fetch_policy() => result,
             };
             let next = match result {
-                Ok((addr, next)) => {
+                Ok(next) => {
                     #[cfg(feature = "sync")]
                     application.update_policy(next.get(&local), next.get(&accepting));
-                    addresses.set_endpoint_info(addr);
                     Some(next)
                 }
                 Err(error) => {
@@ -145,17 +144,33 @@ impl JoinedReplication {
                     None
                 }
             };
+            let has_live_policy = next.is_some();
             {
                 let mut current = policy.write().expect("joined policy lock is unpoisoned");
                 if *current != next {
                     // Fence active streams before exposing the new policy to the authorizer.
                     fence.fence();
                     *current = next;
-                    server
-                        .peers()
-                        .replace(current.is_some().then_some(accepting));
+                    if current.is_none() {
+                        server.peers().replace(None);
+                    }
                     drop(current);
                     changes.send_modify(|()| {});
+                }
+            }
+            if has_live_policy {
+                let address = tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    address = self.fetch_address() => address,
+                };
+                match address {
+                    Ok(addr) => {
+                        addresses.set_endpoint_info(addr);
+                        server.peers().replace(Some(accepting));
+                    }
+                    Err(error) => {
+                        log::debug!("Joined accepting endpoint address unavailable: {error}");
+                    }
                 }
             }
             tokio::select! {
@@ -163,12 +178,13 @@ impl JoinedReplication {
                 () = tokio::time::sleep(Duration::from_secs(2)) => {},
             }
         }
-        runtime.shutdown().await
+        runtime.shutdown().await?;
+        #[cfg(feature = "sync")]
+        application.checkpoint_on_drop();
+        Ok(())
     }
 
-    async fn fetch_policy(
-        &self,
-    ) -> io::Result<(EndpointAddr, BTreeMap<EndpointId, DeviceReplicationPolicy>)> {
+    async fn fetch_policy(&self) -> io::Result<BTreeMap<EndpointId, DeviceReplicationPolicy>> {
         let endpoint = self.key.public();
         let url = format!("{}/native/replication/policy", self.storage);
         let challenge: NativeReplicationChallengeResponse =
@@ -201,15 +217,6 @@ impl JoinedReplication {
                     && !device.device_id.is_nil()
             })
             .ok_or_else(|| io::Error::other("accepting endpoint is not an approved peer"))?;
-        let address: DeviceAddress =
-            json(self.client.get(format!("{}/device", self.device))).await?;
-        let addr: EndpointAddr =
-            serde_json::from_str(&address.address).map_err(io::Error::other)?;
-        if address.public_key != accepting || addr.id != self.accepting_endpoint {
-            return Err(io::Error::other(
-                "accepting endpoint address does not match the retained Device",
-            ));
-        }
         let mut policy = BTreeMap::new();
         for (device_id, endpoint_id) in [
             (self.device_id, endpoint),
@@ -247,7 +254,22 @@ impl JoinedReplication {
                 },
             );
         }
-        Ok((addr, policy))
+        Ok(policy)
+    }
+
+    async fn fetch_address(&self) -> io::Result<EndpointAddr> {
+        let address: DeviceAddress =
+            json(self.client.get(format!("{}/device", self.device))).await?;
+        let addr: EndpointAddr =
+            serde_json::from_str(&address.address).map_err(io::Error::other)?;
+        if address.public_key != self.accepting_endpoint.to_string()
+            || addr.id != self.accepting_endpoint
+        {
+            return Err(io::Error::other(
+                "accepting endpoint address does not match the retained Device",
+            ));
+        }
+        Ok(addr)
     }
 }
 

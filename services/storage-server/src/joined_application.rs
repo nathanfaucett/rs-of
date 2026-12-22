@@ -2,8 +2,11 @@ use std::{
     collections::BTreeSet,
     fs,
     io::{self, Write},
-    path::PathBuf,
-    sync::{Arc, RwLock},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -13,6 +16,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     routing::get,
 };
+use db::adapters::EmbeddedDatabase;
 use idp_service::oauth2::verify_access_jwt;
 use of_model::{
     id::Id,
@@ -46,10 +50,11 @@ struct OwnerLookup {
 
 pub fn router(
     config: &JoinedReplication,
+    database: EmbeddedDatabase,
     databases: Arc<DatabaseRuntime>,
-) -> (Router, RetainedAuthorization) {
+) -> io::Result<(Router, RetainedAuthorization)> {
     let local = config.key.public();
-    let retained = RetainedAuthorization::open(config);
+    let retained = RetainedAuthorization::open(config, database)?;
     let selected: SelectedSqlOwner = Arc::new({
         let retained = retained.clone();
         move |owner, id| retained.selected(owner, id)
@@ -71,7 +76,7 @@ pub fn router(
         .route("/storage/databases/by-creation-key", get(owner_lookup))
         .with_state(lookup)
         .merge(sql_sync_router(sync, databases, Some(selected)));
-    (router, retained)
+    Ok((router, retained))
 }
 
 fn issuer_verifier(
@@ -258,17 +263,59 @@ struct Snapshot {
 
 // Local application authority only. Native peers never use this snapshot.
 #[derive(Clone)]
-pub struct RetainedAuthorization {
+pub struct RetainedAuthorization(Arc<Checkpoint>);
+
+struct Checkpoint {
     path: PathBuf,
-    state: Arc<RwLock<Snapshot>>,
+    state: RwLock<Snapshot>,
+    clean_shutdown: AtomicBool,
+    _database: EmbeddedDatabase,
+}
+
+impl Drop for Checkpoint {
+    fn drop(&mut self) {
+        if self.clean_shutdown.load(Ordering::Relaxed)
+            && let Ok(state) = self.state.get_mut()
+            && let Err(error) = save_checkpoint(&self.path, state)
+        {
+            log::error!("Unable to store joined local authorization checkpoint: {error}");
+        }
+    }
+}
+
+fn consume_checkpoint(path: &Path) -> io::Result<Option<Snapshot>> {
+    let bytes = match setup_files::read_private(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    // No restart may reuse this checkpoint after the Node begins observing live policy.
+    fs::remove_file(path)?;
+    sync_checkpoint_parent(path)?;
+    Ok(serde_json::from_slice(&bytes).ok())
+}
+
+fn sync_checkpoint_parent(path: &Path) -> io::Result<()> {
+    fs::File::open(path.parent().expect("checkpoint is inside the Node root"))?.sync_all()
+}
+
+fn save_checkpoint(path: &Path, state: &Snapshot) -> io::Result<()> {
+    let staging = path.with_extension("tmp");
+    let mut file = setup_files::private_options(false)
+        .create(true)
+        .truncate(true)
+        .open(&staging)?;
+    serde_json::to_writer(&mut file, state).map_err(io::Error::other)?;
+    file.flush()?;
+    file.sync_all()?;
+    fs::rename(staging, path)?;
+    sync_checkpoint_parent(path)
 }
 
 impl RetainedAuthorization {
-    fn open(config: &JoinedReplication) -> Self {
+    fn open(config: &JoinedReplication, database: EmbeddedDatabase) -> io::Result<Self> {
         let path = config.authorization_path.clone();
-        let state = setup_files::read_private(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Snapshot>(&bytes).ok())
+        let state = consume_checkpoint(&path)?
             .filter(|state| state.issuer == config.issuer && state.device_id == config.device_id)
             .unwrap_or_else(|| Snapshot {
                 issuer: config.issuer.clone(),
@@ -277,15 +324,23 @@ impl RetainedAuthorization {
                 selected: BTreeSet::new(),
                 lookups: Vec::new(),
             });
-        Self {
+        Ok(Self(Arc::new(Checkpoint {
             path,
-            state: Arc::new(RwLock::new(state)),
-        }
+            state: RwLock::new(state),
+            clean_shutdown: AtomicBool::new(false),
+            _database: database,
+        })))
+    }
+
+    pub fn checkpoint_on_drop(&self) {
+        // Wait for the last router/request reference before saving the final state.
+        self.0.clean_shutdown.store(true, Ordering::Relaxed);
     }
 
     fn read<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> T {
         read(
             &self
+                .0
                 .state
                 .read()
                 .expect("retained authorization lock is unpoisoned"),
@@ -297,42 +352,13 @@ impl RetainedAuthorization {
     }
 
     fn update(&self, update: impl FnOnce(&mut Snapshot)) {
-        let mut current = self
-            .state
-            .write()
-            .expect("retained authorization lock is unpoisoned");
-        let mut next = current.clone();
-        update(&mut next);
-        if *current != next {
-            if let Err(error) = self.save(&next) {
-                log::error!("Unable to store joined local authorization: {error}");
-                let _ = fs::remove_file(&self.path);
-                next.keys = None;
-                next.selected.clear();
-                next.lookups.clear();
-            }
-            *current = next;
-        }
-    }
-
-    fn save(&self, next: &Snapshot) -> io::Result<()> {
-        let staging = self.path.with_extension("tmp");
-        let mut file = setup_files::private_options(false)
-            .create(true)
-            .truncate(true)
-            .open(&staging)?;
-        serde_json::to_writer(&mut file, next).map_err(io::Error::other)?;
-        file.flush()?;
-        file.sync_all()?;
-        fs::rename(staging, &self.path)?;
-        #[cfg(unix)]
-        fs::File::open(
-            self.path
-                .parent()
-                .expect("authorization path is inside the Node root"),
-        )?
-        .sync_all()?;
-        Ok(())
+        update(
+            &mut self
+                .0
+                .state
+                .write()
+                .expect("retained authorization lock is unpoisoned"),
+        );
     }
 
     pub fn update_policy(
@@ -366,5 +392,53 @@ impl RetainedAuthorization {
                     .contains(&(lookup.owner.clone(), lookup.resource.id))
             });
         });
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{Snapshot, consume_checkpoint, save_checkpoint};
+    use crate::execution_test_support::TestDirectory;
+    use of_model::id::Id;
+    use std::{collections::BTreeSet, fs};
+
+    #[test]
+    fn failed_checkpoint_cannot_restore_prior_authorization() {
+        let root = TestDirectory::new();
+        let path = root.0.join("authorization.json");
+        let state = Snapshot {
+            issuer: "https://example.test/idp".into(),
+            device_id: Id::now_v7(),
+            keys: None,
+            selected: BTreeSet::from([(
+                storage_service::ResourceOwner {
+                    user_sub: "owner".into(),
+                    application_id: Id::now_v7(),
+                },
+                Id::now_v7(),
+            )]),
+            lookups: Vec::new(),
+        };
+        save_checkpoint(&path, &state).expect("save clean checkpoint");
+        let mut current = consume_checkpoint(&path)
+            .expect("consume checkpoint")
+            .expect("prior authorization");
+        assert_eq!(current.selected, state.selected);
+        current.selected.clear();
+        fs::create_dir(path.with_extension("tmp")).expect("block checkpoint staging");
+        assert!(save_checkpoint(&path, &current).is_err());
+        assert!(
+            consume_checkpoint(&path)
+                .expect("read after failed save")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unreadable_checkpoint_does_not_start_with_retained_authority() {
+        let root = TestDirectory::new();
+        let path = root.0.join("authorization.json");
+        fs::create_dir(&path).expect("invalid checkpoint type");
+        assert!(consume_checkpoint(&path).is_err());
     }
 }
