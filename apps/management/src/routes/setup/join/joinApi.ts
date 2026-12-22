@@ -1,8 +1,10 @@
+import { Configuration, DefaultApi } from "@ofsdk/idp-client";
 import { OidcClient } from "@ofsdk/oidc-client";
 import * as v from "valibot";
 import { unifiedNode } from "$lib/common/state/nodeSetup";
 
 const intentSchema = v.object({
+  installation: v.optional(v.string()),
   issuer: v.string(),
   device: v.string(),
   storage: v.string(),
@@ -28,8 +30,10 @@ export type JoinView = v.InferOutput<typeof viewSchema>;
 
 type Action =
   | { action: "prepare"; intent: JoinIntent }
+  | { action: "prepare_unified"; installation: string; name: string; address: string }
   | { action: "resume" }
-  | { action: "request" | "approve"; accessToken: string };
+  | { action: "request"; accessToken: string; trustedInstallation?: string }
+  | { action: "approve"; accessToken: string };
 
 const safeFetch: typeof fetch = (input, init) =>
   fetch(input, { ...init, credentials: "omit", redirect: "error", cache: "no-store" });
@@ -87,9 +91,9 @@ export async function joinClient(intent: JoinIntent, redirectUri: string): Promi
     throw new Error("An exact HTTPS Installation issuer is required.");
   }
   const client = new OidcClient({
-    projectOwned: true,
+    projectOwned: !intent.installation,
     disableNativeRequests: true,
-    storage: "local",
+    storage: intent.installation ? "memory" : "local",
     fetch: safeFetch,
     clientConfig: {
       authority: intent.issuer,
@@ -117,5 +121,33 @@ export async function joinClient(intent: JoinIntent, redirectUri: string): Promi
   ) {
     throw new Error("The Installation OAuth endpoints do not match the retained issuer.");
   }
+  return client;
+}
+
+export async function signInForUnifiedJoin(
+  intent: JoinIntent,
+  redirectUri: string,
+  username: string,
+  password: string
+): Promise<OidcClient> {
+  const client = await joinClient(intent, redirectUri);
+  const api = new DefaultApi(new Configuration({ basePath: intent.issuer, fetchApi: safeFetch }));
+  const token = await api.token({
+    grantType: "password",
+    clientId: intent.clientId,
+    username,
+    password,
+    scope: "openid",
+  });
+  if (token.iss !== intent.issuer)
+    throw new Error("The sign-in issuer does not match the Installation.");
+  client.setToken({
+    token_type: token.tokenType,
+    access_token: token.accessToken,
+    iss: token.iss,
+    ...(token.idToken == null ? {} : { id_token: token.idToken }),
+    ...(token.expiresIn == null ? {} : { expires_in: token.expiresIn }),
+  });
+  await client.getVerifiedIdentity();
   return client;
 }

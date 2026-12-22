@@ -71,6 +71,9 @@ pub enum Descriptor {
         storage: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         login_client: Option<LoginClient>,
+        /// Set only on the authority Node after verifying its approved Device.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        accepting_public_key: Option<String>,
     },
 }
 
@@ -184,6 +187,7 @@ impl NodeSetup {
                         idp,
                         storage,
                         login_client: None,
+                        accepting_public_key: None,
                     };
                 }
                 Ok(None) => (),
@@ -305,6 +309,7 @@ pub fn node_setup_openapi() -> Document {
                 "Setup <protected Node code>",
             ))),
         );
+    document.merge(setup::join::join_openapi());
     document
 }
 

@@ -1,6 +1,81 @@
 {
   "components": {
     "schemas": {
+      "Action": {
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "enum": ["prepare"],
+                "type": "string"
+              },
+              "intent": {
+                "$ref": "#/components/schemas/Intent"
+              }
+            },
+            "required": ["intent", "action"],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "enum": ["prepare_unified"],
+                "type": "string"
+              },
+              "address": {
+                "type": "string"
+              },
+              "installation": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": ["installation", "name", "address", "action"],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "enum": ["resume"],
+                "type": "string"
+              }
+            },
+            "required": ["action"],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "accessToken": {
+                "type": "string"
+              },
+              "action": {
+                "enum": ["request"],
+                "type": "string"
+              },
+              "trustedInstallation": {
+                "type": ["string", "null"]
+              }
+            },
+            "required": ["accessToken", "action"],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "accessToken": {
+                "type": "string"
+              },
+              "action": {
+                "enum": ["approve"],
+                "type": "string"
+              }
+            },
+            "required": ["accessToken", "action"],
+            "type": "object"
+          }
+        ]
+      },
       "CancelRequest": {
         "additionalProperties": false,
         "properties": {
@@ -103,6 +178,10 @@
           },
           {
             "properties": {
+              "accepting_public_key": {
+                "description": "Set only on the authority Node after verifying its approved Device.",
+                "type": ["string", "null"]
+              },
               "idp": {
                 "type": "string"
               },
@@ -129,6 +208,49 @@
           }
         ]
       },
+      "Intent": {
+        "additionalProperties": false,
+        "properties": {
+          "acceptingPublicKey": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "application": {
+            "type": "string"
+          },
+          "clientId": {
+            "type": "string"
+          },
+          "device": {
+            "type": "string"
+          },
+          "installation": {
+            "type": ["string", "null"]
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "storage": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "device",
+          "storage",
+          "clientId",
+          "application",
+          "acceptingPublicKey",
+          "name",
+          "address"
+        ],
+        "type": "object"
+      },
       "LoginClient": {
         "properties": {
           "client_id": {
@@ -142,6 +264,31 @@
           }
         },
         "required": ["client_id", "scopes"],
+        "type": "object"
+      },
+      "View": {
+        "properties": {
+          "deviceId": {
+            "type": ["string", "null"]
+          },
+          "intent": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Intent"
+              }
+            ]
+          },
+          "publicKey": {
+            "type": ["string", "null"]
+          },
+          "stage": {
+            "type": "string"
+          }
+        },
+        "required": ["stage"],
         "type": "object"
       }
     },
@@ -168,6 +315,70 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/setup/join": {
+      "get": {
+        "operationId": "join_setup_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/View"
+                }
+              }
+            },
+            "description": "Public Join status. Pending intent requires protected Resume."
+          }
+        },
+        "tags": []
+      },
+      "post": {
+        "operationId": "join_setup_action",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Action"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/View"
+                }
+              }
+            },
+            "description": "Current retained Join stage"
+          },
+          "400": {
+            "description": "Invalid Join settings"
+          },
+          "401": {
+            "description": "Protected Node code missing or invalid"
+          },
+          "403": {
+            "description": "Origin or Device authorization denied"
+          },
+          "409": {
+            "description": "Join evidence or retained state disagrees"
+          },
+          "502": {
+            "description": "Remote Installation could not complete the operation"
+          }
+        },
+        "security": [
+          {
+            "node_setup_code": []
+          }
+        ],
+        "tags": []
+      }
+    },
     "/setup/node": {
       "get": {
         "operationId": "node_setup_status",
