@@ -27,7 +27,18 @@ cargo build --locked -p unified-server --bin unified-server
 node tests/system/unified-join.mjs target/debug/unified-server
 ```
 
-This does not test the browser UI or native replica placement.
+This does not test the browser UI or native Replica placement.
+
+### Production native SQL transfer
+
+Run on Linux with the same prerequisites:
+
+```sh
+cargo build --locked -p unified-server --bin unified-server --example check-native-transfer
+node tests/system/unified-join.mjs target/debug/unified-server --transfer
+```
+
+This check restarts B with retained approval before placement. It writes SQL through A’s public Storage API, selects the Resource for A and B, and selects a control Resource only for A. It stops both Nodes and reads the exact row from B through the SQL database API. It also checks that B has no control Replica. The Ubuntu CI run uses the same command. This does not test opening a Password Manager vault, offline convergence, or placement changes.
 
 ## Ignored independent-process scenarios
 

@@ -316,16 +316,24 @@ jobs:
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm frontend:prepare
 
+      - name: Check production native SQL transfer
+        run: |
+          cargo build --locked -p unified-server --bin unified-server --example check-native-transfer
+          node tests/system/unified-join.mjs target/debug/unified-server --transfer
+
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Start local Portless HTTPS proxy
         run: |
-          echo '127.0.0.1 unified.localhost management.localhost password-manager.localhost' | sudo tee -a /etc/hosts
+          echo '127.0.0.1 unified.localhost unified-joined.localhost management.localhost password-manager.localhost' | sudo tee -a /etc/hosts
           pnpm exec portless proxy start --port 1355
 
       - name: Run browser vault sync acceptance
         run: pnpm --filter @ofsdk/password-manager test:sync
+
+      - name: Open a selected native vault in Chromium
+        run: pnpm --filter @ofsdk/password-manager test:native-vault
 
   openapi:
     name: OpenAPI contracts and SDKs

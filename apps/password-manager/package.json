@@ -21,6 +21,7 @@
     "test:offline": "vite build && playwright test --config playwright.offline.config.ts",
     "test:extension": "BUILD_TARGET=chrome-extension vite build && playwright test --config playwright.extension.config.ts",
     "test:sync": "cargo build --locked -p unified-server && playwright test --config playwright.sync.config.ts",
+    "test:native-vault": "cargo build --locked -p unified-server && OF_NATIVE_VAULT=1 playwright test --config playwright.sync.config.ts",
     "test:extension-sync": "cargo build --locked -p unified-server && pnpm build:chrome-extension && OF_EXTENSION_SYNC=1 playwright test --config playwright.sync.config.ts",
     "test:share": "cargo build --locked -p unified-server && playwright test --config playwright.share.config.ts"
   },

@@ -260,7 +260,11 @@ async fn approved_device_key_reads_only_its_exact_storage_replication_policy() {
         None,
     )
     .await;
-    for device_id in [accepting_id, &joined_id] {
+    for (device_id, resource_id) in [
+        (accepting_id, shared_id.as_str()),
+        (joined_id.as_str(), shared_id.as_str()),
+        (accepting_id, unselected_id.as_str()),
+    ] {
         let response = client
             .put(format!("{storage}/selections"))
             .bearer_auth(&management_token)
@@ -269,7 +273,7 @@ async fn approved_device_key_reads_only_its_exact_storage_replication_policy() {
                 "userId":user_id,
                 "applicationId":application_id,
                 "resourceKind":"sql",
-                "resourceId":shared_id,
+                "resourceId":resource_id,
             }))
             .send()
             .await

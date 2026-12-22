@@ -1,3 +1,5 @@
+import { discoverNodeServices } from "@ofsdk/sdk";
+
 /**
  * Verifies a Node before the app trusts it for sign-in: both health checkpoints
  * must answer with a success status. This catches an unfinished or down Node
@@ -10,10 +12,12 @@ const checks = ["/idp/health", "/storage/health"] as const;
 const timeoutMs = 5000;
 
 export async function checkNodeHealth(origin: string): Promise<void> {
+  const { idp, storage } = await discoverNodeServices(origin);
+  const bases = [idp, storage];
   const results = await Promise.all(
-    checks.map(async (path) => {
+    checks.map(async (path, index) => {
       try {
-        const response = await fetch(`${origin}${path}`, {
+        const response = await fetch(`${bases[index]}/health`, {
           cache: "no-store",
           credentials: "omit",
           redirect: "error",

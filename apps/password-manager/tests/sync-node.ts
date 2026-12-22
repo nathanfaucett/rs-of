@@ -3,7 +3,14 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test as base, expect } from "@playwright/test";
-import { managementOrigin, nodeOrigin, nodePort, repositoryRoot } from "./sync-test-config.js";
+import {
+  joinedNodeOrigin,
+  joinedNodePort,
+  managementOrigin,
+  nodeOrigin,
+  nodePort,
+  repositoryRoot,
+} from "./sync-test-config.js";
 
 interface SyncNode {
   dataRoot: string;
@@ -11,13 +18,16 @@ interface SyncNode {
   stop(): Promise<void>;
 }
 
-export const test = base.extend<{ syncNode: SyncNode }>({
-  syncNode: async ({ request }, use) => {
+function nodeFixture(
+  origin: string,
+  port: number
+): Parameters<typeof base.extend<{ syncNode: SyncNode }>>[0]["syncNode"] {
+  return async ({ request }, use) => {
     const temp = resolve(repositoryRoot, ".tmp");
     await mkdir(temp, { recursive: true });
     const dataRoot = await mkdtemp(resolve(temp, "vault-sync-node-"));
     const portless = resolve(repositoryRoot, "node_modules/.bin/portless");
-    const hostname = new URL(nodeOrigin).hostname;
+    const hostname = new URL(origin).hostname;
     const { CARGO_TARGET_DIR, PORTLESS_PORT } = process.env;
     const target = CARGO_TARGET_DIR ? resolve(CARGO_TARGET_DIR) : resolve(repositoryRoot, "target");
     const env = { ...process.env, PORTLESS_PORT: PORTLESS_PORT ?? "1355" };
@@ -30,16 +40,8 @@ export const test = base.extend<{ syncNode: SyncNode }>({
         if (child) throw new Error("Stop the Unified Node before starting it again");
         child = spawn(
           resolve(target, "debug/unified-server"),
-          [
-            "serve",
-            "--data-dir",
-            dataRoot,
-            "--origin",
-            managementOrigin,
-            "--port",
-            String(nodePort),
-          ],
-          { cwd: repositoryRoot, env: { ...env, PORTLESS_URL: nodeOrigin }, stdio: "inherit" }
+          ["serve", "--data-dir", dataRoot, "--origin", managementOrigin, "--port", String(port)],
+          { cwd: repositoryRoot, env: { ...env, PORTLESS_URL: origin }, stdio: "inherit" }
         );
         const running = child;
         await once(running, "spawn");
@@ -52,7 +54,7 @@ export const test = base.extend<{ syncNode: SyncNode }>({
                 );
               }
               const response = await request
-                .get(`${nodeOrigin}/setup/node`, { timeout: 2_000 })
+                .get(`${origin}/setup/node`, { timeout: 2_000 })
                 .catch(() => null);
               if (!response) return undefined;
               try {
@@ -89,7 +91,7 @@ export const test = base.extend<{ syncNode: SyncNode }>({
 
     let registered = false;
     try {
-      alias(hostname, String(nodePort));
+      alias(hostname, String(port));
       registered = true;
       await node.start("awaiting_choice");
       await use(node);
@@ -104,5 +106,10 @@ export const test = base.extend<{ syncNode: SyncNode }>({
         }
       }
     }
-  },
+  };
+}
+
+export const test = base.extend<{ syncNode: SyncNode; joinedNode: SyncNode }>({
+  syncNode: nodeFixture(nodeOrigin, nodePort),
+  joinedNode: nodeFixture(joinedNodeOrigin, joinedNodePort),
 });

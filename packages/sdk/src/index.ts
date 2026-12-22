@@ -545,6 +545,7 @@ export { checkSignalingUrl, parseSignalingUrl } from "@ofsdk/signaling-client";
 export {
   type BrowserApplicationSdkOptions,
   createBrowserApplicationSdk,
+  discoverNodeServices,
   NodeSetupRequiredError,
 } from "./browser.js";
 export {

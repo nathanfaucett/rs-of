@@ -297,17 +297,29 @@ async fn authorize_session(
     })
 }
 
+pub type SelectedSqlOwner = Arc<dyn Fn(&ResourceOwner, Uuid) -> bool + Send + Sync>;
+
 pub struct SyncState {
     pub router_state: RouterState,
     pub databases: Arc<DatabaseRuntime>,
+    selected_owner: Option<SelectedSqlOwner>,
 }
 
 pub fn sync_router(state: RouterState, databases: Arc<DatabaseRuntime>) -> Router {
+    sql_sync_router(state, databases, None)
+}
+
+pub fn sql_sync_router(
+    state: RouterState,
+    databases: Arc<DatabaseRuntime>,
+    selected_owner: Option<SelectedSqlOwner>,
+) -> Router {
     Router::new()
         .route("/storage/sync/ws", get(sync_ws_handler))
         .with_state(Arc::new(SyncState {
             router_state: state,
             databases,
+            selected_owner,
         }))
 }
 
@@ -323,6 +335,7 @@ struct SessionAuthorization<'a> {
     token: &'a str,
     identity: &'a StoreIdentity,
     expected: &'a SyncAuth,
+    selected_owner: Option<&'a SelectedSqlOwner>,
 }
 
 impl SessionAuthorization<'_> {
@@ -350,6 +363,7 @@ impl SessionAuthorization<'_> {
     }
 
     fn require_current(&self, result: Result<SyncAuth, SyncAuthError>) -> io::Result<()> {
+        self.require_selected_owner()?;
         match result {
             Ok(current)
                 if &current == self.expected && current.expires_at > unix_time_seconds() =>
@@ -361,6 +375,18 @@ impl SessionAuthorization<'_> {
                 "sync authorization unavailable or revoked",
             )),
         }
+    }
+    fn require_selected_owner(&self) -> io::Result<()> {
+        if let Some(selected) = self.selected_owner
+            && (self.expected.owner.user_sub != self.expected.subject
+                || !selected(&self.expected.owner, self.expected.store_id))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "SQL Replica is not selected for this owner",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -574,7 +600,11 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
         token: &token,
         identity: &request.store_identity,
         expected: &auth,
+        selected_owner: state.selected_owner.as_ref(),
     };
+    authorization
+        .require_selected_owner()
+        .map_err(|_| AbortReason::Unauthorized)?;
     let database = match intent {
         Intent::Check(_) | Intent::Resolve(_) => state
             .databases

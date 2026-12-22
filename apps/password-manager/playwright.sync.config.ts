@@ -10,12 +10,17 @@ import {
   syncAppEnvDir,
 } from "./tests/sync-test-config.js";
 
-const extension = process.env.OF_EXTENSION_SYNC === "1";
+const { OF_EXTENSION_SYNC, OF_NATIVE_VAULT } = process.env;
+const extension = OF_EXTENSION_SYNC === "1";
 const portlessEnv = { PORTLESS_PORT: process.env.PORTLESS_PORT ?? "1355" };
 
 export default defineConfig({
   testDir: "tests",
-  testMatch: extension ? "extension-sync.spec.ts" : "sync.spec.ts",
+  testMatch: extension
+    ? "extension-sync.spec.ts"
+    : OF_NATIVE_VAULT === "1"
+      ? "native-vault.spec.ts"
+      : "sync.spec.ts",
   outputDir: "../../.tmp/password-manager-real-sync-results",
 
   fullyParallel: false,
