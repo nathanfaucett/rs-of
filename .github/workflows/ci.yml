@@ -53,7 +53,7 @@ jobs:
           mkdir -p "$HOME/.cache/of-ci"/{registry,git,store} "$RUNNER_TEMP/of-home"
           docker run -d --name of-ci --user "$(id -u):$(id -g)" \
             -e HOME=/of-home -e CARGO_HOME=/of-home/cargo -e CI=true \
-            -e npm_config_store_dir=/of-home/store -e PORTLESS_STATE_DIR=/of-home/.portless \
+            -e npm_config_store_dir=/of-home/store \
             -v "$RUNNER_TEMP/of-home:/of-home" -v "$RUNNER_TEMP:$RUNNER_TEMP:ro" \
             -v "$HOME/.cache/of-ci/registry:/of-home/cargo/registry" \
             -v "$HOME/.cache/of-ci/git:/of-home/cargo/git" \
@@ -260,12 +260,6 @@ jobs:
       - name: Run offline extension acceptance
         run: pnpm --filter @ofsdk/password-manager run test:extension
 
-      - name: Start local Portless HTTPS proxy
-        shell: bash
-        run: |
-          docker exec -u 0 of-ci pnpm exec portless proxy start --port 1355
-          docker exec -u 0 of-ci chown -R "$(id -u):$(id -g)" /of-home/.portless
-
       - name: Run real-backend extension sync acceptance
         run: pnpm --filter @ofsdk/password-manager run test:extension-sync
 
@@ -276,7 +270,6 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
-      PORTLESS_PORT: "1355"
     steps:
       - *checkout
 
@@ -307,11 +300,6 @@ jobs:
 
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
-
-      - name: Start local Portless HTTPS proxy
-        run: |
-          echo '127.0.0.1 unified.localhost unified-joined.localhost management.localhost joined.management.localhost password-manager.localhost' | sudo tee -a /etc/hosts
-          pnpm exec portless proxy start --port 1355
 
       - name: Run browser vault sync acceptance
         run: pnpm --filter @ofsdk/password-manager test:sync

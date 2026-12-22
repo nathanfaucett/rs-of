@@ -17,8 +17,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/ci-image.yml
 
-  publish:
-    name: Build and publish apps
+  build:
+    name: Build Pages site
     needs: ci-image
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -26,13 +26,9 @@ jobs:
     permissions:
       contents: read
       pages: write
-      id-token: write
     defaults:
       run:
         shell: docker exec -i -e VITE_BASE_PATH of-ci bash --noprofile --norc -eo pipefail {0}
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -114,6 +110,18 @@ jobs:
         with:
           path: .pages
 
+  publish:
+    name: Deploy Pages site
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
