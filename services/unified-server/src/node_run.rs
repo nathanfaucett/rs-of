@@ -33,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 const DATABASE: &str = "unified.redb";
+const JOINED_AUTHORIZATION: &str = "joined-local-authorization.json";
 
 pub async fn serve(
     root: PathBuf,
@@ -161,6 +162,7 @@ async fn run_joined(
         device_id: approved.device_id,
         accepting_endpoint: approved.accepting_endpoint,
         key: approved.key,
+        authorization_path: root.join(JOINED_AUTHORIZATION),
     }
     .run(&database, replica_root, shutdown, |router| {
         publish(issuer, router);
@@ -180,9 +182,16 @@ fn validate_root(root: &Path) -> io::Result<()> {
     }
     for entry in read_dir(root)? {
         let name = entry?.file_name();
-        if ![ADMISSION, DATABASE, "replicas", "device.yaml"]
-            .iter()
-            .any(|allowed| name == *allowed)
+        if ![
+            ADMISSION,
+            DATABASE,
+            "replicas",
+            "device.yaml",
+            JOINED_AUTHORIZATION,
+            "joined-local-authorization.tmp",
+        ]
+        .iter()
+        .any(|allowed| name == *allowed)
         {
             return Err(io::Error::other(
                 "unsupported retained state; preserve it and choose a fresh setup data root",

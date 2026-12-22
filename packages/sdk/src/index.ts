@@ -229,7 +229,7 @@ export class ApplicationSdk {
           else if (this.#terminal(error)) this.#end("ended");
         }
       }
-      throw new Error("Unable to establish authenticated identity");
+      throw new Error("Unable to establish authenticated identity", { cause: error });
     }
   }
   async restore(): Promise<void> {

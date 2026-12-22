@@ -47,6 +47,7 @@ pub struct JoinedReplication {
     pub device_id: Id,
     pub accepting_endpoint: EndpointId,
     pub key: SecretKey,
+    pub authorization_path: std::path::PathBuf,
 }
 
 impl JoinedReplication {
@@ -116,7 +117,11 @@ impl JoinedReplication {
         let fence = runtime.set_remote_policy_changes(receiver);
         runtime.start_sync(shutdown.clone())?;
         #[cfg(feature = "sync")]
-        publish_application(application::router(&self, databases, Arc::clone(&policy)));
+        let application = {
+            let (router, retained) = application::router(&self, databases);
+            publish_application(router);
+            retained
+        };
         #[cfg(not(feature = "sync"))]
         publish_application(axum::Router::new());
         loop {
@@ -126,10 +131,16 @@ impl JoinedReplication {
             };
             let next = match result {
                 Ok((addr, next)) => {
+                    #[cfg(feature = "sync")]
+                    application.update_policy(next.get(&local), next.get(&accepting));
                     addresses.set_endpoint_info(addr);
                     Some(next)
                 }
                 Err(error) => {
+                    #[cfg(feature = "sync")]
+                    if !authority_unreachable(&error) {
+                        application.update_policy(None, None);
+                    }
                     log::debug!("Joined Storage policy unavailable: {error}");
                     None
                 }
@@ -265,4 +276,19 @@ async fn json<T: DeserializeOwned>(request: RequestBuilder) -> io::Result<T> {
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).map_err(io::Error::other)
+}
+
+#[cfg(feature = "sync")]
+fn authority_unreachable(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<reqwest::Error>())
+        .is_some_and(|cause| {
+            cause.is_connect()
+                || cause.is_timeout()
+                || matches!(
+                    cause.status(),
+                    Some(reqwest::StatusCode::BAD_GATEWAY | reqwest::StatusCode::GATEWAY_TIMEOUT)
+                )
+        })
 }
