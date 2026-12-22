@@ -52,7 +52,7 @@ jobs:
           rm "$RUNNER_TEMP/of-ci.tar.gz"
           mkdir -p "$HOME/.cache/of-ci/store" "$RUNNER_TEMP/of-pages-home"
           docker run -d --name of-ci --user "$(id -u):$(id -g)" \
-            -e HOME=/of-home -e CARGO_HOME=/of-home/cargo -e CI=true \
+            -e HOME=/of-home -e CARGO_HOME=/of-home/cargo -e CI=true -e GITHUB_REPOSITORY \
             -e npm_config_store_dir=/of-home/store \
             -v "$RUNNER_TEMP/of-pages-home:/of-home" -v "$RUNNER_TEMP:$RUNNER_TEMP:ro" \
             -v "$HOME/.cache/of-ci/store:/of-home/store" \
