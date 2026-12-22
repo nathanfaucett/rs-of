@@ -103,6 +103,8 @@ mod independent_create;
 #[cfg(all(unix, feature = "independent"))]
 mod independent_reset;
 #[cfg(feature = "network")]
+pub mod joined_replication;
+#[cfg(feature = "network")]
 mod local_replication_authorizer;
 #[cfg(feature = "network")]
 mod provisioning;

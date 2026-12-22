@@ -316,6 +316,11 @@ jobs:
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm frontend:prepare
 
+      - name: Check production native SQL transfer
+        run: |
+          cargo build --locked -p unified-server --bin unified-server --example check-native-transfer
+          node tests/system/unified-join.mjs target/debug/unified-server --transfer
+
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
 

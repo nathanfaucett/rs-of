@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer } from "node:https";
 import { createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { setDefaultCACertificates } from "node:tls";
 
 const binary = resolve(process.argv[2] ?? "target/debug/unified-server");
+const transfer = process.argv.includes("--transfer");
 const root = await mkdtemp(join(tmpdir(), "of-unified-join-"));
 const cleanup = [];
 const host = "127.0.0.1";
@@ -72,6 +74,7 @@ async function node(name, tls, cert) {
   start();
   return {
     base,
+    data,
     origin,
     start,
     stop,
@@ -104,6 +107,94 @@ async function status(node, state) {
     await setTimeout(50);
   }
   assert.fail(`Node did not reach ${state}`);
+}
+
+async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
+  async function exchange(resource, actions) {
+    const form = new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+      client_id: ready.login_client.client_id,
+      resource,
+      subject_token: accessToken,
+      subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
+    });
+    if (actions) form.set("authorization_details", JSON.stringify([{ type: "storage", actions }]));
+    const response = await fetch(`${ready.idp}/oauth2/token`, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(15_000),
+      redirect: "error",
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).access_token;
+  }
+  const owner = await exchange("storage:databases", ["read", "write"]);
+  const management = await exchange("idp-management");
+  async function storage(path, token, method, body, expected = 200) {
+    const response = await fetch(`${ready.storage}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(15_000),
+      redirect: "error",
+    });
+    const text = await response.text();
+    assert.equal(response.status, expected, `${method} ${path}: ${text}`);
+    return text ? JSON.parse(text) : undefined;
+  }
+  const selected = await storage("/databases", owner, "POST", { name: "Selected native SQL" }, 201);
+  const control = await storage("/databases", owner, "POST", { name: "A-only native SQL" }, 201);
+  const { applicationId } = await storage(`/databases/${selected.id}`, owner, "GET");
+  const marker = `native-transfer-${randomUUID()}`;
+  for (const { id } of [selected, control]) {
+    await storage(`/databases/${id}/sql`, owner, "POST", {
+      statements: [
+        { sql: "CREATE TABLE acceptance (value TEXT PRIMARY KEY)" },
+        { sql: `INSERT INTO acceptance VALUES ('${marker}')` },
+      ],
+    });
+  }
+  for (const [deviceId, resourceId] of [
+    [aId, control.id],
+    [aId, selected.id],
+    [bId, selected.id],
+  ]) {
+    await storage(
+      "/selections",
+      management,
+      "PUT",
+      {
+        deviceId,
+        userId,
+        applicationId,
+        resourceKind: "sql",
+        resourceId,
+      },
+      204
+    );
+  }
+  const replica = (id) =>
+    join(b.data, "replicas", "databases", userId, applicationId, `${id}.redb`);
+  const deadline = Date.now() + 65_000;
+  while (Date.now() < deadline) {
+    const bytes = await readFile(replica(selected.id)).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (bytes?.includes(Buffer.from(marker))) {
+      await a.stop();
+      await b.stop();
+      await assert.rejects(readFile(replica(control.id)), { code: "ENOENT" });
+      execFileSync(
+        join(dirname(binary), "examples/check-native-transfer"),
+        [replica(selected.id), marker],
+        { stdio: "inherit", timeout: 15_000 }
+      );
+      console.log("Production native SQL transfer passed; A-only Resource absent on B");
+      return;
+    }
+    await setTimeout(250);
+  }
+  assert.fail("B did not receive the selected SQL value through native replication");
 }
 
 try {
@@ -185,7 +276,8 @@ try {
     signal: AbortSignal.timeout(15_000),
   });
   assert.equal(userInfo.status, 200);
-  assert.ok((await userInfo.json()).sub);
+  const { sub: userId } = await userInfo.json();
+  assert.ok(userId);
   await action({ action: "request", accessToken }, 409);
   const pending = await action({ action: "request", accessToken, trustedInstallation: a.base });
   assert.equal(pending.stage, "pending");
@@ -219,25 +311,36 @@ try {
     signal: AbortSignal.timeout(15_000),
   });
   assert.equal(devices.status, 200);
-  const record = (await devices.json()).find((item) => item.id === approved.deviceId);
+  const inventory = await devices.json();
+  const record = inventory.find((item) => item.id === approved.deviceId);
   assert.equal(record?.state, "approved");
   assert.equal(record.publicKey, approved.publicKey);
-  await b.stop();
-  await a.stop();
-  b.start();
-  const retained = await status(b, "ready");
-  assert.equal(retained.idp, ready.idp);
-  assert.equal(retained.storage, ready.storage);
-  assert.equal(retained.login_client, undefined);
-  assert.deepEqual(await call(b, "/setup/join"), approved);
-  for (const path of [
-    "/idp/.well-known/openid-configuration",
-    "/management/openapi.json",
-    "/storage/openapi.json",
-  ]) {
-    await call(b, path, undefined, undefined, 404);
+  if (transfer) {
+    const accepting = inventory.find((item) => item.publicKey === ready.accepting_public_key);
+    assert.ok(accepting, "approved source Device");
+    await b.stop();
+    b.start();
+    assert.equal((await status(b, "ready")).idp, ready.idp);
+    await call(b, "/storage/openapi.json", undefined, undefined, 404);
+    await checkNativeTransfer(a, b, ready, accessToken, userId, accepting.id, approved.deviceId);
+  } else {
+    await b.stop();
+    await a.stop();
+    b.start();
+    const retained = await status(b, "ready");
+    assert.equal(retained.idp, ready.idp);
+    assert.equal(retained.storage, ready.storage);
+    assert.equal(retained.login_client, undefined);
+    assert.deepEqual(await call(b, "/setup/join"), approved);
+    for (const path of [
+      "/idp/.well-known/openid-configuration",
+      "/management/openapi.json",
+      "/storage/openapi.json",
+    ]) {
+      await call(b, path, undefined, undefined, 404);
+    }
+    console.log("Production Unified Create → Join → Approve → restart passed");
   }
-  console.log("Production Unified Create → Join → Approve → restart passed");
 } finally {
   for (const stop of cleanup.reverse()) await stop();
   await rm(root, { recursive: true, force: true });

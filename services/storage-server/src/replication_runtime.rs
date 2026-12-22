@@ -190,6 +190,29 @@ impl StorageReplicationRuntime {
         }));
     }
 
+    pub fn set_remote_policy_changes(
+        &mut self,
+        mut policy: watch::Receiver<()>,
+    ) -> crate::replication_admission::ReplicationAdmission {
+        let changes = self.changes.clone();
+        let admission = self.host.database.admission.clone();
+        let lifetime = self.lifetime.clone();
+        let fence = admission.clone();
+        self.policy_task = Some(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = lifetime.cancelled() => break,
+                    result = policy.changed() => if result.is_err() { break; },
+                }
+                admission.fence();
+                changes.send_modify(|_| {});
+            }
+            admission.fence();
+            changes.send_replace(false);
+        }));
+        fence
+    }
+
     pub fn start_sync(&mut self, cancellation_token: CancellationToken) -> io::Result<()> {
         if self.sync_task.is_some() {
             return Ok(());

@@ -81,6 +81,17 @@ pub struct JoinHost {
     state: Arc<Host>,
 }
 
+/// Verified, retained Device identity for in-process native Storage startup.
+#[derive(Debug)]
+pub struct ApprovedJoin {
+    pub issuer: String,
+    pub storage: String,
+    pub device: String,
+    pub device_id: Id,
+    pub accepting_endpoint: EndpointId,
+    pub key: SecretKey,
+}
+
 impl fmt::Debug for JoinHost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JoinHost").finish_non_exhaustive()
@@ -268,6 +279,17 @@ impl JoinHost {
     /// # Errors
     /// Fails when retained approval evidence cannot be read or does not match.
     pub async fn approved_bases(&self) -> io::Result<Option<(String, String)>> {
+        Ok(self
+            .approved_join()
+            .await?
+            .map(|join| (join.issuer, join.storage)))
+    }
+
+    /// Returns the private runtime inputs after verified approval and retirement.
+    ///
+    /// # Errors
+    /// Fails when retained approval evidence cannot be read or does not match.
+    pub async fn approved_join(&self) -> io::Result<Option<ApprovedJoin>> {
         let _guard = self.state.operation.lock().await;
         let Some(mut journal) = self
             .state
@@ -292,7 +314,21 @@ impl JoinHost {
             .store
             .retire_host()
             .map_err(|_error| io::Error::other("cannot retire Node admission"))?;
-        Ok(Some((journal.intent.issuer, journal.intent.storage)))
+        let Phase::Approved(id) = journal.phase else {
+            return Err(io::Error::other("retained Join has no approved Device"));
+        };
+        Ok(Some(ApprovedJoin {
+            issuer: journal.intent.issuer,
+            storage: journal.intent.storage,
+            device: journal.intent.device,
+            device_id: id.parse().map_err(io::Error::other)?,
+            accepting_endpoint: journal
+                .intent
+                .accepting_public_key
+                .parse()
+                .map_err(io::Error::other)?,
+            key: SecretKey::from_bytes(&journal.key),
+        }))
     }
 }
 
