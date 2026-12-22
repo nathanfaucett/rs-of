@@ -16,7 +16,6 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use server_common::{SetupAdmission, SetupAdmissionError};
-use setup::join::JoinHost;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use utoipa::{
@@ -47,7 +46,6 @@ pub struct NodeSetup {
     admission: Arc<SetupAdmission>,
     choice: watch::Sender<Option<Choice>>,
     status: watch::Sender<Descriptor>,
-    join: watch::Sender<Option<Arc<JoinHost>>>,
     binding: String,
     shutdown: CancellationToken,
 }
@@ -124,7 +122,6 @@ impl NodeSetup {
             admission,
             choice: watch::Sender::new(choice),
             status: watch::Sender::new(initial),
-            join: watch::Sender::new(None),
             binding,
             shutdown,
         })
@@ -154,11 +151,6 @@ impl NodeSetup {
         });
     }
 
-    pub fn joined(&self, join: Arc<JoinHost>) {
-        self.join.send_replace(Some(join));
-        self.publish(Descriptor::Joining);
-    }
-
     pub fn router(&self, create: Router) -> Router {
         let reads = Router::new()
             .route("/setup/node", get(describe))
@@ -175,27 +167,6 @@ impl NodeSetup {
             .layer(node_cors());
         reads.merge(events).merge(writes)
     }
-
-    async fn snapshot(&self, descriptor: Descriptor) -> Descriptor {
-        let join = self.join.borrow().clone();
-        if descriptor == Descriptor::Joining
-            && let Some(join) = join
-        {
-            match join.approved_bases().await {
-                Ok(Some((idp, storage))) => {
-                    return Descriptor::Ready {
-                        idp,
-                        storage,
-                        login_client: None,
-                        accepting_public_key: None,
-                    };
-                }
-                Ok(None) => (),
-                Err(_) => return Descriptor::Blocked { create: false },
-            }
-        }
-        descriptor
-    }
 }
 
 #[utoipa::path(get, path = "/setup/node", operation_id = "node_setup_status", responses(
@@ -204,15 +175,11 @@ impl NodeSetup {
 ))]
 async fn describe(State(node): State<NodeSetup>) -> Response {
     let descriptor = node.status.borrow().clone();
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(node.snapshot(descriptor).await),
-    )
-        .into_response()
+    ([(header::CACHE_CONTROL, "no-store")], Json(descriptor)).into_response()
 }
 
 #[utoipa::path(get, path = "/setup/node/events", operation_id = "node_setup_events", responses(
-    (status = 200, content_type = "text/event-stream", body = Descriptor, description = "Server-sent message events. Each data field is a JSON setup descriptor. Sends the current snapshot, then pushes startup and Create changes. Join approval is read through the status endpoint."),
+    (status = 200, content_type = "text/event-stream", body = Descriptor, description = "Server-sent message events. Each data field is a JSON setup descriptor. Sends the current snapshot, then pushes setup changes for Create and Join."),
     (status = 503, description = "The Node setup runtime is unavailable")
 ))]
 async fn events(State(node): State<NodeSetup>) -> Response {
@@ -220,11 +187,7 @@ async fn events(State(node): State<NodeSetup>) -> Response {
     let stream = async_stream::stream! {
         loop {
             let descriptor = status.borrow_and_update().clone();
-            let snapshot = tokio::select! {
-                () = node.shutdown.cancelled() => break,
-                snapshot = node.snapshot(descriptor) => snapshot,
-            };
-            yield Ok::<_, Infallible>(Event::default().json_data(snapshot).expect("serializable setup descriptor"));
+            yield Ok::<_, Infallible>(Event::default().json_data(descriptor).expect("serializable setup descriptor"));
             tokio::select! {
                 () = node.shutdown.cancelled() => break,
                 result = status.changed() => if result.is_err() { break; },

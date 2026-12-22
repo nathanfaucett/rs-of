@@ -36,7 +36,7 @@ function serviceBase(value: unknown): string {
   return url.href.replace(/\/+$/, "");
 }
 
-async function discover(nodeOrigin: string) {
+export async function discoverNodeServices(nodeOrigin: string) {
   try {
     const node = serviceBase(nodeOrigin);
     if (node !== new URL(node).origin) throw new Error("Expected a Node origin");
@@ -100,7 +100,7 @@ export async function createBrowserApplicationSdk({
   }
   const selected =
     idpBaseUrl === undefined || storageBaseUrl === undefined
-      ? await discover(nodeOrigin)
+      ? await discoverNodeServices(nodeOrigin)
       : undefined;
   const fixed = clientId === undefined ? {} : { clientId };
   return new ApplicationSdk({

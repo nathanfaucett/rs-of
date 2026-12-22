@@ -677,6 +677,7 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
         token: "user-token",
         identity: &fixture.identity,
         expected: &auth,
+        selected_owner: None,
     };
     let gate = Gate::default();
     let (left, right_receive) = tokio::sync::mpsc::channel(16);
@@ -1800,6 +1801,7 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
         token: "user-token",
         identity: &fixture.identity,
         expected: &expected,
+        selected_owner: None,
     };
     let baseline = fixture
         .authorization_details

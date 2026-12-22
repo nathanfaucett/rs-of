@@ -63,6 +63,7 @@ async fn ws_requires_database_capability_and_rechecks_revocation() {
         token: "resource-token",
         identity: &identity,
         expected: &expected,
+        selected_owner: None,
     };
     for (pointer, value) in [
         ("/claims/aud", json!("https://idp.example/userinfo")),

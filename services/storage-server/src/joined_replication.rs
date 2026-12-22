@@ -34,9 +34,14 @@ use crate::{
     replication_runtime::StorageReplicationRuntime,
 };
 
+#[cfg(feature = "sync")]
+#[path = "joined_application.rs"]
+mod application;
+
 /// The retained binding of an approved joined Device to its accepting Node.
 pub struct JoinedReplication {
     pub client: Client,
+    pub issuer: String,
     pub storage: String,
     pub device: String,
     pub device_id: Id,
@@ -51,6 +56,7 @@ impl JoinedReplication {
         database: &EmbeddedDatabase,
         replica_root: &Path,
         shutdown: CancellationToken,
+        publish_application: impl FnOnce(axum::Router) + Send,
     ) -> io::Result<()> {
         let local = self.key.public();
         let accepting = self.accepting_endpoint;
@@ -102,13 +108,17 @@ impl JoinedReplication {
             server.clone(),
             authorizer,
             None,
-            databases,
+            Arc::clone(&databases),
             filesystems,
             shutdown.clone(),
         );
         let (changes, receiver) = watch::channel(());
         let fence = runtime.set_remote_policy_changes(receiver);
         runtime.start_sync(shutdown.clone())?;
+        #[cfg(feature = "sync")]
+        publish_application(application::router(&self, databases, Arc::clone(&policy)));
+        #[cfg(not(feature = "sync"))]
+        publish_application(axum::Router::new());
         loop {
             let result = tokio::select! {
                 () = shutdown.cancelled() => break,

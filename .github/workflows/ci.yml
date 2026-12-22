@@ -326,11 +326,14 @@ jobs:
 
       - name: Start local Portless HTTPS proxy
         run: |
-          echo '127.0.0.1 unified.localhost management.localhost password-manager.localhost' | sudo tee -a /etc/hosts
+          echo '127.0.0.1 unified.localhost unified-joined.localhost management.localhost password-manager.localhost' | sudo tee -a /etc/hosts
           pnpm exec portless proxy start --port 1355
 
       - name: Run browser vault sync acceptance
         run: pnpm --filter @ofsdk/password-manager test:sync
+
+      - name: Open a selected native vault in Chromium
+        run: pnpm --filter @ofsdk/password-manager test:native-vault
 
   openapi:
     name: OpenAPI contracts and SDKs

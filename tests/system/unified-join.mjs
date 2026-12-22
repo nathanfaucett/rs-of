@@ -320,7 +320,16 @@ try {
     assert.ok(accepting, "approved source Device");
     await b.stop();
     b.start();
-    assert.equal((await status(b, "ready")).idp, ready.idp);
+    const local = await status(b, "ready");
+    assert.equal(local.idp, ready.idp);
+    assert.equal(local.storage, `${b.base}/storage`, "joined apps must use local Storage");
+    await call(
+      b,
+      "/storage/databases/by-creation-key?creation_key=missing",
+      undefined,
+      undefined,
+      401
+    );
     await call(b, "/storage/openapi.json", undefined, undefined, 404);
     await checkNativeTransfer(a, b, ready, accessToken, userId, accepting.id, approved.deviceId);
   } else {
@@ -329,7 +338,7 @@ try {
     b.start();
     const retained = await status(b, "ready");
     assert.equal(retained.idp, ready.idp);
-    assert.equal(retained.storage, ready.storage);
+    assert.equal(retained.storage, `${b.base}/storage`);
     assert.equal(retained.login_client, undefined);
     assert.deepEqual(await call(b, "/setup/join"), approved);
     for (const path of [

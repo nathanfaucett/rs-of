@@ -15,7 +15,7 @@ use std::{
 use crate::{
     node_create::NodeCreate,
     node_runtime::NodeRuntime,
-    node_setup::{ADMISSION, Choice, NodeSetup},
+    node_setup::{ADMISSION, Choice, Descriptor, NodeSetup},
     setup_store::SetupStore,
 };
 use axum::{Router, extract::Request, http::StatusCode, response::IntoResponse};
@@ -93,9 +93,18 @@ pub async fn serve(
             }
             Choice::Join => {
                 let join = Arc::new(JoinHost::open_for_proxy_with_journal(&ui_origin, node.admission(), Arc::new(store))?);
-                published.send_replace(Some(node.router(Router::new()).merge(join.router())));
-                node.joined(Arc::clone(&join));
-                jobs.spawn(run_joined(join, root, client, database, shutdown.clone()));
+                let setup_router = node.router(Router::new()).merge(join.router());
+                published.send_replace(Some(setup_router.clone()));
+                node.publish(Descriptor::Joining);
+                jobs.spawn(run_joined(join, root, client, database, shutdown.clone(), move |issuer, local| {
+                    published.send_replace(Some(setup_router.merge(local.layer(crate::node_cors()))));
+                    node.publish(Descriptor::Ready {
+                        idp: issuer,
+                        storage: format!("{public_origin}/storage"),
+                        login_client: None,
+                        accepting_public_key: None,
+                    });
+                }));
             }
         }
         tokio::select! {
@@ -124,6 +133,7 @@ async fn run_joined(
     client: reqwest::Client,
     database: EmbeddedDatabase,
     shutdown: CancellationToken,
+    publish: impl FnOnce(String, Router) + Send,
 ) -> io::Result<()> {
     let approved = loop {
         let approval = tokio::select! {
@@ -142,15 +152,19 @@ async fn run_joined(
     };
     let storage = replica_storage(&root)?;
     let replica_root = storage.prepare(true)?;
+    let issuer = approved.issuer;
     JoinedReplication {
         client,
+        issuer: issuer.clone(),
         storage: approved.storage,
         device: approved.device,
         device_id: approved.device_id,
         accepting_endpoint: approved.accepting_endpoint,
         key: approved.key,
     }
-    .run(&database, replica_root, shutdown)
+    .run(&database, replica_root, shutdown, |router| {
+        publish(issuer, router);
+    })
     .await
 }
 

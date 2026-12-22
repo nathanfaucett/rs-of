@@ -552,7 +552,7 @@
                 }
               }
             },
-            "description": "Server-sent message events. Each data field is a JSON setup descriptor. Sends the current snapshot, then pushes startup and Create changes. Join approval is read through the status endpoint."
+            "description": "Server-sent message events. Each data field is a JSON setup descriptor. Sends the current snapshot, then pushes setup changes for Create and Join."
           },
           "503": {
             "description": "The Node setup runtime is unavailable"
