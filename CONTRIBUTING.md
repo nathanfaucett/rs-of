@@ -21,7 +21,7 @@ Generated files must come from their checked-in generators and existing package 
 
 - Rust: `rust-toolchain.toml`; minimum language compatibility is in `Cargo.toml`.
 - Node: `.nvmrc`.
-- pnpm: 12.4.1.
+- pnpm: the version in the root `package.json`.
 - WASM work: `wasm-pack` and the `wasm32-unknown-unknown` target.
 - Browser package tests: Chromium where a package Playwright or Vitest browser suite requires it.
 

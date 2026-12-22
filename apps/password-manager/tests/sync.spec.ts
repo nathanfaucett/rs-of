@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseOperationError } from "@ofsdk/storage-client";
 import type { BrowserContext, Page } from "@playwright/test";
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import {
   assertEnvelope,
   captureStorageIdentity,
@@ -22,12 +22,8 @@ import {
   verifySecureNote,
   waitForRemote,
 } from "./real-backend.js";
-import {
-  dataRoot,
-  managementOrigin,
-  nodeOrigin,
-  passwordManagerOrigin,
-} from "./sync-test-config.js";
+import { test } from "./sync-node.js";
+import { managementOrigin, nodeOrigin, passwordManagerOrigin } from "./sync-test-config.js";
 
 function assertEncryptedSnapshot(snapshot: RemoteSnapshot, markers: string[]) {
   expect(snapshot.vaults).toHaveLength(1);
@@ -92,36 +88,42 @@ async function verifyMergedVault(
   await expect(page.getByRole("listitem").filter({ hasText: noteName })).toBeVisible();
 }
 
-test("Password Manager synchronizes, restores, and merges encrypted vault history with a real Node", async ({
+test("Password Manager restores encrypted vault history after a production Node restart", async ({
   browser,
-  page,
+  page: initialPage,
+  syncNode,
 }) => {
+  let page = initialPage;
   const adminName = "owner-boundary-admin";
   const adminPassword = `node-admin-${randomUUID()}`;
   const masterPassword = `vault-master-${randomUUID()}`;
   const markers = [
     `secret-marker-${randomUUID()}`,
     `note-marker-${randomUUID()}`,
-    `signed-out-marker-${randomUUID()}`,
+    `later-edit-marker-${randomUUID()}`,
     `offline-edit-marker-${randomUUID()}`,
+    `signed-out-marker-${randomUUID()}`,
   ] as const;
   const selectionRequests: string[] = [];
   const storageIdentity = captureStorageIdentity(page, nodeOrigin, selectionRequests);
   const contexts: BrowserContext[] = [];
 
   try {
-    await setUpInstallation(page, managementOrigin, dataRoot, adminName, adminPassword);
-    const { vaultName, loginName, noteName } = await createVaultAndRecords(
+    await setUpInstallation(page, managementOrigin, syncNode.dataRoot, adminName, adminPassword);
+    await syncNode.stop();
+    const { vaultName, loginName, loginUsername, noteName } = await createVaultAndRecords(
       page,
       passwordManagerOrigin,
       masterPassword,
       [markers[0], markers[1]]
     );
-    const persistenceBeforeSync = persistenceFingerprint(await persistenceFiles(dataRoot));
+    await editLoginPassword(page, passwordManagerOrigin, loginName, markers[3]);
+    await syncNode.start("ready");
+    const persistenceBeforeSync = persistenceFingerprint(await persistenceFiles(syncNode.dataRoot));
     await signInFromPasswordManager(page, passwordManagerOrigin, adminName, adminPassword);
 
     await expect.poll(() => storageIdentity.subjectToken, { timeout: 30_000 }).toBeTruthy();
-    const client = storageClient(page.context(), nodeOrigin, storageIdentity);
+    let client = storageClient(page.context(), nodeOrigin, storageIdentity);
     let resourceId: string | undefined;
     await expect
       .poll(
@@ -152,17 +154,37 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     });
 
     expect(firstUpload.vaults.map((row) => text(row, "name"))).toEqual([vaultName]);
-    const privateMarkers = [...markers, masterPassword, loginName, noteName];
+    const privateMarkers = [...markers, masterPassword, loginName, loginUsername, noteName];
     assertEncryptedSnapshot(firstUpload, privateMarkers);
 
-    const firstPersistence = await persistenceFiles(dataRoot);
+    await page.context().close();
+    await syncNode.stop();
+    const firstPersistence = await persistenceFiles(syncNode.dataRoot);
     expect(firstPersistence.length).toBeGreaterThan(0);
     expect(persistenceFingerprint(firstPersistence)).not.toBe(persistenceBeforeSync);
     for (const file of firstPersistence) {
-      for (const marker of [markers[0], markers[1], masterPassword, loginName, noteName]) {
-        expect(file.includes(Buffer.from(marker))).toBe(false);
-      }
+      for (const marker of privateMarkers) expect(file.includes(Buffer.from(marker))).toBe(false);
     }
+
+    await syncNode.start("ready");
+    const recovered = await createSignedInProfile(
+      browser,
+      passwordManagerOrigin,
+      nodeOrigin,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    page = recovered.page;
+    client = recovered.client;
+    expect(snapshotFingerprint(await readRemote(client, resourceId))).toBe(
+      snapshotFingerprint(firstUpload)
+    );
+    await unlockExistingVault(page, passwordManagerOrigin, vaultName, masterPassword);
+    await verifyLoginPassword(page, loginName, markers[3]);
+    await verifySecureNote(page, noteName, markers[1]);
+    await page.getByRole("button", { name: "Close details", exact: true }).click();
 
     await editLoginPassword(page, passwordManagerOrigin, loginName, markers[2]);
     const onlineEdit = await waitForRemote(
@@ -181,23 +203,19 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
-    const exchangesAfterSignOut = storageIdentity.exchangeCount;
-    await page.waitForTimeout(1500);
-    expect(storageIdentity.exchangeCount).toBe(exchangesAfterSignOut);
 
     const beforeSignedOutEdit = await readRemote(client, resourceId);
     await page.goto(passwordManagerOrigin);
     await unlockExistingVault(page, passwordManagerOrigin, vaultName, masterPassword);
-    await editLoginPassword(page, passwordManagerOrigin, loginName, markers[3]);
-    await page.waitForTimeout(1500);
+    await editLoginPassword(page, passwordManagerOrigin, loginName, markers[4]);
+    await page.goto(`${passwordManagerOrigin}/settings`);
+    await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
     const afterSignedOutEdit = await readRemote(client, resourceId);
     expect(snapshotFingerprint(afterSignedOutEdit)).toBe(snapshotFingerprint(beforeSignedOutEdit));
-    expect(storageIdentity.exchangeCount).toBe(exchangesAfterSignOut);
 
     await signInFromPasswordManager(page, passwordManagerOrigin, adminName, adminPassword);
-    await expect
-      .poll(() => storageIdentity.exchangeCount, { timeout: 30_000 })
-      .toBeGreaterThan(exchangesAfterSignOut);
     const signedInAgain = await waitForRemote(
       client,
       resourceId,
@@ -225,7 +243,7 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     );
 
     await unlockExistingVault(profileA.page, passwordManagerOrigin, vaultName, masterPassword);
-    await verifyLoginPassword(profileA.page, loginName, markers[3]);
+    await verifyLoginPassword(profileA.page, loginName, markers[4]);
     await verifySecureNote(profileA.page, noteName, markers[1]);
     await warmLoginEditor(profileA.page, loginName);
 
@@ -240,7 +258,7 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     );
 
     await unlockExistingVault(profileB.page, passwordManagerOrigin, vaultName, masterPassword);
-    await verifyLoginPassword(profileB.page, loginName, markers[3]);
+    await verifyLoginPassword(profileB.page, loginName, markers[4]);
     await verifySecureNote(profileB.page, noteName, markers[1]);
 
     const branchBase = await readRemote(client, resourceId);
@@ -296,10 +314,10 @@ test("Password Manager synchronizes, restores, and merges encrypted vault histor
     );
 
     expect(selectionRequests).toEqual([]);
-    const finalPersistence = await persistenceFiles(dataRoot);
+    const finalPersistence = await persistenceFiles(syncNode.dataRoot);
     expect(finalPersistence.length).toBeGreaterThan(0);
     for (const file of finalPersistence) {
-      for (const marker of [...markers, masterPassword]) {
+      for (const marker of privateMarkers) {
         expect(file.includes(Buffer.from(marker))).toBe(false);
       }
     }
