@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -13,6 +13,7 @@ use of_model::{
         NativeReplicationChallengeResponse, NativeReplicationDevice,
         NativeReplicationPolicyRequest, NativeReplicationPolicyResponse, NativeReplicationResource,
     },
+    server::storage::selection::Selection,
     storage::resource_catalog::ResourceKind,
 };
 use tokio::sync::Mutex;
@@ -141,16 +142,20 @@ pub async fn native_replication_policy(
         endpoint_id: request.endpoint_id,
     };
 
-    let mut selections = Vec::new();
-    for identity in &device_identities {
-        selections.extend(
-            databases
-                .selections()
-                .list_device(identity.device_id)
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
-        );
-    }
+    let mut selections = databases
+        .selections()
+        .list_device(local.device_id)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let resource_key = |selection: &Selection| {
+        (
+            selection.user_id,
+            selection.application_id,
+            selection.resource_kind,
+            selection.resource_id,
+        )
+    };
     let mut resources = Vec::new();
+    let mut local_resource_keys = BTreeSet::new();
     for selection in &selections {
         let scope = StorageNamespace {
             user_sub: selection.user_id.to_string(),
@@ -202,16 +207,28 @@ pub async fn native_replication_policy(
                 deleted
             }
         };
-        let candidate = NativeReplicationResource {
+        local_resource_keys.insert(resource_key(selection));
+        resources.push(NativeReplicationResource {
             user_id: selection.user_id,
             application_id: selection.application_id,
             resource_kind: selection.resource_kind,
             resource_id: selection.resource_id,
             deleted,
-        };
-        if !resources.contains(&candidate) {
-            resources.push(candidate);
-        }
+        });
+    }
+    selections.retain(|selection| local_resource_keys.contains(&resource_key(selection)));
+    for identity in device_identities
+        .iter()
+        .filter(|identity| identity.device_id != local.device_id && identity.admin_allowed)
+    {
+        selections.extend(
+            databases
+                .selections()
+                .list_device(identity.device_id)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                .into_iter()
+                .filter(|selection| local_resource_keys.contains(&resource_key(selection))),
+        );
     }
 
     Ok(Json(NativeReplicationPolicyResponse {

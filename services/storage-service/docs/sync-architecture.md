@@ -18,6 +18,8 @@ Policy invalidation fences both directions. Execution checks protect later reads
 
 The Device API does not manage Resource Selection. Storage owns SQL, KV, and filesystem Selection and checks the exact User/Application/Resource-kind/Resource-ID tuple plus Management and Device policy. The current Device contract does not define native Resource placement. Management authorization does not grant Resource access, and Device approval does not select a Resource.
 
+The native policy response lists only Resources selected for the requesting Device and peer Selections for those exact Resource tuples. A Selection in this response does not confirm that a Replica exists or grant application access.
+
 ### Remote File System session Residency
 
 After the applicable access checks, Storage allows metadata exchange, directory open, and directory scan on Full and Passthrough paths. File open, read, and write require Full Residency. Storage checks each operation, so demotion stops later content operations but does not prevent a peer from closing an admitted handle. The filesystem independently rejects local Passthrough writes. Explicit authorized fetch can publish a verified current Content Revision on a Passthrough Replica without granting remote read or write access to that content or changing Residency. Transport mode restrictions, namespace, Device approval, local-copy, and exact Selection checks are independent of this rule. No wire or persisted format changed.
