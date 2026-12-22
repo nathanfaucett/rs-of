@@ -14,49 +14,8 @@ concurrency:
 
 jobs:
   ci-image:
-    name: Select CI image
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      packages: read
-    outputs:
-      image: ${{ steps.image.outputs.image }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Select CI image
-        id: image
-        shell: bash
-        env:
-          IMAGE_REPOSITORY: ghcr.io/${{ github.repository }}
-        run: |
-          echo "image=${IMAGE_REPOSITORY,,}:ci-${{ hashFiles('.github/ci/Dockerfile', 'package.json') }}" >> "${GITHUB_OUTPUT}"
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Wait for CI image to be published
-        env:
-          IMAGE: ${{ steps.image.outputs.image }}
-        run: |
-          for attempt in $(seq 1 100); do
-            if docker manifest inspect "${IMAGE}" > /dev/null 2>&1; then
-              echo "CI image is available: ${IMAGE}"
-              exit 0
-            fi
-            echo "Waiting for ${IMAGE} (attempt ${attempt}/100)"
-            sleep 30
-          done
-          echo "::error::CI image ${IMAGE} was not published within 50 minutes"
-          exit 1
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci-image.yml
 
   publish:
     name: Build and publish apps
@@ -66,14 +25,11 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      packages: read
       pages: write
       id-token: write
-    container:
-      image: ${{ needs.ci-image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: docker exec -i -e VITE_BASE_PATH of-ci bash --noprofile --norc -eo pipefail {0}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -83,10 +39,33 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Download CI image
+        uses: actions/download-artifact@v4
+        with:
+          name: of-ci-image
+          path: ${{ runner.temp }}
+
+      - name: Start local CI container
+        shell: bash
+        run: |
+          docker load --input "$RUNNER_TEMP/of-ci.tar.gz"
+          rm "$RUNNER_TEMP/of-ci.tar.gz"
+          mkdir -p "$HOME/.cache/of-ci/store" "$RUNNER_TEMP/of-pages-home"
+          docker run -d --name of-ci --user "$(id -u):$(id -g)" \
+            -e HOME=/of-home -e CARGO_HOME=/of-home/cargo -e CI=true \
+            -e npm_config_store_dir=/of-home/store \
+            -v "$RUNNER_TEMP/of-pages-home:/of-home" -v "$RUNNER_TEMP:$RUNNER_TEMP:ro" \
+            -v "$HOME/.cache/of-ci/store:/of-home/store" \
+            -v "$GITHUB_WORKSPACE:/workspace" -w /workspace of-ci sleep infinity
+          docker exec -u 0 of-ci sh -ec '
+            getent group "$2" >/dev/null || groupadd -g "$2" ci-runner
+            getent passwd "$1" >/dev/null || useradd -M -d /of-home -u "$1" -g "$2" ci-runner
+          ' sh "$(id -u)" "$(id -g)"
+
       - name: Cache pnpm store
         uses: actions/cache@v4
         with:
-          path: /root/.local/share/pnpm/store
+          path: ~/.cache/of-ci/store
           key: ${{ runner.os }}-trixie-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-trixie-pnpm-

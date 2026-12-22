@@ -15,9 +15,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  ci-image:
+    uses: ./.github/workflows/ci-image.yml
+
   fmt:
     name: Rust formatting
     runs-on: ubuntu-latest
+    needs: ci-image
     defaults: &ci-shell
       run:
         shell: docker exec -i of-ci bash --noprofile --norc -eo pipefail {0}
@@ -28,29 +32,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - &ci-args
-        name: Read CI image tool versions
-        id: ci-args
+      - &ci-download
+        name: Download CI image
+        uses: actions/download-artifact@v4
+        with:
+          name: of-ci-image
+          path: ${{ runner.temp }}
+
+      - &ci-load
+        name: Load CI image
         shell: bash
         run: |
-          echo "playwright=$(node -p 'require("./package.json").devDependencies["@playwright/test"]')" >> "$GITHUB_OUTPUT"
-          echo "pnpm=$(node -p 'require("./package.json").packageManager')" >> "$GITHUB_OUTPUT"
-
-      - &ci-buildx
-        uses: docker/setup-buildx-action@v4
-
-      - &ci-image
-        name: Build local CI image
-        uses: docker/build-push-action@v7
-        with:
-          context: .github/ci
-          load: true
-          tags: of-ci
-          build-args: |
-            PLAYWRIGHT_VERSION=${{ steps.ci-args.outputs.playwright }}
-            PNPM_PACKAGE=${{ steps.ci-args.outputs.pnpm }}
-          cache-from: type=gha,scope=ci
-          cache-to: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.job == 'fmt' && 'type=gha,scope=ci,mode=max' || '' }}
+          docker load --input "$RUNNER_TEMP/of-ci.tar.gz"
+          rm "$RUNNER_TEMP/of-ci.tar.gz"
 
       - &ci-start
         name: Start local CI container
@@ -77,12 +71,12 @@ jobs:
   lint:
     name: Cargo clippy
     runs-on: ubuntu-latest
+    needs: ci-image
     defaults: *ci-shell
     steps:
       - *checkout
-      - *ci-args
-      - *ci-buildx
-      - *ci-image
+      - *ci-download
+      - *ci-load
       - *ci-start
 
       - name: Cache cargo
@@ -100,12 +94,12 @@ jobs:
   cargo-tests:
     name: Cargo tests
     runs-on: ubuntu-latest
+    needs: ci-image
     defaults: *ci-shell
     steps:
       - *checkout
-      - *ci-args
-      - *ci-buildx
-      - *ci-image
+      - *ci-download
+      - *ci-load
       - *ci-start
 
       - name: Cache cargo
@@ -139,12 +133,12 @@ jobs:
   typescript:
     name: TypeScript and Biome
     runs-on: ubuntu-latest
+    needs: ci-image
     defaults: *ci-shell
     steps:
       - *checkout
-      - *ci-args
-      - *ci-buildx
-      - *ci-image
+      - *ci-download
+      - *ci-load
       - *ci-start
 
       - *cache-pnpm
@@ -160,12 +154,12 @@ jobs:
   apps:
     name: Apps
     runs-on: ubuntu-latest
+    needs: ci-image
     defaults: *ci-shell
     steps:
       - *checkout
-      - *ci-args
-      - *ci-buildx
-      - *ci-image
+      - *ci-download
+      - *ci-load
       - *ci-start
 
       - *cache-pnpm
@@ -194,12 +188,12 @@ jobs:
     name: Browser suites
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs: ci-image
     defaults: *ci-shell
     steps:
       - *checkout
-      - *ci-args
-      - *ci-buildx
-      - *ci-image
+      - *ci-download
+      - *ci-load
       - *ci-start
 
       - name: Cache cargo
@@ -236,12 +230,12 @@ jobs:
     name: Extension acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs: ci-image
     defaults: *ci-shell
     steps:
       - *checkout
-      - *ci-args
-      - *ci-buildx
-      - *ci-image
+      - *ci-download
+      - *ci-load
       - *ci-start
 
       - name: Cache cargo
@@ -329,12 +323,12 @@ jobs:
     name: OpenAPI contracts and SDKs
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: ci-image
     defaults: *ci-shell
     steps:
       - *checkout
-      - *ci-args
-      - *ci-buildx
-      - *ci-image
+      - *ci-download
+      - *ci-load
       - *ci-start
 
       - name: Check OpenAPI toolchain
