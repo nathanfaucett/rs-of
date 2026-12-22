@@ -7,11 +7,24 @@ const invitation = {
   id: "peer-1",
   publicKey: `ab${"cd".repeat(31)}`,
   phrase,
+  signalingUrl: "wss://device:p%40ss%26word@node.example.com/signaling",
 };
 
 it("round-trips an invitation whose one-time Room is a UUID", () => {
   const fragment = pairingFragment(invitation);
-  expect(parsePairingFragment(fragment)).toEqual({ ...invitation, roomId: invitation.roomId });
+  expect(parsePairingFragment(fragment)).toEqual(invitation);
+});
+
+it("rejects missing or invalid signaling URLs", () => {
+  expect(() => parsePairingFragment(pairingFragment(invitation).split("&")[0] ?? "")).toThrow();
+  expect(() =>
+    parsePairingFragment(
+      pairingFragment({
+        ...invitation,
+        signalingUrl: "ws://signal.example.com",
+      })
+    )
+  ).toThrow("Invalid signaling URL");
 });
 
 it("rejects an invitation whose Room ID is neither a UUID nor a 64-character key", () => {

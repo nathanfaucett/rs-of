@@ -175,25 +175,16 @@ test("two tabs in the same browser profile cannot pair as different devices", as
   await expect(empty(otherTab)).toBeVisible();
 });
 
-devices(
-  "an invitation waits until the joining device saves a signaling URL",
-  async ({ first, second }) => {
-    await settings(first);
-    await start(first);
-    const link = await invite(first);
-    expect(new URL(link).hash).toMatch(/^#of-pair-v1=[0-9a-f-]{36}\./);
-    await second.goto(link);
-    await expect(
-      second.getByText("Save the signaling URL used by the inviting device to continue.")
-    ).toBeVisible();
-    await expect(confirm(first)).toBeHidden();
-    await second.getByLabel("Signaling URL").fill(server);
-    await second.getByRole("button", { name: "Save signaling URL" }).click();
-    await expect(confirm(first)).toBeVisible();
-    await confirm(first).click();
-    await expect(second.getByText("Device added on this device")).toBeVisible();
-  }
-);
+devices("an invitation configures direct sync on a fresh profile", async ({ first, second }) => {
+  await settings(first);
+  const code = await start(first);
+  await request(first, second, await invite(first));
+  await confirm(first).click();
+  await expect(second.getByText("Device added on this device")).toBeVisible();
+  await second.reload();
+  await expect(second.getByLabel("Signaling URL")).toHaveValue(server);
+  await expect(second.getByLabel("Sync code")).toHaveValue(code);
+});
 
 devices(
   "one invitation needs one local approval and survives reopening",
@@ -210,8 +201,8 @@ devices(
     expect(aKey).not.toBe(bKey);
     const link = await invite(first);
     // The invitation code carries the sync code, so the pairing Room is one-time.
-    const oneTime = new URL(link).hash.slice("#of-pair-v1=".length).split(".")[0];
-    const words = new URL(link).hash.slice("#of-pair-v1=".length).split(".").at(-1);
+    const room = new URLSearchParams(new URL(link).hash.slice(1)).get("of-pair-v1") ?? "";
+    const [oneTime, , , words] = room.split(".");
     expect(decodeURIComponent(words ?? "")).toBe(code);
     await request(first, second, link);
     expect(pairedSockets(socketsA).every(({ joined }) => joined === oneTime)).toBe(true);

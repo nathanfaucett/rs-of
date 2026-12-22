@@ -90,7 +90,7 @@
         pairingState?.status === "review" ? pairingState.publicKey : review,
     );
     const generated = $derived(created !== "" && phrase === created);
-    // Pairing needs only the signaling URL; a joining device takes the code from its invitation.
+
     let unwatchSettings: (() => void) | undefined;
     let invitePending: PairingInvitation | undefined;
     let attempt: AbortController | undefined;
@@ -140,15 +140,9 @@
             const loaded = await getBrowserPeerStore();
             if (lifetime.signal.aborted) return;
             store = loaded;
-            const stored = loaded.settings.signalingUrl;
-            if (stored) {
-                const parts = splitSignalingUrl(stored);
-                url = parts.base;
-                username = parts.username;
-                password = parts.password;
-            } else {
-                url = defaultSignalingUrl;
-            }
+            showSignalingUrl(
+                loaded.settings.signalingUrl || defaultSignalingUrl,
+            );
             unwatchSettings = loaded.watchSettings((next) => {
                 settings = next;
             });
@@ -388,6 +382,13 @@
         }
     }
 
+    function showSignalingUrl(signaling: string) {
+        const parts = splitSignalingUrl(signaling);
+        url = parts.base;
+        username = parts.username;
+        password = parts.password;
+    }
+
     async function saveUrl() {
         const local = store;
         if (!local || saving) return;
@@ -413,12 +414,8 @@
         }
         try {
             await saveSettings({ ...local.settings, signalingUrl: signaling });
-            const saved = splitSignalingUrl(signaling);
-            url = saved.base;
-            username = saved.username;
-            password = saved.password;
+            showSignalingUrl(signaling);
             note("Signaling URL saved", "success");
-            await acceptPending();
         } catch (cause) {
             const detail =
                 cause instanceof Error && cause.message
@@ -436,14 +433,8 @@
         if (!pending) return;
         const local = store;
         if (!local) return;
-        if (!activeSignalingUrl) {
-            note(
-                "Save the signaling URL used by the inviting device to continue.",
-                "warning",
-            );
-            return;
-        }
         invitePending = undefined;
+        if (saving || starting || pairing) return;
         if (pending.publicKey === local.identity.publicKey) {
             fail(
                 "This invitation is from the same browser profile. Use a different browser profile or device.",
@@ -457,38 +448,55 @@
             fail("This invitation carries an invalid sync code.");
             return;
         }
-        if (settings.roomId !== adopted) {
-            if (settings.roomId) {
-                fail("This invitation belongs to a different sync code.");
+        if (settings.roomId && settings.roomId !== adopted) {
+            fail("This invitation belongs to a different sync code.");
+            return;
+        }
+        saving = true;
+        try {
+            try {
+                await checkSignalingUrl(pending.signalingUrl);
+            } catch {
+                if (!lifetime.signal.aborted) fail(copy.signalingUnreachable);
                 return;
             }
-            try {
+            if (lifetime.signal.aborted) return;
+            const joinRoom = !local.settings.roomId;
+            if (
+                joinRoom ||
+                local.settings.signalingUrl !== pending.signalingUrl
+            ) {
+                await saveSettings({
+                    roomId: adopted,
+                    signalingUrl: pending.signalingUrl,
+                });
+                showSignalingUrl(pending.signalingUrl);
+            }
+            if (joinRoom) {
                 phrase = pending.phrase;
                 created = pending.phrase;
                 copied = false;
-                await saveSettings({
-                    ...local.settings,
-                    roomId: adopted,
-                    signalingUrl: activeSignalingUrl,
-                });
                 keepPhrase(adopted, pending.phrase);
                 await allowSync(adopted, pending.phrase);
-            } catch (cause) {
-                fail(
-                    cause instanceof Error
-                        ? cause.message
-                        : "Could not use the sync code from this invitation",
-                );
-                return;
             }
+        } catch (cause) {
+            fail(
+                cause instanceof Error
+                    ? cause.message
+                    : "Could not use the sync settings from this invitation",
+            );
+            return;
+        } finally {
+            saving = false;
         }
-        await start(pending);
+        if (!lifetime.signal.aborted) await start(pending);
     }
 
     async function start(invitation?: PairingInvitation) {
         const local = store;
         if (!local || starting || pairing || (mode && !consent)) return;
-        if (!pairReady) {
+        const signalingUrl = invitation?.signalingUrl ?? activeSignalingUrl;
+        if (!signalingUrl) {
             fail(copy.prerequisites);
             return;
         }
@@ -502,22 +510,24 @@
         try {
             try {
                 // A Room joins on the signaling server, so prove it answers first.
-                await checkSignalingUrl(activeSignalingUrl);
+                if (!invitation) await checkSignalingUrl(signalingUrl);
             } catch {
                 if (!controller.signal.aborted) fail(copy.signalingUnreachable);
                 return;
             }
             if (controller.signal.aborted) return;
             const options = {
-                signalingUrl: activeSignalingUrl,
-                phrase: invitation?.phrase ?? roomCode ?? phrase,
                 identity: local.identity,
                 approvals: local.approvals,
                 signal: controller.signal,
             };
             const session = invitation
                 ? await PeerPairing.request(options, invitation)
-                : await PeerPairing.invite(options);
+                : await PeerPairing.invite({
+                      ...options,
+                      signalingUrl,
+                      phrase: roomCode ?? phrase,
+                  });
             if (controller.signal.aborted) return;
             pairing = session;
             session.watch((state) => {
@@ -728,6 +738,17 @@
     </span>
 {/snippet}
 
+{#snippet scanButton()}
+    <Button
+        variant="secondary"
+        type="button"
+        disabled={saving || starting || !!pairing || cameraOpen}
+        onclick={() => (cameraOpen = true)}
+    >
+        {copy.scanButton}
+    </Button>
+{/snippet}
+
 {#snippet codeCard()}
     {#if roomCode || (settings.roomId && generated)}
         <label class="grid gap-1 text-sm">
@@ -819,6 +840,24 @@
         {#if !pairReady}<p class="text-sm text-muted-foreground">
                 {copy.prerequisites}
             </p>{/if}
+        {#if cameraOpen}
+            <video
+                {@attach scanCamera}
+                class="max-w-full"
+                aria-label="Pairing camera"
+                muted
+                playsinline
+            ></video>
+            <div>
+                <Button
+                    variant="secondary"
+                    type="button"
+                    onclick={() => (cameraOpen = false)}
+                >
+                    Stop camera
+                </Button>
+            </div>
+        {/if}
         {#if settings.roomId}
             <div class="grid gap-2 border-t border-border pt-4">
                 <h3 class="text-sm font-semibold">{copy.roomHeading}</h3>
@@ -902,19 +941,7 @@
                     >
                         {copy.inviteButton}
                     </Button>
-                    <Button
-                        variant="secondary"
-                        type="button"
-                        disabled={!pairReady ||
-                            starting ||
-                            !!pairing ||
-                            cameraOpen}
-                        onclick={() => {
-                            cameraOpen = true;
-                        }}
-                    >
-                        {copy.scanButton}
-                    </Button>
+                    {@render scanButton()}
                     {#if starting || pairing}
                         <Button
                             variant="secondary"
@@ -951,24 +978,6 @@
                             for the other device to accept
                         {/if}
                     </p>
-                {/if}
-                {#if cameraOpen}
-                    <video
-                        {@attach scanCamera}
-                        class="max-w-full"
-                        aria-label="Pairing camera"
-                        muted
-                        playsinline
-                    ></video>
-                    <div>
-                        <Button
-                            variant="secondary"
-                            type="button"
-                            onclick={() => (cameraOpen = false)}
-                        >
-                            Stop camera
-                        </Button>
-                    </div>
                 {/if}
                 {#if qr}
                     <img
@@ -1141,6 +1150,7 @@
                 {/if}
             </div>
         {:else}
+            <div>{@render scanButton()}</div>
             {@render codeCard()}
             <div class="grid gap-2 border-t border-border pt-4">
                 <h3 class="text-sm font-semibold">{copy.roomHeading}</h3>

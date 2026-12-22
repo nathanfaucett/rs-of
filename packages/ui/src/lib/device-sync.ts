@@ -44,7 +44,7 @@ export const deviceSettingsCopy = {
   prerequisites: "Save a signaling URL first.",
   addHeading: "Add a device",
   addText:
-    "Create an invitation on this device, then scan the QR code or open the link on the other device. Only this device approves the new device. Invitations expire after five minutes.",
+    "Create an invitation on this device, then scan the QR code or open the link on the other device. The link sets up the Room and signaling URL on the other device. Keep it private: it includes any signaling username and password. Only this device approves the new device. Invitations expire after five minutes.",
   manualHeading: "Add a device with its key",
   manualText: "Manual approval applies to this device only. Approve the other device separately.",
   manualKeyLabel: "This device’s public key",
@@ -61,7 +61,7 @@ export const deviceSettingsCopy = {
   blockedRemoval: "Device is blocked here. Retry removal to save it.",
   signalingLabel: "Signaling URL",
   signalingText:
-    "Your devices meet here. Enter the signaling service base URL, including its mount path if it has one. Use wss://node.example.com/signaling for Unified or wss://signal.example.com for standalone. The URL and credentials are only saved in this browser profile.",
+    "Your devices meet here. Enter the signaling service base URL, including its mount path if it has one. Use wss://node.example.com/signaling for Unified or wss://signal.example.com for standalone. The URL and credentials are saved in this browser profile.",
   signalingUsernameLabel: "Username (optional)",
   signalingPasswordLabel: "Password (optional)",
   saveSignalingButton: "Save signaling URL",

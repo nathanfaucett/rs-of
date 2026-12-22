@@ -1,4 +1,9 @@
-import { isRoomId, type RoomMessage, SignalingRoom } from "@ofsdk/signaling-client";
+import {
+  isRoomId,
+  parseSignalingUrl,
+  type RoomMessage,
+  SignalingRoom,
+} from "@ofsdk/signaling-client";
 import type { PeerApprovals } from "./peer-approvals.js";
 import { hex, isPeerKey, type PeerIdentity, verifyPeerSignature } from "./peer-identity.js";
 import { normalizeRoomPhrase } from "./peer-room-id.js";
@@ -10,13 +15,14 @@ const encoder = new TextEncoder();
 
 /**
  * One invitation in a one-time Room. `phrase` is the announcing device's Room phrase, so the
- * device that opens the link adopts the same private Room without typing the words.
+ * device that opens the link adopts the same private Room and signaling server.
  */
 export type PairingInvitation = Readonly<{
   roomId: string;
   id: string;
   publicKey: string;
   phrase: string;
+  signalingUrl: string;
 }>;
 /** `review` is reached only on the device that announces itself. */
 export type PairingState =
@@ -40,17 +46,25 @@ function validId(id: unknown): id is string {
   return typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 }
 
-export function pairingFragment({ roomId, id, publicKey, phrase }: PairingInvitation): string {
-  return [prefix + roomId, id, publicKey, encodeURIComponent(normalizeRoomPhrase(phrase))].join(
-    "."
-  );
+export function pairingFragment({
+  roomId,
+  id,
+  publicKey,
+  phrase,
+  signalingUrl,
+}: PairingInvitation): string {
+  const room = [roomId, id, publicKey, encodeURIComponent(normalizeRoomPhrase(phrase))].join(".");
+  return `${prefix}${room}&signaling=${encodeURIComponent(signalingUrl)}`;
 }
 
 export function parsePairingFragment(fragment: string): PairingInvitation | undefined {
   if (!fragment.startsWith(prefix)) return undefined;
-  const [roomId, id, publicKey, words, extra] = fragment.slice(prefix.length).split(".");
+  const [room = "", url, extraField] = fragment.slice(prefix.length).split("&signaling=");
+  const [roomId, id, publicKey, words, extra] = room.split(".");
   if (
     extra !== undefined ||
+    extraField !== undefined ||
+    !url ||
     !isRoomId(roomId) ||
     !validId(id) ||
     !isPeerKey(publicKey) ||
@@ -58,7 +72,15 @@ export function parsePairingFragment(fragment: string): PairingInvitation | unde
   ) {
     throw new Error("Invalid pairing invitation");
   }
-  return { roomId, id, publicKey, phrase: normalizeRoomPhrase(decodeURIComponent(words)) };
+  const signalingUrl = decodeURIComponent(url);
+  parseSignalingUrl(signalingUrl);
+  return {
+    roomId,
+    id,
+    publicKey,
+    phrase: normalizeRoomPhrase(decodeURIComponent(words)),
+    signalingUrl,
+  };
 }
 
 /**
@@ -86,7 +108,12 @@ export class PeerPairing {
     return new PeerPairing(room, options);
   }
 
-  static async request(options: Options, invitation: PairingInvitation): Promise<PeerPairing> {
+  static async request(
+    local: Omit<Options, "signalingUrl" | "phrase">,
+    invitation: PairingInvitation
+  ): Promise<PeerPairing> {
+    const { signalingUrl, phrase } = invitation;
+    const options = { ...local, signalingUrl, phrase };
     if (
       !isPeerKey(invitation.publicKey) ||
       invitation.publicKey === options.identity.publicKey ||
@@ -135,6 +162,7 @@ export class PeerPairing {
         id: this.#room.id,
         publicKey: this.#options.identity.publicKey,
         phrase: this.#options.phrase,
+        signalingUrl: this.#options.signalingUrl,
       };
     }
     return undefined;
@@ -228,7 +256,12 @@ export class PeerPairing {
       this.#bytes(kind, { id: this.#room.id, publicKey }, peer)
     );
     if (!this.#active()) throw new Error("Pairing has ended");
-    this.#room.send(peer.id, { protocol, kind, publicKey, signature: hex(signature) });
+    this.#room.send(peer.id, {
+      protocol,
+      kind,
+      publicKey,
+      signature: hex(signature),
+    });
   }
 
   async #receive({ from, payload }: RoomMessage): Promise<void> {
@@ -257,7 +290,10 @@ export class PeerPairing {
     const peer = { id: from, publicKey };
     this.#verifying = true;
     try {
-      const bytes = this.#bytes(kind, peer, { id: this.#room.id, publicKey: localKey });
+      const bytes = this.#bytes(kind, peer, {
+        id: this.#room.id,
+        publicKey: localKey,
+      });
       if (
         !(await verifyPeerSignature(publicKey, bytes, signature)) ||
         !this.#active() ||

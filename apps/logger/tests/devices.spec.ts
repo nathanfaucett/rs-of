@@ -314,10 +314,11 @@ devices(
   async ({ first, second }) => {
     test.setTimeout(120_000);
     await saveSignalingUrl(first);
-    await saveSignalingUrl(second);
     const code = await startSync(first);
-    await useCode(second, code);
     await pair(first, second);
+    await second.reload();
+    await expect(second.getByLabel("Signaling URL")).toHaveValue(server);
+    await expect(second.getByLabel("Sync code")).toHaveValue(code);
 
     await first.goto("/");
     await first.getByRole("button", { name: "New Log" }).click();
