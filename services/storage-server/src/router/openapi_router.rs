@@ -75,10 +75,15 @@ fn api_document() -> OpenApiDocument {
     ApiDoc::openapi().merge_from(super::grants::openapi())
 }
 
-fn routes() -> OpenApiRouter<RouterState> {
+/// Builds the service's health route without requiring its runtime state.
+pub fn health_routes<S: Clone + Send + Sync + 'static>(ready: bool) -> OpenApiRouter<S> {
     OpenApiRouter::new()
         .routes(routes!(health))
-        .routes(routes!(version))
+        .with_state(ready)
+}
+
+fn routes() -> OpenApiRouter<RouterState> {
+    health_routes(true).routes(routes!(version))
 }
 
 /// Builds the runtime contract without provisioning runtime state.

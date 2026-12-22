@@ -30,7 +30,9 @@ pub use management_service::MANAGEMENT_APPLICATION_URI;
 pub use provisioning::{
     open_device_database, open_local_device_database, provision_initial_device,
 };
-pub use router::{RouterState, openapi_document, openapi_router, public_metadata_router};
+pub use router::{
+    RouterState, health_routes, openapi_document, openapi_router, public_metadata_router,
+};
 pub use runtime::{build_local_router, build_router};
 #[cfg(all(unix, feature = "independent"))]
 pub use startup::prepare_setup;

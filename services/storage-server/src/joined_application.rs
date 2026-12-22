@@ -31,6 +31,7 @@ use crate::{
     idp_client::{IdpClient, IdpIntrospectionError},
     local_replication_authorizer::DeviceReplicationPolicy,
     router::{
+        health_routes,
         state::RouterState,
         storage_authorization::{StorageAuthorizationError, authorize_storage_token},
     },
@@ -72,9 +73,9 @@ pub fn router(
         retained.clone(),
     ));
     let router = Router::new()
-        .route("/storage/health", get(|| async { StatusCode::OK }))
         .route("/storage/databases/by-creation-key", get(owner_lookup))
         .with_state(lookup)
+        .nest("/storage", health_routes(true).split_for_parts().0)
         .merge(sql_sync_router(sync, databases, Some(selected)));
     Ok((router, retained))
 }

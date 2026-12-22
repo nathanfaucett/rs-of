@@ -140,7 +140,8 @@ pub use management_permission_client::{
 
 pub use provisioning::{OwnerProvisioner, ensure_initial_signer, open_local_identity_database};
 pub use router::{
-    RouterState, authorize_bearer, openapi_document, openapi_router, public_metadata_router,
+    RouterState, authorize_bearer, health_routes, openapi_document, openapi_router,
+    public_metadata_router,
 };
 pub use runtime::{
     IdpRuntime, build_oauth_runtime, build_runtime, build_state_with_keys, identity_client,

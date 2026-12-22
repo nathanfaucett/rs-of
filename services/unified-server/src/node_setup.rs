@@ -29,6 +29,7 @@ use utoipa::{
 use crate::{
     node_cors,
     node_create::{self, CancelRequest, CreateRecovery, CreateRequest},
+    node_run,
     setup_store::SetupStore,
 };
 
@@ -238,12 +239,13 @@ async fn select(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Returns the contract for local Node setup.
+/// Returns the contract for local Node liveness and setup.
 #[must_use]
 pub fn node_setup_openapi() -> Document {
     #[derive(OpenApi)]
     #[openapi(
         paths(
+            node_run::health,
             describe,
             events,
             select,

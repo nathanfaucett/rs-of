@@ -13,7 +13,7 @@ pub mod state;
 pub mod storage_authorization;
 pub mod storage_socket;
 
-pub use openapi_router::{openapi_document, openapi_router};
+pub use openapi_router::{health_routes, openapi_document, openapi_router};
 pub use public_metadata::public_metadata_router;
 pub use resources::resource_router;
 pub use state::RouterState;

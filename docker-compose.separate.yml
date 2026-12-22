@@ -54,6 +54,10 @@ services:
 
   idp:
     image: ghcr.io/nathanfaucett/rs-of/idp-server:main
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: idp-server
     restart: unless-stopped
     network_mode: host
     environment:
@@ -67,6 +71,10 @@ services:
 
   management:
     image: ghcr.io/nathanfaucett/rs-of/management-server:main
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: management-server
     restart: unless-stopped
     network_mode: host
     environment:
@@ -87,6 +95,10 @@ services:
 
   device:
     image: ghcr.io/nathanfaucett/rs-of/device-server:main
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: device-server
     restart: unless-stopped
     network_mode: host
     environment:
@@ -110,6 +122,10 @@ services:
 
   storage:
     image: ghcr.io/nathanfaucett/rs-of/storage-server:main
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: storage-server
     restart: unless-stopped
     network_mode: host
     environment:
@@ -135,6 +151,10 @@ services:
   # meet: `docker compose -f docker-compose.separate.yml stop signal`
   signal:
     image: ghcr.io/nathanfaucett/rs-of/signaling-server:main
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: signaling-server
     restart: unless-stopped
     network_mode: host
     environment:

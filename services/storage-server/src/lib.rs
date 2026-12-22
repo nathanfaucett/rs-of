@@ -145,7 +145,7 @@ pub use router::{
     StorageAuthorization, StorageAuthorizationError, authorize_storage_token,
     scoped_file_system_socket_authorizer, scoped_file_system_socket_router,
 };
-pub use router::{openapi_document, openapi_router, public_metadata_router};
+pub use router::{health_routes, openapi_document, openapi_router, public_metadata_router};
 #[cfg(feature = "network")]
 pub use runtime::{
     StorageRuntime, build_http_runtime, build_local_runtime, build_local_runtime_with_management,

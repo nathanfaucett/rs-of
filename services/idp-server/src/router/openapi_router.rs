@@ -54,9 +54,15 @@ use super::routes::issuer_keys::{__path_rotate_issuer_key, rotate_issuer_key};
 )]
 pub(crate) struct ApiDoc;
 
-fn routes() -> OpenApiRouter<RouterState> {
+/// Builds the service's health route without requiring its runtime state.
+pub fn health_routes<S: Clone + Send + Sync + 'static>(ready: bool) -> OpenApiRouter<S> {
     OpenApiRouter::new()
         .routes(routes!(health))
+        .with_state(ready)
+}
+
+fn routes() -> OpenApiRouter<RouterState> {
+    health_routes(true)
         .routes(routes!(active_user))
         .routes(routes!(rotate_issuer_key))
         .routes(routes!(list_applications))

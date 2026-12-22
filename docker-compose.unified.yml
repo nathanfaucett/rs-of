@@ -18,6 +18,10 @@ name: of-unified
 services:
   unified:
     image: ghcr.io/nathanfaucett/rs-of/unified-server:main
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: unified-server
     restart: unless-stopped
     environment:
       # If the API URL has a path, strip that prefix at your proxy.

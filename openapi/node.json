@@ -315,6 +315,24 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/health": {
+      "get": {
+        "operationId": "node_health",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The Unified Node HTTP listener is live; does not indicate service readiness"
+          }
+        },
+        "tags": ["node_run"]
+      }
+    },
     "/setup/join": {
       "get": {
         "operationId": "join_setup_status",

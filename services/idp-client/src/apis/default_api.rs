@@ -364,6 +364,7 @@ pub enum GetUserError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum HealthError {
+    Status503(),
     UnknownValue(serde_json::Value),
 }
 

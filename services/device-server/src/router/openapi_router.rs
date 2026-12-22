@@ -36,9 +36,15 @@ use super::routes::version::{__path_version, version};
 )]
 pub(crate) struct ApiDoc;
 
-fn routes() -> OpenApiRouter<RouterState> {
+/// Builds the service's health route without requiring its runtime state.
+pub fn health_routes<S: Clone + Send + Sync + 'static>(ready: bool) -> OpenApiRouter<S> {
     OpenApiRouter::new()
         .routes(routes!(health))
+        .with_state(ready)
+}
+
+fn routes() -> OpenApiRouter<RouterState> {
+    health_routes(true)
         .routes(routes!(device))
         .routes(routes!(revoke_self))
         .routes(routes!(lookup_device_endpoint))

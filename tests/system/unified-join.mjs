@@ -49,7 +49,7 @@ async function node(name, tls, cert) {
       (response) => {
         outgoing.writeHead(response.statusCode, response.headers);
         response.pipe(outgoing);
-      }
+      },
     );
     upstream.on("error", () => outgoing.writeHead(502).end());
     incoming.pipe(upstream);
@@ -89,7 +89,8 @@ async function node(name, tls, cert) {
       failAddressDiscovery = true;
     },
     addressFailures: () => addressFailures,
-    code: async () => (await readFile(join(data, "node-admission/state"), "utf8")).trim(),
+    code: async () =>
+      (await readFile(join(data, "node-admission/state"), "utf8")).trim(),
   };
 }
 
@@ -100,12 +101,18 @@ async function call(node, path, body, code, expected = 200) {
       ...(code ? { Authorization: `Setup ${code}` } : {}),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
-    ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+    ...(body === undefined
+      ? {}
+      : { method: "POST", body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(15_000),
     redirect: "error",
   });
   const text = await response.text();
-  assert.equal(response.status, expected, `${path}: ${response.status === expected ? "" : text}`);
+  assert.equal(
+    response.status,
+    expected,
+    `${path}: ${response.status === expected ? "" : text}`,
+  );
   return expected === 200 ? JSON.parse(text) : undefined;
 }
 
@@ -129,7 +136,11 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
       subject_token: accessToken,
       subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
     });
-    if (actions) form.set("authorization_details", JSON.stringify([{ type: "storage", actions }]));
+    if (actions)
+      form.set(
+        "authorization_details",
+        JSON.stringify([{ type: "storage", actions }]),
+      );
     const response = await fetch(`${ready.idp}/oauth2/token`, {
       method: "POST",
       body: form,
@@ -144,7 +155,10 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
   async function storage(path, token, method, body, expected = 200) {
     const response = await fetch(`${ready.storage}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(15_000),
       redirect: "error",
@@ -158,8 +172,18 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
     name: "Selected native SQL",
     creationKey,
   });
-  const control = await storage("/databases", owner, "POST", { name: "A-only native SQL" }, 201);
-  const { applicationId } = await storage(`/databases/${selected.id}`, owner, "GET");
+  const control = await storage(
+    "/databases",
+    owner,
+    "POST",
+    { name: "A-only native SQL" },
+    201,
+  );
+  const { applicationId } = await storage(
+    `/databases/${selected.id}`,
+    owner,
+    "GET",
+  );
   const marker = `native-transfer-${randomUUID()}`;
   for (const { id } of [selected, control]) {
     await storage(`/databases/${id}/sql`, owner, "POST", {
@@ -185,7 +209,7 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
         resourceKind: "sql",
         resourceId,
       },
-      204
+      204,
     );
   }
   const replica = (id) =>
@@ -202,9 +226,11 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
       execFileSync(
         join(dirname(binary), "examples/check-native-transfer"),
         [replica(selected.id), marker],
-        { stdio: "inherit", timeout: 15_000 }
+        { stdio: "inherit", timeout: 15_000 },
       );
-      console.log("Production native SQL transfer passed; A-only Resource absent on B");
+      console.log(
+        "Production native SQL transfer passed; A-only Resource absent on B",
+      );
       a.start();
       b.start();
       await status(a, "ready");
@@ -219,7 +245,8 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
         return response.status;
       }
       const lookupDeadline = Date.now() + 15_000;
-      while (Date.now() < lookupDeadline && (await lookupStatus()) !== 200) await setTimeout(100);
+      while (Date.now() < lookupDeadline && (await lookupStatus()) !== 200)
+        await setTimeout(100);
       assert.equal(await lookupStatus(), 200);
       a.failAddressDiscovery();
       await storage(
@@ -227,7 +254,7 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
         management,
         "DELETE",
         undefined,
-        204
+        204,
       );
       const policyDeadline = Date.now() + 15_000;
       while (
@@ -240,13 +267,15 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
       assert.equal(
         await lookupStatus(),
         404,
-        "B must apply deselection even without A address discovery"
+        "B must apply deselection even without A address discovery",
       );
       return;
     }
     await setTimeout(250);
   }
-  assert.fail("B did not receive the selected SQL value through native replication");
+  assert.fail(
+    "B did not receive the selected SQL value through native replication",
+  );
 }
 
 try {
@@ -275,7 +304,7 @@ try {
       "-days",
       "1",
     ],
-    { stdio: "ignore" }
+    { stdio: "ignore" },
   );
   const pem = await readFile(cert);
   setDefaultCACertificates([pem.toString()]);
@@ -284,15 +313,28 @@ try {
   const b = await node("b", tls, cert);
   await status(a, "awaiting_choice");
   await status(b, "awaiting_choice");
+  const liveness = await fetch(`${a.base}/health`);
+  assert.equal(liveness.status, 200);
+  assert.equal(await liveness.text(), "ok");
+  const healthPaths = ["idp", "management", "device", "storage"].map(
+    (owner) => `/${owner}/health`,
+  );
+  for (const path of healthPaths) {
+    assert.equal((await fetch(`${a.base}${path}`)).status, 503, path);
+  }
   const aCode = await a.code();
   const bCode = await b.code();
   await call(a, "/setup/node/choice", "create", aCode, 204);
   await status(a, "creating");
   await call(a, "/setup/node/create", { administrator, password }, aCode, 202);
   const ready = await status(a, "ready");
+  for (const path of healthPaths) {
+    assert.equal((await fetch(`${a.base}${path}`)).status, 200, path);
+  }
   await call(b, "/setup/node/choice", "join", bCode, 204);
   await status(b, "joining");
-  const action = (body, expected, code = bCode) => call(b, "/setup/join", body, code, expected);
+  const action = (body, expected, code = bCode) =>
+    call(b, "/setup/join", body, code, expected);
   const prepare = {
     action: "prepare_unified",
     installation: a.base,
@@ -321,7 +363,10 @@ try {
   assert.equal(tokenResponse.status, 200);
   const { access_token: accessToken, iss } = await tokenResponse.json();
   assert.equal(iss, prepared.intent.issuer);
-  const identityHeaders = { Authorization: `Bearer ${accessToken}`, Origin: b.origin };
+  const identityHeaders = {
+    Authorization: `Bearer ${accessToken}`,
+    Origin: b.origin,
+  };
   const userInfo = await fetch(`${ready.idp}/userinfo`, {
     headers: identityHeaders,
     redirect: "error",
@@ -331,7 +376,11 @@ try {
   const { sub: userId } = await userInfo.json();
   assert.ok(userId);
   await action({ action: "request", accessToken }, 409);
-  const pending = await action({ action: "request", accessToken, trustedInstallation: a.base });
+  const pending = await action({
+    action: "request",
+    accessToken,
+    trustedInstallation: a.base,
+  });
   assert.equal(pending.stage, "pending");
   assert.deepEqual(await call(b, "/setup/join"), { stage: "setup" });
   await b.stop();
@@ -366,7 +415,7 @@ try {
     const signature = execFileSync(
       join(dirname(binary), "examples/sign-join-test-approval"),
       [b.data, (await payload.json()).payload],
-      { encoding: "utf8", timeout: 15_000 }
+      { encoding: "utf8", timeout: 15_000 },
     ).trim();
     const externalApproval = await fetch(`${pairing}/approve`, {
       method: "POST",
@@ -386,6 +435,12 @@ try {
   assert.equal(approved.deviceId, pending.deviceId);
   assert.equal(approved.publicKey, pending.publicKey);
   assert.equal((await status(b, "ready")).idp, ready.idp);
+  assert.equal((await fetch(`${b.base}/health`)).status, 200);
+  for (const path of healthPaths) {
+    const expected = path === "/storage/health" ? 200 : 503;
+    assert.equal((await fetch(`${b.base}${path}`)).status, expected, path);
+  }
+  assert.equal((await fetch(`${b.base}/idp/not-a-route`)).status, 404);
   const devices = await fetch(`${prepared.intent.device}/devices`, {
     headers: { Authorization: `Bearer ${deviceToken}` },
     redirect: "error",
@@ -397,22 +452,36 @@ try {
   assert.equal(record?.state, "approved");
   assert.equal(record.publicKey, approved.publicKey);
   if (transfer) {
-    const accepting = inventory.find((item) => item.publicKey === ready.accepting_public_key);
+    const accepting = inventory.find(
+      (item) => item.publicKey === ready.accepting_public_key,
+    );
     assert.ok(accepting, "approved source Device");
     await b.stop();
     b.start();
     const local = await status(b, "ready");
     assert.equal(local.idp, ready.idp);
-    assert.equal(local.storage, `${b.base}/storage`, "joined apps must use local Storage");
+    assert.equal(
+      local.storage,
+      `${b.base}/storage`,
+      "joined apps must use local Storage",
+    );
     await call(
       b,
       "/storage/databases/by-creation-key?creation_key=missing",
       undefined,
       undefined,
-      401
+      401,
     );
     await call(b, "/storage/openapi.json", undefined, undefined, 404);
-    await checkNativeTransfer(a, b, ready, accessToken, userId, accepting.id, approved.deviceId);
+    await checkNativeTransfer(
+      a,
+      b,
+      ready,
+      accessToken,
+      userId,
+      accepting.id,
+      approved.deviceId,
+    );
   } else {
     await b.stop();
     await a.stop();

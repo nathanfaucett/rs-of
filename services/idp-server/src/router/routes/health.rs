@@ -1,15 +1,19 @@
-use axum::{Json, extract::State};
+use axum::{Json, extract::State, http::StatusCode};
 use of_model::contract::{health_response::HealthResponse, health_status::HealthStatus};
-
-use crate::router::state::RouterState;
 
 #[utoipa::path(
     get,
     path = "/health",
-    responses((status = OK, description = "Server is healthy", body = HealthResponse))
+    responses(
+        (status = OK, description = "Local service is active", body = HealthResponse),
+        (status = SERVICE_UNAVAILABLE, description = "Local service is not active")
+    )
 )]
-pub async fn health(State(_state): State<RouterState>) -> Json<HealthResponse> {
-    Json(HealthResponse {
+pub async fn health(State(ready): State<bool>) -> Result<Json<HealthResponse>, StatusCode> {
+    if !ready {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(Json(HealthResponse {
         database: HealthStatus::Healthy,
-    })
+    }))
 }

@@ -19,7 +19,7 @@ use crate::{
     serve_config::parse_public_url,
     setup_store::SetupStore,
 };
-use axum::{Router, extract::Request, http::StatusCode, response::IntoResponse};
+use axum::{Router, extract::Request, http::StatusCode, response::IntoResponse, routing::get};
 use db::EmbeddedDatabase;
 use server_common::{LocalTls, setup_files};
 use setup::join::JoinHost;
@@ -53,7 +53,23 @@ pub async fn serve(
     let listener = TcpListener::bind((host, port)).await?;
     let client = LocalTls::verification_client()?;
     let (published, router) = watch::channel::<Option<Router>>(None);
+    let unavailable = Router::new()
+        .nest("/idp", idp_server::health_routes(false).split_for_parts().0)
+        .nest(
+            "/management",
+            management_server::health_routes(false).split_for_parts().0,
+        )
+        .nest(
+            "/device",
+            device_server::health_routes(false).split_for_parts().0,
+        )
+        .nest(
+            "/storage",
+            storage_server::health_routes(false).split_for_parts().0,
+        )
+        .layer(crate::node_cors());
     let listening = Router::new()
+        .route("/health", get(health))
         .nest("/signaling", signaling_server::router()?)
         .fallback(move |request: Request| {
             let router = router.borrow().clone();
@@ -80,7 +96,7 @@ pub async fn serve(
         let store = SetupStore::open(&database).await?;
         let node = NodeSetup::open(&root, &ui_origin, &public_base_url, store.clone(), shutdown.clone())?;
         let mut selection = node.choice();
-        published.send_replace(Some(node.router(Router::new())));
+        published.send_replace(Some(node.router(Router::new()).fallback_service(unavailable.clone())));
         let choice = tokio::select! {
             () = shutdown.cancelled() => return Ok(()),
             result = jobs.join_next() => return flatten(result),
@@ -89,7 +105,7 @@ pub async fn serve(
         match choice {
             Choice::Create => {
                 let (create, commands) = NodeCreate::open(node.clone(), store).await?;
-                published.send_replace(Some(node.router(create.router()).merge(create.owner_routes())));
+                published.send_replace(Some(node.router(create.router()).merge(create.owner_routes(unavailable))));
                 jobs.spawn(create.run(NodeRuntime {
                     replica_storage: replica_storage(&root)?,
                     root: root.clone(), base: public_base_url, ui: ui_public_uri, client, database,
@@ -97,7 +113,7 @@ pub async fn serve(
             }
             Choice::Join => {
                 let join = Arc::new(JoinHost::open_for_proxy_with_journal(&ui_origin, node.admission(), Arc::new(store))?);
-                let setup_router = node.router(Router::new()).merge(join.router());
+                let setup_router = node.router(Router::new()).merge(join.router()).fallback_service(unavailable);
                 published.send_replace(Some(setup_router.clone()));
                 node.publish(Descriptor::Joining);
                 jobs.spawn(run_joined(join, root, client, database, shutdown.clone(), move |issuer, local| {
@@ -118,6 +134,13 @@ pub async fn serve(
     }.await;
     shutdown.cancel();
     drain(&mut jobs, result).await
+}
+
+#[utoipa::path(get, path = "/health", operation_id = "node_health", responses(
+    (status = 200, description = "The Unified Node HTTP listener is live; does not indicate service readiness", content_type = "text/plain", body = String)
+))]
+pub async fn health() -> &'static str {
+    "ok"
 }
 
 fn replica_storage(root: &Path) -> io::Result<device_service::ReplicaStorage> {

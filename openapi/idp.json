@@ -2030,7 +2030,10 @@
                 }
               }
             },
-            "description": "Server is healthy"
+            "description": "Local service is active"
+          },
+          "503": {
+            "description": "Local service is not active"
           }
         }
       }

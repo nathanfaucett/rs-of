@@ -103,17 +103,14 @@ impl NodeCreate {
             .with_state(self.clone())
     }
 
-    pub fn owner_routes(&self) -> Router {
+    pub fn owner_routes(&self, unavailable: Router) -> Router {
         let state = self.state.clone();
         Router::new().fallback(move |request: Request| async move {
-            let router = state.lock().await.router.clone();
-            match router {
-                Some(router) => router
-                    .oneshot(request)
-                    .await
-                    .expect("infallible Node router"),
-                None => StatusCode::NOT_FOUND.into_response(),
-            }
+            let router = state.lock().await.router.clone().unwrap_or(unavailable);
+            router
+                .oneshot(request)
+                .await
+                .expect("infallible Node router")
         })
     }
 

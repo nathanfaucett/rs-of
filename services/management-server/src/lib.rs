@@ -19,5 +19,7 @@ pub use config::AppConfig;
 pub use independent_reset::reset_independent;
 pub use management_service::MANAGEMENT_APPLICATION_URI;
 pub use provisioning::{identity_client, provision_initial_administrator};
-pub use router::{RouterState, openapi_document, openapi_router, public_metadata_router};
+pub use router::{
+    RouterState, health_routes, openapi_document, openapi_router, public_metadata_router,
+};
 pub use runtime::{build_local_router, build_router};
