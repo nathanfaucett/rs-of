@@ -2,20 +2,28 @@ import { randomUUID } from "node:crypto";
 import { expect } from "@playwright/test";
 import {
   openReceivingProfile,
+  pullNativeSecretEnvelopes,
   setUpNativeVault,
   verifyReceivingVault,
+  waitForReceivingWriteSession,
 } from "./native-vault-setup.js";
 import {
   changedSecretCiphertext,
   editLoginPassword,
   readRemote,
+  text,
   unlockExistingVault,
   verifyLoginPassword,
   verifySecureNote,
   waitForRemote,
 } from "./real-backend.js";
 import { test } from "./sync-node.js";
-import { managementOrigin, nodeOrigin, passwordManagerOrigin } from "./sync-test-config.js";
+import {
+  joinedNodeOrigin,
+  managementOrigin,
+  nodeOrigin,
+  passwordManagerOrigin,
+} from "./sync-test-config.js";
 
 test("Deselection and learned revocation stop vault exchange without erasing the delivered vault", async ({
   browser,
@@ -112,6 +120,35 @@ test("Deselection and learned revocation stop vault exchange without erasing the
       await expectLocalPassword(whileDeselected);
     }).toPass({ timeout: 75_000 });
 
+    async function editReceiverNote(note: string) {
+      await receiver.getByRole("button", { name: "Close details", exact: true }).click();
+      await receiver.getByRole("button", { name: `Edit: ${vault.noteName}`, exact: true }).click();
+      await receiver.getByRole("button", { name: "Show Notes", exact: true }).click();
+      await receiver.getByLabel("Notes", { exact: true }).fill(note);
+      await receiver.getByRole("button", { name: "Save changes", exact: true }).click();
+      await expect(receiver).toHaveURL(`${passwordManagerOrigin}/vault`);
+    }
+    const syncToken = await storage.getStorageToken("storage:sync", ["read"]);
+    await waitForReceivingWriteSession(profile);
+    await syncNode.stop();
+    const joinedSocket = `${joinedNodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`;
+    const pushed = receiver.waitForEvent("websocket", {
+      predicate: (socket) => socket.url() === joinedSocket,
+    });
+    await editReceiverNote(`staged-B-${randomUUID()}`);
+    await pushed;
+    await expect(receiver.getByLabel("Cloud backup: Synced", { exact: true })).toBeVisible();
+    const baseline = new Map(
+      deselectedEdit.secrets.map((row) => [text(row, "id"), text(row, "ciphertext")])
+    );
+    const stagedRows = await pullNativeSecretEnvelopes(browser, resourceId, syncToken);
+    const staged = stagedRows.filter(({ id, ciphertext }) => baseline.get(id) !== ciphertext);
+    expect(staged).toHaveLength(1);
+    const stagedNote = staged[0];
+    if (!stagedNote) throw new Error("Missing B-native note edit");
+    await joinedNode.stop();
+    await syncNode.start("ready");
+
     await admin.goto(`${managementOrigin}/devices`);
     const receiverRow = admin.getByRole("row").filter({ hasText: "Receiving Device" });
     await confirmAction(
@@ -119,6 +156,7 @@ test("Deselection and learned revocation stop vault exchange without erasing the
       /when the Devices learn of the revocation.*Copies already delivered are not erased/
     );
     await expect.poll(deviceState).toBe("revoked");
+    await joinedNode.start("ready");
     // Both selections were live. The loss of both lookups shows B learned the Device restriction.
     await expect.poll(() => lookupStatus(identityKey)).toBe(404);
     expect(await lookupStatus("password-manager")).toBe(404);
@@ -127,17 +165,15 @@ test("Deselection and learned revocation stop vault exchange without erasing the
     const sourceEdit = await publishFromA(deselectedEdit, afterRevocation);
     await expectLocalPassword(whileDeselected);
     const receiverEdit = `revoked-B-${randomUUID()}`;
-    await receiver.getByRole("button", { name: "Close details", exact: true }).click();
-    await receiver.getByRole("button", { name: `Edit: ${vault.noteName}`, exact: true }).click();
-    await receiver.getByRole("button", { name: "Show Notes", exact: true }).click();
-    await receiver.getByLabel("Notes", { exact: true }).fill(receiverEdit);
-    await receiver.getByRole("button", { name: "Save changes", exact: true }).click();
-    await expect(receiver).toHaveURL(`${passwordManagerOrigin}/vault`);
+    await editReceiverNote(receiverEdit);
     await expect(
       receiver.getByRole("status", { name: "Cloud backup: Needs attention", exact: true }).first()
     ).toBeVisible({ timeout: 30_000 });
     expect(await lookupStatus("password-manager")).toBe(404);
-    expect(changedSecretCiphertext(sourceEdit, await readRemote(storage, resourceId))).toBe(false);
+    const after = await readRemote(storage, resourceId);
+    expect(changedSecretCiphertext(sourceEdit, after)).toBe(false);
+    const noteOnA = after.secrets.find((row) => text(row, "id") === stagedNote.id);
+    expect(noteOnA && text(noteOnA, "ciphertext")).toBe(baseline.get(stagedNote.id));
 
     await receiver.context().setOffline(true);
     await receiver.getByRole("button", { name: "Lock vault", exact: true }).first().click();

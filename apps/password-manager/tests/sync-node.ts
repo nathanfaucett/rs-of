@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test as base, expect } from "@playwright/test";
 import {
+  joinedManagementOrigin,
   joinedNodeOrigin,
   joinedNodePort,
   managementOrigin,
@@ -20,7 +21,8 @@ interface SyncNode {
 
 function nodeFixture(
   origin: string,
-  port: number
+  port: number,
+  uiOrigin = managementOrigin
 ): Parameters<typeof base.extend<{ syncNode: SyncNode }>>[0]["syncNode"] {
   return async ({ request }, use) => {
     const temp = resolve(repositoryRoot, ".tmp");
@@ -40,7 +42,7 @@ function nodeFixture(
         if (child) throw new Error("Stop the Unified Node before starting it again");
         child = spawn(
           resolve(target, "debug/unified-server"),
-          ["serve", "--data-dir", dataRoot, "--origin", managementOrigin, "--port", String(port)],
+          ["serve", "--data-dir", dataRoot, "--origin", uiOrigin, "--port", String(port)],
           { cwd: repositoryRoot, env: { ...env, PORTLESS_URL: origin }, stdio: "inherit" }
         );
         const running = child;
@@ -111,5 +113,5 @@ function nodeFixture(
 
 export const test = base.extend<{ syncNode: SyncNode; joinedNode: SyncNode }>({
   syncNode: nodeFixture(nodeOrigin, nodePort),
-  joinedNode: nodeFixture(joinedNodeOrigin, joinedNodePort),
+  joinedNode: nodeFixture(joinedNodeOrigin, joinedNodePort, joinedManagementOrigin),
 });

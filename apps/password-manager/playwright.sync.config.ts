@@ -1,6 +1,9 @@
 import { resolve } from "node:path";
 import { defineConfig } from "@playwright/test";
 import {
+  joinedManagementOrigin,
+  joinedManagementPort,
+  joinedNodeOrigin,
   managementPort,
   nodePort,
   passwordManagerOrigin,
@@ -57,6 +60,24 @@ export default defineConfig({
       gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
       env: portlessEnv,
     },
+    ...(OF_NATIVE_VAULT === "1"
+      ? [
+          {
+            command: `exec ${repositoryRoot}/node_modules/.bin/portless run --name joined.management --app-port ${joinedManagementPort} ./node_modules/.bin/vite dev --host 127.0.0.1`,
+            cwd: `${repositoryRoot}/apps/management`,
+            url: `http://127.0.0.1:${joinedManagementPort}/setup`,
+            timeout: 180_000,
+            reuseExistingServer: false,
+            gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
+            env: {
+              ...portlessEnv,
+              PUBLIC_URL: joinedManagementOrigin,
+              PUBLIC_UNIFIED_ORIGIN: joinedNodeOrigin,
+              PUBLIC_IDP_BASE_URL: `${joinedNodeOrigin}/idp`,
+            },
+          } as const,
+        ]
+      : []),
     {
       command: `node --input-type=module -e 'import { mkdir, writeFile } from "node:fs/promises"; await mkdir(${JSON.stringify(syncAppEnvDir)}, { recursive: true }); await writeFile(${JSON.stringify(resolve(syncAppEnvDir, ".env"))}, ${JSON.stringify(syncAppEnv)});' && exec ${repositoryRoot}/node_modules/.bin/portless run --name password-manager --app-port ${passwordManagerPort} ./node_modules/.bin/vite dev --host 127.0.0.1`,
       cwd: `${repositoryRoot}/apps/password-manager`,

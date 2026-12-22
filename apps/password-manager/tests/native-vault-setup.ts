@@ -14,6 +14,7 @@ import {
   waitForRemote,
 } from "./real-backend.js";
 import {
+  joinedManagementOrigin,
   joinedNodeOrigin,
   managementOrigin,
   nodeOrigin,
@@ -92,33 +93,34 @@ export async function setUpNativeVault(
     })
   ).json();
   const code = (await readFile(join(joinedNode.dataRoot, "node-admission/state"), "utf8")).trim();
-  const headers = {
-    Origin: managementOrigin,
-    Authorization: `Setup ${code}`,
-    "Content-Type": "application/json",
-  };
-  expect(
-    (
-      await request.post(`${joinedNodeOrigin}/setup/node/choice`, { headers, data: '"join"' })
-    ).status()
-  ).toBe(204);
-  async function joinAction(data: Record<string, unknown>) {
-    const response = await request.post(`${joinedNodeOrigin}/setup/join`, { headers, data });
-    expect(response.status()).toBe(200);
-    return response.json();
+  const joinPage = await page.context().newPage();
+  let approved: { deviceId: string };
+  try {
+    await joinPage.goto(`${joinedManagementOrigin}/setup`);
+    await joinPage.getByText("Join an existing Installation", { exact: true }).click();
+    await joinPage.getByLabel("Node setup code").fill(code);
+    await joinPage.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(joinPage).toHaveURL(`${joinedManagementOrigin}/setup/join`);
+    await joinPage.getByLabel("Existing Node URL").fill(nodeOrigin);
+    await joinPage.getByLabel("Joining Device name").fill("Receiving Device");
+    await joinPage.getByRole("button", { name: "Prepare join", exact: true }).click();
+    await expect(joinPage.getByText(ready.accepting_public_key, { exact: true })).toBeVisible();
+    await joinPage.getByLabel("I trust this Installation.").check();
+    await joinPage.getByLabel("Installation administrator").fill(username);
+    await joinPage.getByLabel("Administrator password").fill(password);
+    await joinPage.getByRole("button", { name: "Sign in to Installation", exact: true }).click();
+    await joinPage.getByRole("button", { name: "Request pairing", exact: true }).click();
+    await expect(joinPage.getByText("Pairing is pending.")).toBeVisible();
+    await joinPage.getByRole("button", { name: "Approve this Device", exact: true }).click();
+    await expect(joinPage.getByText("This Node joined as a Device.")).toBeVisible();
+    const response = await request.get(`${joinedNodeOrigin}/setup/join`, {
+      headers: { Origin: joinedManagementOrigin },
+    });
+    expect(response.ok()).toBe(true);
+    approved = await response.json();
+  } finally {
+    await joinPage.close();
   }
-  await expect
-    .poll(async () => (await (await request.get(`${joinedNodeOrigin}/setup/node`)).json()).state)
-    .toBe("joining");
-  await joinAction({
-    action: "prepare_unified",
-    installation: nodeOrigin,
-    name: "Receiving Device",
-    address: joinedNodeOrigin,
-  });
-  await joinAction({ action: "request", accessToken, trustedInstallation: nodeOrigin });
-  const approved = await joinAction({ action: "approve", accessToken });
-  expect(approved.stage).toBe("approved");
   await expect
     .poll(async () => (await (await request.get(`${joinedNodeOrigin}/setup/node`)).json()).storage)
     .toBe(`${joinedNodeOrigin}/storage`);
@@ -154,15 +156,29 @@ export async function setUpNativeVault(
   for (const [deviceId, resourceId] of [
     [source.id, control.id],
     [source.id, resource.id],
-    [approved.deviceId, resource.id],
     [source.id, unlockIdentity.id],
-    [approved.deviceId, unlockIdentity.id],
   ]) {
     const placement = await request.put(`${nodeOrigin}/storage/selections`, {
       headers: { Authorization: `Bearer ${management}` },
       data: { deviceId, userId, applicationId, resourceKind: "sql", resourceId },
     });
     expect(placement.status()).toBe(204);
+  }
+  const admin = await page.context().newPage();
+  try {
+    await admin.goto(`${managementOrigin}/storage`);
+    await admin.getByRole("combobox", { name: "Storage User" }).selectOption(userId);
+    await admin.getByRole("combobox", { name: "Storage Application" }).selectOption(applicationId);
+    await admin.getByRole("combobox", { name: "Storage Device" }).selectOption(approved.deviceId);
+    for (const id of [resource.id, unlockIdentity.id]) {
+      const row = admin.getByRole("row").filter({ has: admin.getByText(id, { exact: true }) });
+      await row.getByRole("button", { name: "Select for Device", exact: true }).click();
+      await expect(
+        row.getByRole("button", { name: "Deselect Resource", exact: true })
+      ).toBeVisible();
+    }
+  } finally {
+    await admin.close();
   }
   const ownerToken = await storage.getStorageToken("storage:databases", ["read"]);
   const localLookup = (key: string, token = ownerToken) =>
@@ -245,4 +261,66 @@ export async function verifyReceivingVault(
   await verifySecureNote(receiver, vault.noteName, vault.noteSecret);
   expect(sockets).toContain(`${joinedNodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`);
   expect(sourceAttempts).toEqual([]);
+}
+
+export async function pullNativeSecretEnvelopes(
+  browser: Browser,
+  resourceId: string,
+  token: string
+) {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, serviceWorkers: "block" });
+  try {
+    const probe = await context.newPage();
+    await probe.goto(passwordManagerOrigin);
+    return await probe.evaluate(
+      async ({ module, resourceId, storage, token }) => {
+        const { pullSecretEnvelopes }: typeof import("./native-replica-probe.js") = await import(
+          module
+        );
+        return pullSecretEnvelopes(storage, resourceId, token);
+      },
+      {
+        module: "/tests/native-replica-probe.ts",
+        resourceId,
+        storage: `${joinedNodeOrigin}/storage`,
+        token,
+      }
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+// Initial restore can be read-only. Wake both attachments while A can issue write tokens.
+export async function waitForReceivingWriteSession({
+  receiver,
+  sockets,
+}: {
+  receiver: Page;
+  sockets: string[];
+}) {
+  const synced = receiver.getByLabel("Cloud backup: Synced", { exact: true });
+  await expect(synced).toBeVisible();
+  const joinedSocket = `${joinedNodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`;
+  const countJoinedSockets = () => sockets.filter((url) => url === joinedSocket).length;
+  const beforeWake = countJoinedSockets();
+  const writes = new Set();
+  const observeWrite = (response: import("@playwright/test").Response) => {
+    if (!response.ok() || response.url() !== `${nodeOrigin}/idp/oauth2/token`) return;
+    const form = new URLSearchParams(response.request().postData() ?? "");
+    if (
+      form.get("resource") === "storage:sync" &&
+      form.get("authorization_details") === '[{"type":"storage","actions":["read","write"]}]'
+    )
+      writes.add(response.request());
+  };
+  receiver.on("response", observeWrite);
+  try {
+    await receiver.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect.poll(() => writes.size).toBeGreaterThanOrEqual(2);
+    await expect.poll(countJoinedSockets).toBeGreaterThanOrEqual(beforeWake + 2);
+    await expect(synced).toBeVisible();
+  } finally {
+    receiver.off("response", observeWrite);
+  }
 }

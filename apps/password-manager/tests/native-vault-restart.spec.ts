@@ -1,11 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { expect } from "@playwright/test";
-import { openReceivingProfile, setUpNativeVault } from "./native-vault-setup.js";
+import {
+  openReceivingProfile,
+  pullNativeSecretEnvelopes,
+  setUpNativeVault,
+  waitForReceivingWriteSession,
+} from "./native-vault-setup.js";
 import {
   changedSecretCiphertext,
   editLoginPassword,
   readRemote,
   signInFromPasswordManager,
+  text,
   unlockExistingVault,
   verifyLoginPassword,
   verifySecureNote,
@@ -32,8 +38,10 @@ test("selected native vault converges after independent edits and a cold restart
   const joinedSocket = `${joinedNodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`;
   const aEdit = `A-password-${randomUUID()}`;
   const base = await readRemote(vault.storage, vault.resource.id);
+  const syncToken = await vault.storage.getStorageToken("storage:sync", ["read"]);
   const otherApplication = await vault.exchange("storage:databases", true);
   let aSnapshot: Awaited<ReturnType<typeof readRemote>>;
+  let bEdit: { id: string; ciphertext: string };
   const verifyNoteInTrash = async (target: typeof page) => {
     await expect(target.getByRole("button", { name: vault.noteName, exact: true })).toHaveCount(0);
     await target.getByRole("link", { name: "Trash", exact: true }).click();
@@ -45,23 +53,7 @@ test("selected native vault converges after independent edits and a cold restart
     await verifySecureNote(receiver, vault.noteName, vault.noteSecret);
     const synced = receiver.getByLabel("Cloud backup: Synced", { exact: true });
     await expect(synced).toBeVisible();
-    // Initial restore can be read-only. Wake both attachments while A can still issue write tokens.
-    const countJoinedSockets = () => sockets.filter((url) => url === joinedSocket).length;
-    const beforeWake = countJoinedSockets();
-    const writes = new Set();
-    receiver.on("response", (response) => {
-      if (!response.ok() || response.url() !== `${nodeOrigin}/idp/oauth2/token`) return;
-      const form = new URLSearchParams(response.request().postData() ?? "");
-      if (
-        form.get("resource") === "storage:sync" &&
-        form.get("authorization_details") === '[{"type":"storage","actions":["read","write"]}]'
-      )
-        writes.add(response.request());
-    });
-    await receiver.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect.poll(() => writes.size).toBeGreaterThanOrEqual(2);
-    await expect.poll(countJoinedSockets).toBeGreaterThanOrEqual(beforeWake + 2);
-    await expect(synced).toBeVisible();
+    await waitForReceivingWriteSession({ receiver, sockets });
     await syncNode.stop();
     await expect
       .poll(async () => (await vault.localLookup("password-manager")).status(), { timeout: 15_000 })
@@ -81,6 +73,13 @@ test("selected native vault converges after independent edits and a cold restart
     await expect(note).toHaveCount(0);
     // The visible Storage status confirms the browser pushed the edit to B, not just IndexedDB.
     await expect(synced).toBeVisible({ timeout: 45_000 });
+    const liveB = await pullNativeSecretEnvelopes(browser, vault.resource.id, syncToken);
+    const before = new Map(base.secrets.map((row) => [text(row, "id"), text(row, "ciphertext")]));
+    const changed = liveB.filter((row) => before.get(row.id) !== row.ciphertext);
+    expect(changed).toHaveLength(1);
+    const staged = changed[0];
+    if (!staged) throw new Error("Missing B-native Trash edit");
+    bEdit = staged;
     await joinedNode.stop();
 
     await syncNode.start("ready");
@@ -104,9 +103,16 @@ test("selected native vault converges after independent edits and a cold restart
     expect((await vault.localLookup("password-manager", vault.accessToken)).status()).toBe(401);
     expect((await vault.localLookup(vault.controlKey)).status()).toBe(404);
     expect((await vault.localLookup("password-manager", otherApplication)).status()).toBe(404);
-    await receiver.getByRole("button", { name: "Lock vault", exact: true }).first().click();
-    await open(receiver);
-    await verifyNoteInTrash(receiver);
+    const retained = await pullNativeSecretEnvelopes(browser, vault.resource.id, syncToken);
+    expect(retained).toHaveLength(base.secrets.length);
+    expect(retained).toContainEqual(bEdit);
+    for (const row of retained.filter((row) => row.id !== bEdit.id)) {
+      expect(
+        base.secrets.some(
+          (prior) => text(prior, "id") === row.id && text(prior, "ciphertext") === row.ciphertext
+        )
+      ).toBe(true);
+    }
     expect(sourceAttempts).toEqual([]);
   } finally {
     await context.close();
@@ -117,7 +123,11 @@ test("selected native vault converges after independent edits and a cold restart
   await waitForRemote(
     vault.storage,
     vault.resource.id,
-    (current) => changedSecretCiphertext(aSnapshot, current),
+    (current) =>
+      changedSecretCiphertext(aSnapshot, current) &&
+      current.secrets.some(
+        (row) => text(row, "id") === bEdit.id && text(row, "ciphertext") === bEdit.ciphertext
+      ),
     "A did not receive B's disconnected edit through native replication"
   );
   const original = await browser.newContext({ ignoreHTTPSErrors: true });

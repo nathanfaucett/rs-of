@@ -28,6 +28,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",
     "@ofsdk/storage-client": "workspace:*",
+    "@ofsdk/storage-sync-client": "workspace:*",
     "@playwright/test": "^1.64.1",
     "@standard-schema/spec": "^1.1.0",
     "@sveltejs/adapter-static": "^3.0.10",
