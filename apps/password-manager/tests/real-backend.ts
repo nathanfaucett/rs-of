@@ -289,6 +289,7 @@ export async function createVaultAndRecords(
   const vaultName = `Acceptance vault ${randomUUID()}`;
   const loginName = `Encrypted login ${randomUUID()}`;
   const noteName = `Encrypted note ${randomUUID()}`;
+  const loginUsername = `vault-user-${randomUUID()}`;
 
   await page.goto(origin);
   await page.getByRole("button", { name: "Create new vault" }).click();
@@ -301,7 +302,7 @@ export async function createVaultAndRecords(
   await page.getByRole("button", { name: "New item" }).click();
   await page.getByRole("menuitem", { name: "New login" }).click();
   await page.getByLabel("Name", { exact: true }).fill(loginName);
-  await page.getByLabel("Username", { exact: true }).fill(`user-${randomUUID()}`);
+  await page.getByLabel("Username", { exact: true }).fill(loginUsername);
   await page.getByLabel("Password", { exact: true }).fill(secretMarker);
   await page.getByLabel("Confirm password", { exact: true }).fill(secretMarker);
   await page.getByRole("button", { name: "Create item", exact: true }).click();
@@ -313,7 +314,7 @@ export async function createVaultAndRecords(
   await page.getByLabel("Notes", { exact: true }).fill(noteMarker);
   await page.getByRole("button", { name: "Create item", exact: true }).click();
   await expect(page.getByRole("button", { name: noteName, exact: true })).toBeVisible();
-  return { vaultName, loginName, noteName };
+  return { vaultName, loginName, loginUsername, noteName };
 }
 
 export async function createSignedInProfile(

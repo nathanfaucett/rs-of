@@ -41,6 +41,7 @@ jobs:
           {
             echo "image=${IMAGE_REPOSITORY,,}:ci-${{ hashFiles('.github/ci/Dockerfile', 'package.json') }}"
             echo "playwright=${playwright}"
+            echo "pnpm=$(python3 -c 'import json; print(json.load(open("package.json"))["packageManager"])')"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Set up Docker Buildx
@@ -60,6 +61,7 @@ jobs:
           file: .github/ci/Dockerfile
           build-args: |
             PLAYWRIGHT_VERSION=${{ steps.image.outputs.playwright }}
+            PNPM_PACKAGE=${{ steps.image.outputs.pnpm }}
           tags: ${{ steps.image.outputs.image }}
           push: true
           cache-from: |
@@ -283,6 +285,47 @@ jobs:
 
       - name: Run real-backend extension sync acceptance
         run: pnpm --filter @ofsdk/password-manager run test:extension-sync
+
+  browser-vault-sync:
+    name: Browser vault sync acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      PORTLESS_PORT: "1355"
+    steps:
+      - *checkout
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - uses: pnpm/action-setup@v4
+
+      - name: Install native and WASM build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libdbus-1-dev libnss3-tools protobuf-compiler
+          rustup show active-toolchain
+          rustup target add wasm32-unknown-unknown
+          cargo install wasm-pack --version 0.13.1 --locked
+
+      - name: Build frontend dependencies from this checkout
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm frontend:prepare
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Start local Portless HTTPS proxy
+        run: |
+          echo '127.0.0.1 unified.localhost management.localhost password-manager.localhost' | sudo tee -a /etc/hosts
+          pnpm exec portless proxy start --port 1355
+
+      - name: Run browser vault sync acceptance
+        run: pnpm --filter @ofsdk/password-manager test:sync
 
   openapi:
     name: OpenAPI contracts and SDKs

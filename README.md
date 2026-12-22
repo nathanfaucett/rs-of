@@ -15,7 +15,7 @@ The repository is migrating to the [accepted target architecture](docs/architect
 | Local encrypted password vault         | Development reference application, not a production password manager                                                                                                                                                                                                                                                                                                           |
 | Shared multi-User Installation Devices | Installation-level Device lifecycle and Storage-owned SQL/KV/filesystem Selection are implemented; SQL/KV replication, local filesystem deselection/Residency boundaries, and Storage-authorized connected-peer filesystem metadata exchange have focused runtime coverage; broader filesystem synchronization, offline convergence, and complete revocation are not qualified |
 | Two-Device offline convergence         | Not qualified                                                                                                                                                                                                                                                                                                                                                                  |
-| Browser synchronization                | Real-backend Chromium acceptance covers encrypted upload/edit, clean-profile restore, offline history merge, and sign-out; broader browser support remains incomplete                                                                                                                                                                                                          |
+| Browser synchronization | Real-backend Chromium acceptance covers encrypted upload and edits, clean-profile restore after a cold Unified Node restart, offline history merge, and sign-out. Broader browser support remains incomplete |
 | Linux FUSE mounts                      | Full Residency only; filesystem Selection and local deselection/Residency boundaries have focused tests; shared-Replica synchronization is not qualified                                                                                                                                                                                                                       |
 | Independent and desktop deployments    | Can create a first Installation. An existing Installation admits Devices, not additional server authorities.                                                                                                                                                                                                                                                                   |
 
@@ -33,7 +33,7 @@ A Room meets only on a signaling server, so the applications report one that doe
 
 ## Local backend
 
-Prerequisites are defined by `rust-toolchain.toml`, `Cargo.toml`, and `.nvmrc`. Install `just` and pnpm 12.4.1 for the full development workflow.
+Prerequisites are defined by `rust-toolchain.toml`, `Cargo.toml`, and `.nvmrc`. Install `just` and pnpm (the version in `package.json`) for the full development workflow.
 
 First-run setup requires Unix. If Portless is not running, start the trusted HTTPS proxy on the development port:
 

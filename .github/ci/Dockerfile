@@ -37,7 +37,8 @@ RUN cargo install just --locked \
     && cargo install cargo-hack --locked \
     && cargo install wasm-pack --version 0.13.1 --locked
 
-RUN npm install --global pnpm@12.4.1
+ARG PNPM_PACKAGE
+RUN npm install --global "${PNPM_PACKAGE}"
 
 ARG PLAYWRIGHT_VERSION
 RUN npx --yes "playwright@${PLAYWRIGHT_VERSION}" install-deps chromium \
