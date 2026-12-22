@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import {
   configuredServiceUrl,
-  discoverServices,
+  discoverNodeServices,
   normalizeOrigin,
   serviceUrlFromOrigin,
   validateServiceApiUrl,
@@ -28,42 +28,25 @@ test("validates the selected owner through its public version endpoint", async (
   );
 });
 
-test("discovers all unified prefixes from a base URL", async () => {
-  const fetchApi = vi.fn<typeof fetch>().mockImplementation(async (input) => {
-    const path = new URL(String(input)).pathname;
-    const owner = path.split("/")[1];
-    return version(`${owner}-server`);
+test("discovers a Node before owner services start", async () => {
+  const fetchApi = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(Response.json({ state: "awaiting_choice" }));
+  await expect(discoverNodeServices("https://node.test", fetchApi)).resolves.toEqual({
+    idp: "https://node.test/idp",
+    management: "https://node.test/management",
+    device: "https://node.test/device",
+    storage: "https://node.test/storage",
   });
-  await expect(discoverServices("https://node.test/idp/", fetchApi)).resolves.toEqual({
-    kind: "unified",
-    urls: {
-      idp: "https://node.test/idp",
-      management: "https://node.test/management",
-      device: "https://node.test/device",
-      storage: "https://node.test/storage",
-    },
-  });
-});
-
-test("identifies a separate service without inferring other hosts", async () => {
-  const fetchApi = vi.fn<typeof fetch>().mockImplementation(async (input) => {
-    const url = new URL(String(input));
-    return url.pathname === "/version"
-      ? version("device-server")
-      : new Response(null, { status: 404 });
-  });
-  await expect(discoverServices("https://device.test/", fetchApi)).resolves.toEqual({
-    kind: "separate",
-    owner: "device",
-    url: "https://device.test",
-  });
+  expect(fetchApi).toHaveBeenCalledTimes(1);
+  expect(fetchApi).toHaveBeenCalledWith("https://node.test/setup/node", expect.anything());
 });
 
 test("rejects invalid URLs and unrelated version endpoints", async () => {
   const fetchApi = vi.fn<typeof fetch>().mockResolvedValue(version("other-server"));
-  await expect(discoverServices("not-a-url", fetchApi)).resolves.toBeNull();
-  await expect(discoverServices("http://remote.test", fetchApi)).resolves.toBeNull();
-  await expect(discoverServices("https://node.test", fetchApi)).resolves.toBeNull();
+  await expect(discoverNodeServices("not-a-url", fetchApi)).resolves.toBeNull();
+  await expect(discoverNodeServices("http://remote.test", fetchApi)).resolves.toBeNull();
+  await expect(discoverNodeServices("https://node.test", fetchApi)).resolves.toBeNull();
 });
 
 test("normalizes a user input to an origin with a default HTTPS protocol", () => {

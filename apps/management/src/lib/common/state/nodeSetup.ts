@@ -1,8 +1,9 @@
+import { createStorage } from "@ofsdk/svelte-headless";
 import { isTauri } from "@tauri-apps/api/core";
 import * as v from "valibot";
 import { env } from "$env/dynamic/public";
 import { getIdpApiUrl } from "./idpClient.svelte";
-import { normalizeOrigin } from "./serviceApi";
+import { normalizeOrigin, readNodeDescriptor } from "./serviceApi";
 
 const loginClientSchema = v.object({
   client_id: v.pipe(v.string(), v.nonEmpty()),
@@ -46,8 +47,17 @@ const setupInit: RequestInit = {
 };
 let handoff: { node: string; choice: Choice; code: string } | undefined;
 
+const nodeOrigin = createStorage<string | null>(
+  "unified-node-origin",
+  env["PUBLIC_UNIFIED_ORIGIN"] ?? null
+);
+
+export function setUnifiedNode(origin: string | null): void {
+  nodeOrigin.item = origin;
+}
+
 export function unifiedNode(): string | undefined {
-  const { PUBLIC_UNIFIED_ORIGIN: configured } = env;
+  const configured = nodeOrigin.item;
   if (!configured || isTauri()) return undefined;
   let base: string;
   try {
@@ -71,12 +81,7 @@ export async function nodeSetupStatus(
 ): Promise<NodeSetupStatus | undefined> {
   const node = unifiedNode();
   if (!node) return;
-  const response = await fetchApi(`${node}/setup/node`, {
-    ...setupInit,
-    signal: AbortSignal.timeout(5000),
-  }).catch(() => undefined);
-  const descriptor = response?.ok ? await response.json().catch(() => undefined) : undefined;
-  return parseNodeSetupStatus(node, descriptor);
+  return parseNodeSetupStatus(node, await readNodeDescriptor(node, fetchApi));
 }
 
 function parseNodeSetupStatus(node: string, value: unknown): NodeSetupStatus {

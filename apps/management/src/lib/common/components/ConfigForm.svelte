@@ -1,5 +1,6 @@
 <script lang="ts">
     import { Alert, Button, FormField, Input } from "@ofsdk/ui";
+    import { invalidateAll } from "$app/navigation";
     import {
         getDeviceApiUrl,
         setDeviceApiUrl,
@@ -12,13 +13,13 @@
         getManagementApiUrl,
         setManagementApiUrl,
     } from "$lib/common/state/managementClient.svelte";
+    import { setUnifiedNode, unifiedNode } from "$lib/common/state/nodeSetup";
     import { notifications } from "$lib/common/state/notifications.svelte";
     import {
         configuredServiceUrl,
-        discoverServices,
+        discoverNodeServices,
         normalizeOrigin,
         type ServiceApiUrls,
-        type ServiceDiscovery,
         type ServiceOwner,
         serviceOwners,
         validateServiceApiUrl,
@@ -49,21 +50,6 @@
         storage: "https://node.example:3444/storage",
     };
 
-    function configuredOrigin(): string {
-        for (const configured of [
-            getIdpApiUrl(),
-            getManagementApiUrl(),
-            getDeviceApiUrl(),
-            getStorageApiUrl(),
-        ]) {
-            if (!configured) continue;
-            try {
-                return normalizeOrigin(configured);
-            } catch {}
-        }
-        return "";
-    }
-
     type Addresses = Record<ServiceOwner, string>;
 
     function storedAddresses(): Addresses {
@@ -75,9 +61,10 @@
         };
     }
 
-    let origin = $state(configuredOrigin());
+    let origin = $state(unifiedNode() ?? "");
     let addresses = $state<Addresses>(storedAddresses());
-    let discovery = $state.raw<ServiceDiscovery>();
+    let discovery = $state(unifiedNode());
+    let originEdited = $state(false);
     let discoveryError = $state("");
     let discovering = $state(false);
     let saving = $state(false);
@@ -85,11 +72,13 @@
     /** Editing one address drops the unified fill; that service keeps its own value. */
     function editAddress(): void {
         discovery = undefined;
+        originEdited = false;
         discoveryError = "";
     }
 
     function editOrigin(value: string): void {
         origin = value;
+        originEdited = Boolean(value.trim());
         discovery = undefined;
         discoveryError = "";
     }
@@ -105,16 +94,16 @@
         }
         discovering = true;
         try {
-            const detected = await discoverServices(unified);
-            if (detected?.kind !== "unified") {
+            const detected = await discoverNodeServices(unified);
+            if (!detected) {
                 discoveryError =
-                    detected === null
-                        ? "No supported service /version endpoints were found at this origin."
-                        : "This origin answers for one service only. Enter each service address below.";
+                    "No Node setup endpoint answered at this origin. For standalone services, enter each service address below.";
                 return false;
             }
-            discovery = detected;
-            addresses = { ...detected.urls };
+            discoveryError = "";
+            discovery = unified;
+            originEdited = false;
+            addresses = detected;
             return true;
         } finally {
             discovering = false;
@@ -126,6 +115,7 @@
         if (saving) return;
         saving = true;
         try {
+            if (originEdited && !(await fillFromOrigin())) return;
             const problems: Partial<Record<ServiceOwner, string>> = {};
             const resolved = {} as ServiceApiUrls;
             for (const owner of serviceOwners) {
@@ -135,7 +125,10 @@
                         problems[owner] = "Enter this service address.";
                         continue;
                     }
-                    if (!(await validateServiceApiUrl(base, owner))) {
+                    if (
+                        !discovery &&
+                        !(await validateServiceApiUrl(base, owner))
+                    ) {
                         problems[owner] =
                             "This address does not answer as this service.";
                         continue;
@@ -161,8 +154,9 @@
             setDeviceApiUrl(resolved.device);
             setManagementApiUrl(resolved.management);
             addresses = { ...resolved };
-            discovery = { kind: "unified", urls: resolved };
+            setUnifiedNode(discovery ?? null);
             onSaved();
+            await invalidateAll();
         } finally {
             saving = false;
         }
@@ -187,6 +181,7 @@
                 aria-label="Server origin"
                 placeholder="https://node.example:3444"
                 bind:value={origin}
+                disabled={saving || discovering}
                 oninput={(event) => editOrigin(event.currentTarget.value)}
             />
         {/snippet}
@@ -198,9 +193,9 @@
         onclick={() => void fillFromOrigin()}
         disabled={discovering || saving || !origin.trim()}
     >
-        {discovering ? "Checking services…" : "Set all service addresses"}
+        {discovering ? "Checking Node…" : "Set all service addresses"}
     </Button>
-    {#if discovery?.kind === "unified"}
+    {#if discovery}
         <Alert tone="success">
             All four service addresses come from this Node origin.
         </Alert>
@@ -217,7 +212,7 @@
             {#each serviceOwners as owner (owner)}
                 <FormField
                     label={serviceLabels[owner]}
-                    description={discovery?.kind === "unified"
+                    description={discovery
                         ? "From the Node origin above."
                         : "The app checks this address against its service /version endpoint."}
                 >
@@ -229,7 +224,7 @@
                             aria-label={serviceLabels[owner]}
                             placeholder={servicePlaceholders[owner]}
                             bind:value={addresses[owner]}
-                            disabled={saving}
+                            disabled={saving || discovering}
                             oninput={() => editAddress()}
                         />
                     {/snippet}

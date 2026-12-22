@@ -1,9 +1,7 @@
 export const serviceOwners = ["idp", "management", "device", "storage"] as const;
 export type ServiceOwner = (typeof serviceOwners)[number];
 export type ServiceApiUrls = Record<ServiceOwner, string>;
-export type ServiceDiscovery =
-  | { kind: "unified"; urls: ServiceApiUrls }
-  | { kind: "separate"; owner: ServiceOwner; url: string };
+const nodeSetupStates = ["awaiting_choice", "starting", "creating", "joining", "blocked", "ready"];
 
 const serviceNames: Record<ServiceOwner, string> = {
   idp: "idp-server",
@@ -84,29 +82,34 @@ export async function validateServiceApiUrl(
   return (await readServiceName(base, fetchApi)) === serviceNames[owner];
 }
 
-export async function discoverServices(
+export async function readNodeDescriptor(origin: string, fetchApi: typeof fetch = fetch) {
+  const response = await fetchApi(`${origin}/setup/node`, {
+    cache: "no-store",
+    credentials: "omit",
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  }).catch(() => undefined);
+  return response?.ok ? response.json().catch(() => undefined) : undefined;
+}
+
+export async function discoverNodeServices(
   input: string,
   fetchApi: typeof fetch = fetch
-): Promise<ServiceDiscovery | null> {
-  let base: string;
+): Promise<ServiceApiUrls | null> {
+  let origin: string;
   try {
-    base = normalizeBase(input);
+    origin = normalizeOrigin(input);
   } catch {
     return null;
   }
-  const root = serviceOwners.reduce(
-    (candidate, owner) => candidate.replace(new RegExp(`/${owner}$`), ""),
-    base
-  );
-  const urls = Object.fromEntries(
-    serviceOwners.map((owner) => [owner, `${root}/${owner}`])
-  ) as ServiceApiUrls;
-  const unified = await Promise.all(
-    serviceOwners.map((owner) => validateServiceApiUrl(urls[owner], owner, fetchApi))
-  );
-  if (unified.every(Boolean)) return { kind: "unified", urls };
-
-  const name = await readServiceName(base, fetchApi);
-  const owner = serviceOwners.find((owner) => serviceNames[owner] === name);
-  return owner ? { kind: "separate", owner, url: base } : null;
+  const descriptor = await readNodeDescriptor(origin, fetchApi);
+  if (typeof descriptor?.state !== "string" || !nodeSetupStates.includes(descriptor.state)) {
+    return null;
+  }
+  return {
+    idp: serviceUrlFromOrigin(origin, "idp"),
+    management: serviceUrlFromOrigin(origin, "management"),
+    device: serviceUrlFromOrigin(origin, "device"),
+    storage: serviceUrlFromOrigin(origin, "storage"),
+  };
 }

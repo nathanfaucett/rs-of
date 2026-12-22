@@ -4,11 +4,17 @@ const origin = "https://node.test";
 const code = "a".repeat(64);
 const selected = vi.hoisted(() => ({ idp: "", storage: "" }));
 const fetchSetupHosts = vi.hoisted(() => vi.fn());
-vi.mock("$env/dynamic/public", () => ({ env: { PUBLIC_UNIFIED_ORIGIN: origin } }));
+vi.mock("$env/dynamic/public", () => ({
+  env: { PUBLIC_UNIFIED_ORIGIN: origin },
+}));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));
 vi.mock("./idpClient.svelte", () => ({ getIdpApiUrl: () => selected.idp }));
-vi.mock("./deviceClient.svelte", () => ({ getDeviceApiUrl: () => `${origin}/device` }));
-vi.mock("./storageApiUrl.svelte", () => ({ getStorageApiUrl: () => selected.storage }));
+vi.mock("./deviceClient.svelte", () => ({
+  getDeviceApiUrl: () => `${origin}/device`,
+}));
+vi.mock("./storageApiUrl.svelte", () => ({
+  getStorageApiUrl: () => selected.storage,
+}));
 vi.mock("./setupApi", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./setupApi")>()),
   fetchSetupHosts,
@@ -53,6 +59,19 @@ beforeEach(() => {
   vi.stubGlobal("window", { location: new URL("https://app.test") });
 });
 
+it("uses the Node selected in Settings instead of the build default", async () => {
+  const setup = await import("./nodeSetup");
+  const custom = "https://custom.test";
+  selected.idp = `${custom}/idp`;
+  setup.setUnifiedNode(custom);
+  fetch.mockResolvedValueOnce(Response.json({ state: "awaiting_choice" }));
+  await expect(setup.nodeSetupStatus()).resolves.toEqual({
+    route: "/setup",
+    state: "awaiting_choice",
+  });
+  expect(fetch).toHaveBeenCalledWith(`${custom}/setup/node`, expect.anything());
+});
+
 it.each(["create", "join"] as const)(
   "hands the code to %s only after successful choice",
   async (choice) => {
@@ -75,7 +94,11 @@ it.each(["create", "join"] as const)(
 
 it("reads protected recovery and sends only the exact Create and cancel fields", async () => {
   const setup = await import("./nodeSetup");
-  const intent = { administrator: "admin", password_required: false, operation_nonce: "nonce" };
+  const intent = {
+    administrator: "admin",
+    password_required: false,
+    operation_nonce: "nonce",
+  };
   fetch
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
     .mockResolvedValueOnce(Response.json(intent))
@@ -202,14 +225,24 @@ it("closes instead of reporting readiness from an invalid descriptor", async () 
 
 it("uses only the Node descriptor to verify local readiness and selected bases", async () => {
   const { observeOnboarding } = await import("./onboarding");
-  const ready = { state: "ready", idp: selected.idp, storage: selected.storage };
+  const ready = {
+    state: "ready",
+    idp: selected.idp,
+    storage: selected.storage,
+  };
   const login_client = { client_id: "node-login", scopes: ["openid"] };
   fetch.mockImplementation(async () => Response.json({ ...ready, login_client }));
-  expect(await observeOnboarding()).toMatchObject({ state: "ready", loginClient: login_client });
+  expect(await observeOnboarding()).toMatchObject({
+    state: "ready",
+    loginClient: login_client,
+  });
   fetch.mockResolvedValueOnce(Response.json(ready));
   expect(await observeOnboarding()).toMatchObject({ state: "blocked" });
   selected.storage = "https://other.test/storage";
-  expect(await observeOnboarding()).toMatchObject({ state: "blocked", action: "prerequisite" });
+  expect(await observeOnboarding()).toMatchObject({
+    state: "blocked",
+    action: "prerequisite",
+  });
   expect(fetchSetupHosts).not.toHaveBeenCalled();
   expect(fetch.mock.calls.map(([url]) => url)).toEqual(Array(3).fill(`${origin}/setup/node`));
 });
