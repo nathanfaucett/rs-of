@@ -566,6 +566,7 @@ export class StorageClient extends ScopedStorage {
   }
 
   readonly #options: StorageClientOptions;
+  readonly #sqlTokens = new Map<string, { token: string; expiresAt: number }>();
 
   constructor(options: StorageClientOptions) {
     super(options);
@@ -608,14 +609,54 @@ export class StorageClient extends ScopedStorage {
   ): Promise<string> {
     return exchangeToken(this.#options, actions, signal, resource);
   }
+  /** For a single live SQL attachment. Never use this client across login sessions. */
+  async getRetainedSqlSyncToken(actions: StorageAction[], signal?: AbortSignal): Promise<string> {
+    const scope = actions.join(" ");
+    const started = Date.now();
+    try {
+      const { token, expiresIn } = await requestStorageToken(
+        this.#options,
+        actions,
+        signal,
+        "storage:sync"
+      );
+      if (expiresIn && Number.isFinite(expiresIn) && expiresIn > 0) {
+        this.#sqlTokens.set(scope, { token, expiresAt: started + expiresIn * 1000 });
+      } else {
+        this.#sqlTokens.delete(scope);
+      }
+      return token;
+    } catch (error) {
+      signal?.throwIfAborted();
+      const cause = error instanceof Error ? (error.cause ?? error) : error;
+      if (
+        cause instanceof IdpFetchError ||
+        (cause instanceof IdpResponseError && [502, 504].includes(cause.response.status))
+      ) {
+        const retained = this.#sqlTokens.get(scope);
+        if (retained && Date.now() < retained.expiresAt) return retained.token;
+      }
+      this.#sqlTokens.delete(scope);
+      throw error;
+    }
+  }
 }
 
 async function exchangeToken(
   options: StorageClientOptions,
-  actions: ("read" | "write")[],
+  actions: StorageAction[],
   signal?: AbortSignal,
   resource = "storage:filesystems"
 ): Promise<string> {
+  return (await requestStorageToken(options, actions, signal, resource)).token;
+}
+
+async function requestStorageToken(
+  options: StorageClientOptions,
+  actions: ("read" | "write")[],
+  signal: AbortSignal | undefined,
+  resource: string
+): Promise<{ token: string; expiresIn: number | null | undefined }> {
   signal?.throwIfAborted();
   const subjectToken = await options.bearerToken(signal);
   signal?.throwIfAborted();
@@ -642,7 +683,9 @@ async function exchangeToken(
     )
     .catch((error: unknown) => {
       if (error instanceof IdpResponseError)
-        throw new Error(`Storage token exchange failed: ${error.response.status}`);
+        throw new Error(`Storage token exchange failed: ${error.response.status}`, {
+          cause: error,
+        });
       if (error instanceof IdpFetchError) throw storageUnavailable(error);
       throw error;
     });
@@ -650,7 +693,7 @@ async function exchangeToken(
   if (!result.accessToken) {
     throw new Error("Storage token exchange returned no access token");
   }
-  return result.accessToken;
+  return { token: result.accessToken, expiresIn: result.expiresIn };
 }
 
 function parseUrl(value: URL | string, path = ""): URL {

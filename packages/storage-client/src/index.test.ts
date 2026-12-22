@@ -55,6 +55,36 @@ it("reports the Storage upload integrity error while waiting for a receipt", asy
 });
 
 describe("StorageClient", () => {
+  it("reuses only a live SQL capability on an outage and forgets it after denial", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
+    try {
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(Response.json({ access_token: "write-token", expires_in: 60 }))
+        .mockResolvedValue(new Response(null, { status: 502 }));
+      const client = new StorageClient({
+        idpBaseUrl: "https://idp.example/idp",
+        storageBaseUrl: "https://storage.example/storage",
+        clientId: "example-client",
+        bearerToken: () => "user-token",
+        fetch,
+      });
+      const write = () => client.getRetainedSqlSyncToken(["read", "write"]);
+      await expect(write()).resolves.toBe("write-token");
+      await expect(write()).resolves.toBe("write-token");
+      await expect(client.getRetainedSqlSyncToken(["read"])).rejects.toThrow("502");
+      fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+      await expect(write()).rejects.toThrow("403");
+      await expect(write()).rejects.toThrow("502");
+      fetch.mockResolvedValueOnce(Response.json({ access_token: "next-token", expires_in: 60 }));
+      await expect(write()).resolves.toBe("next-token");
+      now.mockReturnValue(70_000);
+      await expect(write()).rejects.toThrow("502");
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("does not expose obsolete SQL handle methods", () => {
     const client = new StorageClient({
       idpBaseUrl: "https://idp.example/idp",

@@ -16,7 +16,7 @@ use storage_service::{
 
 use crate::device_client::DeviceClient;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReplicaResource {
     pub(crate) owner_subject: String,
     pub(crate) application_id: String,
@@ -24,7 +24,7 @@ pub struct ReplicaResource {
     pub(crate) resource_id: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceReplicationPolicy {
     pub(crate) device_id: Id,
     pub(crate) endpoint_id: EndpointId,

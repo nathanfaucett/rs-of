@@ -15,7 +15,7 @@ The repository is migrating to the [accepted target architecture](docs/architect
 | Local encrypted password vault         | Development reference application, not a production password manager                                                                                                                                                                                                                                                                                                           |
 | Shared multi-User Installation Devices | Installation-level Device lifecycle and Storage-owned SQL/KV/filesystem Selection are implemented; SQL/KV replication, local filesystem deselection/Residency boundaries, and Storage-authorized connected-peer filesystem metadata exchange have focused runtime coverage; broader filesystem synchronization, offline convergence, and complete revocation are not qualified |
 | Two-Device offline convergence         | Not qualified                                                                                                                                                                                                                                                                                                                                                                  |
-| Browser synchronization                | Real-backend Chromium acceptance covers encrypted upload/edit, clean-profile restore, offline history merge, and sign-out; broader browser support remains incomplete                                                                                                                                                                                                          |
+| Browser synchronization | Real-backend Chromium acceptance covers encrypted upload and edits, clean-profile restore after a cold Unified Node restart, offline history merge, and sign-out. Broader browser support remains incomplete |
 | Linux FUSE mounts                      | Full Residency only; filesystem Selection and local deselection/Residency boundaries have focused tests; shared-Replica synchronization is not qualified                                                                                                                                                                                                                       |
 | Independent and desktop deployments    | Can create a first Installation. An existing Installation admits Devices, not additional server authorities.                                                                                                                                                                                                                                                                   |
 
@@ -33,7 +33,7 @@ A Room meets only on a signaling server, so the applications report one that doe
 
 ## Local backend
 
-Prerequisites are defined by `rust-toolchain.toml`, `Cargo.toml`, and `.nvmrc`. Install `just` and pnpm 12.4.1 for the full development workflow.
+Prerequisites are defined by `rust-toolchain.toml`, `Cargo.toml`, and `.nvmrc`. Install `just` and pnpm (the version in `package.json`) for the full development workflow.
 
 First-run setup requires Unix. If Portless is not running, start the trusted HTTPS proxy on the development port:
 
@@ -51,7 +51,7 @@ pnpm apps:dev
 Open the [management UI](https://management.localhost:1355). Choose **Start a new Installation** or **Join an existing Installation**, enter the protected Node code from the private file whose path the server prints, then select **Continue**. The browser reuses that code in memory only. Reenter it if setup resumes after a reload or an OIDC sign-in redirect. Portless can prefix these hostnames in a Git worktree; use the URLs it prints. You do not need to set environment variables.
 
 - **Create** sets the first administrator and starts the services with shared local control state. Resource Replicas use the Device-configured local root. It does not expose owner setup routes or seed accounts. The Node pushes readiness updates to the app.
-- **Join** uses the same Node code, but still requires pairing and approval from the existing Installation. It does not start local owner APIs or create accounts.
+- **Join** takes one existing Unified Node URL. Confirm trust, then use an Installation administrator account to request pairing and approve the Device. Approval survives restart. The joined Node starts native SQL replication using retained Device state. Storage still requires exact Selection on both Devices. Join exposes limited local SQL access for selected owner Replicas. It does not start a new IdP or Management authority, create accounts, grant Resource access, or select Resources. This is not Sync Server sign-in or Direct browser sync.
 
 After sign-in, use the sidebar or mobile bottom navigation to switch between Dashboard, Applications, Devices, Storage, and Users. Use **Settings** to check or change service addresses. Approve Devices in **Devices** and select resources for replication in **Storage**.
 

@@ -189,6 +189,7 @@ impl NodeCreate {
         }
         self.node.retire(Choice::Create)?;
         let client_id = record.login.to_string();
+        let accepting_public_key = record.endpoint_id().to_string();
         state.router = Some(router);
         state.storage_runtime = Some(storage);
         state.active = None;
@@ -196,6 +197,7 @@ impl NodeCreate {
         self.node.publish(Descriptor::Ready {
             idp: format!("{}/idp", runtime.base),
             storage: format!("{}/storage", runtime.base),
+            accepting_public_key: Some(accepting_public_key),
             login_client: Some(LoginClient {
                 client_id,
                 scopes: vec!["openid"],

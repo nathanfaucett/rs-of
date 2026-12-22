@@ -18,6 +18,28 @@ cargo test -p unified-server --test composition
 
 The composition source starts the actual binary with fresh state. It covers local health/discovery, sign-in and PKCE flows, seeded Users, Resource use, restart, and HTTP/TLS variants. A passing run qualifies only that local composition path, not independent deployment or the target shared-Device model.
 
+## Production Unified Join
+
+Requires the Node.js version in `.nvmrc` and OpenSSL. The test uses two fresh roots, production Unified processes, and a local HTTPS proxy with a test certificate. It checks public Create, protected Join, trust confirmation, pending resume, Device approval, and a receiving Node restart with the authority stopped.
+
+```sh
+cargo build --locked -p unified-server --bin unified-server
+node tests/system/unified-join.mjs target/debug/unified-server
+```
+
+This does not test the browser UI or native Replica placement.
+
+### Production native SQL transfer
+
+Run on Linux with the same prerequisites:
+
+```sh
+cargo build --locked -p unified-server --bin unified-server --example check-native-transfer --example sign-join-test-approval
+node tests/system/unified-join.mjs target/debug/unified-server --transfer
+```
+
+This check approves B through the Device API while B is stopped and verifies that protected Resume completes Join for that exact Device. It restarts B with retained approval before placement. It writes SQL through A’s public Storage API, selects the Resource for A and B, and selects a control Resource only for A. It stops both Nodes and reads the exact row from B through the SQL database API. It checks that B has no control Replica and that B applies deselection while A’s address discovery returns 502. The Ubuntu CI run uses the same command. This does not test opening a Password Manager vault or offline convergence.
+
 ## Ignored independent-process scenarios
 
 `tests/system_create.rs` contains six serial, ignored scenarios:

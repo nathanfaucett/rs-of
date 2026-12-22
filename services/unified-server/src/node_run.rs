@@ -9,12 +9,13 @@ use std::{
     net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use crate::{
     node_create::NodeCreate,
     node_runtime::NodeRuntime,
-    node_setup::{ADMISSION, Choice, NodeSetup},
+    node_setup::{ADMISSION, Choice, Descriptor, NodeSetup},
     serve_config::parse_public_url,
     setup_store::SetupStore,
 };
@@ -22,15 +23,18 @@ use axum::{Router, extract::Request, http::StatusCode, response::IntoResponse};
 use db::EmbeddedDatabase;
 use server_common::{LocalTls, setup_files};
 use setup::join::JoinHost;
+use storage_server::joined_replication::JoinedReplication;
 use tokio::{
     net::TcpListener,
     sync::watch,
     task::{JoinError, JoinSet},
+    time::sleep,
 };
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 const DATABASE: &str = "unified.redb";
+const JOINED_AUTHORIZATION: &str = "joined-local-authorization.json";
 
 pub async fn serve(
     root: PathBuf,
@@ -86,25 +90,25 @@ pub async fn serve(
             Choice::Create => {
                 let (create, commands) = NodeCreate::open(node.clone(), store).await?;
                 published.send_replace(Some(node.router(create.router()).merge(create.owner_routes())));
-                let mut device_config =
-                    device_server::AppConfig::try_from(root.join("device.yaml").as_path())
-                        .map_err(io::Error::other)?;
-                if matches!(
-                    &device_config.replica_storage,
-                    device_service::ReplicaStorage::Managed(_)
-                ) {
-                    device_config.replica_storage =
-                        device_service::ReplicaStorage::Managed(root.join("replicas"));
-                }
                 jobs.spawn(create.run(NodeRuntime {
-                    replica_storage: device_config.replica_storage,
+                    replica_storage: replica_storage(&root)?,
                     root: root.clone(), base: public_base_url, ui: ui_public_uri, client, database,
                 }, commands, shutdown.clone()));
             }
             Choice::Join => {
                 let join = Arc::new(JoinHost::open_for_proxy_with_journal(&ui_origin, node.admission(), Arc::new(store))?);
-                published.send_replace(Some(node.router(Router::new()).merge(join.router())));
-                node.joined(join);
+                let setup_router = node.router(Router::new()).merge(join.router());
+                published.send_replace(Some(setup_router.clone()));
+                node.publish(Descriptor::Joining);
+                jobs.spawn(run_joined(join, root, client, database, shutdown.clone(), move |issuer, local| {
+                    published.send_replace(Some(setup_router.merge(local.layer(crate::node_cors()))));
+                    node.publish(Descriptor::Ready {
+                        idp: issuer,
+                        storage: format!("{public_base_url}/storage"),
+                        login_client: None,
+                        accepting_public_key: None,
+                    });
+                }));
             }
         }
         tokio::select! {
@@ -114,6 +118,59 @@ pub async fn serve(
     }.await;
     shutdown.cancel();
     drain(&mut jobs, result).await
+}
+
+fn replica_storage(root: &Path) -> io::Result<device_service::ReplicaStorage> {
+    let config = device_server::AppConfig::try_from(root.join("device.yaml").as_path())
+        .map_err(io::Error::other)?;
+    Ok(match config.replica_storage {
+        device_service::ReplicaStorage::Managed(_) => {
+            device_service::ReplicaStorage::Managed(root.join("replicas"))
+        }
+        storage @ device_service::ReplicaStorage::Explicit(_) => storage,
+    })
+}
+
+async fn run_joined(
+    join: Arc<JoinHost>,
+    root: PathBuf,
+    client: reqwest::Client,
+    database: EmbeddedDatabase,
+    shutdown: CancellationToken,
+    publish: impl FnOnce(String, Router) + Send,
+) -> io::Result<()> {
+    let approved = loop {
+        let approval = tokio::select! {
+            () = shutdown.cancelled() => return Ok(()),
+            approval = join.approved_join() => approval,
+        };
+        match approval {
+            Ok(Some(approval)) => break approval,
+            Ok(None) => (),
+            Err(error) => log::debug!("Joined Storage is waiting for verified approval: {error}"),
+        }
+        tokio::select! {
+            () = shutdown.cancelled() => return Ok(()),
+            () = sleep(Duration::from_millis(250)) => {},
+        }
+    };
+    let storage = replica_storage(&root)?;
+    let replica_root = storage.prepare(true)?;
+    let issuer = approved.issuer;
+    JoinedReplication {
+        client,
+        issuer: issuer.clone(),
+        storage: approved.storage,
+        device: approved.device,
+        device_id: approved.device_id,
+        accepting_endpoint: approved.accepting_endpoint,
+        key: approved.key,
+        authorization_path: root.join(JOINED_AUTHORIZATION),
+    }
+    .run(&database, replica_root, shutdown, |router| {
+        publish(issuer, router);
+    })
+    .await
 }
 
 async fn open_database(root: &Path) -> io::Result<EmbeddedDatabase> {
@@ -128,9 +185,16 @@ fn validate_root(root: &Path) -> io::Result<()> {
     }
     for entry in read_dir(root)? {
         let name = entry?.file_name();
-        if ![ADMISSION, DATABASE, "replicas", "device.yaml"]
-            .iter()
-            .any(|allowed| name == *allowed)
+        if ![
+            ADMISSION,
+            DATABASE,
+            "replicas",
+            "device.yaml",
+            JOINED_AUTHORIZATION,
+            "joined-local-authorization.tmp",
+        ]
+        .iter()
+        .any(|allowed| name == *allowed)
         {
             return Err(io::Error::other(
                 "unsupported retained state; preserve it and choose a fresh setup data root",

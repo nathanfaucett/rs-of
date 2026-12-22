@@ -25,11 +25,13 @@ export function storageSqlPeer(
       storageApiUrl: url,
       async tokenProvider(tokenSignal) {
         try {
-          return await storage.getStorageToken(
-            "storage:sync",
+          if (!active()) throw new Error("SQL attachment is no longer active");
+          const token = await storage.getRetainedSqlSyncToken(
             readOnly ? ["read"] : ["read", "write"],
             tokenSignal
           );
+          if (!active()) throw new Error("SQL attachment is no longer active");
+          return token;
         } catch (cause) {
           tokenFailure = { cause };
           throw cause;

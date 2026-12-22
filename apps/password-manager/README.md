@@ -43,7 +43,25 @@ The desktop sidebar and Settings show live sync status. The app configures one S
 
 At startup, an owned vault attaches by creation key, using its local database name. A shared vault attaches by the owner's Storage Resource ID, which the application records locally when the member joins. The SDK does not probe retired creation keys or migrate Resources. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
 
-Automated real-backend Chromium acceptance starts a fresh local unified owner composition with one User and the Password Manager Application. It verifies encrypted first upload, changed remote ciphertext after edits, clean-profile restore, offline edit/deletion merge, no Device Selection request, and sign-out with no further app token exchanges or remote change. It reads SQL rows through authorized Storage operations and checks isolated server persistence for raw test secrets and the master password. This qualifies only that local Chromium workflow. A successful attach alone is not proof of synchronization. It does not qualify production password-manager behavior, other browser engines, continuous remote delivery, durable replay, or native two-Device convergence.
+The **Browser vault sync acceptance** CI job starts a fresh production Unified Node through Management Create. Chromium creates and edits a vault while the Sync Server is down. After sign-in, the test checks automatic upload through authorized Storage SQL and checks server files for the test master password and item plaintext. It stops the Node, restarts it with the same root and addresses, and checks that a clean profile can sign in and unlock the vault without a manual restore. It also checks automatic edits, offline history merge, and signed-out local edits that do not change the remote vault until sign-in. This check covers only the local Chromium web workflow. It does not cover Direct browser sync, native replication, or other browsers.
+
+For a joined Unified Node, select both the owned vault SQL Resource and its separate encrypted User identity SQL Resource for the accepting and receiving Devices. In Password Manager Settings, point the browser at the receiving Node and sign in to the existing Installation. The receiving Node serves local SQL history. If the authority becomes unreachable, the Node can use previously verified issuer keys, placement policy, and creation-key mappings for existing Replicas. The open browser session can use a previously issued, unexpired SQL sync token. The joined Node can retain this authorization across a clean shutdown. After an abrupt stop or failed checkpoint write, it needs fresh authority responses. This does not permit offline sign-in or token renewal. Native exchange still requires live policy. A saved Selection does not confirm a usable Replica.
+
+On Linux, after the normal frontend and Portless setup, run `pnpm --filter @ofsdk/password-manager test:native-vault`. The Ubuntu Chromium CI check uses the same command. The tests resume pending pairing after a reload in Management Join and approve the same Device as an administrator of the existing Installation. They select the receiving Device’s vault and identity Resources in Management Storage. They block browser HTTP and WebSocket traffic to the accepting Node’s Storage and verify that the original master password unlocks the selected vault through the joined Node. After a clean shutdown and cold restart with the authority down, a SQL probe in an empty Chromium profile pulls the retained Replica with an unexpired token. The existing Password Manager profile locks and unlocks its local vault and checks the disconnected edit without a new sign-in. The tests verify native convergence after reconnect, and that learned revocation blocks a later exchange of a write already staged on the joined Replica without erasing the delivered browser copy. These checks do not qualify other topologies or every revocation race.
+
+### Run browser vault sync acceptance locally
+
+Use a Unix host with the [development toolchain](../../CONTRIBUTING.md), `wasm-pack`, the `wasm32-unknown-unknown` Rust target, and Playwright Chromium with its OS dependencies. Run from the repository root:
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm frontend:prepare
+pnpm exec playwright install chromium
+pnpm exec portless proxy start --port 1355
+pnpm --filter @ofsdk/password-manager test:sync
+```
+
+Skip proxy startup if Portless HTTPS is already running on that port. Use a free set of three consecutive loopback ports if the default (18420–18422) is busy: set `OF_SYNC_PORT_BASE` for `test:sync`. Use a separate Git worktree if the app routes are already in use. The test builds the Node and uses a fresh temporary data root; it does not use or reset development data.
 
 ## Shared vaults
 
@@ -243,10 +261,9 @@ pnpm --filter @ofsdk/password-manager test
 pnpm --filter @ofsdk/password-manager check
 pnpm --filter @ofsdk/password-manager test:offline
 pnpm --filter @ofsdk/password-manager test:extension
-pnpm --filter @ofsdk/password-manager test:sync
 pnpm --filter @ofsdk/password-manager test:share
 ```
 
-Offline checks use a production build and a real service worker. They do not replace remote synchronization qualification. Run `test:sync` with the Portless proxy running on the configured port and Playwright Chromium installed; it builds `unified-server`, starts a fresh owner composition, and exercises the public Management and Password Manager workflows. This acceptance covers Chromium only. Record failures and qualification limits in CI results rather than claiming success from unit tests.
+Offline checks use a production build and a real service worker. They do not replace remote synchronization qualification. Record failures and qualification limits in CI results rather than claiming success from unit tests.
 
 `test:share` starts its own fresh composition with two Users: the vault owner and the invited member. It drives the whole share workflow through the public application surface: the owner invites by User subject, the member submits its public key and accepts with only its own password, both Users' edits converge, a read-only member's write is refused, a revoked member's later exchange is denied while its local copy still unlocks, and the server stores encrypted key rows without the test secrets or passwords in plaintext. It runs only against the local composition in Chromium. It is not a claim of continuous delivery or wider offline convergence.

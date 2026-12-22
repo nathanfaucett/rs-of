@@ -15,15 +15,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ci-image:
-    name: CI image
+  fmt:
+    name: Rust formatting
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      image: ${{ steps.image.outputs.image }}
+    defaults: &ci-shell
+      run:
+        shell: docker exec -i of-ci bash --noprofile --norc -eo pipefail {0}
     steps:
       - &checkout
         name: Checkout
@@ -31,78 +28,69 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Select CI image
-        id: image
+      - &ci-args
+        name: Read CI image tool versions
+        id: ci-args
         shell: bash
-        env:
-          IMAGE_REPOSITORY: ghcr.io/${{ github.repository }}
         run: |
-          playwright=$(python3 -c 'import json; print(json.load(open("package.json"))["devDependencies"]["@playwright/test"])')
-          {
-            echo "image=${IMAGE_REPOSITORY,,}:ci-${{ hashFiles('.github/ci/Dockerfile', 'package.json') }}"
-            echo "playwright=${playwright}"
-          } >> "${GITHUB_OUTPUT}"
+          echo "playwright=$(node -p 'require("./package.json").devDependencies["@playwright/test"]')" >> "$GITHUB_OUTPUT"
+          echo "pnpm=$(node -p 'require("./package.json").packageManager')" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Docker Buildx
+      - &ci-buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Log in to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and cache CI image
+      - &ci-image
+        name: Build local CI image
         uses: docker/build-push-action@v7
         with:
           context: .github/ci
-          file: .github/ci/Dockerfile
+          load: true
+          tags: of-ci
           build-args: |
-            PLAYWRIGHT_VERSION=${{ steps.image.outputs.playwright }}
-          tags: ${{ steps.image.outputs.image }}
-          push: true
-          cache-from: |
-            type=gha,scope=ci
-            type=registry,ref=${{ steps.image.outputs.image }}
-          cache-to: |
-            type=gha,scope=ci,mode=max
+            PLAYWRIGHT_VERSION=${{ steps.ci-args.outputs.playwright }}
+            PNPM_PACKAGE=${{ steps.ci-args.outputs.pnpm }}
+          cache-from: type=gha,scope=ci
+          cache-to: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.job == 'fmt' && 'type=gha,scope=ci,mode=max' || '' }}
 
-  fmt:
-    name: Rust formatting
-    needs: ci-image
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    container: &ci-container
-      image: ${{ needs.ci-image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-    steps:
-      - *checkout
+      - &ci-start
+        name: Start local CI container
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.cache/of-ci"/{registry,git,store} "$RUNNER_TEMP/of-home"
+          docker run -d --name of-ci --user "$(id -u):$(id -g)" \
+            -e HOME=/of-home -e CARGO_HOME=/of-home/cargo -e CI=true \
+            -e npm_config_store_dir=/of-home/store -e PORTLESS_STATE_DIR=/of-home/.portless \
+            -v "$RUNNER_TEMP/of-home:/of-home" -v "$RUNNER_TEMP:$RUNNER_TEMP:ro" \
+            -v "$HOME/.cache/of-ci/registry:/of-home/cargo/registry" \
+            -v "$HOME/.cache/of-ci/git:/of-home/cargo/git" \
+            -v "$HOME/.cache/of-ci/store:/of-home/store" \
+            -v "$GITHUB_WORKSPACE:/workspace" -w /workspace of-ci sleep infinity
+          docker exec -u 0 of-ci sh -ec '
+            getent group "$2" >/dev/null || groupadd -g "$2" ci-runner
+            getent passwd "$1" >/dev/null || useradd -M -d /of-home -u "$1" -g "$2" ci-runner
+          ' sh "$(id -u)" "$(id -g)"
+          docker exec -u 0 of-ci chown "$(id -u):$(id -g)" /of-home/cargo
 
       - name: Check Rust formatting
         run: just fmt-check
 
   lint:
     name: Cargo clippy
-    needs: ci-image
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    container: *ci-container
+    defaults: *ci-shell
     steps:
       - *checkout
+      - *ci-args
+      - *ci-buildx
+      - *ci-image
+      - *ci-start
 
       - name: Cache cargo
         uses: actions/cache@v4
         with:
           path: |
-            /usr/local/cargo/registry
-            /usr/local/cargo/git
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
             target
           key: ${{ runner.os }}-trixie-cargo-lint-${{ hashFiles('**/Cargo.lock') }}
 
@@ -111,21 +99,21 @@ jobs:
 
   cargo-tests:
     name: Cargo tests
-    needs: ci-image
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    container: *ci-container
+    defaults: *ci-shell
     steps:
       - *checkout
+      - *ci-args
+      - *ci-buildx
+      - *ci-image
+      - *ci-start
 
       - name: Cache cargo
         uses: actions/cache@v4
         with:
           path: |
-            /usr/local/cargo/registry
-            /usr/local/cargo/git
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
             target
           key: ${{ runner.os }}-trixie-cargo-${{ hashFiles('**/Cargo.lock') }}
 
@@ -133,7 +121,7 @@ jobs:
         name: Cache pnpm store
         uses: actions/cache@v4
         with:
-          path: /root/.local/share/pnpm/store
+          path: ~/.cache/of-ci/store
           key: ${{ runner.os }}-trixie-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-trixie-pnpm-
@@ -150,14 +138,14 @@ jobs:
 
   typescript:
     name: TypeScript and Biome
-    needs: ci-image
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    container: *ci-container
+    defaults: *ci-shell
     steps:
       - *checkout
+      - *ci-args
+      - *ci-buildx
+      - *ci-image
+      - *ci-start
 
       - *cache-pnpm
 
@@ -171,14 +159,14 @@ jobs:
 
   apps:
     name: Apps
-    needs: ci-image
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    container: *ci-container
+    defaults: *ci-shell
     steps:
       - *checkout
+      - *ci-args
+      - *ci-buildx
+      - *ci-image
+      - *ci-start
 
       - *cache-pnpm
 
@@ -204,22 +192,22 @@ jobs:
 
   browser-tests:
     name: Browser suites
-    needs: ci-image
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: read
-    container: *ci-container
+    defaults: *ci-shell
     steps:
       - *checkout
+      - *ci-args
+      - *ci-buildx
+      - *ci-image
+      - *ci-start
 
       - name: Cache cargo
         uses: actions/cache@v4
         with:
           path: |
-            /usr/local/cargo/registry
-            /usr/local/cargo/git
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
             target
           key: ${{ runner.os }}-trixie-cargo-browser-${{ hashFiles('**/Cargo.lock') }}
 
@@ -246,22 +234,22 @@ jobs:
 
   extension-acceptance:
     name: Extension acceptance
-    needs: ci-image
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: read
-    container: *ci-container
+    defaults: *ci-shell
     steps:
       - *checkout
+      - *ci-args
+      - *ci-buildx
+      - *ci-image
+      - *ci-start
 
       - name: Cache cargo
         uses: actions/cache@v4
         with:
           path: |
-            /usr/local/cargo/registry
-            /usr/local/cargo/git
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
             target
           key: ${{ runner.os }}-trixie-cargo-extension-${{ hashFiles('Cargo.lock') }}
 
@@ -279,25 +267,74 @@ jobs:
         run: pnpm --filter @ofsdk/password-manager run test:extension
 
       - name: Start local Portless HTTPS proxy
-        run: pnpm exec portless proxy start --port 1355
+        shell: bash
+        run: |
+          docker exec -u 0 of-ci pnpm exec portless proxy start --port 1355
+          docker exec -u 0 of-ci chown -R "$(id -u):$(id -g)" /of-home/.portless
 
       - name: Run real-backend extension sync acceptance
         run: pnpm --filter @ofsdk/password-manager run test:extension-sync
 
-  openapi:
-    name: OpenAPI contracts and SDKs
-    needs: ci-image
+  browser-vault-sync:
+    name: Browser vault sync acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: read
-    container: *ci-container
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      PORTLESS_PORT: "1355"
     steps:
       - *checkout
 
-      - name: Configure Git safe directory
-        run: git config --global --add safe.directory /__w/rs-of/rs-of
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - uses: pnpm/action-setup@v4
+
+      - name: Install native and WASM build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libdbus-1-dev libnss3-tools protobuf-compiler
+          rustup show active-toolchain
+          rustup target add wasm32-unknown-unknown
+          cargo install wasm-pack --version 0.13.1 --locked
+
+      - name: Build frontend dependencies from this checkout
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm frontend:prepare
+
+      - name: Check production native SQL transfer
+        run: |
+          cargo build --locked -p unified-server --bin unified-server --example check-native-transfer --example sign-join-test-approval
+          node tests/system/unified-join.mjs target/debug/unified-server --transfer
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Start local Portless HTTPS proxy
+        run: |
+          echo '127.0.0.1 unified.localhost unified-joined.localhost management.localhost joined.management.localhost password-manager.localhost' | sudo tee -a /etc/hosts
+          pnpm exec portless proxy start --port 1355
+
+      - name: Run browser vault sync acceptance
+        run: pnpm --filter @ofsdk/password-manager test:sync
+
+      - name: Check native vault open, restart, and revocation in Chromium
+        run: pnpm --filter @ofsdk/password-manager test:native-vault
+
+  openapi:
+    name: OpenAPI contracts and SDKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults: *ci-shell
+    steps:
+      - *checkout
+      - *ci-args
+      - *ci-buildx
+      - *ci-image
+      - *ci-start
 
       - name: Check OpenAPI toolchain
         run: rustc --version && cargo --version && protoc --version
@@ -329,14 +366,10 @@ jobs:
       - browser-tests
       - extension-acceptance
       - openapi
+      - browser-vault-sync
     runs-on: ubuntu-latest
     timeout-minutes: 75
-    permissions:
-      contents: read
-      packages: write
-    env:
-      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-    steps:
+    steps: &runtime-build
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -365,7 +398,7 @@ jobs:
           context: .
           file: Dockerfile
           target: unified-server
-          push: ${{ env.PUBLISH }}
+          push: ${{ env.PUBLISH == 'true' }}
           build-args: REVISION=${{ github.sha }}
           tags: |
             ${{ env.IMAGE_ROOT }}/unified-server:${{ env.SHA_TAG }}
@@ -379,7 +412,7 @@ jobs:
           context: .
           file: Dockerfile
           target: idp-server
-          push: ${{ env.PUBLISH }}
+          push: ${{ env.PUBLISH == 'true' }}
           build-args: REVISION=${{ github.sha }}
           tags: |
             ${{ env.IMAGE_ROOT }}/idp-server:${{ env.SHA_TAG }}
@@ -393,7 +426,7 @@ jobs:
           context: .
           file: Dockerfile
           target: management-server
-          push: ${{ env.PUBLISH }}
+          push: ${{ env.PUBLISH == 'true' }}
           build-args: REVISION=${{ github.sha }}
           tags: |
             ${{ env.IMAGE_ROOT }}/management-server:${{ env.SHA_TAG }}
@@ -407,7 +440,7 @@ jobs:
           context: .
           file: Dockerfile
           target: device-server
-          push: ${{ env.PUBLISH }}
+          push: ${{ env.PUBLISH == 'true' }}
           build-args: REVISION=${{ github.sha }}
           tags: |
             ${{ env.IMAGE_ROOT }}/device-server:${{ env.SHA_TAG }}
@@ -421,7 +454,7 @@ jobs:
           context: .
           file: Dockerfile
           target: storage-server
-          push: ${{ env.PUBLISH }}
+          push: ${{ env.PUBLISH == 'true' }}
           build-args: REVISION=${{ github.sha }}
           tags: |
             ${{ env.IMAGE_ROOT }}/storage-server:${{ env.SHA_TAG }}
@@ -435,10 +468,23 @@ jobs:
           context: .
           file: Dockerfile
           target: signaling-server
-          push: ${{ env.PUBLISH }}
+          push: ${{ env.PUBLISH == 'true' }}
           build-args: REVISION=${{ github.sha }}
           tags: |
             ${{ env.IMAGE_ROOT }}/signaling-server:${{ env.SHA_TAG }}
             ${{ env.IMAGE_ROOT }}/signaling-server:main
           cache-from: type=gha,scope=runtime-images
           cache-to: type=gha,scope=runtime-images,mode=max
+
+  publish-runtime-images:
+    name: Publish runtime images
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: runtime-images
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUBLISH: "true"
+    steps: *runtime-build

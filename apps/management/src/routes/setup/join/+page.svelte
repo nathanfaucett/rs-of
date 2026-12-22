@@ -6,7 +6,7 @@
     import { replaceState } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { clearNodeSetupCode, nodeSetupCode, unifiedNode } from "$lib/common/state/nodeSetup";
-    import { type JoinIntent, type JoinView, joinAction, joinClient, joinStatus } from "./joinApi";
+    import { type JoinIntent, type JoinView, joinAction, joinClient, joinStatus, signInForUnifiedJoin } from "./joinApi";
 
     const storageKey = "node-join-v1";
     const fields: [keyof JoinIntent, string][] = [
@@ -25,6 +25,10 @@
     });
     const node = unifiedNode();
     let helper = $state(node ?? "");
+    let installation = $state("");
+    let username = $state("");
+    let password = $state("");
+    let trusted = $state(false);
     let code = $state("");
     let usingHandoff = $state(false);
     let view = $state.raw<JoinView>({ stage: "setup" });
@@ -63,6 +67,7 @@
     }
 
     async function resumeSignIn(intent: JoinIntent, callback: boolean) {
+        if (intent.installation) return;
         signedIn = false;
         try {
             client = await signInClient(intent);
@@ -105,7 +110,12 @@
     });
 
     async function prepare() {
-        await run(async () => remember(await joinAction(helper, code, { action: "prepare", intent: $state.snapshot(input) })));
+        await run(async () => {
+            const action = node
+                ? { action: "prepare_unified" as const, installation: installation.trim().replace(/\/$/, ""), name: input.name, address: node }
+                : { action: "prepare" as const, intent: $state.snapshot(input) };
+            remember(await joinAction(helper, code, action));
+        });
     }
 
     async function resume() {
@@ -121,6 +131,16 @@
         if (view.stage !== "prepared" && view.stage !== "pending") return;
         const { intent } = view;
         await run(async () => {
+            if (intent.installation) {
+                if (!trusted) return;
+                try {
+                    client = await signInForUnifiedJoin(intent, location.href, username, password);
+                    signedIn = true;
+                } finally {
+                    password = "";
+                }
+                return;
+            }
             if (!node) code = "";
             try {
                 client = await signInClient(intent);
@@ -141,7 +161,10 @@
                 signedIn = false;
                 throw new Error("Your Installation session expired. Sign in again.");
             }
-            remember(await joinAction(helper, code, { action, accessToken }));
+            const request = action === "request" && trusted && view.stage === "prepared" && view.intent.installation
+                ? { action, accessToken, trustedInstallation: view.intent.installation }
+                : { action, accessToken };
+            remember(await joinAction(helper, code, request));
         });
     }
 </script>
@@ -174,7 +197,15 @@
                     <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => { clearNodeSetupCode("join", code); code = ""; usingHandoff = false; }}>Enter Node setup code</Button>
                 {/if}
                 {#if view.stage === "setup"}
-                    {#each fields as [key, label] (key)}
+                    {#if node}
+                        <p>Add this Node as an Installation Device. This is not Sync Server sign-in or Direct browser sync.</p>
+                        <FormField label="Existing Node URL">
+                            {#snippet children({ id })}
+                                <Input {id} type="url" bind:value={installation} disabled={busy} />
+                            {/snippet}
+                        </FormField>
+                    {/if}
+                    {#each (node ? fields.filter(([key]) => key === "name") : fields) as [key, label] (key)}
                         <FormField {label}>
                             {#snippet children({ id })}
                                 <Input {id} bind:value={input[key]} disabled={busy} />
@@ -183,7 +214,7 @@
                     {/each}
                     <Button variant="primary" size="md" type="submit" disabled={busy}>Prepare join</Button>
                 {:else}
-                    <p>Selected Installation: <strong class="break-all">{view.intent.issuer}</strong></p>
+                    <p>Selected Installation: <strong class="break-all">{view.intent.installation ?? view.intent.issuer}</strong></p>
                     {#if view.stage === "pending"}
                         <Alert tone="info">Pairing is pending.</Alert>
                         <dl>
@@ -201,7 +232,23 @@
                             <Button variant="primary" size="md" type="button" disabled={busy} onclick={() => pair("approve")}>Approve this Device</Button>
                         {/if}
                     {:else}
-                        <Button variant="primary" size="md" type="button" disabled={busy} onclick={signIn}>Sign in to Installation</Button>
+                        {#if view.intent.installation}
+                            <p>Accepting Device public key: <code class="break-all">{view.intent.acceptingPublicKey}</code></p>
+                            <label><input type="checkbox" bind:checked={trusted} /> I trust this Installation.</label>
+                            {#if trusted}
+                                <FormField label="Installation administrator">
+                                    {#snippet children({ id })}
+                                        <Input {id} bind:value={username} autocomplete="username" disabled={busy} />
+                                    {/snippet}
+                                </FormField>
+                                <FormField label="Administrator password">
+                                    {#snippet children({ id })}
+                                        <Input {id} type="password" bind:value={password} autocomplete="current-password" disabled={busy} />
+                                    {/snippet}
+                                </FormField>
+                            {/if}
+                        {/if}
+                        <Button variant="primary" size="md" type="button" disabled={busy || Boolean(view.intent.installation && (!trusted || !username || !password))} onclick={signIn}>Sign in to Installation</Button>
                     {/if}
                 {/if}
                 <Button variant="secondary" size="md" type="button" disabled={busy || !helper} onclick={resume}>Resume join</Button>

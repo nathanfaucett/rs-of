@@ -37,12 +37,21 @@ use of_idp_client::{
     },
     models::SubjectTokenType,
 };
-use of_model::{device::contract::device_pairing::device_pairing_approval_payload, id::Id};
+use of_model::{
+    device::contract::device_pairing::device_pairing_approval_payload,
+    id::Id,
+    idp::contract::permission_evaluation::MANAGEMENT_UI_APPLICATION_URI,
+    server::storage::native_replication::{
+        NativeReplicationChallengeResponse, NativeReplicationPolicyRequest,
+        NativeReplicationPolicyResponse,
+    },
+};
 use reqwest::{Client, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{net::TcpListener, sync::Mutex, task::spawn_blocking};
 use tower_http::cors::CorsLayer;
+use utoipa::{OpenApi, ToSchema, openapi::OpenApi as Document};
 
 use crate::{
     IndependentOwnerPublic, LocalTls, LocalTlsConfig, SetupAdmission, SetupAdmissionError,
@@ -75,6 +84,17 @@ pub struct JoinHost {
     listener: Option<(SocketAddr, LocalTls)>,
     origin: HeaderValue,
     state: Arc<Host>,
+}
+
+/// Verified, retained Device identity for in-process native Storage startup.
+#[derive(Debug)]
+pub struct ApprovedJoin {
+    pub issuer: String,
+    pub storage: String,
+    pub device: String,
+    pub device_id: Id,
+    pub accepting_endpoint: EndpointId,
+    pub key: SecretKey,
 }
 
 impl fmt::Debug for JoinHost {
@@ -264,6 +284,17 @@ impl JoinHost {
     /// # Errors
     /// Fails when retained approval evidence cannot be read or does not match.
     pub async fn approved_bases(&self) -> io::Result<Option<(String, String)>> {
+        Ok(self
+            .approved_join()
+            .await?
+            .map(|join| (join.issuer, join.storage)))
+    }
+
+    /// Returns the private runtime inputs after verified approval and retirement.
+    ///
+    /// # Errors
+    /// Fails when retained approval evidence cannot be read or does not match.
+    pub async fn approved_join(&self) -> io::Result<Option<ApprovedJoin>> {
         let _guard = self.state.operation.lock().await;
         let Some(mut journal) = self
             .state
@@ -288,7 +319,21 @@ impl JoinHost {
             .store
             .retire_host()
             .map_err(|_error| io::Error::other("cannot retire Node admission"))?;
-        Ok(Some((journal.intent.issuer, journal.intent.storage)))
+        let Phase::Approved(id) = journal.phase else {
+            return Err(io::Error::other("retained Join has no approved Device"));
+        };
+        Ok(Some(ApprovedJoin {
+            issuer: journal.intent.issuer,
+            storage: journal.intent.storage,
+            device: journal.intent.device,
+            device_id: id.parse().map_err(io::Error::other)?,
+            accepting_endpoint: journal
+                .intent
+                .accepting_public_key
+                .parse()
+                .map_err(io::Error::other)?,
+            key: SecretKey::from_bytes(&journal.key),
+        }))
     }
 }
 
@@ -398,9 +443,11 @@ impl Store {
     }
 }
 
-#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Intent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installation: Option<String>,
     issuer: String,
     device: String,
     storage: String,
@@ -567,21 +614,31 @@ impl IntoResponse for Failure {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(
-    tag = "action",
-    deny_unknown_fields,
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
+#[derive(Deserialize, ToSchema)]
+#[serde(tag = "action", deny_unknown_fields, rename_all = "snake_case")]
 enum Action {
-    Prepare { intent: Intent },
+    Prepare {
+        intent: Intent,
+    },
+    PrepareUnified {
+        installation: String,
+        name: String,
+        address: String,
+    },
     Resume,
-    Request { access_token: String },
-    Approve { access_token: String },
+    Request {
+        #[serde(rename = "accessToken")]
+        access_token: String,
+        #[serde(rename = "trustedInstallation")]
+        trusted_installation: Option<String>,
+    },
+    Approve {
+        #[serde(rename = "accessToken")]
+        access_token: String,
+    },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct View<'a> {
     stage: &'static str,
@@ -707,11 +764,33 @@ impl Host {
     }
 }
 
+/// Public contract for the protected Join helper.
+#[must_use]
+pub fn join_openapi() -> Document {
+    #[derive(OpenApi)]
+    #[openapi(paths(status, action), components(schemas(Action, Intent, View)))]
+    struct JoinOpenApi;
+    JoinOpenApi::openapi()
+}
+
+#[utoipa::path(get, path = "/setup/join", operation_id = "join_setup_status", responses(
+    (status = 200, body = View, description = "Public Join status. Pending intent requires protected Resume.")
+))]
 async fn status(State(host): State<Arc<Host>>) -> Result<Response> {
     let _guard = host.operation.lock().await;
     Ok(view(host.completed()?.as_ref()))
 }
 
+#[utoipa::path(post, path = "/setup/join", operation_id = "join_setup_action", request_body = Action,
+    security(("node_setup_code" = [])), responses(
+        (status = 200, body = View, description = "Current retained Join stage"),
+        (status = 400, description = "Invalid Join settings"),
+        (status = 401, description = "Protected Node code missing or invalid"),
+        (status = 403, description = "Origin or Device authorization denied"),
+        (status = 409, description = "Join evidence or retained state disagrees"),
+        (status = 502, description = "Remote Installation could not complete the operation")
+    )
+)]
 async fn action(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
@@ -728,7 +807,19 @@ async fn action(
         return Err(SetupAdmissionError::Denied.into());
     }
     let action = match action {
+        Action::PrepareUnified {
+            installation,
+            name,
+            address,
+        } => {
+            let intent = discover_unified(&remote_client()?, installation, name, address).await?;
+            let journal = host.prepare(&headers, retained, intent)?;
+            return Ok(view(Some(&journal)));
+        }
         Action::Prepare { intent } => {
+            if intent.installation.is_some() {
+                return Err(Failure::Invalid);
+            }
             let journal = host.prepare(&headers, retained, intent)?;
             if matches!(journal.phase, Phase::Approved(_)) {
                 host.finish(&headers, journal).await?;
@@ -745,8 +836,18 @@ async fn action(
         return Ok(view(host.load()?.as_ref()));
     }
     match action {
-        Action::Resume => (),
-        Action::Request { access_token } => {
+        Action::Resume => {
+            if host.reconcile_approval(&mut journal).await? {
+                host.store.retire(&headers, &journal)?;
+            }
+        }
+        Action::Request {
+            access_token,
+            trusted_installation,
+        } => {
+            if journal.intent.installation != trusted_installation {
+                return Err(Failure::Conflict);
+            }
             let device = device_client(&journal.intent, access_token).await?;
             host.request(&device, &mut journal).await?;
         }
@@ -755,7 +856,9 @@ async fn action(
             host.approve(&device, &mut journal).await?;
             host.store.retire(&headers, &journal)?;
         }
-        Action::Prepare { .. } => unreachable!("prepare returns before owner calls"),
+        Action::Prepare { .. } | Action::PrepareUnified { .. } => {
+            unreachable!("prepare returns before owner calls")
+        }
     }
     Ok(view(Some(&journal)))
 }
@@ -785,9 +888,105 @@ async fn public_evidence(client: &Client, base: &str, path: &str) -> Result<reqw
         .map_err(|_err| Failure::Remote)
 }
 
+#[derive(Deserialize)]
+struct UnifiedReady {
+    state: String,
+    idp: String,
+    storage: String,
+    login_client: UnifiedLogin,
+    accepting_public_key: String,
+}
+
+#[derive(Deserialize)]
+struct UnifiedIssuer {
+    issuer: String,
+    token_endpoint: String,
+    authorization_endpoint: String,
+    userinfo_endpoint: String,
+}
+
+#[derive(Deserialize)]
+struct UnifiedLogin {
+    client_id: String,
+}
+
+async fn discover_unified(
+    client: &Client,
+    installation: String,
+    name: String,
+    address: String,
+) -> Result<Intent> {
+    if !bounded(&installation)
+        || !Url::parse(&installation).is_ok_and(|url| {
+            url.scheme() == "https" && url.origin().ascii_serialization() == installation
+        })
+    {
+        return Err(Failure::Invalid);
+    }
+    let ready: UnifiedReady = public_evidence(client, &installation, "/setup/node")
+        .await?
+        .error_for_status()
+        .map_err(|_err| Failure::Remote)?
+        .json()
+        .await
+        .map_err(|_err| Failure::Remote)?;
+    if ready.state != "ready"
+        || ready.idp != format!("{installation}/idp")
+        || ready.storage != format!("{installation}/storage")
+        || !record_id(&ready.login_client.client_id)
+    {
+        return Err(Failure::Conflict);
+    }
+    let metadata: UnifiedIssuer =
+        public_evidence(client, &ready.idp, "/.well-known/openid-configuration")
+            .await?
+            .error_for_status()
+            .map_err(|_err| Failure::Remote)?
+            .json()
+            .await
+            .map_err(|_err| Failure::Remote)?;
+    if metadata.issuer != ready.idp
+        || metadata.token_endpoint != format!("{}/oauth2/token", ready.idp)
+        || metadata.authorization_endpoint != format!("{}/oauth2/auth", ready.idp)
+        || metadata.userinfo_endpoint != format!("{}/userinfo", ready.idp)
+    {
+        return Err(Failure::Conflict);
+    }
+    let device = format!("{installation}/device");
+    let intent = Intent {
+        installation: Some(installation),
+        issuer: ready.idp,
+        device,
+        storage: ready.storage,
+        client_id: ready.login_client.client_id,
+        application: MANAGEMENT_UI_APPLICATION_URI.into(),
+        accepting_public_key: ready.accepting_public_key,
+        name,
+        address,
+    };
+    if !intent.valid() {
+        return Err(Failure::Invalid);
+    }
+    Ok(intent)
+}
+
 async fn verify_installation(client: &Client, intent: &Intent) -> Result<()> {
     const OWNER: &str = "/setup/owner/public";
     const FIXTURE: &str = "/setup/seeded-installation";
+    if let Some(origin) = &intent.installation {
+        let current = discover_unified(
+            client,
+            origin.clone(),
+            intent.name.clone(),
+            intent.address.clone(),
+        )
+        .await?;
+        return if current == *intent {
+            Ok(())
+        } else {
+            Err(Failure::Conflict)
+        };
+    }
     let public = public_evidence(client, &intent.issuer, OWNER).await?;
     if public.status() == StatusCode::NOT_FOUND {
         let expected = InstallationBases {
@@ -880,7 +1079,6 @@ async fn observe(api: &DeviceConfiguration, journal: &Journal) -> Result<Option<
         }
         _ => Failure::Remote,
     })?;
-    // The current owner API can recover the record only in the accepting Device's legacy owner view.
     if !rows.iter().any(|row| {
         row.public_key == journal.intent.accepting_public_key
             && row.state == DeviceState::Approved
@@ -899,6 +1097,73 @@ async fn observe(api: &DeviceConfiguration, journal: &Journal) -> Result<Option<
 }
 
 impl Host {
+    async fn reconcile_approval(&self, journal: &mut Journal) -> Result<bool> {
+        let (Phase::Pending(id) | Phase::Approving(id)) = &journal.phase else {
+            return Ok(false);
+        };
+        if journal.intent.installation.is_none() {
+            return Ok(false);
+        }
+        let client = remote_client()?;
+        let url = format!("{}/native/replication/policy", journal.intent.storage);
+        let challenge: NativeReplicationChallengeResponse = client
+            .post(format!("{url}/challenge"))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_error| Failure::Remote)?
+            .json()
+            .await
+            .map_err(|_error| Failure::Remote)?;
+        let endpoint = &journal.public_key;
+        let payload = format!(
+            "storage-native-policy-v1\n{endpoint}\n{}",
+            challenge.challenge
+        );
+        let key = SecretKey::from_bytes(&journal.key);
+        let mut response = client
+            .post(url)
+            .json(&NativeReplicationPolicyRequest {
+                endpoint_id: endpoint.clone(),
+                challenge: challenge.challenge,
+                signature: URL_SAFE_NO_PAD.encode(key.sign(payload.as_bytes()).to_bytes()),
+            })
+            .send()
+            .await
+            .map_err(|_error| Failure::Remote)?;
+        if response.status() == StatusCode::FORBIDDEN {
+            return Ok(false);
+        }
+        response = response
+            .error_for_status()
+            .map_err(|_error| Failure::Remote)?;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_error| Failure::Remote)? {
+            if chunk.len() > 1024 * 1024 - body.len() {
+                return Err(Failure::Remote);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let evidence: NativeReplicationPolicyResponse =
+            serde_json::from_slice(&body).map_err(|_error| Failure::Remote)?;
+        let device_id = id.parse::<Id>().map_err(|_error| Failure::Conflict)?;
+        if evidence.device.device_id != device_id
+            || evidence.device.endpoint_id != *endpoint
+            || !evidence.devices.iter().any(|device| {
+                !device.device_id.is_nil()
+                    && device.device_id != device_id
+                    && device.endpoint_id == journal.intent.accepting_public_key
+            })
+        {
+            return Err(Failure::Conflict);
+        }
+        verify_installation(&client, &journal.intent).await?;
+        journal.phase = Phase::Approved(id.clone());
+        journal.storage_verified = true;
+        self.save(journal)?;
+        Ok(true)
+    }
+
     async fn finish(&self, headers: &HeaderMap, mut journal: Journal) -> Result<()> {
         if !journal.storage_verified {
             verify_installation(&remote_client()?, &journal.intent).await?;

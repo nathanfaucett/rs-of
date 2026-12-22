@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: Resolved
+
 Milestones: [M2 — Single-Node encrypted synchronization](../../docs/goal.md#m2--single-node-encrypted-synchronization), [M3 — Two-Device offline use and administration](../../docs/goal.md#m3--two-device-offline-use-and-administration).
 
 ## Problem Statement
@@ -60,4 +62,14 @@ First, qualify the existing signed-in web workflow against a fresh production Un
 
 ## Further Notes
 
-The [web vault scenario](../../apps/password-manager/tests/sync.spec.ts) verifies encrypted browser restore and offline history merge without Selection; it does not restart the production Node. The [Unified restart scenario](../../services/unified-server/tests/composition.rs) uses seeded state. The [native Storage scenario](../../services/storage-server/tests/storage_replication_selection.rs) demonstrates SQL convergence with fixture policy and pre-provisioned Resources. These are useful starting points, not qualification for the missing public workflow. Update current-support claims only after the matching checks pass.
+The [web vault scenario](../../apps/password-manager/tests/sync.spec.ts) checks encrypted browser restore after a production Node restart and offline history merge without Selection. The [Unified restart scenario](../../services/unified-server/tests/composition.rs) uses seeded state. The [native Storage scenario](../../services/storage-server/tests/storage_replication_selection.rs) demonstrates SQL convergence with fixture policy and pre-provisioned Resources. These are useful starting points, not qualification for the missing public workflow. Update current-support claims only after the matching checks pass.
+
+## Comments
+
+Implementation tickets 01–05 are integrated on `vault-sync-qualification`. Resolution records completed implementation, not full CI qualification.
+
+Local evidence includes recorded Chromium passes for browser restore, native Replica open, cold restart and convergence, and deselection and learned revocation. The browser restore and restart pass records are later than the final implementation commit; the revocation pass and combined native pass are from earlier runs. A prior native run failed the first-open case, so these records do not establish a clean full-suite pass on the final tip. The production SQL transfer process check also passed locally with existing build outputs; it checks protected Join, retained approval, exact placement, and deselection, not the full browser workflow.
+
+Earlier ticket logs also record 29 passing Unified composition tests, 46 Storage client tests, and 94 SDK tests with 2 skipped. These are focused results, not a general CI pass on the integration tip.
+
+The Ubuntu Chromium job is configured for pull requests targeting `main` and pushes to `main`. CI builds its local image without registry publishing for fork checks. GitHub returned no CI runs for this integration branch at closeout. Hosted acceptance and fork execution remain unverified. The local records do not establish a clean-checkout build or a full general CI pass (curated Rust tests, Clippy, CRAP, frontend checks, generated contracts, or image builds).
