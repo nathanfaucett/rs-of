@@ -5,7 +5,12 @@
 
 declare namespace chrome {
   namespace windows {
-    function create(options: { url: string; type: "popup" }): Promise<unknown>;
+    function create(options: {
+      url: string;
+      type: "popup";
+      width?: number;
+      height?: number;
+    }): Promise<unknown>;
   }
   namespace action {
     function getBadgeText(details: { tabId: number }): Promise<string>;
