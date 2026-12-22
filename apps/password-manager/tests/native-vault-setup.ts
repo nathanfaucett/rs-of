@@ -105,12 +105,33 @@ export async function setUpNativeVault(
     await joinPage.getByLabel("Joining Device name").fill("Receiving Device");
     await joinPage.getByRole("button", { name: "Prepare join", exact: true }).click();
     await expect(joinPage.getByText(ready.accepting_public_key, { exact: true })).toBeVisible();
-    await joinPage.getByLabel("I trust this Installation.").check();
-    await joinPage.getByLabel("Installation administrator").fill(username);
-    await joinPage.getByLabel("Administrator password").fill(password);
-    await joinPage.getByRole("button", { name: "Sign in to Installation", exact: true }).click();
+    const signInForJoin = async () => {
+      await joinPage.getByLabel("I trust this Installation.").check();
+      await joinPage.getByLabel("Installation administrator").fill(username);
+      await joinPage.getByLabel("Administrator password").fill(password);
+      await joinPage.getByRole("button", { name: "Sign in to Installation", exact: true }).click();
+    };
+    await signInForJoin();
     await joinPage.getByRole("button", { name: "Request pairing", exact: true }).click();
     await expect(joinPage.getByText("Pairing is pending.")).toBeVisible();
+    const deviceId = joinPage.locator("dt").filter({ hasText: "Device record ID" }).locator("+ dd");
+    const pendingId = await deviceId.innerText();
+
+    await joinPage.reload();
+    await expect(joinPage.getByLabel("Node setup code")).toBeEmpty();
+    await joinPage.getByLabel("Node setup code").fill(code);
+    const resumed = joinPage.waitForResponse(
+      (response) =>
+        response.url() === `${joinedNodeOrigin}/setup/join` &&
+        response.request().method() === "POST"
+    );
+    await joinPage.getByRole("button", { name: "Resume join", exact: true }).click();
+    const resumeResponse = await resumed;
+    expect(resumeResponse.ok()).toBe(true);
+    expect(await resumeResponse.json()).toMatchObject({ stage: "pending", deviceId: pendingId });
+    await expect(joinPage.getByText("Pairing is pending.")).toBeVisible();
+    await expect(deviceId).toHaveText(pendingId);
+    await signInForJoin();
     await joinPage.getByRole("button", { name: "Approve this Device", exact: true }).click();
     await expect(joinPage.getByText("This Node joined as a Device.")).toBeVisible();
     const response = await request.get(`${joinedNodeOrigin}/setup/join`, {
@@ -118,6 +139,7 @@ export async function setUpNativeVault(
     });
     expect(response.ok()).toBe(true);
     approved = await response.json();
+    expect(approved.deviceId).toBe(pendingId);
   } finally {
     await joinPage.close();
   }

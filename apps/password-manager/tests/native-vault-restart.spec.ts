@@ -113,6 +113,10 @@ test("selected native vault converges after independent edits and a cold restart
         )
       ).toBe(true);
     }
+    await receiver.getByRole("button", { name: "Lock vault", exact: true }).first().click();
+    await open(receiver);
+    await verifyLoginPassword(receiver, vault.loginName, vault.loginSecret);
+    await verifyNoteInTrash(receiver);
     expect(sourceAttempts).toEqual([]);
   } finally {
     await context.close();
