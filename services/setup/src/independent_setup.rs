@@ -17,6 +17,7 @@ use crate::{
         absolute, create_private_directory, present, private_options, read_private, require_absent,
         require_private, sync_ancestry,
     },
+    setup_lock::SetupLock,
     setup_origin, setup_router,
 };
 
@@ -68,7 +69,7 @@ pub struct IndependentSetupHost {
     pub(crate) settings: HostSettings,
     pub(crate) admission: Arc<SetupAdmission>,
     serving: Serving,
-    _operation: File,
+    _operation: SetupLock,
 }
 
 impl IndependentSetupHost {
@@ -346,8 +347,8 @@ impl IndependentSetupHost {
     }
 }
 
-fn lock_operation(operation: &File) -> io::Result<()> {
-    operation.try_lock().map_err(|error| match error {
+fn lock_operation(operation: File) -> io::Result<SetupLock> {
+    SetupLock::acquire(operation).map_err(|error| match error {
         TryLockError::WouldBlock => io::Error::new(
             io::ErrorKind::WouldBlock,
             "owner setup is already running; stop it before retrying",
@@ -356,12 +357,12 @@ fn lock_operation(operation: &File) -> io::Result<()> {
     })
 }
 
-fn reopen_settings(settings: &HostSettings, directory: &Path) -> io::Result<File> {
+fn reopen_settings(settings: &HostSettings, directory: &Path) -> io::Result<SetupLock> {
     require_private(directory, true)?;
     let path = directory.join("operation.lock");
     require_private(&path, false)?;
     let operation = private_options(false).open(path)?;
-    lock_operation(&operation)?;
+    let operation = lock_operation(operation)?;
     let retained: HostSettings =
         serde_json::from_slice(&read_private(&directory.join("host.json"))?)?;
     if &retained != settings {
@@ -388,7 +389,7 @@ impl LocalTlsConfig for StagedTls<'_> {
 fn stage_settings(
     settings: &HostSettings,
     directory: &Path,
-) -> io::Result<(tempfile::TempDir, File)> {
+) -> io::Result<(tempfile::TempDir, SetupLock)> {
     use std::os::unix::fs::PermissionsExt;
 
     let parent = directory
@@ -403,8 +404,8 @@ fn stage_settings(
         .tempdir_in(parent)?;
     let path = staging.path();
     let operation = private_options(true).open(path.join("operation.lock"))?;
-    lock_operation(&operation)?;
-    operation.sync_all()?;
+    let operation = lock_operation(operation)?;
+    operation.file().sync_all()?;
     let mut file = private_options(true).open(path.join("host.json"))?;
     file.write_all(&serde_json::to_vec(settings)?)?;
     file.sync_all()?;

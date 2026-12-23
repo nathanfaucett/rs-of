@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File},
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -16,6 +16,7 @@ use crate::{
     setup_files::{
         absolute, present, private_options, read_private, require_private, sync_ancestry,
     },
+    setup_lock::SetupLock,
 };
 
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
@@ -49,7 +50,7 @@ pub struct IndependentReset {
     directory: PathBuf,
     retired: PathBuf,
     journal_path: PathBuf,
-    _operation: Option<File>,
+    _operation: Option<SetupLock>,
 }
 
 impl IndependentReset {
@@ -109,14 +110,14 @@ impl IndependentReset {
                 require_private(&lock_path, false)?;
             }
             let file = private_options(missing).open(lock_path)?;
-            file.try_lock().map_err(|error| match error {
+            let lock = SetupLock::acquire(file).map_err(|error| match error {
                 fs::TryLockError::WouldBlock => io::Error::new(
                     io::ErrorKind::WouldBlock,
                     "stop the independent owner host before reset (operation.lock is active)",
                 ),
                 fs::TryLockError::Error(error) => error,
             })?;
-            Some(file)
+            Some(lock)
         };
         let journal = match retained {
             Some(journal) => {

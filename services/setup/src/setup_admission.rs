@@ -21,6 +21,8 @@ use std::env;
 use std::fs::TryLockError;
 use subtle::ConstantTimeEq;
 
+use crate::setup_lock::SetupLock;
+
 /// Host-local initial admission, not Installation identity, OAuth, peer enrollment,
 /// or administrator authentication. Only wire this to setup routes.
 ///
@@ -42,7 +44,7 @@ struct LocalState {
     parent: File,
     name: OsString,
     directory: File,
-    lock: File,
+    lock: SetupLock,
     failed: bool,
     history: Option<Arc<dyn SetupAdmissionHistory>>,
 }
@@ -161,7 +163,7 @@ impl SetupAdmission {
             parent,
             name,
             directory,
-            lock,
+            lock: SetupLock::unlocked(lock),
             failed: false,
             history,
         }
@@ -225,7 +227,7 @@ impl SetupAdmission {
                 Err(Errno::NOENT)
             );
         let lock = local_file(&directory, lock_name, fresh || missing_retired_state)?;
-        lock.try_lock().map_err(|error| match error {
+        let lock = SetupLock::acquire(lock).map_err(|error| match error {
             TryLockError::WouldBlock => io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "another setup operation owns admission",
@@ -241,7 +243,7 @@ impl SetupAdmission {
             history,
         };
         if fresh && !retired {
-            local.lock.sync_all()?;
+            local.lock.file().sync_all()?;
             local.directory.sync_all()?;
             let mut bytes = [0u8; 32];
             getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
@@ -251,8 +253,8 @@ impl SetupAdmission {
                 s
             });
             if history_backed {
-                local.lock.write_all(code.as_bytes())?;
-                local.lock.sync_all()?;
+                local.lock.file().write_all(code.as_bytes())?;
+                local.lock.file().sync_all()?;
                 local.directory.sync_all()?;
             } else {
                 local
@@ -533,7 +535,7 @@ impl LocalState {
         }
         let lock_name = if history_backed { "state" } else { "lock" };
         let lock = local_file(&self.directory, lock_name, false)?;
-        let held = self.lock.metadata()?;
+        let held = self.lock.file().metadata()?;
         let current = lock.metadata()?;
         if held.ino() != current.ino() || held.dev() != current.dev() {
             return Err(invalid_state());
@@ -734,4 +736,32 @@ fn invalid_state() -> io::Error {
         io::ErrorKind::InvalidData,
         "invalid retained setup admission evidence",
     )
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    use super::SetupAdmission;
+
+    #[test]
+    fn drop_releases_lock_with_a_duplicate_descriptor_open() {
+        let parent = tempfile::tempdir().expect("private parent");
+        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700))
+            .expect("private parent permissions");
+        let root = parent.path().join("admission");
+        let mut admission = SetupAdmission::open(&root).expect("fresh admission");
+        let duplicate = admission
+            .inner
+            .get_mut()
+            .expect("admission state")
+            .lock
+            .file()
+            .try_clone()
+            .expect("duplicate descriptor models inheritance before exec");
+        drop(admission);
+        let reopened = SetupAdmission::open(&root);
+        drop(duplicate);
+        reopened.expect("admission lock released with its owner");
+    }
 }

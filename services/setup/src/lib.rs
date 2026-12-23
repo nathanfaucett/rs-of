@@ -25,6 +25,8 @@ pub mod setup_files;
 #[cfg(unix)]
 mod setup_install;
 #[cfg(unix)]
+mod setup_lock;
+#[cfg(unix)]
 mod setup_routes;
 #[cfg(unix)]
 mod setup_scope;
