@@ -24,6 +24,7 @@ let nodeOverridden = $state(application.nodeOriginOverridden);
 let nodeError = $state<string | null>(null);
 let nodeSaved = $state(false);
 let nodeSaving = $state(false);
+let serverSettingsOpen = $state(isExtension && !application.isSignedIn);
 
 function saveNodeOrigin(event: SubmitEvent) {
 	event.preventDefault();
@@ -142,7 +143,7 @@ async function downloadBackup() {
 		<Card title="Sync Server" description="Optional. Sign in to sync encrypted vault data with your server. Your master password stays local.">
 			<div class="grid gap-3">
 				<SyncStatus />
-				<details open={isExtension && !application.isSignedIn}>
+				<details bind:open={serverSettingsOpen}>
 				<summary class="cursor-pointer text-sm font-medium">Advanced server settings</summary>
 				<form class="mt-2 grid gap-1 text-sm" onsubmit={saveNodeOrigin}>
 					<label class="font-medium" for="node-origin">{isExtension ? "Sync Server URL" : "Node URL"}</label>

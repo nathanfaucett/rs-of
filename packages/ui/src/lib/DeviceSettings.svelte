@@ -5,9 +5,9 @@
     import ChevronDown from "@lucide/svelte/icons/chevron-down";
     import CircleAlert from "@lucide/svelte/icons/circle-alert";
     import CircleCheck from "@lucide/svelte/icons/circle-check";
-    import DevicesIcon from "@lucide/svelte/icons/monitor-smartphone";
     import HardDrive from "@lucide/svelte/icons/hard-drive";
     import LoaderCircle from "@lucide/svelte/icons/loader-circle";
+    import DevicesIcon from "@lucide/svelte/icons/monitor-smartphone";
     import RefreshCw from "@lucide/svelte/icons/refresh-cw";
     import {
         checkSignalingUrl,
@@ -30,11 +30,11 @@
     import {
         composeSignalingUrl,
         deviceSettingsCopy as copy,
-        suggestedDeviceName,
         type DevicePeer,
         type DeviceSettingsProps,
         type DeviceSyncStatus,
         splitSignalingUrl,
+        suggestedDeviceName,
         unifiedSignalingUrl,
     } from "./device-sync";
     import { Button } from "./index";

@@ -227,7 +227,7 @@ jobs:
           SQL_TEST_ENTRY=@ofsdk/sql/browser pnpm --filter @ofsdk/sql run test:package
 
   extension-acceptance:
-    name: Extension acceptance
+    name: E2E integration tests (browser extension)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: ci-image
@@ -264,7 +264,7 @@ jobs:
         run: pnpm --filter @ofsdk/password-manager run test:extension-sync
 
   browser-vault-sync:
-    name: Browser vault sync acceptance
+    name: E2E integration tests (vault sync and native replication)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
