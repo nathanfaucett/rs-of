@@ -226,8 +226,7 @@ async function runRoom(signal: AbortSignal) {
     await store.saveSettings({ ...settings, roomId: bound.roomId });
   }
   if (!settings.signalingUrl) return;
-  // Keep the record store open; its own sync wakes on local commits.
-  await loggerState.start();
+  const { database } = await loggerState.start();
   const fileSystem = await openAttachmentsFileSystem();
   signal.throwIfAborted();
   const roomId = bound.roomId;
@@ -245,6 +244,7 @@ async function runRoom(signal: AbortSignal) {
     identity: store.identity,
     approvals: store.approvals,
     scope,
+    watchChanges: (wake) => database.onCommit(wake),
     onTransport(transport, peer) {
       if (signal.aborted) {
         transport.close();
@@ -316,8 +316,9 @@ async function syncDirectLogger(transport: PeerConnection, peer: string, scope: 
       validate: validateLoggerDatabase,
     });
     owner = "synced";
-  } catch {
+  } catch (cause) {
     owner = "error";
+    throw cause;
   } finally {
     transport.close();
     publishDirectStatus();

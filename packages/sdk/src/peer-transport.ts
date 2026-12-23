@@ -77,7 +77,7 @@ export function watchPeerRequests(
   identity: PeerIdentity,
   approvals: PeerApprovals,
   scope: Scope,
-  wake: () => void
+  wake: (peer: string) => void
 ): () => void {
   const binding = scopeBinding(scope);
   let active = true;
@@ -97,7 +97,7 @@ export function watchPeerRequests(
       );
       void verifyPeerSignature(peer, signed, message.signature).then((valid) => {
         if (valid && active && !room.closed.aborted && !acl.aborted && isConnectRequest(message))
-          wake();
+          wake(peer);
       });
     }
   });

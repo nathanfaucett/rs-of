@@ -71,6 +71,8 @@
     let entering = $state(false);
     let newChain = $state(false);
     let resetChain = $state(false);
+    let confirmRemoval = $state(false);
+    let removalKey = $state("");
     let restartFrom: typeof mode;
     let link = $state("");
     let qr = $state("");
@@ -880,7 +882,9 @@
                     </div>
                 {/if}
                 {@render codeCard()}
-                <div class="grid gap-2 border-t border-border pt-4">
+                <div
+                    class="grid justify-items-start gap-2 border-t border-border pt-4"
+                >
                     <Button
                         variant="secondary"
                         type="button"
@@ -902,7 +906,9 @@
                     />
                 </div>
                 {#if resetSyncChain}
-                    <div class="grid gap-2 border-t border-border pt-4">
+                    <div
+                        class="grid justify-items-start gap-2 border-t border-border pt-4"
+                    >
                         <Button
                             variant="danger"
                             type="button"
@@ -1102,13 +1108,13 @@
                                     {fingerprint(peer.publicKey)}
                                 </code>
                                 <p class="text-sm text-muted-foreground">
-                                    {peer.presence === "recent"
-                                        ? "Seen in Room (unverified)"
-                                        : peer.presence === "absent"
-                                          ? "Not seen in Room"
-                                          : "Presence unknown"}
-                                    {#if peer.attempt === "live"}
-                                        · Connected{/if}
+                                    {peer.attempt === "live"
+                                        ? "Connected"
+                                        : peer.presence === "recent"
+                                          ? "Signaling server reports device in Room"
+                                          : peer.presence === "absent"
+                                            ? "Not seen in Room"
+                                            : "Room presence unknown"}
                                 </p>
                                 {#if peer.attempt && peer.attempt !== "live"}
                                     <p class="text-sm text-muted-foreground">
@@ -1122,8 +1128,10 @@
                                         variant="danger"
                                         type="button"
                                         disabled={saving}
-                                        onclick={() =>
-                                            void remove(peer.publicKey)}
+                                        onclick={() => {
+                                            removalKey = peer.publicKey;
+                                            confirmRemoval = true;
+                                        }}
                                     >
                                         {copy.removeButton}
                                     </Button>
@@ -1136,6 +1144,24 @@
                         No approved devices
                     </p>
                 {/if}
+                <ConfirmDialog
+                    bind:open={confirmRemoval}
+                    title={copy.removeButton}
+                    description={copy.removeText}
+                    confirmLabel={copy.removeButton}
+                    busy={saving}
+                    onconfirm={() => {
+                        const key = removalKey;
+                        confirmRemoval = false;
+                        void remove(key);
+                    }}
+                >
+                    {#snippet details()}
+                        <p class="mb-3 break-all text-sm">
+                            {labels[removalKey] || fingerprint(removalKey)}
+                        </p>
+                    {/snippet}
+                </ConfirmDialog>
                 {#if failedRemoval}
                     <div>
                         <Button

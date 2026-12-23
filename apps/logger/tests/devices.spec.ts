@@ -332,8 +332,67 @@ devices(
     await expect(second.getByRole("link", { name: "Shared Log", exact: true })).toBeVisible({
       timeout: 40_000,
     });
+
+    await second.getByRole("link", { name: "Settings", exact: true }).click();
+    await expect(second.getByText("Direct sync complete")).toBeVisible();
+    await expect(second.getByText("Signaling server reports device in Room")).toBeVisible();
+    // Applying remote records can queue a final exchange. The session must then stay idle.
+    await expect
+      .poll(
+        () =>
+          second.evaluate(
+            () =>
+              new Promise<boolean>((resolve) => {
+                const finish = (idle: boolean) => {
+                  clearTimeout(timer);
+                  observer.disconnect();
+                  resolve(idle);
+                };
+                const observer = new MutationObserver(() => {
+                  if (!document.body.innerText.includes("Direct sync complete")) finish(false);
+                });
+                const timer = setTimeout(() => finish(true), 6000);
+                observer.observe(document.body, {
+                  subtree: true,
+                  childList: true,
+                  characterData: true,
+                });
+                if (!document.body.innerText.includes("Direct sync complete")) finish(false);
+              })
+          ),
+        { timeout: 30_000 }
+      )
+      .toBe(true);
+
+    await second.getByRole("button", { name: "New Log" }).click();
+    await second.getByRole("button", { name: /Start from blank/ }).click();
+    await second.getByLabel("Log Name").fill("Created after reload");
+    await second.getByRole("button", { name: "Create Blank Log" }).click();
+    await expect(
+      first.getByRole("link", { name: "Created after reload", exact: true })
+    ).toBeVisible({
+      timeout: 40_000,
+    });
   }
 );
+
+devices("shows server sign-in guidance and confirms device removal", async ({ first, second }) => {
+  await saveSignalingUrl(first);
+  await startSync(first);
+  await pair(first, second);
+  await expect(second.getByRole("heading", { name: "Sync Server" })).toBeVisible();
+  await expect(second.getByRole("button", { name: "Sign In to Sync" })).toBeDisabled();
+
+  const remove = second.getByRole("button", { name: "Remove device", exact: true });
+  const dialog = second.getByRole("dialog", { name: "Remove device" });
+  await remove.click();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(remove).toBeVisible();
+  await remove.click();
+  await dialog.getByRole("button", { name: "Remove device", exact: true }).click();
+  await expect(second.getByText("No approved devices")).toBeVisible();
+});
 
 devices(
   "restart waits for the exchange boundary and syncs only in the new Room",

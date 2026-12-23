@@ -130,7 +130,7 @@ async function downloadBackup() {
 			<MemberManagement />
 
 			<Card title="Session" description="Lock the vault now. You will need your master password to unlock it again.">
-				<Button variant="danger" size="md" class="flex items-center gap-2" type="button" onclick={() => void vaultStateModule.lockVault()}>
+				<Button variant="danger" size="md" class="w-fit items-center gap-2" type="button" onclick={() => void vaultStateModule.lockVault()}>
 					<Lock class="h-4 w-4" aria-hidden="true" />
 					Lock vault
 				</Button>
@@ -185,9 +185,9 @@ async function downloadBackup() {
 				{/if}
 				{#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
 				{#if application.isSignedIn || application.logoutError}
-					<Button variant="secondary" disabled={signingOut} onclick={signOut}>{signingOut ? "Signing out…" : application.logoutError ? "Retry sign-out" : "Sign out"}</Button>
+					<Button variant="secondary" class="justify-self-start" disabled={signingOut} onclick={signOut}>{signingOut ? "Signing out…" : application.logoutError ? "Retry sign-out" : "Sign out"}</Button>
 				{:else}
-					<Button variant="secondary" disabled={signingIn} onclick={signIn}>{signingIn ? "Redirecting…" : "Sign in to sync"}</Button>
+					<Button variant="secondary" class="justify-self-start" disabled={signingIn} onclick={signIn}>{signingIn ? "Redirecting…" : "Sign in to sync"}</Button>
 				{/if}
 			</div>
 		</Card>

@@ -256,7 +256,15 @@ devices(
         return tx;
       };
     });
-    await first.getByRole("button", { name: "Remove device" }).click();
+    const remove = first.getByRole("button", { name: "Remove device", exact: true });
+    const dialog = first.getByRole("dialog", { name: "Remove device" });
+    await remove.click();
+    await expect(dialog.getByText("Second browser", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(remove).toBeVisible();
+    await remove.click();
+    await dialog.getByRole("button", { name: "Remove device", exact: true }).click();
     await expect(empty(localTab)).toBeVisible();
     await expect(first.getByText(/Device is blocked here/i)).toBeVisible();
     await first.getByRole("button", { name: "Retry removal" }).click();

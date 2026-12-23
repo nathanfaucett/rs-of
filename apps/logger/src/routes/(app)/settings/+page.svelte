@@ -97,8 +97,7 @@ async function toggleReminders() {
   <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
     <PageHeader title="Settings" description="Manage sync, notifications, and local storage for this browser." />
 
-    {#if application.syncMode?.kind !== "direct" || application.isAuthenticated || application.logoutError}
-      <Card title="Sync & Account" description="Sign in only when you want to back up and synchronize your logs. Local logging always works.">
+    <Card title="Sync Server" description="Optional. Sign in to back up and synchronize your logs through your server. Local logging always works.">
         <div class="flex flex-col gap-5">
         <SyncStatus />
         <form class="grid gap-1 text-sm" onsubmit={saveNodeOrigin}>
@@ -146,14 +145,16 @@ async function toggleReminders() {
             </Button>
             <p class="mt-2 text-xs text-muted-foreground">Signing out keeps all local logs and images.</p>
           {:else}
-            <Button variant="primary" size="md" type="button" disabled={accountBusy} onclick={() => void signIn()}>
+            {#if application.syncMode?.kind === "direct"}
+              <p class="mb-2 text-xs text-muted-foreground">Direct device sync does not require sign-in. To switch to server sync, select Reset sync chain under Devices.</p>
+            {/if}
+            <Button variant="primary" size="md" type="button" disabled={accountBusy || application.syncMode?.kind === "direct"} onclick={() => void signIn()}>
               {accountBusy ? "Opening Sign In…" : "Sign In to Sync"}
             </Button>
           {/if}
         </div>
       </div>
     </Card>
-    {/if}
 
     <Card><DeviceSettings /></Card>
 
