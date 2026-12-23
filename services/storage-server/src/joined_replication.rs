@@ -127,7 +127,7 @@ impl JoinedReplication {
         loop {
             let result = tokio::select! {
                 () = shutdown.cancelled() => break,
-                result = self.fetch_policy() => result,
+                result = retry_interrupted(|| self.fetch_policy()) => result,
             };
             let next = match result {
                 Ok(next) => {
@@ -280,6 +280,28 @@ struct DeviceAddress {
     address: String,
 }
 
+async fn retry_interrupted<T, F>(request: impl Fn() -> F) -> io::Result<T>
+where
+    F: Future<Output = io::Result<T>>,
+{
+    let result = request().await;
+    if result.as_ref().is_err_and(|error| {
+        error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<reqwest::Error>())
+            .is_some_and(|cause| {
+                !cause.is_connect()
+                    && !cause.is_timeout()
+                    && (cause.is_request() || cause.is_body())
+            })
+    }) {
+        // A shutdown can interrupt an HTTP exchange. Retry once for an authoritative
+        // result, with a fresh challenge for policy. Never retry an HTTP denial.
+        return request().await;
+    }
+    result
+}
+
 async fn json<T: DeserializeOwned>(request: RequestBuilder) -> io::Result<T> {
     const MAX_BYTES: usize = 1024 * 1024;
     let mut response = request
@@ -298,6 +320,54 @@ async fn json<T: DeserializeOwned>(request: RequestBuilder) -> io::Result<T> {
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).map_err(io::Error::other)
+}
+
+#[cfg(all(test, feature = "sync"))]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::{Client, authority_unreachable, json, retry_interrupted};
+
+    #[tokio::test]
+    async fn interrupted_authority_request_retries_but_denial_does_not() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener");
+        let url = format!("http://{}", listener.local_addr().expect("test address"));
+        let server = tokio::spawn(async move {
+            for response in ["", "502 Bad Gateway", "403 Forbidden"] {
+                let (mut socket, _) = listener.accept().await.expect("authority request");
+                let mut request = [0; 1024];
+                assert_ne!(socket.read(&mut request).await.expect("request bytes"), 0);
+                if !response.is_empty() {
+                    socket.write_all(format!("HTTP/1.1 {response}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.expect("authority response");
+                }
+                socket.shutdown().await.expect("close response");
+            }
+        });
+        let client = Client::builder().no_proxy().build().expect("test client");
+        let attempts = AtomicUsize::new(0);
+        let request = || {
+            attempts.fetch_add(1, Ordering::Relaxed);
+            json::<serde_json::Value>(client.get(&url))
+        };
+        let error = retry_interrupted(request)
+            .await
+            .expect_err("gateway unavailable");
+        assert!(authority_unreachable(&error));
+        assert_eq!(attempts.load(Ordering::Relaxed), 2);
+        let error = retry_interrupted(request)
+            .await
+            .expect_err("authority denied request");
+        assert!(!authority_unreachable(&error));
+        assert_eq!(attempts.load(Ordering::Relaxed), 3);
+        server.await.expect("authority fixture completed");
+    }
 }
 
 #[cfg(feature = "sync")]

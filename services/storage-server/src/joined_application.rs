@@ -38,7 +38,7 @@ use crate::{
     sync::{SelectedSqlOwner, sql_sync_router},
 };
 
-use super::{JoinedReplication, authority_unreachable, json};
+use super::{JoinedReplication, authority_unreachable, json, retry_interrupted};
 
 #[derive(Clone)]
 struct OwnerLookup {
@@ -88,11 +88,12 @@ fn issuer_verifier(
     let issuer = config.issuer.clone();
     let client = config.client.clone();
     IdpClient::local(move |token| {
-        let request = client.get(format!("{issuer}/.well-known/jwks.json"));
+        let client = client.clone();
         let issuer = issuer.clone();
         let retained = retained.clone();
         async move {
-            let keys = match json::<Jwks>(request).await {
+            let url = format!("{issuer}/.well-known/jwks.json");
+            let keys = match retry_interrupted(|| json::<Jwks>(client.get(&url))).await {
                 Ok(keys) => {
                     retained.update(|state| state.keys = Some(keys.clone()));
                     keys
@@ -160,13 +161,15 @@ async fn owner_lookup(
     };
     // A resolves the creation key in the caller's owner namespace. No SQL or history is proxied.
     let key = query.creation_key;
-    let response = json(
-        state
-            .client
-            .get(format!("{}/databases/by-creation-key", state.storage))
-            .query(&[("creation_key", &key)])
-            .bearer_auth(token),
-    )
+    let response = retry_interrupted(|| {
+        json(
+            state
+                .client
+                .get(format!("{}/databases/by-creation-key", state.storage))
+                .query(&[("creation_key", &key)])
+                .bearer_auth(token),
+        )
+    })
     .await;
     let from_authority = response.is_ok();
     let resource: Summary = match response {
