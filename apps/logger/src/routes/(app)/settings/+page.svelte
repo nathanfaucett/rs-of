@@ -97,10 +97,14 @@ async function toggleReminders() {
   <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
     <PageHeader title="Settings" description="Manage sync, notifications, and local storage for this browser." />
 
+    <Card><DeviceSettings /></Card>
+
     <Card title="Sync Server" description="Optional. Sign in to back up and synchronize your logs through your server. Local logging always works.">
         <div class="flex flex-col gap-5">
         <SyncStatus />
-        <form class="grid gap-1 text-sm" onsubmit={saveNodeOrigin}>
+        <details>
+        <summary class="cursor-pointer text-sm font-medium">Advanced server settings</summary>
+        <form class="mt-2 grid gap-1 text-sm" onsubmit={saveNodeOrigin}>
           <label for="node-origin" class="font-medium">Node URL</label>
           <input
             id="node-origin"
@@ -134,6 +138,7 @@ async function toggleReminders() {
           </div>
         </form>
         {#if application.error}<Alert tone="warning">{application.error}</Alert>{/if}
+        </details>
         {#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
         {#if application.setupUrl}
           <a class="text-sm font-medium text-primary underline-offset-4 hover:underline" href={application.setupUrl}>Finish Node Setup</a>
@@ -146,7 +151,7 @@ async function toggleReminders() {
             <p class="mt-2 text-xs text-muted-foreground">Signing out keeps all local logs and images.</p>
           {:else}
             {#if application.syncMode?.kind === "direct"}
-              <p class="mb-2 text-xs text-muted-foreground">Direct device sync does not require sign-in. To switch to server sync, select Reset sync chain under Devices.</p>
+              <p class="mb-2 text-xs text-muted-foreground">To switch to server sync, select Turn off device sync under Sync code and reset options. Your logs and images stay on this device.</p>
             {/if}
             <Button variant="primary" size="md" type="button" disabled={accountBusy || application.syncMode?.kind === "direct"} onclick={() => void signIn()}>
               {accountBusy ? "Opening Sign In…" : "Sign In to Sync"}
@@ -155,8 +160,6 @@ async function toggleReminders() {
         </div>
       </div>
     </Card>
-
-    <Card><DeviceSettings /></Card>
 
     <Card title="Notifications" description="Control reminders for every log in this browser. Set each log’s schedule in its own settings.">
       <div class="flex flex-col gap-4">

@@ -2,8 +2,10 @@
     lang="ts"
     generics="Mode extends import('./device-sync').DeviceSyncMode"
 >
+    import ChevronDown from "@lucide/svelte/icons/chevron-down";
     import CircleAlert from "@lucide/svelte/icons/circle-alert";
     import CircleCheck from "@lucide/svelte/icons/circle-check";
+    import DevicesIcon from "@lucide/svelte/icons/monitor-smartphone";
     import HardDrive from "@lucide/svelte/icons/hard-drive";
     import LoaderCircle from "@lucide/svelte/icons/loader-circle";
     import RefreshCw from "@lucide/svelte/icons/refresh-cw";
@@ -23,11 +25,12 @@
     } from "@ofsdk/sdk";
     import QrScanner from "qr-scanner";
     import QRCode from "qrcode";
-    import { onMount } from "svelte";
+    import { onMount, tick } from "svelte";
     import ConfirmDialog from "./ConfirmDialog.svelte";
     import {
         composeSignalingUrl,
         deviceSettingsCopy as copy,
+        suggestedDeviceName,
         type DevicePeer,
         type DeviceSettingsProps,
         type DeviceSyncStatus,
@@ -303,7 +306,7 @@
     }
 
     /** One click setup: a new private code, direct sync on, and the code on screen. */
-    async function startDirectSync() {
+    async function startDirectSync(invite = false) {
         const local = store;
         if (!local || !pairReady || saving) return;
         saving = true;
@@ -312,6 +315,10 @@
             created = phrase;
             copied = false;
             await claimRoom(local, await deriveRoomId(phrase), true);
+            if (invite) {
+                await tick();
+                await start();
+            }
         } catch (cause) {
             created = "";
             fail(
@@ -521,6 +528,10 @@
             const options = {
                 identity: local.identity,
                 approvals: local.approvals,
+                deviceName: suggestedDeviceName(
+                    navigator.userAgent,
+                    navigator.maxTouchPoints,
+                ),
                 signal: controller.signal,
             };
             const session = invitation
@@ -539,6 +550,8 @@
                     case "waiting":
                         return;
                     case "review":
+                        label =
+                            deviceLabel(state.publicKey) || state.deviceName;
                         link = "";
                         qr = "";
                         return;
@@ -546,6 +559,28 @@
                     case "waiting-for-confirmation":
                         return;
                     case "complete":
+                        if (
+                            joining &&
+                            state.deviceName &&
+                            !deviceLabel(state.publicKey)
+                        ) {
+                            try {
+                                setDeviceLabel(
+                                    state.publicKey,
+                                    state.deviceName,
+                                );
+                                labels = {
+                                    ...labels,
+                                    [state.publicKey]: deviceLabel(
+                                        state.publicKey,
+                                    ),
+                                };
+                            } catch {
+                                fail(
+                                    "Device added, but its name could not be saved.",
+                                );
+                            }
+                        }
                         note(
                             joining
                                 ? settings.roomId
@@ -780,68 +815,24 @@
 {/snippet}
 
 <section class="grid gap-4" aria-label="Devices">
-    <h2 class="text-lg font-semibold">Devices</h2>
+    <h2 class="text-lg font-semibold">Sync with your devices</h2>
     <p class="text-sm text-muted-foreground">{copy.intro}</p>
     {#if store}
-        <form
-            class="grid gap-2"
-            onsubmit={(event) => {
-                event.preventDefault();
-                void saveUrl();
-            }}
-        >
-            <label class="grid gap-1 text-sm">
-                {copy.signalingLabel}
-                <input
-                    class={field}
-                    inputmode="url"
-                    name="signaling-url"
-                    autocomplete="off"
-                    spellcheck="false"
-                    bind:value={url}
-                    placeholder={defaultSignalingUrl}
-                    required
-                />
-            </label>
-            <div class="grid gap-2 sm:grid-cols-2">
-                <label class="grid gap-1 text-sm">
-                    {copy.signalingUsernameLabel}
-                    <input
-                        class={field}
-                        name="signaling-username"
-                        autocomplete="off"
-                        autocapitalize="none"
-                        spellcheck="false"
-                        bind:value={username}
-                    />
-                </label>
-                <label class="grid gap-1 text-sm">
-                    {copy.signalingPasswordLabel}
-                    <input
-                        class={field}
-                        type="password"
-                        name="signaling-password"
-                        autocomplete="off"
-                        bind:value={password}
-                    />
-                </label>
-            </div>
-            <p class="text-sm text-muted-foreground">
-                {copy.signalingText}
-            </p>
-            <div>
+        {#if !settings.roomId}
+            <div class="flex flex-wrap gap-2">
                 <Button
-                    variant="secondary"
-                    type="submit"
-                    disabled={saving || starting || !!pairing}
+                    type="button"
+                    disabled={!pairReady || saving || starting || cameraOpen}
+                    onclick={() => void startDirectSync(true)}
                 >
-                    {copy.saveSignalingButton}
+                    {saving || starting
+                        ? "Preparing invitation…"
+                        : "Add a device"}
                 </Button>
+                {@render scanButton()}
             </div>
-        </form>
-        {#if !pairReady}<p class="text-sm text-muted-foreground">
-                {copy.prerequisites}
-            </p>{/if}
+            {#if authenticated}<p class="text-sm">{copy.roomSwitchText}</p>{/if}
+        {/if}
         {#if cameraOpen}
             <video
                 {@attach scanCamera}
@@ -861,26 +852,26 @@
             </div>
         {/if}
         {#if settings.roomId}
-            <div class="grid gap-2 border-t border-border pt-4">
-                <h3 class="text-sm font-semibold">{copy.roomHeading}</h3>
-                {#if consent}
-                    <p class="text-sm">Direct sync is bound to this Room.</p>
-                    <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-                        {@render resourceStatus(directStatus, syncStatusText)}
-                    </div>
-                {:else}
-                    <p class="text-sm">{copy.allowText}</p>
-                    <div>
-                        <Button
-                            variant="secondary"
-                            type="button"
-                            disabled={!pairReady || saving}
-                            onclick={() => void allowDirect()}
-                        >
-                            {copy.allowButton}
-                        </Button>
-                    </div>
-                {/if}
+            {#if consent}
+                <p class="text-sm">Device sync is on.</p>
+                {@render resourceStatus(directStatus, syncStatusText)}
+            {:else}
+                <p class="text-sm">{copy.allowText}</p>
+                <div>
+                    <Button
+                        variant="secondary"
+                        type="button"
+                        disabled={!pairReady || saving}
+                        onclick={() => void allowDirect()}
+                    >
+                        {copy.allowButton}
+                    </Button>
+                </div>
+            {/if}
+            <details>
+                <summary class="cursor-pointer text-sm font-medium">
+                    Sync code and reset options
+                </summary>
                 {@render codeCard()}
                 <div
                     class="grid justify-items-start gap-2 border-t border-border pt-4"
@@ -930,14 +921,12 @@
                         />
                     </div>
                 {/if}
-            </div>
+            </details>
 
-            <div class="grid gap-2 border-t border-border pt-4">
-                <h3 class="text-sm font-semibold">{copy.addHeading}</h3>
-                <p class="text-sm text-muted-foreground">{copy.addText}</p>
+            <div class="grid gap-2">
                 <div class="flex flex-wrap gap-2">
                     <Button
-                        variant="secondary"
+                        variant="primary"
                         type="button"
                         disabled={!pairReady ||
                             starting ||
@@ -974,8 +963,8 @@
                         {#if starting && !pairing}Connecting…
                         {:else if pairingState?.status === "waiting"}
                             {joining
-                                ? "Waiting for the other device to approve"
-                                : "Waiting for a pairing request"}
+                                ? "On your other device, check the device code and select Confirm device."
+                                : "Open this invite on your other device."}
                         {:else if pairingState?.status === "confirming"}
                             {joining
                                 ? "Approving the device on this device"
@@ -985,9 +974,23 @@
                         {/if}
                     </p>
                 {/if}
+                {#if joining && pairingState?.status === "waiting"}
+                    <p class="break-all text-sm">
+                        Device code: <code>
+                            {fingerprint(store.identity.publicKey)}
+                        </code>
+                    </p>
+                {/if}
                 {#if qr}
+                    <p class="text-sm">
+                        On your other device, scan this QR code or open the
+                        invite link. The invite includes the sync code, so you
+                        do not need to type it. Keep the invite private. It
+                        expires in 5 minutes.
+                    </p>
                     <img
                         src={qr}
+                        class="h-auto max-w-full"
                         width="280"
                         height="280"
                         alt="Pairing QR code"
@@ -1010,26 +1013,28 @@
                                 }
                             }}
                         >
-                            Copy link
+                            Copy invite link
                         </Button>
                     </div>
                 {/if}
                 {#if candidate}
                     <div class="grid gap-2 rounded-md border border-border p-3">
                         <p>
-                            Compare the fingerprint with the public key shown on
-                            the other device.
+                            Make sure this device code matches the code on your
+                            other device before you approve it.
                         </p>
                         <code class="break-all">{fingerprint(candidate)}</code>
                         <label class="grid gap-1 text-sm">
-                            Device label
+                            Device name (optional)
                             <input
                                 class={field}
                                 bind:value={label}
                                 maxlength="80"
+                                placeholder="Example: My phone…"
+                                autocomplete="off"
                             />
                         </label>
-                        <div class="flex gap-2">
+                        <div class="flex flex-wrap gap-2">
                             <Button
                                 variant="primary"
                                 type="button"
@@ -1053,95 +1058,137 @@
                         </div>
                     </div>
                 {/if}
-                <details class="grid gap-2 rounded-md border border-border p-3">
-                    <summary class="text-sm font-semibold">
-                        {copy.manualHeading}
-                    </summary>
-                    <p class="text-sm text-muted-foreground">
-                        {copy.manualText}
-                    </p>
-                    <label class="grid gap-1 text-sm">
-                        {copy.manualKeyLabel}
-                        <input
-                            class={field}
-                            readonly
-                            value={store.identity.publicKey}
-                        />
-                    </label>
-                    <form
-                        class="grid gap-2"
-                        onsubmit={(event) => {
-                            event.preventDefault();
-                            reviewPasted();
-                        }}
-                    >
-                        <label class="grid gap-1 text-sm">
-                            {copy.manualPasteLabel}
-                            <input class={field} bind:value={pasted} required />
-                        </label>
-                        <div>
-                            <Button
-                                variant="secondary"
-                                type="submit"
-                                disabled={starting || !!pairing || saving}
-                            >
-                                Review key
-                            </Button>
-                        </div>
-                    </form>
-                </details>
             </div>
 
             <div class="grid gap-2 border-t border-border pt-4">
                 <h3 class="text-sm font-semibold">{copy.listHeading}</h3>
-                <p class="text-sm text-muted-foreground">{copy.removeText}</p>
                 {#if peers.length}
-                    <ul class="grid gap-2">
+                    <ul
+                        class="divide-y divide-border overflow-hidden rounded-lg border border-border"
+                    >
                         {#each peers as peer (peer.publicKey)}
-                            <li
-                                class="grid gap-1 rounded-md border border-border p-3"
-                            >
-                                <strong>
-                                    {labels[peer.publicKey] || "Unnamed device"}
-                                </strong>
-                                <code class="break-all text-sm">
-                                    {fingerprint(peer.publicKey)}
-                                </code>
-                                <p class="text-sm text-muted-foreground">
-                                    {peer.attempt === "live"
-                                        ? "Connected"
-                                        : peer.presence === "recent"
-                                          ? "Signaling server reports device in Room"
-                                          : peer.presence === "absent"
-                                            ? "Not seen in Room"
-                                            : "Room presence unknown"}
-                                </p>
-                                {#if peer.attempt && peer.attempt !== "live"}
-                                    <p class="text-sm text-muted-foreground">
-                                        {peer.attempt === "opening"
-                                            ? "Connecting…"
-                                            : "Waiting to connect…"}
-                                    </p>
-                                {/if}
-                                <div class="flex flex-wrap gap-2">
-                                    <Button
-                                        variant="danger"
-                                        type="button"
-                                        disabled={saving}
-                                        onclick={() => {
-                                            removalKey = peer.publicKey;
-                                            confirmRemoval = true;
-                                        }}
+                            <li>
+                                <details class="group/device">
+                                    <summary
+                                        class="flex cursor-pointer list-none items-center gap-3 px-3 py-2.5 hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden"
                                     >
-                                        {copy.removeButton}
-                                    </Button>
-                                </div>
+                                        <span
+                                            class="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground"
+                                        >
+                                            <DevicesIcon
+                                                class="size-4"
+                                                aria-hidden="true"
+                                            />
+                                        </span>
+                                        <span
+                                            class="grid min-w-0 flex-1 gap-0.5"
+                                        >
+                                            <strong
+                                                class="break-words text-sm font-medium"
+                                            >
+                                                {labels[peer.publicKey] ||
+                                                    "Unnamed device"}
+                                            </strong>
+                                            <span
+                                                class="text-xs text-muted-foreground"
+                                            >
+                                                {peer.attempt === "live"
+                                                    ? "Connected"
+                                                    : peer.presence === "recent"
+                                                      ? "Seen recently"
+                                                      : "Waiting for this device"}
+                                            </span>
+                                        </span>
+                                        <span
+                                            class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
+                                        >
+                                            <span>Device options</span>
+                                            <ChevronDown
+                                                class="size-3.5 group-open/device:rotate-180"
+                                                aria-hidden="true"
+                                            />
+                                        </span>
+                                    </summary>
+                                    <div
+                                        class="grid justify-items-start gap-2 border-t border-border bg-muted/30 px-3 py-3"
+                                    >
+                                        <form
+                                            class="my-2 flex flex-wrap items-end gap-2"
+                                            onsubmit={(event) => {
+                                                event.preventDefault();
+                                                const name = new FormData(
+                                                    event.currentTarget,
+                                                ).get("device-name");
+                                                if (typeof name !== "string")
+                                                    return;
+                                                try {
+                                                    setDeviceLabel(
+                                                        peer.publicKey,
+                                                        name,
+                                                    );
+                                                    labels = {
+                                                        ...labels,
+                                                        [peer.publicKey]:
+                                                            deviceLabel(
+                                                                peer.publicKey,
+                                                            ),
+                                                    };
+                                                    note(
+                                                        "Device name saved",
+                                                        "success",
+                                                    );
+                                                } catch {
+                                                    fail(
+                                                        "Could not save the device name. Try again.",
+                                                    );
+                                                }
+                                            }}
+                                        >
+                                            <label class="grid gap-1 text-sm">
+                                                Device name
+                                                <input
+                                                    class={field}
+                                                    name="device-name"
+                                                    value={labels[
+                                                        peer.publicKey
+                                                    ]}
+                                                    maxlength="80"
+                                                    autocomplete="off"
+                                                />
+                                            </label>
+                                            <Button
+                                                variant="secondary"
+                                                type="submit"
+                                            >
+                                                Save name
+                                            </Button>
+                                        </form>
+                                        <p class="mb-2 break-all text-sm">
+                                            Device code: {fingerprint(
+                                                peer.publicKey,
+                                            )}
+                                        </p>
+                                        <Button
+                                            variant="danger"
+                                            type="button"
+                                            disabled={saving}
+                                            onclick={() => {
+                                                removalKey = peer.publicKey;
+                                                confirmRemoval = true;
+                                            }}
+                                        >
+                                            {copy.removeButton}
+                                        </Button>
+                                    </div>
+                                </details>
                             </li>
                         {/each}
                     </ul>
                 {:else}
-                    <p class="text-sm text-muted-foreground">
-                        No approved devices
+                    <p
+                        class="rounded-lg border border-dashed border-border px-3 py-4 text-sm text-muted-foreground"
+                    >
+                        No devices added yet
                     </p>
                 {/if}
                 <ConfirmDialog
@@ -1176,14 +1223,13 @@
                 {/if}
             </div>
         {:else}
-            <div>{@render scanButton()}</div>
-            {@render codeCard()}
-            <div class="grid gap-2 border-t border-border pt-4">
-                <h3 class="text-sm font-semibold">{copy.roomHeading}</h3>
-                <p class="text-sm text-muted-foreground">{copy.roomNewText}</p>
-                {#if authenticated}<p class="text-sm">
-                        {copy.roomSwitchText}
-                    </p>{/if}
+            <details>
+                <summary class="cursor-pointer text-sm font-medium">
+                    Use a sync code instead
+                </summary>
+                <p class="my-2 text-sm text-muted-foreground">
+                    {copy.roomNewText}
+                </p>
                 {#if entering}
                     <form
                         class="grid gap-2"
@@ -1243,8 +1289,111 @@
                         </Button>
                     </div>
                 {/if}
-            </div>
+            </details>
         {/if}
+        <details open={!pairReady}>
+            <summary class="cursor-pointer text-sm font-medium">
+                Advanced connection settings
+            </summary>
+            <form
+                class="grid gap-2"
+                onsubmit={(event) => {
+                    event.preventDefault();
+                    void saveUrl();
+                }}
+            >
+                <label class="grid gap-1 text-sm">
+                    {copy.signalingLabel}
+                    <input
+                        class={field}
+                        inputmode="url"
+                        name="signaling-url"
+                        autocomplete="off"
+                        spellcheck="false"
+                        bind:value={url}
+                        placeholder={defaultSignalingUrl}
+                        required
+                    />
+                </label>
+                <div class="grid gap-2 sm:grid-cols-2">
+                    <label class="grid gap-1 text-sm">
+                        {copy.signalingUsernameLabel}
+                        <input
+                            class={field}
+                            name="signaling-username"
+                            autocomplete="off"
+                            autocapitalize="none"
+                            spellcheck="false"
+                            bind:value={username}
+                        />
+                    </label>
+                    <label class="grid gap-1 text-sm">
+                        {copy.signalingPasswordLabel}
+                        <input
+                            class={field}
+                            type="password"
+                            name="signaling-password"
+                            autocomplete="off"
+                            bind:value={password}
+                        />
+                    </label>
+                </div>
+                <p class="text-sm text-muted-foreground">
+                    {copy.signalingText}
+                </p>
+                <div>
+                    <Button
+                        variant="secondary"
+                        type="submit"
+                        disabled={saving || starting || !!pairing}
+                    >
+                        {copy.saveSignalingButton}
+                    </Button>
+                </div>
+            </form>
+            {#if settings.roomId}
+                <details class="mt-3 border-t border-border pt-3">
+                    <summary class="text-sm font-semibold">
+                        {copy.manualHeading}
+                    </summary>
+                    <p class="text-sm text-muted-foreground">
+                        {copy.manualText}
+                    </p>
+                    <label class="grid gap-1 text-sm">
+                        {copy.manualKeyLabel}
+                        <input
+                            class={field}
+                            readonly
+                            value={store.identity.publicKey}
+                        />
+                    </label>
+                    <form
+                        class="grid gap-2"
+                        onsubmit={(event) => {
+                            event.preventDefault();
+                            reviewPasted();
+                        }}
+                    >
+                        <label class="grid gap-1 text-sm">
+                            {copy.manualPasteLabel}
+                            <input class={field} bind:value={pasted} required />
+                        </label>
+                        <div>
+                            <Button
+                                variant="secondary"
+                                type="submit"
+                                disabled={starting || !!pairing || saving}
+                            >
+                                Review key
+                            </Button>
+                        </div>
+                    </form>
+                </details>
+            {/if}
+        </details>
+        {#if !pairReady}<p class="text-sm text-muted-foreground">
+                {copy.prerequisites}
+            </p>{/if}
     {:else}
         {@render codeCard()}
     {/if}

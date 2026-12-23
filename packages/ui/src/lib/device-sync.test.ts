@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { composeSignalingUrl, splitSignalingUrl, unifiedSignalingUrl } from "./device-sync";
+import {
+  composeSignalingUrl,
+  splitSignalingUrl,
+  suggestedDeviceName,
+  unifiedSignalingUrl,
+} from "./device-sync";
+
+it.each([
+  ["Mozilla/5.0 (X11; Linux x86_64)", 0, "Linux desktop"],
+  ["Mozilla/5.0 (Linux; Android 13) Chrome/140 Mobile Safari/537.36", 5, "Android phone"],
+  ["Mozilla/5.0 (Linux; Android 13) Chrome/140 Safari/537.36", 5, "Android tablet"],
+  ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 5, "iPad"],
+  ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 0, "Mac"],
+  ["", 0, "Browser device"],
+])("suggests a device name for %s with %i touch points", (agent, touchPoints, name) => {
+  expect(suggestedDeviceName(agent, touchPoints)).toBe(name);
+});
 
 describe("unifiedSignalingUrl", () => {
   it("returns the base URL for configured origins", () => {

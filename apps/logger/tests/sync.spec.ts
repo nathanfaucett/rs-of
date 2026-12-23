@@ -1358,6 +1358,7 @@ test("Logger synchronizes number units and choice history with independent offli
 test("a Room claim and restart leave signed-in Storage exchange stopped", async ({ page }) => {
   await createDiaryLogAndEntry(page, `before-room-${randomUUID()}`);
   await signInFromLogger(page, adminName, adminPassword);
+  await page.getByText("Advanced connection settings", { exact: true }).click();
   await page.getByRole("button", { name: "Save signaling URL" }).click();
   await expect(page.getByText("Signaling URL saved")).toBeVisible();
   // Leave a selected Room unbound so the final click only claims it, without saving settings first.
@@ -1372,6 +1373,7 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
       return request;
     };
   });
+  await page.getByText("Use a sync code instead", { exact: true }).click();
   await page.getByRole("button", { name: "Create a new room" }).click();
   const allow = page.getByRole("button", { name: "Allow direct sync" });
   await expect(allow).toBeEnabled();
@@ -1402,8 +1404,8 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
       })
       .toBe(true);
     await allow.click();
-    await expect(page.getByText("Direct sync is bound to this Room.")).toBeVisible();
-    await expect(other.getByText("Direct sync is bound to this Room.")).toBeVisible();
+    await expect(page.getByText("Device sync is on.")).toBeVisible();
+    await expect(other.getByText("Device sync is on.")).toBeVisible();
     await expect.poll(() => sessions.every(({ closed }) => closed)).toBe(true);
     const count = sessions.length;
     await other.bringToFront();
@@ -1415,6 +1417,7 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
 
     await stallStorage(page);
     const oldCode = await page.getByLabel("Sync code").inputValue();
+    await page.getByText("Sync code and reset options", { exact: true }).click();
     await page.getByRole("button", { name: "Start a new sync chain" }).click();
     await page.getByRole("button", { name: "Start the new sync chain" }).click();
     const code = page.getByLabel("Sync code");

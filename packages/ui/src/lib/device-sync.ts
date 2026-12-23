@@ -14,10 +14,23 @@ export type DevicePeer = Readonly<{
   attempt?: "opening" | "listening" | "live";
 }>;
 
+export function suggestedDeviceName(userAgent: string, maxTouchPoints: number): string {
+  if (/iPhone|iPod/i.test(userAgent)) return "iPhone";
+  if (/iPad/i.test(userAgent) || (/Macintosh/i.test(userAgent) && maxTouchPoints > 1)) {
+    return "iPad";
+  }
+  if (/Android/i.test(userAgent))
+    return /Mobile/i.test(userAgent) ? "Android phone" : "Android tablet";
+  if (/Windows Phone/i.test(userAgent)) return "Windows phone";
+  if (/Windows/i.test(userAgent)) return "Windows desktop";
+  if (/CrOS/i.test(userAgent)) return "Chromebook";
+  if (/Macintosh/i.test(userAgent)) return "Mac";
+  if (/Linux/i.test(userAgent)) return /Mobile/i.test(userAgent) ? "Linux phone" : "Linux desktop";
+  return /Mobile/i.test(userAgent) ? "Phone" : "Browser device";
+}
+
 export const deviceSettingsCopy = {
-  intro:
-    "Sync approved devices automatically when they are online in the same Room. No account is needed.",
-  roomHeading: "Your room",
+  intro: "Sync automatically when both devices have the app open. No sign-in needed.",
   roomNewText:
     "Create a new Room for your devices, or join a Room with the 12-word code from one of your devices.",
   roomSwitchText: "Data you bind to this Room will stop syncing with the server.",
@@ -26,10 +39,10 @@ export const deviceSettingsCopy = {
   newChainText:
     "Sync moves to a new Room. Devices in the old Room stop syncing with this profile. No data is erased.",
   newChainConfirm: "Start the new sync chain",
-  resetChainButton: "Reset sync chain",
+  resetChainButton: "Turn off device sync",
   resetChainText:
     "This removes the Room binding from this browser profile. You can create a Room or join one with a sync code again. Data on every device, including this one, stays as it is.",
-  resetChainConfirm: "Remove the Room binding",
+  resetChainConfirm: "Turn off device sync",
   joinButton: "I have a sync code",
   joinLabel: "Sync code",
   joinSubmit: "Join this room",
@@ -41,18 +54,17 @@ export const deviceSettingsCopy = {
   codeCopied: "Code copied.",
   codeKeepText: "Use this code to join the Room on another device.",
   codeWarning: "Keep it private. It is not your data password.",
-  prerequisites: "Save a signaling URL first.",
-  addHeading: "Add a device",
-  addText:
-    "Create an invitation on this device, then scan the QR code or open the link on the other device. The link sets up the Room and signaling URL on the other device. Keep it private: it includes any signaling username and password. Only this device approves the new device. Invitations expire after five minutes.",
-  manualHeading: "Add a device with its key",
+  prerequisites:
+    "No connection server is set. Enter the address from your provider, or scan an invite from your other device.",
+
+  manualHeading: "Manual device approval",
   manualText: "Manual approval applies to this device only. Approve the other device separately.",
   manualKeyLabel: "This device’s public key",
   manualPasteLabel: "Paste public key",
-  inviteButton: "Create invitation",
+  inviteButton: "Add a device",
   scanButton: "Scan invitation",
   cancelButton: "Cancel pairing",
-  listHeading: "Approved devices",
+  listHeading: "Your other devices",
 
   removeText:
     "Removing a device stops exchange with it. It does not erase copies already on that device.",
@@ -68,7 +80,7 @@ export const deviceSettingsCopy = {
   signalingUnreachable:
     "The signaling server did not answer. Rooms meet there, so check the URL and the server, then retry.",
   syncStatus: {
-    idle: "Ready to exchange with your devices",
+    idle: "Waiting for your other devices",
     connecting: "Connecting to your Room…",
     signaling:
       "The signaling server is not reachable. Rooms need it, so device sync waits for it. Local data is still available.",

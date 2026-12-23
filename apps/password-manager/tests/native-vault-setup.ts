@@ -260,6 +260,7 @@ export async function openReceivingProfile(browser: Browser, username: string, p
     const sockets: string[] = [];
     receiver.on("websocket", (socket) => sockets.push(socket.url()));
     await receiver.goto(`${passwordManagerOrigin}/settings`);
+    await receiver.getByText("Advanced server settings", { exact: true }).click();
     await receiver.getByLabel("Node URL").fill(joinedNodeOrigin);
     await receiver.getByRole("button", { name: "Save Node URL" }).click();
     await expect(receiver.getByText("Node URL saved. Sign in to use it.")).toBeVisible();

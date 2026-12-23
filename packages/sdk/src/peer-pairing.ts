@@ -27,9 +27,9 @@ export type PairingInvitation = Readonly<{
 /** `review` is reached only on the device that announces itself. */
 export type PairingState =
   | { status: "waiting" }
-  | { status: "review"; publicKey: string }
+  | { status: "review" | "complete"; publicKey: string; deviceName: string }
   | { status: "confirming" | "waiting-for-confirmation" }
-  | { status: "complete" | "rejected" | "canceled" | "expired" | "incomplete" };
+  | { status: "rejected" | "canceled" | "expired" | "incomplete" };
 
 type MessageKind = "request" | "accept" | "finish" | "reject";
 type Peer = Pick<PairingInvitation, "id" | "publicKey">;
@@ -39,6 +39,7 @@ type Options = {
   phrase: string;
   identity: PeerIdentity;
   approvals: PeerApprovals;
+  deviceName?: string;
   signal?: AbortSignal;
 };
 
@@ -98,6 +99,7 @@ export class PeerPairing {
   readonly #watchers = new Set<(state: PairingState) => void>();
   #state: PairingState = { status: "waiting" };
   #peer: Peer | undefined;
+  #peerName = "";
   #ended: boolean = false;
   #verifying: boolean = false;
 
@@ -217,7 +219,16 @@ export class PeerPairing {
     this.#ended = true;
     clearTimeout(this.#timer);
     this.#room.close();
-    this.#publish({ status });
+    const peer = this.#peer;
+    if (status === "complete" && peer) {
+      this.#publish({
+        status,
+        publicKey: peer.publicKey,
+        deviceName: this.#peerName,
+      });
+    } else {
+      this.#publish({ status: status === "complete" ? "incomplete" : status });
+    }
     this.#watchers.clear();
   }
 
@@ -236,7 +247,12 @@ export class PeerPairing {
     for (const listener of this.#watchers) listener(state);
   }
 
-  #bytes(kind: MessageKind, sender: Peer, recipient: Peer): Uint8Array<ArrayBuffer> {
+  #bytes(
+    kind: MessageKind,
+    sender: Peer,
+    recipient: Peer,
+    deviceName: string
+  ): Uint8Array<ArrayBuffer> {
     return encoder.encode(
       JSON.stringify([
         protocol,
@@ -246,14 +262,17 @@ export class PeerPairing {
         sender.publicKey,
         recipient.id,
         recipient.publicKey,
+        deviceName,
       ])
     );
   }
 
   async #send(kind: MessageKind, peer: Peer): Promise<void> {
     const publicKey = this.#options.identity.publicKey;
+    const deviceName =
+      kind === "request" || kind === "accept" ? (this.#options.deviceName ?? "").slice(0, 80) : "";
     const signature = await this.#options.identity.sign(
-      this.#bytes(kind, { id: this.#room.id, publicKey }, peer)
+      this.#bytes(kind, { id: this.#room.id, publicKey }, peer, deviceName)
     );
     if (!this.#active()) throw new Error("Pairing has ended");
     this.#room.send(peer.id, {
@@ -261,6 +280,7 @@ export class PeerPairing {
       kind,
       publicKey,
       signature: hex(signature),
+      deviceName,
     });
   }
 
@@ -274,7 +294,8 @@ export class PeerPairing {
     )
       return;
     const p = payload as Record<string, unknown>;
-    const { kind, publicKey, signature, protocol: name } = p;
+    const { kind, publicKey, signature, deviceName, protocol: name } = p;
+    if (typeof deviceName !== "string" || deviceName.length > 80) return;
     const localKey = this.#options.identity.publicKey;
     if (name !== protocol || !isPeerKey(publicKey) || publicKey === localKey) return;
     if (kind !== "request" && kind !== "accept" && kind !== "finish" && kind !== "reject") return;
@@ -290,10 +311,7 @@ export class PeerPairing {
     const peer = { id: from, publicKey };
     this.#verifying = true;
     try {
-      const bytes = this.#bytes(kind, peer, {
-        id: this.#room.id,
-        publicKey: localKey,
-      });
+      const bytes = this.#bytes(kind, peer, { id: this.#room.id, publicKey: localKey }, deviceName);
       if (
         !(await verifyPeerSignature(publicKey, bytes, signature)) ||
         !this.#active() ||
@@ -302,10 +320,17 @@ export class PeerPairing {
         return;
       if (kind === "finish") this.#end("complete");
       else if (kind === "reject") this.#end("rejected");
-      else if (this.#inviting) {
-        this.#peer = peer;
-        this.#publish({ status: "review", publicKey });
-      } else this.#admit(peer);
+      else {
+        this.#peerName = deviceName.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim();
+        if (this.#inviting) {
+          this.#peer = peer;
+          this.#publish({
+            status: "review",
+            publicKey,
+            deviceName: this.#peerName,
+          });
+        } else this.#admit(peer);
+      }
     } finally {
       this.#verifying = false;
       this.#checkPeer();

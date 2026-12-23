@@ -138,10 +138,13 @@ async function downloadBackup() {
 		{:else}
 			<div><a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/")}>Back to vault selector</a></div>
 		{/if}
+		<Card><DeviceSettings /></Card>
 		<Card title="Sync Server" description="Optional. Sign in to sync encrypted vault data with your server. Your master password stays local.">
 			<div class="grid gap-3">
 				<SyncStatus />
-				<form class="grid gap-1 text-sm" onsubmit={saveNodeOrigin}>
+				<details open={isExtension && !application.isSignedIn}>
+				<summary class="cursor-pointer text-sm font-medium">Advanced server settings</summary>
+				<form class="mt-2 grid gap-1 text-sm" onsubmit={saveNodeOrigin}>
 					<label class="font-medium" for="node-origin">{isExtension ? "Sync Server URL" : "Node URL"}</label>
 					<input
 						id="node-origin"
@@ -174,6 +177,7 @@ async function downloadBackup() {
 						{/if}
 					</div>
 				</form>
+				</details>
 				{#if isExtension && application.error}<Alert tone="danger">{application.error}</Alert>{/if}
 				{#if isExtension && application.isSignedIn}
 					<p role="status">Storage sync: {application.syncStatus}</p>
@@ -191,6 +195,5 @@ async function downloadBackup() {
 				{/if}
 			</div>
 		</Card>
-		<Card><DeviceSettings /></Card>
 	</div>
 </div>
