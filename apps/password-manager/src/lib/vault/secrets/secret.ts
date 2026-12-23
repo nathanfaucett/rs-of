@@ -68,7 +68,65 @@ export const SecureNoteSchema = v.strictObject({
   kind: v.literal("secureNote"),
   type: v.optional(v.literal(0), 0),
 });
-export const SecretSchema = v.variant("kind", [LoginSchema, SecureNoteSchema]);
+export const CardDetailsSchema = v.strictObject({
+  cardholderName: optionalText,
+  brand: optionalText,
+  number: optionalText,
+  expMonth: optionalText,
+  expYear: optionalText,
+  code: optionalText,
+});
+export const IdentityDetailsSchema = v.strictObject({
+  title: optionalText,
+  firstName: optionalText,
+  middleName: optionalText,
+  lastName: optionalText,
+  address1: optionalText,
+  address2: optionalText,
+  address3: optionalText,
+  city: optionalText,
+  state: optionalText,
+  postalCode: optionalText,
+  country: optionalText,
+  company: optionalText,
+  email: optionalText,
+  phone: optionalText,
+  ssn: optionalText,
+  username: optionalText,
+  passportNumber: optionalText,
+  licenseNumber: optionalText,
+});
+export const SshKeyDetailsSchema = v.strictObject({
+  privateKey: nonblank,
+  publicKey: optionalText,
+  keyFingerprint: optionalText,
+});
+const CardSchema = v.strictObject({ ...common, kind: v.literal("card"), card: CardDetailsSchema });
+const IdentitySchema = v.strictObject({
+  ...common,
+  kind: v.literal("identity"),
+  identity: IdentityDetailsSchema,
+});
+const SshKeySchema = v.strictObject({
+  ...common,
+  kind: v.literal("sshKey"),
+  sshKey: SshKeyDetailsSchema,
+});
+export const SecretSchema = v.variant("kind", [
+  LoginSchema,
+  SecureNoteSchema,
+  CardSchema,
+  IdentitySchema,
+  SshKeySchema,
+]);
+export const secretKinds = ["login", "secureNote", "card", "identity", "sshKey"] as const;
+export const secretKindLabels = {
+  login: "Login",
+  secureNote: "Secure note",
+  card: "Card",
+  identity: "Identity",
+  sshKey: "SSH key",
+} satisfies Record<Secret["kind"], string>;
 export type Secret = v.InferOutput<typeof SecretSchema>;
 export type Login = v.InferOutput<typeof LoginSchema>;
 export type SecureNote = v.InferOutput<typeof SecureNoteSchema>;

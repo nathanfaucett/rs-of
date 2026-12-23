@@ -2,7 +2,12 @@
 import * as v from "valibot";
 import { assert, describe, expect, it } from "vitest";
 
-import { LoginSchema } from "./secret";
+import {
+  CardDetailsSchema,
+  IdentityDetailsSchema,
+  LoginSchema,
+  SshKeyDetailsSchema,
+} from "./secret";
 import { constructSecret, createSecretDraft } from "./secret-draft";
 
 const id = "12345678-1234-4234-8234-123456789abc";
@@ -93,6 +98,54 @@ describe("secret drafts", () => {
       expect(constructSecret(valid, changed, id, now).success).toBe(false);
     }
   );
+
+  it("validates strict typed payloads without coercing or trimming their values", () => {
+    expect(v.parse(CardDetailsSchema, { expMonth: "01", number: null })).toEqual({
+      expMonth: "01",
+      number: null,
+    });
+    expect(v.parse(IdentityDetailsSchema, { ssn: "001", middleName: null })).toEqual({
+      ssn: "001",
+      middleName: null,
+    });
+    expect(
+      v.parse(SshKeyDetailsSchema, { privateKey: "line 1\nline 2\n", publicKey: null })
+    ).toEqual({
+      privateKey: "line 1\nline 2\n",
+      publicKey: null,
+    });
+    expect(v.safeParse(CardDetailsSchema, { number: 123 }).success).toBe(false);
+    expect(v.safeParse(IdentityDetailsSchema, { unsupported: "value" }).success).toBe(false);
+    expect(v.safeParse(SshKeyDetailsSchema, { publicKey: "public-only" }).success).toBe(false);
+
+    const draft = createSecretDraft(null, "sshKey");
+    assert(draft.kind === "sshKey");
+    draft.name = "Test SSH";
+    draft.sshKey.privateKey = " \n\t";
+    expect(constructSecret(null, draft, id, now).success).toBe(false);
+  });
+
+  it("leaves non-edited nested values intact and isolates unsaved edits", () => {
+    const draft = createSecretDraft(null, "card");
+    assert(draft.kind === "card");
+    draft.name = "Test card";
+    draft.card = { number: "0001234", code: null };
+    const created = constructSecret(null, draft, id, createdAt);
+    assert(created.success && created.output.kind === "card");
+    const edited = createSecretDraft(created.output);
+    assert(edited.kind === "card");
+    edited.card.expMonth = "02";
+    expect(created.output.card.expMonth).toBeUndefined();
+    expect(constructSecret(created.output, edited, id, now)).toMatchObject({
+      success: true,
+      output: {
+        kind: "card",
+        card: { number: "0001234", code: null, expMonth: "02" },
+        createdAt,
+        updatedAt: now,
+      },
+    });
+  });
 
   it("rejects missing names and invalid match modes but accepts absent passwords", () => {
     const draft = createSecretDraft(null);

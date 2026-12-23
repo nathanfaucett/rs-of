@@ -1,5 +1,6 @@
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { VaultIdentity } from "$lib/vault/vault";
+import type { AutofillItemSummary } from "./autofill-match";
 import {
   type BoundRequest,
   decodeNotice,
@@ -59,6 +60,12 @@ export function listenToWorker(listener: (notice: ExtensionNotice) => void): () 
  */
 type Unbound<T> = T extends BoundRequest ? Omit<T, "binding"> : never;
 
+// Svelte can proxy the handle object. Its fill function keeps the session identity.
+export const popupMatches = new WeakMap<
+  NonNullable<VaultHandleLike["quickFill"]>,
+  () => Promise<AutofillItemSummary[]>
+>();
+
 export function workerVaultHandle(
   identity: VaultIdentity,
   binding: SessionBinding,
@@ -79,6 +86,10 @@ export function workerVaultHandle(
     }
   }
 
+  const quickFill = async (itemId: string) => {
+    await request({ type: "popup:fill", itemId });
+  };
+  popupMatches.set(quickFill, async () => (await request({ type: "popup:matches" })).items);
   return {
     id: identity.id,
     name: identity.label,
@@ -122,6 +133,9 @@ export function workerVaultHandle(
     },
     wrapVaultKey: async (memberPublicKey) =>
       (await request({ type: "vault:wrapVaultKey", memberPublicKey })).wrappedKey,
+    confirmMasterPassword: async (password) => {
+      await request({ type: "vault:confirmMasterPassword", password });
+    },
     exportBackup: async () => (await request({ type: "vault:exportBackup" })).backup,
     loadLockSettings: async () => (await request({ type: "vault:loadLockSettings" })).settings,
     saveLockSettings: async (settings) =>
@@ -129,9 +143,7 @@ export function workerVaultHandle(
     rewrapMasterPassword: async (currentPassword, newPassword) => {
       await request({ type: "vault:rewrapMasterPassword", currentPassword, newPassword });
     },
-    quickFill: async (itemId) => {
-      await request({ type: "popup:fill", itemId });
-    },
+    quickFill,
     async close() {
       retired = true;
     },

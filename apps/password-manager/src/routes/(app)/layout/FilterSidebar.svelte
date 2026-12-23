@@ -1,5 +1,5 @@
 <script lang="ts">
-import { FolderKanban, Grid, HardDrive, Key, Star, X } from "@lucide/svelte";
+import { CreditCard, FolderKanban, Grid, HardDrive, IdCard, Key, KeyRound, Star, X } from "@lucide/svelte";
 import { Button, Card, Checkbox, FormField, Select } from "@ofsdk/ui";
 
 import type { ItemSort, ItemTypeFilter } from "$lib/vault/secrets/search";
@@ -37,7 +37,10 @@ const favoritesId = $props.id();
 const typeFilters = $derived<{ value: ItemTypeFilter; label: string; icon: typeof Grid }[]>([
 	{ value: "all", label: "All types", icon: Grid },
 	{ value: "login", label: "Logins", icon: Key },
-	{ value: "secureNote", label: "Secure notes", icon: HardDrive }
+	{ value: "secureNote", label: "Secure notes", icon: HardDrive },
+		{ value: "card", label: "Cards", icon: CreditCard },
+		{ value: "identity", label: "Identities", icon: IdCard },
+		{ value: "sshKey", label: "SSH keys", icon: KeyRound }
 ]);
 
 const sortOptions = $derived([

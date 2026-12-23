@@ -3,7 +3,8 @@ import { Button, buttonVariants, Card } from "@ofsdk/ui";
 
 import type { Snippet } from "svelte";
 import { formatTimestamp } from "$lib/shared/util/timestamp";
-import type { Secret } from "../secret";
+import { type Secret, secretKindLabels } from "../secret";
+import { typedFields } from "../typed-fields";
 import ProtectedValue from "./ProtectedValue.svelte";
 
 let { record, canEdit, onedit, onclose, folderAssignment }: {
@@ -13,6 +14,8 @@ let { record, canEdit, onedit, onclose, folderAssignment }: {
     onclose: () => void;
     folderAssignment: Snippet;
 } = $props();
+
+const typed = $derived(typedFields(record));
 
 function websiteHref(value: string): string | undefined {
     if (!/^https?:\/\/[^/?#]/i.test(value) || /[\s\\\p{Cc}]/u.test(value)) return undefined;
@@ -38,7 +41,7 @@ function websiteHref(value: string): string | undefined {
         </div>
         {@render folderAssignment()}
         <p class="mb-0 border-t pt-3 text-sm text-muted-foreground">
-            {record.kind === "login" ? "Login" : "Secure note"} · {record.favorite ? "Favorite" : "Not a favorite"}
+            {secretKindLabels[record.kind]} · {record.favorite ? "Favorite" : "Not a favorite"}
         </p>
         {#if record.kind === "login"}
             <ProtectedValue label="Username" value={record.username} protected={false} />
@@ -56,6 +59,10 @@ function websiteHref(value: string): string | undefined {
                 </ProtectedValue>
                 <p>Match rule: {uri.match ?? "Default (inherited)"}</p>
             {:else}<p>No websites.</p>{/each}
+        {:else if typed}
+            {#each typed.fields as [key, field] (key)}
+                <ProtectedValue label={field.label} value={typed.values[key]} protected={field.protected ?? false} />
+            {/each}
         {/if}
         <ProtectedValue label="Notes" value={record.notes} protected={record.kind === "secureNote"} />
         <h3>Custom fields</h3>

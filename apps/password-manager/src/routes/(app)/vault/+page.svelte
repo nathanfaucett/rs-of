@@ -1,8 +1,9 @@
 <script lang="ts">
-import { Alert } from "@ofsdk/ui";
+import { Alert, buttonVariants } from "@ofsdk/ui";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
+import { isExtension } from "$lib/shared/runtime";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 
 import LocalSecretEditor from "$lib/vault/secrets/components/LocalSecretEditor.svelte";
@@ -32,6 +33,11 @@ $effect(() => {
 			<Alert tone="danger" title="The server refused this change"
 				>{application.syncError} Your edit stays in this vault on this device, but the shared copy does not have it.</Alert
 			>
+		{/if}
+		{#if !isExtension}
+			<div class="mb-4 flex justify-end">
+				<a class={buttonVariants({ variant: "secondary" })} href={resolve("/vault/import")}>Import</a>
+			</div>
 		{/if}
 		<div class="mx-auto flex w-full flex-col gap-4 lg:flex-row lg:gap-6">
 			<div class="min-w-0 lg:w-64 lg:shrink-0">

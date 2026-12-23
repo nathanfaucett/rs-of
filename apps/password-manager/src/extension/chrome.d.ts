@@ -29,14 +29,38 @@ declare namespace chrome {
       message: unknown,
       options: { documentId: string } | { frameId: number }
     ): Promise<unknown>;
-    const onUpdated: {
-      addListener(
-        listener: (tabId: number, change: { status?: string; url?: string }) => void
-      ): void;
+    const onActivated: {
+      addListener(listener: () => void): void;
+      removeListener(listener: () => void): void;
     };
+    const onUpdated: {
+      addListener(listener: TabUpdateListener): void;
+      removeListener(listener: TabUpdateListener): void;
+    };
+    type TabUpdateListener = (tabId: number, change: { status?: string; url?: string }) => void;
     const onRemoved: { addListener(listener: (tabId: number) => void): void };
   }
   namespace webNavigation {
+    interface NavigationDetails {
+      tabId: number;
+      frameId: number;
+      url: string;
+    }
+    interface NavigationEvent<T = NavigationDetails> {
+      addListener(listener: (details: T) => void): void;
+    }
+    const onBeforeNavigate: NavigationEvent;
+    const onErrorOccurred: NavigationEvent;
+    const onHistoryStateUpdated: NavigationEvent;
+    const onReferenceFragmentUpdated: NavigationEvent;
+    const onCommitted: NavigationEvent<
+      NavigationDetails & {
+        documentId: string;
+        documentLifecycle: string;
+        transitionType: string;
+        transitionQualifiers: string[];
+      }
+    >;
     function getFrame(details: { tabId: number; frameId: number }): Promise<{
       url: string;
       documentId: string;

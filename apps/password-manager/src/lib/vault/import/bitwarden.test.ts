@@ -1,5 +1,10 @@
 import { assert, expect, it } from "vitest";
-import { encodeBitwardenJson, parseBitwardenJson } from "./bitwarden";
+import {
+  encodeBitwardenCsv,
+  encodeBitwardenJson,
+  parseBitwardenCsv,
+  parseBitwardenJson,
+} from "./bitwarden";
 
 const date = "2025-02-01T10:30:00.000Z";
 const login = {
@@ -96,8 +101,65 @@ it("maps personal Bitwarden records both ways without using source IDs for write
   );
 });
 
+// Field names follow the desktop-v2026.11.2 CardExport, IdentityExport, and SshKeyExport models.
+const card = {
+  cardholderName: "Example User",
+  brand: "Visa",
+  number: "0000000000000000",
+  expMonth: "01",
+  expYear: "2030",
+  code: "001",
+};
+const identity = {
+  title: "Mx",
+  firstName: "Example",
+  middleName: "",
+  lastName: "User",
+  address1: "1 Example Way",
+  address2: null,
+  address3: "District 1",
+  city: "Example City",
+  state: "Example State",
+  postalCode: "00001",
+  country: "Example Country",
+  company: "Example Company",
+  email: "user@example.test",
+  phone: "+1 000 000 0000",
+  ssn: "000-00-0000",
+  username: "example",
+  passportNumber: "000000001",
+  licenseNumber: "000000002",
+};
+const sshKey = {
+  privateKey: "synthetic\nprivate key",
+  publicKey: "synthetic public key",
+  keyFingerprint: "synthetic fingerprint",
+};
+
+it("preserves all card, identity and SSH key JSON fields, but refuses CSV export", () => {
+  const typed = [
+    { type: 3, name: "Card", card },
+    { type: 4, name: "Identity", identity },
+    { type: 5, name: "SSH key", sshKey },
+  ].map((item) => ({ ...item, folderId: folders[0].id }));
+  const snapshot = parseBitwardenJson(file(typed));
+  expect(snapshot.items).toMatchObject([
+    { kind: "card", card },
+    { kind: "identity", identity },
+    { kind: "sshKey", sshKey },
+  ]);
+  expect(() => encodeBitwardenCsv(snapshot)).toThrow("only logins and secure notes");
+  const json = JSON.parse(encodeBitwardenJson(snapshot));
+  expect(json.items).toMatchObject(
+    typed.map((item) => ({ ...item, folderId: snapshot.folders[0]?.id }))
+  );
+});
+
 it.each([
   { ...login, type: 3 },
+  { type: 3, name: "Card", card: { ...card, unknown: "synthetic-value" } },
+  { type: 4, name: "Identity", identity: { passportNumber: 123 } },
+  { type: 5, name: "SSH key", sshKey: { ...sshKey, privateKey: " " } },
   { ...login, organizationId: "org" },
   { ...login, collectionIds: ["collection"] },
   { ...login, attachments: [{ id: "attachment" }] },
@@ -118,7 +180,7 @@ it.each([
   }
 );
 
-it("rejects encrypted, malformed, and orphaned imports and refuses to omit Trash on export", () => {
+it("rejects encrypted, malformed, and orphaned imports", () => {
   expect(() => parseBitwardenJson("{")).toThrow("not valid JSON");
   expect(() => parseBitwardenJson('{"encrypted":true,"data":"opaque"}')).toThrow(
     "Encrypted Bitwarden files"
@@ -131,11 +193,17 @@ it("rejects encrypted, malformed, and orphaned imports and refuses to omit Trash
       JSON.stringify({ encrypted: false, folders: [folders[0], folders[0]], items: [] })
     )
   ).toThrow("duplicate folder IDs");
+});
+
+it("omits Trash before checking JSON password history", () => {
   const snapshot = parseBitwardenJson(file());
   const [deleted] = snapshot.items;
   assert(deleted);
   deleted.deletedAt = date;
-  expect(() => encodeBitwardenJson(snapshot)).toThrow("Trash");
+  deleted.history = Array.from({ length: 6 }, () => ({ secret: "trash-example", changedAt: date }));
+  const result = JSON.parse(encodeBitwardenJson(snapshot));
+  expect(result.folders).toEqual(snapshot.folders);
+  expect(result.items).toEqual([expect.objectContaining({ type: 2 })]);
 });
 
 it("refuses export when Bitwarden would truncate password history", () => {
@@ -145,4 +213,131 @@ it("refuses export when Bitwarden would truncate password history", () => {
   }));
   const snapshot = parseBitwardenJson(file([{ ...login, passwordHistory }]));
   expect(() => encodeBitwardenJson(snapshot)).toThrow("at most five password history entries");
+});
+
+it("accepts the official minimal custom login and secure note shapes", () => {
+  const snapshot = parseBitwardenJson(
+    `\uFEFF${JSON.stringify({
+      items: [
+        { type: 1, name: "Login", login: {} },
+        { type: 2, name: "Note", secureNote: {} },
+      ],
+    })}`
+  );
+  expect(snapshot.folders).toEqual([]);
+  expect(snapshot.items).toMatchObject([
+    { kind: "login", folderId: null },
+    { kind: "secureNote", type: 0, folderId: null },
+  ]);
+  expect(() =>
+    parseBitwardenJson(JSON.stringify({ items: [{ ...note, secureNote: { type: 1 } }] }))
+  ).toThrow("unsupported");
+});
+
+const olderHeader =
+  "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp";
+const currentHeader = olderHeader.replace("reprompt,", "reprompt,archivedDate,");
+const csvLogin =
+  '"Example, Inc.",1,login,Login,"line 1\r\n日本語, ""test""","label: value\nother: ",0,,"https://example.test,https://other.test",example,"password, ""example""",seed';
+
+it("imports the CSV example from Bitwarden's Condition a Bitwarden .csv or .json guide", () => {
+  const documentedCsv = `${olderHeader}
+Social,1,login,Twitter,,,0,twitter.com,me@example.com,password123,
+,,login,EVGA,,,,https://www.evga.com/support/login.asp,hello@bitwarden.com,fakepassword,TOTPSEED123
+,,login,My Bank,Bank PIN is 1234,"PIN: 1234",,https://www.wellsfargo.com/home.jhtml,john.smith,password123456,
+,,note,My Note,"This is a secure note.",,,,,`;
+  const snapshot = parseBitwardenCsv(documentedCsv);
+  const [folder] = snapshot.folders;
+  assert(folder);
+  expect(folder.name).toBe("Social");
+  expect(snapshot.items).toMatchObject([
+    { kind: "login", name: "Twitter", folderId: folder.id, favorite: true },
+    { kind: "login", name: "EVGA", totp: "TOTPSEED123" },
+    { kind: "login", name: "My Bank", fields: [{ name: "PIN", value: "1234" }] },
+    { kind: "secureNote", name: "My Note", notes: "This is a secure note." },
+  ]);
+  expect(() => encodeBitwardenCsv(snapshot)).toThrow("login URIs or match rules");
+  expect(parseBitwardenJson(encodeBitwardenJson(snapshot)).items).toMatchObject([
+    { kind: "login", uris: [{ uri: "twitter.com", match: null }] },
+    { kind: "login" },
+    { kind: "login" },
+    { kind: "secureNote" },
+  ]);
+});
+
+it("imports the documented CSV header and current personal exports", () => {
+  const minimal = parseBitwardenCsv(
+    `${olderHeader}\n,,login,Login Name,,,,,,\n,,note,Secure Note Name,,,,,,`
+  );
+  expect(minimal.items.map(({ kind }) => kind)).toEqual(["login", "secureNote"]);
+  const parsed = parseBitwardenCsv(
+    `\uFEFF${currentHeader}\r\n${csvLogin}\r\n"Example, Inc.",,note,Note,,,,,,,,\r\n`
+  );
+  const [folder] = parsed.folders;
+  assert(folder);
+  expect(parsed.items).toMatchObject([
+    {
+      kind: "login",
+      folderId: folder.id,
+      favorite: true,
+      notes: 'line 1\r\n日本語, "test"',
+      fields: [
+        { name: "label", value: "value", type: "text" },
+        { name: "other", value: null, type: "text" },
+      ],
+      uris: [{ uri: "https://example.test" }, { uri: "https://other.test" }],
+      secret: 'password, "example"',
+      totp: "seed",
+    },
+    { kind: "secureNote", folderId: folder.id },
+  ]);
+  const record = parsed.items[0];
+  assert(record?.kind === "login");
+  record.uris.push({ uri: "https://example.test/a,b", match: null });
+  expect(() => encodeBitwardenCsv(parsed)).toThrow("carriage returns");
+  record.notes = record.notes?.replaceAll("\r\n", "\n");
+  const encoded = encodeBitwardenCsv(parsed);
+  expect(encoded.split("\r\n")[0]).toBe(currentHeader);
+  expect(parseBitwardenCsv(encoded).items).toMatchObject(
+    parsed.items.map(({ id, folderId, createdAt, updatedAt, ...item }) => item)
+  );
+});
+
+it.each([
+  ',,login,"secret-example',
+  ',,login,"secret-example"x,,,,,,,,',
+  ",,card,secret-example,,,,,,,,",
+  `,,login,secret-example,,,,${date},,,,`,
+  ",,login,secret-example,,,1,,,,,",
+  ",,note,Note,,,,,,secret-example,,",
+  ",,login,secret-example",
+  ",,note,Note,,secret-example,,,,,,",
+])("rejects unsupported or malformed mixed CSV without exposing cell values", (row) => {
+  expect(() => parseBitwardenCsv(`${currentHeader}\n${csvLogin}\n${row}`)).toThrow(
+    /^Bitwarden CSV row 3: [^.]+\. No items were imported\.$/
+  );
+});
+
+it("rejects other CSV headers without exposing column names", () => {
+  expect(() => parseBitwardenCsv(olderHeader.replace("folder", "collections"))).toThrow(
+    "personal Bitwarden CSV export"
+  );
+});
+
+it("omits Trash from CSV but rejects active history, formulas, and empty folders", () => {
+  const snapshot = parseBitwardenCsv(`${currentHeader}\n${csvLogin}\n,,login,Trash,,,,,,,,`);
+  const [active, trash] = snapshot.items;
+  assert(active && trash);
+  active.notes = null;
+  trash.deletedAt = date;
+  trash.history.push({ secret: "example", changedAt: date });
+  expect(parseBitwardenCsv(encodeBitwardenCsv(snapshot)).items).toHaveLength(1);
+  active.history.push({ secret: "example", changedAt: date });
+  expect(() => encodeBitwardenCsv(snapshot)).toThrow("password history");
+  active.history.pop();
+  active.notes = '=HYPERLINK("https://example.test")';
+  expect(() => encodeBitwardenCsv(snapshot)).toThrow("spreadsheet");
+  active.notes = null;
+  active.folderId = null;
+  expect(() => encodeBitwardenCsv(snapshot)).toThrow("empty folders");
 });

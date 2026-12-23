@@ -1,6 +1,13 @@
 import * as v from "valibot";
 import { type ItemSnapshot, validateItemSnapshot } from "../folder";
-import { FieldType, type Secret, UriMatchType } from "../secrets/secret";
+import {
+  CardDetailsSchema,
+  FieldType,
+  IdentityDetailsSchema,
+  type Secret,
+  SshKeyDetailsSchema,
+  UriMatchType,
+} from "../secrets/secret";
 
 export const BITWARDEN_MAX_BYTES = 16 * 1024 * 1024;
 
@@ -69,12 +76,15 @@ const itemSchema = v.variant("type", [
     ...common,
     type: v.literal(2),
     login: v.nullish(v.null()),
-    secureNote: v.strictObject({ type: v.literal(0) }),
+    secureNote: v.strictObject({ type: v.optional(v.literal(0)) }),
   }),
+  v.strictObject({ ...common, type: v.literal(3), card: CardDetailsSchema }),
+  v.strictObject({ ...common, type: v.literal(4), identity: IdentityDetailsSchema }),
+  v.strictObject({ ...common, type: v.literal(5), sshKey: SshKeyDetailsSchema }),
 ]);
 const fileSchema = v.strictObject({
-  encrypted: v.literal(false),
-  folders: v.array(v.strictObject({ id, name: v.string() })),
+  encrypted: v.optional(v.literal(false)),
+  folders: v.optional(v.array(v.strictObject({ id, name: v.string() })), []),
   items: v.array(itemSchema),
 });
 
@@ -83,7 +93,7 @@ export class BitwardenFormatError extends Error {}
 export function parseBitwardenJson(json: string): ItemSnapshot {
   let data: unknown;
   try {
-    data = JSON.parse(json);
+    data = JSON.parse(json.replace(/^\uFEFF/, ""));
   } catch {
     throw new BitwardenFormatError("The file is not valid JSON.");
   }
@@ -92,6 +102,10 @@ export function parseBitwardenJson(json: string): ItemSnapshot {
       "Encrypted Bitwarden files are not supported. Choose an unencrypted JSON export."
     );
   }
+  return parseBitwardenData(data);
+}
+
+function parseBitwardenData(data: unknown): ItemSnapshot {
   const parsed = v.safeParse(fileSchema, data, { abortEarly: true });
   if (!parsed.success) {
     const path = parsed.issues[0].path;
@@ -136,8 +150,9 @@ export function parseBitwardenJson(json: string): ItemSnapshot {
       createdAt: item.creationDate ?? item.revisionDate ?? now,
       updatedAt: item.revisionDate ?? item.creationDate ?? now,
     };
-    return item.type === 1
-      ? {
+    switch (item.type) {
+      case 1:
+        return {
           ...common,
           kind: "login",
           username: item.login.username ?? null,
@@ -147,8 +162,16 @@ export function parseBitwardenJson(json: string): ItemSnapshot {
             uri,
             match: match == null ? null : matches[match],
           })),
-        }
-      : { ...common, kind: "secureNote", type: 0 };
+        };
+      case 2:
+        return { ...common, kind: "secureNote", type: 0 };
+      case 3:
+        return { ...common, kind: "card", card: item.card };
+      case 4:
+        return { ...common, kind: "identity", identity: item.identity };
+      default:
+        return { ...common, kind: "sshKey", sshKey: item.sshKey };
+    }
   });
   try {
     return validateItemSnapshot({ items, folders });
@@ -159,12 +182,35 @@ export function parseBitwardenJson(json: string): ItemSnapshot {
   }
 }
 
-export function encodeBitwardenJson({ folders, items }: ItemSnapshot): string {
-  if (items.some((item) => item.deletedAt !== undefined)) {
-    throw new BitwardenFormatError(
-      "Bitwarden export does not include Trash. Restore the items in Trash or use an encrypted backup instead."
-    );
+function encodeItemDetails(item: Secret) {
+  switch (item.kind) {
+    case "login":
+      return {
+        type: 1,
+        login: {
+          username: item.username ?? null,
+          password: item.secret ?? null,
+          totp: item.totp ?? null,
+          uris: item.uris.map(({ uri, match }) => ({
+            uri,
+            match: match == null ? null : matches.indexOf(match),
+          })),
+        },
+      };
+    case "secureNote":
+      return { type: 2, secureNote: { type: item.type } };
+    case "card":
+      return { type: 3, card: item.card };
+    case "identity":
+      return { type: 4, identity: item.identity };
+    case "sshKey":
+      return { type: 5, sshKey: item.sshKey };
   }
+}
+
+export function encodeBitwardenJson(snapshot: ItemSnapshot): string {
+  const { folders } = snapshot;
+  const items = snapshot.items.filter((item) => item.deletedAt === undefined);
   // Bitwarden's JSON importer keeps only the first five password history entries.
   if (items.some((item) => item.history.length > 5)) {
     throw new BitwardenFormatError(
@@ -179,7 +225,7 @@ export function encodeBitwardenJson({ folders, items }: ItemSnapshot): string {
         id: item.id,
         organizationId: null,
         folderId: item.folderId ?? null,
-        type: item.kind === "login" ? 1 : 2,
+        ...encodeItemDetails(item),
         name: item.name,
         notes: item.notes ?? null,
         favorite: item.favorite,
@@ -195,22 +241,224 @@ export function encodeBitwardenJson({ folders, items }: ItemSnapshot): string {
           password: secret,
           lastUsedDate: changedAt,
         })),
-        ...(item.kind === "login"
-          ? {
-              login: {
-                username: item.username ?? null,
-                password: item.secret ?? null,
-                totp: item.totp ?? null,
-                uris: item.uris.map(({ uri, match }) => ({
-                  uri,
-                  match: match == null ? null : matches.indexOf(match),
-                })),
-              },
-            }
-          : { secureNote: { type: item.type } }),
       })),
     },
     null,
     2
   );
+}
+
+const csvHeader = [
+  "folder",
+  "favorite",
+  "type",
+  "name",
+  "notes",
+  "fields",
+  "reprompt",
+  "archivedDate",
+  "login_uri",
+  "login_username",
+  "login_password",
+  "login_totp",
+];
+const olderCsvHeader = csvHeader.filter((name) => name !== "archivedDate");
+
+function invalidCsv(row: number, reason: string): never {
+  throw new BitwardenFormatError(`Bitwarden CSV row ${row}: ${reason} No items were imported.`);
+}
+
+function readCsv(input: string, fail: (row: number) => never): string[][] {
+  const rows: string[][] = [];
+  const unquoted = /[^",\r\n]*/y;
+  let offset = 0;
+  while (offset < input.length) {
+    const row: string[] = [];
+    for (;;) {
+      if (input[offset] === '"') {
+        const parts: string[] = [];
+        for (;;) {
+          const end = input.indexOf('"', ++offset);
+          if (end < 0) fail(rows.length + 1);
+          parts.push(input.slice(offset, end));
+          offset = end + 1;
+          if (input[offset] !== '"') break;
+        }
+        row.push(parts.join('"'));
+      } else {
+        unquoted.lastIndex = offset;
+        const value = unquoted.exec(input)?.[0] ?? "";
+        row.push(value);
+        offset += value.length;
+      }
+      const separator = input[offset++];
+      if (separator === ",") continue;
+      if (separator !== undefined && separator !== "\r" && separator !== "\n")
+        fail(rows.length + 1);
+      if (separator === "\r" && input[offset] === "\n") offset++;
+      break;
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+export function parseBitwardenCsv(csv: string): ItemSnapshot {
+  const rows = readCsv(csv.replace(/^\uFEFF/, ""), (row) =>
+    invalidCsv(row, "Check the CSV quoting.")
+  );
+  const header = rows.shift();
+  const columns = header?.length === csvHeader.length ? csvHeader : olderCsvHeader;
+  if (header?.length !== columns.length || columns.some((name, index) => header[index] !== name)) {
+    invalidCsv(1, "Use the header from a personal Bitwarden CSV export.");
+  }
+  const folders = new Map<string, { id: string; name: string }>();
+  const items = rows.flatMap((row, index) => {
+    const fail = (reason: string) => invalidCsv(index + 2, reason);
+    if (row.length === 1 && row[0] === "") return [];
+    // Bitwarden's minimal custom CSV example omits the final empty TOTP cell.
+    if (
+      row.length !== columns.length &&
+      !(columns === olderCsvHeader && row.length === columns.length - 1)
+    )
+      fail("Check the number of columns.");
+    const cells = Object.fromEntries(columns.map((column, i) => [column, row[i] ?? ""]));
+    const {
+      folder = "",
+      favorite,
+      type,
+      name,
+      notes,
+      fields,
+      reprompt,
+      archivedDate,
+      login_uri,
+      login_username,
+      login_password,
+      login_totp,
+    } = cells;
+    if (
+      (type !== "login" && type !== "note") ||
+      (favorite !== "" && favorite !== "0" && favorite !== "1") ||
+      (reprompt !== "" && reprompt !== "0") ||
+      archivedDate ||
+      (type === "note" && (login_uri || login_username || login_password || login_totp))
+    )
+      fail(
+        "Only personal logins and secure notes without archive or password reprompt are supported."
+      );
+    const customFields = fields
+      ? fields.split(/\r\n|\r|\n/).map((line) => {
+          const delimiter = line.lastIndexOf(": ");
+          if (delimiter < 0) fail("Use 'name: value' for each custom field.");
+          return {
+            name: line.slice(0, delimiter),
+            value: line.slice(delimiter + 2) || null,
+            type: 0,
+          };
+        })
+      : [];
+    const uriRows = login_uri ? readCsv(login_uri, () => fail("Check the login URI list.")) : [];
+    if (uriRows.length > 1) fail("Keep login URIs on a single CSV record.");
+    if (folder && !folders.has(folder)) folders.set(folder, { id: folder, name: folder });
+    return [
+      {
+        folderId: folder || null,
+        name,
+        notes: notes || null,
+        favorite: favorite === "1",
+        fields: customFields,
+        ...(type === "login"
+          ? {
+              type: 1,
+              login: {
+                username: login_username || null,
+                password: login_password || null,
+                totp: login_totp || null,
+                uris: (uriRows[0] ?? []).map((uri) => ({ uri })),
+              },
+            }
+          : { type: 2, secureNote: {} }),
+      },
+    ];
+  });
+  return parseBitwardenData({ folders: [...folders.values()], items });
+}
+
+function csvCell(value: string): string {
+  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+}
+
+export function encodeBitwardenCsv({ folders, items }: ItemSnapshot): string {
+  const rows = [csvHeader.join(",")];
+  const folderNames = new Map(folders.map(({ id, name }) => [id, name]));
+  const usedFolders = new Set<string>();
+  const fail = (reason: string): never => {
+    throw new BitwardenFormatError(`${reason} Use Bitwarden JSON or an encrypted backup instead.`);
+  };
+  for (const item of items) {
+    if (item.deletedAt !== undefined) continue;
+    if (item.kind !== "login" && item.kind !== "secureNote")
+      fail("Bitwarden CSV supports only logins and secure notes.");
+    const folder = item.folderId == null ? "" : folderNames.get(item.folderId);
+    if (folder === undefined) fail("An item refers to a missing folder.");
+    if (item.folderId != null) usedFolders.add(item.folderId);
+    if (item.history.length) fail("Bitwarden CSV cannot keep password history.");
+    if (
+      item.fields.some(
+        ({ name, type, value }) =>
+          type !== FieldType.Text ||
+          /[\r\n]/.test(name) ||
+          value === "" ||
+          (value != null && /\r|\n|: /.test(value))
+      )
+    )
+      fail("Bitwarden CSV cannot keep these custom fields without changing them.");
+    const login = item.kind === "login" ? item : null;
+    if (
+      login?.uris.some(
+        ({ uri, match }) =>
+          match != null ||
+          uri !== uri.trim() ||
+          uri.length > 1000 ||
+          /[\r\n]/.test(uri) ||
+          (!uri.includes("://") && uri.includes("."))
+      )
+    )
+      fail("Bitwarden CSV cannot keep these login URIs or match rules without changing them.");
+    if (
+      [item.notes, login?.username, login?.secret, login?.totp].some(
+        (value) => value != null && !value.trim()
+      )
+    )
+      fail("Bitwarden CSV cannot distinguish blank text from missing text.");
+    const row = [
+      folder ?? "",
+      item.favorite ? "1" : "",
+      login ? "login" : "note",
+      item.name,
+      item.notes ?? "",
+      item.fields.map(({ name, value }) => `${name}: ${value ?? ""}`).join("\n"),
+      "0",
+      "",
+      login?.uris.map(({ uri }) => csvCell(uri)).join(",") ?? "",
+      login?.username ?? "",
+      login?.secret ?? "",
+      login?.totp ?? "",
+    ];
+    if (row.some((cell) => cell.includes("\r")))
+      fail("Bitwarden CSV import changes carriage returns to line feeds.");
+    // Quoting alone does not stop spreadsheet formulas. Prefixing would change vault data.
+    if (row.some((cell) => /^[=+@\-\t\r]/.test(cell)))
+      fail("Bitwarden CSV would contain a cell that a spreadsheet may treat as a formula.");
+    rows.push(row.map(csvCell).join(","));
+  }
+  if (
+    folders.some(
+      ({ id, name }) => !usedFolders.has(id) || name.startsWith("/") || name.includes("\\")
+    ) ||
+    new Set(folderNames.values()).size !== folders.length
+  )
+    fail("Bitwarden CSV cannot keep empty folders, duplicate folder names, or these folder paths.");
+  return rows.join("\r\n");
 }

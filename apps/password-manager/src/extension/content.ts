@@ -3,6 +3,7 @@ import { sendRequest } from "$lib/extension/client";
 import {
   isExtensionPageSender,
   PageActionSchema,
+  type ResponsePayload,
   SaveOfferLifetimeMs,
   TabInvalidationSchema,
 } from "$lib/extension/protocol";
@@ -91,7 +92,7 @@ function canSubmit(form: HTMLFormElement): boolean {
   );
 }
 
-let closeSave = () => {};
+let closeSave: (discard?: boolean) => void = () => {};
 let submitIntent: { form: HTMLFormElement; submitter?: HTMLElement } | undefined;
 
 function noteSubmitIntent(event: MouseEvent | KeyboardEvent): void {
@@ -156,86 +157,98 @@ function offerSave(event: SubmitEvent): void {
   )
     return;
 
-  closeSave();
   const pageUrl = location.href;
-  const host = document.createElement("of-password-manager-save");
-  const root = host.attachShadow({ mode: "closed", delegatesFocus: true });
-  root.adoptedStyleSheets = [sheet];
-  const box = document.createElement("section");
-  root.append(box);
-  let token: string | undefined;
-  let closed = false;
-  const timer = setTimeout(close, SaveOfferLifetimeMs);
-  function discard(value: string) {
-    void sendRequest({ type: "autofill:saveDiscard", pageUrl, token: value }).catch(() => {});
-  }
-  function close() {
-    closed = true;
-    clearTimeout(timer);
-    if (token) discard(token);
-    token = undefined;
-    host.remove();
-    if (closeSave === close) closeSave = () => {};
-  }
-  closeSave = close;
   const account = username.value;
+  const revision = navigationRevision;
+  const expiresAt = Date.now() + SaveOfferLifetimeMs;
+  closeSave();
   void sendRequest({
     type: "autofill:saveOffer",
     pageUrl,
+    actionUrl: action.href,
     fields: { username: describe(username), password: describe(password) },
     username: account,
     password: password.value,
   })
     .then(({ offer }) => {
-      if (!offer) return close();
-      token = offer.token;
-      if (closed || location.href !== pageUrl) return close();
-      const title = document.createElement("strong");
-      const update = offer.kind === "update";
-      const actionLabel = { new: "Save login", update: "Update login" }[offer.kind];
-      title.textContent = `Password Manager — ${actionLabel}`;
-      const accountLabel = document.createElement("span");
-      accountLabel.textContent = `${location.origin} — ${account}`;
-      box.append(title, accountLabel);
-      const name = document.createElement("input");
-      name.maxLength = 256;
-      name.value = location.hostname;
-      const folder = document.createElement("select");
-      if (offer.kind === "new") {
-        const nameLabel = document.createElement("label");
-        const folderLabel = document.createElement("label");
-        nameLabel.append("Item name ", name);
-        folderLabel.append("Folder ", folder);
-        folder.add(new Option("No folder", ""));
-        for (const entry of offer.folders) folder.add(new Option(entry.name, entry.id));
-        box.append(nameLabel, folderLabel);
-      }
-      const confirm = button(actionLabel, () => {
-        if (closed || !host.isConnected || location.href !== pageUrl || !token) return close();
-        if (!update && !name.value.trim()) return name.focus();
-        const acceptedToken = token;
-        token = undefined;
-        box.textContent = "Saving…";
-        void sendRequest({
-          type: "autofill:saveConfirm",
-          pageUrl,
-          token: acceptedToken,
-          choice: update ? null : { name: name.value.trim(), folderId: folder.value || null },
-        }).then(
-          () => finish(update ? "Login updated." : "Login saved."),
-          () => finish("Save could not be confirmed. Check the vault before trying again.")
-        );
-      });
-      function finish(message: string) {
-        if (closed || location.href !== pageUrl) return close();
-        box.setAttribute("role", "status");
-        box.textContent = message;
-        setTimeout(close, 3000);
-      }
-      box.append(confirm, button("Not now", close));
-      document.documentElement.append(host);
+      if (offer && revision === navigationRevision && location.href === pageUrl)
+        showSave(pageUrl, account, offer, expiresAt);
     })
-    .catch(close);
+    .catch(() => {});
+}
+
+function showSave(
+  pageUrl: string,
+  account: string,
+  offer: NonNullable<ResponsePayload<"autofill:saveOffer">["offer"]>,
+  expiresAt: number
+) {
+  if (Date.now() >= expiresAt) return;
+  closeSave();
+  const host = document.createElement("of-password-manager-save");
+  const root = host.attachShadow({ mode: "closed", delegatesFocus: true });
+  root.adoptedStyleSheets = [sheet];
+  const box = document.createElement("section");
+  root.append(box);
+  let token: string | undefined = offer.token;
+  let closed = false;
+  const timer = setTimeout(close, expiresAt - Date.now());
+  function discard(value: string) {
+    void sendRequest({ type: "autofill:saveDiscard", pageUrl, token: value }).catch(() => {});
+  }
+  function close(revoke = true) {
+    closed = true;
+    clearTimeout(timer);
+    if (token && revoke) discard(token);
+    token = undefined;
+    host.remove();
+    if (closeSave === close) closeSave = () => {};
+  }
+  closeSave = close;
+  const title = document.createElement("strong");
+  const update = offer.kind === "update";
+  const actionLabel = { new: "Save login", update: "Update login" }[offer.kind];
+  title.textContent = `Password Manager — ${actionLabel}`;
+  const accountLabel = document.createElement("span");
+  accountLabel.textContent = `${location.origin} — ${account}`;
+  box.append(title, accountLabel);
+  const name = document.createElement("input");
+  name.maxLength = 256;
+  name.value = location.hostname;
+  const folder = document.createElement("select");
+  if (offer.kind === "new") {
+    const nameLabel = document.createElement("label");
+    const folderLabel = document.createElement("label");
+    nameLabel.append("Item name ", name);
+    folderLabel.append("Folder ", folder);
+    folder.add(new Option("No folder", ""));
+    for (const entry of offer.folders) folder.add(new Option(entry.name, entry.id));
+    box.append(nameLabel, folderLabel);
+  }
+  const confirm = button(actionLabel, () => {
+    if (closed || !host.isConnected || location.href !== pageUrl || !token) return close();
+    if (!update && !name.value.trim()) return name.focus();
+    const acceptedToken = token;
+    token = undefined;
+    box.textContent = "Saving…";
+    void sendRequest({
+      type: "autofill:saveConfirm",
+      pageUrl,
+      token: acceptedToken,
+      choice: update ? null : { name: name.value.trim(), folderId: folder.value || null },
+    }).then(
+      () => finish(update ? "Login updated." : "Login saved."),
+      () => finish("Save could not be confirmed. Check the vault before trying again.")
+    );
+  });
+  function finish(message: string) {
+    if (closed || location.href !== pageUrl) return close();
+    box.setAttribute("role", "status");
+    box.textContent = message;
+    setTimeout(close, 3000);
+  }
+  box.append(confirm, button("Not now", close));
+  document.documentElement.append(host);
 }
 
 const fillSheet = new CSSStyleSheet();
@@ -662,7 +675,7 @@ if (window === window.top) {
   window.addEventListener("pagehide", () => {
     navigationRevision++;
     contextField = null;
-    closeSave();
+    closeSave(false);
   });
   // Chrome's Navigation API also reports same-document pushState and replaceState.
   (window as Window & { navigation?: EventTarget }).navigation?.addEventListener(
@@ -671,10 +684,24 @@ if (window === window.top) {
       if (event.isTrusted) {
         navigationRevision++;
         contextField = null;
-        closeSave();
+        closeSave(false);
       }
     }
   );
+  const timing = performance.getEntriesByType("navigation")[0] as
+    | PerformanceNavigationTiming
+    | undefined;
+  // Navigation Timing hides the redirect count when the chain crosses origins.
+  if (timing?.redirectCount === 1) {
+    const pageUrl = location.href;
+    const revision = navigationRevision;
+    void sendRequest({ type: "autofill:saveResume", pageUrl })
+      .then(({ resumed }) => {
+        if (resumed && revision === navigationRevision && location.href === pageUrl)
+          showSave(pageUrl, resumed.username, resumed.offer, resumed.expiresAt);
+      })
+      .catch(() => {});
+  }
   window.addEventListener("focus", refreshBadge);
   window.addEventListener("popstate", refreshBadge);
 }

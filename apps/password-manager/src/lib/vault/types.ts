@@ -57,6 +57,9 @@ export interface VaultHandleLike {
   /** Delete a secret */
   deleteSecret(id: string): Promise<void>;
 
+  /** Verify the password for this unlocked handle. Reject on failure. Does not unlock or write. */
+  confirmMasterPassword(password: string): Promise<void>;
+
   /** Export encrypted backup */
   exportBackup(): Promise<string>;
 

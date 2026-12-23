@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { cp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { env } from "node:process";
 import { expect, type Page, test } from "@playwright/test";
@@ -483,6 +484,38 @@ async function sessionBinding(page: Page) {
   });
 }
 
+test("master password confirmation is bound to the current worker session", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const { context, popup } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await createVaultInPopup(popup, "Confirmation vault");
+    const binding = await sessionBinding(popup);
+    const confirm = (password: string, owner = binding) =>
+      popup.evaluate(
+        ({ password, binding }) =>
+          chrome.runtime.sendMessage({ type: "vault:confirmMasterPassword", password, binding }),
+        { password, binding: owner }
+      );
+    expect(await confirm("wrong-password")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Wrong password"),
+    });
+    expect(await confirm(masterPassword)).toEqual({ type: "vault:confirmMasterPassword" });
+    expect(await sessionBinding(popup)).toEqual(binding);
+
+    const stale = { ok: false, error: "Vault session changed." };
+    expect(await confirm(masterPassword, { ...binding, vaultId: crypto.randomUUID() })).toEqual(
+      stale
+    );
+    await popup.evaluate(() => chrome.runtime.sendMessage({ type: "vault:lock" }));
+    expect(await confirm(masterPassword)).toEqual(stale);
+  } finally {
+    await context.close();
+  }
+});
+
 function createBoundFolder(page: Page, binding: Awaited<ReturnType<typeof sessionBinding>>) {
   return page.evaluate(
     (binding) =>
@@ -914,7 +947,91 @@ test("a trusted same-document submit saves only on confirmation and keeps update
   }
 });
 
-test("popup search fills the active matching tab but refuses the wrong URL", async ({
+test("a save offer follows only a prompt same-origin form redirect", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(120000);
+  const login = await readFile(new URL("fixtures/login.html", import.meta.url), "utf8");
+  const otherSite = await startFixtureServer();
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://fixture.invalid");
+    const mode = url.searchParams.get("mode");
+    if (request.method === "POST") {
+      request.resume();
+      const destination =
+        mode === "wrong-site"
+          ? `${otherSite.origin}/login`
+          : mode === "cross-and-back"
+            ? `${origin.replace("127.0.0.1", "localhost")}/bounce`
+            : "/signed-in";
+      const redirect = () => response.writeHead(303, { location: destination }).end();
+      if (mode === "stale") setTimeout(redirect, 5_500);
+      else redirect();
+    } else if (url.pathname === "/bounce") {
+      response.writeHead(303, { location: `${origin}/signed-in` }).end();
+    } else {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(login);
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing fixture port");
+  const origin = `http://127.0.0.1:${address.port}`;
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await createVaultInPopup(popup, "Redirect vault");
+    const { page } = await openFixturePage(context, origin, "/login");
+    const bar = page.locator("of-password-manager-save");
+    async function submit(mode: string, destination: string) {
+      await page.goto(`${origin}/login?mode=${mode}`);
+      await page.locator("#login").evaluate((form, mode) => {
+        form.setAttribute("action", `/session?mode=${mode}`);
+      }, mode);
+      await page.getByLabel("Username", { exact: true }).fill(`${mode}-account`);
+      await page.getByLabel("Password", { exact: true }).fill("redirect-fixture-password");
+      await Promise.all([
+        page.waitForURL(destination),
+        page.getByRole("button", { name: "Sign in", exact: true }).click(),
+      ]);
+    }
+
+    await submit("accepted", `${origin}/signed-in`);
+    await expect(bar).toBeVisible();
+    const vault = (await openExtensionPage(context, extensionId)).page;
+    await expect(vault.getByText("accepted-account", { exact: true })).toHaveCount(0);
+    await bar.focus();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.type("Redirected login");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await expect(vault.getByText("Redirected login", { exact: true }).first()).toBeVisible();
+
+    await submit("wrong-site", `${otherSite.origin}/login`);
+    await expect(bar).not.toBeAttached();
+    await page.goto(`${origin}/signed-in`);
+    await expect(bar).not.toBeAttached();
+    await submit("cross-and-back", `${origin}/signed-in`);
+    await expect(bar).not.toBeAttached();
+    await submit("stale", `${origin}/signed-in`);
+    await expect(bar).not.toBeAttached();
+    await submit("navigate-away", `${origin}/signed-in`);
+    await expect(bar).toBeVisible();
+    await page.reload();
+    await expect(bar).not.toBeAttached();
+    await expect(vault.getByText("Redirected login", { exact: true }).first()).toBeVisible();
+  } finally {
+    await context.close();
+    server.closeAllConnections();
+    await Promise.all([
+      new Promise<void>((resolve) => server.close(() => resolve())),
+      otherSite.stop(),
+    ]);
+  }
+});
+
+test("popup suggests logins for the active site and only fills a matching URL", async ({
   browserName: _browserName,
 }, testInfo) => {
   const fixtures = await startFixtureServer();
@@ -934,16 +1051,31 @@ test("popup search fills the active matching tab but refuses the wrong URL", asy
     await popup.setViewportSize({ width: 380, height: 600 });
     await popup.goto(new URL(manifest.action.default_popup, extensionUrl(extensionId)).href);
     await popup.getByRole("searchbox", { name: "Search items" }).fill("QUICK-USER");
-    const fill = popup.getByRole("button", { name: "Fill: Quick fixture account" });
+    const items = popup.getByRole("list", { name: "Items", exact: true });
+    const fill = items.getByRole("button", { name: "Fill: Quick fixture account" });
+    const suggestions = popup.getByRole("region", { name: "Autofill" });
     const { page } = await openFixturePage(context, fixtures.origin, "/csp-login");
     await page.bringToFront();
     // Playwright's extension page stands in for the popup; the fixture tab stays active.
     await fill.click();
     await expect(popup.getByText("Login not filled.", { exact: true })).toBeVisible();
+    await expect(suggestions).toHaveCount(0);
     await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
     await page.goto(`${fixtures.origin}/login`);
     await expect(page.locator("of-password-manager-fill")).toBeVisible();
-    await fill.click();
+    await expect(suggestions.getByText("quick-user", { exact: true })).toBeVisible();
+    await expect(suggestions.getByText("quick-password", { exact: true })).toHaveCount(0);
+    await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
+    expect(
+      await suggestions.evaluate((section) => {
+        const list = document.querySelector('[aria-label="Items"]');
+        return (
+          !!list &&
+          Boolean(section.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)
+        );
+      })
+    ).toBe(true);
+    await suggestions.getByRole("button", { name: "Fill: Quick fixture account" }).click();
     await expect(page.getByLabel("Username", { exact: true })).toHaveValue("quick-user");
     await expect(page.getByLabel("Password", { exact: true })).toHaveValue("quick-password");
 

@@ -7,12 +7,11 @@ import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SecretEditor from "$lib/vault/secrets/components/SecretEditor.svelte";
-import type { EditableKind } from "$lib/vault/secrets/secret-draft";
+import { secretKinds } from "$lib/vault/secrets/secret";
 
 let vaultData = $derived(vaultStateModule.vaultData);
 
-// Get kind from URL search params (e.g., /vault/new?kind=login)
-let kind = $derived<EditableKind>((page.url.searchParams.get("kind") as EditableKind) ?? "login");
+let kind = $derived(secretKinds.find((kind) => kind === page.url.searchParams.get("kind")) ?? "login");
 
 function returnToVault() {
     void goto(resolve("/vault"));

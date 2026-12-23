@@ -27,10 +27,30 @@ it("restores an encrypted backup on a clean profile with the export password", a
       updatedAt: new Date().toISOString(),
     })
   );
+  const typedItems = [
+    { kind: "card", card: { number: "00001234", code: null } },
+    { kind: "identity", identity: { passportNumber: "synthetic-passport" } },
+    { kind: "sshKey", sshKey: { privateKey: "synthetic private key\nsecond line" } },
+  ];
+  const timestamp = new Date().toISOString();
+  for (const item of typedItems) {
+    await vault.encryptAndStore(
+      JSON.stringify({
+        ...item,
+        id: crypto.randomUUID(),
+        name: `Backed up ${item.kind}`,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      })
+    );
+  }
   const folder = await vault.createFolder("Backed up folder");
   await vault.saveLockSettings({ timeoutMinutes: 15 });
   const id = vault.id;
   const backup = await exportVaultBackup(vault);
+  expect(backup).not.toContain("00001234");
+  expect(backup).not.toContain("synthetic-passport");
+  expect(backup).not.toContain("synthetic private key");
   await vault.close();
   await clearStorage();
   expect(await localVaultDatabaseNames()).toEqual([]);
@@ -38,14 +58,17 @@ it("restores an encrypted backup on a clean profile with the export password", a
   const prepared = await prepareBackupRestore(password, backup);
   expect(prepared.id).toBe(id);
   expect(prepared.label).toBe("Backed up vault");
-  expect(prepared.recordCount).toBe(3);
+  expect(prepared.recordCount).toBe(3 + typedItems.length);
   const identity = await prepared.restore();
 
   const restored = await unlockVault(password, identity);
   try {
     expect(await restored.loadLockSettings()).toEqual({ timeoutMinutes: 15 });
     const secrets = await restored.loadSecrets();
-    expect(secrets.map((row) => row.id)).toEqual([secret.id]);
+    expect(secrets.map((row) => row.id)).toContain(secret.id);
+    expect((await restored.readItems()).items).toEqual(
+      expect.arrayContaining(typedItems.map((item) => expect.objectContaining(item)))
+    );
     expect(await restored.decryptSecret(secret)).toContain("private note");
     expect((await restored.loadFolders()).map((row) => row.id)).toEqual([folder.id]);
   } finally {

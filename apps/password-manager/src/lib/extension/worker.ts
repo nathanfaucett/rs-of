@@ -28,17 +28,23 @@ import { completeSignIn, signOut, startSignIn, syncState, wakeSync } from "./syn
 const session = new VaultSession();
 type AutofillRequest = Extract<ExtensionRequest, { type: `autofill:${string}` }>;
 type PendingSave = {
-  token: string;
+  token: string | null;
   documentId: string;
   handle: VaultHandleLike;
   pageUrl: string;
+  source: URL;
+  actionUrl: string;
+  sourceVerified: Promise<boolean>;
+  stage: "source" | "navigating" | "redirected" | "confirming";
+  redirectDeadline: number;
   username: string;
   password: string;
-  previous: { id: string; updatedAt: string } | null;
+  previous?: { id: string; updatedAt: string } | null;
   expiresAt: number;
   timer: ReturnType<typeof setTimeout>;
 };
 // Submitted credentials exist only in worker memory until confirmation, dismissal, or expiry.
+const SaveRedirectWindowMs = 5_000;
 const pendingSaves = new Map<number, PendingSave>();
 
 function discardSave(tabId: number): void {
@@ -98,14 +104,10 @@ async function activeTab() {
   return (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
 }
 
-async function runPageAction(
-  tab: Tab,
-  action: (pageUrl: string) => PageAction,
-  requireActive = false
-) {
-  if (tab?.id === undefined || tab.pendingUrl || !tab.url) throw new Error(MessageRefusedError);
+async function currentPage(tab: Tab, requireActive: boolean) {
+  if (tab?.id === undefined || tab.pendingUrl || !tab.url) return null;
   const page = webUrl(tab.url);
-  if (!page) throw new Error(MessageRefusedError);
+  if (!page) return null;
   const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
   const current = requireActive ? await activeTab() : await chrome.tabs.get(tab.id);
   if (
@@ -116,10 +118,21 @@ async function runPageAction(
     current.pendingUrl ||
     current.url !== page.href
   )
-    throw new Error(MessageRefusedError);
+    return null;
+  return { tabId: tab.id, pageUrl: page.href, documentId: frame.documentId };
+}
+
+async function runPageAction(
+  tab: Tab,
+  action: (pageUrl: string) => PageAction,
+  requireActive = false
+) {
+  const page = await currentPage(tab, requireActive);
   if (
-    (await chrome.tabs.sendMessage(tab.id, action(page.href), { documentId: frame.documentId })) !==
-    true
+    !page ||
+    (await chrome.tabs.sendMessage(page.tabId, action(page.pageUrl), {
+      documentId: page.documentId,
+    })) !== true
   )
     throw new Error(MessageRefusedError);
 }
@@ -187,9 +200,49 @@ export function startExtensionWorker(): void {
     inactivity.check();
     discardSave(tabId);
   });
-  chrome.tabs.onUpdated.addListener((tabId, { status, url }) => {
-    inactivity.check();
-    if (status === "loading" || url !== undefined) discardSave(tabId);
+  const navigation = chrome.webNavigation;
+  const discardOnNavigation = ({ tabId, frameId }: chrome.webNavigation.NavigationDetails) => {
+    if (frameId === 0) discardSave(tabId);
+  };
+  navigation.onHistoryStateUpdated.addListener(discardOnNavigation);
+  navigation.onReferenceFragmentUpdated.addListener(discardOnNavigation);
+  navigation.onErrorOccurred.addListener(discardOnNavigation);
+  navigation.onBeforeNavigate.addListener(({ tabId, frameId, url }) => {
+    if (frameId !== 0) return;
+    const pending = pendingSaves.get(tabId);
+    if (!pending) return;
+    if (
+      pending.stage !== "source" ||
+      Date.now() >= pending.redirectDeadline ||
+      pending.actionUrl !== url
+    ) {
+      discardSave(tabId);
+      return;
+    }
+    pending.stage = "navigating";
+    pending.token = null;
+  });
+  navigation.onCommitted.addListener((details) => {
+    const { tabId, frameId, url, documentId, documentLifecycle, transitionQualifiers } = details;
+    if (frameId !== 0) return;
+    const pending = pendingSaves.get(tabId);
+    if (!pending) return;
+    if (
+      pending.stage !== "navigating" ||
+      Date.now() >= pending.redirectDeadline ||
+      webUrl(url)?.origin !== pending.source.origin ||
+      documentId === pending.documentId ||
+      documentLifecycle !== "active" ||
+      details.transitionType !== "form_submit" ||
+      !transitionQualifiers.includes("server_redirect") ||
+      transitionQualifiers.some((qualifier) => qualifier !== "server_redirect")
+    ) {
+      discardSave(tabId);
+      return;
+    }
+    pending.stage = "redirected";
+    pending.pageUrl = url;
+    pending.documentId = documentId;
   });
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void answer(message, sender).then(sendResponse);
@@ -226,7 +279,9 @@ async function answer(message: unknown, sender: chrome.runtime.MessageSender) {
     const response = await operate(request);
     inactivity.check();
     if ("binding" in request) requireBoundHandle(request.binding);
-    if (!request.type.startsWith("sync:")) void wakeSync();
+    if (!request.type.startsWith("sync:") && request.type !== "vault:confirmMasterPassword") {
+      void wakeSync();
+    }
     return response;
   } catch (error) {
     return encodeFailure(
@@ -273,6 +328,7 @@ async function autofill(
 
   if (
     request.type !== "autofill:saveDiscard" &&
+    request.type !== "autofill:saveResume" &&
     (request.type !== "autofill:matches" || request.fields)
   ) {
     inactivity.activity();
@@ -287,12 +343,16 @@ async function autofill(
       pending.pageUrl !== page.href
     )
       throw new Error(MessageRefusedError);
-    discardSave(tabId);
-    if (request.type === "autofill:saveDiscard") return respond(request.type, {});
-    if (pending.expiresAt <= Date.now() || sender.documentLifecycle !== "active")
+    if (request.type === "autofill:saveDiscard") {
+      discardSave(tabId);
+      return respond(request.type, {});
+    }
+    pending.stage = "confirming";
+    pending.token = null;
+    if (pending.previous === undefined || sender.documentLifecycle !== "active")
       throw new Error(MessageRefusedError);
     const snapshot = await pending.handle.readItems();
-    const previous = savedLogin(page, pending.username, snapshot);
+    const previous = savedLogin(pending.source, pending.username, snapshot);
     const { choice } = request;
     if (
       (previous?.id ?? null) !== (pending.previous?.id ?? null) ||
@@ -306,7 +366,7 @@ async function autofill(
     draft.username = pending.username;
     if (choice) {
       draft.name = choice.name.trim();
-      draft.uris = [{ uri: `${page.origin}/`, match: "startsWith" }];
+      draft.uris = [{ uri: `${pending.source.origin}/`, match: "startsWith" }];
     }
     const result = constructSecret(
       previous,
@@ -315,11 +375,69 @@ async function autofill(
       new Date().toISOString()
     );
     if (!result.success) throw new Error(MessageRefusedError);
-    await checkTab(tabId, page, pending.handle);
+    await checkSavePage(tabId, page, pending, sender.documentId);
+    discardSave(tabId);
     await pending.handle.encryptAndStore(
       JSON.stringify(choice ? { ...result.output, folderId: choice.folderId } : result.output)
     );
     return respond(request.type, {});
+  }
+
+  if (request.type === "autofill:saveOffer") {
+    const action = webUrl(request.actionUrl);
+    if (
+      action?.origin !== page.origin ||
+      !sender.documentId ||
+      sender.documentLifecycle !== "active" ||
+      !request.username.trim()
+    )
+      throw new Error(MessageRefusedError);
+    discardSave(tabId);
+    const handle = session.handle();
+    if (!handle) return respond(request.type, { offer: null });
+    const now = Date.now();
+    const pending: PendingSave = {
+      token: null,
+      documentId: sender.documentId,
+      handle,
+      pageUrl: page.href,
+      source: page,
+      actionUrl: action.href,
+      sourceVerified: chrome.webNavigation.getFrame({ tabId, frameId: 0 }).then(
+        (frame) =>
+          frame !== null &&
+          frame.documentId === sender.documentId &&
+          frame.url === page.href &&
+          frame.documentLifecycle === "active",
+        () => false
+      ),
+      stage: "source",
+      redirectDeadline: now + SaveRedirectWindowMs,
+      username: request.username,
+      password: request.password,
+      expiresAt: now + SaveOfferLifetimeMs,
+      timer: setTimeout(() => discardSave(tabId), SaveOfferLifetimeMs),
+    };
+    // Register before reading the vault: the form can navigate immediately.
+    pendingSaves.set(tabId, pending);
+    return respond(request.type, {
+      offer: await prepareSaveOffer(tabId, page, pending, sender.documentId),
+    });
+  }
+  if (request.type === "autofill:saveResume") {
+    const pending = pendingSaves.get(tabId);
+    if (
+      sender.documentLifecycle !== "active" ||
+      pending?.stage !== "redirected" ||
+      pending.documentId !== sender.documentId ||
+      pending.pageUrl !== page.href ||
+      pending.token
+    )
+      return respond(request.type, { resumed: null });
+    const offer = await prepareSaveOffer(tabId, page, pending, sender.documentId);
+    return respond(request.type, {
+      resumed: offer && { offer, username: pending.username, expiresAt: pending.expiresAt },
+    });
   }
 
   await session.start();
@@ -339,30 +457,6 @@ async function autofill(
   }
   await checkTab(tabId, page, handle);
   if (generation !== session.currentGeneration()) throw new Error(MessageRefusedError);
-  if (request.type === "autofill:saveOffer") {
-    if (!sender.documentId || sender.documentLifecycle !== "active" || !request.username.trim())
-      throw new Error(MessageRefusedError);
-    discardSave(tabId);
-    if (!handle || !snapshot) return respond(request.type, { offer: null });
-    const previous = savedLogin(page, request.username, snapshot);
-    if (previous?.secret === request.password) return respond(request.type, { offer: null });
-    const token = crypto.randomUUID();
-    pendingSaves.set(tabId, {
-      token,
-      documentId: sender.documentId,
-      handle,
-      pageUrl: page.href,
-      username: request.username,
-      password: request.password,
-      previous: previous && { id: previous.id, updatedAt: previous.updatedAt },
-      expiresAt: Date.now() + SaveOfferLifetimeMs,
-      timer: setTimeout(() => discardSave(tabId), SaveOfferLifetimeMs),
-    });
-    const offer = previous
-      ? { kind: "update", token }
-      : { kind: "new", token, folders: snapshot.folders };
-    return respond(request.type, { offer });
-  }
   const items = matchAutofillItems(page.href, snapshot?.items ?? []);
   if (request.type === "autofill:matches") {
     void chrome.action
@@ -380,6 +474,52 @@ async function autofill(
       password: item.secret,
     },
   });
+}
+
+async function checkSavePage(tabId: number, page: URL, pending: PendingSave, documentId?: string) {
+  const current = await currentPage(await chrome.tabs.get(tabId), false);
+  inactivity.check();
+  if (
+    current?.documentId !== documentId ||
+    current?.pageUrl !== page.href ||
+    pending.documentId !== documentId ||
+    pending.stage === "navigating" ||
+    pendingSaves.get(tabId) !== pending ||
+    pending.expiresAt <= Date.now() ||
+    session.handle() !== pending.handle
+  )
+    throw new Error(MessageRefusedError);
+}
+
+async function prepareSaveOffer(
+  tabId: number,
+  page: URL,
+  pending: PendingSave,
+  documentId?: string
+) {
+  if (!(await pending.sourceVerified)) {
+    if (pendingSaves.get(tabId) === pending) discardSave(tabId);
+    return null;
+  }
+  const snapshot = await pending.handle.readItems();
+  await checkSavePage(tabId, page, pending, documentId);
+  if (pending.token) return null;
+  const previous = savedLogin(pending.source, pending.username, snapshot);
+  if (
+    previous?.secret === pending.password ||
+    (pending.previous !== undefined &&
+      (previous?.id !== pending.previous?.id ||
+        previous?.updatedAt !== pending.previous?.updatedAt))
+  ) {
+    discardSave(tabId);
+    return null;
+  }
+  pending.previous = previous && { id: previous.id, updatedAt: previous.updatedAt };
+  const token = crypto.randomUUID();
+  pending.token = token;
+  return previous
+    ? { kind: "update" as const, token }
+    : { kind: "new" as const, token, folders: snapshot.folders };
 }
 
 async function checkTab(tabId: number, page: URL, handle: VaultHandleLike | null) {
@@ -406,6 +546,10 @@ function savedLogin(page: URL, username: string, snapshot: ItemSnapshot) {
 async function operate(
   request: Exclude<ExtensionRequest, { type: `autofill:${string}` }>
 ): Promise<ExtensionResponse> {
+  if (request.type === "vault:confirmMasterPassword") {
+    await requireBoundHandle(request.binding).confirmMasterPassword(request.password);
+    return respond(request.type, {});
+  }
   const generation = session.currentGeneration();
   if (request.type === "vault:lock") return respond(request.type, await lockSession());
   if (request.type === "sync:signout") {
@@ -429,6 +573,14 @@ async function operate(
     case "session:activity":
       inactivity.activity();
       return respond(request.type, { unlocked: session.handle() !== null });
+    case "popup:matches": {
+      const tab = await activeTab();
+      const snapshot = await requireBoundHandle(request.binding).readItems();
+      const page = await currentPage(tab, true);
+      return respond(request.type, {
+        items: page ? matchAutofillItems(page.pageUrl, snapshot.items) : [],
+      });
+    }
     case "popup:fill":
       inactivity.activity();
       await runPageAction(

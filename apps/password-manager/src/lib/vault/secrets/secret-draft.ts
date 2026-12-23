@@ -4,11 +4,11 @@ import {
   type Login,
   LoginSchema,
   type Secret,
+  SecretSchema,
   type SecureNote,
-  SecureNoteSchema,
 } from "./secret";
 
-export type EditableSecret = Login | SecureNote;
+export type EditableSecret = Secret;
 export type EditableKind = EditableSecret["kind"];
 type CommonDraft = Pick<Login, "name" | "fields" | "favorite"> & {
   notes: string;
@@ -19,7 +19,11 @@ export type LoginDraft = CommonDraft &
     username: string;
   };
 export type SecureNoteDraft = CommonDraft & Pick<SecureNote, "kind" | "type">;
-export type SecretDraft = LoginDraft | SecureNoteDraft;
+type TypedDraft =
+  | Pick<Extract<Secret, { kind: "card" }>, "kind" | "card">
+  | Pick<Extract<Secret, { kind: "identity" }>, "kind" | "identity">
+  | Pick<Extract<Secret, { kind: "sshKey" }>, "kind" | "sshKey">;
+export type SecretDraft = LoginDraft | SecureNoteDraft | (CommonDraft & TypedDraft);
 
 export function createSecretDraft(record: Login | null): LoginDraft;
 export function createSecretDraft(record: SecureNote): SecureNoteDraft;
@@ -34,9 +38,23 @@ export function createSecretDraft(
     notes: record?.notes ?? "",
     favorite: record?.favorite ?? false,
   };
-  if ((record?.kind ?? kind) === "secureNote") {
-    const note = record?.kind === "secureNote" ? record : null;
-    return { ...common, kind: "secureNote", type: note?.type ?? 0 };
+  switch (record?.kind ?? kind) {
+    case "secureNote":
+      return { ...common, kind: "secureNote", type: 0 };
+    case "card":
+      return { ...common, kind: "card", card: { ...(record?.kind === "card" && record.card) } };
+    case "identity":
+      return {
+        ...common,
+        kind: "identity",
+        identity: { ...(record?.kind === "identity" && record.identity) },
+      };
+    case "sshKey":
+      return {
+        ...common,
+        kind: "sshKey",
+        sshKey: record?.kind === "sshKey" ? { ...record.sshKey } : { privateKey: "" },
+      };
   }
   const login = record?.kind === "login" ? record : null;
   return {
@@ -82,7 +100,7 @@ export function constructSecret(
     createdAt: previous?.createdAt ?? now,
     updatedAt: now,
   };
-  if (draft.kind === "secureNote") return v.safeParse(SecureNoteSchema, common);
+  if (draft.kind !== "login") return v.safeParse(SecretSchema, common);
   const login = previous?.kind === "login" ? previous : null;
   return v.safeParse(LoginSchema, {
     ...common,

@@ -3,7 +3,7 @@ import * as v from "valibot";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { type Folder, StaleItemMutationError } from "../folder";
-import { LoginSchema, type Secret, SecretSchema, SecureNoteSchema } from "./secret";
+import { type Secret, SecretSchema, secretKindLabels } from "./secret";
 
 import {
   constructSecret,
@@ -111,11 +111,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
   function edit(value: Secret | null = null, kind: EditableKind = "login") {
     if (!canEdit()) return;
     if (value?.deletedAt) return;
-    const record = value
-      ? value.kind === "login"
-        ? v.parse(v.object(LoginSchema.entries), value)
-        : v.parse(v.object(SecureNoteSchema.entries), value)
-      : null;
+    const record = value ? v.parse(SecretSchema, value) : null;
     selectedId = record?.id ?? null;
     const draft = createSecretDraft(record, kind);
     // Pre-fill confirm password when editing an existing login
@@ -321,9 +317,9 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
           return false;
         }
         error =
-          draft.kind === "login"
-            ? "Invalid Login: A name is required; check the fields."
-            : "Invalid Secure Note: A name is required; check the fields.";
+          draft.kind === "sshKey" && !draft.sshKey.privateKey.trim()
+            ? "Enter an SSH private key."
+            : `Invalid ${secretKindLabels[draft.kind]}: A name is required; check the fields.`;
         return false;
       }
       busy = true;

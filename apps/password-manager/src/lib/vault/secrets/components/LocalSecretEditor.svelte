@@ -2,13 +2,15 @@
 import { Pencil, Trash2 } from "@lucide/svelte";
 import { Alert, Button, buttonVariants, Card, Checkbox, Dialog, FormField, Input, Select } from "@ofsdk/ui";
 
-import { onDestroy, tick, untrack } from "svelte";
+import { onDestroy, onMount, tick, untrack } from "svelte";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
+import type { AutofillItemSummary } from "$lib/extension/autofill-match";
+import { listenToWorker, popupMatches } from "$lib/extension/client";
 import { isExtension } from "$lib/shared/runtime";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { type ItemSort, type ItemTypeFilter, searchItems } from "../search";
-import type { Secret } from "../secret";
+import { type Secret, secretKindLabels, secretKinds } from "../secret";
 import { createLocalSecretWorkflow } from "../workflow.svelte";
 import FolderControls from "./FolderControls.svelte";
 import NewItemMenu from "./NewItemMenu.svelte";
@@ -70,6 +72,38 @@ async function cancelDelete() {
 }
 let fillNotice = $state("");
 let filling = $state(false);
+let suggestions = $state.raw<AutofillItemSummary[]>([]);
+
+onMount(() => {
+    if (!isExtension || !vault.quickFill) return;
+    const load = popupMatches.get(vault.quickFill);
+    if (!load) return;
+    let revision = 0;
+    const refresh = () => {
+        if (retired) return;
+        const current = ++revision;
+        suggestions = [];
+        void load().then((items) => {
+            if (!retired && current === revision) suggestions = items;
+        }).catch(() => {});
+    };
+    const tabUpdated = (_tabId: number, { status, url }: { status?: string; url?: string }) => {
+        if (status || url !== undefined) refresh();
+    };
+    const stop = listenToWorker(({ type }) => {
+        if (type === "session:changed") refresh();
+    });
+    chrome.tabs.onActivated.addListener(refresh);
+    chrome.tabs.onUpdated.addListener(tabUpdated);
+    refresh();
+    return () => {
+        revision++;
+        stop();
+        chrome.tabs.onActivated.removeListener(refresh);
+        chrome.tabs.onUpdated.removeListener(tabUpdated);
+    };
+});
+
 async function quickFill(itemId: string) {
     if (retired || !vault.quickFill) return;
     filling = true;
@@ -149,6 +183,22 @@ function navigate(action: () => void) {
             <NewItemMenu disabled={!workflow.canEdit} onselect={(kind) => navigate(() => goto(resolve(`/vault/new?kind=${kind}`)))} />
             {/snippet}
         {#if !retired}
+            {#if suggestions.length}
+                <section class="mb-4" aria-labelledby={`${uid}-autofill`}>
+                    <h2 id={`${uid}-autofill`} class="text-sm font-semibold">Autofill</h2>
+                    <ul class="flex list-none flex-col gap-2 p-0">
+                        {#each suggestions as item (item.id)}
+                            <li class="flex items-center justify-between gap-2 rounded-xl border bg-card px-4 py-3">
+                                <div class="min-w-0 wrap-anywhere">
+                                    <p class="font-medium">{item.name}</p>
+                                    {#if item.username}<p class="text-sm text-muted-foreground">{item.username}</p>{/if}
+                                </div>
+                                <Button variant="secondary" size="sm" type="button" disabled={filling} aria-label={`Fill: ${item.name}`} onclick={() => quickFill(item.id)}>Fill</Button>
+                            </li>
+                        {/each}
+                    </ul>
+                </section>
+            {/if}
             <div class="mb-4">
                 <FormField id={`${searchId}-text`} label="Search items" description="Search names, usernames, websites, notes, and custom-field names.">
                     {#snippet children(control)}
@@ -178,8 +228,9 @@ function navigate(action: () => void) {
                     {#snippet children(control)}
                         <Select {...control} value={itemType} onchange={(e) => onItemTypeChange?.(e.currentTarget.value as ItemTypeFilter)}>
                             <option value="all">All types</option>
-                            <option value="login">Login</option>
-                            <option value="secureNote">Secure Note</option>
+                            {#each secretKinds as kind (kind)}
+                                <option value={kind}>{secretKindLabels[kind]}</option>
+                            {/each}
                         </Select>
                     {/snippet}
                 </FormField>
@@ -250,6 +301,7 @@ function navigate(action: () => void) {
                                 <Button variant="ghost" size="md" class="h-auto min-h-9 w-full justify-start whitespace-normal px-0 text-left font-medium" type="button" disabled={!workflow.canEdit} onclick={(event) => navigate(() => { detailTrigger = event.currentTarget; workflow.open(value.id); })}>
                                     <span class="min-w-0 wrap-anywhere">{#if value.favorite}<span aria-hidden="true">★ </span>{/if}{value.name}</span>
                                 </Button>
+                                <p class="text-xs text-muted-foreground">{secretKindLabels[value.kind]}</p>
                                 {#if value.kind === "login" && value.username}<p class="wrap-anywhere text-sm text-muted-foreground">{value.username}</p>{/if}
                                 {#each value.kind === "login" ? value.uris : [] as uri (uri)}
                                     <p class="wrap-anywhere text-xs text-muted-foreground">{uri.uri}</p>

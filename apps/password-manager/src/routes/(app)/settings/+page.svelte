@@ -11,7 +11,7 @@ import { isExtension } from "$lib/shared/runtime";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import MemberManagement from "$lib/vault/components/MemberManagement.svelte";
 import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
-import BitwardenTransfer from "$lib/vault/import/BitwardenTransfer.svelte";
+
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
 
 let error = $state("");
@@ -124,9 +124,14 @@ async function downloadBackup() {
 				</div>
 			</Card>
 
-			{#key vaultData.vault}
-				<BitwardenTransfer vault={vaultData.vault} />
-			{/key}
+			<Card title={isExtension ? "Vault options" : "Export"} description="Transfer items with Bitwarden JSON or CSV.">
+				<div class="flex flex-wrap gap-2">
+					{#if isExtension}
+						<a class={buttonVariants({ variant: "secondary" })} href={resolve("/vault/import")}>Import items</a>
+					{/if}
+					<a class={buttonVariants({ variant: "secondary" })} href={resolve("/settings/export")}>Export vault</a>
+				</div>
+			</Card>
 
 			<MemberManagement />
 

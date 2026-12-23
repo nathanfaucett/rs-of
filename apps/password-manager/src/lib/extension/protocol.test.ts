@@ -35,6 +35,7 @@ function secureNote(name: string): Secret {
 const submit = {
   type: "autofill:saveOffer",
   pageUrl: "https://example.test/login",
+  actionUrl: "https://example.test/session",
   fields: {
     username: { type: "text", id: "user", name: "user", autocomplete: "username" },
     password: { type: "password", id: "pass", name: "pass", autocomplete: "current-password" },
@@ -53,8 +54,10 @@ const confirm = {
 const validRequests: Array<{ name: string; message: unknown }> = [
   { name: "save offer", message: submit },
   { name: "save confirmation", message: confirm },
+  { name: "save resume", message: { type: "autofill:saveResume", pageUrl: submit.pageUrl } },
   { name: "session status", message: { type: "session:status" } },
   { name: "session activity", message: { type: "session:activity", binding } },
+  { name: "popup matches", message: { type: "popup:matches", binding } },
   { name: "popup fill", message: { type: "popup:fill", binding, itemId: secretId } },
   {
     name: "vault create",
@@ -103,6 +106,10 @@ const validRequests: Array<{ name: string; message: unknown }> = [
     name: "vault wrap key",
     message: { type: "vault:wrapVaultKey", binding, memberPublicKey: "public key" },
   },
+  {
+    name: "vault master password confirmation",
+    message: { type: "vault:confirmMasterPassword", binding, password: "master password" },
+  },
   { name: "vault export backup", message: { type: "vault:exportBackup", binding } },
   { name: "vault load lock settings", message: { type: "vault:loadLockSettings", binding } },
   {
@@ -123,6 +130,22 @@ const validRequests: Array<{ name: string; message: unknown }> = [
 
 const refusedRequests: Array<{ name: string; message: unknown }> = [
   { name: "vault snapshot without a binding", message: { type: "vault:snapshot" } },
+  {
+    name: "master password confirmation without a binding",
+    message: { type: "vault:confirmMasterPassword", password: "master password" },
+  },
+  {
+    name: "master password confirmation with an empty password",
+    message: { type: "vault:confirmMasterPassword", binding, password: "" },
+  },
+  {
+    name: "popup matches with a caller-supplied tab",
+    message: { type: "popup:matches", binding, tabId: 1 },
+  },
+  {
+    name: "popup matches with a caller-supplied URL",
+    message: { type: "popup:matches", binding, pageUrl: submit.pageUrl },
+  },
   {
     name: "popup fill with a caller-supplied URL",
     message: { type: "popup:fill", itemId: secretId, binding, pageUrl: submit.pageUrl },
@@ -230,6 +253,10 @@ describe("response messages", () => {
     { name: "session activity", message: { type: "session:activity", unlocked: false } },
     { name: "popup fill", message: { type: "popup:fill" } },
     {
+      name: "popup match summaries",
+      message: { type: "popup:matches", items: [{ id: secretId, name: "Login", username: null }] },
+    },
+    {
       name: "session status",
       message: {
         type: "session:status",
@@ -316,6 +343,15 @@ describe("response messages", () => {
 
   it.each(validResponses)("accepts a valid $name answer", ({ message }) => {
     expect(decodeResponse(message)).toEqual(message);
+  });
+
+  it("refuses a popup match summary with a password", () => {
+    expect(() =>
+      decodeResponse({
+        type: "popup:matches",
+        items: [{ id: secretId, name: "Login", username: null, password: "secret" }],
+      })
+    ).toThrow(MessageRefusedError);
   });
 
   it("refuses an answer with an unknown type", () => {

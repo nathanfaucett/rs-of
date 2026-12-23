@@ -85,7 +85,7 @@ const submittedFields = v.pipe(
   v.strictObject({ username: field, password: field }),
   v.check(({ username, password }) => username.type !== "password" && password.type === "password")
 );
-const saveOffer = v.variant("kind", [
+const SaveOfferSchema = v.variant("kind", [
   v.strictObject({ kind: v.literal("new"), token: uuid(), folders: v.array(folder) }),
   v.strictObject({ kind: v.literal("update"), token: uuid() }),
 ]);
@@ -99,6 +99,7 @@ const requestSchemas = [
   v.strictObject({
     type: v.literal("autofill:saveOffer"),
     pageUrl,
+    actionUrl: pageUrl,
     fields: submittedFields,
     username: saveText(1024),
     password: saveText(4096),
@@ -110,6 +111,7 @@ const requestSchemas = [
     choice: v.nullable(v.strictObject({ name: saveText(256), folderId: v.nullable(uuid()) })),
   }),
   v.strictObject({ type: v.literal("autofill:saveDiscard"), pageUrl, token: uuid() }),
+  v.strictObject({ type: v.literal("autofill:saveResume"), pageUrl }),
   v.strictObject({ type: v.literal("autofill:matches"), pageUrl, fields: v.nullable(fields) }),
   v.strictObject({ type: v.literal("autofill:openUnlock"), pageUrl }),
   v.strictObject({
@@ -120,6 +122,7 @@ const requestSchemas = [
     quick: v.optional(v.literal(true)),
     generation: uuid(),
   }),
+  v.strictObject({ type: v.literal("popup:matches"), binding }),
   v.strictObject({ type: v.literal("popup:fill"), binding, itemId: uuid() }),
   v.strictObject({ type: v.literal("session:activity"), binding }),
   v.strictObject({ type: v.literal("session:status") }),
@@ -170,6 +173,11 @@ const requestSchemas = [
     binding,
     memberPublicKey: v.pipe(v.string(), v.minLength(1)),
   }),
+  v.strictObject({
+    type: v.literal("vault:confirmMasterPassword"),
+    binding,
+    password: v.pipe(v.string(), v.minLength(1)),
+  }),
   v.strictObject({ type: v.literal("vault:exportBackup"), binding }),
   v.strictObject({ type: v.literal("vault:loadLockSettings"), binding }),
   v.strictObject({ type: v.literal("vault:saveLockSettings"), binding, settings: lockSettings }),
@@ -217,9 +225,20 @@ const responseSchemas = [
   v.strictObject({ type: v.literal("sync:signin") }),
   v.strictObject({ type: v.literal("sync:callback") }),
   v.strictObject({ type: v.literal("sync:signout") }),
+  v.strictObject({ type: v.literal("popup:matches"), items: v.array(summary) }),
   v.strictObject({ type: v.literal("popup:fill") }),
   v.strictObject({ type: v.literal("session:activity"), unlocked: v.boolean() }),
-  v.strictObject({ type: v.literal("autofill:saveOffer"), offer: v.nullable(saveOffer) }),
+  v.strictObject({ type: v.literal("autofill:saveOffer"), offer: v.nullable(SaveOfferSchema) }),
+  v.strictObject({
+    type: v.literal("autofill:saveResume"),
+    resumed: v.nullable(
+      v.strictObject({
+        offer: SaveOfferSchema,
+        username: saveText(1024),
+        expiresAt: v.number(),
+      })
+    ),
+  }),
   v.strictObject({ type: v.literal("autofill:saveConfirm") }),
   v.strictObject({ type: v.literal("autofill:saveDiscard") }),
   v.strictObject({ type: v.literal("autofill:openUnlock") }),
@@ -260,6 +279,7 @@ const responseSchemas = [
   v.strictObject({ type: v.literal("vault:moveItems") }),
   v.strictObject({ type: v.literal("vault:deleteFolder") }),
   v.strictObject({ type: v.literal("vault:wrapVaultKey"), wrappedKey: v.string() }),
+  v.strictObject({ type: v.literal("vault:confirmMasterPassword") }),
   v.strictObject({ type: v.literal("vault:exportBackup"), backup: v.string() }),
   v.strictObject({ type: v.literal("vault:loadLockSettings"), settings: lockSettings }),
   v.strictObject({

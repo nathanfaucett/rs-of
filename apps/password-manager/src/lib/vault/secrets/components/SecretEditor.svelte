@@ -7,6 +7,7 @@ import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { generatePassword } from "../generate-password";
 import type { EditableKind } from "../secret-draft";
+import { typedFields } from "../typed-fields";
 import { createLocalSecretWorkflow } from "../workflow.svelte";
 import PasswordInput from "./PasswordInput.svelte";
 
@@ -84,6 +85,7 @@ async function handleSave() {
     {#if workflow.editor}
         {@const editor = workflow.editor}
         {@const draft = editor.draft}
+        {@const typed = typedFields(draft)}
         <Card>
             <form class="flex flex-col gap-6" onsubmit={(event) => { event.preventDefault(); void handleSave(); }}>
                 <FormField id="name" label="Name" required>
@@ -141,6 +143,20 @@ async function handleSave() {
                             <svg class="w-4 h-4 mr-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>Add website
                         </Button>
                     </fieldset>
+            {:else if typed}
+                {#each typed.fields as [key, field] (key)}
+                    <FormField id={`typed-${key}`} label={field.label} required={field.required}>
+                        {#snippet children(control)}
+                            {#if field.protected}
+                                <PasswordInput {...control} label={field.label} rows={field.rows} disabled={!workflow.canEdit}
+                                    bind:value={() => typed.values[key] ?? "", (value) => { typed.values[key] = value; }} />
+                            {:else}
+                                <Input {...control} autocomplete="off" disabled={!workflow.canEdit}
+                                    bind:value={() => typed.values[key] ?? "", (value) => { typed.values[key] = value; }} />
+                            {/if}
+                        {/snippet}
+                    </FormField>
+                {/each}
             {/if}
             <fieldset class="flex min-w-0 flex-col gap-3" disabled={!workflow.canEdit}>
                 <legend class="text-sm font-medium">Custom fields</legend>

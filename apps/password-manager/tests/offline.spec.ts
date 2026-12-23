@@ -80,12 +80,10 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   await page.getByLabel("Master password", { exact: true }).fill(password);
   await page.getByLabel("Confirm password").fill(password);
   await page.getByRole("button", { name: "Create vault", exact: true }).click();
-  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("link", { name: "Import", exact: true }).click();
 
-  const input = page.getByLabel("Unencrypted Bitwarden JSON file");
-  const importButton = page.getByRole("button", { name: "Import Bitwarden JSON" });
-  const downloadButton = page.getByRole("button", { name: "Download unencrypted Bitwarden JSON" });
-  const consent = page.getByRole("checkbox", { name: "I understand the export is not encrypted." });
+  const input = page.getByLabel("Bitwarden file");
+  const importButton = page.getByRole("button", { name: "Import items", exact: true });
   const folder = { id: "folder-id", name: "Example folder" };
   const item = {
     folderId: folder.id,
@@ -93,43 +91,94 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
     name: "Imported login",
     login: { username: "example", password: "synthetic-password" },
   };
-  async function upload(items: unknown[]) {
+  const typed = [
+    { type: 3, name: "Imported card", card: { number: "0000000000000000", code: "001" } },
+    { type: 4, name: "Imported identity", identity: { firstName: "Example", ssn: "000-00-0000" } },
+    { type: 5, name: "Imported SSH key", sshKey: { privateKey: "synthetic\nprivate key" } },
+  ];
+  async function upload(folders: (typeof folder)[], items: unknown[]) {
     await input.setInputFiles({
       name: "personal-vault.json",
       mimeType: "application/json",
-      buffer: Buffer.from(JSON.stringify({ encrypted: false, folders: [folder], items })),
+      buffer: Buffer.from(JSON.stringify({ folders, items })),
     });
     await importButton.click();
   }
 
-  await expect(downloadButton).toBeDisabled();
-  await upload([
-    { ...item, name: "Must not write" },
-    { type: 3, name: "Unsupported card" },
-  ]);
+  await upload(
+    [{ ...folder, name: "Must not create folder" }],
+    [
+      { ...item, name: "Must not write" },
+      { ...typed[0], card: { unknown: "must not discard" } },
+    ]
+  );
   await expect(
     page.getByText("Invalid or unsupported Bitwarden data at item 2. No items were imported.")
   ).toBeVisible();
-  await upload([item]);
-  await expect(page.getByText("Import complete: 1 item, 1 folder.")).toBeVisible();
+  await upload([folder], [item, ...typed]);
+  await expect(page.getByText("Import complete: 4 items, 1 folder.")).toBeVisible();
+
+  await page.getByRole("link", { name: "Back to vault", exact: true }).click();
+  await page.getByRole("link", { name: "Import", exact: true }).click();
+  await page.getByLabel("Folder for unfiled items (optional)").selectOption({ label: folder.name });
+  await page.getByLabel("File format").selectOption("csv");
+  await page.getByLabel("Import from").selectOption("paste");
+  await page
+    .getByLabel("Vault data")
+    .fill(
+      "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,,note,CSV note,synthetic note,,,,,,"
+    );
+  await importButton.click();
+  await expect(page.getByText("Import complete: 1 item, 0 folders.")).toBeVisible();
+  await expect(page.getByLabel("Vault data")).toBeEmpty();
 
   await page.getByRole("button", { name: "Lock vault" }).last().click();
-  await expect(downloadButton).toHaveCount(0);
+  await expect(page).toHaveURL("/");
   await page.getByRole("button", { name: "Transfer vault", exact: true }).click();
   await page.getByLabel("Master password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
   await page.getByRole("link", { name: "Settings", exact: true }).click();
-  await consent.check();
-  const downloadEvent = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Export vault", exact: true }).click();
+  const exportPassword = page.getByLabel("Vault master password", { exact: true });
+  const downloadButton = page.getByRole("button", { name: "Download unencrypted export" });
+  const downloads: string[] = [];
+  page.on("download", (download) => downloads.push(download.suggestedFilename()));
+
+  await expect(exportPassword).toHaveAttribute("required", "");
+  await exportPassword.fill("wrong-transfer-master");
   await downloadButton.click();
-  const download = await downloadEvent;
+  await expect(page.getByRole("alert")).toHaveText(
+    "Could not confirm your vault master password. Check the password and try again."
+  );
+  expect(downloads).toEqual([]);
+
+  await page.getByLabel("File format").selectOption("csv");
+  await exportPassword.fill(password);
+  await downloadButton.click();
+  await expect(page.getByRole("alert")).toContainText("CSV supports only logins and secure notes");
+  expect(downloads).toEqual([]);
+
+  await page.getByLabel("File format").selectOption("json");
+  await exportPassword.fill(password);
+  const [download] = await Promise.all([page.waitForEvent("download"), downloadButton.click()]);
   expect(download.suggestedFilename()).toBe("bitwarden-export.json");
   const stream = await download.createReadStream();
   const chunks = [];
   for await (const chunk of stream) chunks.push(chunk);
   const exported = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   expect(exported.folders).toEqual([{ id: expect.any(String), name: folder.name }]);
-  expect(exported.items).toHaveLength(1);
-  expect(exported.items[0]).toMatchObject({ ...item, folderId: exported.folders[0].id });
-  await expect(downloadButton).toBeDisabled();
+  expect(exported.items).toHaveLength(5);
+  expect(exported.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        ...item,
+        login: expect.objectContaining(item.login),
+        folderId: exported.folders[0].id,
+      }),
+      expect.objectContaining({ type: 2, name: "CSV note", folderId: exported.folders[0].id }),
+      ...typed.map((item) => expect.objectContaining({ ...item, folderId: null })),
+    ])
+  );
+  expect(downloads).toEqual(["bitwarden-export.json"]);
+  await expect(exportPassword).toBeEmpty();
 });

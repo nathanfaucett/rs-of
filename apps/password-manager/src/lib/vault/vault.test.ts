@@ -4,6 +4,7 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import { clearStorage, getStorageClient, secureNote, unlockVaultById } from "../../test/utils";
 import { type VaultDatabase, VaultHandle } from "./encrypted-vault";
 import type { Secret } from "./secrets/secret";
+import { VaultSession } from "./session";
 import { fromBase64 } from "./storage/crypto";
 import { readSharedVaultBinding } from "./storage/local-shared-vaults";
 import { openVaultDatabase } from "./storage/shared-database";
@@ -30,6 +31,37 @@ it("authenticates an empty vault after close and reopen", async () => {
     expect(await reopened.loadSecrets()).toEqual([]);
   } finally {
     await reopened.close();
+  }
+}, 15000);
+
+it("confirms the master password without changing the active vault session", async () => {
+  const session = new VaultSession();
+  try {
+    const started = await session.createVault("master-password", "Confirmation vault");
+    const handle = session.handle();
+    assert(handle);
+    const onCommit = vi.fn();
+    const stop = handle.onCommit(onCommit);
+    try {
+      await expect(handle.confirmMasterPassword("wrong-password")).rejects.toThrow(
+        "Wrong password"
+      );
+      await expect(handle.confirmMasterPassword("master-password")).resolves.toBeUndefined();
+      expect(session.handle()).toBe(handle);
+      expect(await session.status()).toEqual(started);
+      expect(onCommit).not.toHaveBeenCalled();
+      expect(await handle.loadSecrets()).toEqual([]);
+    } finally {
+      stop();
+    }
+
+    const confirmation = expect(handle.confirmMasterPassword("master-password")).rejects.toThrow();
+    await Promise.all([confirmation, session.lockVault()]);
+    await expect(handle.confirmMasterPassword("master-password")).rejects.toThrow(
+      "Vault is locked"
+    );
+  } finally {
+    session.dispose();
   }
 }, 15000);
 

@@ -45,6 +45,14 @@ export interface VaultDatabase {
   close(): Promise<void>;
 }
 
+function readVaultProtectedKeys(database: VaultDatabase, id: string) {
+  return database.read(
+    "SELECT id, vault_id, ciphertext FROM protected_vault_keys WHERE vault_id = ? ORDER BY id",
+    parseProtectedVaultKey,
+    [id]
+  );
+}
+
 async function readVaultRecords(
   database: VaultDatabase,
   id: string,
@@ -495,6 +503,35 @@ export class VaultHandle implements VaultHandleLike {
     return settings;
   }
 
+  async confirmMasterPassword(password: string): Promise<void> {
+    const generation = this.currentGeneration();
+    if (!password) throw new Error("Master password is required.");
+    await this.database.verifyExists?.(this.id);
+    this.assertUnlocked(generation);
+    const protectedKeys = await readVaultProtectedKeys(this.database, this.id);
+    this.assertUnlocked(generation);
+    const { privateKey } = await openUserIdentity(this.subject, password, false);
+    this.assertUnlocked(generation);
+    const context = { id: this.id, createdAt: this.vaultCreatedAt };
+    for (const { ciphertext } of protectedKeys) {
+      const candidate = await readProtectedVaultKey(context, privateKey, ciphertext);
+      try {
+        this.assertUnlocked(generation);
+        const current = this.unlockedVaultKeyBytes;
+        if (
+          candidate &&
+          current?.length === candidate.length &&
+          candidate.reduce((diff, byte, index) => diff | (byte ^ (current[index] ?? 0)), 0) === 0
+        ) {
+          return;
+        }
+      } finally {
+        candidate?.fill(0);
+      }
+    }
+    throw new Error("No matching protected key for this User and vault.");
+  }
+
   async rewrapMasterPassword(currentPassword: string, newPassword: string): Promise<void> {
     const generation = this.currentGeneration();
     if (!newPassword) throw new Error("Master password is required.");
@@ -574,11 +611,7 @@ export async function unlockEncryptedVault(
   if (!row) return null;
 
   const { privateKey } = await openUserIdentity(subject, password, false);
-  const protectedKeys = await database.read(
-    "SELECT id, vault_id, ciphertext FROM protected_vault_keys WHERE vault_id = ? ORDER BY id",
-    parseProtectedVaultKey,
-    [id]
-  );
+  const protectedKeys = await readVaultProtectedKeys(database, id);
   for (const { ciphertext } of protectedKeys) {
     const vaultKey = await readProtectedVaultKey(row, privateKey, ciphertext);
     if (!vaultKey) continue;
