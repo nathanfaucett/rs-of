@@ -200,13 +200,6 @@ async fn installation_child() {
                 "",
                 false,
             ) {
-                let descendant_stopped =
-                    fs::read_to_string(format!("/proc/{}/stat", descendant.as_raw_pid()))
-                        .map_or(true, |stat| stat.split_whitespace().nth(2) == Some("Z"));
-                assert!(
-                    descendant_stopped,
-                    "descendant must terminate before host/admission leases release"
-                );
                 assert!(
                     !Path::new(&format!("/proc/{}", leader.as_raw_pid())).exists(),
                     "worker must reap its direct child before leases release"
@@ -221,11 +214,12 @@ async fn installation_child() {
         cleanup_scripts(&root);
     }
     let reopened = reopened.expect("cleanup releases retained host/admission guards");
-    let descendant = pid(&root, "descendant").expect("recorded descendant");
-    timeout(Duration::from_secs(5), async {
+    // The group signal is sent before the leader is reaped, but the kernel can
+    // finish terminating the descendant later. Only the fixture can reap it.
+    let status = timeout(Duration::from_secs(5), async {
         loop {
             match waitpid(Some(descendant), WaitOptions::NOHANG) {
-                Ok(Some(_)) | Err(rustix::io::Errno::CHILD) => break,
+                Ok(Some((_, status))) => break status,
                 Ok(None) | Err(rustix::io::Errno::INTR) => task::yield_now().await,
                 Err(error) => panic!("fixture descendant reap failed: {error}"),
             }
@@ -233,11 +227,7 @@ async fn installation_child() {
     })
     .await
     .expect("fixture reaps terminated descendant");
-    let leader = pid(&root, "leader").expect("recorded leader");
-    assert!(
-        !Path::new(&format!("/proc/{}", leader.as_raw_pid())).exists(),
-        "worker reaps its direct child"
-    );
+    assert_eq!(status.terminating_signal(), Some(Signal::KILL.as_raw()));
     let listener = TokioTcpListener::bind(address)
         .await
         .expect("listener released");
