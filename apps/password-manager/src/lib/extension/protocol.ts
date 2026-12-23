@@ -10,10 +10,7 @@ import { SecretSchema } from "$lib/vault/secrets/secret";
  * message, and a message from a sender outside the extension are refused.
  */
 
-/**
- * One message carries at most an encrypted backup, which a vault restore sends.
- * A larger message is refused before it is parsed.
- */
+/** Size limit for vault data sent between extension contexts. */
 export const MAX_MESSAGE_BYTES = 20 * 1024 * 1024;
 
 export const StaleSessionError = "Vault session changed.";
@@ -137,12 +134,6 @@ const requestSchemas = [
     vaultId: uuid(),
   }),
   v.strictObject({ type: v.literal("vault:lock") }),
-  v.strictObject({
-    type: v.literal("vault:prepareRestore"),
-    password: v.pipe(v.string(), v.minLength(1)),
-    backup: v.pipe(v.string(), v.minLength(1)),
-  }),
-  v.strictObject({ type: v.literal("vault:restore") }),
   v.strictObject({ type: v.literal("vault:snapshot"), binding }),
   v.strictObject({ type: v.literal("vault:mutate"), binding, mutation: itemMutation }),
   v.strictObject({ type: v.literal("vault:loadSecrets"), binding }),
@@ -178,7 +169,6 @@ const requestSchemas = [
     binding,
     password: v.pipe(v.string(), v.minLength(1)),
   }),
-  v.strictObject({ type: v.literal("vault:exportBackup"), binding }),
   v.strictObject({ type: v.literal("vault:loadLockSettings"), binding }),
   v.strictObject({ type: v.literal("vault:saveLockSettings"), binding, settings: lockSettings }),
   v.strictObject({
@@ -256,17 +246,6 @@ const responseSchemas = [
   v.strictObject({ type: v.literal("vault:create"), ...sessionStatus.entries }),
   v.strictObject({ type: v.literal("vault:unlock"), ...sessionStatus.entries }),
   v.strictObject({ type: v.literal("vault:lock"), ...sessionStatus.entries }),
-  v.strictObject({
-    type: v.literal("vault:prepareRestore"),
-    id: uuid(),
-    label: v.pipe(v.string(), v.minLength(1)),
-    recordCount: v.number(),
-  }),
-  v.strictObject({
-    type: v.literal("vault:restore"),
-    ...sessionStatus.entries,
-    restored: vaultIdentity,
-  }),
   v.strictObject({ type: v.literal("vault:snapshot"), ...itemSnapshot.entries }),
   v.strictObject({ type: v.literal("vault:mutate"), ...itemSnapshot.entries }),
   v.strictObject({ type: v.literal("vault:loadSecrets"), secrets: v.array(secret) }),
@@ -280,7 +259,6 @@ const responseSchemas = [
   v.strictObject({ type: v.literal("vault:deleteFolder") }),
   v.strictObject({ type: v.literal("vault:wrapVaultKey"), wrappedKey: v.string() }),
   v.strictObject({ type: v.literal("vault:confirmMasterPassword") }),
-  v.strictObject({ type: v.literal("vault:exportBackup"), backup: v.string() }),
   v.strictObject({ type: v.literal("vault:loadLockSettings"), settings: lockSettings }),
   v.strictObject({
     type: v.literal("vault:saveLockSettings"),

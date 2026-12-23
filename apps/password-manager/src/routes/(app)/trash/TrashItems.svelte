@@ -66,7 +66,7 @@
 
 			{#if pendingDelete}
 				<Dialog title="Delete permanently?" open onclose={cancelDelete}>
-					<p class="wrap-anywhere">Delete {pendingDelete.item.name} permanently? You cannot undo this action. Existing backups can still contain this item.</p>
+					<p class="wrap-anywhere">Delete {pendingDelete.item.name} permanently? You cannot undo this action. Existing exports can still contain this item.</p>
 					<div class="flex flex-wrap justify-end gap-2">
 						<Button variant="secondary" size="md" bind:element={cancelButton} type="button" onclick={cancelDelete}>Cancel</Button>
 						<Button variant="danger" size="md" type="button" disabled={!workflow.canEdit} onclick={() => { if (pendingDelete) void changeItem(pendingDelete.item, pendingDelete.trigger, true); }}>

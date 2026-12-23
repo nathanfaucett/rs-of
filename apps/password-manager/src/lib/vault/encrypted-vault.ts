@@ -1,7 +1,6 @@
 import type { RowParser } from "@ofsdk/sql";
 import * as v from "valibot";
 import { changeUserIdentityPassword, openUserIdentity } from "../user-identity";
-import { exportVaultBackup } from "./backup";
 import {
   type Folder,
   FolderSchema,
@@ -157,12 +156,6 @@ export class VaultHandle implements VaultHandleLike {
     return this.database.onCommit?.(listener) ?? (() => {});
   }
 
-  /** The unlocked storage handle, for the encrypted backup reader only. */
-  get storage(): VaultDatabase {
-    this.assertUnlocked();
-    return this.database;
-  }
-
   /**
    * Wraps this vault's key for one member. The protected key carries the vault context, so a
    * member cannot use it in another vault. Only ciphertext leaves the device.
@@ -233,7 +226,7 @@ export class VaultHandle implements VaultHandleLike {
         const parsed = v.parse(SecretSchema, JSON.parse(plaintext));
         if (parsed.id !== secret.id) {
           throw new Error(
-            "Malformed vault snapshot. No partial records or folders were loaded. Check the complete backup; do not clear browser data."
+            "Malformed vault snapshot. No partial records or folders were loaded. Do not clear browser data."
           );
         }
         return parsed;
@@ -264,7 +257,7 @@ export class VaultHandle implements VaultHandleLike {
         const folder = v.parse(FolderSchema, JSON.parse(plaintext));
         if (folder.id !== folderRow.id) {
           throw new Error(
-            "Malformed vault snapshot. No partial records or folders were loaded. Check the complete backup; do not clear browser data."
+            "Malformed vault snapshot. No partial records or folders were loaded. Do not clear browser data."
           );
         }
         return folder;
@@ -455,13 +448,6 @@ export class VaultHandle implements VaultHandleLike {
 
   async deleteSecret(id: string): Promise<void> {
     await this.mutateItems({ deleteIds: [id] });
-  }
-
-  async exportBackup(): Promise<string> {
-    this.assertUnlocked();
-    await this.database.verifyExists?.(this.id);
-    this.assertUnlocked(this.currentGeneration());
-    return exportVaultBackup(this);
   }
 
   async loadLockSettings(): Promise<LockSettings> {

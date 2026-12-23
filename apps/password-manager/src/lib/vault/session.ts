@@ -1,4 +1,3 @@
-import { type BackupRestore, prepareBackupRestore } from "./backup";
 import type { LockSettings } from "./lock";
 import { localVaultDatabaseNames } from "./storage/local-databases";
 import { openVaultDatabase } from "./storage/shared-database";
@@ -39,8 +38,6 @@ export class VaultSession {
   private commitDatabases = new Map<string, Awaited<ReturnType<typeof openVaultDatabase>>>();
   private stopCommitListeners: Array<() => void> = [];
   private initialization: Promise<void> | undefined;
-  /** The validated backup that one confirm can still apply. */
-  private pendingRestore: BackupRestore | null = null;
 
   /** Opens the commit watchers and reads the vault list. Repeated calls share one start. */
   start(): Promise<void> {
@@ -138,29 +135,6 @@ export class VaultSession {
     return this.status();
   }
 
-  /**
-   * Validates an encrypted backup and its password without writing anything, and
-   * keeps the prepared restore until the client confirms it.
-   */
-  async prepareRestore(password: string, backup: string): Promise<BackupRestore> {
-    const prepared = await prepareBackupRestore(password, backup);
-    this.pendingRestore = prepared;
-    return prepared;
-  }
-
-  /** Applies the prepared restore and returns the restored vault identity. */
-  async confirmRestore(): Promise<VaultIdentity> {
-    const prepared = this.pendingRestore;
-    if (!prepared) throw new Error("No validated backup is waiting for a restore.");
-    this.pendingRestore = null;
-    try {
-      return await prepared.restore();
-    } catch (error) {
-      this.pendingRestore = prepared;
-      throw error;
-    }
-  }
-
   /** Confirms and saves new lock settings. A superseded save returns null. */
   async saveLockSettings(settings: LockSettings): Promise<LockSettings | null> {
     const current = this.unlocked;
@@ -179,7 +153,6 @@ export class VaultSession {
 
   dispose(): void {
     this.generation = crypto.randomUUID();
-    this.pendingRestore = null;
     this.retire();
     for (const stop of this.stopCommitListeners) stop();
     this.stopCommitListeners = [];

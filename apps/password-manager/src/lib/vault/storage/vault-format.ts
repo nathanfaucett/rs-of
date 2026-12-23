@@ -2,8 +2,6 @@ import { Database, type HistoryRecord, type SqlValue } from "@ofsdk/sql";
 import * as v from "valibot";
 import { fromBase64, toBase64 } from "./crypto";
 
-export const INVALID_BACKUP = "Invalid Password Manager backup.";
-
 /** The owner's first vault keeps this database name, which is also its Storage creation key. */
 export const PRIMARY_VAULT_DATABASE_NAME = "password-manager";
 const VAULT_DATABASE_PREFIX = `${PRIMARY_VAULT_DATABASE_NAME}-vault-`;
@@ -144,64 +142,12 @@ function encryptedRowParsers(timestamp: v.GenericSchema<string>) {
 export type EncryptedRowParsers = ReturnType<typeof encryptedRowParsers>;
 export const sharedEncryptedRows = encryptedRowParsers(v.pipe(v.string(), v.isoTimestamp()));
 
-export function checkBackupVaultRow(row: {
-  id: string;
-  name: string;
-  createdAt: string;
-  status: string;
-}): void {
-  try {
-    v.parse(VaultRowSchema, row);
-  } catch {
-    throw new Error(INVALID_BACKUP);
-  }
-}
-
 export function dbParams(...values: string[]): Array<{ type: "text"; value: string }> {
   return values.map((value) => ({ type: "text", value }));
 }
 
 export function dbParam(value: string): { type: "text"; value: string } {
   return { type: "text", value };
-}
-
-function checkEnvelope({ ciphertext, nonce }: { ciphertext: string; nonce: string }) {
-  try {
-    if (fromBase64(ciphertext).byteLength < 16 || fromBase64(nonce).byteLength !== 12) {
-      throw new Error(INVALID_BACKUP);
-    }
-  } catch {
-    throw new Error(INVALID_BACKUP);
-  }
-}
-
-/**
- * Check one exported encrypted row for shape only, with no decryption.
- * A tampered backup is refused before the restore writes anything.
- */
-export function checkBackupRow(row: {
-  vaultId: string;
-  ciphertext: string;
-  nonce: string;
-  createdAt?: string;
-  updatedAt?: string;
-}): void {
-  if (typeof row.vaultId !== "string" || !row.vaultId) throw new Error(INVALID_BACKUP);
-  checkEnvelope(row);
-  for (const timestamp of [row.createdAt, row.updatedAt]) {
-    if (timestamp !== undefined && new Date(timestamp).toISOString() !== timestamp) {
-      throw new Error(INVALID_BACKUP);
-    }
-  }
-}
-
-export function checkBackupProtectedVaultKey(row: { vaultId: string; ciphertext: string }): void {
-  if (typeof row.vaultId !== "string" || !row.vaultId) throw new Error(INVALID_BACKUP);
-  try {
-    if (fromBase64(row.ciphertext).byteLength !== 256) throw new Error(INVALID_BACKUP);
-  } catch {
-    throw new Error(INVALID_BACKUP);
-  }
 }
 
 export function parseProtectedVaultKey(row: Record<string, SqlValue>) {
@@ -236,7 +182,9 @@ async function validateVaultRows(database: Database): Promise<void> {
     }
     const checkRow = (row: { vaultId: string; ciphertext: string; nonce: string }) => {
       if (!ids.has(row.vaultId)) throw new Error("Encrypted row has no Password Manager vault.");
-      checkEnvelope(row);
+      if (fromBase64(row.ciphertext).byteLength < 16 || fromBase64(row.nonce).byteLength !== 12) {
+        throw new Error("Invalid Password Manager encrypted row.");
+      }
     };
     for (const table of ["secrets", "folders"]) {
       await client.execute(

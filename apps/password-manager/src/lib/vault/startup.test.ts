@@ -77,7 +77,7 @@ it("refuses the retired account-key vault format without modifying it", async ()
 
   const before = await snapshot();
   await expect(listVaults()).rejects.toThrow(
-    "Unsupported Password Manager vault format. Keep your data and backups."
+    "Unsupported Password Manager vault format. Keep your vault data."
   );
   expect(await snapshot()).toEqual(before);
 });

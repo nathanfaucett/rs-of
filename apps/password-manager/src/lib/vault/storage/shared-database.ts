@@ -3,7 +3,7 @@ import { recordPristineVault } from "$lib/devices/vault-binding";
 import { PRIMARY_VAULT_DATABASE_NAME, VAULT_SCHEMA } from "./vault-format";
 
 const RESET_MESSAGE =
-  "Unsupported Password Manager vault format. Keep your data and backups. To start over, reset Password Manager site data or use a new browser profile. There is no migration.";
+  "Unsupported Password Manager vault format. Keep your vault data. To start over, reset Password Manager site data or use a new browser profile. There is no migration.";
 
 async function recordProvenance(database: Database, name: string) {
   if ((await database.initialRestoreIsEligible()) && !(await database.initialRestoreTag())) {

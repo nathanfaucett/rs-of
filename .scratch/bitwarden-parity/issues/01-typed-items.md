@@ -20,4 +20,4 @@ Vault item model and editor; exact Bitwarden fixtures in issue 02.
 
 ## Current evidence and limits
 
-Implemented native creation, editing, display, filtering, encrypted backup, and personal plaintext JSON for cards, identities, and SSH keys. The Chromium transfer test covers atomic rejection of unsupported fields and a JSON export after lock and unlock. CSV rejects active typed items. Released-client qualification remains in issue 02.
+Implemented native creation, editing, display, filtering, and personal plaintext and password-protected JSON for cards, identities, and SSH keys. The Chromium transfer test covers atomic rejection of unsupported fields and a JSON export after lock and unlock. CSV rejects active typed items. Released-client qualification remains in issue 02.

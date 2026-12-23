@@ -183,7 +183,7 @@ it.each([
 it("rejects encrypted, malformed, and orphaned imports", () => {
   expect(() => parseBitwardenJson("{")).toThrow("not valid JSON");
   expect(() => parseBitwardenJson('{"encrypted":true,"data":"opaque"}')).toThrow(
-    "Encrypted Bitwarden files"
+    "password-protected JSON"
   );
   expect(() => parseBitwardenJson(file([{ ...login, folderId: "missing" }]))).toThrow(
     "missing folder"
@@ -195,7 +195,7 @@ it("rejects encrypted, malformed, and orphaned imports", () => {
   ).toThrow("duplicate folder IDs");
 });
 
-it("omits Trash before checking JSON password history", () => {
+it("omits Trash from JSON", () => {
   const snapshot = parseBitwardenJson(file());
   const [deleted] = snapshot.items;
   assert(deleted);
@@ -206,13 +206,15 @@ it("omits Trash before checking JSON password history", () => {
   expect(result.items).toEqual([expect.objectContaining({ type: 2 })]);
 });
 
-it("refuses export when Bitwarden would truncate password history", () => {
+it("keeps the full password history for recovery into of", () => {
   const passwordHistory = Array.from({ length: 6 }, () => ({
     password: "synthetic-history",
     lastUsedDate: date,
   }));
   const snapshot = parseBitwardenJson(file([{ ...login, passwordHistory }]));
-  expect(() => encodeBitwardenJson(snapshot)).toThrow("at most five password history entries");
+  expect(parseBitwardenJson(encodeBitwardenJson(snapshot)).items[0]?.history).toEqual(
+    snapshot.items[0]?.history
+  );
 });
 
 it("accepts the official minimal custom login and secure note shapes", () => {

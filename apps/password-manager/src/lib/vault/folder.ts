@@ -41,7 +41,7 @@ export function validateItemSnapshot(input: ItemSnapshot): ItemSnapshot {
     return { items, folders };
   } catch {
     throw new Error(
-      "Malformed vault snapshot. No partial records or folders were loaded. Check the complete backup; do not clear browser data."
+      "Malformed vault snapshot. No partial records or folders were loaded. Do not clear browser data."
     );
   }
 }

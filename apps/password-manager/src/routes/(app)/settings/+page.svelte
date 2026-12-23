@@ -14,9 +14,6 @@ import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
 
-let error = $state("");
-let notice = $state("");
-let busy = $state(false);
 let signingOut = $state(false);
 let signingIn = $state(false);
 let nodeOrigin = $state(application.nodeOrigin);
@@ -73,55 +70,17 @@ async function signIn() {
 	signingIn = true;
 	try { await application.signin(); } finally { signingIn = false; }
 }
-let session = 0;
-
 let vaultData = $derived(vaultStateModule.vaultData);
-
-async function downloadBackup() {
-	if (!vaultData || busy) return;
-	busy = true;
-	error = "";
-	notice = "";
-	const vault = vaultData.vault;
-	const request = session;
-	try {
-		const backup = await vault.exportBackup();
-		if (vaultData.inactivity.check() || request !== session) return;
-		const url = URL.createObjectURL(new Blob([backup], { type: "application/json" }));
-		const link = document.createElement("a");
-		link.href = url;
-		link.download = `vault-${vault.id}-encrypted-backup.json`;
-		document.body.append(link);
-		try { link.click(); } finally {
-			link.remove();
-			setTimeout(() => URL.revokeObjectURL(url), 1000);
-		}
-		notice = "Download requested. Check that the file was saved.";
-	} catch (cause) {
-		if (request === session) error = cause instanceof Error ? cause.message : "Backup download failed.";
-	} finally {
-		if (request === session) busy = false;
-	}
-}
 </script>
 
 <svelte:head><title>Settings | Password Manager</title></svelte:head>
 
 <div class="min-w-0">
 	<div class="grid w-full min-w-0  gap-6">
-		<PageHeader title="Settings" description="Manage vault protection, backups, and direct device sync." />
+		<PageHeader title="Settings" description="Manage vault protection, item export, and direct device sync." />
 		{#if vaultData}
 			<Card title="Automatic lock">
 				<LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
-			</Card>
-
-			<Card title="Encrypted backup" description="Keep an encrypted copy outside this browser. Browser storage is not a backup.">
-				<div class="grid gap-3">
-					{#if error}<Alert tone="danger">{error}</Alert>{/if}
-					{#if notice}<Alert tone="success">{notice}</Alert>{/if}
-					<p class="text-sm text-muted-foreground">To verify recovery, open the vault selector in a clean browser profile and choose Restore encrypted backup. Use the vault master password from when you made the backup.</p>
-					<div><Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => void downloadBackup()}>{busy ? "Preparing backup…" : "Download encrypted backup"}</Button></div>
-				</div>
 			</Card>
 
 			<Card title={isExtension ? "Vault options" : "Export"} description="Transfer items with Bitwarden JSON or CSV.">

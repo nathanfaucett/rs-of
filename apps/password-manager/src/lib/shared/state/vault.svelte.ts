@@ -11,7 +11,6 @@ type VaultState =
   | { status: "error"; message: string }
   | { status: "select-vault"; vaults: VaultIdentity[] }
   | { status: "create-vault" }
-  | { status: "restore-vault" }
   | { status: "unlock-vault"; identity: VaultIdentity }
   | {
       status: "unlocked";
@@ -243,7 +242,5 @@ export const vaultStateModule = {
   watchSessionCommits,
   checkSession: (activity = false) => transport.checkSession?.(activity),
   refreshVaults: () => transport.refreshVaults(),
-  prepareRestore: (password: string, backup: string) => transport.prepareRestore(password, backup),
-  confirmRestore: () => transport.confirmRestore(),
   dispose,
 };

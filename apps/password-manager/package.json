@@ -57,6 +57,7 @@
   "dependencies": {
     "@aicacia/svelte-forms": "^0.1.1",
     "@lucide/svelte": "^1.24.0",
+    "@noble/hashes": "2.5.0",
     "@ofsdk/sdk": "workspace:*",
     "@ofsdk/sql": "workspace:*",
     "@ofsdk/svelte-headless": "workspace:*",

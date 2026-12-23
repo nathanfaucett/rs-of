@@ -1,0 +1,28 @@
+{
+  "encrypted": false,
+  "folders": [
+    { "id": "4a84e91f-8a0d-4f0d-8a42-90bf5c8cbf39", "name": "Synthetic transfer folder" }
+  ],
+  "items": [
+    {
+      "folderId": "4a84e91f-8a0d-4f0d-8a42-90bf5c8cbf39",
+      "type": 1,
+      "name": "Synthetic transfer login",
+      "notes": "Synthetic login, with a comma",
+      "favorite": true,
+      "login": {
+        "uris": [{ "uri": "https://transfer.example.invalid/login" }],
+        "username": "example@example.invalid",
+        "password": "synthetic-item-password"
+      }
+    },
+    {
+      "folderId": null,
+      "type": 2,
+      "name": "Synthetic transfer note",
+      "notes": "First line\nSecond line with \"quotes\"",
+      "favorite": false,
+      "secureNote": { "type": 0 }
+    }
+  ]
+}

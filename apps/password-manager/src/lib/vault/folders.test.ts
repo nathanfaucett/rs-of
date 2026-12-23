@@ -117,7 +117,7 @@ it.each(["rejected", "unconfirmed"])(
   20000
 );
 
-it("rejects the complete snapshot and backup when a later encrypted folder has the wrong identity", async () => {
+it("rejects the complete snapshot when a later encrypted folder has the wrong identity", async () => {
   const vault = await createVault(password, "Damaged folders");
   await vault.createFolder("One");
   await vault.createFolder("Two");

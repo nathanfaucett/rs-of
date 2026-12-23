@@ -101,7 +101,7 @@ it("keeps the newest vault-list result when commit refreshes overlap", async () 
   if (!active) throw new Error("Expected the new vault to be unlocked");
   const label = active.vault.name;
   const id = active.vault.id;
-  // The selector stays visible while this vault is unlocked, as it does for a restored vault.
+  // Keep the selector visible while the vault is unlocked to test list updates.
   vaultStateModule.state = { status: "select-vault", vaults: [] };
 
   const older = deferred<VaultIdentity[]>();

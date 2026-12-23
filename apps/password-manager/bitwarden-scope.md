@@ -15,7 +15,7 @@ Password Manager is a development reference app, not a production password manag
 
 ## Platform bounds
 
-- **Web:** Use desktop Chromium as the reference test platform for local vault use, signed-in Storage sync, and the sharing workflow above. Keep responsive layouts, but do not infer mobile browser or other desktop browser support from them.
+- **Web:** Chromium is the reference test platform for signed-in Storage sync and sharing. The offline file-transfer check also runs in desktop Firefox and WebKit. That check does not qualify sync, sharing, or mobile browsers.
 - **Extension:** Keep the existing unpacked Chromium Manifest V3 target and its separate [extension checks](README.md#chrome-extension). It has its own local vault and signed-in Storage sync. Shared-vault grants are managed on the web. Do not extend this scope to store distribution, other browsers, or extension sharing.
 - **Native desktop:** Do not add a native Password Manager app. The [Linux native replication scenario](README.md#signed-in-storage-synchronization) uses the web client with Unified Nodes. It is not qualification of a desktop Password Manager build.
 - **Mobile:** Do not add iOS or Android apps, OS autofill, or a mobile support claim. Qualify each platform separately before naming it as supported.

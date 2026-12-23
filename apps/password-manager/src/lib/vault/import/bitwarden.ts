@@ -99,7 +99,7 @@ export function parseBitwardenJson(json: string): ItemSnapshot {
   }
   if (data && typeof data === "object" && "encrypted" in data && data.encrypted === true) {
     throw new BitwardenFormatError(
-      "Encrypted Bitwarden files are not supported. Choose an unencrypted JSON export."
+      "This is an encrypted Bitwarden file. Select Bitwarden (password-protected JSON) to import it."
     );
   }
   return parseBitwardenData(data);
@@ -211,12 +211,7 @@ function encodeItemDetails(item: Secret) {
 export function encodeBitwardenJson(snapshot: ItemSnapshot): string {
   const { folders } = snapshot;
   const items = snapshot.items.filter((item) => item.deletedAt === undefined);
-  // Bitwarden's JSON importer keeps only the first five password history entries.
-  if (items.some((item) => item.history.length > 5)) {
-    throw new BitwardenFormatError(
-      "Bitwarden import keeps at most five password history entries per item. Use an encrypted backup to keep the full history."
-    );
-  }
+
   return JSON.stringify(
     {
       encrypted: false,
@@ -394,7 +389,7 @@ export function encodeBitwardenCsv({ folders, items }: ItemSnapshot): string {
   const folderNames = new Map(folders.map(({ id, name }) => [id, name]));
   const usedFolders = new Set<string>();
   const fail = (reason: string): never => {
-    throw new BitwardenFormatError(`${reason} Use Bitwarden JSON or an encrypted backup instead.`);
+    throw new BitwardenFormatError(`${reason} Use Bitwarden JSON instead.`);
   };
   for (const item of items) {
     if (item.deletedAt !== undefined) continue;

@@ -1,6 +1,6 @@
 export function offlineError(cause: unknown): string {
   if (cause instanceof DOMException && cause.name === "QuotaExceededError") {
-    return "Storage is full. Free space outside this app, then retry. Do not delete vault storage. Keep an external backup.";
+    return "Storage is full. Free space outside this app, then retry. Do not delete vault storage.";
   }
   if (
     cause instanceof DOMException &&

@@ -20,13 +20,6 @@ export interface VaultTransport {
   createVault(password: string, name: string): Promise<VaultSessionStatus>;
   unlockVault(password: string, identity: VaultIdentity): Promise<VaultSessionStatus>;
   lockVault(): Promise<VaultSessionStatus>;
-  /** Validates an encrypted backup and its password without writing anything. */
-  prepareRestore(
-    password: string,
-    backup: string
-  ): Promise<{ id: string; label: string; recordCount: number }>;
-  /** Applies the validated backup and returns the restored vault identity. */
-  confirmRestore(): Promise<VaultIdentity>;
   /** Confirmed lock settings, or null when this page no longer owns the session. */
   saveLockSettings(settings: LockSettings): Promise<LockSettings | null>;
   /** The handle of the unlocked vault, or null while the vault is locked. */
@@ -71,11 +64,6 @@ export function localVaultTransport(): VaultTransport {
       status = await session.lockVault();
       return status;
     },
-    async prepareRestore(password, backup) {
-      const prepared = await session.prepareRestore(password, backup);
-      return { id: prepared.id, label: prepared.label, recordCount: prepared.recordCount };
-    },
-    confirmRestore: () => session.confirmRestore(),
     saveLockSettings: (settings) => session.saveLockSettings(settings),
     handle: () => session.handle(),
     onCommit: (listener) => session.subscribeToCommits(listener),
@@ -171,15 +159,6 @@ export function workerVaultTransport(): VaultTransport {
     async lockVault() {
       await sendRequest({ type: "vault:lock" });
       return resync();
-    },
-    prepareRestore: async (password, backup) => {
-      const prepared = await sendRequest({ type: "vault:prepareRestore", password, backup });
-      return { id: prepared.id, label: prepared.label, recordCount: prepared.recordCount };
-    },
-    async confirmRestore() {
-      const restored = await sendRequest({ type: "vault:restore" });
-      await resync();
-      return restored.restored;
     },
     async saveLockSettings(settings) {
       return (await handle?.saveLockSettings(settings)) ?? null;

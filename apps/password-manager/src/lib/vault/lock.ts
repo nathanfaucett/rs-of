@@ -55,7 +55,7 @@ export async function decryptLockSettings(
     );
   } catch {
     throw new Error(
-      "Cannot read lock settings. Keep the vault and backup; reopen with a supported app. No settings were reset."
+      "Cannot read lock settings. Keep the vault data; reopen with a supported app. No settings were reset."
     );
   }
 }

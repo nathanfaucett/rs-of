@@ -68,11 +68,6 @@ const validRequests: Array<{ name: string; message: unknown }> = [
     message: { type: "vault:unlock", password: "master password", vaultId },
   },
   { name: "vault lock", message: { type: "vault:lock" } },
-  {
-    name: "vault prepare restore",
-    message: { type: "vault:prepareRestore", password: "backup password", backup: "{}" },
-  },
-  { name: "vault restore", message: { type: "vault:restore" } },
   { name: "vault snapshot", message: { type: "vault:snapshot", binding } },
   {
     name: "vault mutate",
@@ -110,7 +105,6 @@ const validRequests: Array<{ name: string; message: unknown }> = [
     name: "vault master password confirmation",
     message: { type: "vault:confirmMasterPassword", binding, password: "master password" },
   },
-  { name: "vault export backup", message: { type: "vault:exportBackup", binding } },
   { name: "vault load lock settings", message: { type: "vault:loadLockSettings", binding } },
   {
     name: "vault save lock settings",
@@ -306,38 +300,6 @@ describe("response messages", () => {
         lockSettings: null,
       },
     },
-    {
-      name: "validated backup",
-      message: {
-        type: "vault:prepareRestore",
-        id: vaultId,
-        label: "Restored vault",
-        recordCount: 3,
-      },
-    },
-    {
-      name: "restored vault",
-      message: {
-        type: "vault:restore",
-        generation: secretId,
-        vaults: [
-          {
-            id: vaultId,
-            label: "Restored vault",
-            status: "ready",
-            databaseName: "password-manager",
-          },
-        ],
-        unlocked: null,
-        lockSettings: null,
-        restored: {
-          id: vaultId,
-          label: "Restored vault",
-          status: "ready",
-          databaseName: "password-manager",
-        },
-      },
-    },
     { name: "failure", message: { ok: false, error: "The vault is locked." } },
   ];
 
@@ -371,7 +333,7 @@ describe("response messages", () => {
   });
 
   it("refuses an oversized answer", () => {
-    const message = { type: "vault:exportBackup", backup: "x".repeat(MAX_MESSAGE_BYTES + 1) };
+    const message = { type: "vault:decryptSecret", plaintext: "x".repeat(MAX_MESSAGE_BYTES + 1) };
     expect(() => decodeResponse(message)).toThrow(MessageRefusedError);
   });
 });

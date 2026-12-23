@@ -60,9 +60,6 @@ export interface VaultHandleLike {
   /** Verify the password for this unlocked handle. Reject on failure. Does not unlock or write. */
   confirmMasterPassword(password: string): Promise<void>;
 
-  /** Export encrypted backup */
-  exportBackup(): Promise<string>;
-
   /** Load lock settings */
   loadLockSettings(): Promise<LockSettings>;
 

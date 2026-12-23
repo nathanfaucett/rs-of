@@ -422,7 +422,7 @@ async function syncDirectVault(
       !workerAuthenticated &&
       received?.subject === LOCAL_IDENTITY_SUBJECT
     ) {
-      await writeUserIdentity(received, false);
+      await writeUserIdentity(received);
     }
     database = await openVaultDatabase(databaseName);
     transport.closed.throwIfAborted();

@@ -1,0 +1,24 @@
+[
+  {
+    "encrypted": true,
+    "passwordProtected": true,
+    "salt": "AAECAwQFBgcICQoLDA0ODw==",
+    "kdfType": 0,
+    "kdfIterations": 600000,
+    "kdfMemory": null,
+    "kdfParallelism": null,
+    "encKeyValidation_DO_NOT_EDIT": "2.AQEBAQEBAQEBAQEBAQEBAQ==|cQyCmnRTqncGKv4MLKZl/c85ymeoNK/vu15wRU3TAClOomblK97iYEclpf65hnU1|EqP4/7PgORREEG+PqJcibVfK555adOtdk5ZvkQT/Zq0=",
+    "data": "2.AgICAgICAgICAgICAgICAg==|6Avkl1QQiTeykwIJX3jcg+JIK8KU1Mx9rJl8Wb/67nQF0aTmzYckL0WnHWSsItPcshinbZxzTtUwLtM7pbLtbFFoVM7uQqU7ildMbQYd4xjrwsJ3H/gHo6m/VcAgooapPnFivWfYc8qQZyXVfa7GH3zqbBjEIvbnZ0Ne4dSLPwGgolorK66g2tnkobosRA8j|CemgVzC4hs31s9az3FfeTJ4j8UDL3eEDvY1OcIbnNzg="
+  },
+  {
+    "encrypted": true,
+    "passwordProtected": true,
+    "salt": "AAECAwQFBgcICQoLDA0ODw==",
+    "kdfType": 1,
+    "kdfIterations": 2,
+    "kdfMemory": 16,
+    "kdfParallelism": 4,
+    "encKeyValidation_DO_NOT_EDIT": "2.AQEBAQEBAQEBAQEBAQEBAQ==|KVd+gF37ONa2aA9nA98rq1WN3TAR/t7DQKW8xKuL5D3x8CHj97Zqswd4PIx0hjv2|HH/lo3CnjLkmyV9BGBaT/iw3oEKaPycJdkcI28A5vPM=",
+    "data": "2.AgICAgICAgICAgICAgICAg==|ufUN8fqy157Z8/nblBeUZf/4WNuWD0soUlX4LBtnJx1Si4YknVDy//LRvyQalsXnwKzGtgFRj6xnNzq34UDp808yj24R/5t0IvzNV/kfT5+/zo7zVm9UO3eW3RyhkqE8L6tTfAC7D3j0DZVGDHcknyEJjqWTZYAt2LAcDU3CUSlOG7IO/7/5tUNQDqRLNVKW|kqQaMCqjdVdm0TURDklHEF9EEpGLIxHNV4R7rchcQck="
+  }
+]

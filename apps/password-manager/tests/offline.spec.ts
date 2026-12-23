@@ -71,6 +71,7 @@ test("a logged-out user can unlock a local vault after an offline reload", async
 });
 
 test("transfers Bitwarden JSON through the unlocked local vault", async ({ page, context }) => {
+  test.setTimeout(60_000);
   const password = "synthetic-transfer-master";
   await page.goto("/");
   await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
@@ -181,4 +182,60 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   );
   expect(downloads).toEqual(["bitwarden-export.json"]);
   await expect(exportPassword).toBeEmpty();
+
+  const filePassword = "synthetic-export-password";
+  await page.getByLabel("File format").selectOption("encrypted");
+  await page.getByLabel("Export password", { exact: true }).fill(filePassword);
+  await page.getByLabel("Confirm export password").fill(filePassword);
+  await exportPassword.fill(password);
+  const [encrypted] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download encrypted export" }).click(),
+  ]);
+  const encryptedChunks = [];
+  for await (const chunk of await encrypted.createReadStream()) encryptedChunks.push(chunk);
+  const encryptedFile = Buffer.concat(encryptedChunks);
+  expect(encryptedFile.toString()).not.toContain("synthetic-password");
+  expect(JSON.parse(encryptedFile.toString())).toMatchObject({
+    encrypted: true,
+    passwordProtected: true,
+  });
+  await expect(page.getByLabel("Export password", { exact: true })).toBeEmpty();
+
+  const clean = await page.context().browser()?.newContext();
+  if (!clean) throw new Error("A clean browser context is required");
+  try {
+    const destination = await clean.newPage();
+    await destination.goto(new URL("/", page.url()).href);
+    await expect(destination.getByText("Offline ready", { exact: true })).toBeVisible();
+    await clean.setOffline(true);
+    await destination.getByRole("button", { name: "Create new vault" }).click();
+    await destination.getByLabel("Vault name").fill("Clean recovery vault");
+    await destination.getByLabel("Master password", { exact: true }).fill(password);
+    await destination.getByLabel("Confirm password").fill(password);
+    await destination.getByRole("button", { name: "Create vault", exact: true }).click();
+    await destination.getByRole("link", { name: "Import", exact: true }).click();
+    await destination.getByLabel("File format").selectOption("encrypted");
+    await destination.getByLabel("Bitwarden file").setInputFiles({
+      name: "bitwarden-encrypted.json",
+      mimeType: "application/json",
+      buffer: encryptedFile,
+    });
+    const importPassword = destination.getByLabel("Export password", { exact: true });
+    const restore = destination.getByRole("button", { name: "Import items", exact: true });
+    await importPassword.fill("wrong-export-password");
+    await restore.click();
+    await expect(
+      destination.getByText("Wrong export password or damaged Bitwarden file.")
+    ).toBeVisible();
+    await importPassword.fill(filePassword);
+    await restore.click();
+    await expect(destination.getByText("Import complete: 5 items, 1 folder.")).toBeVisible();
+    await destination.getByRole("link", { name: "Back to vault", exact: true }).click();
+    for (const { name } of [item, ...typed]) {
+      await expect(destination.getByText(name, { exact: true }).first()).toBeVisible();
+    }
+  } finally {
+    await clean.close();
+  }
 });

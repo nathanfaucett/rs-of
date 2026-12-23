@@ -610,27 +610,6 @@ async function operate(
       const status = await session.unlockVault(request.password, identity, generation);
       return respond(request.type, status);
     }
-    case "vault:prepareRestore": {
-      const prepared = await session.prepareRestore(request.password, request.backup);
-      return respond(request.type, {
-        id: prepared.id,
-        label: prepared.label,
-        recordCount: prepared.recordCount,
-      });
-    }
-    case "vault:restore": {
-      const restored = await session.confirmRestore();
-      return respond(request.type, {
-        ...(await session.status()),
-        restored: {
-          id: restored.id,
-          label: restored.label,
-          status: "ready",
-          databaseName: restored.databaseName,
-          ...(restored.subject ? { subject: restored.subject } : {}),
-        },
-      });
-    }
     case "vault:snapshot":
       return respond(request.type, await requireBoundHandle(request.binding).readItems());
     case "vault:mutate": {
@@ -673,10 +652,6 @@ async function operate(
     case "vault:wrapVaultKey":
       return respond(request.type, {
         wrappedKey: await requireBoundHandle(request.binding).wrapVaultKey(request.memberPublicKey),
-      });
-    case "vault:exportBackup":
-      return respond(request.type, {
-        backup: await requireBoundHandle(request.binding).exportBackup(),
       });
     case "vault:loadLockSettings":
       return respond(request.type, {

@@ -167,44 +167,52 @@ test("an unpacked extension update preserves vault items and the lock setting", 
   }
 });
 
-test("a clean extension profile restores an encrypted backup through the worker", async ({
+test("transfers password-protected Bitwarden JSON between extension profiles", async ({
   browserName: _browserName,
 }, testInfo) => {
-  test.setTimeout(120_000);
-  const backup = testInfo.outputPath("vault.json");
+  test.setTimeout(60_000);
+  const filePassword = "synthetic-extension-export-password";
   const source = await launchExtension(testInfo.outputPath("source"));
+  const exportPath = testInfo.outputPath("bitwarden.json");
   try {
-    await createVaultInPopup(source.popup, "Backup vault");
-    await source.popup.getByRole("link", { name: "New login" }).click();
-    await source.popup.getByLabel("Name", { exact: true }).fill("Restored login");
-    await source.popup.getByLabel("Username", { exact: true }).fill("restored-user");
-    await source.popup.getByRole("button", { name: "Create item" }).click();
-    await expect(source.popup.getByText("Restored login", { exact: true }).first()).toBeVisible();
-    await source.popup.getByRole("link", { name: "Settings", exact: true }).click();
-    const download = source.popup.waitForEvent("download");
-    await source.popup.getByRole("button", { name: "Download encrypted backup" }).click();
-    await (await download).saveAs(backup);
+    const { popup } = source;
+    await createVaultInPopup(popup, "Transfer source");
+    await popup.getByRole("link", { name: "New login" }).click();
+    await popup.getByLabel("Name", { exact: true }).fill("Synthetic login");
+    await popup.getByLabel("Username", { exact: true }).fill("synthetic-user");
+    await popup.getByRole("button", { name: "Create item" }).click();
+    await expect(popup.getByText("Synthetic login", { exact: true }).first()).toBeVisible();
+    await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup.getByRole("link", { name: "Export vault" }).click();
+    await popup.getByLabel("File format").selectOption("encrypted");
+    await popup.getByLabel("Vault master password").fill(masterPassword);
+    await popup.getByLabel("Export password", { exact: true }).fill(filePassword);
+    await popup.getByLabel("Confirm export password").fill(filePassword);
+    const [file] = await Promise.all([
+      popup.waitForEvent("download"),
+      popup.getByRole("button", { name: "Download encrypted export" }).click(),
+    ]);
+    await file.saveAs(exportPath);
   } finally {
     await source.context.close();
   }
 
-  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("restored"));
+  const destination = await launchExtension(testInfo.outputPath("destination"));
   try {
-    await backgroundWorker(context, extensionId);
-    await expect(popup.getByRole("button", { name: "Backup vault", exact: true })).toHaveCount(0);
-    await popup.getByRole("button", { name: "Restore encrypted backup" }).click();
-    await popup.getByLabel("Encrypted backup file").setInputFiles(backup);
-    await popup.getByLabel("Backup master password").fill(masterPassword);
-    await popup.getByRole("button", { name: "Validate backup" }).click();
-    await popup.getByRole("button", { name: "Restore vault", exact: true }).click();
-    await expect(popup.getByRole("button", { name: "Backup vault", exact: true })).toBeVisible();
-    await popup.close();
-    const reopened = await openExtensionPage(context, extensionId);
-    await unlockVaultInPopup(reopened.page, "Backup vault");
-    await reopened.page.getByText("Restored login", { exact: true }).first().click();
-    await expect(reopened.page.getByText("restored-user", { exact: true }).last()).toBeVisible();
+    const { popup } = destination;
+    await createVaultInPopup(popup, "Transfer destination");
+    await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup.getByRole("link", { name: "Import items" }).click();
+    await popup.getByLabel("File format").selectOption("encrypted");
+    await popup.getByLabel("Bitwarden file").setInputFiles(exportPath);
+    await popup.getByLabel("Export password", { exact: true }).fill(filePassword);
+    await popup.getByRole("button", { name: "Import items" }).click();
+    await expect(popup.getByText("Import complete: 1 item, 0 folders.")).toBeVisible();
+    await popup.getByRole("link", { name: "Back to vault" }).click();
+    await popup.getByText("Synthetic login", { exact: true }).first().click();
+    await expect(popup.getByText("synthetic-user", { exact: true }).last()).toBeVisible();
   } finally {
-    await context.close();
+    await destination.context.close();
   }
 });
 
@@ -920,20 +928,6 @@ test("a trusted same-document submit saves only on confirmation and keeps update
     await expect(latest.page.getByText(changed, { exact: true })).toBeVisible();
     await latest.page.getByRole("button", { name: "Show History password 1" }).click();
     await expect(latest.page.getByText(original, { exact: true })).toBeVisible();
-
-    await latest.page.getByRole("link", { name: "Settings", exact: true }).click();
-    const download = latest.page.waitForEvent("download");
-    await latest.page.getByRole("button", { name: "Download encrypted backup" }).click();
-    const path = await (await download).path();
-    const backup = await readFile(path, "utf8");
-    for (const value of [username, original, changed, "unrelated-form-password"])
-      expect(backup).not.toContain(value);
-    const rows = JSON.parse(backup).secrets as { ciphertext: string; nonce: string }[];
-    expect(rows).toHaveLength(2);
-    for (const row of rows) {
-      expect(Buffer.from(row.ciphertext, "base64").length).toBeGreaterThan(16);
-      expect(Buffer.from(row.nonce, "base64").length).toBe(12);
-    }
 
     await page.goto(`${fixtures.origin}/login`);
     await page.getByLabel("Username", { exact: true }).fill("navigation-fixture-user");

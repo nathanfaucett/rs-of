@@ -136,7 +136,6 @@ export function workerVaultHandle(
     confirmMasterPassword: async (password) => {
       await request({ type: "vault:confirmMasterPassword", password });
     },
-    exportBackup: async () => (await request({ type: "vault:exportBackup" })).backup,
     loadLockSettings: async () => (await request({ type: "vault:loadLockSettings" })).settings,
     saveLockSettings: async (settings) =>
       (await request({ type: "vault:saveLockSettings", settings })).settings,

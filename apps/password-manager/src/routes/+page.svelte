@@ -8,7 +8,6 @@ import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SharedVaultInvites from "$lib/vault/components/SharedVaultInvites.svelte";
-import RestoreBackup from "$lib/vault/RestoreBackup.svelte";
 import { generatePassword } from "$lib/vault/secrets/generate-password";
 import type { VaultIdentity } from "$lib/vault/vault";
 
@@ -19,7 +18,6 @@ let showPassword = $state(false);
 let vaultName = $state("");
 let error = $state("");
 let busy = $state(false);
-let notice = $state("");
 
 onMount(() => {
     if (vaultStateModule.state.status === "unlocked") {
@@ -87,7 +85,6 @@ async function unlockVault() {
 
 function selectVault(identity: VaultIdentity) {
     showPassword = false;
-    notice = "";
     error = "";
     password = "";
     showPassword = false;
@@ -109,14 +106,8 @@ function showCreateVault() {
     vaultStateModule.state = { status: "create-vault" };
 }
 
-async function restored(identity: VaultIdentity) {
-    await vaultStateModule.showVaultSelector();
-    void application.refreshVaultSync();
-    notice = `Restore verified. ID: ${identity.id}. Unlock the vault and check the data before discarding the backup.`;
-}
 const title = $derived(vaultStateModule.state.status === "create-vault" ? "Create vault | Password Manager"
     : vaultStateModule.state.status === "unlock-vault" ? "Unlock vault | Password Manager"
-    : vaultStateModule.state.status === "restore-vault" ? "Restore vault | Password Manager"
     : "Password Manager");
 </script>
 
@@ -131,7 +122,6 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
         <Page width="narrow">
             <span class="grid size-12 place-items-center rounded-xl bg-primary text-primary-foreground"><Vault class="size-6" aria-hidden="true" /></span>
             <PageHeader title="Password Manager" description="Keep your passwords and private notes in an encrypted vault. No account is required." />
-            {#if notice}<p role="status">{notice}</p>{/if}
             {#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>
             {:else if error}<Alert tone="danger">{error}</Alert>{/if}
             <Card title="Your vaults" description={vaultStateModule.state.vaults.length ? "Select a vault to unlock its contents." : "No vaults in this browser yet. Create one to get started."}>
@@ -148,23 +138,18 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                 </div>
             </Card>
             {#if application.isAuthenticated}<SharedVaultInvites />{/if}
-            <Card title="Restore & sync" description="Restore from an encrypted file, or set up sync in Settings. A Sync Server or a device Room brings your vault to this browser.">
+            <Card title="Sync" description="A Sync Server or a device Room brings your vault to this browser.">
                 <div class="grid gap-3">
                     {#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
-                    <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => { notice = ""; vaultStateModule.state = { status: "restore-vault" }; }}>Restore encrypted backup</Button>
                     <a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/settings")}>Sync and device settings</a>
                 </div>
             </Card>
-        </Page>
-    {:else if vaultStateModule.state.status === "restore-vault"}
-        <Page width="narrow">
-            <RestoreBackup onrestored={restored} oncancel={() => void vaultStateModule.showVaultSelector()} />
         </Page>
     {:else if vaultStateModule.state.status === "create-vault"}
         <Page width="narrow">
             <PageHeader
                 title="Create your vault"
-                description="Your passwords are stored locally, encrypted with your master password. Keep your master password safe. It cannot be reset, and an encrypted backup still needs it."
+                description="Your passwords are stored locally, encrypted with your master password. Keep your master password safe. It cannot be reset."
             />
             <Card>
                 <form class="flex flex-col gap-4" onsubmit={(event) => { event.preventDefault(); void createVault(); }}>
