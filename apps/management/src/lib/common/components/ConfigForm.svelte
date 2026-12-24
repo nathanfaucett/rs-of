@@ -1,6 +1,6 @@
 <script lang="ts">
     import { Alert, Button, FormField, Input } from "@ofsdk/ui";
-    import { invalidateAll } from "$app/navigation";
+
     import {
         getDeviceApiUrl,
         setDeviceApiUrl,
@@ -31,7 +31,7 @@
     import { m } from "$lib/paraglide/messages";
 
     interface Props {
-        onSaved?: () => void;
+        onSaved?: () => void | Promise<void>;
     }
 
     let { onSaved = () => {} }: Props = $props();
@@ -155,8 +155,7 @@
             setManagementApiUrl(resolved.management);
             addresses = { ...resolved };
             setUnifiedNode(discovery ?? null);
-            onSaved();
-            await invalidateAll();
+            await onSaved();
         } finally {
             saving = false;
         }

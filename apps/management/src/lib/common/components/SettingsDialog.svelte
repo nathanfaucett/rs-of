@@ -1,9 +1,15 @@
 <script lang="ts">
     import { Dialog } from "@ofsdk/ui";
     import { isTauri } from "@tauri-apps/api/core";
+    import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import ConfigForm from "$lib/common/components/ConfigForm.svelte";
     import { settingsDialog } from "$lib/common/state/settingsDialog.svelte";
+
+    async function onSaved(): Promise<void> {
+        settingsDialog.hide();
+        await goto(resolve("/"), { invalidateAll: true });
+    }
 </script>
 
 <Dialog
@@ -13,7 +19,7 @@
     class="max-h-[90dvh] max-w-2xl"
 >
     <div class="grid gap-4">
-        <ConfigForm onSaved={() => settingsDialog.hide()} />
+        <ConfigForm {onSaved} />
         {#if isTauri()}
             <div class="border-t border-border pt-4">
                 <h3 class="text-sm font-semibold">Local Node</h3>
