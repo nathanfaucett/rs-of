@@ -51,18 +51,27 @@ try {
   ].entries()) {
     // Terminate TLS without changing HTTP, including WebSocket upgrades and event streams.
     const server = createServer(tls, (socket) => {
-      const upstream = connect(basePort + offset, host);
-      socket.on("error", () => upstream.destroy());
-      upstream.on("error", (error) => {
-        // Joined Nodes treat a gateway failure as an offline authority, not a policy denial.
-        if (error.code === "ECONNREFUSED" && !socket.destroyed) {
-          socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-        } else {
-          socket.destroy();
-        }
+      socket.on("error", () => socket.destroy());
+      // Wait for request bytes before sending a gateway response. Some clients
+      // treat an early response as a closed connection, not an HTTP 502.
+      socket.once("data", (first) => {
+        socket.pause();
+        const upstream = connect(basePort + offset, host);
+        socket.on("close", () => upstream.destroy());
+        upstream.once("connect", () => {
+          upstream.write(first);
+          socket.pipe(upstream).pipe(socket);
+        });
+        upstream.on("error", (error) => {
+          if (error.code === "ECONNREFUSED" && !socket.destroyed) {
+            socket.end(
+              "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            );
+          } else {
+            socket.destroy();
+          }
+        });
       });
-      socket.on("close", () => upstream.destroy());
-      socket.pipe(upstream).pipe(socket);
     });
     server.on("connection", (socket) => {
       sockets.add(socket);
