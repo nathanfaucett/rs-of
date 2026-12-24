@@ -28,7 +28,9 @@ const config = {
           assets: "build-extension",
           fallback: "index.html",
         })
-      : staticAdapter({ fallback: "index.html" }),
+      : staticAdapter({
+          fallback: process.env.OF_PAGES_BUILD === "true" ? "404.html" : "index.html",
+        }),
     paths: {
       base: VITE_BASE_PATH,
       relative: false,

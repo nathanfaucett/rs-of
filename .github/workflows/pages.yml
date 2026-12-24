@@ -28,7 +28,7 @@ jobs:
       pages: write
     defaults:
       run:
-        shell: docker exec -i -e VITE_BASE_PATH of-ci bash --noprofile --norc -eo pipefail {0}
+        shell: docker exec -i -e VITE_BASE_PATH -e OF_PAGES_BUILD of-ci bash --noprofile --norc -eo pipefail {0}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -85,16 +85,19 @@ jobs:
 
       - name: Build management UI
         env:
+          OF_PAGES_BUILD: "true"
           VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/management
         run: pnpm --filter @ofsdk/management build
 
       - name: Build password manager
         env:
+          OF_PAGES_BUILD: "true"
           VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/password-manager
         run: pnpm --filter @ofsdk/password-manager build
 
       - name: Build logger
         env:
+          OF_PAGES_BUILD: "true"
           VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/logger
         run: pnpm --filter @ofsdk/logger build
 
@@ -102,6 +105,8 @@ jobs:
         run: pnpm --filter @ofsdk/password-manager build:chrome-extension
 
       - name: Assemble Pages site
+        env:
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}
         run: node scripts/generate-pages-index.mjs .pages
 
       # .pages/.nojekyll (written by the assembler) disables Jekyll so `_app/` asset directories are served.

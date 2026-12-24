@@ -10,7 +10,9 @@ const config = {
     env: { dir: process.env.OF_APP_ENV_DIR ?? "." },
     appDir: "app",
     serviceWorker: { register: false },
-    adapter: staticAdapter({ fallback: "index.html" }),
+    adapter: staticAdapter({
+      fallback: process.env.OF_PAGES_BUILD === "true" ? "404.html" : "index.html",
+    }),
     paths: {
       base: VITE_BASE_PATH,
       relative: false,

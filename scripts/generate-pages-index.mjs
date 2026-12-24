@@ -65,47 +65,69 @@ function fail(value) {
  * }}
  */
 function parseManifest(appDir, value) {
-  if (typeof value !== "object" || value === null) fail(`${appDir}/pages.json must be an object`);
-  const { title, summary, web, downloads = [] } = /** @type {Record<string, unknown>} */ (value);
+  if (typeof value !== "object" || value === null)
+    fail(`${appDir}/pages.json must be an object`);
+  const {
+    title,
+    summary,
+    web,
+    downloads = [],
+  } = /** @type {Record<string, unknown>} */ (value);
   if (typeof title !== "string" || title.trim() === "")
     fail(`${appDir}: "title" must be a non-empty string`);
   if (typeof summary !== "string" || summary.trim() === "")
     fail(`${appDir}: "summary" must be a non-empty string`);
 
   for (const field of ["title", "summary"]) {
-    if (/<[^>]*>/.test(/** @type {{ [k: string]: string }} */ ({ title, summary })[field]))
+    if (
+      /<[^>]*>/.test(
+        /** @type {{ [k: string]: string }} */ ({ title, summary })[field],
+      )
+    )
       fail(`${appDir}: "${field}" must not contain HTML`);
   }
 
   /** @type {{ build: string, path: string } | null} */
   let parsedWeb = null;
   if (web !== undefined) {
-    if (typeof web !== "object" || web === null) fail(`${appDir}: "web" must be an object`);
-    const { build, path: webPath } = /** @type {Record<string, unknown>} */ (web);
+    if (typeof web !== "object" || web === null)
+      fail(`${appDir}: "web" must be an object`);
+    const { build, path: webPath } = /** @type {Record<string, unknown>} */ (
+      web
+    );
     if (typeof build !== "string" || build.trim() === "")
       fail(`${appDir}: "web.build" must be a non-empty string`);
     const target = webPath === undefined ? appDir : webPath;
-    if (typeof target !== "string" || !/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(target))
-      fail(`${appDir}: "web.path" must be a simple relative path segment, got ${String(target)}`);
+    if (
+      typeof target !== "string" ||
+      !/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(target)
+    )
+      fail(
+        `${appDir}: "web.path" must be a simple relative path segment, got ${String(target)}`,
+      );
     parsedWeb = { build, path: target };
   }
 
-  if (!Array.isArray(downloads)) fail(`${appDir}: "downloads" must be an array`);
+  if (!Array.isArray(downloads))
+    fail(`${appDir}: "downloads" must be an array`);
   const parsedDownloads = downloads.map((entry, index) => {
     if (typeof entry !== "object" || entry === null)
       fail(`${appDir}: download #${index + 1} must be an object`);
-    const { label, source, file, href } = /** @type {Record<string, unknown>} */ (entry);
+    const { label, source, file, href } =
+      /** @type {Record<string, unknown>} */ (entry);
     if (typeof label !== "string" || label.trim() === "")
       fail(`${appDir}: download "${label}" needs a "label"`);
     const hasSource = source !== undefined || file !== undefined;
     if (href !== undefined && hasSource)
-      fail(`${appDir}: download "${label}" sets both "href" and "source"/"file"`);
+      fail(
+        `${appDir}: download "${label}" sets both "href" and "source"/"file"`,
+      );
     if (href !== undefined) {
       if (typeof href !== "string" || href.trim() === "")
         fail(`${appDir}: download "${label}" has an empty "href"`);
       if (href.includes("{repo}") && !repo)
         fail(
-          `${appDir}: download "${label}" uses "{repo}" but no --repo or GITHUB_REPOSITORY is set`
+          `${appDir}: download "${label}" uses "{repo}" but no --repo or GITHUB_REPOSITORY is set`,
         );
       return {
         kind: /** @type {const} */ ("href"),
@@ -114,7 +136,9 @@ function parseManifest(appDir, value) {
       };
     }
     if (typeof source !== "string" || source.trim() === "")
-      fail(`${appDir}: download "${label}" needs "source" (a directory to package) or "href"`);
+      fail(
+        `${appDir}: download "${label}" needs "source" (a directory to package) or "href"`,
+      );
     if (typeof file !== "string" || !/^[A-Za-z0-9_.-]+\.zip$/.test(file))
       fail(`${appDir}: download "${label}" needs a "file" name ending in .zip`);
     return { kind: /** @type {const} */ ("file"), label, source, file };
@@ -137,7 +161,9 @@ function zipDirectory(sourceDir, outFile) {
   });
   if (result.error) throw result.error;
   if (result.status !== 0)
-    throw new Error(`zipping ${sourceDir} failed: ${result.stderr?.toString() ?? result.status}`);
+    throw new Error(
+      `zipping ${sourceDir} failed: ${result.stderr?.toString() ?? result.status}`,
+    );
 }
 
 /** @returns {{apps: Array<object>}} */
@@ -150,7 +176,9 @@ function collect() {
     try {
       parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
     } catch (error) {
-      throw new Error(`${manifestPath}: ${error instanceof Error ? error.message : error}`);
+      throw new Error(
+        `${manifestPath}: ${error instanceof Error ? error.message : error}`,
+      );
     }
     const manifest = parseManifest(app, parsed);
     /** @type {Array<object>} */
@@ -162,7 +190,9 @@ function collect() {
       }
       const sourceDir = path.join(appsRoot, app, download.source);
       if (!existsSync(sourceDir)) {
-        console.warn(`skipping download "${download.label}": ${sourceDir} does not exist`);
+        console.warn(
+          `skipping download "${download.label}": ${sourceDir} does not exist`,
+        );
         continue;
       }
       const zipPath = path.join(outDir, "downloads", download.file);
@@ -177,11 +207,16 @@ function collect() {
       const sourceDir = path.join(appsRoot, app, manifest.web.build);
       if (!existsSync(sourceDir))
         throw new Error(
-          `${app}: web build ${sourceDir} does not exist; build apps before assembling`
+          `${app}: web build ${sourceDir} does not exist; build apps before assembling`,
         );
       const target = path.join(outDir, manifest.web.path);
       rmSync(target, { recursive: true, force: true });
+      const fallback = path.join(sourceDir, "404.html");
+      if (!existsSync(fallback))
+        fail(`${app}: rebuild with OF_PAGES_BUILD=true to generate 404.html`);
       cpSync(sourceDir, target, { recursive: true });
+      const index = path.join(target, "index.html");
+      if (!existsSync(index)) cpSync(fallback, index);
     }
     published.push({
       id: app,
@@ -191,7 +226,8 @@ function collect() {
       downloads,
     });
   }
-  if (published.length === 0) throw new Error(`no apps found with pages.json under ${appsRoot}`);
+  if (published.length === 0)
+    throw new Error(`no apps found with pages.json under ${appsRoot}`);
   return { apps: published };
 }
 
@@ -203,12 +239,49 @@ mkdirSync(outDir, { recursive: true });
 mkdirSync(path.join(outDir, "downloads"), { recursive: true });
 
 const data = collect();
-writeFileSync(path.join(outDir, "apps.json"), `${JSON.stringify(data, null, 2)}\n`);
+writeFileSync(
+  path.join(outDir, "apps.json"),
+  `${JSON.stringify(data, null, 2)}\n`,
+);
 cpSync(pagesIndex, outDir, { recursive: true });
+const index = path.join(outDir, "index.html");
+if (!existsSync(index)) cpSync(path.join(pagesIndex, "404.html"), index);
 writeFileSync(path.join(outDir, ".nojekyll"), "");
+
+const base = process.env.VITE_BASE_PATH ?? "";
+const appRoots = data.apps
+  .filter((app) => app.webUrl)
+  .map((app) => `${base}/${app.webUrl}`);
+// Pages serves this file at the missing URL. Keep that URL for the SvelteKit router.
+writeFileSync(
+  path.join(outDir, "404.html"),
+  `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Page not found</title>
+<p>Page not found.</p>
+<script type="module">
+  const roots = ${JSON.stringify(appRoots).replaceAll("<", "\\u003c")};
+  const path = location.pathname;
+  const root = roots.find((url) => path.startsWith(url) || path === url.slice(0, -1));
+  if (root) {
+    const response = await fetch(root + "404.html");
+    if (response.ok) {
+      const html = await response.text();
+      document.open();
+      document.write(html);
+      document.close();
+    }
+  }
+</script>
+</html>
+`,
+);
 
 console.log(`Pages site generated in ${outDir}`);
 for (const app of data.apps) {
-  const targets = [app.webUrl, ...app.downloads.map((d) => d.href)].filter(Boolean);
+  const targets = [app.webUrl, ...app.downloads.map((d) => d.href)].filter(
+    Boolean,
+  );
   console.log(`- ${app.title}: ${targets.join(", ")}`);
 }

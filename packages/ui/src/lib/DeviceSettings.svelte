@@ -18,8 +18,9 @@
         type PairingInvitation,
         type PairingState,
         PeerPairing,
-        pairingFragment,
-        parsePairingFragment,
+        pairingQuery,
+        pairingQueryKey,
+        parsePairingQuery,
         watchApprovedPeers,
         watchPeerPresence,
     } from "@ofsdk/sdk";
@@ -97,6 +98,15 @@
     const generated = $derived(created !== "" && phrase === created);
 
     let unwatchSettings: (() => void) | undefined;
+    let updateCode = $state(false);
+    let resolveUpdate: ((confirmed: boolean) => void) | undefined;
+
+    function answerUpdate(confirmed: boolean) {
+        resolveUpdate?.(confirmed);
+        resolveUpdate = undefined;
+        updateCode = false;
+    }
+
     let invitePending: PairingInvitation | undefined;
     let attempt: AbortController | undefined;
     const defaultSignalingUrl = $derived(unifiedSignalingUrl(unifiedOrigin));
@@ -115,12 +125,11 @@
 
     function receiveLink() {
         const current = new URL(location.href);
-        if (current.hash.startsWith("#of-pair-")) {
-            history.replaceState(
-                history.state,
-                "",
-                `${current.pathname}${current.search}`,
-            );
+        if (current.searchParams.has(pairingQueryKey)) {
+            const clean = new URL(current);
+            clean.searchParams.delete(pairingQueryKey);
+            clean.searchParams.delete("signaling");
+            history.replaceState(history.state, "", clean);
             try {
                 invitePending = readInvitation(current.href, settingsUrl());
                 if (store) void acceptPending();
@@ -134,6 +143,7 @@
         receiveLink();
         void initialize();
         return () => {
+            answerUpdate(false);
             lifetime.abort();
             attempt?.abort();
             unwatchSettings?.();
@@ -226,12 +236,11 @@
                 settingsUrl.pathname.replace(/\/$/, "") ||
             (url.protocol !== "https:" && !isLocalHttp(url)) ||
             url.username ||
-            url.password ||
-            url.search
+            url.password
         ) {
             throw new Error("Invalid pairing link for this app");
         }
-        const invitation = parsePairingFragment(url.hash);
+        const invitation = parsePairingQuery(url.searchParams);
         if (!invitation) throw new Error("Invalid pairing invitation");
         return invitation;
     }
@@ -436,7 +445,7 @@
         }
     }
 
-    /** An opened invitation adopts the announcing device's code, then pairs. */
+    /** Start pairing without changing the current sync chain. */
     async function acceptPending() {
         const pending = invitePending;
         if (!pending) return;
@@ -450,60 +459,42 @@
             );
             return;
         }
-        const adopted = await deriveRoomId(pending.phrase).catch(
-            () => undefined,
-        );
-        if (adopted === undefined) {
-            fail("This invitation carries an invalid sync code.");
-            return;
+        await start(pending);
+    }
+
+    async function adoptCode(code: string, signalingUrl: string, signal: AbortSignal) {
+        const local = store;
+        if (!local || signal.aborted) return false;
+        const adopted = await deriveRoomId(code);
+        const previous = local.settings.roomId;
+        if (previous && previous !== adopted) {
+            const reset = resetSyncChain;
+            if (!reset || signal.aborted) return false;
+            const expected = mode;
+            const confirmed = await new Promise<boolean>((resolve) => {
+                resolveUpdate = resolve;
+                updateCode = true;
+            });
+            if (!confirmed || signal.aborted || local.settings.roomId !== previous || mode !== expected)
+                return false;
+            await reset(expected);
         }
-        if (settings.roomId && settings.roomId !== adopted) {
-            fail("This invitation belongs to a different sync code.");
-            return;
+        if (signal.aborted) return false;
+        if (local.settings.roomId !== adopted || local.settings.signalingUrl !== signalingUrl) {
+            await saveSettings({ roomId: adopted, signalingUrl });
+            showSignalingUrl(signalingUrl);
         }
-        saving = true;
-        try {
-            try {
-                await checkSignalingUrl(pending.signalingUrl);
-            } catch {
-                if (!lifetime.signal.aborted) fail(copy.signalingUnreachable);
-                return;
-            }
-            if (lifetime.signal.aborted) return;
-            const joinRoom = !local.settings.roomId;
-            if (
-                joinRoom ||
-                local.settings.signalingUrl !== pending.signalingUrl
-            ) {
-                await saveSettings({
-                    roomId: adopted,
-                    signalingUrl: pending.signalingUrl,
-                });
-                showSignalingUrl(pending.signalingUrl);
-            }
-            if (joinRoom) {
-                phrase = pending.phrase;
-                created = pending.phrase;
-                copied = false;
-                keepPhrase(adopted, pending.phrase);
-                await allowSync(adopted, pending.phrase);
-            }
-        } catch (cause) {
-            fail(
-                cause instanceof Error
-                    ? cause.message
-                    : "Could not use the sync settings from this invitation",
-            );
-            return;
-        } finally {
-            saving = false;
-        }
-        if (!lifetime.signal.aborted) await start(pending);
+        if (mode?.roomId !== adopted) await allowSync(adopted, code);
+        phrase = code;
+        created = code;
+        copied = false;
+        keepPhrase(adopted, code);
+        return true;
     }
 
     async function start(invitation?: PairingInvitation) {
         const local = store;
-        if (!local || starting || pairing || (mode && !consent)) return;
+        if (!local || starting || pairing || (!invitation && mode && !consent)) return;
         const signalingUrl = invitation?.signalingUrl ?? activeSignalingUrl;
         if (!signalingUrl) {
             fail(copy.prerequisites);
@@ -519,7 +510,7 @@
         try {
             try {
                 // A Room joins on the signaling server, so prove it answers first.
-                if (!invitation) await checkSignalingUrl(signalingUrl);
+                await checkSignalingUrl(signalingUrl);
             } catch {
                 if (!controller.signal.aborted) fail(copy.signalingUnreachable);
                 return;
@@ -534,12 +525,21 @@
                 ),
                 signal: controller.signal,
             };
+            const code = roomCode ?? savedPhrase(local.settings.roomId);
+            if (!invitation) {
+                const roomId = await deriveRoomId(code).catch(() => undefined);
+                if (controller.signal.aborted) return;
+                if (!roomId || roomId !== local.settings.roomId) {
+                    fail("Could not find the sync code for this Room. Use an invitation from a device that has the current code.");
+                    return;
+                }
+            }
             const session = invitation
-                ? await PeerPairing.request(options, invitation)
+                ? await PeerPairing.request({ ...options, adopt: (code) => adoptCode(code, signalingUrl, controller.signal) }, invitation)
                 : await PeerPairing.invite({
                       ...options,
                       signalingUrl,
-                      phrase: roomCode ?? phrase,
+                      phrase: code,
                   });
             if (controller.signal.aborted) return;
             pairing = session;
@@ -558,17 +558,13 @@
                     case "confirming":
                     case "waiting-for-confirmation":
                         return;
-                    case "complete":
-                        if (
-                            joining &&
-                            state.deviceName &&
-                            !deviceLabel(state.publicKey)
-                        ) {
+                    case "complete": {
+                        const name = joining
+                            ? deviceLabel(state.publicKey) || state.deviceName
+                            : label.trim();
+                        if (name) {
                             try {
-                                setDeviceLabel(
-                                    state.publicKey,
-                                    state.deviceName,
-                                );
+                                setDeviceLabel(state.publicKey, name);
                                 labels = {
                                     ...labels,
                                     [state.publicKey]: deviceLabel(
@@ -590,6 +586,7 @@
                             "success",
                         );
                         break;
+                    }
                     case "expired":
                         note(
                             "Invitation expired. Create a new invitation.",
@@ -609,6 +606,7 @@
                         note("Pairing rejected", "warning");
                         break;
                 }
+                answerUpdate(false);
                 pairing = undefined;
                 link = "";
                 qr = "";
@@ -621,7 +619,7 @@
                     (target.protocol !== "https:" && !isLocalHttp(target))
                 )
                     throw new Error();
-                target.hash = pairingFragment(details);
+                target.search = pairingQuery(details).toString();
                 const image = await QRCode.toDataURL(target.href, {
                     width: 280,
                 });
@@ -703,7 +701,7 @@
                 pasted = "";
                 note("Device approved on this device only", "success");
             }
-            if (label.trim() && !local.approvals.signal(key).aborted) {
+            if (!session && label.trim() && !local.approvals.signal(key).aborted) {
                 setDeviceLabel(key, label);
                 labels = { ...labels, [key]: deviceLabel(key) };
             }
@@ -741,7 +739,16 @@
     const consent = $derived(!!mode && mode.roomId === settings.roomId);
 </script>
 
-<svelte:window onhashchange={receiveLink} />
+<svelte:window onpopstate={receiveLink} />
+
+<ConfirmDialog
+    bind:open={updateCode}
+    title="Update sync code?"
+    description="This browser already uses a different 12-word sync code. Update the code to join the inviting device’s sync chain. Devices in the previous chain will stop syncing with this browser. No local data is erased."
+    confirmLabel="Update sync code"
+    onconfirm={() => answerUpdate(true)}
+    onclose={() => answerUpdate(false)}
+/>
 
 {#snippet resourceStatus(value: DeviceSyncStatus, text: string)}
     <span class="flex items-center gap-2 text-sm" role="status" title={text}>
@@ -822,7 +829,7 @@
             <div class="flex flex-wrap gap-2">
                 <Button
                     type="button"
-                    disabled={!pairReady || saving || starting || cameraOpen}
+                    disabled={!pairReady || saving || starting || !!pairing || cameraOpen}
                     onclick={() => void startDirectSync(true)}
                 >
                     {saving || starting
@@ -832,6 +839,47 @@
                 {@render scanButton()}
             </div>
             {#if authenticated}<p class="text-sm">{copy.roomSwitchText}</p>{/if}
+        {/if}
+        {#if starting || pairing}
+            <Button
+                variant="secondary"
+                type="button"
+                disabled={saving}
+                onclick={() => {
+                    // Ending the Room exchange also closes it, so only a pending join is aborted.
+                    if (!pairing) {
+                        attempt?.abort();
+                        return;
+                    }
+                    // A waiting joining device tells the announcing device that it declines.
+                    if (joining)
+                        void pairing.reject().catch(() => {});
+                    else pairing.cancel();
+                }}
+            >
+                {copy.cancelButton}
+            </Button>
+            <p role="status" class="text-sm text-muted-foreground">
+                {#if starting && !pairing}Connecting…
+                {:else if pairingState?.status === "waiting"}
+                    {joining
+                        ? "On your other device, check the device code and select Confirm device."
+                        : "Open this invite on your other device."}
+                {:else if pairingState?.status === "confirming"}
+                    {joining
+                        ? "Approving the device on this device"
+                        : "Saving the new device"}
+                {:else if pairingState?.status === "waiting-for-confirmation"}Waiting
+                    for the other device to accept
+                {/if}
+            </p>
+        {/if}
+        {#if joining && pairingState?.status === "waiting"}
+            <p class="break-all text-sm">
+                Device code: <code>
+                    {fingerprint(store.identity.publicKey)}
+                </code>
+            </p>
         {/if}
         {#if cameraOpen}
             <video
@@ -937,55 +985,12 @@
                         {copy.inviteButton}
                     </Button>
                     {@render scanButton()}
-                    {#if starting || pairing}
-                        <Button
-                            variant="secondary"
-                            type="button"
-                            disabled={saving}
-                            onclick={() => {
-                                // Ending the Room exchange also closes it, so only a pending join is aborted.
-                                if (!pairing) {
-                                    attempt?.abort();
-                                    return;
-                                }
-                                // A waiting joining device tells the announcing device that it declines.
-                                if (joining)
-                                    void pairing.reject().catch(() => {});
-                                else pairing.cancel();
-                            }}
-                        >
-                            {copy.cancelButton}
-                        </Button>
-                    {/if}
                 </div>
-                {#if starting || pairing}
-                    <p role="status" class="text-sm text-muted-foreground">
-                        {#if starting && !pairing}Connecting…
-                        {:else if pairingState?.status === "waiting"}
-                            {joining
-                                ? "On your other device, check the device code and select Confirm device."
-                                : "Open this invite on your other device."}
-                        {:else if pairingState?.status === "confirming"}
-                            {joining
-                                ? "Approving the device on this device"
-                                : "Saving the new device"}
-                        {:else if pairingState?.status === "waiting-for-confirmation"}Waiting
-                            for the other device to accept
-                        {/if}
-                    </p>
-                {/if}
-                {#if joining && pairingState?.status === "waiting"}
-                    <p class="break-all text-sm">
-                        Device code: <code>
-                            {fingerprint(store.identity.publicKey)}
-                        </code>
-                    </p>
-                {/if}
                 {#if qr}
                     <p class="text-sm">
                         On your other device, scan this QR code or open the
-                        invite link. The invite includes the sync code, so you
-                        do not need to type it. Keep the invite private. It
+                        invite link. This device sends the sync code after you
+                        confirm the other device. Keep the invite private. It
                         expires in 5 minutes.
                     </p>
                     <img

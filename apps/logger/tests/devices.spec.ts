@@ -50,7 +50,7 @@ async function useCode(page: Page, code: string) {
   });
 }
 
-async function pair(first: Page, second: Page) {
+async function pair(first: Page, second: Page, previousCode?: string) {
   await first.goto("/settings");
   await first.getByRole("button", { name: "Add a device" }).click();
   await expect(first.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
@@ -85,6 +85,12 @@ async function pair(first: Page, second: Page) {
   await expect(confirm(first)).toBeVisible();
   await expect(confirm(second)).toBeHidden();
   await confirm(first).click();
+  if (previousCode) {
+    const dialog = second.getByRole("dialog", { name: "Update sync code?" });
+    await expect(dialog).toBeVisible();
+    await expect(second.getByLabel("Sync code", { exact: true })).toHaveValue(previousCode);
+    await dialog.getByRole("button", { name: "Update sync code" }).click();
+  }
   await expect(first.getByText("Pairing complete")).toBeVisible();
   await expect(second.getByText("Device added on this device", { exact: false })).toBeVisible();
 }
@@ -394,6 +400,14 @@ devices(
     });
   }
 );
+
+devices("an approved QR invitation can update a different sync code", async ({ first, second }) => {
+  await Promise.all([saveSignalingUrl(first), saveSignalingUrl(second)]);
+  const [code, previousCode] = await Promise.all([startSync(first), startSync(second)]);
+  expect(code).not.toBe(previousCode);
+  await pair(first, second, previousCode);
+  await expect(second.getByLabel("Sync code")).toHaveValue(code);
+});
 
 devices(
   "adds a device in one step, saves a name, and confirms removal",

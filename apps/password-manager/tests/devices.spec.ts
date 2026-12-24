@@ -205,12 +205,33 @@ devices("an invitation configures direct sync on a fresh profile", async ({ firs
   await expect(first.getByLabel("Device name (optional)")).toHaveValue("Android phone");
   await confirm(first).click();
   await expect(second.getByText("Device added on this device")).toBeVisible();
+  await expect(first.getByText("Pairing complete")).toBeVisible();
   await Promise.all([first.reload(), second.reload()]);
   await expect(first.getByText("Android phone", { exact: true })).toBeVisible();
   await expect(second.getByText("Linux desktop", { exact: true })).toBeVisible();
   await expect(second.getByLabel("Signaling URL")).toHaveValue(server);
   await expect(second.getByLabel("Sync code")).toHaveValue(code);
 });
+
+devices(
+  "a profile can confirm a sync code update after device approval",
+  async ({ first, second }) => {
+    await Promise.all([settings(first), settings(second)]);
+    const [code, otherCode] = await Promise.all([start(first), start(second)]);
+    expect(code).not.toBe(otherCode);
+    const link = await invite(first);
+    expect(decodeURIComponent(link).replaceAll("+", " ")).not.toContain(code);
+    await request(first, second, link);
+    const dialog = second.getByRole("dialog", { name: "Update sync code?" });
+    await expect(dialog).toBeHidden();
+    await confirm(first).click();
+    await expect(dialog).toBeVisible();
+    await expect(second.getByLabel("Sync code", { exact: true })).toHaveValue(otherCode);
+    await dialog.getByRole("button", { name: "Update sync code" }).click();
+    await expect(second.getByText("Device added on this device")).toBeVisible();
+    await expect(second.getByLabel("Sync code")).toHaveValue(code);
+  }
+);
 
 devices(
   "one invitation needs one local approval and survives reopening",
@@ -226,10 +247,10 @@ devices(
     const bKey = await key(second);
     expect(aKey).not.toBe(bKey);
     const link = await invite(first);
-    // The invitation code carries the sync code, so the pairing Room is one-time.
-    const room = new URLSearchParams(new URL(link).hash.slice(1)).get("of-pair-v1") ?? "";
-    const [oneTime, , , words] = room.split(".");
-    expect(decodeURIComponent(words ?? "")).toBe(code);
+    // Pairing uses a one-time Room and does not put the sync code in the URL.
+    const room = new URL(link).searchParams.get("of-pair") ?? "";
+    const [oneTime] = room.split(".");
+    expect(room.split(".")).toHaveLength(3);
     await request(first, second, link);
     expect(pairedSockets(socketsA).every(({ joined }) => joined === oneTime)).toBe(true);
     expect(pairedSockets(socketsB).every(({ joined }) => joined === oneTime)).toBe(true);
@@ -414,7 +435,7 @@ devices(
     const code = await start(first);
     await useCode(second, code);
     const link = await invite(first);
-    const [oneTime, target] = new URL(link).hash.slice("#of-pair-v1=".length).split(".");
+    const [oneTime, target] = (new URL(link).searchParams.get("of-pair") ?? "").split(".");
     const publicKey = await key(second);
     const response = await second.evaluate(
       async ({ server, room: oneTime, target, publicKey }) => {
@@ -438,7 +459,7 @@ devices(
                     type: "send",
                     to: target,
                     payload: {
-                      protocol: "of/direct-peer-pairing/v1",
+                      protocol: "of/direct-peer-pairing/v2",
                       kind: "request",
                       publicKey,
                       signature: "0".repeat(128),

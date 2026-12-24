@@ -36,8 +36,9 @@ export {
   type PairingInvitation,
   type PairingState,
   PeerPairing,
-  pairingFragment,
-  parsePairingFragment,
+  pairingQuery,
+  pairingQueryKey,
+  parsePairingQuery,
 } from "./peer-pairing.js";
 export {
   type ApprovedPeer,
